@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "station_sys"
 
 // What members are told of the phones that wait, as it goes out.
@@ -59,7 +60,7 @@ test "Android phones that wait: told beside the screens, never a serial or a scr
   let screens = android_follow_screens()
   android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
     let field = fn() -> String {
-      match handle.screen_listing([]) {
+      match handle.screen_listing(host_upkeep::words_for("en"),[]) {
         Obj(fields) => {
           for pair in fields { if pair.0 == "phones" { return base_codec::json_stringify(pair.1) } }
           ""

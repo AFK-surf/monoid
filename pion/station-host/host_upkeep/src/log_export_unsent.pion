@@ -17,6 +17,7 @@
 // A disk that is full, read-only or broken, or a damaged file: the lines are given up, and neither start nor stop fails.
 import "base_codec"
 import "host_native"
+import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_cloud"
@@ -206,11 +207,34 @@ fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, 
   true
 }
 
-/// Ends a process that cannot wait for its parts (`end`, which does not return), its last lines written first. Any part
-/// may hang holding a lock or on the disk, so they are written on a thread of their own, waited for `most_ms` at most.
-pub fn end_with_log_kept(w : World, end : () -> Unit, most_ms : Int64 = UNSENT_EXIT_MS) -> Unit {
+/// Ends a process that cannot wait for its parts (`end`, which does not return), its last lines written first: those
+/// not sent, those not yet on stderr, and `crash` for the next process to say. Any part may hang holding a lock or on
+/// the disk, so each is written on a thread of its own, all of them waited for `most_ms` at most.
+pub fn end_with_log_kept(w : World, end : () -> Unit, most_ms : Int64 = UNSENT_EXIT_MS, crash : Option[(String, NodeCrash)] = None) -> Unit {
   let kept : Channel[Unit] = Channel::new(1)
+  let recorded : Channel[Unit] = Channel::new(1)
+  let until = clock_monotonic_us() + most_ms * 1000L
+  let left = fn() -> Int64 {
+    let ms = (until - clock_monotonic_us()) / 1000L
+    if ms > 0L { ms } else { 0L }
+  }
   scope(w, fn(s : Scope) -> Unit {
+    match crash {
+      Some((data, what)) => {
+        let error = what.error
+        let origin = what.origin
+        let step = what.step
+        let version = what.version
+        let still = Mutex::new(what.still_running)
+        spawn(s, fn() -> Unit {
+          let still_running : Array[String] = []
+          still.with_lock(fn(names) { for n in names { still_running.push(n) } })
+          record_node_crash(data, NodeCrash::{ origin, error, version, pid: None, at: None, still_running, step })
+          recorded.close()
+        })
+      }
+      None => recorded.close()
+    }
     spawn(s, fn() -> Unit {
       let h = g_station_log.with_lock(fn(current) { current })
       match h {
@@ -219,7 +243,9 @@ pub fn end_with_log_kept(w : World, end : () -> Unit, most_ms : Int64 = UNSENT_E
       }
       kept.close()
     })
-    let _ = kept.recv_timeout(most_ms)
+    let _ = recorded.recv_timeout(left())
+    let _ = kept.recv_timeout(left())
+    let _ = host_runtime::flush_log(most_ms=left())
     end()
   })
 }

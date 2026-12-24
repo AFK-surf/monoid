@@ -155,6 +155,8 @@ pub enum Request {
   CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
+  // A turn's model said or did something of its own: what goes on with it is not given its message again.
+  Worked(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
@@ -565,7 +567,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     if data != "" {
       routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
         let name = query_param(req.raw_path,"name").unwrap_or("file")
-        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply {
+          let r = save_upload(data,name,body,host_shim::wall_ms())
+          if r.body.starts_with("station.") { reply(r.status,host_upkeep::words_at(data).tr(r.body,[])) } else { r }
+        })
       }))
     }
     match xshare {

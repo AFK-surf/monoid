@@ -1,0 +1,96 @@
+import "base_codec"
+import "crypto"
+import "grant_proto"
+import "host_upkeep"
+
+// The phones lent here as the members' list of devices shows them (station/src/adb/module.ts `sources.phones.shown`): each
+// phone, whose it is, and the chats of the workspace that hold it. An agent's tools read `list_phones_for_workspace_json`.
+
+/// A phone's id in the list: the same whichever station it is lent to.
+pub fn phone_shown_id(email : String, serial : String) -> String {
+  let sum = crypto::sha256((ascii_lower(email) + "\u{0}" + serial).to_bytes())
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder()
+  for i in 0..<8 {
+    let b = sum[i].to_int() & 255
+    sb.write_string(digits.slice(b / 16, b / 16 + 1))
+    sb.write_string(digits.slice(b % 16, b % 16 + 1))
+  }
+  sb.to_string()
+}
+
+fn phone_grant_shown(store : DevicesStore, r : grant_proto::PhoneRequestRecord) -> base_codec::Json {
+  let exp = r.exp.unwrap_or(0L)
+  let (kind, seconds) = match r.grant_scope {
+    Some(Idle) => ("idle", 3600L)
+    Some(Chat) => ("chat", 0L)
+    Some(Hour) => ("fixed", 3600L)
+    Some(Eight) => ("fixed", 28800L)
+    None => ("fixed", 0L)
+  }
+  let until = if r.grant_scope is Some(Idle) {
+    let idle = r.last_used_at.unwrap_or(0L) / 1000L + 3600L
+    if exp < idle { exp } else { idle }
+  } else { exp }
+  base_codec::json_obj([
+    ("request", base_codec::json_str(r.id)),
+    ("session", base_codec::json_str(r.session)),
+    ("chat", base_codec::json_str(r.chat)),
+    ("title", base_codec::json_str(store.grant_chat_title(r).unwrap_or(""))),
+    ("by", base_codec::json_str(session_starter(store.db, r.session))),
+    ("timeoutKind", base_codec::json_str(kind)),
+    ("timeoutSeconds", base_codec::json_int64(seconds)),
+    ("exp", base_codec::json_int64(exp)),
+    ("until", base_codec::json_int64(until)),
+  ])
+}
+
+fn phones_shown_json(store : DevicesStore, phones : Map[String, ActivePhone], workspace : String, words : host_upkeep::Words, now_ms : Int64) -> Result[String, String] {
+  // (as they were lent, so the list keeps its order)
+  let lent : Array[ActivePhone] = []
+  for k in phones.keys() {
+    let ph = match phones.get(k) { Some(ph) => ph; None => continue }
+    if ph.alive.load() == 0 || ph.workspace != workspace { continue }
+    let mut at = lent.length()
+    while at > 0 && lent[at - 1].offer_id > ph.offer_id { at -= 1 }
+    lent.insert(at, ph)
+  }
+  let out : Array[base_codec::Json] = []
+  for ph in lent {
+    let email = ascii_lower(ph.owner_email)
+    let live : Array[grant_proto::PhoneRequestRecord] = []
+    for r in store.load_live_phone_grants(email, now_ms)? {
+      if !store.is_phone_grant_revoked(email, r.id, now_ms / 1000L)? { live.push(r) }
+    }
+    let grants : Array[base_codec::Json] = []
+    for r in live {
+      if store.session_workspace(r.session)?.unwrap_or("") == workspace { grants.push(phone_grant_shown(store, r)) }
+    }
+    let owner = if ph.owner_name != "" { ph.owner_name } else { email }
+    let device = if ph.device_name != "" { ph.device_name } else { words.tr("station.adb.defaultDevice", []) }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(phone_shown_id(email, ph.serial))),
+      ("name", base_codec::json_str(words.tr("station.adb.deviceName", [("owner", owner), ("device", device)]))),
+      ("target", base_codec::json_str(ph.serial)),
+      ("ownerEmail", base_codec::json_str(email)),
+      ("ownerName", base_codec::json_str(ph.owner_name)),
+      ("online", base_codec::json_bool(ph.state.adb == "connected")),
+      ("open", base_codec::json_bool(live.length() == 0)),
+      ("grants", base_codec::json_arr(grants)),
+    ]))
+  }
+  Ok(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
+/// The phones lent to `workspace` here, as its members' list shows them.
+pub fn DevicesService::phones_shown(self : DevicesService, workspace : String) -> Array[base_codec::Json] {
+  if workspace == "" { return [] }
+  let reply : Channel[String] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ShownPhonesJson(workspace, reply)) { return [] }
+  match base_codec::json_parse(reply.recv().unwrap_or("[]")) { Ok(Arr(items)) => items; _ => [] }
+}
+
+/// What the members are shown of the phones lent to `workspace` here is no longer so.
+fn tell_phones_changed(event_subs : Array[DeviceEventsQueue], workspace : String) -> Unit {
+  emit_device_event(event_subs, DeviceEvent::{ name: "phones", data_json: "{}", workspace: own_str(workspace), email: "", key: "phones" })
+}

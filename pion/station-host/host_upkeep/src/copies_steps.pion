@@ -1,0 +1,10 @@
+import "host_mesh"
+
+// What the copies' own thread is at, for what a stop waits for.
+
+/// `f` as step `name` of the copies' thread, said so in what a stop waits for (`owner:copies:stamps`). `name` is one of
+/// a fixed few, never a workspace, a station or a path. Steps do not nest: each wraps one wait, one read or one removal,
+/// and what the thread does between them stays under its own name.
+fn copies_step[T](name : String, f : () -> T) -> T {
+  host_mesh::owner_threads().during("copies", "copies:" + name, f)
+}

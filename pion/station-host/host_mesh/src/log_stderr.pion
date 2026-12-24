@@ -1,54 +1,5 @@
-// Both mesh and station logs use the same closed-stream guard.
-extern "C" fn mesh_write_stderr(bytes : Ptr, length : Int) -> Int
+import "host_runtime"
 
-let g_stderr_broken : AtomicInt = AtomicInt::new(0)
-
-pub fn is_closed_stream_error(code : String) -> Bool {
-  code == "EIO" ||
-  code == "EPIPE" ||
-  code == "EBADF" ||
-  code == "ERR_STREAM_DESTROYED" ||
-  code == "ERR_STREAM_WRITE_AFTER_END"
-}
-
-/// Safe stderr writer matching Node `writeStderr` (station/src/ops/log.ts:30-45):
-/// swallows closed-stream errors (`EIO`, `EPIPE`, `EBADF`, ...) and marks the stream broken so
-/// subsequent writes stop pounding it, while transient errors (e.g. `ENOSPC`) do not silence it.
-pub struct StderrWriter {
-  mut broken : Bool
-  write_fn : (String) -> Result[Unit, String]
-}
-
-pub fn StderrWriter::new(write_fn : (String) -> Result[Unit, String]) -> StderrWriter {
-  StderrWriter::{ broken: false, write_fn }
-}
-
-pub fn StderrWriter::write(self : StderrWriter, text : String) -> Unit {
-  if self.broken { return }
-  match (self.write_fn)(text) {
-    Ok(_) => ()
-    Err(code) => if is_closed_stream_error(code) { self.broken = true }
-  }
-}
-
-pub fn StderrWriter::is_broken(self : StderrWriter) -> Bool {
-  self.broken
-}
-
-fn write_stderr_os(text : String) -> Result[Unit, String] {
-  let bytes = text.to_bytes()
-  if bytes.length() == 0 { return Ok(()) }
-  let rc = mesh_write_stderr(bytes_data_ptr(bytes), bytes.length())
-  let _ = bytes.length()
-  if rc == 0 { Ok(()) } else if rc == 1 { Err("EPIPE") } else { Err("ENOSPC") }
-}
-
-/// Production stderr write routed through `StderrWriter` closed-stream protection:
-/// marks `g_stderr_broken` on `EIO`/`EPIPE`/`EBADF` to stop pounding closed streams,
-/// while transient errors (e.g. `ENOSPC`) do not permanently silence stderr.
-pub fn write_stderr_raw(text : String) -> Unit {
-  if g_stderr_broken.load() != 0 { return }
-  let sink = StderrWriter::new(write_stderr_os)
-  sink.write(text)
-  if sink.is_broken() { g_stderr_broken.store(1) }
-}
+/// `text`, a line with its end, on the station's stderr: handed to the thread that writes it (host_runtime
+/// log_out.pion), never waited for.
+pub fn write_stderr_raw(text : String) -> Unit { host_runtime::log_out(text) }

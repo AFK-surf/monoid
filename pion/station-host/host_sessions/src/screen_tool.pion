@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
 import "station_sys"
 import "station_common"
@@ -20,6 +21,7 @@ fn screen_tool_view(screen : base_codec::Json, link : base_codec::Json) -> base_
   let on : Array[base_codec::Json] = []
   if let Obj(from) = screen {
     for pair in from {
+      if pair.0 == "access" { fields.push(("cannot",prop(pair.1,"message"))); continue }
       if pair.0 != "views" { fields.push(pair); continue }
       if let Arr(rows) = pair.1 {
         for view in rows {
@@ -90,7 +92,9 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
     }
   }
   let views = connects.screen_views
-  let screens = [views.screen("desktop","desktop",station_sys::hostname())]
+  // (the desktop as it is now: its size, and what it lacks)
+  connects.desktop_look(w,stop)
+  let screens = [connects.desktop_for_agent(host_upkeep::config_lang(w,data).product)]
   if id != "desktop" {
     for simulator in connects.simulator_listing(w,stop) { screens.push(simulator.shape(views)) }
     connects.android_look(w,stop)

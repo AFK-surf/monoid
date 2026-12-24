@@ -52,6 +52,9 @@ fn mcp_http_post_json(w : World, port : Int, auth : String, body : String) -> Re
 fn test_slack_mcp_chat_post_apk_zip_and_long_split_e2e(w : World, base : String) -> Result[Unit, String] {
   let data = base + "/slack-post-e2e"
   if !station_sys::mkdir_p(data + "/mesh") { return Err("mkdir " + data) }
+  // (a chat's workspace is a directory of its own, never the station's data itself: its post's files are kept there)
+  let room = data + "/ws"
+  if !station_sys::mkdir_p(room) { return Err("mkdir " + room) }
   let _ = station_sys::write_file_atomic(
     data + "/mesh/cloud.json",
     "{\"origin\":\"https://cloud.test\",\"station\":\"st-post\",\"workspace\":\"ws-post\",\"workspace_name\":\"Acme\",\"name\":\"s0\"}".to_bytes(),
@@ -66,7 +69,7 @@ fn test_slack_mcp_chat_post_apk_zip_and_long_split_e2e(w : World, base : String)
 
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let _ = station_store::init_schema(db)
-  match db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by,ws) VALUES('sl-post:CX:1.1','sl-post','CX:1.1','claude','cc',?1,'tok-post',0,1000,1000,'lin@example.com','ws-post')", [base_codec::json_str(data)]) {
+  match db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by,ws) VALUES('sl-post:CX:1.1','sl-post','CX:1.1','claude','cc',?1,'tok-post',0,1000,1000,'lin@example.com','ws-post')", [base_codec::json_str(room)]) {
     Ok(_) => ()
     Err(e) => { db.close(); return Err("insert session: " + e.message) }
   }

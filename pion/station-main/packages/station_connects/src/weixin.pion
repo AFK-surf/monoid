@@ -693,27 +693,56 @@ fn wx_json_int64_field(j : base_codec::Json, key : String) -> Int64 {
   }
 }
 
-/// Parses an inbound iLink `WeixinMessage` JSON into a canonical `InboundMessage`.
-/// Enforces fail-closed bound-user admission: returns `None` if `allowed_user_id` is empty,
-/// if `from_user_id != allowed_user_id`, for bot-authored messages, or for empty content.
+/// Whether an iLink message is one the bound user wrote to this bot. Fail-closed: none is while `allowed_user_id` is empty,
+/// nor one of another sender, to another bot, or a bot's own.
+pub fn weixin_from_bound_user(msg : base_codec::Json, bot_id : String, allowed_user_id : String) -> Bool {
+  let msg_type = wx_json_int64_field(msg, "message_type")
+  if msg_type != 0L && msg_type != WEIXIN_MSG_USER { return false }
+  let from_user = station_common::trim_ascii(json_str_or(msg, "from_user_id"))
+  let to_user = station_common::trim_ascii(json_str_or(msg, "to_user_id"))
+  let bound_user = station_common::trim_ascii(allowed_user_id)
+  if from_user == "" || bound_user == "" || from_user != bound_user || (bot_id != "" && from_user == bot_id) { return false }
+  to_user == "" || bot_id == "" || to_user == bot_id
+}
+
+// A picture as weixin/surface.ts `parseWeixinMessage` reads it: its best size, its own content or else its preview's, and
+// the measure WeChat gives of it. None where neither says where its content is.
+fn weixin_picture(ii : base_codec::Json, ts : String, i : Int) -> Option[InboundFile] {
+  let at = fn(key : String) -> Option[base_codec::Json] {
+    match base_codec::json_get(ii, key) { Some(Obj(fields)) => Some(base_codec::Json::Obj(fields)); _ => None }
+  }
+  let media = match at("media") {
+    Some(m) => m
+    None => match at("thumb_media") { Some(m) => m; None => return None }
+  }
+  let full_url = json_str_or(media, "full_url")
+  let eqp = json_str_or(media, "encrypt_query_param")
+  if full_url == "" && eqp == "" { return None }
+  let size = if base_codec::json_get(ii, "hd_size") is Some(Num(_, _)) { wx_json_int64_field(ii, "hd_size") } else { wx_json_int64_field(ii, "mid_size") }
+  let width = wx_json_int64_field(ii, "thumb_width")
+  let height = wx_json_int64_field(ii, "thumb_height")
+  let measured = width > 0L && height > 0L
+  Some(InboundFile::{
+    id: ts + "-img-" + i.to_string(),
+    name: "image-" + ts + ".jpg",
+    size: if size > 0L { size } else { 0L },
+    url: Some(build_weixin_cdn_url(full_url, eqp, json_str_or(media, "aes_key"), json_str_or(ii, "aeskey"))),
+    thumb_url: None,
+    width: if measured { Some(width) } else { None },
+    height: if measured { Some(height) } else { None },
+  })
+}
+
+/// Parses an inbound iLink `WeixinMessage` JSON into a canonical `InboundMessage`. None for one
+/// `weixin_from_bound_user` refuses, and for one with neither words nor files. What it quotes stands before its words, as
+/// Node says it, and in `quoted`.
 pub fn parse_weixin_inbound(
   msg : base_codec::Json,
   bot_id : String,
   allowed_user_id : String,
 ) -> Option[InboundMessage] {
-  let msg_type = wx_json_int64_field(msg, "message_type")
-  if msg_type != 0L && msg_type != WEIXIN_MSG_USER {
-    return None
-  }
+  if !weixin_from_bound_user(msg, bot_id, allowed_user_id) { return None }
   let from_user = station_common::trim_ascii(json_str_or(msg, "from_user_id"))
-  let to_user = station_common::trim_ascii(json_str_or(msg, "to_user_id"))
-  let bound_user = station_common::trim_ascii(allowed_user_id)
-  if from_user == "" || bound_user == "" || from_user != bound_user || (bot_id != "" && from_user == bot_id) {
-    return None
-  }
-  if to_user != "" && bot_id != "" && to_user != bot_id {
-    return None
-  }
   let msg_id_num = wx_json_int64_field(msg, "message_id")
   let msg_id_str = json_str_or(msg, "message_id")
   let ts = if msg_id_str != "" {
@@ -735,51 +764,32 @@ pub fn parse_weixin_inbound(
         let it = items[i]
         let it_type = wx_json_int64_field(it, "type")
         if it_type == WEIXIN_ITEM_TEXT {
-          match base_codec::json_get(it, "text_item") {
-            Some(ti) => {
-              let t = json_str_or(ti, "text")
-              if t != "" {
-                texts.push(t)
-              }
-            }
-            None => ()
-          }
+          let body = match base_codec::json_get(it, "text_item") { Some(ti) => json_str_or(ti, "text"); None => "" }
+          let mut quote = ""
           match base_codec::json_get(it, "ref_msg") {
             Some(rm) => {
-              let rtitle = json_str_or(rm, "title")
+              let rtitle = station_common::trim_ascii(json_str_or(rm, "title"))
               let rbody = match base_codec::json_get(rm, "message_item") {
                 Some(mi) => match base_codec::json_get(mi, "text_item") {
-                  Some(rti) => json_str_or(rti, "text")
+                  Some(rti) => station_common::trim_ascii(json_str_or(rti, "text"))
                   None => ""
                 }
                 None => ""
               }
-              let q = if rbody != "" { rbody } else { rtitle }
-              if q != "" && quoted.is_none() {
-                quoted = Some(q)
-              }
+              quote = if rbody != "" { rbody } else { rtitle }
+              if quote != "" && quoted.is_none() { quoted = Some(quote) }
             }
             None => ()
+          }
+          if quote != "" {
+            texts.push("[Quote: " + quote + "]" + (if body != "" { "\n" + body } else { "" }))
+          } else if body != "" {
+            texts.push(body)
           }
         } else if it_type == WEIXIN_ITEM_IMAGE {
           match base_codec::json_get(it, "image_item") {
             Some(ii) => {
-              let (full_url, eqp, aes_b64) = match base_codec::json_get(ii, "media") {
-                Some(m) => (json_str_or(m, "full_url"), json_str_or(m, "encrypt_query_param"), json_str_or(m, "aes_key"))
-                None => ("", "", "")
-              }
-              let aes_hex = json_str_or(ii, "aeskey")
-              if full_url != "" || eqp != "" {
-                files.push(InboundFile::{
-                  id: ts + "-img-" + i.to_string(),
-                  name: "image-" + ts + ".jpg",
-                  size: wx_json_int64_field(ii, "mid_size"),
-                  url: Some(build_weixin_cdn_url(full_url, eqp, aes_b64, aes_hex)),
-                  thumb_url: None,
-                  width: None,
-                  height: None,
-                })
-              }
+              match weixin_picture(ii, ts, i) { Some(f) => files.push(f); None => () }
             }
             None => ()
           }

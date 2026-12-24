@@ -13,11 +13,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CodexDriver, hostSkillsOff, type CodexDriverOptions } from "../src/agents/codex.ts";
+import { CodexDriver, hostArgs, hostSkillsOff, type CodexDriverOptions } from "../src/agents/codex.ts";
 import { LiveFromCodex, codexEvents } from "./codex-reference.ts";
 import { REPO_RULES_COMMAND } from "../src/agents/repo-rules.ts";
 import { ackedOffset, outFile, runnerId } from "../src/agents/process.ts";
-import { allLeft, type RunnerInfo } from "../src/agents/runner.ts";
+import { allLeft, startRunner, type RunnerInfo } from "../src/agents/runner.ts";
 import { existingRunners } from "./runners-kept.ts";
 import type { OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { readAgentEnvFrom } from "../src/ops/agent-env.ts";
@@ -574,6 +574,9 @@ describe("the Codex driver", { concurrency: true }, () => {
       const msg = JSON.parse(line);
       if (typeof msg.method === "string" && msg.id === undefined && msg.params?.threadId === session.id()) want.push(...codexEvents(live, msg.method, msg.params));
     }
+    // (items begun and over, and a stream lost, are its driver's own, for how long the turn may be silent: a session is
+    // told none)
+    want.splice(0, want.length, ...want.filter((e) => e.type !== "item" && e.type !== "streamLost"));
     // (a turn's start told once, where none was asked for: the one after "again")
     const told = (all: Json[]) => {
       const out: Json[] = [];
@@ -1875,6 +1878,28 @@ describe("the Codex driver", { concurrency: true }, () => {
     assert.deepEqual(outcome(b.events), { kind: "completed" });
     assert.equal(starts(p.dump).length, 1, "the same app-server");
   });
+
+  // A station that hands over just as it starts an app-server lets go of it before `initialize` was asked, or before it
+  // heard the answer: taken for one ready, the first refused every request for good (-32600 "Not initialized").
+  for (const before of ["never asked `initialize`", "that answered `initialize` to the station before"]) {
+    test(`an app-server left by a station before, one ${before}, is ready for the next one's thread`, { timeout: 60_000 }, async () => {
+      const p = profile();
+      if (before.startsWith("never")) {
+        await startRunner(data, runnerId("codex", p.id), "codex", hostArgs(p), { ...process.env, FAKE_DUMP: p.dump }, data);
+      } else {
+        const first = driver();
+        await first.rateLimits(p);
+        first.detach();
+        await allLeft();
+      }
+      const end = Promise.withResolvers<RuntimeEvent>();
+      const one = await driver().open(options(p), (event) => event.type === "turnEnded" && end.resolve(event));
+      await one.prompt("say:hello");
+      assert.deepEqual(outcome([await end.promise]), { kind: "completed" });
+      assert.equal(starts(p.dump).length, 1, "the app-server left, taken up");
+      assert.equal(asked(p.dump, "initialize"), before.startsWith("never") ? 1 : 2);
+    });
+  }
 
   test("an app-server's output read again after a crash lets the main thread go and says it gets on with it", async () => {
     const said: number[] = [];

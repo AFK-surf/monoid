@@ -693,6 +693,7 @@ pub fn with_connects_with_sink(
   let users = UserBrowserScreens::load(data_dir,chrome_binary(w,chrome_browser_setting(data_dir)).is_some())
   let open_terminals = AtomicInt::new(0)
   let screen_service = if hc_is_windows() == 1 && app != "" { Some(ScreenService::new()) } else { None }
+  desktop_seen_begin(data_dir, app)
   scope(w, fn(s : Scope) -> Unit {
     let pump_cmds = hub_cmds
     let hub_data_dir = own_str(data_dir)
@@ -731,6 +732,7 @@ pub fn with_connects_with_sink(
     host_runtime::cancel(stop)
     if let Some(service) = screen_service { service.close() }
     close_linux_screen_tools(data_dir)
+    desktop_seen_end(data_dir)
     close_linux_portal_pending(w, data_dir)
     hub_cmds.close()
   })
