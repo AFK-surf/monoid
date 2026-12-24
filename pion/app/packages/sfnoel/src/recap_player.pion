@@ -44,15 +44,64 @@ pub struct Recap3dPlayer {
 
 let recap_players : Array[Recap3dPlayer] = []
 
+let recap_poll_slots : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+
 ///| Registers the recap's player (every host, at start).
 pub fn recap_register_3d_player(p : Recap3dPlayer) -> Unit {
   recap_players.clear()
+  recap_poll_slots.clear()
   recap_players.push(p)
 }
 
 ///| Removes the registered player (tests).
 pub fn recap_unregister_3d_player() -> Unit {
   recap_players.clear()
+  recap_poll_slots.clear()
+}
+
+///| Registers a non-dispatching poll hook and real in-flight query for an active async player handle so
+///| paused settle drains completed worker events without queueing a redundant `.Render` or guessing
+///| `in_flight` state on the UI side. Keeping this outside `Recap3dPlayer` preserves the struct shape.
+pub fn recap_register_3d_poll(
+  handle : Int,
+  poll : (Int) -> Recap3dStep,
+  in_flight~ : (Int) -> Bool = fn(_) { false },
+) -> Unit {
+  recap_unregister_3d_poll(handle)
+  recap_poll_slots.push((handle, poll, in_flight))
+}
+
+///| Removes the poll hook paired with `handle`.
+pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
+  let kept : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+  for entry in recap_poll_slots {
+    if entry.0 != handle {
+      kept.push(entry)
+    }
+  }
+  recap_poll_slots.clear()
+  for entry in kept {
+    recap_poll_slots.push(entry)
+  }
+}
+
+///| Whether a production poll hook is currently registered for `handle` (tests).
+pub fn recap_has_3d_poll(handle : Int) -> Bool {
+  for entry in recap_poll_slots {
+    if entry.0 == handle {
+      return true
+    }
+  }
+  false
+}
+
+fn recap_3d_async_hooks(handle : Int) -> Option[((Int) -> Recap3dStep, (Int) -> Bool)] {
+  for entry in recap_poll_slots {
+    if entry.0 == handle {
+      return Some((entry.1, entry.2))
+    }
+  }
+  None
 }
 
 fn recap_3d_player() -> Option[Recap3dPlayer] {
