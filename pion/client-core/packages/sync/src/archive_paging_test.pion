@@ -76,15 +76,16 @@ test "archive paging: reconnects and changes during a read owe one sweep with th
   core.station_stream_opened(addr)
   for _ in 0..<20 { core.archive_changed(addr) }
   archive_tick(rt)
-  archive_test_assert(st.seen.length() == 2, "keep second page in flight")
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "replace only second page")
+  st.answer(200, archive_test_page(None))
   st.answer(200, archive_test_page(None))
   archive_tick(rt)
-  archive_test_assert(st.seen.length() == 3 && st.seen[2].ends_with("page="), "one fresh sweep")
+  archive_test_assert(st.seen.length() == 4 && st.seen[3].ends_with("page="), "one fresh sweep")
   st.answer(200, "{\"rows\":[" + b10a_ar_row("added", 71, "newest", "body", ARCHIVE_TEST_NOW + 1L) + "]}")
   archive_tick(rt)
   let shown = b10a_ar_value(core, 2, "")
   archive_test_assert(shown.contains("newest") && !shown.contains("removed") && shown.contains("\"total\":1"), "reconcile additions and removals")
-  archive_test_assert(st.seen.length() == 3, "finished")
+  archive_test_assert(st.seen.length() == 4, "finished")
 }
 
 test "archive paging: a malformed cursor backs off confirmations but reopening retries immediately" {
@@ -154,4 +155,124 @@ test "archive paging: flush diagnostics contain only aggregate archive counters"
     let report = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
     archive_test_assert(report.contains("core.flush") && report.contains("stillfail.archive.pages") == (topic == "archive") && report.contains("stillfail.archive.rows_bucket") == (topic == "archive") && !report.contains(OPS_WS), "archive telemetry scope: " + report)
   }
+}
+
+fn archive_second(rt : effect::Runtime, st : HeldStation, name : String) -> ClientCore {
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, name)
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", false))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 2, "waiting on page two")
+  core
+}
+
+test "archive generation: a late page cannot put a restored chat back" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-late")
+  let addr = OPS_WS + "/st1"
+  ao_put(core.db, addr, "restored", Some(ARCHIVE_TEST_NOW - 60L), 60.0, 61, "restored")
+  prb_exec(core.db, "DELETE FROM chat WHERE id = 'restored' AND archived = 1")
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("restored", 61, "old", "body", ARCHIVE_TEST_NOW - 60L) + "]}")
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'restored'") == "[]", "late reply cannot undo restore")
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "same range")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", true))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4, "complete after one reconciliation")
+}
+
+test "archive generation: reconnect wakes a retry on the same page" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-wake")
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  core.station_stream_opened(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "retry now at page two")
+}
+
+test "archive generation: reconnect bypasses transport failure cooldown" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-reconnect")
+  for delay in [2000, 4000, 8000, 16000, 32000, 0] {
+    st.fail("offline")
+    let _ = rt.run_ready()
+    rt.advance(delay)
+    let _ = rt.run_ready()
+  }
+  let n = st.seen.length()
+  core.station_stream_opened(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == n + 1, "reconnect restarts stopped read")
+}
+
+test "archive generation: a change after authorization moves during retry can finish" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-gen")
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(OPS_WS)
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  core.archive_changed(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() > 2, "retry with new authorization")
+  for _ in 0..<3 {
+    if st.next < st.held.length() { st.answer(200, archive_test_page(None)); archive_tick(rt) }
+  }
+  archive_test_assert(match core.archives.get(OPS_WS + "/st1") { Some(s) => s.current; None => false }, "finished")
+}
+
+test "archive generation: a dropped request restarts while a forgotten slot stays gone" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-drop")
+  let addr = OPS_WS + "/st1"
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  let n = st.held.length()
+  let gen = core.station_gen(addr).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  for _ in st.next..<n { st.answer(200, archive_test_page(None)) }
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == n && core.archives.contains(addr), "wait while the gate is closed")
+  let _ = core.confirm_station_auth_key(OPS_WS, "chats:" + addr, gen, 2L)
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == n + 1, "gate reopens")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(!core.archives.contains(addr) && st.seen.length() == n + 1, "forgotten")
+}
+
+test "archive generation: sixty page changes replace one request each without extra refresh rounds" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-many")
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  let before = core.view_refresh.round
+  for i in 0..<60 {
+    let p = st.seen[i * 2]
+    core.archive_changed(OPS_WS + "/st1")
+    archive_tick(rt)
+    archive_test_assert(st.seen.length() == i * 2 + 2 && st.seen[i * 2 + 1] == p, "replace same cursor")
+    st.answer(200, "{}")
+    st.answer(200, archive_batch(i * 50, "same", i == 59))
+    archive_tick(rt)
+  }
+  for i in 0..<60 {
+    st.answer(200, archive_batch(i * 50, "same", i == 59))
+    archive_tick(rt)
+  }
+  archive_test_assert(st.seen.length() == 180 && core.view_refresh.round - before <= 61, "two reads per page and one reconciliation")
 }

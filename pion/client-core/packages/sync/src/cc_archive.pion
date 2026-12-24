@@ -13,7 +13,18 @@ enum ArchiveDemand {
   Whole
 }
 
+// Only the committed prefix survives replacement. Keep no reference from this state back to the slot.
+struct ArchivePosition {
+  cursor : String
+  seen : Map[String, Bool]
+  cursors : Map[String, Bool]
+  ord : Option[Double]
+  upper : Option[Int64]
+}
+
 struct ArchiveSlot {
+  mut position : Option[ArchivePosition]
+  mut retry : Option[effect::Fiber[Unit]]
   mut dirty : Bool
   mut blocked_until : Int64
   mut failures : Int
@@ -94,6 +105,10 @@ fn ClientCore::archive_demand(self : ClientCore, st : String, opening : Option[p
 fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
   self.sweep += 1
   self.reading = false
+  self.position = None
+  let retry = self.retry
+  self.retry = None
+  match retry { Some(f) => f.interrupt(); None => () }
   let req = self.request
   self.request = None
   match req { Some(r) => r.cancel(); None => () }
@@ -172,7 +187,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   let slot = match self.archives.get(st) {
     Some(found) => found
     None => {
-      let fresh = ArchiveSlot::{ dirty: false, blocked_until: 0L, failures: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
+      let fresh = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 0, reading: false, current: false, floor: None, failure: None, request: None }
       self.archives.set(st, fresh)
       fresh
     }
@@ -218,12 +233,31 @@ fn ClientCore::archive_changed(self : ClientCore, st : String, reconnect : Bool 
       if self.client_reporting() != Some(false) {
         if reconnect { counts.reconnect += 1 } else { counts.writes += 1 }
       }
-      // Finish the range already in flight. One fresh sweep then covers changes above its cursor.
+      // Retire the page before cancelling its transport, which can call back synchronously.
+      // A fresh sweep at the end covers changes above the retained cursor.
       slot.current = false
       slot.floor = None
       if slot.reading {
-        slot.dirty = true
-        return
+        let position = slot.position
+        slot.cancel()
+        self.archive_waiting.remove(st)
+        self.archive_slot_token.remove(st)
+        self.archive_slots.forget(st)
+        self.archive_pump()
+        if !self.station_read_open(st) || self.archive_demand(st) is ArchiveDemand::Hidden { return }
+        match position {
+          Some(p) => {
+            slot.dirty = true
+            slot.reading = true
+            let read = ArchiveRead::{
+              station: st, sweep: slot.sweep, gen: self.station_gen(st), slot, seen: p.seen,
+              cursors: p.cursors, ord: p.ord, upper: p.upper,
+            }
+            self.archive_next(read, p.cursor, 0)
+            return
+          }
+          None => ()
+        }
       }
     }
     None => ()
@@ -261,14 +295,22 @@ fn ClientCore::archive_stopped(self : ClientCore, r : ArchiveRead, why : Option[
   r.slot.request = None
   r.slot.failure = why
   if why == Some("bad_response") && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.bad += 1 }
-  let slot = r.slot
-  let wait = 2000 << slot.failures
-  if slot.failures < 5 { slot.failures += 1 }
-  slot.blocked_until = self.rt.now() + wait.to_int64()
-  // timer: a confirmation or write during the cooldown owes one retry while still shown.
-  self.rt.after(wait, fn() -> Unit {
-    if slot.sweep == r.sweep && slot.dirty { self.archive_tune(r.station) }
-  })
+  r.slot.position = None
+  if why == Some("bad_response") {
+    let slot = r.slot
+    let wait = 2000 << slot.failures
+    if slot.failures < 5 { slot.failures += 1 }
+    slot.blocked_until = self.rt.now() + wait.to_int64()
+    // timer: a confirmation or write during the cooldown owes one retry while still shown.
+    let sweep = r.sweep
+    let station = r.station
+    self.rt.after(wait, fn() -> Unit {
+      if slot.sweep == sweep && slot.dirty { self.archive_tune(station) }
+    })
+  } else {
+    r.slot.blocked_until = 0L
+    r.slot.failures = 0
+  }
   self.archive_refresh(r.station, false)
 }
 
@@ -289,6 +331,8 @@ fn archive_cursor_time(cursor : String) -> Option[Int64] {
 }
 
 fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String, attempt : Int) -> Unit {
+  if !self.archive_stands(r) { return }
+  r.slot.position = Some(ArchivePosition::{ cursor, seen: r.seen, cursors: r.cursors, ord: r.ord, upper: r.upper })
   let sy = match self.station_sync(r.station) {
     Some(s) => s
     None => {
@@ -346,6 +390,8 @@ fn ClientCore::archive_next(self : ClientCore, r : ArchiveRead, cursor : String,
           release_slot()
           if r.slot.sweep == r.sweep {
             r.slot.cancel()
+            // A revoked gate waits for its next confirmation. A forgotten slot was cancelled first.
+            if self.archives.contains(r.station) { self.archive_tune(r.station) }
           }
           tk(effect::Exit::Succeeded(()))
         },
@@ -375,15 +421,16 @@ fn ClientCore::archive_retry(self : ClientCore, r : ArchiveRead, cursor : String
   }
   let mut wait = 2000
   for _i in 0..<attempt { wait *= 2 }
-  let _ = self.rt.fork_quiet_named("archive retry:" + r.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  r.slot.retry = Some(self.rt.fork_quiet_named("archive retry:" + r.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: retry a transient failure of a shown archive page.
     effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
       if self.archive_stands(r) {
+        r.slot.retry = None
         match ex { effect::Exit::Succeeded(_) => self.archive_next(r, cursor, attempt + 1); _ => () }
       }
       k(ex)
     })
-  })
+  }))
 }
 
 fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : String, attempt : Int, got : StationGot) -> Unit {
@@ -487,6 +534,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     r.slot.failures = 0
     r.slot.blocked_until = 0L
     r.slot.reading = false
+    r.slot.position = None
     if r.slot.dirty {
       r.slot.current = false
       r.slot.floor = None
