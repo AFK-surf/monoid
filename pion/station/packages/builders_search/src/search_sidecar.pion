@@ -2348,6 +2348,36 @@ fn wal_absent_or_empty(db_path : String) -> Bool {
   }
 }
 
+/// Snapshot of committed `meta` watermarks and CRC read atomically from `sidecar_db`.
+pub struct SidecarMetaSnapshot {
+  pub meta_crc : String
+  pub ready : Bool
+  pub has_last_rowid : Bool
+  pub last_rowid : Int64
+  pub last_att_rev : Int64
+  pub non_append_epoch : Int64
+  pub main_schema_version : String
+}
+
+/// Reads the current committed `meta` snapshot (verifying `meta_crc` and format version).
+pub fn read_sidecar_meta_snapshot(sidecar_db : sql_db::Db) -> Result[SidecarMetaSnapshot, String] {
+  let raw_meta = meta_get_all(sidecar_db)?
+  let meta = parse_sidecar_meta(raw_meta)?
+  let ep = match parse_signed_i64(meta.non_append_epoch) {
+    Some(v) if v >= 1L => v
+    _ => return Err("corrupt_meta")
+  }
+  Ok(SidecarMetaSnapshot::{
+    meta_crc: compute_meta_crc(meta).to_string(),
+    ready: meta.ready,
+    has_last_rowid: meta.has_last_rowid,
+    last_rowid: meta.last_rowid,
+    last_att_rev: meta.last_att_rev,
+    non_append_epoch: ep,
+    main_schema_version: meta.main_schema_version,
+  })
+}
+
 /// Reads the current committed `meta_crc` string from `sidecar_db`.
 pub fn read_sidecar_meta_crc(sidecar_db : sql_db::Db) -> Result[String, String] {
   let raw_meta = meta_get_all(sidecar_db)?
@@ -2935,6 +2965,168 @@ fn SidecarIndexBuilder::mark_ready_empty(
   }
 }
 
+let SIDECAR_PREFETCH_WINDOW : Int = 4096
+
+fn posting_prefetch_bucket(rem : Int) -> Int {
+  if rem <= 8 {
+    8
+  } else if rem <= 16 {
+    16
+  } else if rem <= 32 {
+    32
+  } else if rem <= 64 {
+    64
+  } else {
+    128
+  }
+}
+
+fn build_posting_prefetch_sql(k : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT gram, data FROM postings WHERE chunk = ?1 AND gram IN (")
+  for i in 0..<k {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("?")
+    sb.write_string((i + 2).to_string())
+  }
+  sb.write_string(")")
+  sb.to_string()
+}
+
+fn prefetch_postings_window(
+  tx : sql_db::Db,
+  posting_keys : Array[Int64],
+  postings_batch : Map[Int64, Array[Int]],
+  win_start : Int,
+  win_end : Int,
+  existing_map : Map[Int64, Bytes],
+) -> Result[Int, TxAbort] {
+  let chunk_groups : Map[Int64, Array[Int]] = Map::new()
+  let chunk_order : Array[Int64] = []
+  for i in win_start..<win_end {
+    let pk = posting_keys[i]
+    if postings_batch.get(pk).is_none() { continue }
+    let gram = unpack_gram(pk)
+    let chunk = unpack_chunk(pk)
+    match chunk_groups.get(chunk) {
+      Some(gs) => gs.push(gram)
+      None => {
+        chunk_groups.set(chunk, [gram])
+        chunk_order.push(chunk)
+      }
+    }
+  }
+  let mut selects = 0
+  for ci in 0..<chunk_order.length() {
+    let chunk = chunk_order[ci]
+    let grams = match chunk_groups.get(chunk) {
+      Some(gs) => gs
+      None => continue
+    }
+    let total = grams.length()
+    let mut pos = 0
+    while pos < total {
+      let rem = total - pos
+      let k = posting_prefetch_bucket(rem)
+      let take = if rem < k { rem } else { k }
+      let args : Array[sql_db::SqlArg] = [sql_db::SqlArg::I64(chunk)]
+      for j in 0..<take {
+        args.push(sql_db::SqlArg::I64(grams[pos + j].to_int64()))
+      }
+      // Sentinel `-1L` can never match a packed 24-bit unsigned gram (`0..0xFFFFFF`).
+      for _ in take..<k {
+        args.push(sql_db::SqlArg::I64(-1L))
+      }
+      selects = selects + 1
+      match tx.each_row_args(
+        build_posting_prefetch_sql(k),
+        args,
+        fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0).to_int()
+          existing_map.set(pack_gram_chunk(g, chunk), cur.blob(1))
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Err(e.message))
+      }
+      pos = pos + take
+    }
+  }
+  Ok(selects)
+}
+
+struct PostingWriteRow {
+  gram : Int64
+  chunk : Int64
+  data : Bytes
+}
+
+fn posting_write_batch_size(rem : Int) -> Int {
+  if rem >= 64 {
+    64
+  } else if rem >= 32 {
+    32
+  } else if rem >= 16 {
+    16
+  } else if rem >= 8 {
+    8
+  } else if rem >= 4 {
+    4
+  } else if rem >= 2 {
+    2
+  } else {
+    1
+  }
+}
+
+fn build_posting_write_sql(n : Int, upsert : Bool) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("INSERT INTO postings(gram, chunk, data) VALUES ")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    let b = i * 3 + 1
+    sb.write_string("(?")
+    sb.write_string(b.to_string())
+    sb.write_string(",?")
+    sb.write_string((b + 1).to_string())
+    sb.write_string(",?")
+    sb.write_string((b + 2).to_string())
+    sb.write_string(")")
+  }
+  if upsert {
+    sb.write_string(" ON CONFLICT(gram, chunk) DO UPDATE SET data = excluded.data")
+  }
+  sb.to_string()
+}
+
+fn flush_posting_writes(
+  tx : sql_db::Db,
+  rows : Array[PostingWriteRow],
+  upsert : Bool,
+) -> Result[Int, TxAbort] {
+  let total = rows.length()
+  let mut pos = 0
+  let mut stmts = 0
+  while pos < total {
+    let take = posting_write_batch_size(total - pos)
+    let args : Array[sql_db::SqlArg] = []
+    for j in 0..<take {
+      let r = rows[pos + j]
+      args.push(sql_db::SqlArg::I64(r.gram))
+      args.push(sql_db::SqlArg::I64(r.chunk))
+      args.push(sql_db::SqlArg::Blob(r.data))
+    }
+    stmts = stmts + 1
+    match tx.run_args(build_posting_write_sql(take, upsert), args) {
+      Ok(_) => ()
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    pos = pos + take
+  }
+  rows.clear()
+  Ok(stmts)
+}
+
 fn commit_sidecar_state_tx(
   tx : sql_db::Db,
   cur_meta : SidecarMeta,
@@ -3014,7 +3206,18 @@ fn commit_sidecar_state_tx(
     }
   })
   let empty_postings = cur_meta.postings_count == 0L
+  let existing_map : Map[Int64, Bytes] = Map::new()
+  let pending_inserts : Array[PostingWriteRow] = []
+  let pending_updates : Array[PostingWriteRow] = []
+  let mut win_end = 0
   for i in 0..<posting_keys.length() {
+    if !empty_postings && i >= win_end {
+      existing_map.clear()
+      let next_end = i + SIDECAR_PREFETCH_WINDOW
+      win_end = if next_end < posting_keys.length() { next_end } else { posting_keys.length() }
+      let s = prefetch_postings_window(tx, posting_keys, postings_batch, i, win_end, existing_map)?
+      tx_selects = tx_selects + s
+    }
     let pk = posting_keys[i]
     let gram = unpack_gram(pk)
     let chunk = unpack_chunk(pk)
@@ -3024,20 +3227,7 @@ fn commit_sidecar_state_tx(
     }
     sort_ints(locals_raw)
     let locals = dedupe_sorted_ints(locals_raw)
-    let mut existing : Option[Bytes] = None
-    if !empty_postings {
-      tx_selects = tx_selects + 1
-      match tx.each_row_args(
-        "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
-        [sql_db::SqlArg::I64(gram.to_int64()), sql_db::SqlArg::I64(chunk)],
-        fn(cur : sql_db::RowCursor) -> Unit {
-          existing = Some(cur.blob(0))
-        },
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(TxAbort::Err(e.message))
-      }
-    }
+    let existing : Option[Bytes] = if empty_postings { None } else { existing_map.get(pk) }
     let base_bid = chunk << SIDECAR_CHUNK_SHIFT
     match existing {
       None => {
@@ -3061,18 +3251,10 @@ fn commit_sidecar_state_tx(
           continue
         }
         let (encoded, crc) = posting_encode(gram, chunk, allowed_locals)
-        match tx.run_args(
-          "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
-          [
-            sql_db::SqlArg::I64(gram.to_int64()),
-            sql_db::SqlArg::I64(chunk),
-            sql_db::SqlArg::Blob(encoded),
-          ],
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(TxAbort::Err(e.message))
+        pending_inserts.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: encoded })
+        if pending_inserts.length() >= 64 {
+          tx_inserts = tx_inserts + flush_posting_writes(tx, pending_inserts, false)?
         }
-        tx_inserts = tx_inserts + 1
         postings_count = postings_count + 1L
         postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, crc)
       }
@@ -3110,23 +3292,21 @@ fn commit_sidecar_state_tx(
         match merged {
           None => ()
           Some((new_blob, _newly_added, old_crc, new_crc)) => {
-            match tx.run_args(
-              "UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3",
-              [
-                sql_db::SqlArg::Blob(new_blob),
-                sql_db::SqlArg::I64(gram.to_int64()),
-                sql_db::SqlArg::I64(chunk),
-              ],
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(TxAbort::Err(e.message))
+            pending_updates.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: new_blob })
+            if pending_updates.length() >= 64 {
+              tx_updates = tx_updates + flush_posting_writes(tx, pending_updates, true)?
             }
-            tx_updates = tx_updates + 1
             postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
           }
         }
       }
     }
+  }
+  if pending_inserts.length() > 0 {
+    tx_inserts = tx_inserts + flush_posting_writes(tx, pending_inserts, false)?
+  }
+  if pending_updates.length() > 0 {
+    tx_updates = tx_updates + flush_posting_writes(tx, pending_updates, true)?
   }
 
   // 4. Persist final `unindexed` / exact `gram_count` using guarded UPDATE (never REPLACE)
