@@ -842,22 +842,10 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         }
         continue
       }
-      if turn.cancel_at < 0L { turn.cancel_at = now_turn }
       codex_interrupt(io.write, state, turn, on_log~, now_ms~)?
-      if now_turn - turn.cancel_at >= 5000L {
-        let _ = state.loaded.remove(key)
-        match gave_up {
-          Some((err, kind)) if !stopping => {
-            on_log(codex_diag_format_ended(state.profile, turn, "failed", now_turn))
-            // (it may still be at work there)
-            state.waits.strays.set(turn.thread_id, turn.turn_id)
-            codex_finish(state, turn, Some(err), fail_kind=kind)
-          }
-          _ => {
-            on_log(codex_diag_format_ended(state.profile, turn, "aborted", now_turn))
-            codex_finish(state, turn, Some("agent stopped"))
-          }
-        }
+      if codex_unconfirmed(clock, turn, stopping, now_turn) {
+        on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
+        codex_leave(state, turn, if stopping { None } else { gave_up })
         if state.turns.length() == 0 { return Err("Codex did not acknowledge cancellation") }
       }
     }

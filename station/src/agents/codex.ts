@@ -141,10 +141,13 @@ type Sink = (notice: Notice) => void;
 //   never the words), a refused login after `AUTH_RETRIES` or `RETRY_MS`, a lost connection only after `RETRY_MS`, any
 //   output between starting it anew. Codex retries a lost connection several times in a row before it is back, and by
 //   default without end. The time is looked at as a further error comes: with none, it is connected and its model thinks.
-// - Nothing heard for `SILENT_MS` with no command, tool, reasoning item or compaction under way: ended `silent`, as an ACP
-//   turn (acp.ts). Codex says `item/started` as its model begins to think; what comes before its first item counts.
-// A turn given up on is interrupted. One not heard to end (`Host` `strays`) leaves its thread unused, interrupted once its
-// id comes. With no other turn on it, the app-server is replaced (`CodexDriver.unanswered`).
+// - Nothing heard for `SILENT_MS` with no item under way: ended `silent`, as an ACP turn (acp.ts). Any item is one but what
+//   its model or a person says, of a type not known here too (parse_codex `is_step`). Codex says `item/started` as its
+//   model begins to think; what comes before its first item counts.
+// A turn given up on is interrupted, and has `ANSWER_MS` to end. One not heard to (`Host` `strays`) leaves its thread
+// unused, interrupted once its id comes. With no other turn on it the app-server is ended (`CodexDriver.unanswered`), and
+// with it that turn, so the station goes on as its failure says (another account, a retry). Kept for the turns beside it,
+// that turn may be at work still: `unanswered`, whatever it was given up on for, so nothing goes on by itself beside it.
 const ANSWER_MS = 120_000;
 const RETRY_MS = 120_000;
 const AUTH_RETRIES = 5;
@@ -1977,13 +1980,8 @@ export class CodexSession implements AgentSession {
   private silence: Wait | null = null;
   private leaving: Wait | null = null;
   private gaveUp: TurnOutcome | null = null;
-  /// Its reasoning items under way, and the tools Codex runs itself, which end whatever becomes of the model's stream;
-  /// `lost`: what was under way as that stream was, told by it alone (its reasoning, a search of its provider's), so
-  /// with no end to come. Whether it compacts.
-  private readonly thinking = new Set<string>();
-  private readonly tools = new Set<string>();
-  private lost = new Set<string>();
-  private compacting = false;
+  /// Its items under way, and whether each is told by its model's stream alone, so gets no end once that is lost.
+  private readonly under = new Map<string, boolean>();
   /// Taken up from another station: what it has under way is not known until its model speaks, so its thread is asked first.
   private followed = false;
   /// Refused logins in a row and since when, a lost connection since when (`Patience.now`).
@@ -2010,9 +2008,15 @@ export class CodexSession implements AgentSession {
     this.silence = this.driver.patience.wait(SILENT_MS, () => this.silent(), () => this.underWay());
   }
 
-  /// Whether it runs something, thinks or compacts: silent for as long as that takes. (Its words are no such step.)
+  /// Whether it has something under way: silent for as long as that takes.
   private underWay(): boolean {
-    return this.compacting || this.live.open.some((id) => !this.lost.has(id) && (this.thinking.has(id) || !(this.live.model ?? []).includes(id)));
+    return this.under.size > 0;
+  }
+
+  /// What its model's stream told is over: that stream was lost, or another item begun (Codex may leave the one before,
+  /// its reasoning as a person says more, with no end of its own).
+  private streamedOver() {
+    for (const [id, streamed] of this.under) if (streamed) this.under.delete(id);
   }
 
   /// Its turn is over here, or no longer this session's to wait on.
@@ -2021,10 +2025,8 @@ export class CodexSession implements AgentSession {
     this.leaving?.stop();
     this.silence = this.leaving = this.gaveUp = this.authSince = this.netSince = null;
     this.authRetries = 0;
-    this.thinking.clear();
-    this.tools.clear();
-    this.lost.clear();
-    this.compacting = this.followed = false;
+    this.under.clear();
+    this.followed = false;
   }
 
   /// Nothing was heard of its turn for `SILENT_MS`, nothing known to be under way.
@@ -2058,14 +2060,14 @@ export class CodexSession implements AgentSession {
   /// Its turn not heard to end: it ends here with `outcome`, and its thread takes no other while that one may be at work.
   private leave(outcome: TurnOutcome) {
     this.host.stray(this.threadId, this.state.turnId);
+    if (outcome.kind === "failed" && [...this.host.turns].some((thread) => thread !== this.threadId)) outcome = { kind: "failed", reason: "other", message: outcome.message, unanswered: true };
+    this.gaveUp = null;
     this.close("codex did not confirm that its turn stopped", outcome);
     this.driver.unanswered(this.host);
   }
 
   /// An error Codex retries by itself, by how long it may.
   private retrying(info: unknown, said: string) {
-    // (Codex waits for the tools it runs before it tries again)
-    this.lost = new Set(this.live.open.filter((id) => !this.tools.has(id)));
     const why = retryReason(info, said);
     const now = this.driver.patience.now();
     if (why === "limit") this.giveUp({ kind: "failed", reason: "rate_limit", message: said || "Codex usage limit reached" });
@@ -2078,15 +2080,12 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  /// A live step of its turn: what is under way, and that its model or a tool gets on.
+  /// A live step of its turn: its model or a tool gets on.
   private step(e: Json) {
     if (e?.kind !== "start" && e?.kind !== "delta" && e?.kind !== "end") return;
     this.authRetries = 0;
     this.authSince = this.netSince = null;
     if (e.kind === "start" && e.step !== "tool") this.followed = false;
-    if (e.kind === "start" && e.step === "thinking") this.thinking.add(e.id);
-    else if (e.kind === "start" && e.step === "tool" && e.tool !== "web_search") this.tools.add(e.id);
-    else if (e.kind === "end") for (const ids of [this.thinking, this.tools, this.lost]) ids.delete(e.id);
   }
 
   private turnDiagFields() {
@@ -2204,7 +2203,8 @@ export class CodexSession implements AgentSession {
         }
         return;
       }
-      this.silence?.again();
+      // (an error Codex retries is no sign of life)
+      if (notice.events.some((e) => e?.type !== "streamLost")) this.silence?.again();
       const given = (event: Json) => this.events((notice.routed ? { ...event, routed: true } : event) as RuntimeEvent);
       for (const e of notice.events) {
         const at = typeof e?.from === "number" && typeof e?.to === "number" ? { from: e.from as number, to: e.to as number } : null;
@@ -2238,11 +2238,16 @@ export class CodexSession implements AgentSession {
               }
             }
           }
-        } else if (e?.type === "compacting") {
-          // (here alone: none of its live steps says it)
-          this.compacting = true;
+        } else if (e?.type === "streamLost") {
+          // (told among the events, not as the error's line is heard, which comes before the items begun ahead of it.
+          // Codex waits for the tools it runs before it tries again)
+          this.streamedOver();
+        } else if (e?.type === "item") {
+          // (for its silence alone: what people see of it, its live steps say)
+          if (e.open) this.streamedOver();
+          if (e.open && e.by !== "said") this.under.set(e.id, e.by === "model");
+          else this.under.delete(e.id);
         } else {
-          if (e?.type === "compacted") this.compacting = false;
           if (this.turnDiag !== null) {
             const now = this.now();
             this.turnDiag.lastEventAt = now;

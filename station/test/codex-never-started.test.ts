@@ -63,7 +63,8 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
   if (msg.method === how.quiet && nth === 1 && ++times >= (how.from ?? 1)) return void kept.push(answer);
   if (msg.method !== "turn/steer") return answer();
   const asked = JSON.parse(p.input[0].text);
-  for (const n of asked.say ?? []) say({ method: n.method, params: { threadId: p.threadId, turnId: p.expectedTurnId, ...n.params } });
+  // (in one write: read at once, as from an app-server that says much, or a station slow to read)
+  fs.writeSync(1, (asked.say ?? []).map((n) => JSON.stringify({ method: n.method, params: { threadId: p.threadId, turnId: p.expectedTurnId, ...n.params } }) + "\\n").join(""));
   if (asked.answer) for (const late of kept.splice(0)) late();
   answer();
 });
@@ -250,25 +251,36 @@ test("silent: a turn nothing is heard of ends after 15 minutes, interrupted firs
   assert.ok(outcome?.kind === "failed" && outcome.silent && outcome.reason === "network", JSON.stringify(outcome));
 });
 
-for (const type of ["commandExecution", "reasoning", "contextCompaction"]) test(`silent: not while a ${type} is under way, counted anew once it is over`, async () => {
+for (const type of ["commandExecution", "reasoning", "contextCompaction", "collabAgentToolCall", "notKnownHere"]) test(`silent: not while a ${type} is under way, counted anew once it is over`, async () => {
   const r = rig();
   const session = await r.begun("chat:a");
   await r.says(session, { say: [item(type, "it")] });
   await r.pass(60 * MINUTE);
   assert.equal(r.interrupted(), false);
   await r.says(session, { say: [item(type, "it", true)] });
+  const shown = r.events.some((e) => e.type === "live" && e.event.kind === "start");
+  assert.deepEqual([shown, r.events.some((e) => (e.type as string) === "item")], [["commandExecution", "reasoning"].includes(type), false], "no new step for people to see");
   await r.pass(14 * MINUTE);
   assert.equal(r.interrupted(), false);
   await r.pass(2 * MINUTE);
   await r.asked("turn/interrupt");
 });
 
-for (const type of ["reasoning", "webSearch", "commandExecution"]) test(`silent: a ${type} under way as its model's stream was lost`, async () => {
+const streamed = ["reasoning", "webSearch", "imageGeneration", "plan"];
+for (const type of [...streamed, "commandExecution", "mcpToolCall", "collabAgentToolCall", "notKnownHere"]) test(`silent: a ${type} under way as its model's stream was lost`, async () => {
   const r = rig();
   const session = await r.begun("chat:a");
   await r.says(session, { say: [item(type, "it"), retrying("other")] });
   await r.pass(16 * MINUTE);
-  if (type === "commandExecution") return assert.equal(r.interrupted(), false, "Codex runs it itself: its end comes");
+  if (!streamed.includes(type)) return assert.equal(r.interrupted(), false, "Codex runs it itself: its end comes");
+  await r.asked("turn/interrupt");
+});
+
+test("silent: reasoning cut short by a person's words is over as they begin", async () => {
+  const r = rig();
+  const session = await r.begun("chat:a");
+  await r.says(session, { say: [item("reasoning", "it"), item("userMessage", "u")] });
+  await r.pass(16 * MINUTE);
   await r.asked("turn/interrupt");
 });
 
@@ -323,6 +335,24 @@ test("retrying: a spent account ends the turn at the first error, by its code al
   assert.deepEqual(r.outcome(), { kind: "failed", reason: "rate_limit", message: "You've hit your usage limit." });
 });
 
+for (const beside of [true, false]) test(`retrying: a spent account's turn that does not confirm its stop, ${beside ? "a turn beside it" : "alone there"}`, async () => {
+  const r = rig({ quiet: "turn/interrupt" });
+  const heard: RuntimeEvent[] = [];
+  if (beside) await (await r.open("chat:b", {}, heard)).prompt("hi");
+  const session = await r.begun("chat:a");
+  await r.says(session, { say: [item("commandExecution", "it"), retrying("usageLimitExceeded", "You've hit your usage limit.")] });
+  await r.asked("turn/interrupt");
+  await r.pass(110 * SECOND);
+  assert.equal(r.outcome(), undefined, "it has 120 s to");
+  await r.pass(20 * SECOND, () => r.outcome() !== undefined);
+  // (kept for the turn beside it, it may be at work still: nothing goes on by itself; else it ends with its app-server)
+  const message = "You've hit your usage limit.";
+  assert.deepEqual(r.outcome(), beside ? { kind: "failed", reason: "other", message, unanswered: true } : { kind: "failed", reason: "rate_limit", message });
+  assert.equal(r.outcome(heard), undefined);
+  await r.open("chat:c");
+  assert.equal(r.starts(), beside ? 1 : 2);
+});
+
 test("retrying: a lost connection by time alone, any output starting it anew", async () => {
   const r = rig();
   const session = await r.begun("chat:a");
@@ -362,15 +392,16 @@ for (const by of ["count", "time"]) test(`retrying: a refused login by ${by}`, a
   assert.deepEqual(r.outcome(), { kind: "failed", reason: "auth", message: "401 Unauthorized" });
 });
 
-test("never started: the chat is told to look first, and what it said is not given again", async () => {
+test("never started: the chat is told to look first, and what it said is not given again, here or on another account", async () => {
   const r = new Rig();
+  r.edit((raw) => raw.profiles.push({ id: "cx2", runtime: "codex", home: "homes/cx2" }));
   try {
     const m = message({ text: "start task" });
     await r.accept(m, "gpt");
     await settle();
     const prompts = () => r.codex.sessions.flatMap((s) => s.prompts);
     assert.equal(prompts().length, 1);
-    r.codex.last().end({ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true });
+    r.codex.last().end({ kind: "failed", reason: "other", message: "You've hit your usage limit.", unanswered: true });
     await r.quiet();
     assert.equal(prompts().length, 1);
     const thread = r.thread(m.channel, m.threadTs).id;

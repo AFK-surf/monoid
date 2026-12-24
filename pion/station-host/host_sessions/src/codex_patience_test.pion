@@ -105,6 +105,10 @@ fn cp_threads() -> (String, String) -> String {
   }
 }
 
+fn cp_answers(said : (String, String) -> String) -> (String, String, base_codec::Json) -> String {
+  fn(method : String, id : String, _ : base_codec::Json) -> String { said(method, id) }
+}
+
 fn cp_item(method : String, thread : String, turn : String, kind : String, id : String) -> String {
   "{\"method\":\"" + method + "\",\"params\":{\"threadId\":\"" + thread + "\",\"turnId\":\"" + turn + "\",\"item\":{\"type\":\"" + kind + "\",\"id\":\"" + id + "\"}}}"
 }
@@ -204,6 +208,62 @@ test "patience: no compaction while its last turn may be at work, the session le
   debug_assert(said.contains("暂无上下文") && !said.contains("Codex"), "said in the person's words: " + said)
 }
 
+test "patience: a stop not confirmed leaves its thread too: what is said next goes to a new one" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut held = ""
+  let (first, _, _) = cx_make_turn("", "chat:a", "a-1", "", "{}", user_line("hi"), false, rig.sessions)
+  debug_assert(rig.box.send(first), "given")
+  let _ = cp_run(rig, 60, fn(method : String, id : String, _ : base_codec::Json) -> String {
+    if method == "turn/start" && held == "" { held = id; return "" }
+    base(method, id)
+  }, fn(n : Int) -> Unit {
+    // (another chat at work on the same app-server, so it is kept)
+    if n == 5 { rig.give("chat:b", "b-1", "") }
+    if n == 20 { host_runtime::cancel(first.stop) }
+    if n == 24 { debug_assert(rig.end_of("a-1").is_none(), "it has 5 s to stop") }
+    if n == 30 {
+      debug_assert(rig.end_of("a-1") is Some(("agent stopped", _)), "ended as stopped")
+      debug_assert(rig.state.waits.strays.contains("thr-1"), "its thread is left")
+      rig.give("chat:a", "a-2", "thr-1")
+    }
+    if n == 40 {
+      rig.out.push("{\"id\":" + held + ",\"result\":{\"turn\":{\"id\":\"late\"}}}")
+      rig.out.push("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"late\"}}}")
+    }
+  })
+  let on : Array[String] = []
+  for t in rig.asks("turn/start") { on.push(field(t.1, "threadId")) }
+  debug_assert(on == ["thr-1", "thr-2", "thr-3"], "no second turn on its thread: " + on.join(","))
+  let cut = rig.asks("turn/interrupt")
+  debug_assert(cut.length() == 1 && field(cut[0].1, "threadId") == "thr-1" && field(cut[0].1, "turnId") == "late", "the late turn is interrupted")
+  let next = rig.state.turns["chat:a"]
+  debug_assert(next.request.input.turn == "a-2" && next.thread_id == "thr-3" && next.turn_id != "late", "and is not the new turn's")
+}
+
+test "patience: given up on and not confirmed, nothing goes on by itself while its app-server is kept" (w : World) {
+  station_sys::set_world(w)
+  for beside in [true, false] {
+    let rig = cp_rig()
+    rig.give("chat:a", "a-1", "")
+    let result = cp_run(rig, 300, cp_answers(cp_threads()), fn(n : Int) -> Unit {
+      if n == 5 && beside { rig.give("chat:b", "b-1", "") }
+      if n == 10 {
+        let id = rig.asks("turn/start")[0].0
+        rig.out.push("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"turn-" + id + "\",\"willRetry\":true,\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}")
+      }
+      if n == 125 { debug_assert(rig.asks("turn/interrupt").length() == 1 && rig.end_of("a-1").is_none(), "it has 120 s to stop") }
+    })
+    if beside {
+      debug_assert(rig.end_of("a-1") is Some(("You've hit your usage limit.", Unanswered)), "left for a person")
+      debug_assert(result.is_ok() && rig.end_of("b-1").is_none() && rig.state.waits.strays.contains("thr-1"), "the turn beside it goes on")
+    } else {
+      debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && result.is_err(), "its app-server is ended with it: gone on with on another account")
+    }
+  }
+}
+
 test "patience: a turn that never answers alone on its app-server has it replaced" (w : World) {
   station_sys::set_world(w)
   let rig = cp_rig()
@@ -254,7 +314,7 @@ test "patience: only the code of a spent account ends a turn at once" (w : World
     if n == 10 { rig.out.push(cp_error("\"usageLimitExceeded\"", "You've hit your usage limit.")) }
   })
   debug_assert(rig.asks("turn/interrupt").length() == 1, "interrupted at the first one")
-  debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && rig.ms < 30_000L, "ended soon after")
+  debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && rig.ms >= 130_000L && rig.ms < 140_000L, "ended once it had 120 s to confirm, at " + rig.ms.to_string())
   debug_assert(result.is_err(), "an app-server that does not confirm it is let go")
 }
 
@@ -277,7 +337,7 @@ test "patience: a lost connection is waited on by time, output starting it anew"
   let none = cp_rig()
   none.give("chat:a", "a-1", "")
   let _ = cp_run(none, 1000, answer, fn(n : Int) -> Unit { if n > 5 && n % 40 == 0 { none.out.push(cp_error(lost, "stream disconnected")) } })
-  debug_assert(none.end_of("a-1") is Some((_, Network)) && none.ms > 160_000L && none.ms < 180_000L, "after 120 s without any, at " + none.ms.to_string())
+  debug_assert(none.end_of("a-1") is Some((_, Network)) && none.ms > 280_000L && none.ms < 300_000L, "after 120 s without any, and 120 s to confirm, at " + none.ms.to_string())
 }
 
 test "patience: a refused login ends after five retries" (w : World) {
@@ -326,7 +386,7 @@ test "patience: a loop slow at every step still reaches its limits" (w : World) 
 test "patience: what is under way is not silence; nothing under way for 15 min is" (w : World) {
   station_sys::set_world(w)
   let answer = fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }
-  for kind in ["reasoning", "contextCompaction", "mcpToolCall", "collabAgentToolCall"] {
+  for kind in ["reasoning", "contextCompaction", "mcpToolCall", "collabAgentToolCall", "notKnownHere"] {
     let rig = cp_rig()
     rig.give("chat:a", "a-1", "")
     let _ = cp_run(rig, 5000, answer, fn(n : Int) -> Unit {
@@ -337,15 +397,24 @@ test "patience: what is under way is not silence; nothing under way for 15 min i
     debug_assert(rig.end_of("a-1") is Some((_, Silent)), "silence after " + kind + " ends it")
     debug_assert(rig.logs.join("|").contains("stage=model"), "the log names the step")
   }
+  // reasoning a person's words cut short gets no end of its own: they begin, and it is over
+  let cut = cp_rig()
+  cut.give("chat:a", "a-1", "")
+  let _ = cp_run(cut, 2000, answer, fn(n : Int) -> Unit {
+    if n == 10 { cut.out.push(cp_item("item/started", "thr", "t1", "reasoning", "r1")) }
+    if n == 20 { cut.out.push(cp_item("item/started", "thr", "t1", "userMessage", "u1")) }
+  })
+  debug_assert(cut.end_of("a-1") is Some((_, Silent)), "reasoning cut short is not under way")
   // what the model's stream alone tells gets no end once it is lost: not under way for ever, as a tool of Codex's is
-  for kind in ["reasoning", "webSearch", "plan", "commandExecution"] {
+  let streamed = ["reasoning", "webSearch", "imageGeneration", "plan"]
+  for kind in ["reasoning", "webSearch", "imageGeneration", "plan", "commandExecution", "mcpToolCall", "collabAgentToolCall", "notKnownHere"] {
     let lost = cp_rig()
     lost.give("chat:a", "a-1", "")
     let _ = cp_run(lost, 2000, answer, fn(n : Int) -> Unit {
       if n == 10 { lost.out.push(cp_item("item/started", "thr", "t1", kind, "r1")) }
       if n == 20 { lost.out.push(cp_error("\"other\"", "stream lost")) }
     })
-    debug_assert((lost.end_of("a-1") is Some((_, Silent))) == (kind != "commandExecution"), kind + " under way as its stream was lost")
+    debug_assert((lost.end_of("a-1") is Some((_, Silent))) == streamed.contains(kind), kind + " under way as its stream was lost")
   }
 }
 
@@ -430,7 +499,7 @@ test "patience: a session not open in time is started again three times, then le
     run.opening = opening
     if held { run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" }) }
     owner.active.set(key, run)
-    actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(if kind is Silent { CODEX_HEARD_NOTHING } else if kind is Unanswered { CODEX_NO_ANSWER } else { CODEX_START_SLOW }), dir, now + at, mono + at, fail_kind=kind)
+    actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(if kind is Silent { CODEX_HEARD_NOTHING } else if kind is Unanswered { "You've hit your usage limit." } else { CODEX_START_SLOW }), dir, now + at, mono + at, fail_kind=kind)
   }
   fo_seed_session(db, "s1", "codex", "a", 0, "NULL", "gpt-5")
   let mut at : Int64 = 0L
@@ -449,7 +518,8 @@ test "patience: a session not open in time is started again three times, then le
   debug_assert(!fails("s1", "t4", at, TurnFailKind::OpenTimeout, true, true), "then left for a person")
   debug_assert(cp_notices(db, "s1", "station.notice.openTimedOut") >= 1, "who is told to reply")
 
-  // unanswered or silent: ended, said, nothing given again
+  // unanswered (whatever it was given up on for: its words would have it go on on `b`) or silent: ended, said, nothing
+  // given again
   for left in [("s3", TurnFailKind::Unanswered, "station.notice.startUnanswered"), ("s4", TurnFailKind::Silent, "station.notice.network")] {
     let (key, kind, code) = left
     fo_seed_session(db, key, "codex", "a", 0, "NULL", "gpt-5")

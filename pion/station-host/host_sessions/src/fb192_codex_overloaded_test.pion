@@ -6,7 +6,7 @@
 // 2. Codex overload abort threshold (>= 5 retries or >= 120s without output):
 //    - triggers `turn/interrupt`, stops steering new `inbox` messages into the stuck turn;
 //    - finishes with `TurnFailKind::Overloaded` (never `"agent stopped"`) both on interrupted
-//      `turn/completed` and on 5s interrupt timeout;
+//      `turn/completed` and once the interrupt went 120s unconfirmed;
 //    - explicit user cancel (`turn.request.stop`) still finishes as `"agent stopped"`.
 // 3. `handle_turn_ended_failover_with` for `TurnFailKind::Overloaded`:
 //    - 1st -> 15s `schedule_overloaded_wait` (releases slot, not spent, no account switch);
@@ -156,7 +156,7 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
         host_runtime::cancel(acc_stop)
         return Ok(Idle)
       }
-      if mode == "duration_120s_timeout_5s" {
+      if mode == "duration_120s_unconfirmed" {
         if step == 4 {
           now = 2000L
           return Ok(Out("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":true,\"error\":{\"message\":\"at capacity\",\"codexErrorInfo\":\"serverOverloaded\"}}}\n".to_bytes()))
@@ -172,9 +172,9 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
           let _ = inbox.send(user_line("do not swallow me"))
           return Ok(Idle)
         }
-        if step == 7 {
-          // Advance 5000ms with no turn/completed -> 5s fallback ends turn as Overloaded.
-          now = 127000L
+        if step <= 31 {
+          // 125 s more with no turn/completed: ended as Overloaded, its app-server with it.
+          now = now + 5000L
           return Ok(Idle)
         }
         host_runtime::cancel(acc_stop)
@@ -202,7 +202,7 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
   (writes, fb192_drain_requests(sessions))
 }
 
-test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on interrupt or 5s timeout" (w : World) {
+test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on interrupt or 120s unconfirmed" (w : World) {
   station_sys::set_world(w)
   // 1) 5 retries -> interrupt, no turn/steer, turn/completed interrupted -> TurnFailKind::Overloaded
   {
@@ -226,9 +226,9 @@ test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on 
     }
     debug_assert(overload_notices == 1 && ended_ok, "1 notice + Overloaded end")
   }
-  // 2) 120s elapsed without new error frame + 5s interrupt timeout -> Overloaded end
+  // 2) 120s elapsed without new error frame + 120s with the interrupt unconfirmed -> Overloaded end
   {
-    let (writes, reqs) = fb192_run_loop_case("duration_120s_timeout_5s")
+    let (writes, reqs) = fb192_run_loop_case("duration_120s_unconfirmed")
     let mut saw_interrupt = false
     let mut saw_steer = false
     for line in writes {
@@ -242,11 +242,11 @@ test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on 
       match r {
         Request::OverloadNotice(_, _) => overload_notices = overload_notices + 1
         Request::Ended(_, _, Some(why), TurnFailKind::Overloaded) if why != "agent stopped" => ended_ok = true
-        Request::Ended(_, _, why, _) => panic("unexpected 5s timeout end: " + why.unwrap_or("none"))
+        Request::Ended(_, _, why, _) => panic("unexpected unconfirmed end: " + why.unwrap_or("none"))
         _ => ()
       }
     }
-    debug_assert(overload_notices == 1 && ended_ok, "45s notice once + 120s/5s Overloaded end")
+    debug_assert(overload_notices == 1 && ended_ok, "45s notice once + 120s/120s Overloaded end")
   }
   // 3) User cancel still wins and reports "agent stopped"
   {

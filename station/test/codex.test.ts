@@ -574,6 +574,9 @@ describe("the Codex driver", { concurrency: true }, () => {
       const msg = JSON.parse(line);
       if (typeof msg.method === "string" && msg.id === undefined && msg.params?.threadId === session.id()) want.push(...codexEvents(live, msg.method, msg.params));
     }
+    // (items begun and over, and a stream lost, are its driver's own, for how long the turn may be silent: a session is
+    // told none)
+    want.splice(0, want.length, ...want.filter((e) => e.type !== "item" && e.type !== "streamLost"));
     // (a turn's start told once, where none was asked for: the one after "again")
     const told = (all: Json[]) => {
       const out: Json[] = [];
