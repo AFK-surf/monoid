@@ -38,8 +38,9 @@ RUNTIME_LIBS = ["libcmt", "libcpmt", "libvcruntime", "libucrt", "oldnames", "uui
 # check-native-host.sh's: a library named here and not linked costs its read alone.
 SYSTEM_LIBS = [
     "advapi32", "bcrypt", "crypt32", "d2d1", "d3d11", "d3dcompiler", "dwmapi", "dwrite", "dxgi", "gdi32", "kernel32",
-    "mfplat", "mfreadwrite", "mfuuid", "ntdll", "ole32", "oleaut32", "runtimeobject", "shell32", "shlwapi", "taskschd",
-    "uiautomationcore", "user32", "userenv", "webauthn", "windowscodecs", "winhttp", "ws2_32", "xinput",
+    "mfplat", "mfreadwrite", "mfuuid", "ncrypt", "ntdll", "ole32", "oleaut32", "runtimeobject", "secur32", "shell32",
+    "shlwapi", "taskschd", "uiautomationcore", "user32", "userenv", "webauthn", "windowscodecs", "winhttp", "ws2_32",
+    "xinput",
 ]
 
 

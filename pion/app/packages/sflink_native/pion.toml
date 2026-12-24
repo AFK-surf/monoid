@@ -50,4 +50,5 @@ cc_flags = ["-O2", "-fPIC"]
 [link.windows]
 c_sources = ["native/sflink_data_dir.c"]
 cc_flags = ["-O2", "-D_CRT_SECURE_NO_WARNINGS"]
-libs = ["kernel32"]
+# (secur32: the Schannel calls of the TLS that link_transport connects with)
+libs = ["kernel32", "secur32"]

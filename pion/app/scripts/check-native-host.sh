@@ -387,7 +387,7 @@ if rc != 0:
         -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
         -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
         -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
-        -Wl,/STACK:16777216 -Wl,/OPT:NOICF
+        -lncrypt -lsecur32 -Wl,/STACK:16777216 -Wl,/OPT:NOICF
     fi
     # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
     llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
