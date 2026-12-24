@@ -4284,8 +4284,10 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   const sparseMatch = buildScript.match(/cat <<'SPARSE'\n([\s\S]*?)\nSPARSE/);
   assert.ok(sparseMatch, "build-git-pack-seed.sh SPARSE heredoc present");
   const td = mkdtempSync(join(tmpdir(), "pack-seed-rules-"));
+  // Strip GIT_* so running under .githooks (pre-commit/pre-push) never targets the caller's repo.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
   try {
-    execFileSync("git", ["-C", td, "init", "-q"]);
+    execFileSync("git", ["-C", td, "init", "-q"], { env: gitEnv });
     const expectedIn = [
       "station/src/a.ts",
       "station/test/b.test.ts",
@@ -4300,14 +4302,18 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
       mkdirSync(dirname(join(td, rel)), { recursive: true });
       writeFileSync(join(td, rel), "x");
     }
-    execFileSync("git", ["-C", td, "add", "."]);
-    execFileSync("git", ["-C", td, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
-    execFileSync("git", ["-C", td, "config", "core.sparseCheckout", "true"]);
+    execFileSync("git", ["-C", td, "add", "."], { env: gitEnv });
+    execFileSync(
+      "git",
+      ["-C", td, "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"],
+      { env: gitEnv },
+    );
+    execFileSync("git", ["-C", td, "config", "core.sparseCheckout", "true"], { env: gitEnv });
     writeFileSync(
       join(td, ".git/info/sparse-checkout"),
       `${readerCheckout.env?.INPUT_SPARSE_CHECKOUT ?? ""}\n${sparseMatch[1]}\n`,
     );
-    execFileSync("git", ["-C", td, "read-tree", "-mu", "HEAD"]);
+    execFileSync("git", ["-C", td, "read-tree", "-mu", "HEAD"], { env: gitEnv });
     for (const rel of expectedIn) {
       assert.equal(existsSync(join(td, rel)), true, `pack-seed rules must include ${rel}`);
     }
