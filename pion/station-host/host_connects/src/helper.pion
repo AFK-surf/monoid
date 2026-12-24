@@ -242,7 +242,7 @@ fn install_helper_bundle_fs(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(helper_only_bundle(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
+    return Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -267,7 +267,7 @@ fn install_helper_bundle_fs(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(helper_only_bundle(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
+  Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
 }
 
 /// Copies the release's helper `.app` bundle into `dir` unless the installed copy matches all code/signature files.
@@ -289,7 +289,7 @@ fn install_helper_bundle(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(helper_only_bundle(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
+    return Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: false, had_existing: true }))
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -315,7 +315,7 @@ fn install_helper_bundle(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(helper_only_bundle(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
+  Ok(helper_beside_others(dir, HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest }))
 }
 
 fn helper_parse_reply(raw : String) -> Result[base_codec::Json, HelperRefusal] {
@@ -682,7 +682,13 @@ fn DesktopHelper::ensure_with_launcher(
       let _ = helper_wait_lock_free(w, stop, self.data + "/helper/helper.lock", 2000L)
       true
     },
-    fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] { self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace) },
+    fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
+      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace)?
+      for other in helper_drop_others(self.data + "/helper", bundle) {
+        host_upkeep::station_log_warn(w, "helper", "another product's Helper not taken away", [("app", base_codec::json_str(other))])
+      }
+      Ok(())
+    },
     wanted=drive_base_name(bundle),
   )
 }

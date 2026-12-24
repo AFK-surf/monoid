@@ -166,7 +166,7 @@ export class Desktop implements ScreenSource {
     const optimistic = fresh && (synthetic || (cached !== null && cached.capture && cached.control));
     if (!optimistic) {
       await this.refresh(true);
-      if (!synthetic && this.#status === null) throw (await this.#grants?.signedOut()) ? new ScreenRefused(503, "station.permissions.signedOut") : new ScreenRefused(503, "station.permissions.silent", { app: "still.fail Helper" });
+      if (!synthetic && this.#status === null) throw (await this.#grants?.signedOut()) ? new ScreenRefused(503, "station.permissions.signedOut") : new ScreenRefused(503, "station.permissions.silent", { app: helperName() });
       if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
       if (!synthetic && this.#status?.capture !== true) throw this.#refused();
     }

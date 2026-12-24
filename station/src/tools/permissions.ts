@@ -54,7 +54,7 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
     {
       ...PERMISSIONS,
       run: async (session, args) => {
-        if (grants === null) return "This station is not a Mac with still.fail Helper: there is nothing to grant here.";
+        if (grants === null) return "This station is not a Mac with the Helper app: there is nothing to grant here.";
         const asked = args.request;
         if (asked === undefined || asked === "") {
           await grants.refresh(true);

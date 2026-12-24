@@ -1,4 +1,4 @@
-// Which product's Helper this station runs (Node: station/src/helper/app.ts `helperName`, `helperApp`, `onlyBundle`).
+// Which product's Helper this station runs (Node: station/src/helper/app.ts `helperName`, `helperApp`, `otherBundles`).
 
 import "host_upkeep"
 import "station_common"
@@ -18,15 +18,30 @@ fn DesktopHelper::bundle(self : DesktopHelper, w : World) -> String {
   self.source
 }
 
-/// `installed` with the Helper's apps of any other name in `dir` taken away (the other product's, from before the station
-/// changed cloud): one of them running is the old one, as a replaced copy is.
-fn helper_only_bundle(dir : String, installed : HelperInstallResult) -> HelperInstallResult {
-  let keep = drive_base_name(installed.path)
-  let mut others = false
-  for name in read_dir_names(dir).unwrap_or([]) {
-    if name == keep || !name.ends_with(".app") || stat_nofollow(dir + "/" + name + HELPER_PROGRAM).is_err() { continue }
-    helper_rm_tree(dir + "/" + name)
-    others = true
+/// The other products' Helpers in `dir` beside `path`, from before the station changed cloud. No other name is ever looked
+/// at: what a person keeps there is theirs.
+fn helper_other_bundles(dir : String, path : String) -> Array[String] {
+  let found : Array[String] = []
+  let keep = drive_base_name(path)
+  let products = [station_ops::stillfail_product()]
+  for p in station_ops::branded_products() { products.push(p.product) }
+  for product in products {
+    let name = helper_name(product) + ".app"
+    if name != keep && stat_nofollow(dir + "/" + name).is_ok() { found.push(dir + "/" + name) }
   }
-  if others { HelperInstallResult::{ path: installed.path, replaced: true, had_existing: true } } else { installed }
+  found
+}
+
+/// `installed`, as a replaced copy where another product's Helper is still there: its process may be the one running.
+/// It is taken away only once the new one is up (`helper_drop_others`), so a station that ends in between leaves it for
+/// the next one to see.
+fn helper_beside_others(dir : String, installed : HelperInstallResult) -> HelperInstallResult {
+  if helper_other_bundles(dir, installed.path).length() == 0 { return installed }
+  HelperInstallResult::{ path: installed.path, replaced: true, had_existing: true }
+}
+
+/// The other products' Helpers taken away, `path`'s being up. Those that could not be.
+fn helper_drop_others(dir : String, path : String) -> Array[String] {
+  for other in helper_other_bundles(dir, path) { helper_rm_tree(other) }
+  helper_other_bundles(dir, path)
 }

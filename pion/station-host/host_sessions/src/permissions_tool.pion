@@ -29,7 +29,7 @@ fn Remoting::member_permission(self : Remoting, pool : WaitPool, owner : TurnOwn
 fn Remoting::agent_permission(self : Remoting, pool : WaitPool, owner : TurnOwner, workspace : Option[String], id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   let helper = match self.desktop_helper {
     Some(h) => h
-    None => return Some(text_result("This station is not a Mac with still.fail Helper: there is nothing to grant here.",false))
+    None => return Some(text_result("This station is not a Mac with the Helper app: there is nothing to grant here.",false))
   }
   let link = match screen_pages_for_workspace(self.data, workspace, host_shim::wall_ms().to_double() / 1000.0) {
     Some((origin, ws, station)) => origin + "/w/" + ws + "/s/" + station + "/screen/desktop"

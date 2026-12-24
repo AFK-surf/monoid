@@ -14,6 +14,7 @@ it must say, fails the part):
 - The designated requirement (`-d -r-`, stdout): one line, equal.
 - The entitlements (`-d --entitlements - --xml`, stdout): parsed, equal (none here, as shipped).
 - `--verify --strict --deep` on both sides.
+The Helper is there once a product: monoid's here is compared with the beta's still.fail one, all but its duo-hid.
 Not compared, as they differ by design: the CDHash, the CodeDirectory's size and page count (rcodesign hashes 4 KB
 pages, codesign 16 KB), the signature's size and time.
 The Helper's seal (Contents/_CodeSignature/CodeResources): its rules and rules2, and every file it seals with all it
@@ -34,13 +35,15 @@ import tempfile
 
 TEAM = 'D9AAN3VJK8'
 AUTHORITY = f'Developer ID Application: AFK AI, Inc. ({TEAM})'
-# (one a product, monoid Helper.app beside it: the same app signed the same way, so the shipped beta's, which an older
-# one may lack, is not compared)
 HELPER = 'station/still.fail Helper.app'
+# The same app under the other product's name: macOS keeps a Mac's grants by its designated requirement, so it is held
+# to the beta's still.fail one, which every beta has (an older one lacks this).
+OTHER = 'station/monoid Helper.app'
 DUO = f'{HELPER}/Contents/Resources/stillfail-duo-hid'
+PROGRAMS = ['Contents/MacOS/agent-desktop', 'Contents/MacOS/agent-desktop-macos-helper']
 PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner', 'station/mesh.node',
          'rescue/stillfail-rescue', 'station/stillfail-station-pion', 'station/stillfail-cli',
-         f'{HELPER}/Contents/MacOS/agent-desktop', f'{HELPER}/Contents/MacOS/agent-desktop-macos-helper', HELPER]
+         *(f'{HELPER}/{p}' for p in PROGRAMS), HELPER]
 FIELDS = ('Identifier', 'Format', 'Hash type', 'Hash choices', 'Authority', 'TeamIdentifier', 'Info.plist', 'Runtime',
           'Sealed Resources', 'Internal requirements count')
 
@@ -131,11 +134,11 @@ def compiled(text):
         return Path(f'{d}/r').read_bytes().hex()
 
 
-def seal(root):
+def seal(root, helper=HELPER):
     """The Helper's seal without its files' hashes: its rules, and each file it seals with all it says of it but its
     hashes (a nested Mach-O's requirement, compiled)."""
     try:
-        with open(root / HELPER / 'Contents/_CodeSignature/CodeResources', 'rb') as f:
+        with open(root / helper / 'Contents/_CodeSignature/CodeResources', 'rb') as f:
             plist = plistlib.load(f)
     except (OSError, plistlib.InvalidFileException) as e:
         raise Unread(f'its CodeResources: {e}')
@@ -156,18 +159,21 @@ def main(new, shipped, control=False):
     bad, afk_chain = [], None
     print('| part | -dvvv fields | certificate chain | requirement | entitlements | verify, new / beta |')
     print('|---|---|---|---|---|---|')
-    for part in PARTS:
-        name = part.split('/')[-1]
+    pairs = [(part, part) for part in PARTS]
+    if not control:
+        pairs += [(part.replace(HELPER, OTHER), part) for part in PARTS if part.startswith(HELPER)]
+    for part, beta in pairs:
+        name = part.split('/')[-1] if part == beta else part.removeprefix('station/')
         try:
-            fn, fs = fields(new / part), fields(shipped / part)
-            cn, cs = chain(new / part), chain(shipped / part)
-            rn, rs = requirement(new / part), requirement(shipped / part)
-            en, es = entitlements(new / part), entitlements(shipped / part)
+            fn, fs = fields(new / part), fields(shipped / beta)
+            cn, cs = chain(new / part), chain(shipped / beta)
+            rn, rs = requirement(new / part), requirement(shipped / beta)
+            en, es = entitlements(new / part), entitlements(shipped / beta)
         except Unread as e:
             print(f'| `{name}` | UNREAD: {e} | | | | |')
             bad.append(part)
             continue
-        vn, vs = verifies(new / part), verifies(shipped / part)
+        vn, vs = verifies(new / part), verifies(shipped / beta)
         row = ['equal' if fn == fs else 'DIFFERS: ' + ' '.join(sorted(set(fn) ^ set(fs))),
                'equal, AFK' if cn == cs and afk(fn, cn) and afk(fs, cs) else 'DIFFERS or not AFK',
                'equal' if rn == rs else 'DIFFERS', 'equal' if en == es else 'DIFFERS',
@@ -178,7 +184,8 @@ def main(new, shipped, control=False):
             afk_chain = cn
         print(f'| `{name}` | ' + ' | '.join(row) + ' |')
     try:
-        seal_ok = bool(seal(new) == seal(shipped) and seal(new)['files2'])
+        seal_ok = bool(seal(new) == seal(shipped) and seal(new)['files2']
+                       and (control or seal(new, OTHER) == seal(shipped)))
         said = 'equal' if seal_ok else 'DIFFERS'
     except Unread as e:
         seal_ok, said = False, f'UNREAD: {e}'

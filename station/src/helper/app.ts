@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { Clock, Duration, Effect } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { productName } from "../ops/i18n.ts";
+import { PRODUCTS, STILLFAIL } from "../../../client/i18n/brand.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 
@@ -277,8 +278,7 @@ export async function install(app: string, dir: string): Promise<{ path: string;
         }
       }));
   if (!same.includes(false)) {
-    const others = await onlyBundle(dir, path);
-    return { path, replaced: others, hadExisting: existing.exists };
+    return { path, replaced: (await otherBundles(dir, path)).length > 0, hadExisting: existing.exists };
   }
   await mkdir(dir, { recursive: true });
   const staging = join(dir, `.staging-${randomBytes(4).toString("hex")}`);
@@ -290,20 +290,16 @@ export async function install(app: string, dir: string): Promise<{ path: string;
   await rename(path, old).catch((error) => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
   await rename(staging, path);
   await rm(old, { recursive: true, force: true });
-  const others = await onlyBundle(dir, path);
-  return { path, replaced: true, hadExisting: existing.exists || others };
+  return { path, replaced: true, hadExisting: existing.exists || (await otherBundles(dir, path)).length > 0 };
 }
 
-/// The Helper's apps of any other name than `path`'s in `dir` taken away (the other product's, from before the station
-/// changed cloud): whether there was one, whose process may be the one running.
-async function onlyBundle(dir: string, path: string): Promise<boolean> {
-  let others = false;
-  for (const name of await readdir(dir)) {
-    if (name === basename(path) || !name.endsWith(".app") || !(await lstat(join(dir, name, CODE[0]!)).then(() => true, () => false))) continue;
-    await rm(join(dir, name), { recursive: true, force: true });
-    others = true;
-  }
-  return others;
+/// The other products' Helpers in `dir`, from before the station changed cloud: one there means its process may be the
+/// one running. Each is taken away only once `path`'s is up, so a station that ends in between leaves it for the next
+/// one to see. No other name is ever looked at: what a person keeps there is theirs.
+async function otherBundles(dir: string, path: string): Promise<string[]> {
+  const names = [STILLFAIL, ...PRODUCTS.map((p) => p.product)].map((p) => `${p.name} Helper.app`);
+  const there = await Promise.all(names.map((name) => lstat(join(dir, name)).then(() => name !== basename(path), () => false)));
+  return names.filter((_, i) => there[i]).map((name) => join(dir, name));
 }
 
 export class HelperApp {
@@ -518,6 +514,9 @@ export class HelperApp {
     await this.#launch(path, { STILLFAIL_HELPER_SOCKET: this.socket });
     await this.back();
     this.#pendingRestart = false;
+    for (const other of await otherBundles(this.dir, path)) {
+      await rm(other, { recursive: true, force: true }).catch((error) => log.warn("helper", "another product's Helper not taken away", { app: other, error: (error as Error).message }));
+    }
   }
 
   /// Until it answers again (started, or starting itself again for a grant), at most `ms`.
