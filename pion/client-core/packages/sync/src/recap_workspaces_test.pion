@@ -1,0 +1,69 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "cc_station_recap: one account shares a year across workspaces and drops unconfirmed usage" {
+  let rt = effect::Runtime::new_at(None, 1797940800000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "recap-ws")
+  let h = match store::open_account_db(sh.sh, "recap-ws") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let calls_a : Array[(String, String, Array[(String, String)])] = []
+  let calls_b : Array[(String, String, Array[(String, String)])] = []
+  let tr_a = csr_make_transport(calls_a, fn(_, _) {
+    effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: csr_recap_body(42.0, 10.0).to_bytes() })
+  })
+  let tr_b = csr_make_transport(calls_b, fn(_, _) {
+    effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: csr_recap_body(8.0, 2.0).to_bytes() })
+  })
+  let core = ClientCore::new("one", "one/box", rt, h.db, tr_a, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_) { true }, fn() { rt.now() })
+  for ws in ["one", "two", "offline"] {
+    let _ = core.membership.bind_station(ws, ws + "/box")
+    let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"stations\":[{\"id\":\"box\",\"name\":\"Box\",\"online\":true}],\"members\":[]}")
+  }
+  core.register_station_transport("two/box", tr_b, workspace="two")
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"one\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  let v = csr_eval_recap(core, "one")
+  csr_must(!present::cj_true(v, "reading") && present::cj_true(v, "partial"), "missing transport must not block ready stations")
+  csr_must(present::cj_string(v, "costText") == Some("$50.00"), "sum both workspaces")
+  csr_must(present::cj_num(v, "activeDays") == Some(1.0), "count a shared day once")
+  csr_must(calls_a.length() == 1 && calls_b.length() == 1, "fetch each station once")
+  core.refresh_station_recaps_shown("two/box")
+  let _ = rt.run_ready()
+  csr_must(calls_b.length() == 2, "refresh another workspace while shown")
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"two\",\"year\":2026}}")
+  let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  csr_must(present::cj_string(csr_eval_recap(core, "two"), "costText") == Some("$50.00"), "same total from either window")
+  csr_must(calls_a.length() == 1 && calls_b.length() == 2, "a second window shares the live snapshots")
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"one\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(calls_a.length() == 2 && calls_b.length() == 3, "reopen refreshes both workspaces")
+  let t = protocol::Topic::{ name: "usageRecap", params: [("scope", base_codec::json_str("one"))] }
+  let mut follows_link = false
+  for pair in core.link_surface_refresh("two/box") {
+    let (name, only) = pair
+    if name == "usageRecap" && only(t) { follows_link = true }
+  }
+  csr_must(follows_link, "another workspace's link must refresh the recap")
+  let before = core.auth.auth_gen_of(t)
+  let epoch = core.membership.bump_cred_epoch("two")
+  let _ = core.membership.install_pending_auth_confirm("two", core.auth.workspace_auth_gen("two").to_int64() + 1L, epoch)
+  let _ = core.auth.bump_workspace("two")
+  csr_must(core.auth.auth_gen_of(t) > before, "invalidate aggregate on another workspace's boundary")
+  csr_must(present::cj_string(csr_eval_recap(core, "one"), "costText") == Some("$42.00"), "exclude unconfirmed cached usage")
+  core.refresh_station_recaps_shown("two/box")
+  let _ = rt.run_ready()
+  csr_must(calls_b.length() == 3, "do not refresh unconfirmed usage")
+}

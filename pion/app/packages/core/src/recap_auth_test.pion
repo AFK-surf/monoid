@@ -1,0 +1,16 @@
+import "codec"
+import "collections"
+
+test "usageRecap clears the personal total when another workspace changes permissions" {
+  let (c, _) = auth_client()
+  let _ = c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":1}}")
+  let s = c.subscribe("usageRecap", params=collections::ordered_map_from_array([("scope", codec::Json::String("one"))]))
+  let _ = c.receive("{\"id\":1,\"value\":{\"activeDays\":8},\"conn\":1,\"authGen\":1}")
+  if s.value is None { panic("expected a recap") }
+  let _ = c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":2,\"workspace\":\"two\",\"authGen\":2}}")
+  if s.value is Some(_) { panic("old recap survived the workspace boundary") }
+  let _ = c.receive("{\"id\":1,\"value\":{\"activeDays\":8},\"conn\":1,\"authGen\":1}")
+  if s.value is Some(_) { panic("late recap restored the old total") }
+  let _ = c.receive("{\"id\":1,\"value\":{\"activeDays\":3},\"conn\":1,\"authGen\":2}")
+  if s.value is None { panic("expected a fresh recap") }
+}
