@@ -833,15 +833,26 @@ fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn grok_billing_result_in(out : String) -> Option[base_codec::Json] {
+/// Grok Build's answer to request 2 (`_x.ai/billing`) in its output: its result object, or the message of its error.
+fn grok_billing_answer_in(out : String) -> Option[Result[base_codec::Json, String]] {
   for line in out.split("\n") {
     let t = line.trim()
     if t == "" || !t.starts_with("{") { continue }
     match base_codec::json_parse(t) {
       Ok(j) => match prop(j, "id") {
-        Num(n, _) if n == 2.0 => match prop(j, "result") {
-          Obj(rf) => return Some(base_codec::json_obj(rf))
-          _ => ()
+        Num(n, _) if n == 2.0 => {
+          match prop(j, "result") {
+            Obj(rf) => return Some(Ok(base_codec::json_obj(rf)))
+            _ => ()
+          }
+          let e = prop(j, "error")
+          match e {
+            Obj(_) => {
+              let said = field(e, "data").trim()
+              return Some(Err(if said != "" { said } else { field(e, "message").trim() }))
+            }
+            _ => ()
+          }
         }
         _ => ()
       }
@@ -849,6 +860,20 @@ fn grok_billing_result_in(out : String) -> Option[base_codec::Json] {
     }
   }
   None
+}
+
+/// The allowance said by Grok Build's billing answer, or why there is none. It refuses one not signed in to grok.com
+/// ("Authentication required"): the profile is checked again, as a Claude login that is over is.
+fn grok_quota_answer(answer : Result[base_codec::Json, String], words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  match answer {
+    Ok(result) => grok_quota_of(result, words, now)
+    Err(said) if said.contains("Authentication required") || said.contains("authentication required") => {
+      let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
+      fs.push(("signedOut", base_codec::json_bool(true)))
+      base_codec::json_obj(fs)
+    }
+    Err(said) => base_codec::json_obj(make_quota("unavailable", [], Some(if said != "" { said } else { words.tr("station.quota.planUnavailable", []) }), now))
+  }
 }
 
 fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
@@ -863,14 +888,17 @@ fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
   env_map.set("GROK_HOME", grok_home)
   if is_machine { env_map.set("GROK_AUTH_PATH", auth_file) }
   env_map.set("GROK_DISABLE_AUTOUPDATER", "1")
+  env_map.set("GROK_TELEMETRY_ENABLED", "0")
   let unset : Array[String] = []
   match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_map, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
     Ok(_) => ()
     Err(why) => return quota_unanswered(why, now)
   }
-  match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_result_in(out).is_some() })) {
-    Some((_, out, _)) => match grok_billing_result_in(out) {
-      Some(result) => grok_quota_of(result, words, now)
+  // (its input kept open: Grok Build ends at its input's end and drops a billing request still asking grok.com;
+  // 30 s as quota.ts `grokBilling` waits)
+  match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_answer_in(out).is_some() }), deadline_ms=30000L, keep_stdin=true) {
+    Some((_, out, _)) => match grok_billing_answer_in(out) {
+      Some(answer) => grok_quota_answer(answer, words, now)
       None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
     }
     None => quota_unanswered(words.tr("station.quota.unreachable", []), now)

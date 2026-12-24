@@ -1,4 +1,6 @@
+import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "station_sys"
 
 test "machine profiles prefer HOME and use USERPROFILE only on Windows" {
@@ -11,17 +13,61 @@ test "machine profiles prefer HOME and use USERPROFILE only on Windows" {
   debug_assert(machine_home_dir_of("win32", None, None) == "", "missing both")
 }
 
-test "Grok billing accepts only an object result for request 2" {
+test "Grok billing answers with request 2's object result or its error" {
   let noise = "noise\n{invalid}\n{\"id\":1,\"result\":{}}\n"
-  debug_assert(grok_billing_result_in(noise).is_none(), "skip initialization")
-  match grok_billing_result_in(noise + "{\"id\":2,\"result\":{\"plan\":\"pro\"}}\n") {
-    Some(result) => debug_assert(field(result, "plan") == "pro", "extract billing fields")
-    None => debug_assert(false, "missing billing result")
+  debug_assert(grok_billing_answer_in(noise).is_none(), "skip initialization")
+  match grok_billing_answer_in(noise + "{\"id\":2,\"result\":{\"plan\":\"pro\"}}\n") {
+    Some(Ok(result)) => debug_assert(field(result, "plan") == "pro", "extract billing fields")
+    _ => debug_assert(false, "missing billing result")
   }
-  debug_assert(grok_billing_result_in("{\"id\":2.0,\"result\":{}}").is_some(), "numeric id")
-  debug_assert(grok_billing_result_in("{\"id\":2,\"error\":{}}").is_none(), "error")
-  debug_assert(grok_billing_result_in("{\"id\":2,\"result\":[]}").is_none(), "array")
-  debug_assert(grok_billing_result_in("{\"id\":2}").is_none(), "missing result")
+  debug_assert(grok_billing_answer_in("{\"id\":2.0,\"result\":{}}") is Some(Ok(_)), "numeric id")
+  match grok_billing_answer_in("{\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\",\"data\":\"Authentication required to fetch billing data\"}}") {
+    Some(Err(said)) => debug_assert(said == "Authentication required to fetch billing data", "error data")
+    _ => debug_assert(false, "missing billing error")
+  }
+  match grok_billing_answer_in("{\"id\":2,\"error\":{\"message\":\"upstream\"}}") {
+    Some(Err(said)) => debug_assert(said == "upstream", "error message")
+    _ => debug_assert(false, "missing error message")
+  }
+  debug_assert(grok_billing_answer_in("{\"id\":2,\"result\":[]}").is_none(), "array")
+  debug_assert(grok_billing_answer_in("{\"id\":2}").is_none(), "missing result")
+}
+
+test "a Grok billing refusal for want of a grok.com sign-in says the login is over" {
+  let words = host_upkeep::words_for("en")
+  let out = grok_quota_answer(Err("Authentication required to fetch billing data"), words, 1000L)
+  debug_assert(field(out, "state") == "unavailable" && prop(out, "signedOut") is Bool(true), "signed out")
+  debug_assert(field(out, "detail") == words.tr("station.quota.signInExpired", []), "login words")
+  let other = grok_quota_answer(Err("billing: upstream error"), words, 1000L)
+  debug_assert(field(other, "detail") == "billing: upstream error" && !(prop(other, "signedOut") is Bool(true)), "its own words")
+  match base_codec::json_parse("{\"subscription_tier\":\"SuperGrok\",\"config\":{\"creditUsagePercent\":42,\"currentPeriod\":{\"type\":\"MONTHLY\"}}}") {
+    Ok(said) => {
+      let ok = grok_quota_answer(Ok(said), words, 1000L)
+      debug_assert(field(ok, "state") == "ok" && field(ok, "plan") == "SuperGrok", "allowance")
+    }
+    Err(_) => debug_assert(false, "billing json")
+  }
+}
+
+// Grok Build ends at its input's end and drops what it has not answered yet (grok 1.0.116: a slower request than
+// `initialize` sent with it never came back once its input was closed): this one answers 0.3 s after its two
+// requests, and only while its input is open.
+test "a status command kept open gets an answer its input's end would drop" (w : World) {
+  if station_sys::os_name() != "win32" {
+    let argv = ["/bin/sh", "-c", "read a; read b; (sleep 0.3; echo '{\"id\":2,\"result\":{}}') & cat >/dev/null; kill $! 2>/dev/null; wait"]
+    let request = "{\"id\":1}\n{\"id\":2}\n"
+    let answered = fn(out : String, _err : String) -> Bool { grok_billing_answer_in(out).is_some() }
+    let kept = run_status_cmd(w, host_runtime::CancelToken::new(), argv, Map::new(), [], station_sys::tmpdir(), stdin_str=request, stop_when=Some(answered), deadline_ms=20000L, keep_stdin=true)
+    match kept {
+      Some((_, out, _)) => debug_assert(grok_billing_answer_in(out) is Some(Ok(_)), "answered while kept open")
+      None => debug_assert(false, "no answer while kept open")
+    }
+    let closed = run_status_cmd(w, host_runtime::CancelToken::new(), argv, Map::new(), [], station_sys::tmpdir(), stdin_str=request, stop_when=Some(answered), deadline_ms=20000L)
+    match closed {
+      Some((_, out, _)) => debug_assert(grok_billing_answer_in(out).is_none(), "its input's end drops the answer")
+      None => ()
+    }
+  }
 }
 
 test "a status command receives stdin and stops as soon as it echoes the request" (w : World) {
