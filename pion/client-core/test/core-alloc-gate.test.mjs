@@ -44,7 +44,7 @@ const TOPIC_SHAPE = {
   chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
-  history: "HistoryView", agentCard: "AgentCardView", usage: "UsageView", usageWorkload: "UsageWorkloadView",
+  history: "HistoryView", agentCard: "AgentCardView",
   agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",
   longJobs: "LongJobsView", archive: "ArchiveView", search: "SearchView", chatSearch: "ChatSearchView",
   changelog: "ChangelogView", devices: "DevicesView", chatOutline: "ChatOutlineView", live: "Live", jobLog: "JobLogView",
@@ -99,19 +99,6 @@ let dir;
 let bin;
 let pagesFile;
 
-/// A `usageWorkload` value as its contract is now: the TypeScript core also said `reading` and each chart's `midLabel`,
-/// which no page read and this core never says. A value left with them is copied without them as it is shaped.
-function workloadNow(value) {
-  if (!value || typeof value !== "object") return value;
-  const { reading, ...said } = value;
-  for (const chart of ["concurrent", "cpu", "memory"]) {
-    if (!said[chart]) continue;
-    const { midLabel, ...rest } = said[chart];
-    said[chart] = rest;
-  }
-  return said;
-}
-
 /// The corpus's pages: each asked page's first value, then what each of its run's causes made of it, in order.
 export function pagesOf(corpus) {
   const pages = [];
@@ -120,9 +107,7 @@ export function pagesOf(corpus) {
       const first = r.first[name];
       const values = [first && typeof first === "object" && "value" in first ? first.value : first ?? null];
       for (const c of corpus.causes) if (c.run === run && c.after[name]) values.push(c.after[name].value ?? null);
-      // (`usage` asked for its prices answers those alone: `cc_topics_usage.pion`, `UsagePricesView`)
-      const shape = subscribe.topic === "usage" && subscribe.prices === true ? "UsagePricesView" : TOPIC_SHAPE[subscribe.topic] ?? "";
-      pages.push({ topic: subscribe.topic, shape, values: subscribe.topic === "usageWorkload" ? values.map(workloadNow) : values });
+      pages.push({ topic: subscribe.topic, shape: TOPIC_SHAPE[subscribe.topic] ?? "", values });
     }
   }
   return pages;

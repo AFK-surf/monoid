@@ -1057,11 +1057,9 @@ pub fn project_usage_workload(
       agent: agent_milli,
       job: job_milli,
       task: task_milli,
-      peak: single_peak_opt,
       cpu: cpu_opt,
-      cpu_peak: cpu_peak_opt,
       mem: mem_opt,
-      mem_peak: mem_peak_opt,
+      peaks: match single_peak_opt { Some(work) => Some(core_bus::TypedWorkloadPeaks::{ work, cpu: cpu_peak_opt, mem: mem_peak_opt }); None => None },
       st: st_opt.unwrap_or(""),
     })
   }

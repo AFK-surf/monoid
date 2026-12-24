@@ -796,7 +796,6 @@ test "a station's card put up while the settings' core is not said yet: nothing 
     if name == "stations" {
       signals::computed(fn(_) {
         settings::Read::{
-          view: Option::None,
           value: Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Birch")), ("blocked", codec::Json::String("另一处说的它")), ("online", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))]),),
           error: Option::None,
           version: 1,
@@ -868,8 +867,8 @@ test "a station's card on a phone and wide popover while stations has not answer
       signals::computed(fn(_) {
         match phase.get() {
           1 => underlying.get()
-          2 => settings::Read::{ view: Option::None, value: Option::None, error: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("message", codec::Json::String("无法连接 station"))]; collections::ordered_map_from_array(pairs) }))), version: 1 }
-          _ => settings::Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 }
+          2 => settings::Read::{ value: Option::None, error: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("message", codec::Json::String("无法连接 station"))]; collections::ordered_map_from_array(pairs) }))), version: 1 }
+          _ => settings::Read::{ value: Option::None, error: Option::None, version: 0 }
         }
       }, loc="src/sfapp_pages_test/station_peek_test.mbt:804:9-810:11@stillfail")
     } else {
@@ -974,7 +973,7 @@ test "station_peek_node keeps meter row Y stable before and after stationNet arr
         if net_ready.get() {
           underlying.get()
         } else {
-          settings::Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 }
+          settings::Read::{ value: Option::None, error: Option::None, version: 0 }
         }
       }, loc="src/sfapp_pages_test/station_peek_test.pion@stillfail")
     } else {

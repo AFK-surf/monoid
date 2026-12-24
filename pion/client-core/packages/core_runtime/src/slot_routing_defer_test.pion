@@ -165,7 +165,7 @@ test "slot routing defer: a view of a deferred account's workspace waits, and it
     sl_stage(h, "u-c")
     let _ = drain_and_emit(sess)
     sdf_must(sl_held_by(sess, 91) == "u-a" && sl_held_by(sess, 92) == "u-c", "each by its owner's slot: " + sl_held_by(sess, 91) + " " + sl_held_by(sess, 92))
-    // (the last said of each: whole, numbered)
+    // (the last said of each: whole)
     let mut whole = 0
     for f in rtc_frames() {
       match f.kind {
@@ -175,7 +175,7 @@ test "slot routing defer: a view of a deferred account's workspace waits, and it
     }
     let text = emitted_text()
     let said = fn(id : Int) -> Bool { text.contains("\"id\":" + id.to_string() + ",\"value\":{\"title\":") }
-    sdf_must(if typed { whole == 2 && !said(91) && !said(92) } else { whole == 0 && said(91) && said(92) && text.contains("\"ver\":") }, "each told whole: " + whole.to_string() + " " + text)
+    sdf_must(if typed { whole == 2 && !said(91) && !said(92) } else { whole == 0 && said(91) && said(92) && text.contains("\"view\":\"usageWorkload\"") }, "each told whole: " + whole.to_string() + " " + text)
     core_bus::disable()
   }
 }

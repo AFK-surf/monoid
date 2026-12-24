@@ -3272,7 +3272,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
     first_page_ready_by(src, w, wide, fn(n, p) {
       match held(n, p) {
         Some(st) => st
-        Option::None => sfbase::TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: -1, waiting: false }
+        Option::None => sfbase::TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false }
       }
     })
   }, fn(ready) {
@@ -3348,7 +3348,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
               }
             })
           }
-          sfbase::TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: -1, waiting: false }
+          sfbase::TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false }
         }
       }
     }

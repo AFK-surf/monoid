@@ -1,18 +1,10 @@
-// The topics whose value is made as a struct (`core_bus::is_view_topic`): what a subscription is told of one, whole or
-// as what changed of the value it was told last (`core_bus::ViewSaid`), and that as the JSON text of a core that shares
-// no object with its app. One frame says the value's number (`ver`) and a change the number it is of (`base`), last but
-// for the generations, so the app reads both without reading the value and never puts a change to another value.
+// The topics whose value is made as a struct (`core_bus::is_view_topic`): what a subscription is told of one, and that as
+// JSON text for an app that shares no object with this core.
 
 import "base_codec"
 import "core_bus"
 
-/// `view` as a topic's maker answers it: whole, given its number as it is said (`next_view`).
-pub fn view_of(view : core_bus::TypedView) -> core_bus::ViewSaid {
-  core_bus::ViewSaid::{ view, ver: 0L, change: None }
-}
-
-/// `now` told to `sub`, which was told last of it what it holds: what changed, whole where it holds none of now's
-/// generations, or nothing where it shows the same.
+/// `now` told to `sub`: whole, nothing where it shows what `sub` was told last under these generations.
 fn Slice1Router::next_view(self : Slice1Router, sub : ActiveSub, now : core_bus::TypedView) -> Option[CoreEvent] {
   let (ag, vg) = self.gens(sub.topic)
   let asked = sub.asked
@@ -21,51 +13,27 @@ fn Slice1Router::next_view(self : Slice1Router, sub : ActiveSub, now : core_bus:
     self.kept.forget(sub.topic)
     return Some(self.first_view(sub, now, None))
   }
-  match (asked, sub.last_view) {
-    (None, Some(was)) => {
-      let said = view_said(was, now, keyed=sub.keyed)
-      if said is Some(s) {
-        sub.last_view = said
-        return Some(CoreEvent::View(sub.id, s))
-      }
-      None
-    }
-    (Some((have, _)), _) => Some(self.first_view(sub, now, have))
-    (None, None) => Some(self.first_view(sub, now, None))
+  match asked {
+    Some((have, _)) => Some(self.first_view(sub, now, have))
+    None => if core_bus::same_view(sub.last_view, Some(now)) { None } else { Some(self.first_view(sub, now, None)) }
   }
 }
 
-/// `now` as the first `sub` is told: beside the value kept under `have`, else whole.
+/// `now` as the first `sub` is told: `same` where it is what was kept under `have`.
 fn Slice1Router::first_view(self : Slice1Router, sub : ActiveSub, now : core_bus::TypedView, have : Option[String]) -> CoreEvent {
   self.note_sent(sub, None)
-  let kept = self.kept.take_view(sub.topic, have, sub.auth_gen, sub.vault_gen)
-  let said = match kept {
-    Some(k) => view_said(k, now, keyed=sub.keyed)
-    None => Some(core_bus::ViewSaid::{ view: now, ver: core_bus::view_ver_next(), change: None })
-  }
-  sub.last_view = if said is None { kept } else { said }
-  match said {
-    Some(s) => CoreEvent::View(sub.id, s)
-    None => CoreEvent::Same(sub.id)
-  }
-}
-
-/// `now` as it is said after `was`, what did not change the very objects of `was`, and without what changed of it where
-/// none is asked for (not `keyed`); none where it shows the same.
-fn view_said(was : core_bus::ViewSaid, now : core_bus::TypedView, keyed : Bool = true) -> Option[core_bus::ViewSaid] {
-  match core_bus::view_change(was.view, now) {
-    Some(c) => {
-      let change = if keyed { Some((was.ver, c)) } else { None }
-      Some(core_bus::ViewSaid::{ view: core_bus::view_apply(was.view, c), ver: core_bus::view_ver_next(), change })
-    }
-    None => None
+  sub.last_view = Some(now)
+  if core_bus::same_view(self.kept.take_view(sub.topic, have, sub.auth_gen, sub.vault_gen), Some(now)) {
+    CoreEvent::Same(sub.id)
+  } else {
+    CoreEvent::View(sub.id, now)
   }
 }
 
 /// What `sub`, let go of, was told last, kept to be asked with again: its token, none where it was told nothing.
 fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg : Int64) -> Option[String] {
   match (sub.last_view, sub.last_value) {
-    (Some(s), _) => self.kept.remember_view(sub.topic, s, ag, vg)
+    (Some(v), _) => Some(self.kept.remember_view(sub.topic, v, ag, vg))
     (None, Some(v)) => Some(self.kept.remember(sub.topic, v, ag, vg, sub.kept_token))
     (None, None) => None
   }
@@ -76,23 +44,12 @@ fn ActiveSub::holds(self : ActiveSub) -> Bool {
   self.last_value.is_some() || self.last_view.is_some()
 }
 
-/// `said` as the JSON text of subscription `id`'s frame: `{id, value, ver, …}`, or `{id, change, ver, base, …}` where
-/// that frame is within `core_bus::VIEW_CHANGE_MOST` and smaller than the value's.
-fn encode_view(id : Int64, said : core_bus::ViewSaid, gen : Option[WireOutGen]) -> String {
-  let whole = view_frame(id, "value", core_bus::view_text(said.view), said.ver, None, gen)
-  if said.change is Some((base, c)) {
-    let text = view_frame(id, "change", core_bus::view_change_text(c), said.ver, Some(base), gen)
-    // (a String's length is its bytes)
-    if text.length() <= core_bus::VIEW_CHANGE_MOST && text.length() < whole.length() { return text }
-  }
-  whole
-}
-
-/// The frame saying `body`, a view's value or change as its text, under `key`: the numbers after it, last.
-fn view_frame(id : Int64, key : String, body : String, ver : Int64, base : Option[Int64], gen : Option[WireOutGen]) -> String {
-  let tail : Array[(String, base_codec::Json)] = [("ver", base_codec::json_int64(ver))]
-  if base is Some(b) { tail.push(("base", base_codec::json_int64(b))) }
+/// `view` as the text of subscription `id`'s frame: `{id, value, view, …}`, its topic (`view`) after it, so the app finds
+/// the value's text without reading it.
+fn encode_view(id : Int64, view : core_bus::TypedView, gen : Option[WireOutGen]) -> String {
+  let (name, text) = core_bus::view_text(view)
+  let tail = [("view", base_codec::json_str(name))]
   if gen is Some(g) { append_wire_out_gen(tail, g) }
   let end = base_codec::json_stringify(base_codec::json_obj(tail))
-  "{\"id\":" + id.to_string() + ",\"" + key + "\":" + body + "," + end.slice(1, end.length())
+  "{\"id\":" + id.to_string() + ",\"value\":" + text + "," + end.slice(1, end.length())
 }

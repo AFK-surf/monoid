@@ -34,7 +34,7 @@ test "PR-B3c Changelog: parked page never marks changelog.seen and hot-returns w
   }
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
-  let topic_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ view: Option::None, value: Some(changelog_json()), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:65:17-65:122@stillfail")
+  let topic_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(changelog_json()), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:65:17-65:122@stillfail")
   let core : settings::Core = settings::Core::{ ..base_core, topic: fn(name, params) {
     if name == "changelog" {
       topic_c
@@ -96,7 +96,6 @@ test "PR-B3c r3 P1-4: Changelog constructed while covered (Medium Side foregroun
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let topic_c = signals::computed(fn(_) -> settings::Read {
     settings::Read::{
-      view: Option::None,
       value: Some(codec::Json::Object(collections::ordered_map_from_array([("news", codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::String("news-covered-v1"))]))), ("build", codec::Json::Number(Double::from_bits(0x4094540000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("part", codec::Json::String("app")), ("label", codec::Json::String("App")), ("days", codec::Json::Array([]))]))]))]))),
       error: Option::None,
       version: 1,
@@ -207,14 +206,13 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let ws_c = signals::computed(fn(_) -> settings::Read {
-    settings::Read::{ view: Option::None, value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Willow")), ("role", codec::Json::String(role_sig.get()))]))), error: Option::None, version: 1 }
+    settings::Read::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Willow")), ("role", codec::Json::String(role_sig.get()))]))), error: Option::None, version: 1 }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:266:14-268:5@stillfail")
   let stations_c = signals::computed(fn(_) -> settings::Read {
-    settings::Read::{ view: Option::None, value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("online", codec::Json::True)]))])), error: Option::None, version: 1 }
+    settings::Read::{ value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("online", codec::Json::True)]))])), error: Option::None, version: 1 }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:269:20-271:5@stillfail")
   let updates_c = signals::computed(fn(_) -> settings::Read {
     settings::Read::{
-      view: Option::None,
       value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("shownText", codec::Json::String("0.1.1200")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("auto", codec::Json::False), ("earlier", codec::Json::Array([codec::Json::String("0.1.1100")]))]))])),
       error: Option::None,
       version: 1,
@@ -427,7 +425,7 @@ test "PR-B3c Shortcuts: parking during key recording releases global recorder, n
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let prefs_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("keymap", codec::Json::Object(collections::ordered_map_from_array([("changeable", codec::Json::True), ("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("app")), ("name", codec::Json::String("App"))]))])), ("actions", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("action", codec::Json::String("app.test")), ("group", codec::Json::String("app")), ("name", codec::Json::String("Test Action")), ("listed", codec::Json::True), ("typing", codec::Json::String("always")), ("keys", codec::Json::Array([codec::Json::String("Mod+K")])), ("labels", codec::Json::Array([codec::Json::String("⌘K")])), ("text", codec::Json::String("⌘K")), ("changed", codec::Json::False)]))]))])))]))
-  let prefs_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ view: Option::None, value: Some(prefs_json), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:552:17-552:116@stillfail")
+  let prefs_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(prefs_json), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:552:17-552:116@stillfail")
   let core : settings::Core = settings::Core::{ ..base_core, topic: fn(name, params) {
     if name == "prefs" {
       prefs_c

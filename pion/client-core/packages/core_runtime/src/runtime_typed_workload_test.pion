@@ -33,7 +33,7 @@ test "runtime: a workload crosses the bus as the struct it was made as, and as t
   let sess = rtc_session(h, 1)
   let now = [rtw_view("t1")]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
-    if topic.name == "usageWorkload" { Some(protocol::CoreEvent::View(id, protocol::view_of(now[0]))) } else { None }
+    if topic.name == "usageWorkload" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
   })
   let ask = fn() {
     pion_rt_test_emitted_clear()
@@ -56,10 +56,10 @@ test "runtime: a workload crosses the bus as the struct it was made as, and as t
   if rtw_frames("alike") != "" { panic("said again alike") }
   refresh("t2")
   if rtw_frames("changed") != "t2" { panic("changed") }
-  // (no struct taken: what changed of it, in text)
+  // (no struct taken: its text)
   let _ = core_bus::enable(typed=false)
   refresh("t3")
-  if emitted("\"id\":43,\"change\":") != 1 || emitted("\"t3\"") != 1 || emitted("\"base\":") != 1 { panic("typed off: " + emitted_text()) }
+  if emitted("\"id\":43,\"value\":{\"title\":") != 1 || emitted("\"t3\"") != 1 || emitted("\"view\":\"usageWorkload\"") != 1 { panic("typed off: " + emitted_text()) }
   let _ = core_bus::enable(typed=true)
   refresh("t4")
   if rtw_frames("typed on") != "t4" { panic("typed on") }

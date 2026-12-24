@@ -922,8 +922,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
     (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
-    (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => typed_usage_recap_same(x, y)
-    (TypedView::Usage(x), TypedView::Usage(y)) => typed_usage_same(x, y)
+    (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y
+    (TypedView::Usage(x), TypedView::Usage(y)) => x == y
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => typed_ws_records_same(x, y)
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)

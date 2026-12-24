@@ -94,11 +94,7 @@ fn pp_event(t : prop::Tape) -> CoreEvent {
       let token = if prop::bool(t) { Some(prop::utf16_edge_string(t, 3)) } else { None }
       CoreEvent::CodedErr(id, err, code, token)
     }
-    8 => {
-      let was = view_of(rv_view(t.draw(3), 0, t.draw(4)))
-      let now = rv_view(t.draw(3), 0, t.draw(4))
-      CoreEvent::View(id, if prop::bool(t) { was } else { view_said(was, now).unwrap_or(was) })
-    }
+    8 => CoreEvent::View(id, rv_view(t.draw(3), t.draw(4)))
     _ => CoreEvent::Fatal(prop::utf16_edge_string(t, 3))
   }
 }
@@ -138,9 +134,9 @@ fn pp_event_back(ev : CoreEvent) -> Option[prop::PropFailure] {
     CoreEvent::Delta(id, ops, from, kept) => id_is(id) && json_equal(pp_field(j, "delta"), base_codec::json_arr(ops)) &&
     (match from { Some(f) => json_equal(pp_field(j, "from"), base_codec::json_int64(f)); None => base_codec::json_get(j, "from").is_none() }) &&
     (if kept { json_equal(pp_field(j, "kept"), base_codec::json_bool(true)) } else { base_codec::json_get(j, "kept").is_none() })
-    CoreEvent::View(id, said) => id_is(id) && json_equal(pp_field(j, "ver"), base_codec::json_int64(said.ver)) && match said.change {
-      None => pp_text_is(pp_field(j, "value"), core_bus::view_text(said.view))
-      Some((base, c)) => json_equal(pp_field(j, "base"), base_codec::json_int64(base)) && pp_text_is(pp_field(j, "change"), core_bus::view_change_text(c))
+    CoreEvent::View(id, view) => {
+      let (name, text) = core_bus::view_text(view)
+      id_is(id) && json_equal(pp_field(j, "view"), base_codec::json_str(name)) && pp_text_is(pp_field(j, "value"), text)
     }
     CoreEvent::Waiting(id) => id_is(id) && json_equal(pp_field(j, "waiting"), base_codec::json_bool(true))
     CoreEvent::Same(id) => id_is(id) && json_equal(pp_field(j, "same"), base_codec::json_bool(true))

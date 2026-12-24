@@ -114,7 +114,7 @@ fn menu_icons_of(station : codec::Json, org : String, hidden : Option[Array[Stri
   // (another full station online to drain to, and the viewer the workspace's owner, as a drain asks)
   let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
   let others = obj([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Birch")), ("online", codec::Json::True), ("mode", codec::Json::String("full"))])
-  let stations_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ view: Option::None, value: Some(codec::Json::Array([station, others])), error: Option::None, version: 1 } }, loc="src/sfpages/station_menu_wbtest.pion:1@stillfail")
+  let stations_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(codec::Json::Array([station, others])), error: Option::None, version: 1 } }, loc="src/sfpages/station_menu_wbtest.pion:1@stillfail")
   let core = settings::Core::{ ..base, move_on: fn() { true }, topic: fn(name, params) {
     if name == "stations" {
       stations_c

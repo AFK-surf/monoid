@@ -40,7 +40,7 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
       None
     }
     // (a view goes to an app of this process as it is, whole; else as its JSON text, `protocol::encode_view`)
-    protocol::CoreEvent::View(id, said) => if bus_id(id) && core_bus::typed_enabled() { Some(core_bus::CoreFrameKind::Typed(id, said.view)) } else { None }
+    protocol::CoreEvent::View(id, view) => if bus_id(id) && core_bus::typed_enabled() { Some(core_bus::CoreFrameKind::Typed(id, view)) } else { None }
     protocol::CoreEvent::Fatal(_) => None
   }
   guard kind is Some(k) else { return false }
@@ -161,11 +161,11 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageRecap`, `usage`, `connects`, `connect`, `station`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `connects`, `connect`, `station`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
 /// `stationPart` for the six known parts (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`; unknown parts and `null` stay JSON),
 /// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for remote or station folders: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageRecap" || topic.name == "usage" ||
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" ||
   topic.name == "connects" || topic.name == "connect" || topic.name == "station" ||
   topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
   topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
@@ -196,8 +196,6 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   let view = match topic.name {
     "vaultUses" => core_bus::TypedView::VaultUses(core_bus::typed_vault_uses_from_base(v))
     "vaultItems" => core_bus::TypedView::VaultItems(core_bus::typed_vault_items_from_base(v))
-    "usageRecap" => core_bus::TypedView::UsageRecap(core_bus::typed_usage_recap_from_base(v))
-    "usage" => core_bus::TypedView::Usage(core_bus::typed_usage_from_base(v))
     "connects" => core_bus::TypedView::Connects(core_bus::typed_connects_from_base(v))
     "connect" => core_bus::TypedView::Connect(core_bus::typed_connect_from_base(v))
     "station" =>

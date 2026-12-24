@@ -57,7 +57,7 @@ test "rig.vouch: kept open and turning while it is checked; refused, kept open t
 
 ///|
 test "process.end: a process is matched on doing by its number said as words, never another of the chat's" {
-  let doing : signals::Signal[settings::Read] = signals::signal(settings::Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 })
+  let doing : signals::Signal[settings::Read] = signals::signal(settings::Read::{ value: Option::None, error: Option::None, version: 0 })
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let core = settings::Core::{ ..base, topic: fn(name, params) {
     if name == "doing" {
@@ -69,7 +69,7 @@ test "process.end: a process is matched on doing by its number said as words, ne
   let gv = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1"))]))
   if rs_end_doing(core, gv, 4242.0) { panic("nothing on doing: not ending") }
   let row = r18_obj([("call", r18_str("process.end")), ("stage", r18_str("running")), ("params", r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1")), ("pid", r18_str("4242"))]))])
-  doing.set(settings::Read::{ view: Option::None, value: Some(r18_obj([("doing", codec::Json::Array([row]))])), error: Option::None, version: 1 })
+  doing.set(settings::Read::{ value: Some(r18_obj([("doing", codec::Json::Array([row]))])), error: Option::None, version: 1 })
   if !rs_end_doing(core, gv, 4242.0) { panic("its own number matches") }
   if rs_end_doing(core, gv, 4243.0) { panic("another process of the chat is not ending") }
   let other = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s2"))]))

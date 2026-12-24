@@ -1,6 +1,7 @@
 import "tui_words"
 import "codec"
 import "cellbuf"
+import "core_bus"
 import "input"
 import "parity_manifest"
 import "tuitest"
@@ -652,6 +653,25 @@ test "fleet and usage snapshots include live projection fields" {
   let usage = scene_roundtrip(Surface::Configuration(usage_scene(ctx)), 140, 42)
   require(fleet.contains("4 active chats") && fleet.contains("Station A"), "fleet lost station data")
   require(usage.contains("Daily spending") && usage.contains("$14.10"), "usage lost its daily series")
+}
+
+// The core makes `usage` as a struct (`core_bus::TypedUsageView`) and says it here as that struct's JSON.
+test "the usage page draws what the core says of a week, all of it" {
+  say(tui_words::Lang::En)
+  let week = core_bus::TypedUsageView::{
+    ..core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }, []),
+    period: "Last 7 days", top: 20.0, basis: "Provider API prices",
+    daily: core_bus::Rows::of([core_bus::TypedUsageDay::{ day: "Dec 02", label: "12/2", cost: 14.1, cost_text: "$14.10", calls: None, calls_text: None, name: "12/2", tick: "12/2", shares: core_bus::Rows::of([1.0]), parts_text: core_bus::Rows::of(["$14.10"]) }]),
+    tiles: core_bus::Rows::of([core_bus::TypedUsageTile::{ label: "API cost", value: "$30.40", change: Some("12% higher"), sub: Some("3 active days") }]),
+  }
+  let settings = Settings::new(Route::Usage, test_context(140, 42).settings)
+  settings.receive("usage", decode(core_bus::view_text(core_bus::TypedView::Usage(week)).1)) |> ignore
+  settings.handle(press(103), 140, 42) |> ignore
+  let days = scene_roundtrip(Surface::Configuration(settings), 140, 42)
+  for word in ["Daily spending", "Dec 02", "$14.10", "API cost"] { require(days.contains(word), "the usage page lost " + word) }
+  settings.handle(press(106), 140, 42) |> ignore
+  let tile = scene_roundtrip(Surface::Configuration(settings), 140, 42)
+  for word in ["$30.40", "12% higher", "3 active days", "Provider API prices"] { require(tile.contains(word), "a total lost " + word) }
 }
 
 test "the Hub page shows its link once, only the stations it reaches and the connects it runs" {

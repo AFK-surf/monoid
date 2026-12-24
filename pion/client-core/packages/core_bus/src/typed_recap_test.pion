@@ -1,93 +1,19 @@
-import "base_codec"
+// A year's text, as `shared/shapes/usage.ts` names its fields.
 
-test "typed usage recap extracts arrays and compares head and NaN safely" {
-  let raw = base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(false)),
-    ("costText", base_codec::json_str("$14,820")),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("Opus 5.5")),
-        ("share", base_codec::json_num(0.48)),
-        ("costText", base_codec::json_str("$7,114")),
-        ("tokensText", base_codec::json_str("8.1B")),
-      ]),
-    ])),
-    ("topChats", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("GPU Layout Engine")),
-        ("valueText", base_codec::json_str("$1,420")),
-        ("tokensText", base_codec::json_str("1.6B")),
-        ("costText", base_codec::json_str("$1,420")),
-      ]),
-    ])),
-  ])
-  let a = typed_usage_recap_from_base(raw)
-  let b = typed_usage_recap_from_base(raw)
-  if a.daily_bars.length() != 3 || a.monthly_bars.length() != 2 || a.models.length() != 1 || a.top_chats.length() != 1 {
-    panic("recap lengths")
-  }
-  if a.models[0].title != "Opus 5.5" || !bdouble_eq(a.models[0].share, 0.48) || a.top_chats[0].value_text != "$1,420" {
-    panic("recap fields")
-  }
-  if !typed_usage_recap_same(a, b) || !typed_view_same(TypedView::UsageRecap(a), TypedView::UsageRecap(b)) {
-    panic("recap same")
-  }
-  let head_expected = from_base(base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(false)),
-    ("costText", base_codec::json_str("$14,820")),
-  ]))
-  if !bus_json_equal(a.head, head_expected) {
-    panic("recap head must omit dailyBars/monthlyBars/models/topChats")
-  }
-  let changed = typed_usage_recap_from_base(base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(true)),
-    ("costText", base_codec::json_str("$14,820")),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("Opus 5.5")),
-        ("share", base_codec::json_num(0.48)),
-        ("costText", base_codec::json_str("$7,114")),
-        ("tokensText", base_codec::json_str("8.1B")),
-      ]),
-    ])),
-    ("topChats", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("GPU Layout Engine")),
-        ("valueText", base_codec::json_str("$1,420")),
-        ("tokensText", base_codec::json_str("1.6B")),
-        ("costText", base_codec::json_str("$1,420")),
-      ]),
-    ])),
-  ]))
-  if typed_usage_recap_same(a, changed) {
-    panic("head change must differ")
-  }
-  let with_prompts = typed_usage_recap_from_base(base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(false)),
-    ("costText", base_codec::json_str("$14,820")),
-    ("earliestPrompt", base_codec::json_str("05:12")),
-    ("latestPrompt", base_codec::json_str("03:45")),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([])),
-    ("topChats", base_codec::json_arr([])),
-  ]))
-  let prompts_head_expected = from_base(base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(false)),
-    ("costText", base_codec::json_str("$14,820")),
-    ("earliestPrompt", base_codec::json_str("05:12")),
-    ("latestPrompt", base_codec::json_str("03:45")),
-  ]))
-  if !bus_json_equal(with_prompts.head, prompts_head_expected) {
-    panic("recap head must keep optional earliestPrompt and latestPrompt")
+test "a year reads from its text, says the same again, and differs in each thing it shows" {
+  let text = "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.0,0.5,1.0],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}"
+  guard view_read("usageRecap", text) is Some(a) && view_read("usageRecap", text) is Some(b) else { panic("not read") }
+  if view_text(a) != ("usageRecap", text) { panic("said otherwise: " + view_text(a).1) }
+  if !same_view(Some(a), Some(b)) { panic("not the same as itself") }
+  // (each field's own value moved, one at a time)
+  for change in [
+    ("2026,\"start", "2025,\"start"), ("2026-01-01", "2026-01-02"), ("2026-12-22", "2026-12-23"), ("startWeekday\":4", "startWeekday\":5"), ("yearDays\":365", "yearDays\":366"),
+    ("endsToday\":true", "endsToday\":false"), ("$14,820", "$14,821"), ("112K", "113K"), ("16.8B", "16.9B"), ("activeDays\":268", "activeDays\":269"), ("streakDays\":42", "streakDays\":43"),
+    ("11/24", "11/25"), ("$248", "$249"), ("\"05:12\"", "null"), ("latestPrompt\":null", "latestPrompt\":\"03:45\""), ("[0.0,0.5,1.0]", "[0.0,0.6,1.0]"), ("[0.25,1.0]", "[0.25]"),
+    ("Opus 5.5", "Opus 5"), ("0.48", "0.49"), ("$7,114", "$7,115"), ("8.1B", "8.2B"), ("GPU Layout", "Layout"), ("$1,420", "$1,422"), ("1.6B", "1.7B"), ("$1,421", "$1,423"),
+    ("reading\":false", "reading\":true"), ("partial\":false", "partial\":true"), ("empty\":false", "empty\":true"),
+  ] {
+    guard view_read("usageRecap", text.replace(change.0, change.1)) is Some(other) else { panic("not read: " + change.1) }
+    if same_view(Some(a), Some(other)) { panic("shows the same: " + change.1) }
   }
 }

@@ -38,7 +38,7 @@ fn make_opt_test_core(topics : collections::OrderedMap[String, signals::Signal[s
     let sig = match collections::ordered_map_get_mapkey(topics, k) {
       Some(s) => s
       Option::None => {
-        let s = signals::signal(settings::Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 })
+        let s = signals::signal(settings::Read::{ value: Option::None, error: Option::None, version: 0 })
         topics.set(k, s)
         s
       }
@@ -73,7 +73,7 @@ test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snaps
     let k = "settings:" + ws
     gens.set(k, signals::ref_new((gen, fresh)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, k) {
       Some(s) => s.set(rd)
       Option::None => topics.set(k, signals::signal(rd))
@@ -251,7 +251,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
       let set_topic = fn(mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
         gens.set("settings:ws1", signals::ref_new((gen, fresh)))
         ver.v += 1
-        let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
+        let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
         match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
           Some(s) => s.set(rd)
           Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -337,7 +337,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -437,7 +437,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -732,7 +732,7 @@ test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A
   let push_flow = fn(protocol : String, rev : Int) {
     gens.set(flow_key, signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(flow_json(protocol, rev)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(flow_json(protocol, rev)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, flow_key) {
       Some(s) => s.set(rd)
       Option::None => topics.set(flow_key, signals::signal(rd))
@@ -802,7 +802,7 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
     let k = "settings:" + ws
     gens.set(k, signals::ref_new((gen, fresh)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, k) {
       Some(s) => s.set(rd)
       Option::None => topics.set(k, signals::signal(rd))
@@ -855,7 +855,7 @@ test "versioned: latest authority after coalesced return to baseline and late AC
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -929,7 +929,7 @@ test "versioned: acknowledgements during restart stop queue growth before first 
     let k = "settings:" + ws
     gens.set(k, signals::ref_new((gen, fresh)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, k) {
       Some(s) => s.set(rd)
       Option::None => topics.set(k, signals::signal(rd))
@@ -973,7 +973,7 @@ test "unversioned: click again after newest legacy ACK before settings publicati
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1029,7 +1029,7 @@ test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1088,7 +1088,7 @@ test "versioned: coalesced external write matching earlier click remains authori
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Some(seq))), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1140,7 +1140,7 @@ test "unversioned: a late settings push preserves the next explicit choice" {
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1195,7 +1195,7 @@ test "unversioned: a strength-only publication after both ACKs preserves the nex
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1255,7 +1255,7 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
     let k = "settings:" + ws
     gens.set(k, signals::ref_new((gen, fresh)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, "require", seq)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, k) {
       Some(s) => s.set(rd)
       Option::None => topics.set(k, signals::signal(rd))
@@ -1307,7 +1307,7 @@ test "legacy: click after both ACKs before the first FIFO echo" {
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))
@@ -1362,7 +1362,7 @@ test "legacy: delayed first FIFO echo when 33 writes have been submitted" {
   let push_unversioned = fn(mins : Double, strength : String) {
     gens.set("settings:ws1", signals::ref_new((1, true)))
     ver.v += 1
-    let rd : settings::Read = settings::Read::{ view: Option::None, value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, Option::None)), error: Option::None, version: ver.v }
     match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
       Some(s) => s.set(rd)
       Option::None => topics.set("settings:ws1", signals::signal(rd))

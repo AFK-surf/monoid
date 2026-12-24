@@ -221,15 +221,6 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     }
     owner.reading = mode
     value
-  }, topic_view: fn(name, params) {
-    let mode = owner.reading
-    owner.reading = .Raw
-    let value = match view_owner_follow(owner, name, params, mode) {
-      Some(state) => state.get().view
-      Option::None => Option::None
-    }
-    owner.reading = mode
-    value
   }, waits: fn(name, params) {
     let mode = owner.reading
     owner.reading = .Raw

@@ -29,11 +29,8 @@ pub impl Eq for Topic {
 }
 
 ///|
-/// A topic as a value a signal can carry, including whether its first value waits on a station. A topic made as a
-/// struct (`core_bus::is_view_topic`) is that struct, `view`: there with a `value` that says no more than that there is
-/// one, gone with it, whatever source said it (topic_view_of). A page that keeps what it showed keeps the struct.
+/// A topic as a value a signal can carry, including whether its first value waits on a station.
 pub struct TopicState {
-  pub view : Option[core_bus::TypedView]
   pub value : Option[codec::Json]
   pub error : Option[codec::Json]
   pub version : Int
@@ -41,24 +38,17 @@ pub struct TopicState {
 }
 
 ///|
-/// As Topic's, whether it waits, and the struct.
+/// As Topic's, and whether it waits.
 pub impl Eq for TopicState {
   fn equal(a : TopicState, b : TopicState) -> Bool {
-    a.version == b.version && a.waiting == b.waiting && a.error == b.error && signals::same_value(a.value, b.value) && core_bus::same_view(a.view, b.view)
+    a.version == b.version && a.waiting == b.waiting && a.error == b.error && signals::same_value(a.value, b.value)
   }
 }
 
 ///|
-/// The fields used by older page code after reading a topic signal, and by a source made over another. Of a topic made as
-/// a struct it says the JSON where the source under it said it so (topic_view_of's text, a tree again), but of the core's
-/// own only the mark, which names no struct: a source over one that has a core under it hands on its `topic_view` too
-/// (Source::owned_by_parkable), or what reads through it is told no value.
+/// The fields used by older page code after reading a topic signal.
 pub fn TopicState::snapshot(self : TopicState) -> Topic {
-  let value = match (self.view, self.value) {
-    (Some(_), Some(codec::Json::String(text))) => match codec::parse_json(text) { Ok(j) => Some(j); Err(_) => self.value }
-    _ => self.value
-  }
-  Topic::{ value, error: self.error, version: self.version }
+  Topic::{ value: self.value, error: self.error, version: self.version }
 }
 
 ///|
@@ -139,8 +129,6 @@ pub fn SignInStep::of(busy~ : Bool, verifying~ : Bool, waiting~ : Bool, failed~ 
 ///|
 pub struct Source {
   pub topic_read : (String, collections::OrderedMap[String, codec::Json]) -> Topic
-  /// The struct a topic made as one is (`core_bus::is_view_topic`), where `topic_read` says a mark of it: the core's.
-  pub topic_view : (String, collections::OrderedMap[String, codec::Json]) -> Option[core_bus::TypedView]
   pub topic_key : (String, collections::OrderedMap[String, codec::Json]) -> String
   pub topic_keyed : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]]
   pub topic_scope : Option[(TopicReadMode, () -> TopicState) -> TopicState]
@@ -273,7 +261,7 @@ fn topic_signal(src : Source, name : String, params : collections::OrderedMap[St
     }
     // A Raw read on a parked view source must never bypass the parked guard via a watched Graph holder.
     if src.topic_scope is Some(_) && !held_building.v && source_parked_raw_blocked(src, name) {
-      return Some(TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: 0, waiting: false })
+      return Some(TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false })
     }
     // An event in a build can read a topic the graph already holds. Use that value without adding a manual hold. So
     // can an event of a view's (a press on what its page shows, outside any build) through that view's source: as it
@@ -297,7 +285,7 @@ pub fn Source::prefetch(src : Source, name : String, params : collections::Order
   signals::untracked(fn() {
     let read = fn() {
       let topic = (src.topic_read)(name, params)
-      TopicState::{ view: Option::None, value: topic.value, error: topic.error, version: topic.version, waiting: false }
+      TopicState::{ value: topic.value, error: topic.error, version: topic.version, waiting: false }
     }
     let state = match src.topic_scope {
       Some(scope_) => scope_(TopicReadMode::Raw, read)
@@ -311,7 +299,6 @@ pub fn Source::prefetch(src : Source, name : String, params : collections::Order
 fn read_topic_state(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> TopicState {
   let topic = (src.topic_read)(name, params)
   let waiting = (src.waits)(name, params)
-  let (value, view) = topic_view_of(src, name, params, topic.value)
   // (the accounts said anew, one signed in or out: nothing kept of what another's showed)
   if name == "accounts" && src.topic_scope is Option::None && topic.value is Some(now) {
     if last_accounts.v != Some(now) {
@@ -322,39 +309,20 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
   // (a view's own source reads through the one it is of, which keeps them: topic_scope none)
   if src.topic_scope is Option::None && !topic_policy_sensitive(name, codec::Json::Object(params)) && topic_policy_lasting_by(name, codec::Json::Object(params), (topic_policy_enabled.v)()) && (src.reads_ahead)() {
     let key = topic_key(name, params)
-    match (value, topic.error) {
-      (Some(value), _) => last_put(src, name, params, key, value, view=view)
+    match (topic.value, topic.error) {
+      (Some(value), _) => last_put(src, name, params, key, value)
       (None, None) =>
       match last_said_at(src, key) {
         Some(i) => {
-          return last_said.v[i].state()
+          let l = last_said.v[i]
+          return TopicState::{ value: Some(l.value), error: Option::None, version: l.version, waiting: false }
         }
         Option::None => ()
       }
       _ => ()
     }
   }
-  TopicState::{ view, value, error: topic.error, version: topic.version, waiting: waiting }
-}
-
-///|
-/// What `src` said of topic `name` (`said`) as a TopicState says it: for a topic made as a struct, the struct beside a
-/// value that stands for it, or neither. The app's core has the struct itself (`topic_view`); a source of made-up words
-/// or a run's says its JSON, which the one reader reads (`core_bus::view_read`), its text left as the value: no page
-/// reads a field of that, and a source over this one reads the struct of it again.
-fn topic_view_of(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], said : Option[codec::Json]) -> (Option[codec::Json], Option[core_bus::TypedView]) {
-  guard core_bus::is_view_topic(name) && said is Some(value) else { return (said, Option::None) }
-  let text = match value {
-    codec::Json::String(text) => {
-      if (src.topic_view)(name, params) is Some(view) { return (said, Some(view)) }
-      text
-    }
-    _ => value.stringify()
-  }
-  match core_bus::view_read(name, text) {
-    Some(view) => (Some(codec::Json::String(text)), Some(view))
-    Option::None => (Option::None, Option::None)
-  }
+  TopicState::{ value: topic.value, error: topic.error, version: topic.version, waiting: waiting }
 }
 
 ///|
@@ -582,16 +550,8 @@ struct LastSaid {
   key : String
   value : codec::Json
   version : Int
-  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, `usage`), held while it is; the struct
-  /// itself for a topic made as one.
+  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, `usage`), held while it is.
   typed : Option[core_bus::TypedView]
-}
-
-///|
-/// The topic as it is shown again.
-fn LastSaid::state(self : LastSaid) -> TopicState {
-  let view = if core_bus::is_view_topic(self.name) { self.typed } else { Option::None }
-  TopicState::{ view, value: Some(self.value), error: Option::None, version: self.version, waiting: false }
 }
 
 ///|
@@ -645,27 +605,16 @@ fn last_said_at(src : Source, key : String) -> Option[Int] {
 }
 
 ///|
-/// What `src` says of a topic kept as it may be: `value`, and for a topic made as a struct that struct with it (`view`),
-/// neither where nothing of it may be.
-fn last_put(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], key : String, value : codec::Json, view : Option[core_bus::TypedView] = Option::None) -> Unit {
+fn last_put(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], key : String, value : codec::Json) -> Unit {
   let clean = sanitize_kept_json(name, value)
   let at = last_said_at(src, key)
   match at {
     Some(i) if physical_equal(last_said.v[i].value, clean) => return
     _ => ()
   }
-  let typed = if core_bus::is_view_topic(name) {
-    collections::opt_bind(view, core_bus::view_to_keep)
-  } else if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || name == "usage" || name == "connects" {
-    (chats_typed_lookup.v)(clean)
-  } else {
-    Option::None
-  }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  if typed is Some(_) || !core_bus::is_view_topic(name) {
-    kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed })
-  }
+  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || name == "usage" || name == "connects" { (chats_typed_lookup.v)(clean) } else { Option::None } })
   last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
 }
 
@@ -1614,7 +1563,7 @@ fn followed_topic(src : Source, name : String, params : collections::OrderedMap[
       let holder = signals::computed(fn(was) {
         lifetime.get() |> ignore
         match is_parked {
-          Some(parked) if parked() => return was.unwrap_or(TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: 0, waiting: false })
+          Some(parked) if parked() => return was.unwrap_or(TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false })
           _ => ()
         }
         match src.topic_scope {
@@ -1699,7 +1648,6 @@ pub fn made_source(topic? : (String, collections::OrderedMap[String, codec::Json
         Option::None => Topic::{ value: Option::None, error: Option::None, version: 0 }
       }
     },
-    topic_view: fn(_, _) { Option::None },
     topic_key: exact_topic_key,
     topic_keyed: fn(_, _, _, _) { Option::None },
     topic_scope: Option::None,

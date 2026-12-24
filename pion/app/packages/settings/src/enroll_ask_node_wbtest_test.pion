@@ -47,11 +47,11 @@ fn enroll_ask_test_core(
   Core::{
     topic: fn(name, _params) {
       if name == "workspace" {
-        signals::computed(fn(_) { Read::{ view: Option::None, value: Some(obj([("role", str(role.get()))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+        signals::computed(fn(_) { Read::{ value: Some(obj([("role", str(role.get()))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
       } else if name == "rigs" {
-        signals::computed(fn(_) { Read::{ view: Option::None, value: Some(rigs.get()), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+        signals::computed(fn(_) { Read::{ value: Some(rigs.get()), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
       } else {
-        signals::computed(fn(_) { Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+        signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
       }
     },
     generation: fn(_, _) { (1, true) },
@@ -265,7 +265,7 @@ test "enroll_card_node renders settled outcome even before workspace topic loads
   let unloaded_core = Core::{
     ..base,
     topic: fn(_, _) {
-      signals::computed(fn(_) { Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
     },
   }
   let settled = EnrollCard::{ request: "en_done_1", ws: "ws1", name: "gpu-box", mode: "full", reason: "CUDA worker", mine: true, who: Option::None, status: "approved", by: "alice@example.com", session: "sess-1" }

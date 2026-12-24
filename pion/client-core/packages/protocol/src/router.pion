@@ -19,7 +19,7 @@ pub struct ActiveSub {
   mut last_source : Option[base_codec::Json]
   mut last_error : Option[CoreError]
   /// What it was told last where its topic's value is a view (`router_views.pion`), its `last_value` none.
-  mut last_view : Option[core_bus::ViewSaid]
+  mut last_view : Option[core_bus::TypedView]
   mut kept_token : Option[String]
   /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
   pub mut auth_gen : Int64
@@ -756,7 +756,7 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
     sub.retained_stamp = stamp
   }
   match value {
-    CoreEvent::View(_, now) => self.next_view(sub, now.view)
+    CoreEvent::View(_, now) => self.next_view(sub, now)
     CoreEvent::Value(_, next_val, bytes) => {
       sub.last_error = None
       // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
@@ -938,7 +938,7 @@ fn Slice1Router::force_read(self : Slice1Router, sub : ActiveSub, read : (CoreEv
       self.note_sent(sub, Some(next_val))
       Some((sub.topic, CoreEvent::Value(id, next_val, bytes)))
     }
-    CoreEvent::View(_, now) => Some((sub.topic, self.first_view(sub, now.view, None)))
+    CoreEvent::View(_, now) => Some((sub.topic, self.first_view(sub, now, None)))
     CoreEvent::Waiting(_) => Some((sub.topic, CoreEvent::Waiting(id)))
     CoreEvent::Err(_, err) => {
       sub.last_error = Some(err)
@@ -1397,7 +1397,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
             None => Some(CoreEvent::Value(id, payload, bytes))
           }
         }
-        CoreEvent::View(_, now) => Some(self.first_view(sub, now.view, have))
+        CoreEvent::View(_, now) => Some(self.first_view(sub, now, have))
         CoreEvent::Waiting(_) => {
           sub.asked = Some((have, from_id))
           Some(ev)

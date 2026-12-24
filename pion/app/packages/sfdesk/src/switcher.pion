@@ -446,7 +446,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
       if name == "prefs" || name == "notify" || name == "lock" || name == "workspaces" {
         (whole.topic)(name, params)
       } else {
-        signals::computed(fn(_) { settings::Read::{ view: Option::None, value: None, error: None, version: 0 } }, loc="src/sfdesk/switcher.pion@stillfail")
+        signals::computed(fn(_) { settings::Read::{ value: None, error: None, version: 0 } }, loc="src/sfdesk/switcher.pion@stillfail")
       }
     } }
     // (Tags where the workspace's chats say a station of it keeps projects: `chats`, held already)

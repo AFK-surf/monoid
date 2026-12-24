@@ -2,15 +2,18 @@
 // beside. Its JSON (a browser's core and app are two threads that share no object) is `#derive(Json)`'s, in the names
 // `shared/shapes/schema.ts` gives. A field a recording from before leaves out reads as its default, one it says that is
 // not here is let be, and a count that is not whole (none was ever said) refuses the view rather than reads as another.
-//
-// Its topic alone may be 40 KB whole, not 32 (`views`' b6e3_usage_workload_test holds it): the derived writer says an
-// absent field as `null`, so 120 buckets of 12 long-named stations come to 33.6 KB. Back to 32 KB, there and in
-// `pion/client-core/AGENTS.md`, once the toolchain can leave such fields out.
 
 import "json"
 
+/// The most of a moment at once, said of one station alone: many stations' are at no one moment.
 #derive(Eq, Json)
-#json(rename_all = "camelCase")
+pub struct TypedWorkloadPeaks {
+  pub work : Int64
+  pub cpu : Option[Int64]
+  pub mem : Option[Int64]
+}
+
+#derive(Eq, Json)
 pub struct TypedWorkloadBucket {
   pub at : Int64
   pub label : String
@@ -19,11 +22,9 @@ pub struct TypedWorkloadBucket {
   pub agent : Int64
   pub job : Int64
   pub task : Int64
-  pub peak : Option[Int64]
   pub cpu : Option[Int64]
-  pub cpu_peak : Option[Int64]
   pub mem : Option[Int64]
-  pub mem_peak : Option[Int64]
+  pub peaks : Option[TypedWorkloadPeaks]
   #json(default = "")
   pub st : String
 }
@@ -75,30 +76,4 @@ pub struct TypedWorkloadView {
   pub buckets : Rows[TypedWorkloadBucket]
   pub stations : Rows[TypedWorkloadStation]
   pub notes : Rows[String]
-}
-
-/// What changed of it (`view_change`): its lists by key, the rest whole.
-#derive(Json)
-pub struct TypedWorkloadChange {
-  pub rest : Option[TypedWorkloadView]
-  pub buckets : Option[ListChange[Int64, TypedWorkloadBucket]]
-  pub stations : Option[ListChange[String, TypedWorkloadStation]]
-}
-
-fn workload_change(was : TypedWorkloadView, now : TypedWorkloadView) -> Option[TypedWorkloadChange] {
-  let rest = TypedWorkloadView::{ ..now, buckets: was.buckets, stations: was.stations }
-  let c = TypedWorkloadChange::{
-    rest: if rest == was { None } else { Some(TypedWorkloadView::{ ..now, buckets: Rows::of([]), stations: Rows::of([]) }) },
-    buckets: rows_change(was.buckets, now.buckets, fn(b : TypedWorkloadBucket) -> Int64 { b.at }),
-    stations: rows_change(was.stations, now.stations, fn(s : TypedWorkloadStation) -> String { s.id }),
-  }
-  if c.rest is None && c.buckets is None && c.stations is None { None } else { Some(c) }
-}
-
-fn workload_apply(was : TypedWorkloadView, c : TypedWorkloadChange) -> TypedWorkloadView {
-  TypedWorkloadView::{
-    ..c.rest.unwrap_or(was),
-    buckets: rows_apply(was.buckets, c.buckets, fn(b : TypedWorkloadBucket) -> Int64 { b.at }),
-    stations: rows_apply(was.stations, c.stations, fn(s : TypedWorkloadStation) -> String { s.id }),
-  }
 }

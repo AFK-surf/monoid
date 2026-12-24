@@ -10,7 +10,7 @@ test "P1-17: first_station_steps_node resets adding.made across empty workspaces
   sf::set_words(pw_ask_words)
   adding_reset([], false, workspace="ws-a")
   let replies : Array[(String, (Result[codec::Json, codec::Json]) -> Unit)] = []
-  let empty_read = signals::computed(fn(_) { Read::{ view: Option::None, value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let base_core = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let fake_core = Core::{
     ..base_core,
@@ -72,7 +72,7 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   adding_reset([], false, workspace="ws-a")
-  let empty_read = signals::computed(fn(_) { Read::{ view: Option::None, value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let base_core = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let fake_core = Core::{ ..base_core, topic: fn(_, _) { empty_read } }
   let here_a = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
@@ -95,7 +95,7 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
 test "first station's name where none is typed: the first tree none of the workspace's stations is called" {
   let names = ["Willow", "cedar"]
   let read = signals::computed(fn(_) {
-    Read::{ view: Option::None, value: Some(codec::Json::Array(collections::arr_map(names, fn(n) { obj([("id", str(n)), ("name", str(n))]) }))), error: Option::None, version: 1 }
+    Read::{ value: Some(codec::Json::Array(collections::arr_map(names, fn(n) { obj([("id", str(n)), ("name", str(n))]) }))), error: Option::None, version: 1 }
   }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let base_core = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let fake_core = Core::{ ..base_core, topic: fn(_, _) { read } }
@@ -120,7 +120,7 @@ fn first_core(stations : Array[String], role : String, offered? : Bool) -> Core 
   let offered = offered.unwrap_or(false)
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let read = fn(v : codec::Json) {
-    signals::computed(fn(_) { Read::{ view: Option::None, value: Some(v), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    signals::computed(fn(_) { Read::{ value: Some(v), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   }
   let st = read(codec::Json::Array(collections::arr_map(stations, fn(n) { obj([("id", str(n)), ("name", str(n))]) })))
   let ws = read(obj([("role", str(role))]))
@@ -282,7 +282,7 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   let steps : Array[String] = []
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let rigs = signals::computed(fn(_) {
-    Read::{ view: Option::None, value: Some(obj([("personal", str("member")), ("ownDeviceCount", codec::Json::Number(count.get(), None))])), error: None, version: count.get().to_int() }
+    Read::{ value: Some(obj([("personal", str("member")), ("ownDeviceCount", codec::Json::Number(count.get(), None))])), error: None, version: count.get().to_int() }
   }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let core = Core::{ ..base, topic: fn(name, params) {
     if name == "rigs" { rigs } else { (base.topic)(name, params) }
@@ -315,7 +315,7 @@ fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, cod
   adding_reset([], false, workspace=here.workspace)
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let joinable = signals::computed(fn(_) {
-    Read::{ view: Option::None, value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
   }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let core = Core::{ ..base, topic: fn(name, params) {
     if name == "joinable" { joinable } else { (base.topic)(name, params) }
@@ -407,7 +407,7 @@ test "place_action profiles filters console_only stations and station_console_on
   }
   let make_core = fn(list : Array[codec::Json], pushed : Array[String]) -> Core {
     let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
-    let st_read = signals::computed(fn(_) { Read::{ view: Option::None, value: Some(codec::Json::Array(list)), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    let st_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array(list)), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
     Core::{ ..base, topic: fn(name, _) { if name == "stations" { st_read } else { (base.topic)(name, collections::ordered_map_new()) } }, push: fn(r) {
       match r {
         Route::NewProfile(addr) => pushed.push(addr)

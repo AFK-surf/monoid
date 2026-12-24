@@ -1,0 +1,11 @@
+import "base_codec"
+import "core_bus"
+
+// What the `usage` view says, as its JSON text reads: how these tests look into it.
+
+fn uv_said(v : core_bus::TypedUsageView) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Usage(v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("usage is not JSON")
+  }
+}

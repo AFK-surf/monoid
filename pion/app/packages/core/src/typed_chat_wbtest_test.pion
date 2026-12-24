@@ -147,8 +147,8 @@ test "a typed chat is counted as many bytes as its JSON would have been, its mes
   let j = tcw_chat(msgs, "z")
   let typed = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(4L, core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new()))), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
   let plain = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(4L, core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
-  let (_, nt, _) = bus_frame_sized(typed)
-  let (_, np, _) = bus_frame_sized(plain)
+  let (_, nt) = bus_frame_sized(typed)
+  let (_, np) = bus_frame_sized(plain)
   if nt != np { panic("bytes " + nt.to_string() + " vs " + np.to_string()) }
   typed_forget()
 }

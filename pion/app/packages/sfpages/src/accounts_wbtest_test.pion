@@ -3464,7 +3464,7 @@ test "available models panel follows the next page for the same account" {
         "{\"state\":\"fresh\",\"items\":[{\"id\":\"b\",\"series\":\"S\",\"named\":true}],\"hasMore\":false}"
       } else { "{\"state\":\"notReady\"}" }
       let value = match codec::parse_json(json) { Ok(v) => Some(v); Err(_) => panic("invalid test value") }
-      settings::Read::{ value, view: None, error: None, version: 1 }
+      settings::Read::{ value, error: None, version: 1 }
     }, loc="src/sfpages/accounts_wbtest_test.pion:3204")
   } }
   let first = profile_model_pages(paged, here, "ws1/st1", "cc")

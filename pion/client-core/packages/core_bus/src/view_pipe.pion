@@ -1,44 +1,18 @@
-// How a view the core makes as a struct goes from its projection to the app, with no JSON tree on either side: in one
-// process the struct itself (`CoreFrameKind::Typed`), else its JSON text written and read straight from and to the
-// struct. What went before is named by its number (`ViewSaid::ver`), so what changed since goes alone and is put to
-// that very value or to none. A view joins by an arm in each function here, its lists and keys beside its struct.
-// Its numbers are finite, the core makes them so: `NaN` is never the same as itself (a change said for ever) and JSON
-// has no word for it.
+// A topic whose value the core makes as a struct, with no JSON tree on either side: in one process the struct itself
+// crosses the bus (`CoreFrameKind::Typed`), else its JSON text, written and read straight from and to it. Each value
+// goes whole, and only where it is another than the last, so a topic is one of these only where a page alone asks for
+// it and it seldom changes: the chats, a chat and the accounts stay as they are (`pion/client-core/AGENTS.md`). A view
+// joins by an arm in each function here. Its numbers are finite, the core makes them so: `NaN` is never the same as
+// itself and JSON has no word for it. Nothing in one is a login's or a secret: it is kept as it is (`KeptValues`).
 
 import "json"
 
-/// A view as the router says it: the value whole, its number, and what changed of which.
-pub struct ViewSaid {
-  pub view : TypedView
-  pub ver : Int64
-  pub change : Option[(Int64, TypedViewChange)]
-}
-
-pub enum TypedViewChange {
-  UsageWorkload(TypedWorkloadChange)
-}
-
-/// The most a change's frame is, in bytes: one past it goes as the whole value.
-pub let VIEW_CHANGE_MOST : Int = 4096
-
-let G_VIEW_VER : AtomicInt = AtomicInt::new(0)
-
-/// A number no value had before, whichever account's core says it: a change names the value it is of by it.
-pub fn view_ver_next() -> Int64 {
-  (G_VIEW_VER.fetch_add(1) + 1).to_int64()
-}
-
-/// Whether topic `name`'s value is a view made as a struct.
+/// Whether topic `name`'s value is such a struct.
 pub fn is_view_topic(name : String) -> Bool {
-  name == "usageWorkload"
+  name == "usageWorkload" || name == "usage" || name == "usageRecap"
 }
 
-/// Whether `view` is such a view: what its topic holds, never found beside a value of JSON.
-pub fn is_struct_view(view : TypedView) -> Bool {
-  view is TypedView::UsageWorkload(_)
-}
-
-/// Whether `a` and `b` are the same view as shown, or neither is one: the one object, mostly.
+/// Whether `a` and `b` show the same, or neither is one.
 pub fn same_view(a : Option[TypedView], b : Option[TypedView]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || typed_view_same(x, y)
@@ -47,74 +21,31 @@ pub fn same_view(a : Option[TypedView], b : Option[TypedView]) -> Bool {
   }
 }
 
-/// `view` as it may be kept once its topic is let go of (the core's `KeptValues`, the app's `kept` and `last_said`), what
-/// may not outlive it taken out; none where such a view is not kept. Every view is named, so one that becomes a struct
-/// is kept only once it is said here what of it may be.
-pub fn view_to_keep(view : TypedView) -> Option[TypedView] {
+/// `view`'s topic and its JSON text; "" and "" for one that is told as JSON.
+pub fn view_text(view : TypedView) -> (String, String) {
   match view {
-    // (nothing of the machines' load is anyone's secret)
-    TypedView::UsageWorkload(_) => Some(view)
-    // (held as their value's JSON, which is what is kept of them)
-    TypedView::Chats(_) | TypedView::Chat(_) | TypedView::JobLog(_) | TypedView::VaultUses(_) | TypedView::VaultItems(_) |
-    TypedView::Drive(_) | TypedView::UsageRecap(_) | TypedView::Usage(_) | TypedView::WsRecords(_) |
-    TypedView::StationRecords(_) | TypedView::Notices(_) | TypedView::StationMove(_) | TypedView::ChatThings(_) |
-    TypedView::ChatLetters(_) | TypedView::Archive(_) | TypedView::History(_) | TypedView::Search(_) |
-    TypedView::ChatSearch(_) | TypedView::Changelog(_) | TypedView::ConnectCandidates(_) | TypedView::Connects(_) |
-    TypedView::Connect(_) | TypedView::Station(_) | TypedView::StationPart(_) => None
+    TypedView::UsageWorkload(v) => ("usageWorkload", json::to_string(v))
+    TypedView::Usage(v) => ("usage", json::to_string(v))
+    TypedView::UsageRecap(v) => ("usageRecap", json::to_string(v))
+    _ => ("", "")
   }
 }
 
-/// What changed from `was` to `now`, none where they show the same. Two kinds of view are never one topic's.
-pub fn view_change(was : TypedView, now : TypedView) -> Option[TypedViewChange] {
-  match (was, now) {
-    (TypedView::UsageWorkload(a), TypedView::UsageWorkload(b)) => match workload_change(a, b) { Some(c) => Some(TypedViewChange::UsageWorkload(c)); None => None }
-    _ => None
-  }
-}
-
-/// `was` with `change` put to it, what did not change the very objects `was` holds.
-pub fn view_apply(was : TypedView, change : TypedViewChange) -> TypedView {
-  match (was, change) {
-    (TypedView::UsageWorkload(a), TypedViewChange::UsageWorkload(c)) => TypedView::UsageWorkload(workload_apply(a, c))
-    _ => was
-  }
-}
-
-/// `view`'s JSON text; "" for one that has none (its topic's value is JSON already).
-pub fn view_text(view : TypedView) -> String {
-  match view {
-    TypedView::UsageWorkload(v) => json::to_string(v)
-    _ => ""
-  }
-}
-
-pub fn view_change_text(change : TypedViewChange) -> String {
-  match change {
-    TypedViewChange::UsageWorkload(c) => json::to_string(c)
-  }
-}
-
-/// The one reader of a view's JSON text, whoever wrote it (the core now, a recording from before, made-up values): none
-/// where it is not topic `name`'s.
+/// Topic `name`'s value read of its JSON `text`, whoever wrote it (the core now, a recording, made-up values): none where
+/// it is not one.
 pub fn view_read(name : String, text : String) -> Option[TypedView] {
-  if name != "usageWorkload" { return None }
-  let got : Result[TypedWorkloadView, json::DecodeError] = json::from_str(text)
-  match got {
-    Ok(v) => Some(TypedView::UsageWorkload(v))
-    Err(_) => None
+  match name {
+    "usageWorkload" => read_as(text, fn(v : TypedWorkloadView) -> TypedView { TypedView::UsageWorkload(v) })
+    "usage" => read_as(text, fn(v : TypedUsageView) -> TypedView { TypedView::Usage(v) })
+    "usageRecap" => read_as(text, fn(v : TypedUsageRecapView) -> TypedView { TypedView::UsageRecap(v) })
+    _ => None
   }
 }
 
-/// `was` with the change `text` says put to it; none where `text` is no change of such a view.
-pub fn view_read_change(was : TypedView, text : String) -> Option[TypedView] {
-  match was {
-    TypedView::UsageWorkload(_) => {
-      let got : Result[TypedWorkloadChange, json::DecodeError] = json::from_str(text)
-      match got {
-        Ok(c) => Some(view_apply(was, TypedViewChange::UsageWorkload(c)))
-        Err(_) => None
-      }
-    }
-    _ => None
+fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView) -> Option[TypedView] {
+  let got : Result[T, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(view(v))
+    Err(_) => None
   }
 }

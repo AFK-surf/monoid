@@ -843,7 +843,7 @@ fn signin_bitwarden_locking_src(calls : Array[(String, codec::Json)], items : Ar
     } else {
       (b.topic_read)(name, params)
     }
-  }, topic_view: b.topic_view, topic_key: b.topic_key, topic_keyed: b.topic_keyed, topic_scope: b.topic_scope, topic_alive: b.topic_alive, topic_lease_own: b.topic_lease_own, waits: b.waits, generation: b.generation, call: fn(name, params, done) {
+  }, topic_key: b.topic_key, topic_keyed: b.topic_keyed, topic_scope: b.topic_scope, topic_alive: b.topic_alive, topic_lease_own: b.topic_lease_own, waits: b.waits, generation: b.generation, call: fn(name, params, done) {
     if name != "password.signinFill" {
       (b.call)(name, params, done)
       return

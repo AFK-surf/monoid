@@ -90,7 +90,6 @@ fn bw_save_item_tester(
       }
       (base_src.topic_read)(name, params)
     },
-    topic_view: fn(_, _) { Option::None },
     topic_key: base_src.topic_key,
     topic_keyed: base_src.topic_keyed,
     topic_scope: base_src.topic_scope,

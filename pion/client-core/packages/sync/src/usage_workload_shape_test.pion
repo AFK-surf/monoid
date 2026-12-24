@@ -14,7 +14,7 @@ fn uws_view(full : Bool) -> core_bus::TypedView {
   }
   let bucket = core_bus::TypedWorkloadBucket::{
     at: 1796997600000L, label: "l", tick: "12/11", agent: 1L, job: 2L, task: 3L,
-    peak: n(4L), cpu: n(5L), cpu_peak: n(6L), mem: n(7L), mem_peak: n(8L), st: "0,1a",
+    cpu: n(5L), mem: n(7L), peaks: if full { Some(core_bus::TypedWorkloadPeaks::{ work: 4L, cpu: n(6L), mem: n(8L) }) } else { None }, st: "0,1a",
   }
   let station = core_bus::TypedWorkloadStation::{
     id: "ws/st1", name: "s", online: true, reported: full, peak_text: "1", cpu_text: "2", cpu_warn: false,
@@ -29,7 +29,7 @@ fn uws_view(full : Bool) -> core_bus::TypedView {
 
 test "the machines' load as a browser is sent it is the shape the contract declares, field for field" {
   for full in [true, false] {
-    let sent = match base_codec::json_parse(core_bus::view_text(uws_view(full))) {
+    let sent = match base_codec::json_parse(core_bus::view_text(uws_view(full)).1) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => panic("not JSON")
     }

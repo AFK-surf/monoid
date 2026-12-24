@@ -221,7 +221,7 @@ test "a typed list taken off the bus is counted once, its length its JSON's, fou
   let mark = tw_mark(5, tw_list(3, "a"))
   set_wire_moving()
   match bus_take_sized(mark) {
-    Some((msg, n, _)) => {
+    Some((msg, n)) => {
       let head = match msg {
         codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "value")
         _ => Option::None
@@ -269,7 +269,7 @@ test "what waited for a subscription let go of, read as it is kept again, is sai
   let delta = "{\"id\":987655,\"delta\":[{\"path\":[\"n\"],\"set\":1}]}"
   match bus_take_frame(bw_mark(delta)) {
     Some(f) => {
-      let l = Later::{ base: Some(Held::json(codec::Json::Object(collections::ordered_map_new()))), items: [LaterItem::Frame(f)], whole: false }
+      let l = Later::{ base: Some(codec::Json::Object(collections::ordered_map_new())), items: [LaterItem::Frame(f)], whole: false }
       l.now(topic="stations") |> ignore
     }
     Option::None => panic("no frame")
@@ -469,16 +469,10 @@ test "a chat let go of keeping its value: what came for it after, a frame and a 
   parsed_moved_top() |> ignore
   set_wire_moving()
   let s2 = c.subscribe("chat", params=params)
-  if collections::opt_map(s2.held, fn(x) { x.value.stringify() }) != Some("{\"title\":\"t\",\"n\":11}") {
-    panic("kept value read wrong: " + collections::opt_map(s2.held, fn(x) { x.value.stringify() }).unwrap_or("none"))
+  if collections::opt_map(s2.held, fn(x) { x.stringify() }) != Some("{\"title\":\"t\",\"n\":11}") {
+    panic("kept value read wrong: " + collections::opt_map(s2.held, fn(x) { x.stringify() }).unwrap_or("none"))
   }
   let (top, _) = parsed_moved_top()
   if !(top.contains("chat/v:1/") && top.contains("chat/d:1/")) || top.contains("?") { panic("what was kept said as " + top) }
   done()
-}
-
-///|
-/// bus_take_sized's message alone.
-fn bus_take(text : String) -> Option[codec::Json] {
-  collections::opt_map(bus_take_sized(text), fn(x) { x.0 })
 }

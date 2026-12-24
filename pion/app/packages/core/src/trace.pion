@@ -81,7 +81,7 @@ fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
 fn trace_in(msg : codec::Json, bytes : Option[Bytes], wall : Double) -> Unit {
   match tracer.v {
     Some(f) => {
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("in", wire_plain(msg)), ("w", codec::Json::Number(wall, Option::None))])
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("in", msg), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()

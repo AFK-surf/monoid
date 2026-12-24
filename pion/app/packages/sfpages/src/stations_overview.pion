@@ -1160,7 +1160,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     }
     let ws = here().workspace
     let (name, args) = usage_workload_ask(here(), wl_days.get(), station=wl_station.get())
-    wl_load.show((ws, sfbase::workspace_auth_epoch(ws)), (core.topic)(name, args).get().workload())
+    wl_load.show((ws, sfbase::workspace_auth_epoch(ws)), sfbase::workload_of((core.topic)(name, args).get().value))
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (another workspace: no moment of the last one's scrubbed to, no station of its picked)
   v.reacts(fn() { here().workspace }, at_start=false, fn(_) {

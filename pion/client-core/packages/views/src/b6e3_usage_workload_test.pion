@@ -1,6 +1,6 @@
 // 1:1 parity suite in `views` for `client/core-ts/test/usage-workload.test.ts` (`[1]-[4]`):
 // - Multi-station Maple + Willow aggregation, packed `st` scrub breakdown (`{c10:35,cpu10:42,gib10:480}`),
-//   single-station `peak`/`cpuPeak`/`cap` & non-warning transient spikes, 10m idle vs 4h offline `1/2` partial note,
+//   single-station `peaks`/`cap` & non-warning transient spikes, 10m idle vs 4h offline `1/2` partial note,
 //   and `{unsupported: true}` single-station `empty: false` chip preservation.
 // - `<30s` vs `>=35s` brand-new live bucket rollover hold while online peer awaits quarter beat.
 // - Worst-case 30d 120-bucket 12x80-char value within the 40 KiB this topic alone may take whole (`pion/client-core/AGENTS.md`) across
@@ -14,7 +14,7 @@ import "sql"
 
 /// `v` as the page of a browser reads it: its JSON text parsed.
 fn b6e3_uw_json(v : core_bus::TypedWorkloadView) -> base_codec::Json {
-  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::UsageWorkload(v))) {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::UsageWorkload(v)).1) {
     base_codec::JsonParseResult::Ok(j) => j
     _ => panic("not JSON")
   }
@@ -218,7 +218,7 @@ test "b6e3 usage-workload [1]: multi-station aggregation, packed st tokens, 10m 
   // Single-station Willow view & station rows
   b6e3_uw_must(j_str(single_v, "station") == "ws/willow" && j_str(single_v, "stationName") == "Willow" && j_str(b6e3_uw_obj(single_v, "concurrent"), "peakValue") == "3", "single Willow meta")
   let sc0 = j_arr(single_v, "buckets")[0]
-  b6e3_uw_must(b6e3_uw_int(sc0, "peak") == 3 && b6e3_uw_int(sc0, "cpuPeak") == 4300 && b6e3_uw_none(sc0, "st"), "single closed peak/cpuPeak & no st")
+  b6e3_uw_must(b6e3_uw_int(b6e3_uw_obj(sc0, "peaks"), "work") == 3 && b6e3_uw_int(b6e3_uw_obj(sc0, "peaks"), "cpu") == 4300 && b6e3_uw_none(sc0, "st"), "single closed peak/cpuPeak & no st")
   let st_rows = j_arr(all_v, "stations")
   let maple_row = if j_str(st_rows[0], "id") == "ws/maple" { st_rows[0] } else { st_rows[1] }
   let willow_row = if j_str(st_rows[0], "id") == "ws/willow" { st_rows[0] } else { st_rows[1] }
@@ -256,7 +256,7 @@ test "b6e3 usage-workload [1]: multi-station aggregation, packed st tokens, 10m 
   b6e3_uw_must(!j_bool(unsup_single, "empty") && j_bool(b6e3_uw_obj(unsup_single, "concurrent"), "empty") && j_str(b6e3_uw_obj(unsup_single, "concurrent"), "peakValue") == "—", "unsupported single empty:false")
 }
 
-test "b6e3 usage-workload [2],[3],[4]: <30s rollover hold vs >=35s release, 40 KiB 30d 5-lang wire budget, and 03:07 UTC+8 + >=90% warn" {
+test "b6e3 usage-workload [2],[3],[4]: <30s rollover hold vs >=35s release, 32 KiB 30d 5-lang wire budget, and 03:07 UTC+8 + >=90% warn" {
   let fake = Batch3FakeDb::new()
   let db = match sql::Sql::open(fake.shell, "b6e3-uw2") {
     sql::SqlResult::Ok(d) => d
@@ -289,7 +289,7 @@ test "b6e3 usage-workload [2],[3],[4]: <30s rollover hold vs >=35s release, 40 K
   let live35 = b35_arr[b35_arr.length() - 1]
   b6e3_uw_must(b6e3_uw_int(live35, "cpu") == 4000 && b6e3_uw_i64(live35, "mem") == 32L * 1024L * 1024L, "+35s releases Maple cpu/mem")
 
-  // [3] Worst-case 30d 120-bucket 12x80-char across all 5 languages within 40960 UTF-8 bytes
+  // [3] Worst-case 30d 120-bucket 12x80-char across all 5 languages within 32768 UTF-8 bytes
   let now3 = 1795872000000L
   let win3 = workload_window(30, None, now3, 480)
   let mut x69 = ""
@@ -307,9 +307,9 @@ test "b6e3 usage-workload [2],[3],[4]: <30s rollover hold vs >=35s release, 40 K
         sql::SqlResult::Ok(j) => j
         sql::SqlResult::Err(e) => panic(e.to_string())
       }
-      let (wire, _) = protocol::encode_core_event(protocol::CoreEvent::View(99L, protocol::view_of(core_bus::TypedView::UsageWorkload(out))))
+      let (wire, _) = protocol::encode_core_event(protocol::CoreEvent::View(99L, core_bus::TypedView::UsageWorkload(out)))
       let wire_len = wire.to_bytes().length()
-      b6e3_uw_must(wire_len <= 40960, lg + " wire bytes over 40 KiB: " + wire_len.to_string())
+      b6e3_uw_must(wire_len <= 32768, lg + " wire bytes over 32 KiB: " + wire_len.to_string())
     }
   }
 

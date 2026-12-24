@@ -1,0 +1,133 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "protocol"
+
+// White-box tests of a topic whose value is a struct (`core_bus::is_view_topic`) as its messages come: the struct is
+// found by the value whatever way it came, kept and let go of with it.
+
+///|
+fn vw_view(title : String, live : Int64) -> core_bus::TypedView {
+  let row = "{\"title\":\"\\\"CPU\\\"\",\"peakLabel\":\"峰值\",\"peakValue\":\"12.5\",\"avgLabel\":\"平均\",\"avgValue\":\"3.1\",\"top\":2500.5,\"topLabel\":\"2.5\",\"zeroLabel\":\"0\",\"empty\":false}"
+  let text = "{\"title\":\"" + title + "\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row +
+  ",\"series\":[\"Agent\"],\"buckets\":[{\"at\":1796997600000,\"label\":\"14:00–16:00\",\"agent\":" + live.to_string() + ",\"job\":0,\"task\":0}],\"stations\":[],\"notes\":[\"\\\"view\\\":\\\"usageWorkload\\\"\"]}"
+  match core_bus::view_read("usageWorkload", text) { Some(v) => v; Option::None => panic("made-up workload") }
+}
+
+///|
+/// The agents of the one bucket `s` holds, its value saying nothing of it; -1, none held.
+fn vw_live(s : Sub) -> Int64 {
+  match s.value {
+    Some(v) if v is codec::Json::String(_) => match typed_of(v) {
+      Some(core_bus::TypedView::UsageWorkload(w)) => w.buckets.items[0].agent
+      _ => panic("a mark without its struct")
+    }
+    Some(_) => panic("fields to read in the mark")
+    Option::None => -1L
+  }
+}
+
+///|
+fn vw_text(s : Sub, view : core_bus::TypedView, conn : Int64) -> String {
+  protocol::encode_sub_event_with_auth(protocol::CoreEvent::View(s.id.to_int64(), view), protocol::WireOutGen::{ conn, auth_gen: Some(2), vault_gen: Option::None }).0
+}
+
+///|
+fn vw_client() -> Client {
+  // (the app's own: what is held is held by it, typed_prune)
+  client.reset()
+  typed_views_on.v = true
+  let c = client
+  c.keep(fn(name, _) { if name == "usageWorkload" { 8 } else { 0 } })
+  c.show_kept(fn(name) { name == "usageWorkload" })
+  vw_took(c, "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}")
+  c
+}
+
+///|
+fn vw_took(c : Client, text : String) -> Unit {
+  if !c.receive(text) { panic("not taken: " + text) }
+}
+
+///|
+test "a struct in text: read whole each time, no two values alike, kept and shown again, gone past a boundary" {
+  let c = vw_client()
+  let s = c.subscribe("usageWorkload")
+  if vw_live(s) != -1L { panic("before any") }
+  vw_took(c, vw_text(s, vw_view("负载", 5L), 7L))
+  let was = s.value
+  if vw_live(s) != 5L { panic("first") }
+  vw_took(c, vw_text(s, vw_view("负载", 6L), 7L))
+  if vw_live(s) != 6L || s.value == was { panic("next") }
+  // (one of another connection is stale)
+  vw_took(c, vw_text(s, vw_view("负载", 9L), 6L))
+  if vw_live(s) != 6L { panic("a stale one taken") }
+  c.unsubscribe(s)
+  // (one more on its way as it was let go of: read as it is kept)
+  vw_took(c, vw_text(s, vw_view("负载", 7L), 7L))
+  vw_took(c, "{\"id\":\{s.id},\"v\":\"k:1\",\"conn\":7,\"authGen\":2}")
+  let b = c.subscribe("usageWorkload")
+  if b.version != -2 || vw_live(b) != 7L { panic("shown as kept") }
+  vw_took(c, "{\"id\":\{b.id},\"same\":true,\"conn\":7,\"authGen\":2}")
+  if b.version < 0 || vw_live(b) != 7L { panic("the same") }
+  // (kept however many other structs come and go)
+  let other = c.subscribe("usageWorkload", params=ordered_days(30))
+  for i in 0..<12 { vw_took(c, vw_text(other, vw_view("负载", i.to_int64()), 7L)) }
+  if vw_live(b) != 7L || vw_live(other) != 11L { panic("let go of while held") }
+  c.invalidate_scope(.Global)
+  if b.value is Some(v) && typed_of(v) is Some(_) { panic("held past a boundary") }
+}
+
+///|
+fn ordered_days(n : Int) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("days", codec::Json::Number(n.to_double(), Option::None))])
+}
+
+///|
+test "a struct in text is told from any other message by its topic after the value" {
+  let c = vw_client()
+  let s = c.subscribe("usageWorkload")
+  let text = vw_text(s, vw_view("负载", 5L), 7L)
+  if !(view_wire(text) is Some(codec::Json::Object(m)) && m.get("conn") == Some(codec::Json::Number(7.0, Option::None)) && m.get("value") is Some(codec::Json::String(_))) { panic("its message") }
+  // (the same words inside another topic's value, a topic said as JSON, a value that is not of the topic's shape)
+  for other in [
+    "{\"id\":4,\"value\":{\"a\":1,\"view\":\"usageWorkload\"}}", "{\"id\":4,\"value\":{},\"view\":\"chat\",\"conn\":7}",
+    "{\"id\":4,\"value\":{\"title\":\"负载\"},\"view\":\"usageWorkload\",\"conn\":7}", "{\"id\":4,\"value\":3}", "{\"id\":4,\"delta\":[],\"view\":\"usageWorkload\"}",
+  ] {
+    if view_wire(other) is Some(_) { panic("read as a struct: " + other) }
+    if parse_wire_json(other) != vw_json(other) { panic("read otherwise than its JSON: " + other) }
+  }
+  if parse_wire_json(text.slice(0, text.length() - 9)) is Some(_) { panic("a cut one read") }
+  // (recorded as the core says it, and as JSON to an app that takes no structs: the terminal's)
+  tracer.v = Some(fn(_) { })
+  let plain = parse_wire_json(text)
+  tracer.v = Option::None
+  if plain != vw_json(text) { panic("recorded otherwise") }
+  typed_views_on.v = false
+  let untyped = parse_wire_json(text)
+  typed_views_on.v = true
+  if untyped != plain { panic("no struct taken, not its JSON") }
+}
+
+///|
+test "a struct on the core's bus: the very one, kept and shown again" {
+  let c = vw_client()
+  tw_on()
+  let s = c.subscribe("usageWorkload")
+  let view = vw_view("负载", 5L)
+  let send = fn(kind : core_bus::CoreFrameKind) {
+    vw_took(c, core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: Option::None }))
+  }
+  send(core_bus::CoreFrameKind::Typed(s.id.to_int64(), view))
+  guard s.value is Some(v) && typed_of(v) is Some(got) && core_bus::same_view(Some(got), Some(view)) else { panic("another struct") }
+  c.unsubscribe(s)
+  send(core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")))
+  let again = c.subscribe("usageWorkload")
+  if again.version != -2 || vw_live(again) != 5L { panic("shown as kept") }
+  tw_off()
+}
+
+///|
+fn vw_json(text : String) -> Option[codec::Json] {
+  match codec::parse_json(text) { Ok(j) => Some(j); Err(_) => Option::None }
+}

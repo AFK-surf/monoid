@@ -159,7 +159,7 @@ fn SwitchWait::answered_now(self : SwitchWait) -> (Bool, Bool) {
       Some(s) => s.get()
       Option::None => {
         more.v = true
-        TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: -1, waiting: false }
+        TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false }
       }
     }
   })
@@ -453,7 +453,7 @@ pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(Stri
         Some(st) => st
         Option::None => {
           more.push((name, params.copy()))
-          TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: -1, waiting: false }
+          TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false }
         }
       }
     })
@@ -583,7 +583,7 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
       } else {
         more.push((name, params))
       }
-      answer.unwrap_or(TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: -1, waiting: false })
+      answer.unwrap_or(TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false })
     })
     if all {
       opened.v = Some((top, more))
