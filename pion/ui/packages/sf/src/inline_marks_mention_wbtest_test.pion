@@ -288,7 +288,7 @@ test "station_lead_runs: draws station glyph in its colour (or accent on primary
   register_station_glyphs(collections::ordered_map_new())
   register_icons(Map::new())
   let empty_out : Array[text::Run] = []
-  mm_must(!station_lead_runs(empty_out, link, accent, "", "", false) && empty_out.is_empty(), "false without assets")
+  mm_must(station_lead_runs(empty_out, link, accent, "", "", false) && empty_out.length() == 1, "the library's own server drawn with no icons registered")
   register_station_glyphs(prev_glyphs)
   register_icons(prev_icons)
 }

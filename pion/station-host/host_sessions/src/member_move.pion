@@ -19,6 +19,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
   match (self.ask.method,self.path) {
     ("GET","/moved") => self.moves.moved_later(ws,self.query,done)
     ("GET","/move") => self.moves.page_later(ws,self.query,done)
+    ("GET","/move/size") => self.moves.size_later(ws,self.query,done)
     ("POST","/move") => self.moves.start_later(ws,false,self.ask.body,by,done)
     ("POST","/move/back") => self.moves.start_later(ws,true,self.ask.body,by,done)
     ("POST","/move/pause") => self.moves.pause_later(ws,by,done)

@@ -72,12 +72,14 @@ pub fn tab_selection() -> Int64 {
 /// centered up/down double chevron (`chevrons-up-down`); when selected (`chosen == 1.0`, active place is in the overflow
 /// menu), morphs smoothly to `[active place icon] + small muted chevrons-up-down`, matching Comma iOS / iOS native
 /// `MBTabs`. Lit as far as `lit` says as a node is drawn. A disclosure called `said`, expanded while `open`: `press`
-/// done as a key or a screen reader presses it (no finger: that is its holder's).
+/// done as a key or a screen reader presses it (no finger: that is its holder's). The place's icon acts once as `plays`
+/// comes on for the node that draws it (moving_icon_node).
 
-pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option[GlyphCounts], lit : (view::View) -> Double, said : () -> String, open : () -> Bool, press : (view::View) -> Unit, chosen? : (view::View) -> Double, chosen_at? : (Double) -> Double, chosen_move? : (view::View, (Double) -> (Double, Double)) -> Unit, loc~ : String = "") -> Unit {
+pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option[GlyphCounts], lit : (view::View) -> Double, said : () -> String, open : () -> Bool, press : (view::View) -> Unit, chosen? : (view::View) -> Double, chosen_at? : (Double) -> Double, chosen_move? : (view::View, (Double) -> (Double, Double)) -> Unit, plays? : (view::View) -> Bool, loc~ : String = "") -> Unit {
   let chosen = match chosen { Some(x) => x, None => fn(_) { 1.0 } }
   let chosen_at = match chosen_at { Some(x) => x, None => fn(_) { 1.0 } }
   let chosen_move = match chosen_move { Some(x) => x, None => fn(_, _) { } }
+  let plays = match plays { Some(x) => x, None => fn(_) { false } }
 
   let idle_ink = fn() { if theme().dark { 0xD1D5DBFFL } else { 0x6B7280FFL } }
   let lit_ink = fn() { if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL } }
@@ -101,11 +103,11 @@ pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option
           p.width(.Is(Some(28.0)), loc="src/controls/bar_menu_node.pion@ui").height(.Is(Some(28.0)), loc="src/controls/bar_menu_node.pion@ui") |> ignore
           p.show(at_once=true, fn() { glance() is Option::None }, fn(i) {
             i.over(.Is(true), loc="src/controls/bar_menu_node.pion@ui") |> ignore
-            icon_node(i, "", 28.0, .By(color), name_now=icon, loc="src/controls/bar_menu_node.pion@ui") |> ignore
+            moving_icon_node(i, icon, 28.0, color, fn() { plays(i) }, loc="src/controls/bar_menu_node.pion@ui") |> ignore
           }, loc="src/controls/bar_menu_node.pion@ui")
           p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
             g.over(.Is(true), loc="src/controls/bar_menu_node.pion@ui") |> ignore
-            station_glyph_node(g, fn() { glance().unwrap_or(GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }) }, 28.0, color, fn() { theme().p.red }, loc="src/controls/bar_menu_node.pion@ui")
+            station_glyph_node(g, fn() { glance().unwrap_or(GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }) }, 28.0, color, fn() { theme().p.red }, plays=fn() { plays(g) }, loc="src/controls/bar_menu_node.pion@ui")
             |> ignore
           }, loc="src/controls/bar_menu_node.pion@ui")
         }, loc="src/controls/bar_menu_node.pion@ui")

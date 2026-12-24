@@ -214,3 +214,24 @@ test "team limit: what no person said waits for the time or the account, a perso
   debug_assert(gives(HR_NOW + 6000L) == 1, "a person's word runs")
   a.end()
 }
+
+test "team limit: a wait that is over does not try the account before its time" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-wake", [("team", "", 10, "", ""), ("own", "", 10, "", "")])
+  let every = host_upkeep::TEAM_TRY_MS
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let held = fn(profile : String, now : Int64) -> Int64 {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("profile", base_codec::json_str(profile))
+    row.set("runtime", base_codec::json_str("agy"))
+    row.set("model", base_codec::json_str(HR_MODEL))
+    waiting_wake_held(None, a.store.db, a.owner, row, false, false, now)
+  }
+  debug_assert(held("team", HR_NOW + 1000L) == every - 1000L, "it waits for the time")
+  debug_assert(held("own", HR_NOW + 1000L) == 0L, "another account's does not")
+  let due = HR_NOW + every + 1000L
+  debug_assert(held("team", due) == 0L, "its time over")
+  a.begins("s-2", due)
+  debug_assert(held("team", due + 3000L) == every - 3000L, "another chat tries it: it waits again")
+  a.end()
+}

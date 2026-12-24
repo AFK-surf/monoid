@@ -555,6 +555,13 @@ if part ts; then
     step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
+  # The root's tests of the web's host read its sources (test/web-boot.test.ts slices core.ts): a change there alone
+  # runs them, or one it broke turns red at the next change that runs the whole root suite, another's.
+  if [ $full = 1 ] && [ $tests_ran = 0 ] && touches '^web/src/app/'; then
+    # shellcheck disable=SC2046 # test files' names, split on purpose
+    step "tests: web host" after root node --test $(grep -l 'web/src/app/' test/web-*.test.ts)
+  fi
+
   # The clients' types are made from the shared contract (shared/shapes/schema.ts): checked in, and never other than
   # what it makes.
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then

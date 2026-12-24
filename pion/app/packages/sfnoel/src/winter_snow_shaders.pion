@@ -101,6 +101,25 @@ fn ws_bokeh_shader_src() -> String {
 }
 
 ///|
+/// Crystals catching the light over snow at `g` (pt): one in `share` of the `cell` pt squares holds one, `r` pt across,
+/// `star` its arms.
+fn ws_glint_glsl() -> String {
+  "float ws_glint(vec2 g, float cell, float share, float r, float star) {\n" +
+  "  vec2 c = floor(g / cell);\n" +
+  "  float has = noel_hash12(c + vec2(3.0, 11.0 + cell));\n" +
+  "  float much = noel_hash12(c + vec2(17.0, 5.0 + cell));\n" +
+  "  vec2 at = vec2(noel_hash12(c + vec2(29.0, cell)), noel_hash12(c + vec2(cell, 43.0)));\n" +
+  "  vec2 d = g - (c + vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * 0.44) * cell;\n" +
+  "  float on = step(1.0 - share, has);\n" +
+  "  float amt = on * (0.40 + 0.60 * much);\n" +
+  "  float dd = dot(d, d) / (r * r);\n" +
+  "  vec2 e = abs(d) / r;\n" +
+  "  float arms = star * smoothstep(0.35, 0.8, much) * (exp(-e.x * 0.75 - e.y * 5.0) + exp(-e.y * 0.75 - e.x * 5.0));\n" +
+  "  return amt * min(exp(-dd) + arms, 1.0);\n" +
+  "}\n"
+}
+
+///|
 /// The snow on one control's top edge, worked out for each pixel in points of its own (`p`, from the control's top left
 /// corner), so its grain is as fine on a wide control as on a narrow one: soft mounds over the height field, a lip of
 /// it hanging over the edge, lit from above and the left, its underside in plain grey shade (never blue: it read as a
@@ -118,19 +137,7 @@ fn ws_crest_shader_src() -> String {
   "  float d = max(max(r - x, x - (w - r)), 0.0);\n" +
   "  return r - sqrt(max(r * r - d * d, 0.0));\n" +
   "}\n" +
-  "float ws_glint(vec2 g, float cell, float share, float r, float star) {\n" +
-  "  vec2 c = floor(g / cell);\n" +
-  "  float has = noel_hash12(c + vec2(3.0, 11.0 + cell));\n" +
-  "  float much = noel_hash12(c + vec2(17.0, 5.0 + cell));\n" +
-  "  vec2 at = vec2(noel_hash12(c + vec2(29.0, cell)), noel_hash12(c + vec2(cell, 43.0)));\n" +
-  "  vec2 d = g - (c + vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * 0.44) * cell;\n" +
-  "  float on = step(1.0 - share, has);\n" +
-  "  float amt = on * (0.40 + 0.60 * much);\n" +
-  "  float dd = dot(d, d) / (r * r);\n" +
-  "  vec2 e = abs(d) / r;\n" +
-  "  float arms = star * smoothstep(0.35, 0.8, much) * (exp(-e.x * 0.75 - e.y * 5.0) + exp(-e.y * 0.75 - e.x * 5.0));\n" +
-  "  return amt * min(exp(-dd) + arms, 1.0);\n" +
-  "}\n" +
+  ws_glint_glsl() +
   "vec4 invar_frag(vec2 uv) {\n" +
   "  vec4 u0 = invar_u(0);\n" +
   "  vec4 u1 = invar_u(1);\n" +
@@ -207,6 +214,62 @@ fn ws_crest_shader_src() -> String {
   "  float rim = exp(-max(-from_top, 0.0) / 0.7) * step(p.y, tops.y + 1.0) * there * mix(0.34, 0.0, dark);\n" +
   "  vec4 back = vec4(mix(vec3(0.24, 0.25, 0.28), vec3(0.01, 0.012, 0.016), dark) * dusk, dusk);\n" +
   "  back = back * (1.0 - rim) + vec4(vec3(0.60, 0.61, 0.64) * rim, rim);\n" +
+  "  return vec4(col * cov, cov) + back * (1.0 - cov);\n" +
+  "}\n"
+}
+
+///|
+/// A ball of snow rolled up off a crest: the layer it was rolled of wound in it, turning with it, lit from above the
+/// left whichever way it is turned, the crest's own white, grain and crystals, over its soft shadow. The bigger it is the
+/// wider its winding and the less it shows. `u0 = (w, h, cx, cy)`, the box in points and where its middle is in it;
+/// `u1 = (radius, winding, turned, dark)`; `u2 = (px_per_pt, shadow_soft, shadow_down, shadow_alpha)`. Premultiplied.
+fn ws_ball_shader_src() -> String {
+  noel_common_glsl() +
+  ws_glint_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy - u0.zw;\n" +
+  "  float rad = u1.x;\n" +
+  "  float pit = u1.y;\n" +
+  "  float th = u1.z;\n" +
+  "  float dark = u1.w;\n" +
+  "  float q = u2.x;\n" +
+  "  float z = pit / 4.6;\n" +
+  "  float big = smoothstep(40.0, 170.0, rad);\n" +
+  "  float d = length(p);\n" +
+  "  float ca = cos(th);\n" +
+  "  float sa = sin(th);\n" +
+  "  vec2 g = vec2(p.x * ca + p.y * sa, p.y * ca - p.x * sa);\n" +
+  "  vec2 dir = g / max(d, 0.01);\n" +
+  "  float edge = rad + (noel_vnoise(dir * 2.2 + vec2(5.0, 5.0)) - 0.5) * 2.2 * z + (noel_vnoise(dir * 7.0 + vec2(9.0, 9.0)) - 0.5) * 1.1 * z + (noel_vnoise(dir * 16.0 + vec2(3.0, 3.0)) - 0.5) * z * big;\n" +
+  "  float cov = clamp(0.5 + (edge - d) * q, 0.0, 1.0);\n" +
+  "  float ds = length(p - vec2(0.0, u2.z));\n" +
+  "  float sh = (1.0 - smoothstep(rad - u2.y, rad + u2.y, ds)) * u2.w;\n" +
+  "  vec4 back = vec4(0.0, 0.0, 0.0, sh);\n" +
+  "  if (cov <= 0.0) {\n" +
+  "    return back;\n" +
+  "  }\n" +
+  "  vec2 gr = g + vec2(40.0, 70.0);\n" +
+  "  vec2 gg = g / z + vec2(40.0, 70.0);\n" +
+  "  float s = (d + (noel_vnoise(gg * 0.35) - 0.5) * 1.3 * z + (noel_vnoise(gg * 0.09) - 0.5) * 7.0 * z * big) / pit - (atan(g.y, g.x) + 3.14159265) / 6.2831853;\n" +
+  "  float f = fract(s);\n" +
+  "  float lay = min(f, 1.0 - f) * pit;\n" +
+  "  float crease = exp(-lay / (0.55 * z)) * (1.0 - 0.62 * big) * (0.45 + 0.55 * noel_vnoise(gg * 0.5 + vec2(3.0, 3.0))) * smoothstep(0.5 * z, 2.5 * z, rad - d);\n" +
+  "  float bump = noel_fbm3(gg * 0.24) - noel_fbm3((gg + vec2(1.5, 1.9)) * 0.24);\n" +
+  "  float fine = noel_vnoise(gr * 0.9) - noel_vnoise((gr + vec2(0.5, 0.6)) * 0.9);\n" +
+  "  vec2 n = p / max(rad, 0.01);\n" +
+  "  float rim = smoothstep(0.45, 1.0, d / rad);\n" +
+  "  float lit = 0.72 - 0.34 * dot(n, vec2(0.35, 0.85)) * rim - 0.40 * crease + bump * 0.44 + fine * 0.09 + (f - 0.5) * 0.10;\n" +
+  "  vec3 white = mix(vec3(0.968, 0.969, 0.973), vec3(0.930, 0.932, 0.938), dark);\n" +
+  "  vec3 body = mix(vec3(0.898, 0.901, 0.910), vec3(0.815, 0.820, 0.832), dark);\n" +
+  "  vec3 shade = mix(vec3(0.715, 0.722, 0.742), vec3(0.490, 0.502, 0.530), dark);\n" +
+  "  vec3 col = mix(shade, body, smoothstep(0.10, 0.60, lit));\n" +
+  "  col = mix(col, white, smoothstep(0.58, 0.95, lit));\n" +
+  "  col += (noel_hash12(floor(gr * q)) - 0.5) * 0.022;\n" +
+  "  float gl = ws_glint(gr, 1.5, 0.30, 0.26, 0.0) * 0.75 + ws_glint(gr + vec2(5.3, 2.9), 3.1, 0.50, 0.42, 0.0) + ws_glint(gr + vec2(1.7, 8.1), 8.0, 0.65, 0.58, 1.0);\n" +
+  "  col = clamp(mix(col, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * (1.0 - crease)), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
   "  return vec4(col * cov, cov) + back * (1.0 - cov);\n" +
   "}\n"
 }
@@ -567,6 +630,7 @@ fn ws_all_shader_srcs() -> Array[(String, String)] {
     ("atlas", ws_atlas_shader_src()),
     ("bokeh", ws_bokeh_shader_src()),
     ("crest", ws_crest_shader_src()),
+    ("ball", ws_ball_shader_src()),
     ("decor", ws_decor_shader_src()),
     ("pointer", ws_pointer_shader_src()),
     ("blur", ws_blur_shader_src()),

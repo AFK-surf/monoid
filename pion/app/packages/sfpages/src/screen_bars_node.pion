@@ -1477,8 +1477,8 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
     u.keys_over.set(true)
     o.owns(fn() { u.keys_over.set(false) }) |> ignore
     let cap_ready = signals::signal(false, same=fn(a, b) { a == b })
-    let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(true) }
-    let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(false) }
+    let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap, sides=sides) == Some(true) }
+    let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap, sides=sides) == Some(false) }
     // In 全屏 (`sides`), the folded tools capsule sits at the top-right corner; when the stage above the soft keyboard
     // is too short to stack the minimap below it, place the over-row minimap on the opposite (leading) side.
     let over_start = fn() { sides && u.box_h.get() < keys_over_clear + ui::Space::S2.px() + minimap_outer(u).1 + full_tools_top_clear }

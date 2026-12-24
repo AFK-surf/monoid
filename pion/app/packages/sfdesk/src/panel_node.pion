@@ -303,6 +303,29 @@ fn laid_across(now : Double, laid : Double, wide : Double) -> sfbase::ColumnLaid
 }
 
 ///|
+/// How far page `key`'s panel has come as node `n` is drawn, 0 closed to 1 open: side_col, of the panel's whole width.
+fn side_come(src : sfbase::Source, n : view::View, key : String, open : Bool) -> Double {
+  let whole = side_whole(src, n)
+  if whole > 0.0 { sf::dclamp(side_col(src, n, key, open) / whole, 0.0, 1.0) } else { 0.0 }
+}
+
+///|
+/// What the panel's switch in the chat's bar draws of it: open till the panel has gone half of its way out, since the
+/// page's edge cuts the switch off before, then closing with the rest.
+fn side_come_page_key(src : sfbase::Source, n : view::View, key : String, open : Bool) -> Double {
+  sf::dmin(1.0, 2.0 * side_come(src, n, key, open))
+}
+
+///|
+/// What the switch at the panel's own end draws of it: closed till the panel has come so far in that the window shows
+/// the switch, then opening as it comes to its place (slower than its last points, so that it is seen to
+/// open: they go by in a few frames).
+fn side_come_own_key(src : sfbase::Source, n : view::View, key : String, open : Bool) -> Double {
+  let left = (1.0 - side_come(src, n, key, open)) * side_whole(src, n)
+  1.0 - dmath::pow(sf::dclamp(left / sf::bar_key_side(), 0.0, 1.0), 0.6)
+}
+
+///|
 /// The side panel of the chat page `serial` of the stack (a chat's, or the new chat's once it becomes one) in node `v`,
 /// the row its page is in, after it, read by `src` (the page's, chat_page_made's: what it reads let go with the page): its column (side_col), moved aside with the page; in it, while it shows anything,
 /// the panel as wide as it is at rest (cut to the column while it slides beside the page) and its edge. The new chat's,

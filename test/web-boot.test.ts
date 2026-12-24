@@ -120,9 +120,13 @@ test("pion/app/web/app.js standalone mode catches boot failure without unhandled
 test("web/src/app/core.ts gates Service Worker stillfailShowing on firstFrameDrawn after appBoot", () => {
   const bootAwaitIdx = CORE_TS.indexOf("await appBoot;");
   const swListenIdx = CORE_TS.indexOf("if (data?.stillfailShowing)");
-  const frameGuardIdx = CORE_TS.indexOf("if (!firstFrameDrawn) return;");
+  const frameGuardIdx = CORE_TS.indexOf("if (!firstFrameDrawn) {", bootAwaitIdx);
   assert.ok(bootAwaitIdx > 0, "core.ts must await appBoot");
   assert.ok(frameGuardIdx > bootAwaitIdx && frameGuardIdx < swListenIdx, "SW listener must stay silent until firstFrameDrawn");
+  // Before the first frame the listener keeps a navigation for later, answers nothing and returns.
+  const beforeFrame = CORE_TS.slice(frameGuardIdx, swListenIdx);
+  assert.match(beforeFrame, /pendingNavigate = data\.stillfailNavigate;\s*\}\s*return;\s*\}\s*$/);
+  assert.doesNotMatch(beforeFrame, /postMessage/);
 });
 
 test("web/src/app/navigate.ts accepts only same-window same-origin stillfailNavigate and core.ts wires it + page origin", async () => {
@@ -560,7 +564,7 @@ test("only the app path hints all critical boot files and never waits for a link
 });
 
 // Run the page from its first font request through the app script, with a separate promise for each wait.
-function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>, opts?: { terminal?: () => boolean; firstFrame?: () => boolean }) {
+function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>, opts?: { terminal?: () => boolean; firstFrame?: () => boolean; pendingNavigate?: string }) {
   const start = CORE_TS.indexOf("const starting = fetchCarried(");
   const end = CORE_TS.indexOf("void navigator.serviceWorker?.register", start);
   const startWorker = CORE_TS.slice(CORE_TS.indexOf("function startWorker()"), CORE_TS.indexOf("function start():"));
@@ -589,6 +593,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
     bootIsTerminal: () => opts?.terminal?.() ?? false,
     backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
     URL, pageUrl: import.meta.url, workerName: "test-core", Worker, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
+    pendingNavigate: opts?.pendingNavigate ?? null, handleStillfailNavigate: (to: string) => calls.push(`open ${to}`),
     setTimeout: () => 0,
     errors: { flush() {} }, errorPost() {}, bootFailed: () => calls.push("failed"),
     toApp: (data: unknown, worker: Worker) => core.heard(data, worker),
@@ -742,6 +747,18 @@ test("firstReady late arrival skips bootMarkOut/bootWaits when terminal, and ski
   assert.equal(p2.calls.includes("claim"), true);
   assert.equal(p2.calls.includes("fade"), true);
   assert.equal(p2.calls.includes("wait"), false, "must not re-arm 15s stall timer once firstFrameDrawn is already true");
+});
+
+test("a notice tapped before the first frame opens once, with that frame", async () => {
+  const page = startPage(false, undefined, { pendingNavigate: "/o/w1/s1/c2" });
+  page.font.resolve();
+  page.accounts.resolve();
+  await page.boot;
+  const opened = () => page.calls.filter((call) => call.startsWith("open "));
+  assert.deepEqual(opened(), []);
+  page.firstFrame();
+  page.firstFrame();
+  assert.deepEqual(opened(), ["open /o/w1/s1/c2"]);
 });
 
 test("bootGoesWithFirstFrame keeps #boot and 15s stall recovery alive while worker ready gate is pending, then removes #boot once both settle", async (t) => {

@@ -428,7 +428,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
         }
       }, tips=tips, ink=fn() { lit(kept()) }, on=kept, loc="src/sfdesk/drive_tab_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+      sf::icon_button_node(a, "panel-open", fn() { sf::t(if previewing() { "web-pages.files.hidePreview" } else { "web-pages.files.showPreview" }) }, fn() { sfpages::set_preview_shown(src, "tab", !signals::untracked(previewing)) }, tips=tips, icon_now=fn() { if previewing() { "panel-close" } else { "panel-open" } }, ink=fn() { lit(previewing()) }, on=previewing, pane=.Now(previewing), loc="src/sfdesk/drive_tab_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(a, "copy", fn() { sf::t("web-pages.drive.copyPath") }, fn() { sfpages::copy_path(here) }, tips=tips, loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
       // (a terminal opened in this folder, where this device opens a station's terminals and the station has them)

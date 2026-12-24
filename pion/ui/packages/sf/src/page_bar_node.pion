@@ -67,10 +67,7 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
       .width(.By(fn() { Some(theme().bars.icon) }), loc="src/controls/page_bar_node.pion@ui")
       .height(.By(fn() { Some(theme().bars.icon) }), loc="src/controls/page_bar_node.pion@ui")
       .shapes(.By(fn() {
-        match icon_numbers(icon()) {
-          Some(d) => icon_shapes(d, theme().bars.icon / 24.0, 0x000000FFL)
-          Option::None => []
-        }
+        icon_drawn(icon(), theme().bars.icon, 0x000000FFL)
       }), loc="src/controls/page_bar_node.pion@ui")
       .drawn_as(.By(fn() { "/icon/" + icon() + "/" }), loc="src/controls/page_bar_node.pion@ui")
       .tint(.By(fn() { if lit() { theme().p.accent_text } else { theme().p.text } }), loc="src/controls/page_bar_node.pion@ui")

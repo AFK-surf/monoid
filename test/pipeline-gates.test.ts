@@ -3486,7 +3486,7 @@ test("pion-ui: test_check_android_java whole-lane path gate fails closed and kee
   assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
   // Host build reuses plan.outputs.py_java fail-closed to skip Android Java cache restore and compile gate when inputs are unchanged.
   const hostBuild = jobBlock(pionUi, "pion-app-host-build");
-  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| \(needs\.plan\.outputs\.host == 'true' && needs\.plan\.outputs\.py_java != 'false'\)/);
+  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.py_java != 'false'/);
   assert.match(hostBuild, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
   assert.match(hostBuild, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
   assert.match(hostBuild, /Phase Android Java compile gate: skipped \(unchanged inputs\)/);
@@ -4288,9 +4288,12 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     "pion-ui-cold-cas",
     "pion-app-sfpages",
     "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
+    "pion-rules-sched",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
+    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-client-core-test",
@@ -4559,9 +4562,11 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-sfpages",
     "pion-app-web-build",
     "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
+    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-app-host-windows",
@@ -4588,7 +4593,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     assert.equal(retry.uses, "actions/checkout@v7", name);
     assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
   }
-  for (const excluded of ["plan"]) {
+  for (const excluded of ["plan", "pion-rules-sched"]) {
     const steps = jobs[excluded]!.steps!;
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }

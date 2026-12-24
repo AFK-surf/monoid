@@ -63,8 +63,7 @@ test "moved lazy cache: 3,000 moves kept, five chats asked by key at the cost of
   let from2 = s2.ran.length()
   let _ = larger.moved_stations_cached(keys)
   let larger_steps = mlz_steps(s2, from2)
-  // Calibrated for pure-Pion SQLite VM step accounting (O(1) ratio <=1.1x preserved; absolute cap raised to 7000).
-  mlz_must(larger_steps <= big_steps + big_steps / 10L && big_steps < 7000L, "steps not of the table's rows: " + big_steps.to_string() + " vs " + larger_steps.to_string())
+  mlz_must(larger_steps <= big_steps + big_steps / 10L && big_steps < 1500L, "steps not of the table's rows: " + big_steps.to_string() + " vs " + larger_steps.to_string())
   s2.dispose()
   // (asked again, and a list of some of them: nothing asked)
   let from3 = s.ran.length()

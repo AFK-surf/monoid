@@ -787,7 +787,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 104, "all 104 notes 121..224 present")
+  expect(notes.length() == 105, "all 105 notes 121..225 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -819,7 +819,7 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[100].0 == 221 && station_common::str_contains(notes[100].1, "In Telegram chats, chat_post now sends images as an album"), "note 221 present")
   expect(notes[101].0 == 222 && station_common::str_contains(notes[101].1, "New tool station_enroll"), "note 222 present")
   expect(notes[102].0 == 223 && station_common::str_contains(notes[102].1, "New tool folders_organize"), "note 223 present")
-  expect(latest_told(true) == 224, "latest_told(true) == 224")
+  expect(latest_told(true) == 225, "latest_told(true) == 225")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")

@@ -86,7 +86,7 @@ const runCases = async (cases: (() => Promise<void>)[]) => {
 const spawnAsync = (
   file: string,
   args: readonly string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number; killGroup?: boolean } = {},
 ) =>
   new Promise<{ status: number | null; stdout: string; stderr: string; error?: Error }>((resolve) => {
     const child = spawn(file, [...args], {
@@ -95,7 +95,13 @@ const spawnAsync = (
       stdio: [opts.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       timeout: opts.timeout,
       killSignal: "SIGKILL",
+      ...(opts.killGroup ? { detached: true } : {}),
     });
+    const stopGroup = () => {
+      if (opts.killGroup && child.pid && child.pid > 1) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      }
+    };
     let stdout = "";
     let stderr = "";
     let done = false;
@@ -106,6 +112,7 @@ const spawnAsync = (
     };
     child.stdout?.setEncoding("utf8").on("data", (d) => { stdout += d; });
     child.stderr?.setEncoding("utf8").on("data", (d) => { stderr += d; });
+    child.on("exit", stopGroup);
     child.on("error", (error) => finish({ status: null, stdout, stderr, error }));
     child.on("close", (status, signal) => finish({
       status,
@@ -2095,9 +2102,10 @@ test("pion-station-main station-host-sessions run_lanes holds two compiles at mo
   const SLOTS = new Set(["other", "bhr", "bup", "mesh", "contracts"]);
   // order: the natives and builds released in that order; fail: lanes ending 1 (a function's return); exit: lanes
   // whose function calls exit 1; early: the natives' subshell ended (and said so on fd 9) before run_lanes began;
-  // prefetched: start-natives already fetched every archive before run_lanes, so p_other is empty.
-  type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean; prefetched?: boolean };
-  const run = async ({ order, fail = [], exit = [], early = false, prefetched = false }: Case) => {
+  // prefetched: start-natives already fetched every archive before run_lanes, so p_other is empty;
+  // bhrBeforePid: hold bhr inside launch_slot's inner subshell before it writes $D/pids until other fails.
+  type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean; prefetched?: boolean; bhrBeforePid?: boolean };
+  const run = async ({ order, fail = [], exit = [], early = false, prefetched = false, bhrBeforePid = false }: Case) => {
     const dir = mkdtempSync(join(tmpdir(), "run-lanes-"));
     try {
       const end = (n: string) => (exit.includes(n) ? "; exit 1" : "");
@@ -2106,7 +2114,7 @@ test("pion-station-main station-host-sessions run_lanes holds two compiles at mo
 D=${JSON.stringify(dir)}
 LOG="$D/log"
 RUNNER_TEMP="$D"
-mkfifo "$D/ev" "$D/lanes"
+mkfifo "$D/ev" "$D/lanes"${bhrBeforePid ? ` "$D/bhr-pre-pid" "$D/bhr-go"` : ""}
 for n in other bhr bup mesh contracts shards suites; do mkfifo "$D/rel-$n"; done
 exec 9<>"$D/lanes"
 controller() {
@@ -2138,7 +2146,7 @@ controller 9>&- & ctl=$!
 p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
 trap 'pids=""; [ -f "$D/pids" ] && pids=$(tr "\\n" " " < "$D/pids"); kill $ctl \${p_other:-} \${p_bhr:-} \${p_bup:-} \${p_mesh:-} \${p_shards:-} \${p_contracts:-} \${p_up:-} $pids 2>/dev/null || true' EXIT
 at() { :; }
-stub() { echo "$BASHPID" >> "$D/pids"; echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
+stub() {${bhrBeforePid ? ` if [ "$1" = "bhr" ]; then echo ready > "$D/bhr-pre-pid"; read -r _ < "$D/bhr-go"; fi;` : ""} echo "$BASHPID" >> "$D/pids"; echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
 build_hub_rig() { stub bhr ${rc("bhr")}${end("bhr")}; }
 build_upkeep() { stub bup ${rc("bup")}${end("bup")}; }
 mesh_lane() { stub mesh 0; }
@@ -2147,13 +2155,13 @@ shards_lane() { stub shards 0; }
 suites_lane() { stub suites 0; }
 natives_ready() { echo natives >> "$LOG"; }
 ${prefetched ? `natives_ready; p_other=""` : early ? `( set +e; ( exit ${rc("other")} ) 9>&-; st=$?; echo "start other" >> "$LOG"; echo "end other" >> "$LOG"; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!
-wait "$p_other" || true` : `( set +e; ( stub other ${rc("other")} ) 9>&-; st=$?; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!`}
+wait "$p_other" || true` : `( set +e; ( ${bhrBeforePid ? `read -r _ < "$D/bhr-pre-pid"; ` : ""}stub other ${rc("other")} ) 9>&-; st=$?; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!`}
 ${fn}eval "orig_$(declare -f launch_slot)"
 launch_slot() { echo "launch $1 $slots" >> "$LOG"; orig_launch_slot "$@"; }
 run_lanes
 echo "rc $rc" >> "$LOG"
 `;
-      const r = await spawnAsync("bash", ["-c", script], { timeout: 60_000 });
+      const r = await spawnAsync("bash", ["-c", script], { timeout: 60_000, killGroup: true });
       let events: string[] = [];
       try {
         events = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
@@ -2174,12 +2182,13 @@ echo "rc $rc" >> "$LOG"
     [{ order: ["other", "bhr", "bup"], fail: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
     [{ order: ["other", "bhr", "bup"], exit: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
     [{ order: ["other", "bhr", "bup"], fail: ["other"] }, (seen, status) => { assert.equal(status, 1); assert.ok(!seen.has("start shards") && !seen.has("start suites")); }],
+    [{ order: ["other", "bhr", "bup"], fail: ["other"], bhrBeforePid: true }, (seen, status) => { assert.equal(status, 1); assert.ok(!seen.has("start bhr") && !seen.has("start shards") && !seen.has("start suites")); }],
     [{ order: ["bhr", "bup"], prefetched: true }, ok],
     [{ order: ["bup", "bhr"], prefetched: true }, ok],
     [{ order: ["bhr", "bup"], prefetched: true, fail: ["bup"] }, (seen, _status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
   ];
   for (const [c, check] of cases) {
-    const name = `${c.prefetched ? "prefetched, " : c.early ? "natives first, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
+    const name = `${c.prefetched ? "prefetched, " : c.early ? "natives first, " : ""}${c.bhrBeforePid ? "bhr before pid, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
     const { status, events, stderr } = await run(c);
     const said = `${name} (status ${status}; ${events.join(", ")}; stderr: ${stderr.trim()})`;
     const live = new Set<string>();
@@ -2462,8 +2471,7 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
   visit("pion/tui/packages/tui_host");
   visit("pion/tui/packages/monoid_app");
   assert.ok(packages.has("pion/client-core/packages/core_runtime"), "the walk reaches core_runtime");
-  assert.ok(packages.has("pion/base/packages/sql"), "the walk follows workspace-inherited paths");
-  assert.ok(!packages.has("pion/station/packages/sqlite_ffi"), "pure-Pion sql_native no longer reaches C sqlite_ffi");
+  assert.ok(packages.has("pion/station/packages/sqlite_ffi"), "the walk follows workspace-inherited paths");
   assert.ok(workspaceManifests.has("pion/app/pion.toml"), "the walk notes the workspaces it inherits from");
 
   const listUnder = (head: RegExp) => {

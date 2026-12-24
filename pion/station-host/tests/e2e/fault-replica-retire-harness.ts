@@ -317,7 +317,8 @@ export type Launched = {
 };
 
 // Match `mesh listening ... sockets=[...]` including IPv6 literals like "[::]:41002" without stopping at the inner `]`.
-const MESH_LISTENING_RE = /\bmesh listening\b[^\n]*?\bsockets=\[((?:"(?:\\.|[^"\\])*"|\s|,)*)\]/g;
+// No word boundary before it: another thread's line may still lack its line's end when the mesh's own is written.
+const MESH_LISTENING_RE = /mesh listening\b[^\n]*?\bsockets=\[((?:"(?:\\.|[^"\\])*"|\s|,)*)\]/g;
 const MESH_SOCKET_PRIORITY = [
   /"127\.0\.0\.1:(\d+)"/,
   /"0\.0\.0\.0:(\d+)"/,

@@ -176,4 +176,32 @@ test("connect station choices and form_post", async (t) => {
     assert.deepEqual(await page.evaluate(() => window.calls), []);
     await submit(["workspace.enroll", { account: "a", workspace: "team", name: "Fleet" }], { command: "join-demo" });
   });
+  await t.test("short landscape viewport scrolls both non-provision and provision StandPage without clipping top", async () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ id: `ws-${i}`, name: `Workspace ${i}`, role: "owner" }));
+    for (const provision of [false, true]) {
+      await open({ provision, workspaces: many, replies: [{ targets }] });
+      await page.setViewportSize({ width: 844, height: 300 });
+      const topMetrics = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        main.scrollTop = 0;
+        const h1 = main.querySelector("h1").getBoundingClientRect();
+        return {
+          clientHeight: main.clientHeight,
+          scrollHeight: main.scrollHeight,
+          h1Top: h1.top,
+        };
+      });
+      assert.ok(topMetrics.scrollHeight > topMetrics.clientHeight, `provision=${provision} should overflow vertically`);
+      assert.ok(topMetrics.h1Top >= 0, `provision=${provision} h1 clipped above scrollTop=0 (${topMetrics.h1Top})`);
+
+      const bottomMetrics = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        main.scrollTop = main.scrollHeight;
+        const btn = main.querySelector('button[type="submit"]').getBoundingClientRect();
+        return { scrollTop: main.scrollTop, btnBottom: btn.bottom };
+      });
+      assert.ok(bottomMetrics.scrollTop > 0, `provision=${provision} should scroll`);
+      assert.ok(bottomMetrics.btnBottom <= 300, `provision=${provision} submit button unreachable (${bottomMetrics.btnBottom})`);
+    }
+  });
 });

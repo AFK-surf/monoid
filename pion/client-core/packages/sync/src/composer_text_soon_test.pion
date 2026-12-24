@@ -143,10 +143,10 @@ let CTS_KEYS : Int = 20
 
 /// `CTS_ROUNDS` rounds of `CTS_KEYS` edits, each round with a station's write left in the batch: the µs in the calls,
 /// the µs with the batch committed after, the commits made by the calls (the batch's own among them).
-fn cts_run(world : World, soon : Bool) -> (Int64, Int64, Int) {
+fn cts_run(soon : Bool) -> (Int64, Int64, Int) {
   let rt = effect::Runtime::new()
   rt.advance(10000)
-  let s = wci_shell(world, rt)
+  let s = wci_shell(rt)
   let core = fsb_core(rt, s, if soon { "acct-cts-soon" } else { "acct-cts-bare" })
   if fsb_on("COMPOSER_TEXT_SOON_SYNC") {
     let _ = core.db.exec("PRAGMA synchronous = FULL")
@@ -182,12 +182,12 @@ fn cts_run(world : World, soon : Bool) -> (Int64, Int64, Int) {
   (fg, total, commits)
 }
 
-test "composer text soon bench: typing on a WAL file with a batch open" (world : World) {
+test "composer text soon bench: typing on a WAL file with a batch open" {
   if !fsb_on("COMPOSER_TEXT_SOON_BENCH") {
     return
   }
   for soon in [false, true] {
-    let (fg, total, commits) = cts_run(world, soon)
+    let (fg, total, commits) = cts_run(soon)
     let edits = CTS_ROUNDS * CTS_KEYS
     fsb_say("CTS mode=" + (if soon { "soon" } else { "bare" }) + " edits=" + edits.to_string() + " fg_us=" + fg.to_string() + " fg_per_edit_us=" + (fg / edits.to_int64()).to_string() + " total_us=" + total.to_string() + " commits=" + commits.to_string())
   }
