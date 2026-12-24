@@ -29,10 +29,12 @@
   (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
   several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
   station were moved off it unasked.
-- A chat's automatic retry never goes back to a subscription that refused it, whatever profile or station has it: a
-  handoff carries them by hash (`handoff_refused.pion`), each pick for a chat that was handed here passes them over
-  (`select_profile_with_config`'s `exclude_key`, or `refused` where it gives none), and a station that does not heed
-  them is not asked. A person's move carries none. Why: one account's limit sent a chat through five stations in a row.
+- A chat's automatic retry never goes back to a Gemini Team account that refused it, whatever profile or station has
+  it: a handoff carries them by hash (`handoff_refused.pion`), each pick for a chat that was handed here passes them
+  over (`select_profile_with_config`'s `exclude_key`, or `refused` where it gives none), and a station that does not
+  heed them is not asked. A person's move carries none, and no other account is ever carried. Why: Google refuses a Team
+  account its quota API says is free, and one sent a chat through five stations in a row; another account's quota read
+  is believed, so a list would only keep a chat off one that is well again.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
   out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
   `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
