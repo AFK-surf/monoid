@@ -262,15 +262,14 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.chat_made = None
 }
 
-fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
-  self.write(name,args)?
-  self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
-  Ok(())
-}
-
-fn SessionEngine::write(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
+// `written`: what follows it here before the hooks hear of it.
+fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
-    Ok(Some(_)) => Ok(())
+    Ok(Some(_)) => {
+      written()
+      self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
+      Ok(())
+    }
     Ok(None) => Err("sessions store unavailable")
     Err(e) => Err(e.message)
   }
@@ -285,18 +284,17 @@ fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : Stri
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
   let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
   if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
-  match owed {
-    Some(o) => {
-      args.push(o.to_json())
-      self.write("startTurnFor", args)?
-      let _ = self.owed.by.remove(o.key)
-      self.owed.landed.push(o)
-      self.hooks.stored("endTurn", o.args(), o.at)
-      self.hooks.stored("startTurnFor", args, now_ms)
-      Ok(())
+  match owed { Some(o) => args.push(o.to_json()); None => () }
+  self.store("startTurnFor", args, written=fn() -> Unit {
+    match owed {
+      Some(o) => {
+        let _ = self.owed.by.remove(o.key)
+        self.owed.landed.push(o)
+        self.hooks.stored("endTurn", o.args(), o.at)
+      }
+      None => ()
     }
-    None => self.store("startTurnFor", args)
-  }
+  })
 }
 
 fn SessionEngine::end_turn(
