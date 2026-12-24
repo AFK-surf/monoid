@@ -16,9 +16,11 @@ fn emit_refresh_for(
   emit_archive_ui_config_changes(sess)
 }
 
-/// The archive and searches of each workspace whose `ui_config.chats_mine_only` turned read again (they show the
-/// viewer's own alone there): only then, never as every cloud commit.
+/// The archive pages made of something else now (a station named, added or gone, whose archive the viewer may see:
+/// `ClientCore::archive_moved`) read again, and the searches of each workspace whose `ui_config.chats_mine_only` turned
+/// (they show the viewer's own alone there): only then, never as every cloud commit.
 fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
+  emit_topic_refresh(sess, "archive", only=fn(topic : protocol::Topic) -> Bool { sess.core.archive_moved(topic) })
   let flipped = sess.core.take_ui_config_changed_ws()
   if flipped.length() == 0 {
     return
@@ -30,7 +32,6 @@ fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
       _ => flipped.contains(shown)
     }
   }
-  emit_topic_refresh(sess, "archive", only=in_flipped)
   emit_topic_refresh(sess, "search", only=fn(topic : protocol::Topic) -> Bool {
     in_flipped(topic) || !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false)))
   })

@@ -288,6 +288,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.untracked_kept.clear()
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = false
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -309,6 +310,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.untracked_kept.clear()
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = false
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -382,6 +384,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let untracked = untracked_level > 0
   let archived = self.rows_told_archived.taken()
   let archived_touched = archived.touched
+  let untracked_archived = self.untracked_archived || archived_touched
   let archived_projects = self.rows_told_archived_projects
   let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
@@ -402,7 +405,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
     self.woke.committed_marks_noop = false
-    self.tell_untracked(kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
+    self.tell_untracked(untracked_archived, kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
   } else if known && observed_writes > 0L {
     let mut rows_noop = !archived.touched && rows.length() > 0 && !marks_touched
     if rows_noop {
@@ -1434,7 +1437,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
                 changed.push(cid)
               }
             }
