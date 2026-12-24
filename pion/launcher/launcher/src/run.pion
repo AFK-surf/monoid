@@ -86,7 +86,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     for p in s.abandoned {
       if p.by != never { s.cold = true }
     }
-    s.restart = t
+    restart_at(s, t)
     return
   }
   if a.taken && t >= a.ready + s.times.stable { s.delay = s.times.backoff }

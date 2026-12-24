@@ -772,7 +772,7 @@ fn a_handover_whose_new_node_does_not_take_over_fails_and_a_node_is_started_agai
 #[test]
 fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
     let mut station = Station::new("exitnottaken");
-    station.start("rollback=500");
+    station.start("rollback=3000");
     let first = station.up();
     let (mcp, _) = station.ports();
     let old = answered_by(mcp);
@@ -780,13 +780,13 @@ fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_start
     station.conf("version=0.2.0\ntake=exit\n");
     station.signal(libc::SIGUSR2);
     let why = until("handoff-failed", || station.file("handoff-failed"));
+    // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
+    station.conf("version=0.1.0\n");
     assert!(why.contains("did not take over") && why.contains("exited with 1"), "{why}");
-    let new = *station.started().last().unwrap();
+    let new = station.started()[1];
     assert!(new != old && station.said(new, "take exit"));
     until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
     assert_eq!(station.station_json().unwrap(), first, "not said handed over");
-    // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
-    station.conf("version=0.1.0\n");
     let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
     assert_eq!(again["version"], "0.1.0");
     let node = *station.started().last().unwrap();
