@@ -129,13 +129,15 @@ fn this_machine_grants(core : settings::Core, here : () -> settings::Here) -> ((
       at => sfbase::station_view_of((core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(settings::workspace_of(at))), ("station", settings::str(at))]; collections::ordered_map_from_array(pairs) })).get().value)
     }
   }, same=sfbase::opt_station_same, loc="src/sfpages/permissions.pion@stillfail")
-  let said = fn() -> Option[core_bus::TypedStationPermissions] {
+  // (each its own, so a change of the station's elsewhere, its host's say, runs nothing that reads these)
+  let said = signals::computed(fn(_) {
     match station.get() {
       Some(s) => match s.overview { Some(o) => o.permissions; Option::None => Option::None }
       Option::None => Option::None
     }
-  }
-  (said, fn() { address.get() }, fn() { match station.get() { Some(s) => s.online; Option::None => false } })
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/permissions.pion@stillfail")
+  let online = signals::computed(fn(_) { match station.get() { Some(s) => s.online; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/permissions.pion@stillfail")
+  (fn() { said.get() }, fn() { address.get() }, fn() { online.get() })
 }
 
 ///|
