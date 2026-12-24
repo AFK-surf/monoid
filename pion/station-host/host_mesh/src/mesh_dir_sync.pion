@@ -162,7 +162,7 @@ fn MeshDir::reconcile(self : MeshDir) -> Unit {
   for sid in self.known {
     if !self.scopes.contains(sid) {
       self.configuring = true
-      let _ = self.plane.mesh_op_to("iroh.meshRemove", base_codec::json_obj([("scope", base_codec::json_str(sid))]), self.ask(Remove(sid)))
+      let _ = self.plane.mesh_op_to("iroh.meshRemove", base_codec::json_obj([("scope", base_codec::json_str(sid))]), self.ask(Remove(sid, self.endpoint_gen)))
       return
     }
   }
@@ -173,15 +173,19 @@ fn MeshDir::reconcile(self : MeshDir) -> Unit {
     // (remembered unanswered too: a later removal must reach a front that may have taken it)
     if !self.known.contains(sid) { self.known.push(sid) }
     self.configuring = true
-    let _ = self.plane.mesh_op_to("iroh.meshConfigure", config, self.ask(Configure(sid, word)))
+    let _ = self.plane.mesh_op_to("iroh.meshConfigure", config, self.ask(Configure(sid, word, self.endpoint_gen)))
     return
   }
   // All scopes reconciled cleanly against the front: reset roster/front backoff (scope-sync.ts:122).
   self.roster_wait = 0L
 }
 
-fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Result[PeerAnswer, String], now : Int64) -> Unit {
+fn MeshDir::configured(self : MeshDir, sid : String, word : String, gen : Int64, result : Result[PeerAnswer, String], now : Int64) -> Unit {
   self.configuring = false
+  if gen != self.endpoint_gen {
+    self.reconcile()
+    return
+  }
   match result {
     Ok(a) => {
       self.on_mesh = true

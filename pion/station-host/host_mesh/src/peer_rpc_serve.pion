@@ -130,6 +130,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.ways_sync.relay.given=if handle>=0L && self.front.is_none() { self.ways_sync.relay.binding } else { "" }
     // (said as the Node station says it, mesh.ts: where a device on this machine dials it)
     if handle>=0L {
+      n.endpoint_gen += 1L
       let sockets=match base_codec::json_get(value,"sockets") {
         Some(Arr(a)) => base_codec::json_arr(a)
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
