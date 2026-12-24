@@ -937,7 +937,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             jobs: fn() -> Unit { host_sessions::ask_job_upkeep(sessions) },
             remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(sessions, task) },
             error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
-          })
+          }, threads=Some(host_mesh::owner_threads()))
         }) })
       }
       match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
