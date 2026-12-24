@@ -718,7 +718,6 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.end_exchange(q, Err("peer membership changed"), 0L)
   }
   for tok in self.net.waiting.keys() {
@@ -732,10 +731,6 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
 
 fn Plane::end_close_ask(self : Plane, q : Exchange, now : Int64) -> Unit {
   self.remove_active(q)
-  if q.stream >= 0L {
-    let _ = self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED))
-    q.stream = -1L
-  }
   self.end_unreached(q,CLOSE_ASK_STOPPED,now)
 }
 
@@ -781,7 +776,6 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       if q.answer.is_none() && q.listed.is_none() && q.stream >= 0L {
         self.reply(q, station_mesh::encode_peer_answer_err(why, true), None)
       } else {
-        if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
         self.end_exchange(q, Err(why), now)
       }
       continue
@@ -806,9 +800,9 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L {
-      let code = if q.stage is WriteBody { STREAM_FAILED } else { STREAM_STOPPED }
-      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, code))
+    if q.stage is WriteBody && q.stream >= 0L {
+      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_FAILED))
+      q.stream = -1L
     }
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && q.stage is Open && q.connection >= 0L {
