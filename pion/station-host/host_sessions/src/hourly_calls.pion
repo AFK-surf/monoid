@@ -214,7 +214,7 @@ fn compute_hourly_calls(db : sql_db::Db, cfg : base_codec::Json, data : String, 
   for r in status_rows {
     status_map.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
   }
-  let snap = ProfileStatusSnapshot::{ rows: status_map }
+  let snap = ProfileStatusSnapshot::of_rows(status_map)
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let resolved : Map[String, String] = Map::new()

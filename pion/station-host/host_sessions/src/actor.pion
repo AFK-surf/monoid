@@ -783,10 +783,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
       }
+      // (when the accounts' summary was last counted: `account_summary_take`)
+      let mut summary_at = 0L - ACCOUNT_SUMMARY_REST_MS
       let run_publish_overview = fn(is_serving : Bool, by_person : Bool) -> Unit {
         // Only refresh agent-home skills off-actor when config.json actually changed.
         let _ = skills_sync.maybe_sync(waits, data, owner.assets, app=app)
-        account_summary_due()
+        account_summary_soon()
         if is_serving { if by_person { remoting.events.overviews.person_asked(overview_now()) } else { remoting.events.overviews.asked(overview_now()) }; owner.comma_bridge.push_metadata_all() }
       }
       let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
@@ -1008,7 +1010,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_AUX_SCREENS)
         screens.publish(data,remoting.events,connect_pool)
         watch.at_sub(SUB_AUX_SUMMARY)
-        remoting.account_summary_tick(w,owner,phase~)
+        if remoting.account_summary_tick(w,owner,box.waiting() && owner.mono_ms() - summary_at < ACCOUNT_SUMMARY_REST_MS,phase~) { summary_at = owner.mono_ms() }
         watch.at_sub(SUB_TIMERS)
         settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
