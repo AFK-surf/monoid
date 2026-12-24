@@ -453,3 +453,39 @@ test "大屏: opening an image preview in one workspace window does not show it 
   sfbase::close_now()
   t.run_for(ui::move_most_ms)
 }
+
+///|
+test "two windows: the Christmas recap open in the second leaves the name of what the first shows; open in the first it is Recap till closed" {
+  new_run()
+  sfnoel::recap_reset()
+  let calls : Array[(String, String)] = []
+  let src = ws_calls(sffixture::fixture("home"), calls)
+  let t = ws_tester(src, 60.0)
+  let other = if ws_seen(t, src, 0).0 == "ws1" { "ws2" } else { "ws1" }
+  sfbase::workspace_window_open(other) |> ignore
+  let wid = sfbase::workspace_window_of(other).unwrap_or(0)
+  if wid <= 0 { panic("no window opened") }
+  t.run_for(ui::move_most_ms)
+  let under = ui::journal_shown()
+  if under == "" || under == "Recap" { panic("setup: shows \"\{under}\"") }
+  let open_in = fn(w : Int) -> Bool {
+    let open = signals::ref_new(false)
+    t.in_window(w, fn() { open.v = signals::untracked(sfnoel::recap_open) })
+    open.v
+  }
+  // (the journal keeps one name for the run, the first window's: the second's recap does not take it)
+  t.in_window(wid, fn() { sfnoel::recap_open_manual(src=Some(src)) })
+  t.run_for(ui::move_most_ms)
+  if !open_in(wid) || open_in(0) { panic("the recap is open in the second alone: \{open_in(wid)} \{open_in(0)}") }
+  if ui::journal_shown() != under { panic("the second's recap: shows \{ui::journal_shown()}, not \{under}") }
+  t.in_window(wid, fn() { sfnoel::recap_close(src=Some(src)) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(0, fn() { sfnoel::recap_open_manual(src=Some(src)) })
+  t.run_for(ui::move_most_ms)
+  if open_in(wid) || !open_in(0) { panic("the recap is open in the first alone: \{open_in(wid)} \{open_in(0)}") }
+  if ui::journal_shown() != "Recap" { panic("the first's recap: shows \{ui::journal_shown()}") }
+  t.in_window(0, fn() { sfnoel::recap_close(src=Some(src)) })
+  t.run_for(ui::move_most_ms)
+  if ui::journal_shown() != under { panic("closed: shows \{ui::journal_shown()}, not \{under}") }
+  sfnoel::recap_reset()
+}

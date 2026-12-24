@@ -1318,7 +1318,8 @@ fn setting_kind(r : settings::Route) -> String {
 ///|
 /// What the app shows as a whole (sfapp's shown_now says which): before it can show a workspace (the splash, the
 /// accounts or workspaces still read or failing), the way in signed out, the landing with no workspace, a share sheet
-/// over another app, or a page (the stack's top, the page the pane lands on on 中屏 and 大屏; a window of its own's).
+/// over another app, the Christmas recap over the whole window, or a page (the stack's top, the page the pane lands on
+/// on 中屏 and 大屏; a window of its own's).
 
 #derive(Eq)
 pub enum Shown {
@@ -1326,6 +1327,7 @@ pub enum Shown {
   SignIn
   Landing
   Share
+  Recap
   Shows(Page)
 }
 
@@ -1338,6 +1340,7 @@ pub fn shown_kind(s : Shown) -> String {
     .SignIn => "Sign in"
     .Landing => "Landing"
     .Share => "Share"
+    .Recap => "Recap"
     .Shows(p) => page_kind(p)
   }
 }
