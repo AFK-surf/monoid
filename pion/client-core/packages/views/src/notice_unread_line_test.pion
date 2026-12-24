@@ -109,8 +109,8 @@ test "AttendState::chat skips queued notices for unreadLine while still reading 
   nul_must(dues.length() == 0, "hidden chat emits no read receipt yet")
 
   let b = AttendState::new()
-  b.focus(parse_attend_focus(nul_parse("{\"station\":\"st1\",\"thread\":7,\"session\":\"s1\",\"visible\":true,\"focused\":true}")), 1000L, "w1")
+  b.focus("w1", parse_attend_focus(nul_parse("{\"station\":\"st1\",\"thread\":7,\"session\":\"s1\",\"visible\":true,\"focused\":true}")))
   let (dues2, out2) = b.chat("st1", Some("s1"), page, 1000L)
   nul_must(j_opt_int(out2, "unreadLine") == None, "visible queued-only chat has no unreadLine")
-  nul_must(dues2.length() == 1 && dues2[0].thread == 7 && dues2[0].up_to == 2, "still advances read watermark past queued notice")
+  nul_must(dues2.length() == 1 && dues2[0].thread == 7 && dues2[0].seq == 2, "still advances read watermark past queued notice")
 }
