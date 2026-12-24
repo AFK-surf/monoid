@@ -497,7 +497,14 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
     p.set("model", codec::Json::Null)
     p.set("runtime", codec::Json::String("acp"))
     p.set("profile", codec::Json::String(settings::text(option, "acpProfile")))
-  } else if settings::text(option, "availability") != "borrowable" {
+  } else if settings::text(option, "availability") == "borrowable" {
+    // (told apart from another runtime's model of the same name, this station's among them: on what it runs on now
+    // where it can, else its first)
+    let runs = settings::items(option, "runtimes")
+    let pick = contents.pick_now(src, station, of)
+    let now = settings::text(settings::field(pick, "draft"), "runtime")
+    if runs.length() > 0 { p.set("runtime", if runs.contains(codec::Json::String(now)) { codec::Json::String(now) } else { runs[0] }) }
+  } else {
     match settings::field(option, "usual") {
       Some(codec::Json::Object(u)) => {
         for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
@@ -1338,10 +1345,17 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let picked_id_c = signals::computed(fn(_) {
     let d = settings::field(v(), "draft")
-    if settings::text(d, "runtime") == "acp" && settings::text(d, "model") == "" && settings::text(d, "profile") != "" {
-      "acp:" + settings::text(d, "profile")
+    let option = settings::text(v(), "option")
+    // (an ACP agent's rows by their own ids, triple_option_id's: its default model's and one of a name another runtime has)
+    if settings::text(d, "runtime") != "acp" {
+      option
+    } else if settings::text(d, "model") == "" && settings::text(d, "profile") != "" {
+      "\u{0000}acp-default:" + settings::text(d, "profile")
+    } else if option != "" && model_of("\u{0000}acp-model:" + option) is Some(_) {
+      "\u{0000}acp-model:" + option
     } else {
-      settings::text(v(), "option")
+      // (one row for the model whichever runs it, in the stations' union)
+      option
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let picked = fn() { picked_id_c.get() }
@@ -2516,7 +2530,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let has_force = fn() { !has_borrow() && settings::text(v(), "force") != "" }
     let has_safe_block = fn() { of != "new" && settings::field(v(), "safeModeBlock") is Some(codec::Json::Object(_)) }
     let pending = fn() { settings::number(v(), "pendingStations").to_int() }
-    let has_under = fn() { pending() > 0 || has_borrow() || has_force() || has_safe_block() }
+    // (the model's allowance used up here, other stations with some left: which to run on, this one until chosen)
+    let has_stay = fn() { !has_borrow() && settings::field(v(), "stay") is Some(codec::Json::Object(_)) }
+    let where_at = fn() { settings::field(v(), if has_borrow() { "borrow" } else { "stay" }) }
+    let has_under = fn() { pending() > 0 || has_borrow() || has_stay() || has_force() || has_safe_block() }
     if !sheet {
       all_of.show(has_under, fn(d) {
         sf::style_node(d, fn() { triple_under_rule() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2535,12 +2552,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }, loc="src/sfpages/model_triple.pion@stillfail")
     // the model picked is another station's: said over the foot, which borrows it or goes there rather than
     // confirming
-    all_of.show(has_borrow, fn(n) {
+    all_of.show(fn() { has_borrow() || has_stay() }, fn(n) {
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
-      let there = fn() { settings::field(settings::field(v(), "borrow"), "station") }
+      let there = fn() { settings::field(where_at(), "station") }
       let named = fn() { settings::text(there(), "name") != "" }
       let ways = fn() -> Array[sfbase::StationChoice] {
-        collections::arr_map(settings::items(settings::field(v(), "borrow"), "at"), fn(s) {
+        collections::arr_map(settings::items(where_at(), "at"), fn(s) {
           let s = Some(s)
           sfbase::StationChoice::{ station: settings::text(s, "station"), name: settings::text(s, "name"), emoji: settings::text(s, "emoji"), icon: settings::text(s, "icon") }
         })
@@ -2561,8 +2578,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }, loc="src/sfpages/model_triple.pion@stillfail")
       }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::words_node(n, fn() {
-        let borrow = settings::field(v(), "borrow")
-        if !settings::flag(borrow, "allowed") {
+        let borrow = where_at()
+        if has_borrow() && !settings::flag(borrow, "allowed") {
           settings::text(borrow, "why")
         } else if named() {
           settings::text(borrow, "there")
@@ -3669,8 +3686,9 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     sf::style_node(line, fn() { triple_liking() }, loc="src/sfpages/model_triple.pion@stillfail")
     let has_star = fn() { !plain && !triple_is_acp_only(o()) }
     // Snapshot once at row build so line padding, button style, and icon radius never subscribe to topic `pick`.
-    let has_star_now = signals::untracked(has_star)
-    let btn_inset = fn() { if has_star_now { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
+    // (beside what opened it the first list keeps a star's room on every row: what stands at the rows' ends is one column)
+    let star_room = (first && !plain) || signals::untracked(has_star)
+    let btn_inset = fn() { if star_room { sf::dmax(0.0, (sf::theme().rows.pick - sf::icon_button_side) / 2.0) } else { 0.0 } }
     line.padding(.By(fn() { (btn_inset(), 0.0, btn_inset(), 0.0) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     let opt_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     line.box(fn(mc) {

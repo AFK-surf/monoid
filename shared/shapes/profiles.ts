@@ -762,6 +762,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["accountWarn", "bool"],
     ["saveText", "String"],
     ["borrow", opt("PickBorrow"), { default: true, doc: "The picked model is another station's: borrowed, or the chat taken there (`pick.borrow`); saving waits for it." }],
+    ["stay", opt("PickStay"), { skipNone: true, doc: "The picked model runs here but its accounts' allowance is used up, and other stations have some left: which to run on (`pick.set {elsewhere}`)." }],
     ["combos", vec("PickCombo"), { default: true, doc: "A new chat's or a chat's: the configurations new chats here started on most (a model with its runtime,\neffort, speed and context; the same model run two ways is two), most first, at most four, the station's own, starred\nor not, of its runtime alone where that is fixed: kept nearest what opened its panel, the rest past them." }],
     ["pins", opt(vec("PickCombo")), { skipNone: true, doc: "The configurations starred (`pick.like {combo:true}`) that still run, the first starred first, none of\nthem one of `combos`; none where none is." }],
     ["liked", vec("String"), { default: true, doc: "The models (their `model`) starred (`pick.like`), the first starred first, every one of them, one of\n`combos` or not: past `combos`, before the rest." }],
@@ -840,6 +841,11 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["at", opt(vec("ModelStation")), { skipNone: true, doc: "With `route`: the stations to choose among, where more than one has the model (`pick.set {elsewhere}`)" }],
     ["way", opt("String"), { skipNone: true, doc: "Which way this is (its route, station and account), sent back with `pick.borrow` as it was shown: refused where\nit is another by then." }],
   ], { doc: "A model control's picked model that another station has: borrowing it, confirmed first, or going to it (`route`)." }),
+  PickStay: struct([
+    ["station", "ModelStation", { doc: "This station, where it runs until another is chosen." }],
+    ["at", vec("ModelStation"), { doc: "The stations to choose among, this one first." }],
+    ["there", "String", { said: true, doc: "Why there is a choice, under the station shown." }],
+  ], { doc: "A model used up on this station that others can still run. Once another is chosen `borrow` says going there, its `at` with this\nstation first." }),
   PendingLogin: struct([
     ["id", "String"],
     ["runtime", opt("RuntimeKind")],
