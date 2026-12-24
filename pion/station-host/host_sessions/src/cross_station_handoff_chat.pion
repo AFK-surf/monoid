@@ -79,6 +79,8 @@ pub struct NativeChatHandoffJob {
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[HandoffReply]
   pub subscription_only : Bool
+  /// The accounts it was refused by already (`refused_carry`; "": none), for its target to pass over.
+  pub refused : String
   pub resume_unanswered : Bool
 }
 
@@ -331,8 +333,9 @@ fn try_submit_native_chat_handoff(
   owner.failover.handoff_in_flight.set(key, token)
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
+  let refused = refused_carry(db, owner, here, elig.ws, home_ws, key, reason, field(target,"model"), now_ms)
   let job = NativeChatHandoffJob::{
-    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json),
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms)),
     token, data: owner.data, here, here_name, key, ws: elig.ws, home_ws, reason, explicit_to,
     policy_json, plugins: owner.failover.handoff_plugins, home_thread_id: elig.home_thread_id,
     thread_json: base_codec::json_stringify(handoff_row_to_json(elig.thread_row)),
@@ -344,6 +347,7 @@ fn try_submit_native_chat_handoff(
     station_scope_json: base_codec::json_stringify(session_stations_wire(wire_scope)),
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, resume_unanswered,
+    refused,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
@@ -657,6 +661,7 @@ fn execute_native_chat_handoff_with(
         // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
         // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
         if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        if !refused_heeded(desc, job.refused) { continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
@@ -819,6 +824,7 @@ fn execute_native_chat_handoff_with(
       ("stationScope", session_stations_wire(kept_to)),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
+    let prep_req = refused_said(prep_req, job.refused)
     let prep_req = if job.resume_unanswered { with_key(prep_req, "resumeUnanswered", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {
       Ok(v) => v

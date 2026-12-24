@@ -92,6 +92,8 @@ pub struct CrossStationHandoffJob {
   // Asked to a station with a subscription free (an automatic handoff off spent subscriptions): a target with only
   // billed-per-use accounts left refuses it, so a pay-per-use key here stays the last resort.
   pub subscription_only : Bool
+  // The accounts it was refused by already (`refused_carry`; "": none), for its target to pass over.
+  pub refused : String
 }
 
 pub struct CrossStationHandoffOutcome {
@@ -463,7 +465,7 @@ fn handoff_is_locally_exhausted(
   if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=text_column(row, "speed")) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok(_) => false
     Err(_) => true
   }
@@ -483,6 +485,8 @@ fn handoff_admit_local(
   // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
   subscription_only~ : Bool = false, exact~ : Bool = false,
   speed~ : String = "",
+  // (what the chat was refused by before it came: none of it is a way for it here)
+  refused~ : Array[RefusedAccount] = [],
 ) -> Result[(String, station_drivers::Profile), String] {
   // A model change waits in cap_queue on its next turn.
   if !exact {
@@ -499,7 +503,7 @@ fn handoff_admit_local(
       Err(_) => return Err("no usable account on target station")
     }
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~) {
     Ok((rt, prof)) => Ok((rt, prof))
     Err(_) if subscription_only => Err("no usable subscription account on target station")
     Err(_) => Err("no usable account on target station")
@@ -549,14 +553,17 @@ fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
   for name in names {
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
     match handoff_read_json(dir + "/" + name) {
-      Some(m) if field(m, "state") == "prepared" => {
+      Some(m) => {
         let sk = field(m, "session")
-        if sk != "" {
+        if sk == "" { continue }
+        let refused = refused_of_json(prop(m, "refused"), handoff_json_i64(m, "receivedAt", 0L))
+        if refused.length() > 0 { owner.failover.handoff_refused.set(sk, refused) }
+        if field(m, "state") == "prepared" {
           owner.failover.handoff_prepared.set(sk, true)
           loaded = true
         }
       }
-      _ => ()
+      None => ()
     }
   }
   if loaded { owner.failover.handoff_sweep_next_mono = 1L }

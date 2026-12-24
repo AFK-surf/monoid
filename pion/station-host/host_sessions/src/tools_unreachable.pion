@@ -255,7 +255,7 @@ fn tools_unreachable_switch(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home)
-  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid, speed=text_column(row, "speed"))
+  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms))
   match same_next {
     Ok(next_p) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms) {
@@ -272,7 +272,7 @@ fn tools_unreachable_switch(
     Err(_) => ()
   }
   if eff_listed.length() > 0 { return None }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=text_column(row, "speed")) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok((next_rt, next_p)) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms, next_runtime=Some(next_rt)) {
         Some(_) => {

@@ -273,7 +273,8 @@ fn handoff_handle_chat_prepare(
   let home = failover_home_ws(w_opt, data)
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change")?
+  let refused = refused_of_json(prop(request, "refused"), now_ms)
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", refused~)?
 
   let title = field(sess, "title")
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
@@ -438,6 +439,8 @@ fn handoff_handle_chat_prepare(
     ("chain", base_codec::json_arr(chain)),
     ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
   ])
+  refused_keep(owner, session_key, refused, now_ms)
+  let in_meta = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
   let _ = handoff_write_json(handoff_in_path(data, session_key), in_meta)
   let _ = handoff_write_json(handoff_id_path(data, handoff_id), base_codec::json_obj([
     ("handoffId", base_codec::json_str(handoff_id)),

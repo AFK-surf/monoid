@@ -120,6 +120,8 @@ struct FailoverState {
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
   handoff_failed_at : Map[String, Int64]
+  // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
+  handoff_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the rate-limited turn held while another station is asked for a subscription
   // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
@@ -214,6 +216,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_verify_in_flight: Map::new(),
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
+    handoff_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
     handoff_stopped_tokens: Map::new(),
     handoff_batch_queue: [],

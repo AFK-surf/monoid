@@ -160,7 +160,7 @@ fn auth_paid_fallback(
     ts
   }
   if tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, only_paid=false, speed=text_column(row, "speed")) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, only_paid=false, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return false
   }

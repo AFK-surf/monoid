@@ -1,0 +1,139 @@
+// The accounts one automatic retry of a chat was already refused by, carried with it from station to station: a chat
+// whose turn hit a limit here goes on on another account or station, and none of them gives it the same subscription
+// again under another profile (a copy lent there, that station's own login of it). Each handoff says what it was told
+// and what stands spent here (`refused_carry`); its target passes those over in every pick for the chat
+// (`select_profile_with_config`) and, with none left, refuses it, so the chat waits where it is.
+// The list is over with the chain: at a turn that completes, as a person changes how the chat runs, or an hour after
+// it was told (`REFUSED_MOST_MS`). A person's own move carries none.
+// An account is named by hashes the workspace's id is part of, never by its address: of the provider's account, and of
+// the station and profile it is lent from. Either one the same is the same account.
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+let REFUSED_FLAG : String = "sessionRefusedAccounts"
+let REFUSED_MOST_MS : Int64 = 60L * 60000L
+let REFUSED_MOST : Int = 64
+
+struct RefusedAccount {
+  ids : Array[String]
+  // (the model group its limit is of, `spent_scope`; "": the whole account)
+  group : String
+  until : Int64
+}
+
+// `account`: as `resolve_account_key` gives it, the profile's own id where the provider's is not known, which says
+// nothing on another station. A Google and a ChatGPT account of one address are two: the runtime is told apart.
+fn refused_ids(ws : String, here : String, entry : base_codec::Json, runtime : String, account : String) -> Array[String] {
+  let share = prop(entry, "share")
+  let id = field(entry, "id")
+  let ids : Array[String] = []
+  let add = fn(kind : String, at : String, name : String) -> Unit {
+    ids.push(handoff_hash(["refused", ws, runtime, kind, at, name].join("\u{0000}")))
+  }
+  if account != "" && account != id { add("account", "", account) }
+  let borrowed = prop(share, "borrowed") is Bool(true)
+  let host = if borrowed { field(share, "host") } else { here }
+  let source = if borrowed { field(entry, "sourceProfileId") } else { id }
+  if host != "" && source != "" { add("profile", host, source) }
+  ids
+}
+
+fn refused_has(refused : Array[RefusedAccount], ids : Array[String], group : String) -> Bool {
+  for r in refused {
+    if r.group != "" && group != "" && r.group != group { continue }
+    for id in ids { if r.ids.contains(id) { return true } }
+  }
+  false
+}
+
+/// What chat `key` was told as it came here, while it holds.
+fn refused_for(owner : TurnOwner, key : String, now_ms : Int64) -> Array[RefusedAccount] {
+  let out : Array[RefusedAccount] = []
+  if key == "" { return out }
+  match owner.failover.handoff_refused.get(key) {
+    Some(xs) => { for r in xs { if now_ms < r.until { out.push(r) } } }
+    None => ()
+  }
+  out
+}
+
+fn refused_json(refused : Array[RefusedAccount], now_ms : Int64) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for r in refused {
+    // (how long is left, never a time: two stations' clocks differ)
+    out.push(base_codec::json_obj([("ids", strs_json(r.ids)), ("group", base_codec::json_str(r.group)), ("leftMs", sql_db::int64_to_json(r.until - now_ms))]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn refused_of_json(j : base_codec::Json, told_at : Int64) -> Array[RefusedAccount] {
+  let out : Array[RefusedAccount] = []
+  for r in values(j) {
+    if out.length() >= REFUSED_MOST { break }
+    let left = handoff_json_i64(r, "leftMs", 0L)
+    let ids = string_items(prop(r, "ids"))
+    if left <= 0L || ids.length() == 0 || ids.length() > 4 { continue }
+    out.push(RefusedAccount::{ ids, group: field(r, "group"), until: told_at + (if left > REFUSED_MOST_MS { REFUSED_MOST_MS } else { left }) })
+  }
+  out
+}
+
+/// What an automatic handoff of chat `key` says: what it was told itself, and each account of its workspace here whose
+/// mark stands spent for its model. "" where there is none, or a person moves it.
+fn refused_carry(db : sql_db::Db, owner : TurnOwner, here : String, ws : String, home : String, key : String, reason : String, model : String, now_ms : Int64) -> String {
+  if reason != "rate_limit" && reason != "auth" && reason != "pre_turn_exhausted" { return "" }
+  let out = refused_for(owner, key, now_ms)
+  let cfg = base_codec::json_obj(read_config_fields_local(owner.data))
+  let snap = ProfileStatusSnapshot::load(db)
+  for entry in values(prop(cfg, "profiles")) {
+    let id = field(entry, "id")
+    for runtime in resolved_profile_runtimes(entry) {
+      let prof = match parse_profile_config(cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
+      if !profile_allowed_in(entry, prof, Some(ws), optional(home)) { continue }
+      let account = snap.resolve_account_key(prof)
+      let quota = snap.status(id).quota
+      let ran = if model != "" { Some(model) } else { prof.model }
+      let group = spent_scope(entry_runs_agy(entry), quota, ran)
+      if !owner.failover.is_spent(id, quota, now_ms, account_key=account, group~, model=ran) { continue }
+      let whole = owner.failover.spent_until_for(id, now_ms, account_key=account)
+      let until = match whole { Some(u) => Some(u); None => owner.failover.spent_until_for(id, now_ms, account_key=account, group~) }
+      match until {
+        Some(u) => out.push(RefusedAccount::{ ids: refused_ids(ws, here, entry, runtime, account), group: if whole.is_some() { "" } else { group }, until: u })
+        None => ()
+      }
+    }
+  }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(refused_json(out, now_ms)) }
+}
+
+/// Handoff `request` with what `carry` says (`refused_carry`).
+fn refused_said(request : base_codec::Json, carry : String) -> base_codec::Json {
+  match base_codec::json_parse(carry) { Ok(j) if carry != "" => with_key(request, "refused", j); _ => request }
+}
+
+/// Whether a station that says `described` may be asked to take a chat with `carry`: one from before would take no
+/// notice of it and could give the chat the same account again.
+fn refused_heeded(described : base_codec::Json, carry : String) -> Bool {
+  carry == "" || prop(described, REFUSED_FLAG) is Bool(true)
+}
+
+/// Chat `key` came here with `refused`, in place of whatever an earlier handoff here told of it.
+fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount], now_ms : Int64) -> Unit {
+  let kept = owner.failover.handoff_refused
+  let over : Array[String] = []
+  for k in kept.keys() { if refused_for(owner, k, now_ms).length() == 0 { over.push(k) } }
+  for k in over { let _ = kept.remove(k) }
+  if refused.length() > 0 { kept.set(key, refused) } else { let _ = kept.remove(key) }
+}
+
+/// The chain of chat `key` is over: the record of its handoff here says none any more either, so a restart reads none.
+fn refused_over(owner : TurnOwner, key : String) -> Unit {
+  if !owner.failover.handoff_refused.contains(key) { return }
+  let _ = owner.failover.handoff_refused.remove(key)
+  let path = handoff_in_path(owner.data, key)
+  match handoff_read_json(path) {
+    Some(m) => { let _ = handoff_write_json(path, without_key(m, "refused")) }
+    None => ()
+  }
+}

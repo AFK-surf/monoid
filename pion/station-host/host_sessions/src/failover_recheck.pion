@@ -314,7 +314,7 @@ fn auth_failure_outcome(
   let listed = parse_session_profiles(row)
   let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
   let sub_first = can_handoff && !auth_profile_is_billed_api(w, owner.data, failed_profile, runtime)
-  match select_profile_at(w, db, owner, runtime, model, ws, listed, all_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed")) {
+  match select_profile_at(w, db, owner, runtime, model, ws, listed, all_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok(next) => return match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
       Some((updated, afresh_note)) => AuthSwitched(next.id, updated, afresh_note)
       None => AuthStop
@@ -325,7 +325,7 @@ fn auth_failure_outcome(
     return AuthAwaitCheck
   }
   if sub_first {
-    if select_profile_at(w, db, owner, runtime, model, ws, listed, all_tried, true, now_ms, only_paid=false, speed=text_column(row, "speed")).is_ok() {
+    if select_profile_at(w, db, owner, runtime, model, ws, listed, all_tried, true, now_ms, only_paid=false, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)).is_ok() {
       return AuthHandoffSubFirst(all_tried)
     }
     return AuthHandoffAny
@@ -705,7 +705,7 @@ fn settle_auth_recheck_failed_switch(
   let listed = parse_session_profiles(row)
   let can_handoff = handoff_auto_eligible(db, owner, row, wt.key, pinned, now_ms)
   let sub_first = can_handoff && !auth_profile_is_billed_api(w_opt, owner.data, wt.run.profile, rt)
-  match select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed")) {
+  match select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=sub_first, speed=text_column(row, "speed"), refused=refused_for(owner, wt.key, now_ms)) {
     Ok(next) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
         Some(pair) => pair
@@ -716,7 +716,7 @@ fn settle_auth_recheck_failed_switch(
     Err(_) => ()
   }
   if sub_first {
-    if select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=false, speed=text_column(row, "speed")).is_ok() {
+    if select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms, only_paid=false, speed=text_column(row, "speed"), refused=refused_for(owner, wt.key, now_ms)).is_ok() {
       return submit_auth_cross_station_handoff(w_opt, s_opt, engine, db, owner, wt.key, wt.run, next_tried, wt.error_msg, wt.fail_kind, now_ms, on_start, subscription_only=true)
     }
     return submit_auth_cross_station_handoff(w_opt, s_opt, engine, db, owner, wt.key, wt.run, next_tried, wt.error_msg, wt.fail_kind, now_ms, on_start, subscription_only=false)

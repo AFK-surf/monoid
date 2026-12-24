@@ -180,7 +180,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }
   let rt = text_column(row, "runtime")
-  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed")) {
+  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed"), refused=refused_for(owner, key, now)) {
     Ok(p) => p
     Err(_) => return launch
   }

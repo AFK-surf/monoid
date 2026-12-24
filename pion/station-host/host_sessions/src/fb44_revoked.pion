@@ -540,7 +540,7 @@ fn switch_unlent_profile(
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
   let listed = parse_session_profiles(row)
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=text_column(row, "speed")) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return None
   }
