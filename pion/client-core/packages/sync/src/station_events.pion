@@ -808,6 +808,8 @@ pub fn StationEvents::new(
   frame_outbox : outbox::FrameOutbox[CoreEvent],
   transport : StationTransport,
 ) -> StationEvents {
+  let volatile_keys : Map[String, Bool] = Map::new()
+  for k in store::session_volatile_keys(db, station) { volatile_keys.set(k, true) }
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
     last_entry_write_stmts: -1,
@@ -845,7 +847,7 @@ pub fn StationEvents::new(
     stopped: false,
     sessions: Map::new(),
     session_order: [],
-    volatile_keys: Map::new(),
+    volatile_keys,
     jobs: Map::new(),
     job_order: [],
     authoritative_jobs_loaded: false,

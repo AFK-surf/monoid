@@ -520,15 +520,6 @@ pub fn get_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlResu
   row_typed(db, sql_draft_one(), [sql::SqlParam::Text(station), sql::SqlParam::Text(chat)], draft_row_of)
 }
 
-/// List local draft overlays for `station`.
-pub fn list_drafts_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[DraftRow]] {
-  rows_typed(db, sql_draft_by_station(), [sql::SqlParam::Text(station)], draft_row_of)
-}
-
-pub fn list_drafts_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[DraftRow]] {
-  rows_typed(db, sql_draft_by_stations(), [json_array_typed(stations)], draft_row_of)
-}
-
 fn draft_row_of(r : sql::SqlRow) -> DraftRow {
   DraftRow::{ station: r.col_text(0), chat: r.col_text(1), json: r.col_text(2) }
 }

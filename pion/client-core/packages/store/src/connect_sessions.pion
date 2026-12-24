@@ -91,8 +91,9 @@ pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Opti
   } else { return None }
   let own : Array[base_codec::Json] = []
   let params = tr_params_typed(st, id)
+  let vol = session_volatile_map(db)
   match db.query_each(latest, params, fn(r : sql::SqlRow) -> Bool {
-    match parsed_opt(session_volatile_overlay(db, st, r.col_text(0), r.col_opt_text(1))) { Some(v) => own.push(v); None => () }
+    match parsed_opt(session_volatile_in(vol, st, r.col_text(0), r.col_opt_text(1))) { Some(v) => own.push(v); None => () }
     true
   }) {
     sql::SqlResult::Err(_) => return None

@@ -15,13 +15,31 @@ let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
 let CACHE_SESSION_VOLATILE_SUMMARY : String = "session_volatile_summary"
 
 fn session_volatile_cur(db : sql::Sql) -> Option[Int64] { let g = DbGuard::new(["session"]); if g.settle(db) is DbSettle::Unusable { None } else { Some(g.gens[0]) } }
-pub fn session_volatile_get(db : sql::Sql, st : String, key : String) -> Option[String] {
-  match session_volatile_cur(db) {
-    Some(cur) => match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; _ => None }
+fn session_volatile_map(db : sql::Sql) -> Option[Map[String, (Option[Int64], String)]] {
+  match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) {
+    Some((g, m)) => match session_volatile_cur(db) { Some(cur) if g == cur => Some(m); _ => None }
     None => None
   }
 }
-fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] { match session_volatile_get(db, st, key) { Some(v) => Some(v); None => disk } }
+fn session_volatile_lookup(vol : Option[Map[String, (Option[Int64], String)]], st : String, key : String) -> Option[String] {
+  match vol { Some(m) => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; None => None }
+}
+fn session_volatile_in(vol : Option[Map[String, (Option[Int64], String)]], st : String, key : String, disk : Option[String]) -> Option[String] {
+  match session_volatile_lookup(vol, st, key) { Some(v) => Some(v); None => disk }
+}
+pub fn session_volatile_get(db : sql::Sql, st : String, key : String) -> Option[String] {
+  session_volatile_lookup(session_volatile_map(db), st, key)
+}
+fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] {
+  session_volatile_in(session_volatile_map(db), st, key, disk)
+}
+pub fn session_volatile_keys(db : sql::Sql, st : String) -> Array[String] {
+  let out : Array[String] = []
+  let m = match session_volatile_map(db) { Some(m) => m; None => return out }
+  let pfx = open_reads_key(st, "")
+  for e in m.keys() { if e.starts_with(pfx) { out.push(e.slice(pfx.length(), e.length())) } }
+  out
+}
 fn session_volatile_advance(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String]) -> Unit {
   if !DbGuard::new(["session"]).matches_gens(db, [after]) { return }
   if db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) is Some((g, m)) && g == before { for k in keys { m.remove(open_reads_key(st, k)) }; db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (after, m)) }

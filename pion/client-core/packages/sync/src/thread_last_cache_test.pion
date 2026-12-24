@@ -94,7 +94,7 @@ test "thread lasts: every write of thread, a rollback and a read-only handle rea
   let _ = pcb_ok(core.db.run("ROLLBACK", params=[]))
   hrb_must(tlc_last(core, 1) == 77, "a rollback lets go of what it wrote")
   // `history_raise_last`.
-  store::history_raise_last(core.db, DL_ST, 1, 99)
+  let _ = store::history_raise_last(core.db, DL_ST, 1, 99)
   hrb_must(tlc_last(core, 1) == 99, "raised last read")
   // A read-only handle holds nothing and reads every time.
   hrb_must(tlc_last(core, 2) == 2, "warm 2")

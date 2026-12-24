@@ -545,6 +545,7 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
   let slots : Array[String] = []
   let sessions = db.table_generation("session")
   let details = db.table_generation("session_detail")
+  let vol = session_volatile_map(db)
   match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
     let key = r.col_text(0)
     let i = out.length()
@@ -564,7 +565,7 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
     out.push((key, true))
     if r.col_int(2) == 0 { return true }
     let disk_text = r.col_text(1)
-    let text = session_volatile_get(db, st, key).unwrap_or(disk_text)
+    let text = session_volatile_lookup(vol, st, key).unwrap_or(disk_text)
     if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(summary) {
       if summary_counted(Some(summary)) {
         out[i] = (key, false)
@@ -608,8 +609,11 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
 }
 
 /// A thread goes at least to `n` (`raiseLast`): its summary's `last` raised where it said less.
-pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> Unit {
-  if thread_settle_soon(db) is sql::SqlResult::Err(_) { return }
+pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
+  match thread_settle_soon(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   let before = db.table_generation("thread")
   let result = db.run_typed("UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", [
     sql::SqlParam::Int(n),
@@ -618,6 +622,7 @@ pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> 
     sql::SqlParam::Int(n),
   ])
   thread_written(db, st, thread, "water", before, result)
+  result
 }
 
 /// Same as `history_raise_last`, participating in an existing `sql::Burst` transaction.

@@ -357,3 +357,54 @@ test "w194: session_connect_active_set upgrades in place with zero rebuild and g
   fb.close()
   sh.dispose()
 }
+
+test "w194: 0-SQL VolatileOnly failed deferred heard clears volatile overlay" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "w194-deferred-heard-fail", [])
+  c.events.set_heard_commit_timer(heard_commit_timer(rt))
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("zh", 1, 0, tr_len=2))), 1)
+  mt_exec(c.db, "CREATE TEMP TRIGGER w194_heard_fail BEFORE INSERT ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT, 'inject_heard_fail'); END")
+  // Outer tx keeps in_soon_tx from deferring heard_put_soon, so heard_store executes INSERT immediately while b.is_open() stays false.
+  mt_exec(c.db, "BEGIN IMMEDIATE")
+  let before = sh.ran.length()
+  let gen_before = c.db.table_generation("session")
+  let ev = wire::Event::{ name: "session", id: Some("abcd.1"), data: base_codec::json_stringify(w194_sum("zh", 9, 0, tr_len=2)) }
+  let err_msg = match c.events.apply_sse_batch([ev]) {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => panic("w194_session_volatile_test: expected deferred heard failure")
+  }
+  w194_must(err_msg.contains("inject_heard_fail"), "expected inject_heard_fail, got: " + err_msg)
+  w194_must(ssp_puts(sh, before).length() == 0, "must have 0 SQL session puts")
+  w194_must(c.db.table_generation("session") == gen_before, "session_gen must not advance")
+  w194_must(store::session_volatile_get(c.db, TS_ST, "zh") is None, "failed deferred heard must clear volatile overlay")
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "zh")) == 1, "summary stays at disk endedAt=1")
+  mt_exec(c.db, "ROLLBACK")
+  sh.dispose()
+}
+
+test "w194: rebuilt StationEvents retains volatile_keys across silent invalidate_caches" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "w194-rebuild-volatile-keys", [])
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("rb", 1, 0, tr_len=2))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("rb", 1, 1, tr_len=2))), 0)
+  let mut has_rb = false
+  for k in store::session_volatile_keys(c.db, TS_ST) { if k == "rb" { has_rb = true } }
+  w194_must(has_rb, "session_volatile_keys contains rb")
+  let ev2 = StationEvents::new(c.events.workspace, c.events.station, c.db, c.outbox, SimStation::new(rt).transport())
+  w194_must(ev2.volatile_keys.contains("rb"), "rebuilt StationEvents inherits volatile_keys")
+  let _ = c.outbox.take(most=Some(1000))
+  c.db.invalidate_caches()
+  let before = sh.ran.length()
+  let _ = ems_ok(ev2.apply_sse_batch([ssh_pending("rb", 0)]))
+  w194_must(ssp_puts(sh, before).length() == 0, "pending 1->0 after rebuild stays 0 SQL puts")
+  let evs = c.outbox.take(most=Some(1000))
+  let mut saw_pend = false
+  for e in evs {
+    if e is CoreEvent::SessionPendingChanged(st, k) && st == TS_ST && k == "rb" { saw_pend = true }
+  }
+  w194_must(saw_pend && !ev2.volatile_keys.contains("rb"), "rebuilt StationEvents emits SessionPendingChanged and clears key")
+  w194_must(w194_pend(store::session_summary(c.db, TS_ST, "rb")) == 0, "summary reverts to pending=0")
+  sh.dispose()
+}

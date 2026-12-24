@@ -280,7 +280,7 @@ fn ClientCore::thread_position_read(self : ClientCore, st : String, id : Int) ->
 /// (never NULL nor a missing row, both held as 0) matches no row, so nothing is written. A raise accounted for alone
 /// since what is held keeps it raised; one of a row held as 0, which may be missing, lets go of it.
 fn ClientCore::history_raise_last(self : ClientCore, st : String, id : Int, n : Int) -> Unit {
-  self.thread_last_raise(st, id, n, fn() -> Unit { store::history_raise_last(self.db, st, id, n) })
+  self.thread_last_raise(st, id, n, fn() -> Unit { let _ = store::history_raise_last(self.db, st, id, n) })
 }
 
 /// `history_raise_last` in a burst's transaction (`store::history_raise_last_in_burst`).
