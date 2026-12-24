@@ -2837,6 +2837,42 @@ test "a confirmed model lets go of the panel at the press, its control saying it
   cl_must(!sfbase::doing("pick.save/ws1/st1/new") && t.query(.Dialog).is_none(), "taken")
 }
 
+test "a model panel opened while a pick is on its way shows it, and a refusal gives it back however that panel went" {
+  for close_first in [false, true] {
+    let base = sfapp::fixture_app("newchat-model")
+    let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "pick.save" { waits.push(done) } else { (base.call)(name, params, done) }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+    let open = fn() {
+      sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+      t.run_for(ui::move_most_ms)
+    }
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="GPT-6 · Medium")
+    t.draw()
+    t.click(.Button, label="确认")
+    t.run_for(ui::move_most_ms)
+    open()
+    cl_must(t.query(.Dialog).is_some() && sffixture::new_fix.d_model == "gpt-6", "what is on its way is shown")
+    if close_first {
+      // (pressed again, it closes)
+      open()
+      cl_must(t.query(.Dialog).is_none() && sffixture::new_fix.d_model == "gpt-6", "closed, still picked")
+    }
+    (waits[0])(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))]))))
+    t.run_for(ui::move_most_ms)
+    if close_first { open() }
+    cl_must(t.query(.Dialog).is_some() && sffixture::new_fix.d_model == "gpt-6", "given back")
+    // (closed with nothing asked, the next begins over)
+    open()
+    open()
+    cl_must(t.query(.Dialog).is_some() && sffixture::new_fix.d_model != "gpt-6", "begun over")
+    open()
+  }
+}
+
 test "a new chat's model of another station refused is still picked as the panel opens again" {
   let base = sfapp::fixture_app("newchat-station-models")
   let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []

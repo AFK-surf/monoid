@@ -440,7 +440,6 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
   let key = pick_save_key(station, of)
   if (contents.instant_now)() || contents.committed || sfbase::doing(key) || pick_move_refused(src, station, of, contents.chat) { return }
   if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged) { return }
-  let me = triple_pick_key(station, of)
   sfbase::act(src, sf::t("web-main.model.change"), key, "pick.save", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
     let notice = settings::text(Some(result), "notice")
     if notice != "" {
@@ -448,8 +447,21 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
     } else if saved != "" && settings::flag(Some(result), "saved") {
       sfbase::toast_later(saved)
     }
-  }, failed=fn() { triple.unsaved.set(me, true) })
+  }, failed=fn() { pick_untaken(station, of, contents) })
   pick_committed(station, of, contents, close)
+}
+
+/// The pick confirmed in `contents` was not taken: kept for the next panel opened of it, but where one opened meanwhile
+/// shows it already.
+fn pick_untaken(station : String, of : String, contents : TriplePanel) -> Unit {
+  let me = triple_pick_key(station, of)
+  if triple.open != me || triple_panel_current(station, of, contents) { triple.unsaved.set(me, true) }
+}
+
+/// Whether a pick confirmed is on its way: a panel opened of it meanwhile (an agent's card's, the menu's) shows what was
+/// picked, and neither its opening nor its closing starts over what a refusal is to give back.
+fn pick_on_its_way(station : String, of : String, contents : TriplePanel) -> Bool {
+  !(contents.instant_now)() && sfbase::doing(pick_save_key(station, of))
 }
 
 /// The panel closed as what was picked in it is asked: its control says it is on its way, a station slow to answer
@@ -468,7 +480,7 @@ fn go_there(src : sfbase::Source, station : String, of : String, contents : Trip
   if contents.committed || sfbase::doing(key) { return }
   sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
     pick_gone_said(Some(result)) |> ignore
-  }, failed=fn() { triple.unsaved.set(triple_pick_key(station, of), true) })
+  }, failed=fn() { pick_untaken(station, of, contents) })
   pick_committed(station, of, contents, close)
 }
 
@@ -616,10 +628,14 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     pressed: signals::signal(("", "")),
     on_commit: on_commit,
   }
-  if triple.unsaved.contains(me) { triple.unsaved.remove(me) } else { pick_view(src, station, of, contents, "open", true) }
+  if triple.unsaved.contains(me) {
+    triple.unsaved.remove(me)
+  } else if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
+    pick_view(src, station, of, contents, "open", true)
+  }
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
     if triple.open == me && triple_panel_current(station, of, contents) { triple.open = "" }
-    if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {
+    if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed && !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
       contents.close_after_save = true
       flush_instant_save(src, station, of, contents)
       if contents.saved_once { (contents.on_commit)() }
