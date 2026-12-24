@@ -44,6 +44,10 @@ fn BoundedLineScanner::pending_bytes(self : BoundedLineScanner) -> Int64 {
   self.parts.size.to_int64() + self.skip_bytes
 }
 
+fn BoundedLineScanner::at_line_boundary(self : BoundedLineScanner) -> Bool {
+  self.pending.length() == 0 && self.pending_bytes() == 0L && !self.skipping
+}
+
 // Group short reads into blocks. Even one byte per read must not cost one allocation per byte.
 let LINE_BLOCK : Int = 16384
 

@@ -125,6 +125,63 @@ test "batch steer hold: Claude snapshots two writes at requesting" {
   debug_assert(ids.length() == 3 && ids[0] == 1 && ids[1] == 2 && ids[2] == -2)
 }
 
+fn claude_split_requesting_case(first_chunk : String) -> Unit {
+  let input = warm_input("")
+  debug_assert(input.inbox.send("seq:1\n" + user_line("one")))
+  let mut phase = 0
+  let writes : Array[String] = []
+  let mut writes_before_lf = -1
+  let mut writes_before_second = -1
+  let write = fn(line : String) -> Result[Unit, String] {
+    debug_assert(!line.starts_with("seq:"))
+    writes.push(line)
+    Ok(())
+  }
+  let read = fn() -> Result[AgentOutput, String] {
+    phase += 1
+    if phase == 1 {
+      debug_assert(input.inbox.send("seq:2\n" + user_line("two")))
+      return Ok(Out(first_chunk.to_bytes()))
+    }
+    if phase == 2 {
+      writes_before_lf = writes.length()
+      return Ok(Out("\n".to_bytes()))
+    }
+    if phase == 3 {
+      writes_before_second = writes.length()
+      return Ok(Out("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n".to_bytes()))
+    }
+    Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
+  }
+  debug_assert(stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}).is_ok())
+  let ids : Array[Int] = []
+  let parts : Array[String] = []
+  for req in rdl_drain_requests(input.sessions) {
+    match req {
+      SteerReceipt(_, _, seq, Wrote) => {
+        ids.push(seq)
+        parts.push("Wrote(" + seq.to_string() + ")")
+      }
+      SteerReceipt(_, _, seq, Through) => {
+        ids.push(-seq)
+        parts.push("Through(" + seq.to_string() + ")")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(ids.length() == 4 && ids[0] == 1 && ids[1] == -1 && ids[2] == 2 && ids[3] == -2, "receipts: " + parts.join(","))
+  debug_assert(writes_before_lf == 1 && writes_before_second == 2, "writes before lf=" + writes_before_lf.to_string() + " second=" + writes_before_second.to_string())
+  debug_assert(writes.length() == 2 && writes[0].contains("one") && writes[1].contains("two"))
+}
+
+test "batch steer hold: Claude waits for split requesting line before writing next steer" {
+  claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
+}
+
+test "batch steer hold: Claude waits for whole line plus split requesting line before writing next steer" {
+  claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"thinking\"}\n{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
+}
+
 test "batch steer hold: Codex waits for contiguous echoes and a failed commit retains the unread batch" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)

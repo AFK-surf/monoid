@@ -317,9 +317,9 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         }
       } else if now - asked_stop > STOP_GRACE_MS { scanner.flush_ack(consumed); return Err("agent stopped") }
     }
-    // A status already in the batch cannot acknowledge a later steer.
-    // Finish the batch before writing input that arrived during the read.
-    if scanner.pending.length() == 0 {
+    // A status already in the batch or a line split across reads cannot acknowledge a later steer.
+    // Finish queued lines and any partial line before writing input that arrived during the read.
+    if scanner.at_line_boundary() {
       match input.inbox.receive() {
         Some(raw) => {
           let (seq, line) = unpack_steer(raw)
