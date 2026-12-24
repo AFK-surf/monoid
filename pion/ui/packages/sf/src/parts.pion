@@ -1139,19 +1139,7 @@ pub fn waiting_page_node(parent : view::View, mark : String, title : () -> Strin
 
   // (the native input the app was started with: the same the whole run)
   let touch = signals::untracked(native_input) is .Finger
-  parent.box(made_for=loc, fn(room) {
-    style_node(room, fn() { if touch { wait_room_touch() } else { wait_room() } }, loc="src/controls/parts.pion@ui")
-    if touch {
-      // (no less than what is over the room's top: in the middle as before while there is room for both, then under
-      // the bar and down)
-      room.box(fn(spring) {
-        style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui")
-        spring.min_height(.By(fn() { Some(clear()) }), loc="src/controls/parts.pion@ui") |> ignore
-      }, loc="src/controls/parts.pion@ui")
-      |> ignore
-    } else {
-      room.box(fn(top) { top.height(.Is(Some(wait_top)), loc="src/controls/parts.pion@ui") |> ignore }, loc="src/controls/parts.pion@ui") |> ignore
-    }
+  let build_col = fn(room : view::View) {
     room.box(fn(col) {
       style_node(col, fn() { if touch { wait_column_touch() } else { wait_column() } }, loc="src/controls/parts.pion@ui")
       // (all of the room across up to its most, in its middle: the room lines it up there, not stretched to its start)
@@ -1164,10 +1152,62 @@ pub fn waiting_page_node(parent : view::View, mark : String, title : () -> Strin
       body(col)
     }, loc="src/controls/parts.pion@ui")
     |> ignore
-    if touch {
-      room.box(fn(spring) { style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui") }, loc="src/controls/parts.pion@ui") |> ignore
-    }
-  }, loc="src/controls/parts.pion@ui")
+  }
+  if parent.scroll_holding() is Some(_) {
+    parent.box(made_for=loc, fn(room) {
+      style_node(room, fn() { if touch { wait_room_touch() } else { wait_room() } }, loc="src/controls/parts.pion@ui")
+      if touch {
+        // (no less than what is over the room's top: in the middle as before while there is room for both, then under
+        // the bar and down)
+        room.box(fn(spring) {
+          style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui")
+          spring.min_height(.By(fn() { Some(clear()) }), loc="src/controls/parts.pion@ui") |> ignore
+        }, loc="src/controls/parts.pion@ui")
+        |> ignore
+      } else {
+        room.box(fn(top) { top.height(.Is(Some(wait_top)), loc="src/controls/parts.pion@ui") |> ignore }, loc="src/controls/parts.pion@ui") |> ignore
+      }
+      build_col(room)
+      if touch {
+        room.box(fn(spring) { style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui") }, loc="src/controls/parts.pion@ui") |> ignore
+      }
+    }, loc="src/controls/parts.pion@ui")
+  } else {
+    parent.box(made_for=loc, fn(outer) {
+      let sc = view::Scroll::new()
+      style_node(outer, fn() { if touch { wait_room_touch() } else { wait_room() } }, loc="src/controls/parts.pion@ui")
+      outer.scrolls(sc, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_here=fn() { sc.most() > 0.5 }, top_covered=clear, fades=false, fn(room) {
+        room
+        .width_share(.Is(1.0), loc="src/controls/parts.pion@ui")
+        .min_height_share(.Is(Some(1.0)), loc="src/controls/parts.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/parts.pion@ui")
+        |> ignore
+        if touch {
+          room.box(fn(spring) {
+            style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui")
+            spring.min_height(.By(fn() { Some(dmax(clear(), wait_edge_pad)) }), loc="src/controls/parts.pion@ui") |> ignore
+          }, loc="src/controls/parts.pion@ui")
+          |> ignore
+        } else {
+          room.box(fn(top) {
+            top.height(.By(fn() { Some(if outer.window_h() < way_in_short_h { dmax(clear(), wait_edge_pad) } else { wait_top }) }), loc="src/controls/parts.pion@ui") |> ignore
+          }, loc="src/controls/parts.pion@ui")
+          |> ignore
+        }
+        build_col(room)
+        if touch {
+          room.box(fn(spring) {
+            style_node(spring, fn() { wait_spring() }, loc="src/controls/parts.pion@ui")
+            spring.min_height(.Is(Some(wait_edge_pad)), loc="src/controls/parts.pion@ui") |> ignore
+          }, loc="src/controls/parts.pion@ui")
+          |> ignore
+        } else {
+          room.box(fn(foot) { foot.height(.Is(Some(wait_edge_pad)), loc="src/controls/parts.pion@ui") |> ignore }, loc="src/controls/parts.pion@ui") |> ignore
+        }
+      })
+      |> ignore
+    }, loc="src/controls/parts.pion@ui")
+  }
 }
 
 ///|

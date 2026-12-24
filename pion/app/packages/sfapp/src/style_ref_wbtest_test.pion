@@ -85,39 +85,42 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 16 narrow draw lists are unchanged.
   // The rail has 2026's Christmas replay button for everyone: the wide lists gain its one icon, and the workspace's
   // letter and mark over it stand 44 higher; only A8 atlas UV slots 12 and 13 change on the rest, narrow ones the same.
+  // Standalone waiting_page_node now wraps in a vertical scrolls container so short landscape viewports scroll instead
+  // of clipping actions: all 16 narrow draw lists match byte for byte, and wide draw-list instances carry the pane clip
+  // rect in place of unclipped 1e9 bounds with identical pixels.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20237:bd91fbc
-    #|waiting wide 15222:e00bb87f
+    #|waiting wide 14214:45150e0f
     #|waiting-dark narrow 20155:6b8481
-    #|waiting-dark wide 15160:2af55a58
+    #|waiting-dark wide 14152:ba497da8
     #|finding narrow 19560:ca854596
-    #|finding wide 17111:323c84c
+    #|finding wide 16163:80854fe0
     #|finding-dark narrow 19434:fa8117a9
-    #|finding-dark wide 17005:b292b353
+    #|finding-dark wide 16057:273cfa97
     #|code narrow 20146:676b677c
-    #|code wide 15167:2ea20fb4
+    #|code wide 14183:54c1d038
     #|code-dark narrow 20019:ad2aa8a7
-    #|code-dark wide 15060:c90ebf0f
+    #|code-dark wide 14076:8181f553
     #|wrong narrow 20789:50a5a541
-    #|wrong wide 15652:78b585e3
+    #|wrong wide 14620:3b8bc513
     #|wrong-dark narrow 20617:76e3781e
-    #|wrong-dark wide 15500:7e103f62
+    #|wrong-dark wide 14468:55a0d16e
     #|checking narrow 16962:b6c5e96c
-    #|checking wide 15025:64f22ee2
+    #|checking wide 14245:9a27028a
     #|checking-dark narrow 16871:4366fb7b
-    #|checking-dark wide 14954:fbbc4f47
+    #|checking-dark wide 14174:8ef6836f
     #|none narrow 23638:ecbc52b0
-    #|none wide 17723:12570643
+    #|none wide 16511:c64d43ab
     #|none-dark narrow 23520:bc292035
-    #|none-dark wide 17625:52e1c330
+    #|none-dark wide 16413:22a5433c
     #|failed narrow 13222:52d30e16
-    #|failed wide 10007:80e51181
+    #|failed wide 9431:436deec5
     #|failed-dark narrow 13164:5330df4b
-    #|failed-dark wide 9969:ce51dec6
+    #|failed-dark wide 9393:d3afb3ba
     #|nocode narrow 20237:bd91fbc
-    #|nocode wide 15222:e00bb87f
+    #|nocode wide 14214:45150e0f
     #|nocode-dark narrow 20155:6b8481
-    #|nocode-dark wide 15160:2af55a58
+    #|nocode-dark wide 14152:ba497da8
     #|
 
   ), "style_ref_wbtest.mbt:59")

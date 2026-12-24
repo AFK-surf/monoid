@@ -23,10 +23,9 @@ import "view"
 pub fn way_in_page_node(parent : view::View, art : () -> String, body : (view::View) -> Unit, middle? : Bool, loc~ : String = "") -> view::View {
   let middle = match middle { Some(v) => v, None => false }
 
-  parent.box(made_for=loc, fn(page) {
+  let build_page = fn(page : view::View, short : () -> Bool) {
     page
     .width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
-    .height_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
     .padding(.Is((sign_in_side_w, 0.0, sign_in_side_w, 0.0)), loc="src/controls/way_in_node.pion@ui")
     .gap(.Is(ui::Space::px(.S3)), loc="src/controls/way_in_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/way_in_node.pion@ui")
@@ -38,11 +37,11 @@ pub fn way_in_page_node(parent : view::View, art : () -> String, body : (view::V
     page.box(fn(head) {
       head
       .width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
-      .min_height_share(.Is(if middle { Option::None } else { Some(way_in_picture_foot) }), loc="src/controls/way_in_node.pion@ui")
-      .padding(.Is((0.0, way_in_page_top, 0.0, 0.0)), loc="src/controls/way_in_node.pion@ui")
+      .min_height_share(.By(fn() { if middle || short() { Option::None } else { Some(way_in_picture_foot) } }), loc="src/controls/way_in_node.pion@ui")
+      .padding(.By(fn() { (0.0, if short() { way_in_short_top } else { way_in_page_top }, 0.0, 0.0) }), loc="src/controls/way_in_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/way_in_node.pion@ui")
+      .lies_along(.Is(.End), loc="src/controls/way_in_node.pion@ui")
       |> ignore
-      head.box(fn(s) { s.grow(.Is(1.0), loc="src/controls/way_in_node.pion@ui") |> ignore }, loc="src/controls/way_in_node.pion@ui") |> ignore
       // (as wide as the page's column at most and a button's: the picture as wide as that, as tall as it is drawn so)
       head.box(fn(room) {
         room.width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui").max_width(.Is(Some(sign_in_picture_w)), loc="src/controls/way_in_node.pion@ui") |> ignore
@@ -65,7 +64,7 @@ pub fn way_in_page_node(parent : view::View, art : () -> String, body : (view::V
       .gap(.Is(ui::Space::px(.S3)), loc="src/controls/way_in_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/way_in_node.pion@ui")
       // (`middle`: what `body` holds leaves the room under it itself, as much as is over the picture)
-      .padding(.Is((0.0, 0.0, 0.0, if middle { 0.0 } else { way_in_page_top })), loc="src/controls/way_in_node.pion@ui")
+      .padding(.By(fn() { (0.0, 0.0, 0.0, if middle { 0.0 } else if short() { way_in_short_foot } else { way_in_page_top }) }), loc="src/controls/way_in_node.pion@ui")
       |> ignore
       body(col)
     }, loc="src/controls/way_in_node.pion@ui")
@@ -87,7 +86,25 @@ pub fn way_in_page_node(parent : view::View, art : () -> String, body : (view::V
       }, loc="src/controls/way_in_node.pion@ui")
       |> ignore
     }
-  }, loc="src/controls/way_in_node.pion@ui")
+  }
+  if parent.scroll_holding() is Some(_) {
+    parent.box(made_for=loc, fn(page) {
+      page.height_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui") |> ignore
+      build_page(page, fn() { page.window_h() < way_in_short_h })
+    }, loc="src/controls/way_in_node.pion@ui")
+  } else {
+    parent.box(made_for=loc, fn(outer) {
+      let sc = view::Scroll::new()
+      outer
+      .width_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
+      .height_share(.Is(1.0), loc="src/controls/way_in_node.pion@ui")
+      .scrolls(sc, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_here=fn() { sc.most() > 0.5 }, fades=false, fn(page) {
+        page.min_height_share(.Is(Some(1.0)), loc="src/controls/way_in_node.pion@ui") |> ignore
+        build_page(page, fn() { outer.window_h() < way_in_short_h })
+      })
+      |> ignore
+    }, loc="src/controls/way_in_node.pion@ui")
+  }
 }
 
 ///|

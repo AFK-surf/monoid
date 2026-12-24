@@ -2,6 +2,7 @@ import "collections"
 import "dmath"
 import "signals"
 import "ui"
+import "view"
 
 // A way-in page's button (way_in_button_node) across a phone's page (300 between its sides) at the system's size of
 // words and at 1.3 (a phone's large size of words): one line in its 50 at 1; at 1.3 a label wider than the pill on two
@@ -233,5 +234,127 @@ test "R2-U3: way_in_node wraps and centers long English footnote inside phone co
         panic("unexpected audit issues at w=\{dmath::format_double_shortest(width)} fs=\{dmath::format_double_shortest(fs)}")
       }
     }
+  }
+}
+
+///|
+test "way_in_node and waiting_page_node keep portrait centered and scroll cleanly on short landscape viewports" {
+  // Portrait way_in_node keeps the illustration foot above the middle with zero faults.
+  let tp = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/controls/way_in_node_wbtest_test.pion:245@ui")
+  tp.check_looks(false)
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  ui::set_view_app(fn(root) {
+    way_in_node(
+      root,
+      fn() { "illus_sign_in" },
+      fn() { "Keep your agents working" },
+      fn() { "After sign-in, every station and chat in your workspaces shows up here." },
+      fn() { "Sign in or sign up" },
+      fn() { "Sign in with several accounts and switch workspaces anytime." },
+      fn() { },
+      loc="src/controls/way_in_node_wbtest_test.pion:250@ui",
+    )
+    |> ignore
+  })
+  tp.draw()
+  let (_, by_p, _, bh_p) = tp.get(.Button, label="Sign in or sign up").rect
+  if !(by_p > 844.0 * 0.45 && by_p + bh_p < 844.0 * 0.85) {
+    panic("portrait way_in_node button off vertical placement: y=\{dmath::format_double_shortest(by_p)} h=\{dmath::format_double_shortest(bh_p)}")
+  }
+  if !(tp.scroll_faults() == [] && tp.corner_faults() == []) {
+    panic("portrait way_in_node faults: scroll=\{tp.scroll_faults().join("; ")} corner=\{tp.corner_faults().join("; ")}")
+  }
+
+  // Landscape phone and Duo viewports scroll way_in_page_node cleanly to reveal bottom actions.
+  for sz in [(844.0, 390.0, 1), (780.0, 360.0, 2), (678.0, 466.0, 1)] {
+    let (w, h, plat) = sz
+    let clicked = signals::ref_new(0)
+    let t = ui::Tester::new(fn(_c) { }, w=w, h=h, platform=plat, loc="src/controls/way_in_node_wbtest_test.pion:273@ui")
+    t.check_looks(false)
+    set_dark(Some(false))
+    ui::set_tree_theme(ui_theme_now)
+    ui::set_view_app(fn(root) {
+      way_in_page_node(root, fn() { "illus_sign_in" }, fn(col) {
+        way_in_title_node(col, fn() { "You're not in any workspace yet" }, loc="src/controls/way_in_node_wbtest_test.pion:279@ui") |> ignore
+        way_in_note_node(col, fn() { "Create a workspace of your own to get started, or ask someone already using still.fail to invite you." }, loc="src/controls/way_in_node_wbtest_test.pion:280@ui") |> ignore
+        way_in_button_node(col, fn() { "Create a workspace" }, fn() { }, solid=true, loc="src/controls/way_in_node_wbtest_test.pion:281@ui") |> ignore
+        way_in_button_node(col, fn() { "Join with invite link" }, fn() { clicked.v += 1 }, solid=false, loc="src/controls/way_in_node_wbtest_test.pion:282@ui") |> ignore
+      }, loc="src/controls/way_in_node_wbtest_test.pion:278@ui")
+      |> ignore
+    })
+    t.draw()
+    t.wheel(w / 2.0, h / 2.0, 400.0)
+    t.run_for(ui::move_most_ms)
+    let (jx, jy, jw, jh) = t.get(.Button, label="Join with invite link").rect
+    if !(jy >= 0.0 && jy + jh <= h + 0.5) {
+      panic("landscape way_in_page_node did not reveal secondary CTA at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}: y=\{dmath::format_double_shortest(jy)} h=\{dmath::format_double_shortest(jh)}")
+    }
+    t.tap(jx + jw / 2.0, jy + jh / 2.0)
+    if !(clicked.v == 1) {
+      panic("landscape way_in_page_node scrolled CTA not tappable at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}")
+    }
+    if !(t.scroll_faults() == [] && t.corner_faults() == []) {
+      panic("landscape way_in_page_node faults at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}: scroll=\{t.scroll_faults().join("; ")} corner=\{t.corner_faults().join("; ")}")
+    }
+  }
+
+  // Standalone waiting_page_node keeps portrait centered and scrolls cleanly on short landscape viewports.
+  for sz in [(390.0, 844.0, 2), (844.0, 390.0, 1), (780.0, 360.0, 2), (678.0, 466.0, 1)] {
+    let (w, h, plat) = sz
+    let clicked = signals::ref_new(0)
+    let t = ui::Tester::new(fn(_c) { }, w=w, h=h, platform=plat, loc="src/controls/way_in_node_wbtest_test.pion:305@ui")
+    t.check_looks(false)
+    set_dark(Some(false))
+    ui::set_tree_theme(ui_theme_now)
+    ui::set_view_app(fn(root) {
+      waiting_page_node(root, "shield-check", fn() { "Waiting for approval" }, fn() { "Approve this device from a trusted device." }, fn(col) {
+        for i in 0..<5 {
+          words_node(col, fn() { "Trusted device \{i}" }, fn() { wait_lead }, loc="src/controls/way_in_node_wbtest_test.pion:312@ui") |> ignore
+        }
+        button_node(col, fn() { "Get a new code" }, fn() { clicked.v += 1 }, tone=.Primary, loc="src/controls/way_in_node_wbtest_test.pion:314@ui") |> ignore
+      }, loc="src/controls/way_in_node_wbtest_test.pion:310@ui")
+      |> ignore
+    })
+    t.draw()
+    if h >= 800.0 {
+      let (_, ty, _, _) = collections::opt_unwrap(t.rect_of("Waiting for approval"))
+      if !(ty > h * 0.25 && ty < h * 0.55) {
+        panic("portrait waiting_page_node off vertical center: ty=\{dmath::format_double_shortest(ty)}")
+      }
+    } else {
+      t.wheel(w / 2.0, h / 2.0, 400.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let (bx, by, bw, bh) = t.get(.Button, label="Get a new code").rect
+    if !(by >= 0.0 && by + bh <= h + 0.5) {
+      panic("waiting_page_node action clipped at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}: y=\{dmath::format_double_shortest(by)} h=\{dmath::format_double_shortest(bh)}")
+    }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    if !(clicked.v == 1) {
+      panic("waiting_page_node action not tappable at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}")
+    }
+    if !(t.scroll_faults() == [] && t.corner_faults() == []) {
+      panic("waiting_page_node faults at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}: scroll=\{t.scroll_faults().join("; ")} corner=\{t.corner_faults().join("; ")}")
+    }
+  }
+
+  // Embedded waiting_page_node inside an outer scroll container avoids nested scroll faults.
+  let te = ui::Tester::new(fn(_c) { }, w=780.0, h=360.0, platform=2, loc="src/controls/way_in_node_wbtest_test.pion:342@ui")
+  te.check_looks(false)
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  ui::set_view_app(fn(root) {
+    root.scrolls(view::Scroll::new(), fill=true, fn(inner) {
+      waiting_page_node(inner, "shield-check", fn() { "Embedded wait" }, fn() { "Outer scroller owns scrolling." }, fn(col) {
+        button_node(col, fn() { "Continue" }, fn() { }, tone=.Primary, loc="src/controls/way_in_node_wbtest_test.pion:349@ui") |> ignore
+      }, loc="src/controls/way_in_node_wbtest_test.pion:348@ui")
+      |> ignore
+    })
+    |> ignore
+  })
+  te.draw()
+  if !(te.scroll_faults() == [] && te.corner_faults() == []) {
+    panic("embedded waiting_page_node faults: scroll=\{te.scroll_faults().join("; ")} corner=\{te.corner_faults().join("; ")}")
   }
 }

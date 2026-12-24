@@ -317,3 +317,72 @@ test "signed in from the way in: a workspace there was already lets go of making
   h.run_for(ui::move_most_ms)
   if sfpages::landing_signed_in_pending() { panic("come into a workspace there was already: let go of") }
 }
+
+///|
+test "landscape phone and Duo sign-in, landing, and lock-code scroll cleanly with zero scroll_faults and corner_faults" {
+  let sizes : Array[(Double, Double, Int)] = [(390.0, 844.0, 1), (844.0, 390.0, 1), (780.0, 360.0, 2), (678.0, 466.0, 1)]
+  for comma in [false, true] {
+    for sz in sizes {
+      let (w, h, platform) = sz
+      let at = "comma=\{comma} \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}"
+      // 1. Sign-in page: primary CTA reachable and tappable.
+      new_run()
+      sf::set_comma_look(comma)
+      let signed = signals::ref_new(0)
+      let base_si = sffixture::fixture("signin")
+      let src_si : sfbase::Source = sfbase::Source::{ ..base_si, sign_in: fn() { signed.v += 1 } }
+      let t_si = ui::Tester::new(fn(c) { view(c, src_si) }, tree=app_tree(src_si), w=w, h=h, platform=platform, loc="src/sfapp/gate_wbtest_test.pion:337@stillfail")
+      t_si.frame()
+      if h < 520.0 {
+        t_si.wheel(w / 2.0, h / 2.0, 400.0)
+        t_si.run_for(ui::move_most_ms)
+      }
+      let (bx, by, bw, bh) = t_si.get(.Button, label="登录或注册").rect
+      if !(by >= 0.0 && by + bh <= h + 0.5) {
+        panic("signin CTA clipped at \{at}: y=\{dmath::format_double_shortest(by)} h=\{dmath::format_double_shortest(bh)}")
+      }
+      t_si.tap(bx + bw / 2.0, by + bh / 2.0)
+      if !(signed.v == 1) { panic("signin CTA tap missed at " + at) }
+      if !(t_si.scroll_faults() == [] && t_si.corner_faults() == []) {
+        panic("signin faults at \{at}: scroll=\{t_si.scroll_faults().join("; ")} corner=\{t_si.corner_faults().join("; ")}")
+      }
+
+      // 2. Landing page: bottom secondary action reachable via scrolling.
+      new_run()
+      sf::set_comma_look(comma)
+      let src_la = sffixture::fixture("landing")
+      let t_la = ui::Tester::new(fn(c) { view(c, src_la) }, tree=app_tree(src_la), w=w, h=h, platform=platform, loc="src/sfapp/gate_wbtest_test.pion:357@stillfail")
+      t_la.frame()
+      if h < 520.0 {
+        t_la.wheel(w / 2.0, h / 2.0, 500.0)
+        t_la.run_for(ui::move_most_ms)
+      }
+      let (_, sy, _, sh) = collections::opt_unwrap(t_la.rect_of("切换账号"))
+      if !(sy >= 0.0 && sy + sh <= h + 0.5) {
+        panic("landing bottom action clipped at \{at}: y=\{dmath::format_double_shortest(sy)} h=\{dmath::format_double_shortest(sh)}")
+      }
+      if !(t_la.scroll_faults() == [] && t_la.corner_faults() == []) {
+        panic("landing faults at \{at}: scroll=\{t_la.scroll_faults().join("; ")} corner=\{t_la.corner_faults().join("; ")}")
+      }
+
+      // 3. Lock-code waiting page: bottom trusted device row reachable via scrolling.
+      new_run()
+      sf::set_comma_look(comma)
+      let src_lk = sffixture::fixture("lock-code")
+      let t_lk = ui::Tester::new(fn(c) { view(c, src_lk) }, tree=app_tree(src_lk), w=w, h=h, platform=platform, loc="src/sfapp/gate_wbtest_test.pion:375@stillfail")
+      t_lk.frame()
+      if h < 520.0 {
+        t_lk.wheel(w / 2.0, h / 2.0, 400.0)
+        t_lk.run_for(ui::move_most_ms)
+      }
+      let (_, py, _, ph) = collections::opt_unwrap(t_lk.rect_of("Pixel 9"))
+      if !(py >= 0.0 && py + ph <= h + 0.5) {
+        panic("lock-code device clipped at \{at}: y=\{dmath::format_double_shortest(py)} h=\{dmath::format_double_shortest(ph)}")
+      }
+      if !(t_lk.scroll_faults() == [] && t_lk.corner_faults() == []) {
+        panic("lock-code faults at \{at}: scroll=\{t_lk.scroll_faults().join("; ")} corner=\{t_lk.corner_faults().join("; ")}")
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
