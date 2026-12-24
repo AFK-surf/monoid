@@ -46,3 +46,50 @@ test "a log's bytes are bounded too, and an end with a disk that answers has eve
   debug_assert(said == "123456\nab\nthe log could not be written in time: 1 lines dropped here\n", said)
   debug_assert(out.end(0L), "ended once")
 }
+
+test "lines made on many threads and let go on the writer's are each written once, in each thread's order, an emptied log said to again" (w : World) {
+  // (`panic`, not `debug_assert`: a release build skips those, and this one is run in both)
+  let out = LogOut::new(64, 1000000)
+  let _ = out.begin()
+  let threads = 6
+  let rounds = 400
+  let each = 10
+  let next : Mutex[Array[Int]] = Mutex::new([])
+  next.with_lock(fn(xs) { for _ in 0..<threads { xs.push(0) } })
+  let odd : AtomicInt = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    // (it reads each line, and lets go of the last hold on it)
+    spawn(s, fn() -> Unit {
+      out.run(fn(line : String) -> Unit {
+        let parts = line.split(" ")
+        next.with_lock(fn(xs) {
+          for t in 0..<threads {
+            if parts[0] == t.to_string() {
+              if parts[1] != xs[t].to_string() || parts[2].length() != 200 { let _ = odd.fetch_add(1) }
+              xs[t] = xs[t] + 1
+            }
+          }
+        })
+      })
+    })
+    for round in 0..<rounds {
+      scope(w, fn(inner : Scope) -> Unit {
+        for t in 0..<threads {
+          spawn(inner, fn() -> Unit {
+            for i in 0..<each {
+              let mut long = (round % 10).to_string()
+              while long.length() < 200 { long = long + long.slice(0, 1) }
+              let _ = out.offer(t.to_string() + " " + (round * each + i).to_string() + " " + long + " \n")
+            }
+          })
+        }
+      })
+      // (all written, then a wake for nothing: the next round's lines go into a log emptied and looked at empty)
+      if !out.flush(60000L) { panic("not written") }
+      let _ = out.wake.try_send(0)
+    }
+    if !out.end(60000L) { panic("the writer is not done") }
+  })
+  if odd.load() != 0 { panic(odd.load().to_string() + " lines out of order or broken") }
+  next.with_lock(fn(xs) { for t in 0..<threads { if xs[t] != rounds * each { panic("lines of thread " + t.to_string() + ": " + xs[t].to_string()) } } })
+}

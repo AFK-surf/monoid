@@ -76,7 +76,11 @@ enum LogOutMode {
 
 struct LogOutQueue {
   mut mode : LogOutMode
-  lines : Array[String]
+  // A ring of the most lines kept: `count` of them wait from `head` on. A line leaves it alone, for the writer, never the
+  // array with it: the array and what else it holds stay with the threads that say lines.
+  ring : Array[String]
+  mut head : Int
+  mut count : Int
   mut bytes : Int
   mut dropped : Int
   // How many lines were taken in, and how many of them are written: an end waits for those said before it.
@@ -95,8 +99,10 @@ struct LogOut {
 }
 
 fn LogOut::new(most_lines : Int, most_bytes : Int) -> LogOut {
+  let ring : Array[String] = Array::with_capacity(most_lines)
+  for _ in 0..<most_lines { ring.push("") }
   LogOut::{
-    queue: Mutex::new(LogOutQueue::{ mode: LogOutMode::Here, lines: [], bytes: 0, dropped: 0, taken: 0L, written: 0L }),
+    queue: Mutex::new(LogOutQueue::{ mode: LogOutMode::Here, ring, head: 0, count: 0, bytes: 0, dropped: 0, taken: 0L, written: 0L }),
     wake: BoundedChan::new(1),
     wrote: BoundedChan::new(1),
     most_lines,
@@ -117,10 +123,11 @@ fn LogOut::begin(self : LogOut) -> Bool {
 fn LogOut::offer(self : LogOut, text : String) -> Bool {
   let mode = self.queue.with_lock(fn(q) {
     if q.mode is LogOutMode::Queued {
-      if q.lines.length() >= self.most_lines || q.bytes + text.length() > self.most_bytes {
+      if q.count >= self.most_lines || q.bytes + text.length() > self.most_bytes {
         q.dropped = q.dropped + 1
       } else {
-        q.lines.push(text)
+        q.ring[(q.head + q.count) % self.most_lines] = text
+        q.count = q.count + 1
         q.bytes = q.bytes + text.length()
         q.taken = q.taken + 1L
       }
@@ -134,15 +141,21 @@ fn LogOut::offer(self : LogOut, text : String) -> Bool {
   }
 }
 
-// Every line waiting, oldest first, and how many were dropped behind them.
-fn LogOut::take(self : LogOut) -> (ImmArray[String], Int) {
+// The oldest line waiting; where none does, how many were dropped behind the last.
+fn LogOut::take(self : LogOut) -> Result[String, Int] {
   self.queue.with_lock(fn(q) {
-    let lines = q.lines.to_imm()
-    let dropped = q.dropped
-    q.lines.clear()
-    q.bytes = 0
-    q.dropped = 0
-    (lines, dropped)
+    if q.count == 0 {
+      let dropped = q.dropped
+      q.dropped = 0
+      Err(dropped)
+    } else {
+      let line = q.ring[q.head]
+      q.ring[q.head] = ""
+      q.head = (q.head + 1) % self.most_lines
+      q.count = q.count - 1
+      q.bytes = q.bytes - line.length()
+      Ok(line)
+    }
   })
 }
 
@@ -150,12 +163,18 @@ fn LogOut::take(self : LogOut) -> (ImmArray[String], Int) {
 fn LogOut::run(self : LogOut, write : (String) -> Unit) -> Unit {
   while true {
     let open = self.wake.recv().is_some()
-    let (lines, dropped) = self.take()
-    for line in lines {
-      write(line)
-      self.queue.with_lock(fn(q) { q.written = q.written + 1L })
+    while true {
+      match self.take() {
+        Ok(line) => {
+          write(line)
+          self.queue.with_lock(fn(q) { q.written = q.written + 1L })
+        }
+        Err(dropped) => {
+          if dropped > 0 { write("the log could not be written in time: " + dropped.to_string() + " lines dropped here\n") }
+          break
+        }
+      }
     }
-    if dropped > 0 { write("the log could not be written in time: " + dropped.to_string() + " lines dropped here\n") }
     let _ = self.wrote.try_send(0)
     if !open { break }
   }
