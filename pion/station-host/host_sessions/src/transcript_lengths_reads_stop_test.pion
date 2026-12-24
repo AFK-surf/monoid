@@ -1,0 +1,82 @@
+// A stop while a transcript's length is looked up (`TranscriptLengthsReader`), before its entries are counted: no
+// statement begins on the reader's connection, nothing more is looked for in the accounts' directories, and no length
+// is said. Judged by what ran and what is said, never by a clock.
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+import "station_sys"
+
+/// A store of one session whose transcript of 3 entries lies where only a search of the account's projects finds it.
+fn tlr_store(tag : String) -> String {
+  let dir = uc_tmp_dir("lengths-reads-" + tag)
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  ucx_store(dir).close()
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  bc_exec(db, "UPDATE sessions SET runtime_session_id = 'a' WHERE key = '" + ucx_key(0) + "'; INSERT INTO runtime_sessions(session_key,id,at,runtime,profile) VALUES('" + ucx_key(0) + "','a',1763979000000,'claude','cc')", "runtime session")
+  db.close()
+  // (not where its workspace says, so the accounts' directories are searched)
+  uc_rm_rf(dir + "/transcripts/claude/" + builders_usage::claude_project(dir + "/ws-0"))
+  let sb = StringBuilder::new()
+  for c in 0..<3 { sb.write_string("{\"type\":\"user\",\"uuid\":\"u" + c.to_string() + "\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n") }
+  for p in ["-elsewhere-1", "-elsewhere-2", "-elsewhere-3"] {
+    debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/" + p), "mkdir")
+    debug_assert(station_sys::write_file_mode(dir + "/transcripts/claude/" + p + "/" + (if p == "-elsewhere-3" { "a" } else { "other" }) + ".jsonl", sb.to_string().to_bytes(), mode=420, append=false), "write transcript")
+  }
+  dir
+}
+
+fn tlr_drop(dir : String) -> Unit {
+  host_native::release_shell()
+  uc_rm_rf(dir)
+}
+
+test "transcript-lengths-reads: no statement begins once the stop is said, and no length is said" (w : World) {
+  host_shim::set_world(w)
+  let dir = tlr_store("db")
+  let read = fn(cut : Int) -> (Option[Int64], Int) {
+    let reader = TranscriptLengthsReader::new(sep="/")
+    let stop = IndexStop::new()
+    let db = match attach_lengths_reader(dir, stop=Some(stop)) { Ok(d) => d; Err(e) => panic(e) }
+    let ran = AtomicInt::new(0)
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+      if rows < 0 || sql.starts_with("ROLLBACK") || sql.starts_with("COMMIT") { return }
+      if ran.fetch_add(1) + 1 == cut { stop.say() }
+    }))
+    let client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop.said() }, stops_sync=true)
+    let said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+    db.close()
+    (said, ran.load())
+  }
+  let (whole, most) = read(0)
+  debug_assert(whole == Some(3L), "whole: " + whole.unwrap_or(-1L).to_string())
+  debug_assert(most >= 2, "statements: " + most.to_string())
+  let mut wrong = ""
+  for cut in 1..=most {
+    let (said, ran) = read(cut)
+    if ran != cut { wrong = wrong + " " + (ran - cut).to_string() + " more after " + cut.to_string() }
+    if said.is_some() { wrong = wrong + " said " + said.unwrap_or(0L).to_string() + " at " + cut.to_string() }
+  }
+  tlr_drop(dir)
+  debug_assert(wrong == "", "went on after the stop:" + wrong)
+}
+
+test "transcript-lengths-reads: nothing is looked for in a directory once the stop is said" (w : World) {
+  host_shim::set_world(w)
+  let dir = tlr_store("dirs")
+  let stop = host_runtime::CancelToken::new()
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { host_runtime::cancelled(stop) }, stops_sync=true)
+  let list = fn() -> Bool { client.shell_sync_json("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(dir + "/transcripts/claude"))])).is_ok() }
+  let meta = fn() -> Bool { client.shell_sync_json("fs.meta", base_codec::json_obj([("path", base_codec::json_str(dir + "/transcripts/claude"))])).is_ok() }
+  debug_assert(list() && meta(), "looked for before the stop")
+  host_runtime::cancel(stop)
+  let (listed, looked) = (list(), meta())
+  tlr_drop(dir)
+  debug_assert(!listed && !looked, "listed after the stop: " + listed.to_string() + ", looked at: " + looked.to_string())
+}

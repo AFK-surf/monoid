@@ -1454,6 +1454,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 set_legacy_edits_handover_ready(true)
                 release_active_read_index_handover(data + "/stillfail.db")
                 remoting.start(s)
+                lengths.reader.catch_up()
                 // (chats a connect here waited for that came before a stop cut short what was kept for them: delivered
                 // with the rest below)
                 let _ = arrived_awaited(db, data, awaited_here(db, data), take_inbound)
@@ -2148,6 +2149,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       watch.at_sub(SUB_STOP_LENGTHS_FLUSH)
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
+      // (what it reads from here on nobody takes)
+      lengths.reader.stop_reads()
       let lengths_done = host_upkeep::stop_step(w, "sessions lengths", settled)
       // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)

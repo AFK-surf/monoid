@@ -17,7 +17,7 @@ import "station_sys"
 /// One process's read of the session's length, told to stop at its `at`-th place (0: never): what it said, and how
 /// many places it came to.
 fn tls_read(dir : String, at : Int) -> (Option[Int64], Int) {
-  let db = match attach_lengths_reader(dir) { Ok(d) => d; Err(e) => panic(e.message) }
+  let db = match attach_lengths_reader(dir) { Ok(d) => d; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   let places = AtomicInt::new(0)
   let reached = fn() -> Unit { if places.fetch_add(1) + 1 == at { host_runtime::cancel(stop) } }
@@ -29,7 +29,7 @@ fn tls_read(dir : String, at : Int) -> (Option[Int64], Int) {
       Ok((j, b)) => Ok(host_shim::ShellDone::{ id: 1L, error: "", json: match j { Some(v) => base_codec::json_stringify(v); None => "" }, bytes: b })
       Err(e) => Err(e)
     }
-  }), stopped=fn() -> Bool { reached(); host_runtime::cancelled(stop) })
+  }), stopped=fn() -> Bool { reached(); host_runtime::cancelled(stop) }, stops_sync=true)
   let said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
   db.close()
   (said, places.load())
@@ -58,12 +58,15 @@ fn tls_every_place(w : World, kept : UcqKept, least : Int) -> Unit {
   debug_assert(whole == Some(600L), "whole: " + (match whole { Some(n) => n.to_string(); None => "none" }))
   let mut at = 1
   let mut wrong = ""
+  // (the last place is after the whole count was kept: only what is said is held back there)
+  let mut marked = 0
   while true {
     uc_rm_rf(marks)
     let (said, places) = tls_read(dir, at)
     if places < at { break }
     if said.is_some() { wrong = wrong + " " + at.to_string() + ":" + said.unwrap_or(0L).to_string() }
-    if station_sys::read_dir(marks).unwrap_or([]).length() != 0 { wrong = wrong + " " + at.to_string() + ":marks" }
+    if marked != 0 { wrong = wrong + " " + marked.to_string() + ":marks"; marked = 0 }
+    if station_sys::read_dir(marks).unwrap_or([]).length() != 0 { marked = at }
     let (next, _) = tls_read(dir, 0)
     if next != Some(600L) { wrong = wrong + " " + at.to_string() + ":next " + next.unwrap_or(-1L).to_string() }
     at += 1

@@ -719,10 +719,11 @@ pub fn session_transcript_length(
       paths,
       Some(builders_search::marks_dir(state.sep, data)),
     ) {
-      Ok(chain) => Some(builders_search::length_of(chain).to_int64())
-      Err(_) => None
+      // (files a stop kept from being found are no transcript of no entries)
+      Ok(chain) if state.client.going().is_ok() => Some(builders_search::length_of(chain).to_int64())
+      _ => None
     }
-    Ok(None) => Some(0L)
-    Err(_) => None
+    Ok(None) if state.client.going().is_ok() => Some(0L)
+    _ => None
   }
 }
