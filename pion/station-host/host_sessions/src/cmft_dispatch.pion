@@ -388,6 +388,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       Some(specs) => { for sp in specs { if sp.name == "cft" && sp.kind == "http" { cft_url = sp.url; cft_headers = clone_headers(sp.headers); break } } }
       None => ()
     }
+    cmft_take_carried(db, owner.cmft, key)
     owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id: msg.id, thread: tid, n: entry_n, metadata: msg.metadata, source_message_id: field(msg.metadata, "source_message_id").trim(), cft_url, cft_headers })
   }
   // (its instructions, runs or host isolation changed: its process opened again before the turn)

@@ -1,0 +1,172 @@
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_sys"
+
+// The frame tokens of a Router's turn given over at a handover (cmft_carry.pion), between two owners on one store: what
+// the first exports is what the launcher gives the second. Helpers (`tt_*`) are cmft_turn_tokens_test.pion's.
+
+let CC_KEY : String = "channel:c:comma-tt:cmft:router:proj-carry"
+let CC_TK : String = "cmft:router:proj-carry"
+let CC_URL : String = "https://comma.example/api/cft/mcp"
+let CC_NOW : Int64 = 1700005000000L
+
+struct CcRig {
+  dir : String
+  db : sql_db::Db
+  srow : Map[String, base_codec::Json]
+  old : TurnOwner
+}
+
+fn cc_owner(dir : String) -> TurnOwner { wt_test_owner(dir) }
+
+fn cc_rig(name : String) -> CcRig {
+  let dir = lrm_tmp_dir("sf-cmft-carry-" + name)
+  let db = cmft_iso_seed_db()
+  let cfg = "{\"connects\":[{\"id\":\"comma-tt\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}"
+  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=420)
+  let srow = tt_seed_custom_session(db, dir, CC_KEY, CC_TK, "{\"role\":\"router\"}", 70L, CC_NOW)
+  CcRig::{ dir, db, srow, old: cc_owner(dir) }
+}
+
+// Message `n` (`src-<n>`, token `tok-<n>`) come to `owner`, the store's `session_mcp_json` now its.
+fn cc_frame(rig : CcRig, owner : TurnOwner, n : Int) -> InputMark {
+  let id = n.to_string()
+  let mcp = "{\"cft\":{\"type\":\"http\",\"url\":\"" + CC_URL + "\",\"headers\":{\"Authorization\":\"Bearer tok-" + id + "\"}}}"
+  let meta = cmft_merge_meta("{\"role\":\"router\"}", base_codec::json_obj([]), None, mcp_frame_id=Some("f-" + id), mcp_sha256=Some(cmft_session_mcp_sha256(mcp)))
+  debug_assert(rig.db.run("UPDATE cloud_channel_sessions SET session_mcp_json=?1, meta_json=?2 WHERE chat_key=?3", [base_codec::json_str(mcp), base_codec::json_str(meta), base_codec::json_str(CC_KEY)]).is_ok(), "set session_mcp_json")
+  tt_seed_frame_on(rig.db, owner, CC_KEY, 70L, CC_TK, n.to_int64(), "f-" + id, "src-" + id, CC_URL, "tok-" + id, CC_NOW + n.to_int64(), true)
+}
+
+// Turn `turn` takes `marks`, as `acknowledge` has it.
+fn cc_take(rig : CcRig, owner : TurnOwner, turn : String, marks : Array[InputMark], at : Int64) -> Unit {
+  let run = Running::{ ..r2_make_run("cc", turn, ["cc"]), steerable: true, pending: Some(tt_pending_of(marks)) }
+  debug_assert(acknowledge(rig.db, owner, CC_KEY, run, at).is_ok(), "taken")
+}
+
+fn cc_give(rig : CcRig, to : TurnOwner, from : TurnOwner) -> Unit {
+  match base_codec::json_parse(from.cmft.carry.export_text()) { Ok(v) => to.cmft.carry.import_json(v); Err(_) => () }
+}
+
+fn cc_adopt(rig : CcRig, owner : TurnOwner, turn : String) -> CmftMcpConn {
+  let conn = tt_mount_cft(owner, CC_KEY, "http", CC_URL, "tok-conn", CC_NOW)
+  cmft_adopt_running_turn_at(rig.db, owner, CC_KEY, rig.srow, CC_NOW + 5000L, CC_NOW + 5000L, turn_id=turn)
+  conn
+}
+
+// The token a `task.create` naming `src` goes with ("" named none), "refused" where it is refused.
+fn cc_token(rig : CcRig, owner : TurnOwner, conn : CmftMcpConn, src : String) -> String {
+  let args = if src == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("source_message_id", base_codec::json_str(src))]) }
+  match cmft_call_headers(owner, CC_KEY, conn, "im_api.internal.task.create", args, true, db=Some(rig.db)) { Ok(h) => tt_auth_of(h); Err(_) => "refused" }
+}
+
+test "cmft carry: a turn handed over twice keeps every message's token, and a message not taken yet is taken with its own" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("chain")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let (m1, m2, m3) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2), cc_frame(rig, rig.old, 3))
+  cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
+  cc_take(rig, rig.old, "turn-1", [m2], CC_NOW + 200L)
+  let mid = cc_owner(rig.dir)
+  cc_give(rig, mid, rig.old)
+  let _ = cc_adopt(rig, mid, "turn-1")
+  let next = cc_owner(rig.dir)
+  cc_give(rig, next, mid)
+  let conn = cc_adopt(rig, next, "turn-1")
+  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "first message named with its own token")
+  debug_assert(cc_token(rig, next, conn, "src-2") == "Bearer tok-2", "second message named with its own token")
+  debug_assert(cc_token(rig, next, conn, "") == "Bearer tok-2", "none named: the last taken")
+  debug_assert(cc_token(rig, next, conn, "src-3") == "refused", "one no turn took yet is refused")
+  cc_take(rig, next, "turn-1", [m3], CC_NOW + 6000L)
+  debug_assert(!next.cmft.turns[CC_KEY].unnamed_blocked, "it came staged")
+  debug_assert(cc_token(rig, next, conn, "src-3") == "Bearer tok-3" && cc_token(rig, next, conn, "") == "Bearer tok-3", "taken with its own token")
+  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "the first still named")
+  rig.db.close()
+}
+
+test "cmft carry: tokens given after the turn was adopted are taken up at the next call and do not displace its last message" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("late")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let (m1, m2) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2))
+  cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
+  cc_take(rig, rig.old, "turn-1", [m2], CC_NOW + 200L)
+  let next = cc_owner(rig.dir)
+  let conn = cc_adopt(rig, next, "turn-1")
+  debug_assert(cc_token(rig, next, conn, "src-1") == "refused", "without them the first is refused, as before")
+  let m3 = cc_frame(rig, next, 3)
+  cc_take(rig, next, "turn-1", [m3], CC_NOW + 6000L)
+  cc_give(rig, next, rig.old)
+  cmft_take_carried(rig.db, next.cmft, CC_KEY)
+  for n in 1..=3 { debug_assert(cc_token(rig, next, conn, "src-" + n.to_string()) == "Bearer tok-" + n.to_string(), "each named with its own token") }
+  debug_assert(cc_token(rig, next, conn, "") == "Bearer tok-3", "the last stays the last")
+  // (given again: nothing counted twice, which would make each ambiguous)
+  cc_give(rig, next, rig.old)
+  cmft_take_carried(rig.db, next.cmft, CC_KEY)
+  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1" && cc_token(rig, next, conn, "src-2") == "Bearer tok-2", "taken up once")
+  rig.db.close()
+}
+
+test "cmft carry: a call made through the session's server takes up what came late" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("call")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let (m1, m2) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2))
+  cc_take(rig, rig.old, "turn-1", [m1, m2], CC_NOW + 100L)
+  let next = cc_owner(rig.dir)
+  let conn = cc_adopt(rig, next, "turn-1")
+  cc_give(rig, next, rig.old)
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  let args = base_codec::json_obj([("source_message_id", base_codec::json_str("src-1"))])
+  let said = match cmft_submit_call(rig.db, next, CC_KEY, "cft", conn, "im_api.internal.task.create", args, "r1", host_http::Pending::waiting(done)) { Some(v) => base_codec::json_stringify(v); None => "" }
+  // (no pool runs here: past the token's check, the call is only not taken)
+  debug_assert(!said.contains("task_source_invalid") && said.contains("busy"), "not refused for its token: " + said)
+  rig.db.close()
+}
+
+test "cmft carry: another turn's messages, an unknown window and an unknown frame give no token" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("closed")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let m1 = cc_frame(rig, rig.old, 1)
+  cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
+  let gave = rig.old.cmft.carry.export_text()
+  debug_assert(gave.contains("tok-1"), "the turn's token is given")
+  // The turn ended as the old process stopped; the next one's window is after it.
+  debug_assert(rig.db.run("UPDATE turns SET outcome='completed' WHERE id='turn-1'", []).is_ok(), "ended")
+  cmft_turn_ended_at(rig.db, rig.old, CC_KEY, "turn-1", 0L, CC_NOW + 300L, CC_NOW + 300L)
+  debug_assert(rig.old.cmft.carry.export_text() == "", "a turn that ended gives none")
+  debug_assert(rig.db.run("INSERT INTO turns(id,session_key,kind,started_at,outcome) VALUES('turn-2',?1,'message',?2,NULL)", [base_codec::json_str(CC_KEY), sql_db::int64_to_json(CC_NOW + 400L)]).is_ok(), "next turn")
+  let given = match base_codec::json_parse(gave) { Ok(v) => v; Err(_) => panic("carried") }
+  let next = cc_owner(rig.dir)
+  next.cmft.carry.import_json(given)
+  let conn = cc_adopt(rig, next, "turn-2")
+  debug_assert(cc_token(rig, next, conn, "src-1") == "refused", "an earlier turn's message is refused")
+  let blind = cc_owner(rig.dir)
+  blind.cmft.carry.import_json(given)
+  let conn_b = cc_adopt(rig, blind, "turn-missing")
+  debug_assert(cc_token(rig, blind, conn_b, "src-1") == "refused", "a turn with no known window gets none")
+  let odd = cc_owner(rig.dir)
+  odd.cmft.carry.import_json(base_codec::json_obj([(CC_KEY, base_codec::json_arr([base_codec::json_obj([("frame", base_codec::json_str("f-none")), ("url", base_codec::json_str(CC_URL)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("Authorization"), base_codec::json_str("Bearer x")])]))])]))]))
+  let conn_o = cc_adopt(rig, odd, "turn-2")
+  debug_assert(cc_token(rig, odd, conn_o, "") == "refused" && !odd.cmft.staged.contains(CC_KEY), "a frame the store does not have is let go")
+  rig.db.close()
+}
+
+test "cmft carry: what was not taken up goes on, what is too large or archived does not, and none of it is in the store" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("bounds")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let (m1, m2) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2))
+  cc_take(rig, rig.old, "turn-1", [m1, m2], CC_NOW + 100L)
+  // A process replaced before it adopted anything.
+  let mid = cc_owner(rig.dir)
+  cc_give(rig, mid, rig.old)
+  debug_assert(mid.cmft.carry.export_text() == rig.old.cmft.carry.export_text(), "given on as it came")
+  debug_assert(rig.old.cmft.carry.export_text(max=10) == "", "past the bound left out")
+  mid.cmft.drop(CC_KEY)
+  debug_assert(mid.cmft.carry.export_text() == "", "an archived session's let go")
+  let stored = match rig.db.all("SELECT session_mcp_json || meta_json AS t FROM cloud_channel_sessions UNION ALL SELECT metadata_json FROM cloud_channel_inbound", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  for r in stored { debug_assert(!text_column(r, "t").contains("tok-1"), "an earlier message's token is in no row") }
+  rig.db.close()
+}
