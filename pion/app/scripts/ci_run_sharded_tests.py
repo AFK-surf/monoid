@@ -338,7 +338,7 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
 
 # Invar's run-wide tester switches (`ui/src/tester_fps.pion`): read only from the build's defines (`build_define`), never
 # from the process environment, so a frame rate or the motion judge is a testbin of its own.
-TEST_SWITCH_ENV = ("INVAR_TEST_FPS", "INVAR_TEST_MOTION", "MBUI_TEST_FPS", "MBUI_TEST_MOTION")
+TEST_SWITCH_ENV = ("INVAR_TEST_FPS", "INVAR_TEST_MOTION")
 
 
 def build_and_find_testbin(

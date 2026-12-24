@@ -747,7 +747,6 @@ def main() -> int:
         for bad_args, bad_env, needle in (
             ([sw_pkg, "--shard", "1/1", "--fps", "60"], {"INVAR_TEST_MOTION": "judge"}, "INVAR_TEST_MOTION set in the environment"),
             ([sw_pkg, "--shard", "1/1"], {"INVAR_TEST_FPS": "120"}, "INVAR_TEST_FPS set in the environment"),
-            ([sw_pkg, "--shard", "1/1"], {"MBUI_TEST_MOTION": "judge"}, "MBUI_TEST_MOTION set in the environment"),
             ([sw_pkg, "--shard", "1/1", "--judge"], {}, "--judge requires --fps"),
             ([sw_pkg, "--shard", "1/1", "--fps", "60", "--reuse-testbin", "/nonexistent"], {}, "not with --fps/--judge"),
         ):

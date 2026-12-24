@@ -291,13 +291,11 @@ jobs:
           app_cache=${STILLFAIL_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
           rm -rf "$RUNNER_TEMP/unsigned"
           beta=pion/app/scripts/beta.sh
-          # (each new name said under its old MBUI_ name too, for a release checked out from before the rename;
-          # the old ones go after 2026-12-23)
-          STILLFAIL_CACHE="$app_cache" MBUI_CACHE="$app_cache" bash "$beta" tools mac
+          STILLFAIL_CACHE="$app_cache" bash "$beta" tools mac
           rm -rf "$RUNNER_TEMP/unsigned/symmaps"
-          STILLFAIL_CACHE="$app_cache" MBUI_CACHE="$app_cache" STILLFAIL_TOOLS="$app_cache/tools" MBUI_TOOLS="$app_cache/tools" \
-            STILLFAIL_VARIANT=stable MBUI_VARIANT=stable \
-            UNSIGNED=1 MAC_SIGN_IDENTITY=- STILLFAIL_SKIP_DMG=1 MBUI_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
+          STILLFAIL_CACHE="$app_cache" STILLFAIL_TOOLS="$app_cache/tools" \
+            STILLFAIL_VARIANT=stable \
+            UNSIGNED=1 MAC_SIGN_IDENTITY=- STILLFAIL_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
             DESKTOP_MAC_SYMMAP_DIR="$RUNNER_TEMP/unsigned/symmaps" \
             bash "$beta" mac
           rm -f "pion/app/out/mac/stillfail-$build-arm64-mac.zip"
@@ -330,7 +328,6 @@ jobs:
     timeout-minutes: 10
     env:
       STILLFAIL_FRESH: 1
-      MBUI_FRESH: 1
       HANDED: ${{ needs.desktop-build.outputs.hand }}
     steps:
       - run: |
@@ -374,7 +371,6 @@ jobs:
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           STILLFAIL_MAC_FROM: ${{ runner.temp }}/mac-unsigned/still.fail.app
-          MBUI_MAC_FROM: ${{ runner.temp }}/mac-unsigned/still.fail.app
         run: sh .github/release-desktop.sh --stable
       - name: Drop the staged unsigned Mac handoff
         continue-on-error: true
@@ -539,7 +535,7 @@ jobs:
         with:
           name: stable-updater-win-x64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
-      - run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe"; { echo "INVAR_UPDATER_BIN=$p"; echo "MBUI_UPDATER_BIN=$p"; } >> "$GITHUB_ENV"
+      - run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe"; echo "INVAR_UPDATER_BIN=$p" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (ghostty-vt's too where the release's checkout names it; win.sh gets it itself otherwise)
       - name: The Windows natives' keys
@@ -585,7 +581,7 @@ jobs:
         id: hbc
         run: |
           # the build's number, as release.sh has it: core.hbc's key says when it was built (core.sh built_at_define), so asked without it no key was the release's
-          export INVAR_BUILD=$(git rev-list --count HEAD) && export MBUI_BUILD=$INVAR_BUILD
+          export INVAR_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
@@ -672,7 +668,6 @@ jobs:
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
       STILLFAIL_WIN_ARCH: arm64
-      MBUI_WIN_ARCH: arm64
     steps:
       - shell: pwsh
         if: runner.environment == 'github-hosted'
@@ -736,7 +731,7 @@ jobs:
           name: stable-updater-win-arm64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
       - if: steps.made.outputs.made == '1'
-        run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe"; { echo "INVAR_UPDATER_BIN=$p"; echo "MBUI_UPDATER_BIN=$p"; } >> "$GITHUB_ENV"
+        run: p="$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe"; echo "INVAR_UPDATER_BIN=$p" >> "$GITHUB_ENV"
       - name: The ARM64 shell and ghostty-vt, prebuilt (a legacy release's engine too, and x64's hermesc)
         if: steps.made.outputs.made == '1'
         run: |
@@ -777,7 +772,7 @@ jobs:
         if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         id: hbc
         run: |
-          export INVAR_BUILD=$(git rev-list --count HEAD) && export MBUI_BUILD=$INVAR_BUILD
+          export INVAR_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           bash pion/app/scripts/core.sh hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
@@ -896,7 +891,6 @@ jobs:
     timeout-minutes: 5
     env:
       STILLFAIL_FRESH: 1
-      MBUI_FRESH: 1
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
@@ -919,7 +913,7 @@ jobs:
         run: |
           zip="stillfail-0.1.$(git rev-list --count HEAD)-arm64-mac.zip"
           curl -fsS -o "$RUNNER_TEMP/$zip" "https://app.still.fail/releases/desktop/$zip"
-          export STILLFAIL_MAC_FROM="$RUNNER_TEMP/$zip" MBUI_MAC_FROM="$RUNNER_TEMP/$zip"
+          export STILLFAIL_MAC_FROM="$RUNNER_TEMP/$zip"
           sh .github/release-desktop.sh --product monoid --stable
 
   monoid-desktop-win:

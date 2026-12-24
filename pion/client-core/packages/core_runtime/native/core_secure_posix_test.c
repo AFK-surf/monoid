@@ -735,28 +735,24 @@ int main(void) {
     setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA: %s\n", dir);
     unsetenv("STILLFAIL_CORE_DATA");
-    // the old name a launcher from before gives (env_renamed.h): carried to the new one as the host starts, and never
-    // over a new one given
-    setenv("MBUI_CORE_DATA", "/srv/old", 1);
-    pion_env_renamed_carry();
-    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/old"), "MBUI_CORE_DATA carried: %s\n", dir);
-    setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
-    pion_env_renamed_carry();
-    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA kept: %s\n", dir);
-    // given empty, it is given: never the old name's in its place (as Invar's readers fall back only where it is unset)
-    setenv("STILLFAIL_CORE_DATA", "", 1);
-    pion_env_renamed_carry();
-    CHECK(getenv("STILLFAIL_CORE_DATA") && !*getenv("STILLFAIL_CORE_DATA"), "an empty one given kept: %s\n", getenv("STILLFAIL_CORE_DATA"));
-    unsetenv("MBUI_CORE_DATA");
-    unsetenv("STILLFAIL_CORE_DATA");
+    // what a Linux launcher from before gives under the old names (env_renamed.h): carried to the new ones as the host
+    // starts, never over a new one given, an empty one given too, and no other old name carried
     setenv("MBUI_UPDATE_FEED", "linux/mbui", 1);
     setenv("MBUI_BETA", "1", 1);
     pion_env_renamed_carry();
     CHECK(getenv("STILLFAIL_UPDATE_FEED") && !strcmp(getenv("STILLFAIL_UPDATE_FEED"), "linux/mbui") && getenv("STILLFAIL_APP_BETA") && !strcmp(getenv("STILLFAIL_APP_BETA"), "1"), "a Linux launcher's feed and channel carried\n");
+    setenv("STILLFAIL_UPDATE_FEED", "linux", 1);
+    setenv("STILLFAIL_APP_BETA", "", 1);
+    pion_env_renamed_carry();
+    CHECK(!strcmp(getenv("STILLFAIL_UPDATE_FEED"), "linux") && !*getenv("STILLFAIL_APP_BETA"), "new names given kept, an empty one too\n");
     unsetenv("MBUI_UPDATE_FEED");
     unsetenv("MBUI_BETA");
     unsetenv("STILLFAIL_UPDATE_FEED");
     unsetenv("STILLFAIL_APP_BETA");
+    setenv("MBUI_CORE_DATA", "/srv/old", 1);
+    pion_env_renamed_carry();
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && strcmp(dir, "/srv/old"), "MBUI_CORE_DATA no longer carried: %s\n", dir);
+    unsetenv("MBUI_CORE_DATA");
     unsetenv("XDG_DATA_HOME");
     unsetenv("HOME");
     const struct passwd *pw = getpwuid(getuid());
