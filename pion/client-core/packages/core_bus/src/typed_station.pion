@@ -468,20 +468,19 @@ fn tst_mcp_servers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMcpServer] 
   out.take_imm()
 }
 
-fn tst_drive_of(v : Option[base_codec::Json]) -> Option[TypedDriveRoots] {
-  if !bis_obj(v) { return None }
-  let rows = bitems(v, "roots")
-  let roots : Array[TypedDriveRoot] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    roots.push(TypedDriveRoot::{
-      path: btext(rv, "path"),
-      name: btext(rv, "name"),
-      state: btext(rv, "state"),
-    })
+fn tst_drive_root_of(row : base_codec::Json) -> TypedDriveRoot {
+  let rv = Some(row)
+  TypedDriveRoot::{
+    path: btext(rv, "path"),
+    name: btext(rv, "name"),
+    state: btext(rv, "state"),
   }
+}
+
+fn tst_drive_of(v : Option[base_codec::Json], prev : Option[TypedDriveRoots], was : Option[base_codec::Json]) -> Option[TypedDriveRoots] {
+  if !bis_obj(v) { return None }
   Some(TypedDriveRoots::{
-    roots: roots.take_imm(),
+    roots: kept_list(v, was, "roots", prev, fn(p) { p.roots }, "path", tst_drive_root_of),
     anywhere: tc_opt_bool(v, "anywhere"),
     home: bopt_text(v, "home"),
     trash: tc_opt_bool(v, "trash"),
@@ -516,22 +515,21 @@ fn tst_diagnostics_of(v : Option[base_codec::Json]) -> Option[TypedStationDiagno
   Some(TypedStationDiagnostics::{ logs: bflag(v, "logs") })
 }
 
-fn tst_permissions_of(v : Option[base_codec::Json]) -> Option[TypedStationPermissions] {
-  if !bis_obj(v) { return None }
-  let rows = bitems(v, "grants")
-  let grants : Array[TypedStationGrant] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    grants.push(TypedStationGrant::{
-      id: btext(rv, "id"),
-      name: btext(rv, "name"),
-      line: btext(rv, "line"),
-      granted: bflag(rv, "granted"),
-      asking: bflag(rv, "asking"),
-    })
+fn tst_grant_of(row : base_codec::Json) -> TypedStationGrant {
+  let rv = Some(row)
+  TypedStationGrant::{
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    line: btext(rv, "line"),
+    granted: bflag(rv, "granted"),
+    asking: bflag(rv, "asking"),
   }
+}
+
+fn tst_permissions_of(v : Option[base_codec::Json], prev : Option[TypedStationPermissions], was : Option[base_codec::Json]) -> Option[TypedStationPermissions] {
+  if !bis_obj(v) { return None }
   Some(TypedStationPermissions::{
-    grants: grants.take_imm(),
+    grants: kept_list(v, was, "grants", prev, fn(p) { p.grants }, "id", tst_grant_of),
     note: bopt_text(v, "note"),
     screen: bopt_text(v, "screen"),
     can_request: bflag(v, "canRequest"),
@@ -589,7 +587,7 @@ fn tst_overview_beside(p : TypedStationOverview, v : Option[base_codec::Json], w
   Some(out)
 }
 
-fn tst_overview_of(v : Option[base_codec::Json], prev~ : Option[TypedStationOverview] = None, was~ : Option[base_codec::Json] = None) -> Option[TypedStationOverview] {
+fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> Option[TypedStationOverview] {
   if !bis_obj(v) { return None }
   match (prev, kept_changed(v, was)) {
     (Some(p), Some(keys)) => match tst_overview_beside(p, v, was, keys) { Some(o) => return Some(o); None => () }
@@ -597,9 +595,9 @@ fn tst_overview_of(v : Option[base_codec::Json], prev~ : Option[TypedStationOver
   }
   Some(TypedStationOverview::{
     scheduling: kept_field(v, was, "scheduling", prev, fn(p) { p.scheduling }, tst_scheduling_of),
-    archiving: kept_field(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
+    archiving: kept_object(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
     auto_chats: kept_field(v, was, "autoChats", prev, fn(p) { p.auto_chats }, tst_auto_chats_of),
-    disabled_runtimes: tc_opt_strings(v, "disabledRuntimes"),
+    disabled_runtimes: kept_field(v, was, "disabledRuntimes", prev, fn(p) { p.disabled_runtimes }, fn(_) { tc_opt_strings(v, "disabledRuntimes") }),
     connects: kept_list(v, was, "connects", prev, fn(p) { p.connects }, "id", tst_connect_of),
     profiles: tst_profiles_of(bfield(v, "profiles"), prev, was),
     processes: kept_field(v, was, "processes", prev, fn(p) { p.processes }, tst_processes_of),
@@ -618,17 +616,17 @@ fn tst_overview_of(v : Option[base_codec::Json], prev~ : Option[TypedStationOver
     processes_text: btext(v, "processesText"),
     agent_env: kept_field(v, was, "agentEnv", prev, fn(p) { p.agent_env }, fn(j) { match j { Some(a) if a is base_codec::Json::Arr(_) => Some(tp_env_vars_of(a)); _ => None } }),
     mcp_servers: kept_field(v, was, "mcpServers", prev, fn(p) { p.mcp_servers }, tst_mcp_servers_of),
-    drive: kept_field(v, was, "drive", prev, fn(p) { p.drive }, tst_drive_of),
+    drive: kept_object(v, was, "drive", prev, fn(p) { p.drive }, tst_drive_of),
     search: kept_field(v, was, "search", prev, fn(p) { p.search }, tst_search_of),
     network: kept_field(v, was, "network", prev, fn(p) { p.network }, tst_network_of),
     context: kept_field(v, was, "context", prev, fn(p) { p.context }, tst_context_of),
     diagnostics: kept_field(v, was, "diagnostics", prev, fn(p) { p.diagnostics }, tst_diagnostics_of),
-    permissions: kept_field(v, was, "permissions", prev, fn(p) { p.permissions }, tst_permissions_of),
+    permissions: kept_object(v, was, "permissions", prev, fn(p) { p.permissions }, tst_permissions_of),
     elevation: kept_field(v, was, "elevation", prev, fn(p) { p.elevation }, tst_elevation_of),
     screen_service: kept_field(v, was, "screenService", prev, fn(p) { p.screen_service }, tst_screen_service_of),
-    copies: kept_field(v, was, "copies", prev, fn(p) { p.copies }, fn(j) { tsp_copies_of(j, prev=match prev { Some(p) => p.copies; None => None }, was=bfield(was, "copies")) }),
+    copies: kept_object(v, was, "copies", prev, fn(p) { p.copies }, tsp_copies_of),
     move_offer: kept_field(v, was, "move", prev, fn(p) { p.move_offer }, tst_move_offer_of),
-    features: tc_strings(v, "features"),
+    features: kept_field(v, was, "features", prev, fn(p) { p.features }, fn(_) { tc_strings(v, "features") }),
   })
 }
 
@@ -711,7 +709,7 @@ fn tst_state_rows(v : Option[base_codec::Json]) -> Array[(String, base_codec::Js
   }
 }
 
-fn tst_profile_states_of(v : Option[base_codec::Json], prev~ : Option[ImmArray[TypedProfileStateEntry]] = None, was~ : Option[base_codec::Json] = None) -> Option[ImmArray[TypedProfileStateEntry]] {
+fn tst_profile_states_of(v : Option[base_codec::Json], prev : Option[ImmArray[TypedProfileStateEntry]], was : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileStateEntry]] {
   guard v is Some(base_codec::Json::Obj(_)) else { return None }
   let olds = match prev { Some(xs) => xs; None => [].take_imm() }
   Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f, _) {
@@ -719,76 +717,68 @@ fn tst_profile_states_of(v : Option[base_codec::Json], prev~ : Option[ImmArray[T
   }))
 }
 
-fn tst_host_of(v : Option[base_codec::Json]) -> Option[TypedHost] {
+fn tst_memory_of(v : Option[base_codec::Json]) -> Option[TypedMemory] {
   if !bis_obj(v) { return None }
-  let memory = match bfield(v, "memory") {
-    Some(base_codec::Json::Obj(o)) => {
-      let mv = Some(base_codec::Json::Obj(o))
-      Some(TypedMemory::{
-        total_bytes: tc_i64(mv, "totalBytes"),
-        used_bytes: tc_i64(mv, "usedBytes"),
-        swap_used_bytes: tc_opt_i64(mv, "swapUsedBytes"),
-      })
-    }
-    _ => None
+  Some(TypedMemory::{
+    total_bytes: tc_i64(v, "totalBytes"),
+    used_bytes: tc_i64(v, "usedBytes"),
+    swap_used_bytes: tc_opt_i64(v, "swapUsedBytes"),
+  })
+}
+
+fn tst_disk_of(v : Option[base_codec::Json]) -> Option[TypedDisk] {
+  if !bis_obj(v) { return None }
+  Some(TypedDisk::{
+    path: btext(v, "path"),
+    total_bytes: tc_i64(v, "totalBytes"),
+    free_bytes: tc_i64(v, "freeBytes"),
+  })
+}
+
+fn tst_egress_of(v : Option[base_codec::Json]) -> Option[TypedHostEgress] {
+  if !bis_obj(v) { return None }
+  Some(TypedHostEgress::{
+    country: btext(v, "country"),
+    colo: bopt_text(v, "colo"),
+  })
+}
+
+fn tst_meter_of(row : base_codec::Json) -> TypedMeter {
+  let rv = Some(row)
+  TypedMeter::{
+    label: btext(rv, "label"),
+    short: btext(rv, "short"),
+    percent: tc_i64(rv, "percent"),
+    left: tc_i64(rv, "left"),
+    level: btext(rv, "level"),
+    value: btext(rv, "value"),
+    remaining: btext(rv, "remaining"),
+    big: btext(rv, "big"),
+    unit: btext(rv, "unit"),
+    title: btext(rv, "title"),
+    title_short: bopt_text(rv, "titleShort"),
+    total: btext(rv, "total"),
+    total_short: bopt_text(rv, "totalShort"),
+    note: bopt_text(rv, "note"),
   }
-  let disk = match bfield(v, "disk") {
-    Some(base_codec::Json::Obj(o)) => {
-      let dv = Some(base_codec::Json::Obj(o))
-      Some(TypedDisk::{
-        path: btext(dv, "path"),
-        total_bytes: tc_i64(dv, "totalBytes"),
-        free_bytes: tc_i64(dv, "freeBytes"),
-      })
-    }
-    _ => None
+}
+
+fn tst_gpu_of(row : base_codec::Json) -> TypedHostGpu {
+  let rv = Some(row)
+  TypedHostGpu::{
+    big: btext(rv, "big"),
+    unit: btext(rv, "unit"),
+    left: tc_i64(rv, "left"),
+    level: btext(rv, "level"),
+    title: btext(rv, "title"),
+    title_short: bopt_text(rv, "titleShort"),
+    total: btext(rv, "total"),
+    model: btext(rv, "model"),
   }
-  let egress = match bfield(v, "egress") {
-    Some(base_codec::Json::Obj(o)) => {
-      let ev = Some(base_codec::Json::Obj(o))
-      Some(TypedHostEgress::{
-        country: btext(ev, "country"),
-        colo: bopt_text(ev, "colo"),
-      })
-    }
-    _ => None
-  }
-  let meter_rows = bitems(v, "meters")
-  let meters : Array[TypedMeter] = Array::with_capacity(meter_rows.length())
-  for row in meter_rows {
-    let rv = Some(row)
-    meters.push(TypedMeter::{
-      label: btext(rv, "label"),
-      short: btext(rv, "short"),
-      percent: tc_i64(rv, "percent"),
-      left: tc_i64(rv, "left"),
-      level: btext(rv, "level"),
-      value: btext(rv, "value"),
-      remaining: btext(rv, "remaining"),
-      big: btext(rv, "big"),
-      unit: btext(rv, "unit"),
-      title: btext(rv, "title"),
-      title_short: bopt_text(rv, "titleShort"),
-      total: btext(rv, "total"),
-      total_short: bopt_text(rv, "totalShort"),
-      note: bopt_text(rv, "note"),
-    })
-  }
-  let gpu_rows = bitems(v, "gpus")
-  let gpus : Array[TypedHostGpu] = Array::with_capacity(gpu_rows.length())
-  for row in gpu_rows {
-    let rv = Some(row)
-    gpus.push(TypedHostGpu::{
-      big: btext(rv, "big"),
-      unit: btext(rv, "unit"),
-      left: tc_i64(rv, "left"),
-      level: btext(rv, "level"),
-      title: btext(rv, "title"),
-      title_short: bopt_text(rv, "titleShort"),
-      total: btext(rv, "total"),
-      model: btext(rv, "model"),
-    })
-  }
+}
+
+fn tst_host_of(v : Option[base_codec::Json], prev : Option[TypedHost], was : Option[base_codec::Json]) -> Option[TypedHost] {
+  if !bis_obj(v) { return None }
   Some(TypedHost::{
     hostname: btext(v, "hostname"),
     os: btext(v, "os"),
@@ -798,21 +788,21 @@ fn tst_host_of(v : Option[base_codec::Json]) -> Option[TypedHost] {
     load: tc_num(v, "load"),
     cpu_busy: tp_opt_f64(v, "cpuBusy"),
     uptime_sec: tc_num(v, "uptimeSec"),
-    memory,
-    disk,
+    memory: kept_field(v, was, "memory", prev, fn(p) { p.memory }, tst_memory_of),
+    disk: kept_field(v, was, "disk", prev, fn(p) { p.disk }, tst_disk_of),
     station_rss_bytes: tc_i64(v, "stationRssBytes"),
     checked_at: tc_i64(v, "checkedAt"),
     summary: btext(v, "summary"),
     line: btext(v, "line"),
-    facts: tc_strings(v, "facts"),
-    meters: meters.take_imm(),
-    gpus: gpus.take_imm(),
+    facts: kept_field(v, was, "facts", prev, fn(p) { p.facts }, fn(_) { tc_strings(v, "facts") }),
+    meters: kept_list(v, was, "meters", prev, fn(p) { p.meters }, "label", tst_meter_of),
+    gpus: kept_list(v, was, "gpus", prev, fn(p) { p.gpus }, "title", tst_gpu_of),
     identity: btext(v, "identity"),
     uptime_text: btext(v, "uptimeText"),
     made_of: btext(v, "madeOf"),
     usage: btext(v, "usage"),
     station_text: btext(v, "stationText"),
-    egress,
+    egress: kept_field(v, was, "egress", prev, fn(p) { p.egress }, tst_egress_of),
     egress_text: btext(v, "egressText"),
   })
 }
@@ -827,9 +817,9 @@ fn tst_station_beside(p : TypedStationView, v : Option[base_codec::Json], was : 
   let mut out = p
   for key in keys {
     out = match key {
-      "host" => TypedStationView::{ ..out, host: tst_host_of(bfield(v, "host")) }
-      "overview" => TypedStationView::{ ..out, overview: tst_overview_of(bfield(v, "overview"), prev=p.overview, was=bfield(was, "overview")) }
-      "profileStates" => TypedStationView::{ ..out, profile_states: tst_profile_states_of(bfield(v, "profileStates"), prev=p.profile_states, was=bfield(was, "profileStates")) }
+      "host" => TypedStationView::{ ..out, host: tst_host_of(bfield(v, "host"), p.host, bfield(was, "host")) }
+      "overview" => TypedStationView::{ ..out, overview: tst_overview_of(bfield(v, "overview"), p.overview, bfield(was, "overview")) }
+      "profileStates" => TypedStationView::{ ..out, profile_states: tst_profile_states_of(bfield(v, "profileStates"), p.profile_states, bfield(was, "profileStates")) }
       "stateText" => TypedStationView::{ ..out, state_text: btext(v, "stateText") }
       "stateBusy" => TypedStationView::{ ..out, state_busy: bflag(v, "stateBusy") }
       _ => return None
@@ -866,11 +856,11 @@ pub fn typed_station_from_base(j : base_codec::Json, prev? : TypedStationView, w
     version: bopt_text(v, "version"),
     link: kept_field(v, was, "link", prev, fn(p) { p.link }, tst_link_of),
     runtimes: kept_field(v, was, "runtimes", prev, fn(p) { p.runtimes }, tst_runtimes_of),
-    overview: kept_field(v, was, "overview", prev, fn(p) { p.overview }, fn(j) { tst_overview_of(j, prev=match prev { Some(p) => p.overview; None => None }, was=bfield(was, "overview")) }),
+    overview: kept_object(v, was, "overview", prev, fn(p) { p.overview }, tst_overview_of),
     profile_groups: kept_field(v, was, "profileGroups", prev, fn(p) { p.profile_groups }, tst_profile_groups_of),
-    profile_states: kept_field(v, was, "profileStates", prev, fn(p) { p.profile_states }, fn(j) { tst_profile_states_of(j, prev=match prev { Some(p) => p.profile_states; None => None }, was=bfield(was, "profileStates")) }),
+    profile_states: kept_object(v, was, "profileStates", prev, fn(p) { p.profile_states }, tst_profile_states_of),
     beta_offered: bflag(v, "betaOffered"),
-    host: kept_field(v, was, "host", prev, fn(p) { p.host }, tst_host_of),
+    host: kept_object(v, was, "host", prev, fn(p) { p.host }, tst_host_of),
     way: kept_field(v, was, "way", prev, fn(p) { p.way }, tst_way_of),
     joined: bflag(v, "joined"),
     home: bopt_text(v, "home"),
@@ -890,7 +880,7 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       opt_kept_same(x.scheduling, y.scheduling) &&
       opt_kept_same(x.archiving, y.archiving) &&
       opt_kept_same(x.auto_chats, y.auto_chats) &&
-      x.disabled_runtimes == y.disabled_runtimes &&
+      opt_rows_same(x.disabled_runtimes, y.disabled_runtimes) &&
       rows_same(x.connects, y.connects) &&
       rows_same(x.profiles, y.profiles) &&
       rows_same(x.processes, y.processes) &&
@@ -919,7 +909,7 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       opt_kept_same(x.screen_service, y.screen_service) &&
       opt_kept_same(x.copies, y.copies) &&
       opt_kept_same(x.move_offer, y.move_offer) &&
-      x.features == y.features
+      (physical_equal(x.features, y.features) || x.features == y.features)
     )
     (None, None) => true
     _ => false

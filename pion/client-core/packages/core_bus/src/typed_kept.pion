@@ -13,6 +13,12 @@ fn kept_field[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json]
   }
 }
 
+/// `kept_field` of an object, one that changed read beside what it was: `read` its value, the last view's own and what
+/// that was read of.
+fn kept_object[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json], key : String, prev : Option[P], of : (P) -> Option[T], read : (Option[base_codec::Json], Option[T], Option[base_codec::Json]) -> Option[T]) -> Option[T] {
+  kept_field(v, was, key, prev, of, fn(j) { read(j, match prev { Some(p) => of(p); None => None }, bfield(was, key)) })
+}
+
 /// The keys whose values are other objects in `v` than in `was`, None where the two do not hold the same keys in the same
 /// order: with a few of them alone changed, a view is the last one with those read (`{ ..prev, … }`), the rest not
 /// looked at.

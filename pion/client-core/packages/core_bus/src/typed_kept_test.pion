@@ -211,3 +211,18 @@ test "one account renamed or moved: the others, the host and the rest are the la
   guard c.overview is Some(oc) else { panic("moved") }
   for i in 0..<5 { if !physical_equal(oc.profiles[i], ob.profiles[(i + 4) % 5]) { panic("moved " + i.to_string()) } }
 }
+
+test "a station's sharing or its host's uptime changed alone: every list and object beside it is the last view's own" {
+  let was = tkp_at(tkp_at(tkp_station(2), ["overview", "disabledRuntimes"], fn(_) { base_codec::json_arr([base_codec::json_str("codex")]) }), ["overview", "features"], fn(_) { base_codec::json_arr([base_codec::json_str("drive")]) })
+  let a = typed_station_from_base(was)
+  let next = tkp_at(tkp_at(tkp_at(was, ["overview", "sharing"], fn(j) { base_codec::json_bool(!(j is base_codec::Json::Bool(true))) }), ["host", "uptimeText"], fn(_) { base_codec::json_str("up 9") }), ["overview", "copies", "line"], fn(_) { base_codec::json_str("two") })
+  let b = typed_station_from_base(next, prev=a, was=was)
+  guard a.overview is Some(oa) && b.overview is Some(ob) && a.host is Some(ha) && b.host is Some(hb) else { panic("read") }
+  if oa.sharing == ob.sharing || hb.uptime_text != "up 9" { panic("not changed") }
+  match (oa.disabled_runtimes, ob.disabled_runtimes) { (Some(x), Some(y)) if x.length() > 0 && physical_equal(x, y) => (); _ => panic("disabledRuntimes read again") }
+  if oa.features.length() == 0 || !physical_equal(oa.features, ob.features) { panic("features read again") }
+  if !physical_equal(ha.meters, hb.meters) || !physical_equal(ha.facts, hb.facts) || !physical_equal(ha.gpus, hb.gpus) { panic("the host's lists read again") }
+  match (ha.memory, hb.memory) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("memory read again") }
+  guard oa.copies is Some(ca) && ob.copies is Some(cb) && cb.line == "two" else { panic("copies") }
+  if !physical_equal(ca.keepers, cb.keepers) || !physical_equal(ca.offers, cb.offers) || !physical_equal(ca.taking, cb.taking) || !physical_equal(ca.formerly, cb.formerly) { panic("the copies' lists read again") }
+}
