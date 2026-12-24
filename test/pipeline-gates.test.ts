@@ -3065,7 +3065,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
       ["mesh", "'station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
       ["rescue", "'station/native/rescue/Cargo.lock', 'vendor/**'"],
     ] as const) {
-      assert.match(block, new RegExp(`key: native-${fam}-cargo-v4-\\$\\{\\{ matrix\\.target \\}\\}-\\$\\{\\{ env\\.RUST_TOOLCHAIN \\}\\}-\\$\\{\\{ hashFiles\\(${lock.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\) \\}\\}`), `${file} ${fam}`);
+      assert.match(block, new RegExp(`key: native-${fam}-cargo-${fam === "rescue" ? "v5" : "v4"}-\\$\\{\\{ matrix\\.target \\}\\}-\\$\\{\\{ env\\.RUST_TOOLCHAIN \\}\\}-\\$\\{\\{ hashFiles\\(${lock.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\) \\}\\}`), `${file} ${fam}`);
     }
     assert.doesNotMatch(block, /id: native-mac-cargo/, file);
     const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
