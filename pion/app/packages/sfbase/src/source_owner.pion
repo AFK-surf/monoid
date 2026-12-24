@@ -106,8 +106,8 @@ fn view_source_forget(owner : ViewSourceOwner, name : String, params : collectio
 fn view_owner_follow(owner : ViewSourceOwner, name : String, params : collections::OrderedMap[String, codec::Json], mode : TopicReadMode) -> Option[signals::Computed[TopicState]] {
   // The lease has its own view cleanup; while being transferred it can move independently of this source's view.
   // Keep the call through the source so wrappers can still remap the topic and its parameters.
-  if mode is TopicReadMode::Lease {
-    return Some(scoped_topic(owner.base, name, params, independent=true))
+  if mode is .Lease || mode is .Ahead {
+    return Some(scoped_topic(owner.base, name, params, mode=mode))
   }
   if !owner.live.get() {
     return Option::None

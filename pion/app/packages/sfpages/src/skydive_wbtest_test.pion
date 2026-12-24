@@ -296,6 +296,77 @@ test "skydive capsule renders 1:1 Comma pill, step bubble, and confirm card clea
   settings::reset()
 }
 
+test "skydive capsule names the grants it waits for, and says when still.fail Helper did not come" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let waiting = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_status: "signed_in",
+    capsule_open: true,
+    grants_missing: ["capture", "microphone"],
+  }
+  settings::skydive_set_state(waiting)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("the grants card produced corner faults: " + t.corner_faults().join("; "))
+  }
+  for key in [
+    "web-pages.skydive.grants.title",
+    "web-pages.skydive.grants.waiting",
+    "core-views.permissions.capture.name",
+    "web-pages.permissions.microphone.name",
+    "station.helper.window.allow",
+    "web-pages.skydive.grants.view",
+  ] {
+    if t.find(sf::t(key)) is None { panic("the grants card does not say " + key) }
+  }
+  if t.find(sf::t("core-views.permissions.control.name")) is Some(_) {
+    panic("the grants card names a grant the Helper has")
+  }
+  // (asked for: the card leaves the Helper's window clear, and the capsule keeps a way back to it)
+  settings::skydive_ask_grants()
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.title")) is Some(_) {
+    panic("the grants card stayed over the window that asks for them")
+  }
+  if t.find(sf::t("web-pages.skydive.grants.waiting")) is None || t.find(sf::t("station.helper.window.allow")) is None {
+    panic("the capsule has no way back to the window that asks for the grants")
+  }
+  if !t.corner_faults().is_empty() {
+    panic("the capsule asked for grants produced corner faults: " + t.corner_faults().join("; "))
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: "helper" })
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.retry")) is None {
+    panic("a Helper that did not come has no way to try again")
+  }
+  // (refused: why, by what the person can do of it, and the way to try again)
+  for of in [("app", "web-pages.skydive.grants.refusedAppHint"), ("start", "web-pages.skydive.grants.refusedHint")] {
+    settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: of.0 })
+    t.draw()
+    for key in ["web-pages.skydive.grants.refusedTitle", of.1, "web-pages.skydive.grants.retry"] {
+      if t.find(sf::t(key)) is None { panic("QCC refused (" + of.0 + ") does not say " + key) }
+    }
+    if t.find(sf::t("web-pages.skydive.grants.failedTitle")) is Some(_) { panic("a Helper that refused is said not to have come") }
+    if !t.corner_faults().is_empty() { panic("the refusal's card produced corner faults: " + t.corner_faults().join("; ")) }
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [] })
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.grants.title")) is Some(_) {
+    panic("the grants card stayed after the grants were given")
+  }
+  settings::reset()
+}
+
 test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, and records combos" {
   sfbase::reset()
   reset()

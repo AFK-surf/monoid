@@ -190,6 +190,13 @@ test "chat_move_watch cannot lock a chat without an intermediate row or notify a
   if !chat_move_asked("ws/s1", "k") || toast_words() != "" || chat_move_watchers.length() != 0 { panic("previous account answered a new request") }
   (answers[3])(Err(codec::Json::Null))
   if chat_move_asked("ws/s1", "k") { panic("refusal did not release the request") }
+  // (the next account's answered before the one from before it)
+  ask("ws/s1")
+  account_principal_set("fourth")
+  ask("ws/s1")
+  (answers[5])(Err(codec::Json::Null))
+  (answers[4])(Ok(codec::Json::Null))
+  if chat_move_asked("ws/s1", "k") || acting.asked.length() != 0 { panic("an answer from before held the request") }
   acting_reset()
   chat_move_watch_reset()
   held_reset()

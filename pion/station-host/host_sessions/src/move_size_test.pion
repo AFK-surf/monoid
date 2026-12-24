@@ -58,7 +58,7 @@ test "a member's GET /move/size reaches the mover with its workspace and its cha
   let inbox = host_mesh::PlaneInbox::new()
   let job = MemberMove::{ moves: h, ask: move_ask(inbox, 31L, "/move/size", method="GET", body=""), path: "/move/size", query: "item=chat%3Ac-size" }
   scope(w, fn(s : Scope) -> Unit {
-    let _ = spawn(s, fn() -> Unit { job.run() })
+    let _ = spawn(s, fn() -> Unit { job.run(host_runtime::CancelToken::new()) })
     match h.asks.recv() {
       Some(MoveAsk::Size(ws, q, done)) => {
         if ws != "ws1" || query_of(q, "item") != "chat:c-size" { panic("asked: " + ws + " " + q) }

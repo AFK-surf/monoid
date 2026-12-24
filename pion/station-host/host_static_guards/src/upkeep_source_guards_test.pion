@@ -93,7 +93,7 @@ test "each periodic step has one caller in the station, so none runs twice" (w :
   // (a task-only rig runs in a process of its own: its patrol stands for the station's forewarn patrol's runners)
   let rig = "pion/station-host/host_main/src/rig.pion"
   one("rotate_in_place", [patrol])
-  one("cap_by_age", [patrol])
+  one("cap_by_age", ["pion/station-host/host_upkeep/src/patrol_steps.pion"])
   one("run_upkeep_pass", [patrol, admin])
   one("prune_orphan_rooms_now", [patrol, admin])
   one("run_repo_packs_upkeep", [patrol])

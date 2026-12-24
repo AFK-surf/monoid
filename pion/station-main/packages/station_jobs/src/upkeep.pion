@@ -438,7 +438,6 @@ pub struct UpkeepCursor {
   mut phase : Int
   mut thumbs_cursor : Option[WalkCursor]
   thumbs_files : Array[AgedFile]
-  mut thumbs_total : Int64
   mut thumbs_freed : Int64
   mut station_log_rotated : Bool
   mut update_log_rotated : Bool
@@ -565,7 +564,6 @@ pub fn Upkeep::begin_round(self : Upkeep, now_ms : Int64, hooks : UpkeepHooks) -
     phase: 0,
     thumbs_cursor: None,
     thumbs_files: [],
-    thumbs_total: 0.to_int64(),
     thumbs_freed: 0.to_int64(),
     station_log_rotated: false,
     update_log_rotated: false,
@@ -669,7 +667,6 @@ pub fn Upkeep::step_upkeep(
         if e.depth == 1 && e.file && !e.symlink {
           match e.stats {
             Some(st) => {
-              cur.thumbs_total = cur.thumbs_total + st.size
               cur.thumbs_files.push(AgedFile::{ path: e.path, bytes: st.size, mtime_ms: st.mtime_ms })
             }
             None => ()
@@ -689,26 +686,7 @@ pub fn Upkeep::step_upkeep(
           let inc = if delta > 0 { delta } else { 1 }
           used = used + inc
           cur.processed = cur.processed + inc
-          if cur.thumbs_total > THUMBS_CAP {
-            for i in 1..<cur.thumbs_files.length() {
-              let item = cur.thumbs_files[i]
-              let mut j = i - 1
-              while j >= 0 && cur.thumbs_files[j].mtime_ms > item.mtime_ms {
-                cur.thumbs_files[j + 1] = cur.thumbs_files[j]
-                j = j - 1
-              }
-              cur.thumbs_files[j + 1] = item
-            }
-            for i in 0..<cur.thumbs_files.length() {
-              if cur.thumbs_total <= THUMBS_CAP {
-                break
-              }
-              let f = cur.thumbs_files[i]
-              let _ = (self.fs.remove_file)(f.path)
-              cur.thumbs_total = cur.thumbs_total - f.bytes
-              cur.thumbs_freed = cur.thumbs_freed + f.bytes
-            }
-          }
+          cur.thumbs_freed = let_oldest_go(self.fs, cur.thumbs_files, THUMBS_CAP, fn() -> Bool { false })
           cur.thumbs_cursor = None
           cur.phase = 2
         }

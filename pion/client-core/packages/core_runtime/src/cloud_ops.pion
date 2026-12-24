@@ -669,6 +669,7 @@ fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
       emit_topic_refresh(sess, name)
     }
   }
+  emit_archive_ui_config_changes(sess)
 }
 
 /// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a

@@ -403,7 +403,7 @@ fn UpkeepRoutes::dispatch(
           None => ()
         }
       }
-      let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::hist_prefilter_pending_count() > 0
+      let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
       if t_needs_build || acq_needs_build || jobs_t_needs_build || acq_jobs_needs_build || hist_pf_pending {
         let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
       }

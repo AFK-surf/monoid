@@ -14,7 +14,7 @@ extern "C" fn hc_console_owner() -> Int
 
 /// What the Helper answers a view as it lacks Screen Recording, and as it starts again to have it (its `code`).
 let HELPER_NO_CAPTURE : String = "Screen Recording is not granted on this Mac. Ask for it with the `permissions` tool (request capture)."
-let HELPER_RESTARTING : String = "still.fail Helper is starting again to take Screen Recording. Try again shortly."
+let HELPER_RESTARTING : String = "still.fail Helper is starting again. Try again shortly." // brand: branded as it is said (`station_ops::branded`)
 /// Before a refusal's body (`mac_refusal`), so it goes to its client as it is.
 let MAC_REFUSED : String = "SF_MAC_REFUSED:"
 
@@ -147,14 +147,12 @@ fn[T] DesktopHelper::view_granted(
   let _ = self.record_grants_ok(status)
   if !mac_status_flag(status, "capture") { return refused(status) }
   let pid = self.pid(w, stop).unwrap_or(0L)
-  let first = view(status)
-  let again = match first {
-    Err(e) if e == HELPER_RESTARTING && pid > 0L && self.restarted(w, stop, pid).is_ok() => {
-      self.invalidate_grants()
-      view(self.status(w, stop).unwrap_or(status))
-    }
-    other => other
-  }
+  let mut first = true
+  let again = self.asked_again(w, stop, pid, fn() -> Result[T, String] {
+    if first { first = false; return view(status) }
+    self.invalidate_grants()
+    view(self.status(w, stop).unwrap_or(status))
+  })
   match again {
     Err(e) if (e == HELPER_NO_CAPTURE || e == HELPER_RESTARTING) && !host_runtime::cancelled(stop) => {
       self.invalidate_grants()
@@ -162,6 +160,31 @@ fn[T] DesktopHelper::view_granted(
       refused(if ask && !desktop_screen_granted(now) { self.ask_screen(w, stop, now) } else { now })
     }
     other => other
+  }
+}
+
+/// The Helper's `restart` as a view's error, with the process that said it (0: one that says no pid, as a Helper from
+/// before it did): between here and `asked_again` alone.
+fn restarting_said(pid : Int64) -> String { HELPER_RESTARTING + "\n" + pid.to_string() }
+
+/// A view asked of the Helper, and once more of its next process where this one is starting again (for a grant, or as a
+/// newer version). The one going answers until it goes, so the next is known by its pid: another than the one that said
+/// so, or (one that says no pid) than `was`, the one there before; 0: not known.
+fn[T] DesktopHelper::asked_again(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, was : Int64, view : () -> Result[T, String]) -> Result[T, String] {
+  let restarting = HELPER_RESTARTING + "\n"
+  // (the process it says, and the error as people may read it)
+  let heard = fn(e : String) -> (Int64, String) {
+    if !e.starts_with(restarting) { return (was, e) }
+    (match base_codec::parse_int64_str(e.slice(restarting.length(), e.length())) { Some(pid) if pid > 0L => pid; _ => was }, HELPER_RESTARTING)
+  }
+  let plain = fn(e : String) -> Result[T, String] { let (_, said) = heard(e); Err(said) }
+  match view() {
+    Ok(v) => Ok(v)
+    Err(e) => {
+      let (pid, said) = heard(e)
+      if said != HELPER_RESTARTING || pid <= 0L || self.restarted(w, stop, pid).is_err() { return Err(said) }
+      match view() { Ok(v) => Ok(v); Err(again) => plain(again) }
+    }
   }
 }
 

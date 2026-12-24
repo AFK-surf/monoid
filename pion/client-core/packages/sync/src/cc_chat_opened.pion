@@ -319,7 +319,9 @@ fn ClientCore::advance_untracked_chat_memos(
   self : ClientCore, st : String, named : Option[Array[RowTold]], db_span : (Int64, Int64),
   opened : (Int64, Int64, Array[(String, store::ChatNamed)]), observed : Option[(Int64, Int64)],
   unread : Option[UnreadTold] = None, kept_told : Option[UnreadTold] = None, archived_keys : Array[String] = [],
+  archived~ : Bool = false,
 ) -> Unit {
+  self.archive_rows_written(st, db_span.0, db_span.1, touched=archived)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, st, db_span.0, db_span.1)
   let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
   let agent = chat_agent_gen(self.db)
@@ -353,6 +355,7 @@ fn ClientCore::advance_untracked_chat_memos(
 /// A read changes only unread and tone. A legacy row can also lose its JSON unread field. Marks count unread and tone, so only the station’s marks expire.
 fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, before : Int64, thread : Option[Int] = None, ids : Array[String] = []) -> Unit {
   if c.gen_after - c.gen_before != c.writes { return }
+  self.archive_rows_written(st, c.gen_before, c.gen_after, touched=false)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, st, c.gen_before, c.gen_after, preserve_listed_sessions=true)
   self.rows_memo.advance_over_unread(self.db, st, c.gen_before, c.gen_after, c.changed, c.legacy, ids)
   self.carry_opened_texts("", true, c.gen_before, c.gen_after)
@@ -384,6 +387,7 @@ fn ClientCore::opened_chats_committed(
   opened_named : Option[(Int64, Int64, Array[(String, store::ChatNamed)])] = None,
   marks_noop : Bool = false,
 ) -> Unit {
+  self.archive_rows_written(station, span.0, span.1, touched=archived.touched)
   self.inbox_memo.advance_kept_over_chat_writes(self.db, station, rows, archived, span.0, span.1)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, station, span.0, span.1)
   let deleted : Map[String, Bool] = Map::new()

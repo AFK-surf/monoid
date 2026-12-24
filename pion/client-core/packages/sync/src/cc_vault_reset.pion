@@ -1252,13 +1252,13 @@ fn ClientCore::vault_find_own_chain(self : ClientCore, h : VaultHeldEdit, sub : 
 /// Whether this device's signing key is currently active on `root`'s chain (for native old-device revert).
 fn ClientCore::vault_active_device_on_root(self : ClientCore, h : VaultHeldEdit, sub : String, root : String) -> Option[String] {
   if self.device_id.length() == 0 { return None }
-  let sign_key = match self.device_sign_key { Some(k) => k; None => return None }
+  let sign_key = match self.personal_effective_sign_key() { Some(k) => k; None => return None }
   let chain = match self.vault_find_own_chain(h, sub, root) { Some(c) => c; None => return None }
   match vault_fold_of(chain, sub, self.verified_person_crypto()) {
     Some(p) => {
       if p.retired { return None }
       for d in p.devices.values() {
-        if d.id == self.device_id && d.sign_key == Some(sign_key) {
+        if d.id == self.device_id && (d.sign_key == Some(sign_key) || (self.device_sign_key.is_some() && d.sign_key == self.device_sign_key)) {
           return Some(d.id)
         }
       }

@@ -3082,6 +3082,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     topic_scope: Option::None,
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
+    topic_ahead: fn(read) { read() },
     call: fn(name, params, done) {
       if name == "move.start" && f.mode == "home-move-held" { return }
       // (answered at once, as a core's answer comes from outside: what it changes of what is no signal taken so; but one

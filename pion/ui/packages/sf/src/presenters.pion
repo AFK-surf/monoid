@@ -1239,15 +1239,31 @@ pub fn presented_drawn() -> Bool {
 }
 
 ///|
+/// `read` of what is presented (each window's own: presented_windows.pion), read in the window whose binding asks it: one
+/// read again as a signal told in another window moved finds its own there, never the other's, where it would take what
+/// it is in as closed and follow nothing more.
+fn presented_read(read : () -> Bool) -> Bool {
+  if ui::reactive_window_id() == ui::current_window_id() { return read() }
+  let out = signals::ref_new(false)
+  ui::in_reactive_window(fn() { out.v = read() })
+  out.v
+}
+
+///|
 /// Whether the one presented as `serial` is open (not going, nor gone).
 pub fn presented_open_of(serial : Int) -> Bool {
-  collections::arr_iter(presented_now.v).any(fn(p) { p.serial == serial && p.open })
+  presented_read(fn() { collections::arr_iter(presented_now.v).any(fn(p) { p.serial == serial && p.open }) })
 }
 
 ///|
 /// Whether the one presented as `serial` — or any sheet that took its place (`took_place`) — is still open
 /// (not closing, nor gone), read reactively (`presented_said`).
 pub fn presented_open_chain_of(serial : Int) -> Bool {
+  presented_read(fn() { presented_open_chain_here(serial) })
+}
+
+///|
+fn presented_open_chain_here(serial : Int) -> Bool {
   presented_said.v.get() |> ignore
   let mut s = serial
   while true {
@@ -1265,6 +1281,11 @@ pub fn presented_open_chain_of(serial : Int) -> Bool {
 ///|
 /// Whether the one presented as `serial` is still drawn (open, or going).
 pub fn presented_drawn_of(serial : Int) -> Bool {
+  presented_read(fn() { presented_drawn_here(serial) })
+}
+
+///|
+fn presented_drawn_here(serial : Int) -> Bool {
   // (it, or the sheet that took its place, or the one that took that one's: a row's menu, then what its item opened)
   let mut s = serial
   while true {

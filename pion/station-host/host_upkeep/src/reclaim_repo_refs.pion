@@ -1,0 +1,102 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+
+let RELIEVE_REPOS_STOPPED : String = "relieve repos cancelled"
+
+// Every directory a preset, a session, a running job or a move under way names, as named and as it really is: a shared
+// clone that holds one is not let go (`relieve_repos_now`). None where any of it cannot be read. `read`: a JSON file of
+// a preset's or a move's; once `t` is cancelled no other is read.
+fn shared_repo_refs(
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  homes_of : () -> Option[Array[String]],
+  read : (String) -> StrictJson,
+) -> Result[Option[Array[String]], String] {
+  let refs : Array[String] = []
+  let add_ref = fn(p : String) -> Unit {
+    if p == "" { return }
+    refs.push(p)
+    match real(p) { Some(r) if r != p => refs.push(r); _ => () }
+  }
+
+  let homes = match homes_of() { Some(h) => h; None => return Ok(None) }
+  for home in homes {
+    if host_runtime::cancelled(t) { return Err(RELIEVE_REPOS_STOPPED) }
+    match read(home + "/presets.json") {
+      Bad => return Ok(None)
+      Missing => continue
+      Valid(obj) => match base_codec::json_get(obj, "presets") {
+        None | Some(Null) => ()
+        Some(Arr(presets)) => {
+          for preset in presets {
+            match base_codec::json_get(preset, "dirs") {
+              Some(Arr(dirs)) => {
+                for dir in dirs {
+                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => return Ok(None)
+      }
+    }
+  }
+
+  let mut after_key = ""
+  while true {
+    let rows = match db.all("SELECT key, workspace, cwd, archived_at FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(after_key)]) {
+      Ok(rs) => rs
+      Err(_) => return Ok(None)
+    }
+    for row in rows {
+      if host_runtime::cancelled(t) { return Err(RELIEVE_REPOS_STOPPED) }
+      after_key = match row.get("key") { Some(Str(k)) => k; _ => "" }
+      let ws = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
+      let cwd = match row.get("cwd") { Some(Str(s)) => s; _ => "" }
+      add_ref(ws)
+      add_ref(cwd)
+      let archived = match row.get("archived_at") { Some(Null) | None => false; _ => true }
+      if !archived && ws != "" {
+        match read(ws + "/.stillfail-preset.json") {
+          Bad => return Ok(None)
+          Missing => ()
+          Valid(obj) => match base_codec::json_get(obj, "dirs") {
+            Some(Arr(dirs)) => {
+              for dir in dirs {
+                let elsewhere = station_common::json_str_field(dir, "elsewhere").unwrap_or("")
+                if elsewhere == "" {
+                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    if rows.length() < 256 { break }
+  }
+
+  match db.all("SELECT cwd FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL)", []) {
+    Ok(rows) => { for row in rows { match row.get("cwd") { Some(Str(p)) => add_ref(p); _ => () } } }
+    Err(_) => return Ok(None)
+  }
+
+  match read(data + "/move/repos.json") {
+    Bad => return Ok(None)
+    Missing => ()
+    Valid(Obj(entries)) => {
+      for pair in entries {
+        let (_, v) = pair
+        match station_common::json_str_field(v, "dir") { Some(d) => add_ref(d); None => () }
+      }
+    }
+    Valid(_) => ()
+  }
+  Ok(Some(refs))
+}

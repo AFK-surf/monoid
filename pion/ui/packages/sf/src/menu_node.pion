@@ -1031,7 +1031,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         })
         |> ignore
       } else {
-        headless::overlay(p, fn(_) { cancel() }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, inert=fn() { layer.leaving() }, anchor=at, return_focus=false, leaves_typing=keep_field, auto_focus=!keep_field, first_takes?=first_takes, initial_focus?=init_focus, before_dismiss=before_dismiss, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.pion@ui")
+        // (beside a row: the focus goes back to that row as it closes, so the arrows go on from there)
+        headless::overlay(p, fn(_) { cancel() }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, inert=fn() { layer.leaving() }, anchor=at, return_focus=!keep_field, leaves_typing=keep_field, auto_focus=!keep_field, first_takes?=first_takes, initial_focus?=init_focus, before_dismiss=before_dismiss, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.pion@ui")
         |> ignore
         // Keep panel as a Tab stop alongside its roving items (`@headless.overlay` sets `tab=false`).
         p.focusable(.By(live), keys=0) |> ignore
@@ -1187,7 +1188,7 @@ fn menu_subpanel_node(parent : view::View, anchor : view::View, w : Double, draw
     .padding(.Is((panel_pad, panel_pad, panel_pad, panel_pad)), loc="src/controls/menu_node.pion@ui")
     |> ignore
     let ov_ref : signals::Ref[Option[headless::Overlay]] = signals::ref_new(Option::None)
-    headless::overlay(p, fn(_) { close_sub() }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, inert=fn() { parent.leaving() }, anchor=anchor, return_focus=false, auto_focus=by_key, initial_focus?=if by_key { Some(p) } else { Option::None }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.pion@ui")
+    headless::overlay(p, fn(_) { close_sub() }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, inert=fn() { parent.leaving() }, anchor=anchor, return_focus=by_key, auto_focus=by_key, initial_focus?=if by_key { Some(p) } else { Option::None }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.pion@ui")
     |> ignore
     p.focusable(.By(live), keys=0, tab=false) |> ignore
     p.on_key(fn(k) {

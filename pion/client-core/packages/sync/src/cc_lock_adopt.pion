@@ -503,6 +503,9 @@ fn ClientCore::adopt_begin_k(
     personal: Some(PairTryPersonal::{ subs: [], elsewhere: None, told: [], unverified: Map::new(), later: Some(base_codec::json_obj([("label", base_codec::json_str(self.lock_device_name())), ("sub", base_codec::json_str(sub))])) }),
     bound_personal: None,
     adopt: Some(a),
+    dup_key_retried: false,
+    dup_key_retry_fn: None,
+    sign_key: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -544,7 +547,7 @@ fn ClientCore::adopt_root_asked(self : ClientCore, hello : base_codec::Json, me 
   if !is_hex64(genesis) || self.device_kind != "app" {
     return None
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return None
   }

@@ -1,0 +1,288 @@
+// The filter of a transcript of 1 MiB of text and more: a Bloom filter of its 4-byte pieces in blocks of 1 KiB, each piece
+// in one block, so a search reads a few blocks of it from its file (`history_block_store.pion`) and never the whole.
+// Here is what touches no disk: how one is made, how it is halved, what a query asks of every one.
+//
+// Never says a word is absent that is there:
+// - Bytes are folded as the matchers fold (`A`..`Z` alone); the last 3 bytes of a part are carried into the next.
+// - A word is absent only once each of its forms (the word, its JSON-escaped form) has a piece the filter lacks. A form
+//   under 4 bytes or with U+FFFD (what half a surrogate pair was replaced by) leaves its word unsaid, as `AlwaysTrue` does.
+// - A block that was not read, or a piece not looked at, says nothing.
+
+/// Text a transcript has before it gets one of these; under it, `history_prefilter.pion`'s keep serving.
+pub let BLOCK_FILTER_MIN_TEXT : Int64 = 1048576L
+
+let BLOCK_FILTER_BLOCK : Int = 1024
+
+let BLOCK_FILTER_LEAST_BYTES : Int = 512
+
+let BLOCK_FILTER_MOST_BYTES : Int = 4194304
+
+/// Bytes a filter begins with for a thousand bytes of text (rounded up to a power of two); halving takes back what is not needed.
+let BLOCK_FILTER_FIRST : Int64 = 100L
+
+/// Slots (as a power of two) of the pieces set last: most pieces of a transcript came a moment ago, and are passed over there.
+let BLOCK_FILTER_RECENT_LOG : Int = 15
+
+/// Murmur3's fmix64 over a folded piece: its low bits name the block, bits 20 and 36 on the two bits in it.
+fn piece_hash(g : UInt64) -> UInt64 {
+  let mut x = g
+  x = x ^ (x >> 33)
+  x = x * 0xff51afd7ed558ccdUL
+  x = x ^ (x >> 33)
+  x = x * 0xc4ceb9fe1a85ec53UL
+  x ^ (x >> 33)
+}
+
+struct BlockFilterBuilder {
+  mut bits : Bytes
+  /// The last pieces' bytes, folded; `have` of the first three are in.
+  mut g : UInt64
+  mut have : Int
+  mut fed : Int64
+  recent : Array[Int]
+}
+
+fn BlockFilterBuilder::new() -> BlockFilterBuilder {
+  let recent : Array[Int] = []
+  // Each slot starts at a piece that is not its own (0 hashes to slot 0, 1 to another), so none is taken as set before it is.
+  for i in 0..<(1 << BLOCK_FILTER_RECENT_LOG) {
+    recent.push(if i == 0 { 1 } else { 0 })
+  }
+  BlockFilterBuilder::{ bits: Bytes::new(0), g: 0UL, have: 0, fed: 0L, recent }
+}
+
+/// The length a filter for `text_bytes` of text begins with.
+fn block_filter_first_len(text_bytes : Int64) -> Int {
+  let need = text_bytes * BLOCK_FILTER_FIRST / 1000L
+  let mut m = BLOCK_FILTER_LEAST_BYTES
+  while m < BLOCK_FILTER_MOST_BYTES && m.to_int64() < need {
+    m = m * 2
+  }
+  m
+}
+
+/// Takes the next part of the text. The first part settles the length, by `size_hint` where that says more text.
+fn BlockFilterBuilder::feed(self : BlockFilterBuilder, text : String, size_hint : Int64) -> Unit {
+  let n = text.length()
+  if n == 0 {
+    return
+  }
+  if self.bits.length() == 0 {
+    let nn = n.to_int64()
+    self.bits = Bytes::new(block_filter_first_len(if size_hint > nn { size_hint } else { nn }))
+  }
+  self.fed = self.fed + n.to_int64()
+  let bits = self.bits
+  let recent = self.recent
+  let len = bits.length()
+  let bb = if len < BLOCK_FILTER_BLOCK { len } else { BLOCK_FILTER_BLOCK }
+  let block_mask = (len / bb - 1).to_int64().to_uint64()
+  let bit_mask = bb * 8 - 1
+  let shift = 64 - BLOCK_FILTER_RECENT_LOG
+  let mut g = self.g
+  let mut i = 0
+  while i < n && self.have < 3 {
+    g = ((g << 8) | fold_ascii_byte(text.code_unit_at(i)).to_int64().to_uint64()) & 0xFFFFFFFFUL
+    self.have = self.have + 1
+    i = i + 1
+  }
+  while i < n {
+    g = ((g << 8) | fold_ascii_byte(text.code_unit_at(i)).to_int64().to_uint64()) & 0xFFFFFFFFUL
+    let h = piece_hash(g)
+    let slot = (h >> shift).to_int()
+    let gi = g.to_int()
+    if recent[slot] != gi {
+      recent[slot] = gi
+      let base = (h & block_mask).to_int() * bb
+      let p1 = (h >> 20).to_int() & bit_mask
+      let p2 = (h >> 36).to_int() & bit_mask
+      let i1 = base + (p1 >> 3)
+      bits[i1] = ((bits[i1].to_int() | (1 << (p1 & 7))) as Byte)
+      let i2 = base + (p2 >> 3)
+      bits[i2] = ((bits[i2].to_int() | (1 << (p2 & 7))) as Byte)
+    }
+    i = i + 1
+  }
+  self.g = g
+}
+
+/// Halves a filter, its upper half laid over its lower, while at most half its bits would then be set. A piece's place in
+/// the half is its place with the top bit of the block number (under one block, of the bit number) left out.
+fn block_filter_fold(bits : Bytes) -> Bytes {
+  let mut len = bits.length()
+  while len > BLOCK_FILTER_LEAST_BYTES {
+    let half = len / 2
+    let most = half * 4
+    let mut ones = 0
+    let mut i = 0
+    while i < half && ones <= most {
+      ones = ones + (bits.read_u64_le(i) | bits.read_u64_le(i + half)).count_ones()
+      i = i + 8
+    }
+    if ones > most {
+      break
+    }
+    i = 0
+    while i < half {
+      bits.write_u64_le(i, bits.read_u64_le(i) | bits.read_u64_le(i + half))
+      i = i + 8
+    }
+    len = half
+  }
+  let out = Bytes::new(len)
+  bits.blit_to(out, 0, 0, len)
+  out
+}
+
+// ── What a query asks of every filter, made once a query ──
+
+/// The pieces in the order they are looked at: a word's first, then the next word's, then each one's second. Of a word's
+/// forms the first is asked until it lacks a piece, then the next: `form` is which form a piece is of.
+struct BlockFilterPlan {
+  h : Array[UInt64]
+  word : Array[Int]
+  form : Array[Int]
+  /// How many forms each word has.
+  forms : Array[Int]
+}
+
+/// A form's pieces: those that do not overlap first (every 4th, and the last), as each says something new, then the rest.
+fn form_piece_hashes(f : Bytes) -> Array[UInt64] {
+  let n = f.length()
+  let at : Array[Int] = []
+  let mut i = 0
+  while i + 4 <= n {
+    at.push(i)
+    i = i + 4
+  }
+  if n % 4 != 0 {
+    at.push(n - 4)
+  }
+  for i in 0..<(n - 3) {
+    if i % 4 != 0 && i != n - 4 {
+      at.push(i)
+    }
+  }
+  let out : Array[UInt64] = []
+  for k in 0..<at.length() {
+    let mut g = 0UL
+    for j in 0..<4 {
+      g = (g << 8) | fold_ascii_byte(f[at[k] + j].to_int()).to_int64().to_uint64()
+    }
+    out.push(piece_hash(g))
+  }
+  out
+}
+
+fn matcher_forms(m : WordMatcher) -> Array[Bytes] {
+  let out : Array[Bytes] = []
+  match m {
+    WordMatcher::AlwaysTrue => ()
+    WordMatcher::AsciiLower(ps) => {
+      for k in 0..<ps.length() {
+        out.push(ps[k].needle)
+      }
+    }
+    WordMatcher::Exact(xs) => {
+      for k in 0..<xs.length() {
+        out.push(xs[k].to_bytes())
+      }
+    }
+  }
+  out
+}
+
+fn BlockFilterPlan::of(ms : Array[WordMatcher]) -> BlockFilterPlan {
+  let hashes : Array[Array[UInt64]] = []
+  let of_form : Array[Array[Int]] = []
+  let forms : Array[Int] = []
+  for i in 0..<ms.length() {
+    let fs_ = matcher_forms(ms[i])
+    // One form that cannot be asked for leaves the whole word unsaid.
+    let mut askable = fs_.length() > 0
+    for k in 0..<fs_.length() {
+      if fs_[k].length() < 4 || has_utf8_fffd(fs_[k]) {
+        askable = false
+      }
+    }
+    if !askable {
+      continue
+    }
+    let hs : Array[UInt64] = []
+    let ks : Array[Int] = []
+    for k in 0..<fs_.length() {
+      let one = form_piece_hashes(fs_[k])
+      for j in 0..<one.length() {
+        hs.push(one[j])
+        ks.push(k)
+      }
+    }
+    hashes.push(hs)
+    of_form.push(ks)
+    forms.push(fs_.length())
+  }
+  let p = BlockFilterPlan::{ h: [], word: [], form: [], forms }
+  let mut round = 0
+  let mut more = true
+  while more {
+    more = false
+    for w in 0..<hashes.length() {
+      if round < hashes[w].length() {
+        p.h.push(hashes[w][round])
+        p.word.push(w)
+        p.form.push(of_form[w][round])
+        more = true
+      }
+    }
+    round = round + 1
+  }
+  p
+}
+
+// ── One filter being asked ──
+
+/// Where one filter's asking stands (`blocks` and `block_len` are the filter's, once found). `missed[w]`: how many of word w's forms lack a piece.
+struct BlockFilterLook {
+  mut blocks : Int
+  mut block_len : Int
+  missed : Array[Int]
+  /// The blocks looked at, at most `BLOCK_FILTER_MOST_READS` of them.
+  seen : Array[Int]
+  mut at : Int
+  mut absent : Bool
+  /// A block was passed over as it was not in memory and might not be read.
+  mut passed_over : Bool
+}
+
+fn BlockFilterLook::new(p : BlockFilterPlan) -> BlockFilterLook {
+  let missed : Array[Int] = []
+  for _ in 0..<p.forms.length() {
+    missed.push(0)
+  }
+  BlockFilterLook::{ blocks: 1, block_len: BLOCK_FILTER_BLOCK, missed, seen: [], at: 0, absent: false, passed_over: false }
+}
+
+/// The block the piece at `at` is in.
+fn BlockFilterLook::block(self : BlockFilterLook, p : BlockFilterPlan) -> Int {
+  (p.h[self.at] & (self.blocks - 1).to_int64().to_uint64()).to_int()
+}
+
+/// Whether the piece at `at` is one still to ask: of the form its word's asking is at.
+fn BlockFilterLook::asks(self : BlockFilterLook, p : BlockFilterPlan) -> Bool {
+  p.form[self.at] == self.missed[p.word[self.at]]
+}
+
+/// Takes the piece at `at` from its block: true once its word is surely absent.
+fn BlockFilterLook::take(self : BlockFilterLook, p : BlockFilterPlan, block : Bytes) -> Bool {
+  let h = p.h[self.at]
+  let mask = self.block_len * 8 - 1
+  let p1 = (h >> 20).to_int() & mask
+  let p2 = (h >> 36).to_int() & mask
+  if ((block[p1 >> 3].to_int() >> (p1 & 7)) & 1) == 1 && ((block[p2 >> 3].to_int() >> (p2 & 7)) & 1) == 1 {
+    return false
+  }
+  let w = p.word[self.at]
+  self.missed[w] = self.missed[w] + 1
+  self.absent = self.missed[w] >= p.forms[w]
+  self.absent
+}

@@ -425,6 +425,7 @@ impl Inner {
             | "iroh.keep"
             | "iroh.setCongestion"
             | "iroh.setAlpns"
+            | "iroh.setDht"
             | "iroh.holdIncoming"
             | "iroh.probeRelay"
             | "conn.openBi"

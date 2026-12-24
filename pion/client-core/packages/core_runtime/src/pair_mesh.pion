@@ -294,6 +294,14 @@ fn device_seed_k(sess : RuntimeSession, k : (effect::Exit[Option[Bytes]]) -> Uni
     }
     None => ()
   }
+  // Never silently create `<dir>/device` while `secure/v2` bootstrap or KEK is faulted.
+  match sess.core.secure_fault() {
+    Some(fault) => {
+      k(effect::Exit::Failed(effect::EffectError::Custom(fault)))
+      return
+    }
+    None => ()
+  }
   let d = match ds.pending {
     Some(d) => d
     None => {

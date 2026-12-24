@@ -378,7 +378,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
   batch.saw_done_updates = None
   batch.saw_moved_no_start = false
   batch.wait_read_after = 0
-  let sent = self.station_send_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationReply) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
       return
@@ -392,7 +392,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
       }
     }
     match got {
-      StationGot::Answered(status, value) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, value) if status >= 200 && status < 300 => {
         batch.observe_updates(value)
         let done_updates = batch.saw_done_updates
         let saw_updating = batch.saw_updating
@@ -434,14 +434,18 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
         }
         self.software_batch_state(batch, answer, true)
       }
-      StationGot::Answered(status, value) => {
+      StationReply::Answered(status, value) => {
         match begun {
           Some(b) => self.begun_drop(b)
           None => ()
         }
         self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
       }
-      StationGot::NotAnswered(reason) => {
+      StationReply::Refused(ce) => {
+        settle(false)
+        self.software_batch_finish(batch, Err(ce))
+      }
+      StationReply::NotAnswered(reason) => {
         settle(false)
         self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
       }
@@ -506,18 +510,22 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
     }
     None => ()
   }
-  let sent = self.station_get_k(st, "/overview", "software-overview", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, "/overview", "software-overview", fn(got : StationReply) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
       return
     }
     let overview = match got {
-      StationGot::Answered(status, value) if status >= 200 && status < 300 => value
-      StationGot::Answered(status, value) => {
+      StationReply::Answered(status, value) if status >= 200 && status < 300 => value
+      StationReply::Answered(status, value) => {
         self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
         return
       }
-      StationGot::NotAnswered(reason) => {
+      StationReply::Refused(ce) => {
+        self.software_batch_finish(batch, Err(ce))
+        return
+      }
+      StationReply::NotAnswered(reason) => {
         self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
         return
       }
@@ -611,9 +619,9 @@ fn ClientCore::call_software_cancel(self : ClientCore, id : Int64, params : base
     }
     _ => ()
   }
-  let sent = self.station_send_k(st, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-cancel", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(st, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-cancel", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, value) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, value) if status >= 200 && status < 300 => {
         let batch_ok = match bound_batch_id {
           Some(bid) => match self.software_batches.get(st) {
             Some(batch) => batch.id == bid
@@ -638,11 +646,15 @@ fn ClientCore::call_software_cancel(self : ClientCore, id : Int64, params : base
         }
         self.reply_later(protocol::CoreEvent::Ok(id, value, None))
       }
-      StationGot::Answered(status, value) => {
+      StationReply::Answered(status, value) => {
         self.software_batch_cancel_failed(st, bound_batch_id, target_id)
         self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
       }
-      StationGot::NotAnswered(reason) => {
+      StationReply::Refused(ce) => {
+        self.software_batch_cancel_failed(st, bound_batch_id, target_id)
+        self.reply_later(protocol::CoreEvent::Err(id, ce))
+      }
+      StationReply::NotAnswered(reason) => {
         self.software_batch_cancel_failed(st, bound_batch_id, target_id)
         self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, reason)))
       }

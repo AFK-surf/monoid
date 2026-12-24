@@ -182,11 +182,10 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
 
     assert.equal((await call(viewer, "POST", "/station/restart")).status, 403, "viewer restart 403");
     assert.equal((await call(member, "POST", "/station/restart")).status, 403, "member restart 403");
-    assert.equal((await call(w2Owner, "POST", "/station/restart")).status, 403, "joined ws owner restart 403");
-    assert.equal((await call(owner, "POST", "/station/restart")).status, 202, "home owner restart via production launcher control_fd returns 202");
+    assert.equal((await call(w2Owner, "POST", "/station/restart")).status, 202, "a joined workspace's owner restarts it through the launcher's control_fd");
 
     assert.equal((await call(viewer, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
-    assert.equal((await call(w2Owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
+    assert.equal((await call(w2Owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400, "a joined workspace's owner passes the gate");
     assert.equal((await call(owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).status, 400);
   } finally {
     await epOwner.close().catch(() => {});

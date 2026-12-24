@@ -95,12 +95,13 @@ fn StationVersionJob::run(self : StationVersionJob, w : World) -> Unit {
   let until = self.until
   let asked = self.door.ask(120000L, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk {
     if action == "wait" { host_upkeep::UpdatesAsk::PutWait(until, "en", r) } else { host_upkeep::UpdatesAsk::UpdateOne("station", to, false, "en", r) }
-  })
+  }, stop=self.stop)
   let result = match asked {
     Ok(_) => {
       let line = station_version_line_from_door(w, self.data, self.door)
       text_result(base_codec::json_stringify(if action == "wait" { line } else { station_version_started(line) }), false)
     }
+    Err((_, e, _)) if e == host_upkeep::UPDATES_LEFT => text_result(e + ". Look at `station_version` once the station is back before you ask again.", true)
     Err((_, e, _)) => text_result(e, true)
   }
   station_version_answer(self.rid, result, self.done)

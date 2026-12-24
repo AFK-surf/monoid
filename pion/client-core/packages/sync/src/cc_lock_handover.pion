@@ -200,7 +200,7 @@ fn ClientCore::hand_over_held_back(self : ClientCore, entries : Array[form::Json
 /// known, or it is not on its person's log.
 fn ClientCore::hand_over_who(self : ClientCore) -> Option[HandOverWho] {
   let sub = self.membership.effective_sub()
-  match (self.personal_root(), self.personal_key(), self.device_sign_key) {
+  match (self.personal_root(), self.personal_key(), self.personal_effective_sign_key()) {
     (Some(own), Some(key), Some(signer)) =>
     if self.device_id.length() > 0 && self.personal_standing() == "member" {
       Some(HandOverWho::{ sub: sub, genesis: own, key: key, base: self.device_id, signer: signer })

@@ -63,6 +63,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       let _ = reply.send(self.cancel_runtime(w, id, words))
     }
     Hup => self.answer_asks(w, s)
+    OldCodex(ask) => self.update_old_codex(w, s, ask)
     ReleaseOut => self.check(w, s, true, false, None)
     Woken => ()
   }
@@ -228,7 +229,7 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let path = path_with_own_nodes(self.logins.command_path(w, "codex"), self.data)
   let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
-  if !can_switch_codex(w, found) || !codex_needs_repair(w, self.stop, found) { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
+  if !can_switch_codex(w, found) || codex_missing_host(w, self.stop, found) is None { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let prefix = self.data + "/runtimes/codex/npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   let own = own_node_for_app(w, self.data, self.app)
   let plan = match npm_install(path, own, ["install", "-g", "--prefix", prefix, "@openai/codex@latest"], "Codex") {

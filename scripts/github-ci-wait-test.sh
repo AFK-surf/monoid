@@ -70,6 +70,15 @@ case "$1 $2" in
     esac
     serve graphql ;;
 esac
+serve_head() {
+  _h=$S/$n.$1.head
+  [ -f "$_h" ] || _h=$S/all.$1.head
+  if [ -f "$_h" ]; then
+    cat "$_h"
+    printf '\r\n'
+  fi
+  exit 1
+}
 printf '%s\n' "$*" >> "$S/rest"
 case "$1 $2" in
   "repo view")
@@ -80,7 +89,23 @@ case "$1 $2" in
     printf '%s\n' "$_rn" > "$S/rn"
     serve repo ;;
   "api rate_limit") serve ratelimit ;;
+  "api user")
+    if [ "$n" = 0 ] && [ -f "$S/rn" ]; then
+      IFS= read -r _rn < "$S/rn" || true
+      n=r${_rn:-0}
+    fi
+    case " $* " in *" -i "*) serve_head user ;; esac
+    serve user ;;
   "api repos/"*)
+    case " $* " in *" -i "*)
+      case "$2" in
+        */pulls/*) serve_head pulls ;;
+        */check-runs*) serve_head checkruns ;;
+        */status*) serve_head statuses ;;
+        */actions/runs\?*) serve_head runs ;;
+        *) serve_head head ;;
+      esac ;;
+    esac
     case "$2" in */check-runs*) serve checkruns ;; */status*) serve statuses ;; *) serve head ;; esac ;;
   "pr view") case " $* " in *headRefOid*) serve sha ;; *) serve cross ;; esac ;;
   "pr checks") serve checks ;;
@@ -491,6 +516,33 @@ for i in 2 3 4 5; do put $i graphql 'Bad Gateway' 1; put $i sha '' 1; echo 'gh: 
 put 6 graphql "$GREEN"
 EVERY=30 ci 0 "REST's quota spent, then passed"; said "REST's quota spent, then passed" "All passed: pass 2"
 once "REST's quota spent" "GitHub's REST quota is spent until 2026-12-11T02:05:00Z (UTC)"; slept "REST's quota spent" "30 270 30 30 30"
+# REST 403 with endpoint header remaining=0 beats stale /rate_limit that still reports remaining > 0
+clocked; put 1 graphql "$PENDING"; put all ratelimit "4000 $((T0 + 300))"
+put 2 graphql 'Bad Gateway' 1; put 2 sha '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/2.sha.err"
+printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n' $((T0 + 900)) > "$S/2.pulls.head"
+put 3 graphql "$GREEN"
+EVERY=30 ci 0 "REST header reset beats stale /rate_limit"
+once "ci-wait: REST header reset beats stale /rate_limit" "GitHub's REST quota is spent until 2026-12-11T02:15:00Z (UTC)"
+slept "ci-wait: REST header reset beats stale /rate_limit" "30 870"
+! grep -q '^api rate_limit ' "$S/rest" || fail "ci-wait: REST header reset called /rate_limit"
+# REST 403 with Retry-After in endpoint header uses Retry-After
+clocked; put 1 graphql "$PENDING"; put all ratelimit "4000 $((T0 + 300))"
+put 2 graphql 'Bad Gateway' 1; put 2 sha '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/2.sha.err"
+printf 'HTTP/2.0 403 Forbidden\r\nRetry-After: 120\r\n' > "$S/2.pulls.head"
+put 3 graphql "$GREEN"
+EVERY=30 ci 0 "REST header Retry-After"
+once "ci-wait: REST header Retry-After" "GitHub's REST quota is spent until 2026-12-11T02:02:30Z (UTC)"
+slept "ci-wait: REST header Retry-After" "30 120"
+! grep -q '^api rate_limit ' "$S/rest" || fail "ci-wait: REST header Retry-After called /rate_limit"
+# REST 403 with missing rate-limit headers falls back to /rate_limit
+clocked; put 1 graphql "$PENDING"; put all ratelimit "0 $((T0 + 300))"
+put 2 graphql 'Bad Gateway' 1; put 2 sha '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/2.sha.err"
+printf 'HTTP/2.0 403 Forbidden\r\n' > "$S/2.pulls.head"
+put 3 graphql "$GREEN"
+EVERY=30 ci 0 "REST missing headers falls back to /rate_limit"
+once "ci-wait: REST missing headers falls back to /rate_limit" "GitHub's REST quota is spent until 2026-12-11T02:05:00Z (UTC)"
+slept "ci-wait: REST missing headers falls back to /rate_limit" "30 270"
+grep -q '^api rate_limit ' "$S/rest" || fail "ci-wait: REST missing headers did not fall back to /rate_limit"
 
 # Less GraphQL quota left, longer between looks: twice under 2500, four times under 1000, under 300 until the reset
 clocked; put 1 graphql "$(rated "$PENDING" 4000)"; put 2 graphql "$(rated "$PENDING" 2000)"
@@ -534,6 +586,15 @@ done
 # (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
 clocked; put all head aaa; spent 1 $((T0 + 600))
 EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"
+# run-wait.sh: REST 403 with endpoint header remaining=0 beats stale /rate_limit
+clocked; put all head aaa; put 1 graphql "$RPENDING"; put all ratelimit "4000 $((T0 + 300))"
+put 2 graphql 'Bad Gateway' 1; put 2 view '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/2.view.err"
+printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n' $((T0 + 900)) > "$S/2.head.head"
+put 3 graphql "$RGREEN"
+EVERY=30 rw 0 "REST header reset beats stale /rate_limit"
+once "run-wait: REST header reset beats stale /rate_limit" "GitHub's REST quota is spent until 2026-12-11T02:15:00Z (UTC)"
+slept "run-wait: REST header reset beats stale /rate_limit" "30 870"
+! grep -q '^api rate_limit ' "$S/rest" || fail "run-wait: REST header reset called /rate_limit"
 }
 
 # mq-wait.sh: PR 5 in a merge queue, one GraphQL look at a time and never REST. mqpr <state> <merged> <queue entry
@@ -625,6 +686,15 @@ cd "$S"; GIT_DIR=$S/no-git ends 0 "mq-wait: the repository from gh" "$D/mq-wait.
 fresh; put all repo '' 1; echo 'gh: Not Found (HTTP 404)' > "$S/all.repo.err"
 cd "$S"; GIT_DIR=$S/no-git ends 2 "mq-wait: the repository not found" "$D/mq-wait.sh" 5; cd - > /dev/null
 [ ! -f "$S/n" ] || fail "mq-wait: the repository not found: looked $(cat "$S/n") times"
+# mq-wait.sh: REST 403 on repo view with endpoint header remaining=0 beats stale /rate_limit
+clocked; put all ratelimit "4000 $((T0 + 300))"; put r1 repo '' 1
+echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/r1.repo.err"
+printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n' $((T0 + 900)) > "$S/r1.user.head"
+put all repo o/r; put all graphql "$MERGED"
+cd "$S"; GIT_DIR=$S/no-git EVERY=30 ends 0 "mq-wait: REST header reset beats stale /rate_limit" "$D/mq-wait.sh" 5; cd - > /dev/null
+once "mq-wait: REST header reset beats stale /rate_limit" "GitHub's REST quota is spent until 2026-12-11T02:15:00Z (UTC)"
+slept "mq-wait: REST header reset beats stale /rate_limit" "900"
+! grep -q '^api rate_limit ' "$S/rest" || fail "mq-wait: REST header reset called /rate_limit"
 # Arguments that are not a run id, PR number or owner/name (the words of an error a failed `gh api` wrote to stdout,
 # taken as run ids): 2 before any gh call at all.
 ERR='{ "message": "API rate limit exceeded for installation ID 1234567. (But here is the good news: Authenticated requests get a higher rate limit.)",'

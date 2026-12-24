@@ -578,7 +578,7 @@ fn ClientCore::answer_chat_view(
       }
       // (opened chats, vault/password cards, xshare and cc; skipped for page_read)
       let opened_from = self.spent_begin()
-      let shown = if page_read { j } else { self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true))) }
+      let shown = if page_read { j } else { self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub && !(eff_th is Some(th) && self.chat_only_ahead(final_st, th)), summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true))) }
       self.spent_end("chat.with_opened", opened_from)
       let cards_from = self.spent_begin()
       let carded = if page_read { shown } else { self.with_password_cards(self.with_vault_cards(shown, final_st), final_st) }
@@ -1025,7 +1025,9 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 50
   }
-  let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
+  let made_of = self.archive_inputs(topic)
+  let briefs = made_of.briefs
+  self.archive_made(id, topic, made_of.said)
   let mut online = 0
   for station in briefs {
     if views::station_on(station) { online += 1 }
@@ -1055,14 +1057,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   }
   let search_failed : Map[String, String] = Map::new()
   let hits = self.archive_hits(topic, q, addresses, search_failed)
-  self.prefetch_list_marks("archived", brief_addresses(briefs))
-  // (a workspace whose lists are the viewer's own alone: its archive too, read apart from what is kept of every chat's)
-  let mine_only = self.membership.chats_mine_only(ws_scope)
   match views::project_archive(
     self.db, ws_scope, briefs, self.choose_now(),
-    tag_changes=self.tag_changes(ws_scope),
-    counts=if mine_only { Map::new() } else { self.rows_memo.archive_counts }, search_cache=if mine_only { None } else { Some(self.rows_memo.archive_search) },
-    filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, mine_only~, query=q, limit=lim, window_topic=protocol::topic_key(topic),
+    tag_changes=made_of.tag_changes, counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search),
+    filters_cache=Some(self.rows_memo.archive_filters), mine_only=made_of.mine_only, own=self.archive_shown.kept, query=q, limit=lim, window_topic=protocol::topic_key(topic),
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
     archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
@@ -1089,7 +1087,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
       self.view_refresh.reports.archive.shown(lim, j_int(j, "total"))
       return Some(protocol::CoreEvent::Value(id, j, None))
     }
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      self.archive_shown.made_of.remove(protocol::topic_key(topic))
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   }
 }
 

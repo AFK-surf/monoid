@@ -43,16 +43,20 @@ void pion_skydive_set_post_fn(pion_skydive_post_fn fn) {
   pthread_mutex_unlock(&g_cfg_lock);
 }
 
-void pion_skydive_post_ev(const char *json, int64_t len) {
-  if (!json || len <= 0) {
-    return;
-  }
+void pion_skydive_post(const char *channel, const char *json, size_t len) {
   pthread_mutex_lock(&g_cfg_lock);
   pion_skydive_post_fn fn = g_post_fn;
   pthread_mutex_unlock(&g_cfg_lock);
   if (fn) {
-    fn("skydive.ev", json, (size_t)len, NULL, 0);
+    fn(channel, json, len, NULL, 0);
   }
+}
+
+void pion_skydive_post_ev(const char *json, int64_t len) {
+  if (!json || len <= 0) {
+    return;
+  }
+  pion_skydive_post("skydive.ev", json, (size_t)len);
 }
 
 void pion_skydive_free(void *p) {

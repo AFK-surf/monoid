@@ -81,6 +81,13 @@ fn start_runtime_on_shell(
   push_only : Bool = false,
 ) -> Int {
   let shell_opened = rt.now()
+  // Bootstrap `secure/v2` identity (and Windows Electron fallback gate) strictly before `accounts`,
+  // account DB open, `boot_reads`, `pair_mesh`, or `DeviceIdentity` can touch `<dir>/device` or legacy stores.
+  let secure_boot = if pion_core_e2e_device_mode() == 2 {
+    None
+  } else {
+    Some(bootstrap_runtime_secure(dir, fn(n : Int) -> Bytes { sh.random(n) }, fn() -> Int64 { pion_core_wall_now_ms() }, kem=Some(vault_host_kem(sh))))
+  }
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
   // reading `<dir>/accounts` so any prior `-2` rename/unlink is durable before any token is used.
   // If `<dir>` cannot be fsynced transiently, stay fail-closed in `:memory:` and arm an in-instance
@@ -126,6 +133,7 @@ fn start_runtime_on_shell(
   } {
     Ok(d) => d
     Err(msg) => {
+      drop_runtime_secure(secure_boot)
       on_stop()
       log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
@@ -175,6 +183,7 @@ fn start_runtime_on_shell(
     Ok(v) => v
     Err(err_msg) => {
       db.close()
+      drop_runtime_secure(secure_boot)
       on_stop()
       log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
@@ -302,9 +311,29 @@ fn start_runtime_on_shell(
   let installed = rt.now()
   client_startup_step(sess, "ms.install", installed - db_ready)
   set_current_session(Some(sess))
-  // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
-  if !secure_open(dir) {
-    log_runtime_warn("secure.* unavailable: data directory not named")
+  match secure_boot {
+    Some(boot) => {
+      match boot.device_seed {
+        Some(seed) => sess.device_seed.seed = Some(seed)
+        None => ()
+      }
+      sess.core.set_secure_data_dir(movable_data_dir(dir))
+      sess.core.set_secure_fault(boot.fault)
+      match boot.fault {
+        Some(f) => log_runtime_warn("secure/v2 bootstrap fault: " + f)
+        None => ()
+      }
+      ensure_worker_root().secure_v2.on_fault_change = Some(fn(f : Option[String]) -> Unit {
+        // (a person's retry acts on its own bootstrap's end: `make_retry_secure_hook`)
+        if !retry_suppress_auto_reload[0] {
+          bootstrap_ended(sess, f, fn(_ : Result[Unit, String]) -> Unit { () })
+        }
+      })
+      ensure_worker_root().secure_v2.on_signer_damage = Some(fn() -> Unit { signer_damaged(sess) })
+    }
+    None => if !secure_open(dir) {
+      log_runtime_warn("secure.* unavailable: data directory not named")
+    }
   }
   start_device_identity(sess)
   // (the other accounts signed in here: each in a slot of its own, `account_slots.pion`)

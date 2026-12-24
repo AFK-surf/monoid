@@ -1,0 +1,199 @@
+// A `station_move` waited for as the station stops: its agent is told at once, never that it failed, and the wait's
+// threads end, whatever the other station or the mover does.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// This station `st-a`'s mesh: its rosters, and what `st-b` is asked, each named in `asked`. `st-b` answers all but
+// `move.tool` and `move.result`, answered only as the test ends.
+fn mts_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String]) -> Unit {
+  spawn(s, fn() -> Unit {
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+      Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+    }
+    let held : Array[host_mesh::Reply] = []
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+          let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, "method")
+          let _ = asked.send(method + (if method == "move.result" { " " + raw } else { "" }))
+          if method == "move.open" { to.tell(ok("{\"on\":true,\"moveFilesWithout\":true}")) } else { held.push(to) }
+        }
+        _ => ()
+      }
+    }
+    for to in held { to.tell(ok("{\"say\":\"late\"}")) }
+  })
+}
+
+// One `station_move` of `action`, asked of `at` ("": this station itself) by session s1.
+struct MtsCase {
+  h : MoveHandle
+  plane : host_mesh::PlaneInbox
+  box : host_runtime::Mailbox[Request]
+  asked : Channel[String]
+  told : Channel[host_http::Reply]
+}
+
+fn mts_case(w : World, s : Scope, dir : String, action : String, at : String, soon : Int64, stopped : Bool) -> MtsCase {
+  let c = MtsCase::{ h: MoveHandle::new_inert(dir), plane: host_mesh::PlaneInbox::new(), box: pas_box(), asked: Channel::new(16), told: Channel::new(4) }
+  mts_mesh(s, c.plane, c.asked)
+  if stopped { host_runtime::cancel(c.h.leaving) }
+  let args = "{\"action\":\"" + action + "\",\"to\":\"st-b\",\"item\":\"s1\",\"files\":\"without\"}"
+  let rest = if action == "move" { args } else { "{\"action\":\"" + action + "\"}" }
+  c.h.spawn_move_tool(w, s, host_upkeep::config_lang(w, dir), dir, c.plane, c.box, "ws1", at, if at == "" { "" } else { "There" }, action, rest, "s1", "1", host_http::Pending::waiting(c.told), soon_ms=Some(soon))
+  c
+}
+
+fn mts_asked(c : MtsCase, method : String) -> String {
+  while true {
+    match c.asked.recv_timeout(10000L) {
+      Ok(Some(m)) => if m.starts_with(method) { return m }
+      _ => panic(method + " was not asked")
+    }
+  }
+  ""
+}
+
+// The tool's answer within 3 s ("": none), said as a failure where it is one.
+fn mts_told(c : MtsCase) -> String {
+  match c.told.recv_timeout(3000L) {
+    Ok(Some(r)) => if r.body.contains("\"isError\":true") { "failed: " + r.body } else { r.body }
+    _ => ""
+  }
+}
+
+// The mesh closed and the mover stopped, so that a wait that went on ends all the same and the test can say it did.
+fn mts_end(c : MtsCase) -> Unit {
+  c.plane.input.close()
+  c.h.stop()
+}
+
+let MTS_UNSURE : String = "Do not ask it again"
+
+test "move-tool-stop: a move another station does not answer is let go of as the station stops, not failed and not to be asked again" (w : World) {
+  station_sys::set_world(w)
+  let wrong : Array[String] = []
+  for a in [("move", MTS_UNSURE), ("back", MTS_UNSURE), ("stop", MTS_UNSURE), ("status", "It changes nothing: ask again"), ("plan", "It changes nothing: ask again")] {
+    let (action, words) = a
+    let dir = csl_dir("mts-" + action)
+    scope(w, fn(s : Scope) -> Unit {
+      let c = mts_case(w, s, dir, action, "st-b", 60000L, false)
+      let _ = mts_asked(c, "move.tool")
+      host_runtime::cancel(c.h.leaving)
+      let said = mts_told(c)
+      if !said.contains(words) || said.starts_with("failed") { wrong.push(action + " was told: " + said) }
+      mts_end(c)
+    })
+  }
+  if wrong.length() > 0 { panic(wrong.join("\n")) }
+}
+
+test "move-tool-stop: nothing is asked once the station stops, and the agent is told so" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-none")
+  for at in ["st-b", ""] {
+    let mut said = ""
+    let mut asked = ""
+    scope(w, fn(s : Scope) -> Unit {
+      let c = mts_case(w, s, dir, "move", at, 60000L, true)
+      said = mts_told(c)
+      mts_end(c)
+      if c.h.turns.recv_timeout(0L) is Ok(Some(_)) { asked = "a turn" }
+      while true { match c.asked.try_recv() { Ok(Some(m)) => if m == "move.tool" { asked = m }; _ => break } }
+    })
+    if !said.contains("It was not asked yet and nothing changed") || asked != "" { panic("told " + said + ", asked " + asked) }
+  }
+}
+
+test "move-tool-stop: a chat told that the end comes is told, as the station stops, that it was not waited for" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-soon")
+  let db = wt_setup_db(dir)
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let c = mts_case(w, s, dir, "move", "st-b", 1L, false)
+    let _ = mts_asked(c, "move.tool")
+    if !mts_told(c).contains("\\\"underWay\\\":true") { panic("not told it is under way") }
+    host_runtime::cancel(c.h.leaving)
+    said = match c.box.recv_timeout(3000L) { Ok(Some(Request::StationNotice("s1", text))) => text; _ => "nothing" }
+    mts_end(c)
+  })
+  db.close()
+  if !said.contains(MTS_UNSURE) || !said.contains("station: \"There\"") { panic("told " + said) }
+}
+
+test "move-tool-stop: a chat moved away meanwhile is told there, that station's answer not waited for" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-away")
+  let db = wt_setup_db(dir)
+  if db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','ws1',1,2,3)").is_err() { panic("handed over") }
+  db.close()
+  let ended : Channel[Bool] = Channel::new(1)
+  let mut said = ""
+  let mut left = false
+  scope(w, fn(s : Scope) -> Unit {
+    let c = mts_case(w, s, dir, "move", "st-b", 1L, false)
+    let _ = mts_asked(c, "move.tool")
+    let _ = mts_told(c)
+    host_runtime::cancel(c.h.leaving)
+    said = mts_asked(c, "move.result")
+    let lang = host_upkeep::config_lang(w, dir)
+    spawn(s, fn() -> Unit { tell_move_result(w, lang, dir, c.plane, c.box, "ws1", "s1", "again", stop=c.h.leaving); let _ = ended.send(true) })
+    left = ended.recv_timeout(3000L) is Ok(Some(true))
+    mts_end(c)
+  })
+  if !said.contains(MTS_UNSURE) || !left { panic("told " + said + ", left " + left.to_string()) }
+}
+
+test "move-tool-stop: this station's own move is let go of while its turn goes on" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-own")
+  wt_setup_db(dir).close()
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let c = mts_case(w, s, dir, "move", "", 60000L, false)
+    // (the turn is taken by nobody: its end never comes)
+    let turn = c.h.turns.recv_timeout(10000L)
+    if !(turn is Ok(Some(Go(_, _, _, _, _, _, _, _, _, _, _, _, _)))) { panic("no turn") }
+    host_runtime::cancel(c.h.leaving)
+    said = mts_told(c)
+    match turn { Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _))) => { let _ = end.send("{}") }; _ => () }
+    mts_end(c)
+  })
+  if !said.contains(MTS_UNSURE) || said.starts_with("failed") { panic("told " + said) }
+}
+
+test "move-tool-stop: an answer that comes is given as it is" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-given")
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let c = mts_case(w, s, dir, "move", "", 60000L, false)
+    match c.h.turns.recv_timeout(10000L) {
+      Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _))) => { let _ = end.send("{\"done\":[{\"module\":\"chats\",\"id\":\"s1\"}],\"failed\":null}") }
+      _ => panic("no turn")
+    }
+    said = mts_told(c)
+    mts_end(c)
+  })
+  if !said.contains("outcome") || said.contains("restarting") { panic("told " + said) }
+}
+
+test "move-tool-stop: a notice told as the station settles its turns is kept for the next process" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-notice")
+  let db = wt_setup_db(dir)
+  let owner = wt_test_owner(dir)
+  if db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('s1','ember','s1','claude','cc','/tmp','token',0,100,100)", []).is_err() { panic("chat") }
+  drain_stopping_request(Some(w), db, owner, Request::StationNotice("s1", "station_move was let go"))
+  let kept = owner.notices.pending.get("s1").unwrap_or([])
+  db.close()
+  if kept.length() != 1 || kept[0].text != "station_move was let go" { panic("lost") }
+}

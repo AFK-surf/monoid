@@ -12,7 +12,7 @@ fn ch_test_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
 }
 
 fn ch_test_move_handle() -> MoveHandle {
-  MoveHandle::{
+  MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(4),

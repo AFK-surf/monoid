@@ -242,7 +242,7 @@ fn hub_model_state(core : settings::Core, here : settings::Here, of_name : Strin
 fn hub_model_row_for(p : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, title : () -> String, of_name : () -> String, fallback_note : () -> String) -> Unit {
   let state = fn() { hub_model_state(core, here(), of_name()) }
   let control = fn(e : view::View) {
-    model_triple_node(e, src, hub_pick_station(here()), signals::untracked(of_name), saved=sf::t("web-pages.connect.bindSaved"))
+    model_triple_node(e, src, hub_pick_station(here()), signals::untracked(of_name), saved=signals::untracked(fn() { sf::t("web-pages.connect.bindSaved") }))
   }
   p.pick(fn() { state().0 }, fn(q, at) {
     match at {

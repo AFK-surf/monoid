@@ -80,9 +80,10 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
 
         let key: String
         let fallback: String
-        /// stillfail: what the steps are for, and what to do where the app is in no list; none on a pane the host never asks.
+        /// stillfail: what the steps are for, and what to do after the wrong button of the second; none on a pane the host
+        /// never asks.
         var title: Words?
-        var missing: Words?
+        var astray: Words?
 
         /// stillfail: the text's lines, each a step a person does; they are numbered where there are several.
         func steps(appName: String, localeIdentifier: String?) -> [AttributedString] {
@@ -132,14 +133,13 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
             return PickerGuide(
                 key: "permission_flow.picker.accessibility",
                 fallback: """
-                    Click +, then choose %@ under “Recently Requested”.
-                    Click **Override System Protections**, not “Choose Apps”.
-                    Click OK on each warning, then the Allow button at the bottom, and enter your password.
+                    Click +, choose %@
+                    Click **Override…**, not the blue button
+                    Click OK on each warning, then **Allow…**
                     """,
-                title: .init(key: "permission_flow.picker.accessibility.title", fallback: "Let %@ control this Mac"),
-                missing: .init(
-                    key: "permission_flow.picker.accessibility.missing",
-                    fallback: "Not listed? Click “Choose App…” and drag this into the chooser:"
+                title: .init(key: "permission_flow.picker.accessibility.title", fallback: "Allow control of this Mac"),
+                astray: .init(
+                    key: "permission_flow.picker.accessibility.astray", fallback: "Undo that: **Done**, then remove it"
                 )
             )
         case .bluetooth:
@@ -171,15 +171,11 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
             return PickerGuide(
                 key: "permission_flow.picker.screen_recording",
                 fallback: """
-                    If macOS shows a message, click “Open System Settings”.
-                    Turn on %@ in the upper list, and enter your password if asked.
-                    If macOS asks to quit the app, click “Later”.
+                    When asked, **Open System Settings**
+                    Turn on %@ in the upper list
+                    If asked to quit it, click **Later**
                     """,
-                title: .init(key: "permission_flow.picker.screen_recording.title", fallback: "Let %@ record this screen"),
-                missing: .init(
-                    key: "permission_flow.picker.screen_recording.missing",
-                    fallback: "Not listed? Click + under the upper list and drag this into the chooser:"
-                )
+                title: .init(key: "permission_flow.picker.screen_recording.title", fallback: "Allow screen recording")
             )
         default:
             return nil

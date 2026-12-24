@@ -213,12 +213,12 @@ test "real SQLite: mixed burst across workload, jobs_listed, observations, scree
   // 3) screens_kept (keep + unkeep)
   core.station_memory_keep("screens", addr, MemoryList::{ list: [base_codec::json_obj([("id", base_codec::json_str("scr1"))])], outdated: false, browser: false, phones: [], gen: 0 })
   core.station_memory_unkeep("terminals", addr)
-  // 4) drive_took (2xx upsert)
+  // 4) drive_took_reply (2xx upsert)
   let dtopic = protocol::Topic::{
     name: "drive",
     params: [("station", base_codec::json_str(addr)), ("root", base_codec::json_str("home")), ("path", base_codec::json_str(""))],
   }
-  core.drive_took(dtopic, protocol::topic_key(dtopic), StationGot::Answered(200, base_codec::json_obj([("entries", base_codec::json_arr([]))])))
+  core.drive_took_reply(dtopic, protocol::topic_key(dtopic), StationReply::Answered(200, base_codec::json_obj([("entries", base_codec::json_arr([]))])))
   // 5) workload (2xx fetch via CarryStation)
   let wl_body = "{\"from\":1000,\"to\":2000,\"stepMs\":60000,\"asOf\":2000,\"series\":[]}"
   core.fetch_station_workload(addr, 1000L, 2000L, 60000, false)

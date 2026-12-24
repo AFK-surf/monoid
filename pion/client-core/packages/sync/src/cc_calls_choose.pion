@@ -118,7 +118,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       effect::Exit::Interrupted => k(Err(host_failure(lang, "interrupted")))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)
-        if text == "offline" { k(Err(offline_err)) } else { k(Err(host_failure(lang, text))) }
+        if text == "offline" { k(Err(offline_err)) } else { k(Err(station_transport_failure(e, lang, self.cloud_origin))) }
       }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {

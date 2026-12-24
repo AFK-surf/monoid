@@ -132,32 +132,36 @@ pub fn MemoryHandle::stop(self : MemoryHandle) -> Unit {
 
 // `edit`: what a person wrote of workspace `ws`'s memory ("": the home's), `resolve` the copy kept beside it the edit
 // settles: `(status, body)`, waited for.
-pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text : String, base : Option[String], resolve : Option[String] = None) -> (Int, String) {
+pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text : String, base : Option[String], resolve : Option[String] = None, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Int, String) {
   let reply : Channel[String] = Channel::new(1)
-  self.page_answer(MemoryMsg::Edit(ws, path, text, base.unwrap_or("\u{0}"), resolve.unwrap_or(""), reply), reply)
+  self.page_answer(stop, MemoryMsg::Edit(ws, path, text, base.unwrap_or("\u{0}"), resolve.unwrap_or(""), reply), reply)
 }
 
 // `create`: a team skill a person made in workspace `ws` ("": the home's): `(status, body)`, waited for.
-pub fn MemoryHandle::create(self : MemoryHandle, ws : String, name : String, text : String) -> (Int, String) {
+pub fn MemoryHandle::create(self : MemoryHandle, ws : String, name : String, text : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Int, String) {
   let reply : Channel[String] = Channel::new(1)
-  self.page_answer(MemoryMsg::Create(ws, name, text, reply), reply)
+  self.page_answer(stop, MemoryMsg::Create(ws, name, text, reply), reply)
 }
 
 // `remove`: a team skill, or a copy kept beside one, a person deleted in workspace `ws` ("": the home's): `(status,
 // body)`, waited for.
-pub fn MemoryHandle::remove(self : MemoryHandle, ws : String, path : String, base : Option[String]) -> (Int, String) {
+pub fn MemoryHandle::remove(self : MemoryHandle, ws : String, path : String, base : Option[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Int, String) {
   let reply : Channel[String] = Channel::new(1)
-  self.page_answer(MemoryMsg::Remove(ws, path, base.unwrap_or("\u{0}"), reply), reply)
+  self.page_answer(stop, MemoryMsg::Remove(ws, path, base.unwrap_or("\u{0}"), reply), reply)
 }
 
-// A page's write `msg` asked of the memory's thread and its answer on `reply` waited for.
-fn MemoryHandle::page_answer(self : MemoryHandle, msg : MemoryMsg, reply : Channel[String]) -> (Int, String) {
+/// Said where the asker of a page's write stopped waiting as the station stops: it may be done or go on yet.
+pub let MEMORY_LEFT : String = "{\"error\":\"station stopping: this may already have been done\"}"
+
+// A page's write `msg` asked of the memory's thread and its answer on `reply` waited for, no longer than `stop`.
+fn MemoryHandle::page_answer(self : MemoryHandle, stop : host_runtime::CancelToken, msg : MemoryMsg, reply : Channel[String]) -> (Int, String) {
   if !self.input.send(msg) { return (503, "{\"error\":\"station stopping\"}") }
-  match reply.recv_timeout(120000L) {
-    Ok(Some(raw)) => match base_codec::json_parse(raw) {
+  match host_runtime::wait_until(reply, stop, 120000L) {
+    Got(raw) => match base_codec::json_parse(raw) {
       Ok(Arr(xs)) if xs.length() == 2 => (match xs[0] { Num(d, _) => d.to_int(); _ => 500 }, match xs[1] { Str(b) => b; _ => "" })
       _ => (500, "{\"error\":\"memory\"}")
     }
+    Stopped => (503, MEMORY_LEFT)
     _ => (503, "{\"error\":\"the memory is busy; try again\"}")
   }
 }

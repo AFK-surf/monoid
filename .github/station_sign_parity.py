@@ -12,7 +12,8 @@ it must say, fails the part):
   requirements count, and whether it has a Timestamp (not when: that differs by design). Both must be AFK's Developer ID: team TEAM, leaf AUTHORITY.
 - The certificate chain (`--extract-certificates`): three certificates, each one's SHA-256, leaf first, equal.
 - The designated requirement (`-d -r-`, stdout): one line, equal.
-- The entitlements (`-d --entitlements - --xml`, stdout): parsed, equal (none here, as shipped).
+- The entitlements (`-d --entitlements - --xml`, stdout): parsed, equal; the Helper's what its entitlements.plist says
+  (the released beta's has none until the first one signed with them is out), the others' none.
 - `--verify --strict --deep` on both sides.
 The Helper is there once a product: monoid's here is compared with the beta's still.fail one, all but its duo-hid.
 Not compared, as they differ by design: the CDHash, the CodeDirectory's size and page count (rcodesign hashes 4 KB
@@ -41,6 +42,7 @@ HELPER = 'station/still.fail Helper.app'
 OTHER = 'station/monoid Helper.app'
 DUO = f'{HELPER}/Contents/Resources/stillfail-duo-hid'
 PROGRAMS = ['Contents/MacOS/agent-desktop', 'Contents/MacOS/agent-desktop-macos-helper']
+ENTITLED = {at: Path(__file__).resolve().parents[1] / 'station/native/helper/entitlements.plist' for at in (HELPER, OTHER)}
 PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner', 'station/mesh.node',
          'rescue/stillfail-rescue', 'station/stillfail-station-pion', 'station/stillfail-cli',
          *(f'{HELPER}/{p}' for p in PROGRAMS), HELPER]
@@ -107,6 +109,12 @@ def entitlements(path):
         return plistlib.loads(said.encode()) if said.strip() else {}
     except plistlib.InvalidFileException as e:
         raise Unread(f'entitlements not a plist: {e}')
+
+
+def entitled(part, new, shipped):
+    """The entitlements where the two differ: those a part is to have, over a released one from before it had any."""
+    at = ENTITLED.get(part)
+    return 'as its plist says, none in the beta' if at and shipped == {} and new == plistlib.loads(at.read_bytes()) else 'DIFFERS'
 
 
 def verifies(path, deep=True):
@@ -176,7 +184,7 @@ def main(new, shipped, control=False):
         vn, vs = verifies(new / part), verifies(shipped / beta)
         row = ['equal' if fn == fs else 'DIFFERS: ' + ' '.join(sorted(set(fn) ^ set(fs))),
                'equal, AFK' if cn == cs and afk(fn, cn) and afk(fs, cs) else 'DIFFERS or not AFK',
-               'equal' if rn == rs else 'DIFFERS', 'equal' if en == es else 'DIFFERS',
+               'equal' if rn == rs else 'DIFFERS', 'equal' if en == es else entitled(part, en, es),
                f'{"ok" if vn else "FAILS"} / {"ok" if vs else "FAILS"}']
         if any(c.startswith('DIFFERS') for c in row[:4]) or not (vn and vs):
             bad.append(part)

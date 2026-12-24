@@ -24,6 +24,7 @@ struct LockTurn {
 struct LockWrites {
   mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, () -> Unit, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
   mut sign : Option[(Bytes) -> Option[Bytes]]
+  mut sign_with : Option[(String, Bytes) -> Option[Bytes]]
   mut ask_person : Option[(String, (Result[Unit, String]) -> Unit) -> Unit]
   turns : Map[String, LockTurn]
   mut person_pulling : Bool
@@ -72,6 +73,19 @@ struct LockWrites {
   mut draft_touched : Bool
   // the host's way to make this device's lock key where none is kept (`Signer.make`): the key's id, or why not
   mut make_signer : Option[((Result[String, String]) -> Unit) -> Unit]
+  mut ensure_next_signer : Option[((Result[String, String]) -> Unit) -> Unit]
+  mut promote_next_signer : Option[(String, (Result[String, String]) -> Unit) -> Unit]
+  mut next_signer_status : String
+  mut prev_signer_status : String
+  // how often each lock was put from the retired key back on the present one this run (`cc_lock_self_heal_retired.pion`)
+  retired_put : Map[String, Int]
+  mut reread_next_signer : Option[(() -> Unit) -> Unit]
+  mut self_heal_checks : Int
+  mut retry_secure_bootstrap : Option[((Result[Unit, String]) -> Unit) -> Unit]
+  mut all_slots_for_heal : Option[() -> Array[ClientCore]]
+  mut all_accounts_mounted : Option[() -> Bool]
+  mut self_heal_busy_box : Array[Bool]
+  box_reissue_busy : Map[String, Bool]
   mut recover_signer : Option[(String, () -> Bool, (Bool) -> Unit) -> Unit]
   recovered_signers : Map[String, Bool]
   // the person's own lock: the host's key and stores for it, and the mounted account's state (`cc_personal.pion`)
@@ -117,6 +131,7 @@ fn LockWrites::new() -> LockWrites {
   LockWrites::{
     cloud_exec: None,
     sign: None,
+    sign_with: None,
     ask_person: None,
     turns: Map::new(),
     person_pulling: false,
@@ -140,6 +155,18 @@ fn LockWrites::new() -> LockWrites {
     cloud_only: Map::new(),
     draft_touched: false,
     make_signer: None,
+    ensure_next_signer: None,
+    promote_next_signer: None,
+    next_signer_status: "",
+    prev_signer_status: "",
+    retired_put: Map::new(),
+    reread_next_signer: None,
+    self_heal_checks: 0,
+    retry_secure_bootstrap: None,
+    all_slots_for_heal: None,
+    all_accounts_mounted: None,
+    self_heal_busy_box: [false],
+    box_reissue_busy: Map::new(),
     recover_signer: None,
     recovered_signers: Map::new(),
     personal_host: None,
@@ -176,6 +203,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.last_gen_move.clear()
   self.calm_gen_moves.clear()
   self.recovered_signers.clear()
+  self.box_reissue_busy.clear()
   self.drafts.clear()
   self.draft_touched = true
   self.cloud_only.clear()
@@ -673,49 +701,6 @@ fn ClientCore::check_lock_signer(self : ClientCore, state : lock::LockState, key
   Ok(())
 }
 
-/// `unsigned` signed with this device's lock key through the host: its `sig` (`Signer.sign`). The signature the host
-/// answers is checked against the key before it goes on the entry, so a host that signs with another key (or a key
-/// forgotten meanwhile) signs nothing.
-fn ClientCore::sign_lock_entry_here(self : ClientCore, unsigned : form::Json) -> Result[form::Json, protocol::CoreError] {
-  let no_signer = lock_err("lock_no_signer", "this device signs nothing for the workspace lock")
-  let key = match self.device_sign_key {
-    Some(k) => k
-    None => return Err(no_signer)
-  }
-  let sign = match self.lock_writes.sign {
-    Some(s) => s
-    None => return Err(no_signer)
-  }
-  let h = match lock::entry_hash(unsigned, native_lock_crypto()) {
-    Ok(x) => x
-    Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
-  }
-  let msg = match lock_signed_bytes(h) {
-    Some(m) => m
-    None => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
-  }
-  let sig = match sign(msg) {
-    Some(s) => s
-    None => return Err(no_signer)
-  }
-  let sig_hex = base_codec::hex_encode(sig)
-  if !verify_ed25519_key_id(key, msg, sig_hex) {
-    return Err(no_signer)
-  }
-  let fields = match unsigned {
-    form::Json::Obj(fs) => fs
-    _ => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
-  }
-  let out : Array[(String, form::Json)] = []
-  for i in 0..<fields.length() {
-    if fields[i].0 != "sig" {
-      out.push(fields[i])
-    }
-  }
-  out.push(("sig", form::Json::Obj([("key", form::Json::Str(key)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])))
-  Ok(form::Json::Obj(out))
-}
-
 /// A head as answered (`{ seq, hash, genesis }`).
 fn lock_head_json(seq : Int, hash : String, genesis : String) -> base_codec::Json {
   base_codec::json_obj([("seq", base_codec::json_int(seq)), ("hash", base_codec::json_str(hash)), ("genesis", base_codec::json_str(genesis))])
@@ -750,7 +735,11 @@ fn ClientCore::lock_append_k(
     }
     None => ()
   }
-  if self.device_sign_key.is_none() || self.lock_writes.sign.is_none() {
+  if self.device_sign_key.is_none() && self.device_next_sign_key.is_none() {
+    k(Err(lock_err("lock_no_signer", "this device signs nothing for the workspace lock")))
+    return
+  }
+  if self.lock_writes.sign.is_none() && self.lock_writes.sign_with.is_none() {
     k(Err(lock_err("lock_no_signer", "this device signs nothing for the workspace lock")))
     return
   }
@@ -816,7 +805,7 @@ fn ClientCore::lock_signed_k(
   }
   let now_ms = self.rt.now().to_double()
   let now = now_ms / 1000.0
-  let key = self.device_sign_key.unwrap_or("")
+  let key = self.lock_effective_sign_key_for_ws(ws).unwrap_or("")
   let at = (now_ms / 1000.0).floor()
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -831,7 +820,7 @@ fn ClientCore::lock_signed_k(
     k(Err(self.lock_changed_err(ws, unsigned)))
     return
   }
-  let entry = match self.sign_lock_entry_here(unsigned) {
+  let entry = match self.sign_lock_entry_here(unsigned, sign_key=Some(key)) {
     Ok(e) => e
     Err(e) => {
       k(Err(e))

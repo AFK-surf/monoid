@@ -29,12 +29,25 @@ fn ClientCore::vault_handover_workspaces(self : ClientCore, subs : Array[String]
 
 /// This device's box certificate signed for every workspace of a pairing (`pairBoxCerts`), the box key made silently
 /// where none is; each past the last this device signed there.
-fn ClientCore::vault_pair_box_certs_k(self : ClientCore, device : String, subs : Array[String], workspaces : Array[String], k : (Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit) -> Unit {
-  let key = match self.device_sign_key {
-    Some(x) => x
-    None => {
-      k(Err(vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", []))))
-      return
+fn ClientCore::vault_pair_box_certs_k(
+  self : ClientCore,
+  device : String,
+  subs : Array[String],
+  workspaces : Array[String],
+  k : (Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit,
+  signer_key : Option[String] = None,
+) -> Unit {
+  let key = match signer_key {
+    Some(x) if x.length() > 0 => x
+    _ => match self.personal_effective_sign_key() {
+      Some(x) => x
+      None => match self.device_sign_key {
+        Some(x) => x
+        None => {
+          k(Err(vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", []))))
+          return
+        }
+      }
     }
   }
   self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
@@ -94,7 +107,7 @@ fn ClientCore::vault_pair_cert_next(
           ("box", base_codec::json_str(pub_key)),
           ("at", base_codec::json_int64(a)),
         ])
-        match self.vault_sign(rec, vault_core::tag_box) {
+        match self.vault_sign(rec, vault_core::tag_box, key_override=Some(key)) {
           Err(e) => k(Err(e))
           Ok(cert) => {
             out.push((ws, cert))

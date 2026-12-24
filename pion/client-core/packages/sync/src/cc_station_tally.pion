@@ -232,7 +232,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     t.chat = true
     t.chat_all = true
     s.now.push(("tags", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "scope") == at }))
-    s.now.push(("archive", fn(topic : protocol::Topic) -> Bool { topic_scope(self, topic) == at }))
+    s.now.push(("archive", self.archives_moved()))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
   } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
@@ -619,7 +619,6 @@ pub fn ClientCore::station_tally_refresh(
 }
 
 fn ClientCore::tally_delete_views(self : ClientCore, s : StationTally, st : String) -> Unit {
-  for name in ["archive", "fleet"] {
-    s.now.push((name, fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
-  }
+  s.now.push(("archive", self.archives_moved()))
+  s.now.push(("fleet", fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
 }

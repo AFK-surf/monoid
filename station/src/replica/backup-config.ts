@@ -98,6 +98,8 @@ export type BackupView = {
   includeAttachments?: boolean;
   includeTranscripts?: boolean;
   canCompact?: boolean;
+  /// Whether this viewer changes the S3 targets; absent for one who manages nothing here.
+  canEditS3?: boolean;
   mode: "auto" | "manual";
   stations: string[];
   acceptOthers: boolean;
