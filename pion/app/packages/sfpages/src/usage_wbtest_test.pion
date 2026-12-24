@@ -82,7 +82,7 @@ fn days_tester(v : codec::Json, filtered? : Option[codec::Json]) -> ui::Tester {
     root.box(fn(b) {
       b.width(.Is(Some(282.0)), loc="src/sfpages/usage_wbtest.mbt:93:9-93:33@stillfail") |> ignore
       sf::look_lent(b, sf::Look::Narrow)
-      usage_chart_node(b, fn() { Some(v) }, fn() { if usage_pick.only.get().0 != "" { filtered } else { Some(v) } })
+      usage_chart_node(b, fn() { sfbase::usage_view_of(Some(v)) }, fn() { if usage_pick.only.get().0 != "" { sfbase::usage_view_of(filtered) } else { sfbase::usage_view_of(Some(v)) } })
     }, loc="src/sfpages/usage_wbtest.mbt:92:7-96:9@stillfail")
     |> ignore
   }, around=fn(c) {
@@ -185,7 +185,12 @@ test "the year: a month whose weeks have not the room for its name says none, no
     root.box(fn(b) {
       b.width(.Is(Some(720.0)), loc="src/sfpages/usage_wbtest.mbt:214:9-214:33@stillfail") |> ignore
       sf::look_lent(b, sf::Look::Wide)
-      usage_year_node(b, fn() { Some(usage_year_now()) }, fn() { 52 }, tips=tips)
+      let sum = codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::Object(collections::ordered_map_from_array([("activity", usage_year_now())])))]))
+      let act = match sfbase::usage_view_of(Some(sum)) {
+        Some(uv) => match uv.summary { Some(sm) => sm.activity; Option::None => Option::None }
+        Option::None => Option::None
+      }
+      usage_year_node(b, fn() { act }, fn() { 52 }, tips=tips)
     }, loc="src/sfpages/usage_wbtest.mbt:213:7-217:9@stillfail")
     |> ignore
     tips_at.v = Some(root.box(fn(l) { l.over(.Is(true), loc="src/sfpages/usage_wbtest.mbt:219:43-219:59@stillfail") |> ignore }, loc="src/sfpages/usage_wbtest.mbt:219:26-219:72@stillfail"))

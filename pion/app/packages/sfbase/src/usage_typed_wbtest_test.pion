@@ -1,0 +1,27 @@
+import "codec"
+import "core_bus"
+
+test "usage typed heads resolve through the host identically to JSON" {
+  let value = "{\"split\":\"models\",\"only\":{\"list\":\"models\",\"key\":\"opus\",\"title\":\"Opus\"},\"wait\":{\"reading\":false,\"failing\":[{\"station\":\"ws/a\",\"text\":\"down\",\"message\":\"err\"}],\"empty\":false},\"empty\":false,\"tiles\":[{\"label\":\"Cost\",\"value\":\"$12\",\"change\":\"+5%\",\"sub\":\"API\",\"trend\":\"up\"}],\"versus\":\"vs 7d\",\"period\":\"7 days\",\"series\":[{\"key\":\"opus\",\"name\":\"Opus\",\"costText\":\"$10\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":10.5,\"costText\":\"$10.50\",\"calls\":42,\"callsText\":\"42\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[0.8,0.2],\"partsText\":[\"$8\",\"$2\"]}],\"many\":false,\"top\":20,\"lists\":[{\"key\":\"chats\",\"title\":\"Chats\",\"items\":[{\"key\":\"c1\",\"title\":\"Chat 1\",\"sub\":\"Ana\",\"costText\":\"$10\",\"share\":0.5,\"shareText\":\"50%\",\"tokensText\":\"1K\",\"chat\":{\"station\":\"ws/a\",\"session\":\"s1\"},\"topModel\":\"Opus\",\"billing\":\"api\",\"deleted\":false}],\"total\":12,\"parts\":[{\"key\":\"c1\"}]}],\"notes\":[\"Note\"],\"basis\":\"List price\",\"prices\":[{\"station\":\"a\",\"note\":\"USD\",\"rows\":[{\"model\":\"Opus\",\"rates\":[{\"label\":\"In\",\"value\":\"$5\"}]}]}],\"summary\":{\"title\":\"Year\",\"figures\":[{\"label\":\"Total\",\"value\":\"10M\"}],\"activity\":{\"title\":\"Act\",\"sub\":\"12m\",\"views\":[\"Day\"],\"weekdays\":[\"S\"],\"months\":[{\"week\":0,\"label\":\"Jan\"}],\"cells\":[1],\"weekly\":[1],\"cumulative\":[1],\"tips\":[\"t\"],\"weekTips\":[\"wt\"],\"runningTips\":[\"rt\"],\"less\":\"L\",\"more\":\"M\",\"captions\":[\"\"]},\"stations\":{\"title\":\"St\",\"items\":[{\"name\":\"a\",\"value\":\"10M\"}]},\"places\":{\"title\":\"Pl\",\"items\":[{\"name\":\"Web\",\"value\":\"2\"}]},\"asOf\":\"12/24\",\"partial\":\"Part\"},\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true,\"costSplit\":{\"api\":{\"cost\":8,\"costText\":\"$8\",\"calls\":30},\"subscription\":{\"cost\":2.5,\"costText\":\"$2.50\",\"calls\":12}}}"
+  let snap = core_bus::typed_usage_from_base(tt_base(value))
+  let head = tt_codec("{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":20,\"basis\":\"List price\",\"detailsPreparing\":false,\"historyReading\":true,\"partial\":true,\"hasAutoOwner\":true}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Usage(snap)) } else { Option::None } }
+  let raw = usage_view_of(Some(tt_codec(value)))
+  let typed = usage_view_of(Some(head))
+  guard raw is Some(r) && typed is Some(t) else { panic("missing view") }
+  let r_same_head = core_bus::TypedUsageView::{
+    split: r.split, only: r.only, wait: r.wait, empty: r.empty, tiles: r.tiles, versus: r.versus,
+    period: r.period, series: r.series, daily: r.daily, many: r.many, top: r.top, lists: r.lists,
+    notes: r.notes, basis: r.basis, prices: r.prices, summary: r.summary,
+    details_preparing: r.details_preparing, history_reading: r.history_reading,
+    partial: r.partial, has_auto_owner: r.has_auto_owner, cost_split: r.cost_split, head: t.head,
+  }
+  if !core_bus::typed_usage_same(r_same_head, t) { panic("typed vs json mismatch") }
+  let failing = usage_wait_failing(t.wait)
+  if failing.length() != 1 || failing[0] != "down" { panic("wait failing") }
+  chats_typed_lookup.v = was
+  if usage_typed_of(head) is Some(_) { panic("detached head must not resolve typed") }
+  guard usage_view_of(Some(head)) is Some(d) else { panic("fallback missing") }
+  if d.tiles.length() != 0 || d.lists.length() != 0 { panic("detached head should not invent lists") }
+}

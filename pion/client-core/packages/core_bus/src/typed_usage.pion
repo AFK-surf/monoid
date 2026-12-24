@@ -1,0 +1,638 @@
+// The `usage` topic (`UsageView` and `UsagePricesView`) as it crosses typed (`TypedView::Usage`),
+// keeping scalar fields and all nested tables/lists/summary/prices/wait on an immutable `Send` struct
+// while stripping heavy objects and arrays from `head`.
+
+import "base_codec"
+
+#derive(Eq)
+pub struct TypedUsageFailing {
+  pub station : String
+  pub text : String
+  pub message : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageWait {
+  pub reading : Bool
+  pub text : Option[String]
+  pub failing : ImmArray[TypedUsageFailing]
+  pub empty : Bool
+}
+
+#derive(Eq)
+pub struct TypedUsageOnly {
+  pub list : String
+  pub key : String
+  pub title : String
+}
+
+#derive(Eq)
+pub struct TypedUsageTile {
+  pub label : String
+  pub value : String
+  pub change : Option[String]
+  pub sub : Option[String]
+  pub trend : String
+}
+
+#derive(Eq)
+pub struct TypedUsageSeries {
+  pub key : String
+  pub name : String
+  pub cost_text : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageDay {
+  pub day : String
+  pub label : String
+  pub cost : Double
+  pub cost_text : String
+  pub calls : Option[Double]
+  pub calls_text : Option[String]
+  pub name : String
+  pub tick : String
+  pub shares : ImmArray[Double]
+  pub parts_text : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageChat {
+  pub station : String
+  pub session : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageItem {
+  pub key : String
+  pub title : String
+  pub sub : Option[String]
+  pub cost_text : String
+  pub share : Double
+  pub share_text : String
+  pub tokens_text : String
+  pub chat : Option[TypedUsageChat]
+  pub top_model : Option[String]
+  pub billing : Option[String]
+  pub deleted : Bool
+}
+
+#derive(Eq)
+pub struct TypedUsagePart {
+  pub key : String
+}
+
+#derive(Eq)
+pub struct TypedUsageList {
+  pub key : String
+  pub title : String
+  pub items : ImmArray[TypedUsageItem]
+  pub total : Option[Int]
+  pub parts : ImmArray[TypedUsagePart]
+}
+
+#derive(Eq)
+pub struct TypedUsageRate {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq)
+pub struct TypedUsagePriceRow {
+  pub model : String
+  pub rates : ImmArray[TypedUsageRate]
+}
+
+#derive(Eq)
+pub struct TypedUsagePriceTable {
+  pub station : String
+  pub note : String
+  pub rows : ImmArray[TypedUsagePriceRow]
+}
+
+#derive(Eq)
+pub struct TypedUsageFigure {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq)
+pub struct TypedUsageMonth {
+  pub week : Int
+  pub label : String
+}
+
+#derive(Eq)
+pub struct TypedUsageActivity {
+  pub title : String
+  pub sub : String
+  pub views : ImmArray[String]
+  pub weekdays : ImmArray[String]
+  pub months : ImmArray[TypedUsageMonth]
+  pub cells : ImmArray[Int]
+  pub weekly : ImmArray[Int]
+  pub cumulative : ImmArray[Int]
+  pub tips : ImmArray[String]
+  pub week_tips : ImmArray[String]
+  pub running_tips : ImmArray[String]
+  pub less : String
+  pub more : String
+  pub captions : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageNamed {
+  pub name : String
+  pub value : String
+}
+
+#derive(Eq)
+pub struct TypedUsageFigures {
+  pub title : String
+  pub items : ImmArray[TypedUsageNamed]
+}
+
+#derive(Eq)
+pub struct TypedUsageSummary {
+  pub title : String
+  pub figures : ImmArray[TypedUsageFigure]
+  pub activity : Option[TypedUsageActivity]
+  pub stations : Option[TypedUsageFigures]
+  pub places : Option[TypedUsageFigures]
+  pub as_of : String
+  pub partial : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedUsageCostBucket {
+  pub cost : Double
+  pub cost_text : String
+  pub calls : Option[Int64]
+}
+
+#derive(Eq)
+pub struct TypedUsageCostSplit {
+  pub api : TypedUsageCostBucket
+  pub subscription : TypedUsageCostBucket
+  pub other : Option[TypedUsageCostBucket]
+}
+
+#derive(Eq)
+pub struct TypedUsageView {
+  pub split : String
+  pub only : Option[TypedUsageOnly]
+  pub wait : Option[TypedUsageWait]
+  pub empty : Bool
+  pub tiles : ImmArray[TypedUsageTile]
+  pub versus : String
+  pub period : String
+  pub series : ImmArray[TypedUsageSeries]
+  pub daily : ImmArray[TypedUsageDay]
+  pub many : Bool
+  pub top : Double
+  pub lists : ImmArray[TypedUsageList]
+  pub notes : ImmArray[String]
+  pub basis : String
+  pub prices : Option[ImmArray[TypedUsagePriceTable]]
+  pub summary : Option[TypedUsageSummary]
+  pub details_preparing : Bool
+  pub history_reading : Bool
+  pub partial : Bool
+  pub has_auto_owner : Bool
+  pub cost_split : Option[TypedUsageCostSplit]
+  pub head : BusJson
+}
+
+fn tu_finite_num(j : Option[base_codec::Json]) -> Option[Double] {
+  match bnum_of(j) {
+    Some(n) if n == n && n - n == 0.0 => Some(n)
+    _ => None
+  }
+}
+
+fn tu_opt_int(v : Option[base_codec::Json], key : String) -> Option[Int] {
+  match tu_finite_num(bfield(v, key)) {
+    Some(n) => Some(n.to_int())
+    None => None
+  }
+}
+
+fn tu_opt_int64(v : Option[base_codec::Json], key : String) -> Option[Int64] {
+  match tu_finite_num(bfield(v, key)) {
+    Some(n) => Some(n.to_int64())
+    None => None
+  }
+}
+
+fn tu_strings(v : Option[base_codec::Json], key : String) -> ImmArray[String] {
+  let rows = bitems(v, key)
+  let out : Array[String] = Array::with_capacity(rows.length())
+  for row in rows {
+    match row {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out.take_imm()
+}
+
+fn tu_doubles(v : Option[base_codec::Json], key : String) -> ImmArray[Double] {
+  let rows = bitems(v, key)
+  let out : Array[Double] = Array::with_capacity(rows.length())
+  for row in rows {
+    out.push(bnum_of(Some(row)).unwrap_or(0.0))
+  }
+  out.take_imm()
+}
+
+fn tu_ints(v : Option[base_codec::Json], key : String) -> ImmArray[Int] {
+  let rows = bitems(v, key)
+  let out : Array[Int] = Array::with_capacity(rows.length())
+  for row in rows {
+    out.push(match tu_finite_num(Some(row)) {
+      Some(n) => n.to_int()
+      None => 0
+    })
+  }
+  out.take_imm()
+}
+
+fn tu_wait_of(v : Option[base_codec::Json]) -> Option[TypedUsageWait] {
+  let w = bfield(v, "wait")
+  if !bis_obj(w) {
+    return None
+  }
+  let rows = bitems(w, "failing")
+  let failing : Array[TypedUsageFailing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    failing.push(TypedUsageFailing::{
+      station: btext(rv, "station"),
+      text: btext(rv, "text"),
+      message: bopt_text(rv, "message"),
+    })
+  }
+  Some(TypedUsageWait::{
+    reading: bflag(w, "reading"),
+    text: bopt_text(w, "text"),
+    failing: failing.take_imm(),
+    empty: bflag(w, "empty"),
+  })
+}
+
+fn tu_only_of(v : Option[base_codec::Json]) -> Option[TypedUsageOnly] {
+  let o = bfield(v, "only")
+  if !bis_obj(o) {
+    return None
+  }
+  Some(TypedUsageOnly::{
+    list: btext(o, "list"),
+    key: btext(o, "key"),
+    title: btext(o, "title"),
+  })
+}
+
+fn tu_figures_of(v : Option[base_codec::Json]) -> Option[TypedUsageFigures] {
+  if !bis_obj(v) {
+    return None
+  }
+  let rows = bitems(v, "items")
+  let items : Array[TypedUsageNamed] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    items.push(TypedUsageNamed::{
+      name: btext(rv, "name"),
+      value: btext(rv, "value"),
+    })
+  }
+  Some(TypedUsageFigures::{
+    title: btext(v, "title"),
+    items: items.take_imm(),
+  })
+}
+
+fn tu_activity_of(v : Option[base_codec::Json]) -> Option[TypedUsageActivity] {
+  if !bis_obj(v) {
+    return None
+  }
+  let mrows = bitems(v, "months")
+  let months : Array[TypedUsageMonth] = Array::with_capacity(mrows.length())
+  for row in mrows {
+    let rv = Some(row)
+    months.push(TypedUsageMonth::{
+      week: tu_opt_int(rv, "week").unwrap_or(0),
+      label: btext(rv, "label"),
+    })
+  }
+  Some(TypedUsageActivity::{
+    title: btext(v, "title"),
+    sub: btext(v, "sub"),
+    views: tu_strings(v, "views"),
+    weekdays: tu_strings(v, "weekdays"),
+    months: months.take_imm(),
+    cells: tu_ints(v, "cells"),
+    weekly: tu_ints(v, "weekly"),
+    cumulative: tu_ints(v, "cumulative"),
+    tips: tu_strings(v, "tips"),
+    week_tips: tu_strings(v, "weekTips"),
+    running_tips: tu_strings(v, "runningTips"),
+    less: btext(v, "less"),
+    more: btext(v, "more"),
+    captions: tu_strings(v, "captions"),
+  })
+}
+
+fn tu_summary_of(v : Option[base_codec::Json]) -> Option[TypedUsageSummary] {
+  let s = bfield(v, "summary")
+  if !bis_obj(s) {
+    return None
+  }
+  let frows = bitems(s, "figures")
+  let figures : Array[TypedUsageFigure] = Array::with_capacity(frows.length())
+  for row in frows {
+    let rv = Some(row)
+    figures.push(TypedUsageFigure::{
+      label: btext(rv, "label"),
+      value: btext(rv, "value"),
+    })
+  }
+  Some(TypedUsageSummary::{
+    title: btext(s, "title"),
+    figures: figures.take_imm(),
+    activity: tu_activity_of(bfield(s, "activity")),
+    stations: tu_figures_of(bfield(s, "stations")),
+    places: tu_figures_of(bfield(s, "places")),
+    as_of: btext(s, "asOf"),
+    partial: bopt_text(s, "partial"),
+  })
+}
+
+fn tu_bucket_of(v : Option[base_codec::Json]) -> TypedUsageCostBucket {
+  TypedUsageCostBucket::{
+    cost: bnumber(v, "cost"),
+    cost_text: btext(v, "costText"),
+    calls: tu_opt_int64(v, "calls"),
+  }
+}
+
+fn tu_cost_split_of(v : Option[base_codec::Json]) -> Option[TypedUsageCostSplit] {
+  let cs = bfield(v, "costSplit")
+  if !bis_obj(cs) {
+    return None
+  }
+  let oth = bfield(cs, "other")
+  Some(TypedUsageCostSplit::{
+    api: tu_bucket_of(bfield(cs, "api")),
+    subscription: tu_bucket_of(bfield(cs, "subscription")),
+    other: if bis_obj(oth) { Some(tu_bucket_of(oth)) } else { None },
+  })
+}
+
+fn tu_prices_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedUsagePriceTable]] {
+  let rows = match bfield(v, "prices") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let tables : Array[TypedUsagePriceTable] = Array::with_capacity(rows.length())
+  for row in rows {
+    let tv = Some(row)
+    let prows = bitems(tv, "rows")
+    let out_rows : Array[TypedUsagePriceRow] = Array::with_capacity(prows.length())
+    for prow in prows {
+      let pv = Some(prow)
+      let rrows = bitems(pv, "rates")
+      let rates : Array[TypedUsageRate] = Array::with_capacity(rrows.length())
+      for rrow in rrows {
+        let rv = Some(rrow)
+        rates.push(TypedUsageRate::{
+          label: btext(rv, "label"),
+          value: btext(rv, "value"),
+        })
+      }
+      out_rows.push(TypedUsagePriceRow::{
+        model: btext(pv, "model"),
+        rates: rates.take_imm(),
+      })
+    }
+    tables.push(TypedUsagePriceTable::{
+      station: btext(tv, "station"),
+      note: btext(tv, "note"),
+      rows: out_rows.take_imm(),
+    })
+  }
+  Some(tables.take_imm())
+}
+
+pub fn typed_usage_from_base(j : base_codec::Json) -> TypedUsageView {
+  let s = Some(j)
+  let tile_rows = bitems(s, "tiles")
+  let tiles : Array[TypedUsageTile] = Array::with_capacity(tile_rows.length())
+  for row in tile_rows {
+    let tv = Some(row)
+    tiles.push(TypedUsageTile::{
+      label: btext(tv, "label"),
+      value: btext(tv, "value"),
+      change: bopt_text(tv, "change"),
+      sub: bopt_text(tv, "sub"),
+      trend: btext(tv, "trend"),
+    })
+  }
+  let series_rows = bitems(s, "series")
+  let series : Array[TypedUsageSeries] = Array::with_capacity(series_rows.length())
+  for row in series_rows {
+    let sv = Some(row)
+    series.push(TypedUsageSeries::{
+      key: btext(sv, "key"),
+      name: btext(sv, "name"),
+      cost_text: bopt_text(sv, "costText"),
+    })
+  }
+  let day_rows = bitems(s, "daily")
+  let daily : Array[TypedUsageDay] = Array::with_capacity(day_rows.length())
+  for row in day_rows {
+    let dv = Some(row)
+    daily.push(TypedUsageDay::{
+      day: btext(dv, "day"),
+      label: btext(dv, "label"),
+      cost: bnumber(dv, "cost"),
+      cost_text: btext(dv, "costText"),
+      calls: bnum_of(bfield(dv, "calls")),
+      calls_text: bopt_text(dv, "callsText"),
+      name: btext(dv, "name"),
+      tick: btext(dv, "tick"),
+      shares: tu_doubles(dv, "shares"),
+      parts_text: tu_strings(dv, "partsText"),
+    })
+  }
+  let list_rows = bitems(s, "lists")
+  let lists : Array[TypedUsageList] = Array::with_capacity(list_rows.length())
+  for row in list_rows {
+    let lv = Some(row)
+    let irows = bitems(lv, "items")
+    let items : Array[TypedUsageItem] = Array::with_capacity(irows.length())
+    for irow in irows {
+      let iv = Some(irow)
+      let c = bfield(iv, "chat")
+      let chat = if bis_obj(c) {
+        Some(TypedUsageChat::{
+          station: btext(c, "station"),
+          session: bopt_text(c, "session"),
+        })
+      } else {
+        None
+      }
+      items.push(TypedUsageItem::{
+        key: btext(iv, "key"),
+        title: btext(iv, "title"),
+        sub: bopt_text(iv, "sub"),
+        cost_text: btext(iv, "costText"),
+        share: bnumber(iv, "share"),
+        share_text: btext(iv, "shareText"),
+        tokens_text: btext(iv, "tokensText"),
+        chat,
+        top_model: bopt_text(iv, "topModel"),
+        billing: bopt_text(iv, "billing"),
+        deleted: bflag(iv, "deleted"),
+      })
+    }
+    let prows = bitems(lv, "parts")
+    let parts : Array[TypedUsagePart] = Array::with_capacity(prows.length())
+    for prow in prows {
+      parts.push(TypedUsagePart::{ key: btext(Some(prow), "key") })
+    }
+    lists.push(TypedUsageList::{
+      key: btext(lv, "key"),
+      title: btext(lv, "title"),
+      items: items.take_imm(),
+      total: tu_opt_int(lv, "total"),
+      parts: parts.take_imm(),
+    })
+  }
+  TypedUsageView::{
+    split: btext(s, "split"),
+    only: tu_only_of(s),
+    wait: tu_wait_of(s),
+    empty: bflag(s, "empty"),
+    tiles: tiles.take_imm(),
+    versus: btext(s, "versus"),
+    period: btext(s, "period"),
+    series: series.take_imm(),
+    daily: daily.take_imm(),
+    many: bflag(s, "many"),
+    top: bnumber(s, "top"),
+    lists: lists.take_imm(),
+    notes: tu_strings(s, "notes"),
+    basis: btext(s, "basis"),
+    prices: tu_prices_of(s),
+    summary: tu_summary_of(s),
+    details_preparing: bflag(s, "detailsPreparing"),
+    history_reading: bflag(s, "historyReading"),
+    partial: bflag(s, "partial"),
+    has_auto_owner: bflag(s, "hasAutoOwner"),
+    cost_split: tu_cost_split_of(s),
+    head: head_of_value(j, ["only", "wait", "tiles", "series", "daily", "lists", "notes", "prices", "summary", "costSplit"]),
+  }
+}
+
+fn tu_str_arr_same(a : ImmArray[String], b : ImmArray[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn tu_double_arr_same(a : ImmArray[Double], b : ImmArray[Double]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !bdouble_eq(a[i], b[i]) { return false }
+  }
+  true
+}
+
+fn tu_day_same(a : TypedUsageDay, b : TypedUsageDay) -> Bool {
+  a.day == b.day && a.label == b.label && bdouble_eq(a.cost, b.cost) && a.cost_text == b.cost_text &&
+  bopt_double_eq(a.calls, b.calls) && a.calls_text == b.calls_text && a.name == b.name && a.tick == b.tick &&
+  tu_double_arr_same(a.shares, b.shares) && tu_str_arr_same(a.parts_text, b.parts_text)
+}
+
+fn tu_item_same(a : TypedUsageItem, b : TypedUsageItem) -> Bool {
+  a.key == b.key && a.title == b.title && a.sub == b.sub && a.cost_text == b.cost_text &&
+  bdouble_eq(a.share, b.share) && a.share_text == b.share_text && a.tokens_text == b.tokens_text &&
+  a.chat == b.chat && a.top_model == b.top_model && a.billing == b.billing && a.deleted == b.deleted
+}
+
+fn tu_list_same(a : TypedUsageList, b : TypedUsageList) -> Bool {
+  if a.key != b.key || a.title != b.title || a.total != b.total ||
+  a.items.length() != b.items.length() || a.parts.length() != b.parts.length() {
+    return false
+  }
+  for i in 0..<a.items.length() {
+    if !tu_item_same(a.items[i], b.items[i]) { return false }
+  }
+  for i in 0..<a.parts.length() {
+    if a.parts[i] != b.parts[i] { return false }
+  }
+  true
+}
+
+fn tu_prices_same(a : Option[ImmArray[TypedUsagePriceTable]], b : Option[ImmArray[TypedUsagePriceTable]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(xs), Some(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() {
+        if xs[i] != ys[i] { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn tu_bucket_same(a : TypedUsageCostBucket, b : TypedUsageCostBucket) -> Bool {
+  bdouble_eq(a.cost, b.cost) && a.cost_text == b.cost_text && a.calls == b.calls
+}
+
+fn tu_cost_split_same(a : Option[TypedUsageCostSplit], b : Option[TypedUsageCostSplit]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if !tu_bucket_same(x.api, y.api) || !tu_bucket_same(x.subscription, y.subscription) {
+        return false
+      }
+      match (x.other, y.other) {
+        (None, None) => true
+        (Some(xo), Some(yo)) => tu_bucket_same(xo, yo)
+        _ => false
+      }
+    }
+    _ => false
+  }
+}
+
+pub fn typed_usage_same(a : TypedUsageView, b : TypedUsageView) -> Bool {
+  if a.split != b.split || a.only != b.only || a.wait != b.wait || a.empty != b.empty ||
+  a.versus != b.versus || a.period != b.period || a.many != b.many || !bdouble_eq(a.top, b.top) ||
+  a.basis != b.basis || a.summary != b.summary || a.details_preparing != b.details_preparing ||
+  a.history_reading != b.history_reading || a.partial != b.partial || a.has_auto_owner != b.has_auto_owner ||
+  a.tiles.length() != b.tiles.length() || a.series.length() != b.series.length() ||
+  a.daily.length() != b.daily.length() || a.lists.length() != b.lists.length() ||
+  !tu_str_arr_same(a.notes, b.notes) || !tu_prices_same(a.prices, b.prices) ||
+  !tu_cost_split_same(a.cost_split, b.cost_split) {
+    return false
+  }
+  for i in 0..<a.tiles.length() {
+    if a.tiles[i] != b.tiles[i] { return false }
+  }
+  for i in 0..<a.series.length() {
+    if a.series[i] != b.series[i] { return false }
+  }
+  for i in 0..<a.daily.length() {
+    if !tu_day_same(a.daily[i], b.daily[i]) { return false }
+  }
+  for i in 0..<a.lists.length() {
+    if !tu_list_same(a.lists[i], b.lists[i]) { return false }
+  }
+  bus_json_equal(a.head, b.head)
+}
