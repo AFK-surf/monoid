@@ -54,7 +54,7 @@ test "a topic asked ahead says so, and is told shown once as anything else reads
 }
 
 ///|
-test "a topic read ahead and let go of is never shown, one still held then is" {
+test "a topic read ahead and let go of is never shown, nor one another press still reads ahead" {
   let sent : Array[String] = []
   let client = Client::new(fn(s) { sent.push(s) })
   let press = ta_reader(client, "a", true)
@@ -62,14 +62,28 @@ test "a topic read ahead and let go of is never shown, one still held then is" {
   client.release_topic("chat", params=ta_params("a"))
   ta_must(ta_count(sent, "\"unsubscribe\":true") == 1 && ta_count(sent, "\"shown\":true") == 0, "a press that opens nothing leaves nothing: " + sent.join(" "))
 
-  // (a reader that follows what the press asked for, never asking itself)
-  let held = ta_reader(client, "c", true)
-  let sub = match client.peek_topic("chat", params=ta_params("c")) { Some(s) => s, None => panic("read ahead") }
-  let other = signals::watch(fn() { })
-  other.read(fn() { sub.followed() |> ignore }) |> ignore
-  ta_must(ta_count(sent, "\"shown\":true") == 0, "nothing asked for it but the press")
-  held.stop()
+  // (two views' presses of one chat)
+  let one = ta_reader(client, "c", true)
+  let two = ta_reader(client, "c", true)
+  one.stop()
   client.release_topic("chat", params=ta_params("c"))
-  ta_must(ta_count(sent, "\"shown\":true") == 1, "the press let go of and it read still, it shows")
-  other.stop()
+  ta_must(ta_count(sent, "\"shown\":true") == 0 && ta_count(sent, "\"unsubscribe\":true") == 1, "a press holds it still, no page: " + sent.join(" "))
+  // (and a page of it then)
+  let page = ta_reader(client, "c", false)
+  two.stop()
+  client.release_topic("chat", params=ta_params("c"))
+  ta_must(ta_count(sent, "\"shown\":true") == 1 && ta_count(sent, "\"unsubscribe\":true") == 1, "shown once, as its page reads it: " + sent.join(" "))
+  page.stop()
+}
+
+///|
+test "a caller holding no reader shows what was read ahead, once" {
+  let sent : Array[String] = []
+  let client = Client::new(fn(s) { sent.push(s) })
+  let one = ta_params("a")
+  client.reading_ahead(fn() { client.follow_topic("chat", params=one) |> ignore })
+  ta_must(ta_count(sent, "\"shown\":true") == 0, "ahead only")
+  client.follow_topic("chat", params=one) |> ignore
+  client.subscribe("chat", params=one) |> ignore
+  ta_must(ta_count(sent, "\"shown\":true") == 1, "shown once: " + sent.join(" "))
 }

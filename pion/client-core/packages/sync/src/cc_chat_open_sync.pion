@@ -670,6 +670,8 @@ pub fn ClientCore::prepare_chat_open_sync(
     _ => ()
   }
 
+  self.chat_ahead_page_let_go(st, th)
+
   // Branch 2: Cold chat (`!has_span`, or retrying missing cold `summary` after partial fallback, `chat-reconnect.test.ts` `[1]-[4]`).
   if !has_span || (summary_rec.is_none() && slot.retry_attempt > 0 && !slot.cold_done) {
     if summary_rec.is_some() && latest == 0 {

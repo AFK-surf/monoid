@@ -182,6 +182,40 @@ fn cha_frames(id : Int) -> Int {
   n
 }
 
+/// The app in view, or behind.
+fn ChaRig::focus(self : ChaRig, visible : Bool) -> Unit {
+  let v = if visible { "true" } else { "false" }
+  send(self.h, self.sess, "{\"id\":65,\"call\":\"client.focus\",\"params\":{\"visible\":" + v + ",\"focused\":" + v + "}}")
+}
+
+/// The chat's station in reach, or not, as its stream itself says.
+fn ChaRig::link(self : ChaRig, on : Bool) -> Unit {
+  let ev = self.events()
+  if on { ev.link.opened() } else { ev.link.held_for_lock(None) }
+  self.sess.station_online.set(CHA_ST, on)
+  self.sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(CHA_ST, if on { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("offline") }))
+}
+
+/// Entry `json` said by the station's stream.
+fn ChaRig::live(self : ChaRig, id : String, json : String) -> Unit {
+  let _ = self.events().apply_sse_batch([wire::Event::{ id: Some(id), name: "thread", data: "{\"id\":7,\"entries\":[" + json + "]}" }])
+}
+
+/// Subscription 71 shows the chat's latest entry, and the one that comes after it.
+fn ChaRig::shows_latest(self : ChaRig, why : String) -> Unit {
+  let last = self.last[0]
+  cha_must(cha_ends_at(last), why + ": its latest shown: " + cha_view(71))
+  self.last[0] = last + 1
+  self.live("abc.9", cha_entry(last + 1))
+  self.pass(2000)
+  cha_must(cha_ends_at(last + 1), why + ": and what comes after: " + cha_view(71))
+}
+
+fn cha_ends_at(n : Int) -> Bool {
+  let v = cha_view(71)
+  v.contains("\"lastEntry\":" + n.to_string() + ",") && v.contains("msg-" + n.to_string() + "\"")
+}
+
 fn ChaRig::stop(self : ChaRig) -> Unit {
   stop_runtime_session(self.sess)
   set_current_session(None)
@@ -278,17 +312,19 @@ test "a chat read ahead stays so on another slot, and once shown is a page there
 }
 
 test "a chat read ahead whose station goes, comes back or hands it on meanwhile is opened where it is as it shows" {
-  // (its stream opened again)
+  // (out of reach, then its stream opened again)
   let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
   r.sub(71, true)
-  r.sess.core.note_station_link(CHA_ST, sync::ConnectionState::Disconnected("offline"))
+  r.link(false)
   r.pass(500)
-  r.sess.core.note_station_link(CHA_ST, sync::ConnectionState::Connected)
+  cha_must(cha_view(71).contains("\"offline\":true"), "out of reach: " + cha_view(71))
+  r.link(true)
   r.sess.core.retry_open_chats_on_stream_open(CHA_ST)
   r.pass(1000)
   r.quiet("its stream opened again")
   r.shown(71)
   cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), "read once: " + r.gets.join(" "))
+  r.shows_latest("its stream opened again")
   r.stop()
 
   // (handed to another station: that one is asked, the first nothing)
@@ -311,4 +347,101 @@ test "a chat read ahead whose station goes, comes back or hands it on meanwhile 
   g.shown(71)
   g.quiet("its station gone")
   g.stop()
+}
+
+/// A chat read ahead with its station out of reach is cut at what is kept: the link back before it is read again, its
+/// page shows all of it, as one opened then.
+test "a chat read ahead out of reach shows its latest where the link is back just before its page shows" {
+  for hidden in [false, true] {
+    for ahead in [true, false] {
+      let why = (if hidden { "behind" } else { "in view" }) + (if ahead { ", read ahead" } else { ", opened then" })
+      let r = cha_rig(ChaCase::{ name: "", held: 20, last: 45, read: 45, place: 0, rows: 0 })
+      r.focus(true)
+      r.link(false)
+      r.pass(300)
+      if ahead { r.sub(71, true) }
+      if hidden { r.focus(false); r.pass(200) }
+      r.link(true)
+      let _ = drain_and_emit(r.sess)
+      if hidden { r.pass(300) }
+      if ahead { r.shown(71) } else { r.sub(71, false) }
+      r.pass(1500)
+      if hidden { r.focus(true); r.pass(3000) }
+      cha_must(r.entries().length() == 1 && r.entries()[0].contains("after=20"), why + ": read once: " + r.gets.join(" "))
+      r.shows_latest(why)
+      r.stop()
+    }
+  }
+}
+
+test "a chat read ahead out of reach shows its latest where the page's word waits as the link's return is told" {
+  for c in [(20, 45, 0), (100, 120, 12)] {
+    let r = cha_rig(ChaCase::{ name: "", held: c.0, last: c.1, read: c.1, place: 0, rows: c.2 })
+    r.focus(true)
+    // (what else is in view, said before the chat)
+    send(r.h, r.sess, "{\"id\":81,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+    send(r.h, r.sess, "{\"id\":82,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+    r.link(false)
+    r.pass(500)
+    r.sub(71, true)
+    r.link(true)
+    pion_rt_test_set_queued(1L, 0L)
+    let _ = drain_and_emit(r.sess)
+    let left = frame_refreshes_left([r.sess])
+    pion_rt_test_set_queued(0L, 0L)
+    cha_must(left, "the chat waits to be read again")
+    r.shown(71)
+    r.pass(2000)
+    r.shows_latest("kept to " + c.0.to_string())
+    r.stop()
+  }
+}
+
+/// What a chat (`c`) shows once `meanwhile` happened: read ahead before it (`settled`: and read again before its page
+/// shows), its page open before it, or opened only after.
+fn cha_after(c : ChaCase, meanwhile : (ChaRig) -> Unit, how : String, settled : Bool) -> (String, String) {
+  let r = cha_rig(c)
+  if how != "opened after" { r.sub(71, how == "read ahead") }
+  meanwhile(r)
+  if settled { r.pass(500) }
+  if how == "read ahead" { r.shown(71) } else if how == "opened after" { r.sub(71, false) }
+  r.pass(1000)
+  let out = (cha_view(71), r.entries().join(" "))
+  r.stop()
+  out
+}
+
+test "a chat read elsewhere, or a message of it deleted, while it is read ahead shows as one opened then" {
+  let read = fn(r : ChaRig) -> Unit { let _ = r.events().put_threads_listed([rh_json(cha_summary(r.last[0], r.last[0]))]) }
+  let deleted = fn(n : Int) { fn(r : ChaRig) -> Unit {
+    r.last[0] = r.last[0] + 1
+    r.live("abc.1", "{\"n\":" + r.last[0].to_string() + ",\"thread\":7,\"kind\":\"delete\",\"target\":" + n.to_string() + ",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"at\":1700000000000}")
+  } }
+  let c = fn(name : String, read : Int, place : Int, rows : Int) { ChaCase::{ name, held: 160, last: 160, read, place, rows } }
+  let cases = cha_cases()
+  for e in [c("unread by its end", 140, 0, 0), c("unread by its end, weighted", 154, 0, 12), c("last place by its end", 160, 140, 0), c("last place by its end, weighted", 160, 154, 12)] { cases.push(e) }
+  for c in cases {
+    if c.held < c.last { continue }
+    // (one near where it opens)
+    let gone = (if c.place > 0 { c.place } else if c.read < c.last { c.read } else { c.last - 6 }) + 3
+    let shows = fn(view : String, n : Int) { view.contains("msg-" + n.to_string() + "\"") }
+    for settled in [true, false] {
+      let why = c.name + (if settled { "" } else { ", shown at once" })
+      let (view, gets) = cha_after(c, read, "read ahead", settled)
+      let (view0, gets0) = cha_after(c, read, "opened after", settled)
+      cha_must(view == view0 && gets == gets0, why + ", read elsewhere: " + gets + " | " + gets0 + " | " + cha_apart(view, view0))
+
+      cha_must(shows(cha_after(c, fn(_) { () }, "opened after", settled).0, gone), why + ": the message shows")
+      let (view, gets) = cha_after(c, deleted(gone), "read ahead", settled)
+      // (shown at once, its window has grown by it as an open page's does)
+      let (view0, gets0) = cha_after(c, deleted(gone), if settled { "opened after" } else { "open" }, settled)
+      // (a window that ends before the entry that deletes it shows it still, however it is opened)
+      let to_end = !view.contains("\"newer\":true")
+      cha_must(to_end || c.name.index_of("end") < 0 && c.name.index_of("caught up") < 0, why + ": reaches its end")
+      cha_must(shows(view, gone) == !to_end && shows(view, gone + 1), why + ": the one deleted gone: " + view)
+      // (from its messages on: the station counts the entry that deletes as unread, and an open page asked it before)
+      let said = fn(v : String) { v.slice(v.index_of("\"messages\":"), v.length()) }
+      cha_must(said(view) == said(view0) && gets == gets0, why + ", one deleted: " + gets + " | " + gets0 + " | " + cha_apart(view, view0))
+    }
+  }
 }

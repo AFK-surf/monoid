@@ -56,3 +56,10 @@ fn ClientCore::chat_page_opened(self : ClientCore, st : String, th : Int, page :
   }
   self.chat_pages.set(key, page)
 }
+
+/// As chat `th` of `st` opens at its end: the page read ahead let go of where it stops short of that end or stands at a
+/// place (its station out of reach then, its unread read elsewhere since), so it is made again of what is kept now.
+fn ClientCore::chat_ahead_page_let_go(self : ClientCore, st : String, th : Int) -> Unit {
+  guard self.chat_pages.get(chat_page_key(st, th)) is Some(p) && p.only_ahead && (p.last.is_some() || p.at.is_some()) else { return }
+  if !self.chat_only_ahead(st, th) { self.chat_page_let_go(st, th) }
+}
