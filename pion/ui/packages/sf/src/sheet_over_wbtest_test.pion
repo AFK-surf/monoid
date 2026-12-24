@@ -369,3 +369,49 @@ test "only the sheet with a focused input lifts and changes its bottom corners w
     set_comma_look(false)
   }
 }
+
+///|
+/// The foot of the floating sheet drawn now (as wide as a phone's, not touching its sides).
+fn floating_sheet_foot(t : ui::Tester, comma : Bool) -> Double {
+  for d in t.drawn_instances() {
+    if (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 {
+      return d[1] + d[3]
+    }
+  }
+  panic("missing floating sheet")
+}
+
+///|
+// (the keyboard's height and the window's stay as they are from before the sheet is made to its end, so nothing but the
+// focus coming into the sheet can lift it: what follows the focus is its own subscription, made as the app runs)
+test "a sheet made while the keyboard is up lifts over it as the focus comes to its input, the keyboard no taller" {
+  let inset = 240.0
+  for comma in [false, true] {
+    let field = ui::Field::new()
+    let t = presenting_tester(phone, comma=comma, display_corner=64.0, fn(_) {
+      panel_nodes("回复", from=.Unanchored, fn(v, close) {
+        input_node(v, field, placeholder="写点什么") |> ignore
+        lines_body(3)(v, close)
+      })
+    })
+    t.set_ime_inset(inset)
+    t.resize(phone.1, phone.2 - inset)
+    t.run_for(ui::move_most_ms)
+    // (twice: each opening makes the sheet's nodes anew)
+    for round in 0..<2 {
+      open_it(t)
+      t.run_for(ui::move_most_ms)
+      let rest = floating_sheet_foot(t, comma)
+      if field.focused() || rest <= phone.2 - inset { panic("comma \{comma}, opening \{round}: the sheet must open unfocused, its foot under the keyboard: \{rest}") }
+      field.focus()
+      t.run_for(ui::move_most_ms)
+      let lifted = floating_sheet_foot(t, comma)
+      if !field.focused() { panic("comma \{comma}, opening \{round}: the input did not take the focus") }
+      if lifted > phone.2 - inset { panic("comma \{comma}, opening \{round}: focused, the sheet's foot stayed at \{lifted}, under the keyboard's top \{phone.2 - inset}") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+      if presenting() { panic("comma \{comma}, opening \{round}: the sheet did not close") }
+    }
+    set_comma_look(false)
+  }
+}
