@@ -454,6 +454,7 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     let steered_b2 = tgb1_retry.take_steer(w, timeout_ms=2000L).unwrap_or("")
     rig_assert(steered_b2.contains("msg b2 queued"), "fb44-g deferred deliver_pending steered queued msg into resumed B turn: " + steered_b2)
     tgb1_retry.mark_written()
+    tgb1_retry.mark_read()
     let _ = rig_g.mcp_ok(tgb1_retry.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("b1+b2 ok"))]))
     tgb1_retry.complete()
     rig_g.wait_idle(ka_g)

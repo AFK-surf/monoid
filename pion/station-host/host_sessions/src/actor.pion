@@ -2009,7 +2009,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(true) => remoting.notified=true
                 Ok(false) => ()
               }
-              Some(Read(key,turn)) => if handle_turn_read(db,owner,key,turn) { remoting.notified=true }
+              Some(Read(key,turn)) => match handle_turn_read(db,owner,key,turn,at_ms=clock_now_ms(w)) {
+                Err(err) => io_eprintln(w,err.message)
+                Ok(true) => remoting.notified=true
+                Ok(false) => ()
+              }
               Some(SteerRejected(key,turn)) => {
                 io_eprintln(w, "WARN Vibe rejected mid-turn delivery. Queued messages will wait for the next turn.")
                 handle_turn_steer_rejected(owner,key,turn)

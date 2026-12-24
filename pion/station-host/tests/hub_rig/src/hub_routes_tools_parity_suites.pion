@@ -423,6 +423,7 @@ fn suite_hub_tools_cards_notice_auth_live(w : World) -> Unit {
       rig_assert(rig.send_message(atid, "为什么需要？").status == 200, "person asks why")
       let steer = match at1.take_steer(w) { Some(x) => x; None => panic("expected steer for " + field_name) }
       at1.mark_written()
+      at1.mark_read()
       rig_assert(steer.contains("为什么需要？"), "steer has person question: " + steer)
       rig_assert(!steer.contains("no longer pending") && !steer.contains(forbidden_action), "auth card not closed in steer: " + steer)
       // Verify the authorization card is still pending via GET /threads/:id/entries and GET /chats.

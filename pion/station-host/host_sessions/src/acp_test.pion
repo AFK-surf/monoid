@@ -117,9 +117,10 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   steered.mark_unread_deliveries([mark])
   owner.active.set("s-decl", steered)
   debug_assert(handle_turn_written(db, owner, "s-decl", "t2", 3100L) is Ok(false))
-  debug_assert(steered.pending.is_none() && steered.has_unread_in(1L))
+  debug_assert(steered.pending.is_some() && steered.has_steer_written() && steered.has_unread_in(1L))
   let _ = db.run("UPDATE turns SET declared='need_human' WHERE id='t2'", [])
-  let _ = handle_turn_read(db, owner, "s-decl", "t2")
+  debug_assert(handle_turn_read(db, owner, "s-decl", "t2", at_ms=3100L) is Ok(false))
+  debug_assert(steered.pending.is_none() && !steered.has_steer_written() && !steered.unread)
   let r2_mid = match db.first("SELECT declared FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2") }
   debug_assert(text_column(r2_mid, "declared") == "", "handle_turn_read cleared stale declared state")
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t2", Some(stall_msg), dir, 4000L, 4000L, fail_kind=TurnFailKind::Other)

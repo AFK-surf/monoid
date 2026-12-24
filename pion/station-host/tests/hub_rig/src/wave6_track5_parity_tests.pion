@@ -214,6 +214,7 @@ fn suite_wave6_agent_start_errors_steer(w : World) -> Unit {
     }
     rig_assert(steered.contains("steered follow-up"), "steer payload carried message: " + steered)
     t1.mark_written()
+    t1.mark_read()
 
     let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("steered ok"))]))
     t1.complete()

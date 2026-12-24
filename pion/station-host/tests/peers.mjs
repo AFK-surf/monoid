@@ -486,7 +486,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await postParent("Hold this turn");
     await until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes("Hold this turn"))));
     await postParent("Mark the parent as already steered");
-    await until(() => assert.ok(row(alpha, "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=? AND e.text=?", parent, "Mark the parent as already steered").delivered_at));
+    await until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes("Mark the parent as already steered"))));
+    assert.equal(row(alpha, "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=? AND e.text=?", parent, "Mark the parent as already steered").delivered_at, null);
     await postParent("Batch visible message one");
     await postParent("Batch visible message two");
     await call("session_send", { to: parentLink, text: "Batch letter" }, child.token, beta);

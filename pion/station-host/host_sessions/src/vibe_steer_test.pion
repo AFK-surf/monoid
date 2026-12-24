@@ -523,7 +523,14 @@ test "vibe_steer: handover preserves vibePendingReads FIFO, prevents old Read cl
   match restored_pending { Some(pi) if pi.deliveries.length() > 0 => run_new.mark_unread_deliveries(pi.deliveries); _ => () }
   owner_new.active.set("s-vibe-ab", run_new)
   debug_assert(run_new.has_unread_in(1L), "successor must preserve unread_threads for has_unread_in")
-  debug_assert(handle_turn_written(db_ho, owner_new, "s-vibe-ab", "t-ab", 2500L).is_ok(), "handle_turn_written for A succeeds")
+  debug_assert(handle_turn_written(db_ho, owner_new, "s-vibe-ab", "t-ab", 2500L) is Ok(false), "handle_turn_written for A waits for Read")
+  debug_assert(run_new.pending.is_some() && run_new.has_steer_written() && run_new.has_unread_in(1L), "A waits for paired Read after Written")
+  let a_before_read = match db_ho.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=301 AND session='s-vibe-ab'", []) {
+    Ok(Some(r)) => matches_null(sql_db::row_val(r, "delivered_at"))
+    _ => false
+  }
+  debug_assert(a_before_read, "A (n=301) must remain undelivered before paired Read")
+  debug_assert(handle_turn_read(db_ho, owner_new, "s-vibe-ab", "t-ab", at_ms=2500L) is Ok(false), "paired Read for A commits A")
   let a_deliv = match db_ho.first("SELECT delivered_at FROM deliveries WHERE thread=1 AND n=301 AND session='s-vibe-ab'", []) {
     Ok(Some(r)) => !matches_null(sql_db::row_val(r, "delivered_at"))
     _ => false
