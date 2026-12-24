@@ -445,6 +445,8 @@ button { font: inherit; color: inherit; }
   text-align: center;
   outline: none;
 }
+/* (a browser that knows no dialog shows it as text) */
+.ask:not([open]) { display: none; }
 .ask[open] { animation: fadeUp 0.24s var(--ease-out); }
 .ask::backdrop { background: rgba(9, 9, 11, 0.56); }
 .ask h2 { margin: 0; font-size: 22px; line-height: 1.35; font-weight: 600; letter-spacing: -0.02em; }

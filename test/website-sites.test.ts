@@ -85,6 +85,8 @@ test("still.fail and youdid.wtf build the classic single-page site with real app
         const release = /\/releases\/latest\/.*$/.exec(href!)?.[0];
         assert.ok(tag.includes(`data-monoid="${release ? `https://app.monoid.build${release}` : next}"`), `${site}: ${tag}`);
       }
+      // The Android code opens /#android: with no script it lands on this link.
+      assert.match(html, /<a\b[^>]*id="android"[^>]*\/releases\/latest\/android/);
       assert.match(html, /<button[^>]*terminal-copy[^>]*data-monoid="https:\/\/monoid\.(build|zone)\/"/);
       const statusUrl = site === "still.fail" ? "/status" : "https://still.fail/status";
       assert.match(html, new RegExp(`href="${statusUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}">状态</a>`));

@@ -79,8 +79,10 @@
   const askStay = askBox.querySelector('[data-ask="stay"]');
   const site = askStay.textContent.replace("继续用", "").trim();
 
-  /** Asks: `monoid` where someone new goes, `verb` what is done, going on with this site's `href` or `act`. */
+  /** Asks: `monoid` where someone new goes, `verb` what is done, going on with this site's `href` or `act`.
+      False where the browser has no dialog to ask in: what was pressed goes on as it is. */
   function ask(monoid, verb, href, act) {
+    if (!askBox.showModal) return false;
     askGo.href = monoid;
     askGo.textContent = verb === "下载" ? "下载 monoid" : "前往 monoid";
     askStay.href = href;
@@ -92,6 +94,7 @@
     askBox.showModal();
     // (the card, not its first button: a ring on 关闭 where no press opened it)
     askBox.focus();
+    return true;
   }
   askGo.addEventListener("click", () => askBox.close());
   // (outside the card: its backdrop)
@@ -99,10 +102,13 @@
 
   const askLink = (a) => ask(a.dataset.monoid, a.href.includes("/releases/") ? "下载" : "用", a.href);
   for (const a of document.querySelectorAll("a[data-monoid]")) {
-    a.addEventListener("click", (e) => { e.preventDefault(); askLink(a); });
+    const press = (e) => { if (askLink(a)) e.preventDefault(); };
+    a.addEventListener("click", press);
+    // (the middle button, which opens a tab, sends no click)
+    a.addEventListener("auxclick", (e) => { if (e.button === 1) press(e); });
   }
-  // (the Android code opens this page so, on the phone)
-  if (location.hash === "#android") askLink(document.querySelector("a.for-android"));
+  // (the Android code opens this page so, on the phone: with no question to ask, at that link)
+  if (location.hash === "#android") askLink(document.getElementById("android"));
 
   // ---- Terminal: a tab for each system's shell (Windows' first on Windows), and its command copied ----
   const osTabs = [...document.querySelectorAll(".terminal-tab")];
@@ -128,7 +134,7 @@
   if (copyBtn) {
     const copyLabel = copyBtn.querySelector(".terminal-copy-label") || copyBtn;
     let timer = 0;
-    copyBtn.addEventListener("click", () => ask(copyBtn.dataset.monoid, "复制", "#install", () => {
+    const copy = () => {
       const text = document.querySelector(".terminal-cmd[data-os]:not([hidden])")?.dataset.cmd || "";
       const done = () => {
         copyLabel.textContent = "已复制";
@@ -141,7 +147,8 @@
         fallbackCopy(text);
         done();
       }
-    }));
+    };
+    copyBtn.addEventListener("click", () => { if (!ask(copyBtn.dataset.monoid, "复制", "#install", copy)) copy(); });
   }
 
   function fallbackCopy(text) {
