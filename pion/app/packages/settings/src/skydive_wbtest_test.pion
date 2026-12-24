@@ -1075,3 +1075,34 @@ test "skydive listening phase is running, submits via send_text, and stop clears
   }
   reset()
 }
+
+test "skydive asks again for a refused token once its station is up, without starting a session" {
+  reset()
+  let asked : Array[String] = []
+  let cleared = [0]
+  skydive_set_now_ms(fn() { 1000L })
+  skydive_set_profile_lease_requester(fn(station, id, _label, force) { asked.push(station + "#" + id + "#" + force.to_string()) })
+  skydive_set_actions(SkydiveUiActions::{ ..skydive_noop_actions(), auth_clear_lease: fn() { cleared[0] += 1 } })
+  let failed = SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile", auth_status: "error", auth_error: "Studio-Mac offline",
+    auth_profile_station: "ws2/mac2", auth_profile_id: "cx",
+  }
+  let stations = fn(online : Bool) -> Option[codec::Json] {
+    match codec::parse_json("[{\"station\":\"ws2/mac2\",\"online\":" + online.to_string() + "}]") { Ok(v) => Some(v); Err(_) => None }
+  }
+  if skydive_lease_due(stations(false), failed) || skydive_lease_due(None, failed) || !skydive_lease_due(stations(true), failed) {
+    panic("due only once the station is up")
+  }
+  if skydive_lease_due(stations(true), SkydiveUiState::{ ..failed, auth_status: "signed_in" }) {
+    panic("nothing is due where no token was refused")
+  }
+  skydive_set_state(SkydiveUiState::{ ..failed, phase: "listening" })
+  skydive_lease_again()
+  if asked.length() != 0 || cleared[0] != 0 { panic("a running session is left alone") }
+  skydive_set_state(failed)
+  skydive_lease_again()
+  if asked != ["ws2/mac2#cx#false"] { panic("asked " + asked.join(",")) }
+  if cleared[0] != 1 { panic("a session waiting for the refused token must be let go of") }
+  reset()
+}
