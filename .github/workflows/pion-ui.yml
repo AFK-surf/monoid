@@ -5056,13 +5056,17 @@ jobs:
         timeout-minutes: 1
 
       # Share preview.yml's warm app-linux-x64 .deb cache and unpack in the background on exact
-      # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
+      # cache hits so dpkg overlaps with cache restores, toolchain setup, and Android gates.
+      # unpack-only skips postinst/triggers (fc-cache, update-mime-database, glib-compile-schemas,
+      # gio-querymodules, gdk-pixbuf-query-loaders) and runs ldconfig instead: stillfail_host,
+      # sffilm, and link-stillfail.sh only compile/link headers + .so libs and run non-GUI tests.
       - name: Install Linux host headers (GTK4/libsoup/epoxy)
         uses: ./.github/actions/apt
         with:
           name: app-linux-x64
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
           background: 'true'
+          unpack-only: 'true'
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -5283,6 +5287,7 @@ jobs:
             cat "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
             exit "$APT_RC"
           fi
+          grep '^apt:' "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
           # Build stillfail_host staticlib first to warm the shared Linux CAS, verify its symbols,
           # then run sffilm (zero downstream deps) in parallel with stillfail_host tests + Linux link +
           # terminal check + prebuilt-verify (passing STILLFAIL_UI_LIB to avoid re-archiving the 241 MB .a).
