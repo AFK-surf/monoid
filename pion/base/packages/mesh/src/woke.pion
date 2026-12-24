@@ -136,12 +136,14 @@ fn Mesh::wake_dial(self : Mesh, wake : Bool) -> Bool {
 }
 
 /// The endpoint told the network may have changed, and each pinned endpoint with it (`#notifyNetworkChange`); with
-/// `target`, only those the target's links go by. A pinned endpoint still binding is told once bound, the wakes
-/// meanwhile folded into one telling.
+/// `target`, only those the target's links go by, and the shared main endpoint is left alone when another station has a
+/// usable open link on it so a single-station wake does not interrupt healthy stations. A pinned endpoint still binding
+/// is told once bound, the wakes meanwhile folded into one telling.
 fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false, target : String = "") -> Unit {
-  self.window.changes += 1
-  if reconnect { self.window.reconnects += 1 }
-  self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", self.endpoint), ("reconnectRelays", base_codec::json_bool(reconnect))]))
+  let skip_main = target.length() > 0 && self.has_other_main_open(target)
+  if !skip_main {
+    self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", self.endpoint), ("reconnectRelays", base_codec::json_bool(reconnect))]))
+  }
   let wanted : Option[Map[String, Bool]] = if target.length() > 0 { Some(self.pins_of(target)) } else { None }
   let mut told = 0
   for way in self.pinned.keys() {
@@ -179,7 +181,13 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
       }
     }
   }
-  self.record_dht(0)
+  if !skip_main || told > 0 {
+    self.window.changes += 1
+    if reconnect { self.window.reconnects += 1 }
+  }
+  if !skip_main {
+    self.record_dht(0)
+  }
   let pinned_told = told
   self.record("conn network-change", fn() -> String {
     let mut open = 0
@@ -190,7 +198,7 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
         if self.live[i].pin.is_none() { main += 1 }
       }
     }
-    "told the main endpoint (" +
+    (if skip_main { "kept the main endpoint (" } else { "told the main endpoint (" }) +
     why +
     (if reconnect { ", reconnect relays" } else { "" }) +
     "), " +

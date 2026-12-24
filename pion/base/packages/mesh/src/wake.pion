@@ -477,6 +477,42 @@ fn Mesh::any_main_open(self : Mesh) -> Bool {
   false
 }
 
+/// Whether a usable link belonging to any place other than `target` is open on the main endpoint itself.
+fn Mesh::has_other_main_open(self : Mesh, target : String) -> Bool {
+  let on_main = fn(link : Link) -> Bool { link.usable() && link.pin.is_none() && base_codec::json_eq(link.endpoint, self.endpoint) }
+  let slash = target.index_of("/")
+  let target_place = if slash >= 0 {
+    Place::{ link_scope: target.slice(0, slash), peer: target.slice(slash + 1, target.length()) }
+  } else {
+    Place::{ link_scope: "", peer: target }
+  }
+  let target_mk = target_place.map_key()
+  for key in self.links.keys() {
+    match self.links.get(key) {
+      Some(op) => {
+        if op.place.key() == target { continue }
+        match op.result {
+          Some(Opened::Open(link)) => if on_main(link) { return true }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  for key in self.ways_of.keys() {
+    if key == target_mk { continue }
+    match self.ways_of.get(key) {
+      Some(ws) => {
+        for w in ws.all {
+          if on_main(w.link) { return true }
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
 /// The main endpoint marked stuck by a dial on `endpoint` begun at wake `wake_gen` that timed out before connecting
 /// (`#markStuck`): only while that endpoint is still the main one, no wake came since, and no link is open on it, one
 /// open telling a single station's timeout apart from the endpoint's.

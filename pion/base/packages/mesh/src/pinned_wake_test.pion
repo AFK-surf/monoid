@@ -288,3 +288,39 @@ test "pinned wake: a pinned endpoint left unused after its dial failed is closed
   pw_must(pw_pinned_ep(client, sim_r2) != old, "on an endpoint bound anew")
   pw_close(net, client, server)
 }
+
+test "pinned wake: a targeted wake leaves the shared main endpoint alone while another station is open on it" {
+  let net = SimNet::new()
+  let (client, server, tap) = pw_pair(net)
+  let peer = server.device_id()
+  // ws a pinned to r2; ws b healthy on the shared main endpoint
+  let a = pw_must_link(net, client, peer, "a", at_scope="a", off=Some([direct_name, sim_r1]))
+  let b = pw_must_link(net, client, peer, "b", at_scope="b")
+  pw_must(a.pin == Some(sim_r2), "a pinned to r2")
+  pw_must(b.pin.is_none(), "b open on the main endpoint")
+  let main = pw_ep(client.endpoint)
+  let r2 = pw_pinned_ep(client, sim_r2)
+  net.rt.advance(tick_ms * 2 + 200)
+
+  // Targeted retry for a must not reconnect relays on the shared main endpoint while b is healthy on it.
+  let aimed = tap.changes.length()
+  client.wake(retry=true, target="a/" + peer)
+  pw_must(pw_told(tap, aimed, main) == 0, "main endpoint untouched while another station is open on it: " + str_join(tap.changes, ", "))
+  pw_must(pw_count(tap, aimed, r2, true) == 1, "target's pinned endpoint still told: " + str_join(tap.changes, ", "))
+  net.rt.advance(probe_ms + connect_timeout_ms)
+
+  // A targeted retry for b (the only link on the main endpoint) still tells the main endpoint.
+  let only_b = tap.changes.length()
+  client.wake(retry=true, target="b/" + peer)
+  pw_must(pw_count(tap, only_b, main, true) == 1, "main endpoint told when target is the only open link on it: " + str_join(tap.changes, ", "))
+  pw_must(pw_told(tap, only_b, r2) == 0, "other station's pinned endpoint untouched: " + str_join(tap.changes, ", "))
+  net.rt.advance(probe_ms + connect_timeout_ms)
+
+  // A global wake still tells both the main endpoint and pinned endpoints.
+  let whole = tap.changes.length()
+  client.wake(retry=true)
+  pw_must(pw_count(tap, whole, main, true) == 1, "global wake still tells main endpoint")
+  pw_must(pw_count(tap, whole, r2, true) == 1, "global wake still tells pinned endpoint")
+  net.rt.advance(probe_ms + connect_timeout_ms)
+  pw_close(net, client, server)
+}
