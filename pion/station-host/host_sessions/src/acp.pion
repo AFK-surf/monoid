@@ -173,7 +173,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       if p.warm.current_model != "" { run.model = p.warm.current_model }
     }
   }
-  let said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
+  let mut said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
   let state = p.state
   let kept = p.kept
   let init = [("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))]))]
@@ -229,6 +229,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   let pending_interjects : Map[String, Int] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
   let agy_queued_steers : Array[String] = []
+  // (each written into this turn: said again where the turn is, in a new conversation)
+  let agy_steered : Array[String] = []
   let agy_pending_read : Array[Bool] = [false]
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
@@ -261,7 +263,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     }
     if asked_stop < 0L && o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok || spec.runtime is Vibe) {
       if spec.runtime is Agy {
-        agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read)?
+        agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read, agy_steered)?
       } else {
         match input.inbox.receive() {
           Some(raw) => {
@@ -524,8 +526,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           continue
         }
         let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
-        // (a conversation its CLI loads and yet has no trajectory of, agy.ts `noteLost`: the same words again in a new one)
-        if spec.runtime is Agy && o.stage == 4 && said != "" && !o.retried && agy_queued_steers.length() == 0 && station_common::ascii_lower(refused).contains("trajectory not found") {
+        // (a conversation its CLI loads and yet has no trajectory of, agy.ts `noteLost`: the same words again in a new one,
+        // with every message its turn was given since; not for a turn that said its state, actor_run_turn.pion)
+        if spec.runtime is Agy && o.stage == 4 && said != "" && !o.retried && agy_trajectory_lost(refused) && !turn_declared_on_disk(input.data,input.turn) {
+          for t in agy_steered { said = said + "\n\n" + t }
+          agy_steered.clear()
+          kept.session.turn.steering.clear()
           p.session = ""
           p.owner = ""
           p.opening = true

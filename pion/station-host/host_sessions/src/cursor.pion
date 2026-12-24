@@ -74,7 +74,8 @@ fn run_cursor_bridge_turn(
 ) -> Result[Unit, String] {
   let initial_text = bridge_prompt_text(prompt)?
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
-    cursor_exchange_on(BridgeProcess::new(child_io(w, child, 50, stop), false), spec, initial_text, false, stop, input, label, fail_kind=fail_kind)
+    let p = BridgeProcess::new(child_io(w, child, 50, stop), false)
+    bridge_ended(p, cursor_exchange_on(p, spec, initial_text, false, stop, input, label, fail_kind=fail_kind))
   })
 }
 

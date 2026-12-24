@@ -487,8 +487,9 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let lease = match planned {
     Some(sp) => warm_runner_lease_for(w, owner.data, sp, profile, home, true, said)
-    None => None
+    None => if claude_tui_runner(runners, id) { claude_left_lease(w, owner, runners, id, profile, text_column(row, "ws"), said) } else { None }
   }
+  let expires = match (kind, lease) { (station_drivers::RuntimeKind::Claude, Some(l)) => l.expires_at_ms; _ => None }
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease }
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
@@ -560,7 +561,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       Some(spec) => {
         warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
       }
-      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said))
+      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~))
     }
     match agent { Ok(a) => tell_background(a, input, turn); Err(_) => () }
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]

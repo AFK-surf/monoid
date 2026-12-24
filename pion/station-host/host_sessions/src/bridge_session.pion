@@ -32,6 +32,14 @@ fn bridge_open_failed(spec : station_drivers::DriverLaunchSpec, input : RunnerIn
 
 fn bridge_session_lost(error : String) -> Bool { error.starts_with(BRIDGE_SESSION_LOST) }
 
+// Whether the prompt of `p`'s turn was written: its agent may have begun on it, so it is given to no other process.
+fn BridgeProcess::prompted(self : BridgeProcess) -> Bool { self.opened && !self.opening }
+
+// How a turn on `p` ended, its failure marked as its conversation's only while its prompt was not written.
+fn bridge_ended(p : BridgeProcess, result : Result[Unit, String]) -> Result[Unit, String] {
+  match result { Err(e) if p.prompted() => Err(bridge_open_said(e)); r => r }
+}
+
 fn bridge_open_said(error : String) -> String {
   if bridge_session_lost(error) { error.slice(BRIDGE_SESSION_LOST.length(), error.length()) } else { error }
 }

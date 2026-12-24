@@ -1,0 +1,24 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+// What this station says of a Claude Code it leaves running, as the Node station takes it up (claude.ts `handedOver`).
+// station/test/claude.test.ts reads the two texts below from this file and goes on with a process so said.
+
+let CLS_PRINT : String =
+#|{"runtime":"claude","id":"11111111-1111-4111-8111-111111111111","runner":"claude-r","turn":{"busy":false,"aborting":false,"authFailure":null,"tasks":{},"compacting":false},"machineExpires":null,"live":null}
+
+let CLS_TERMINAL : String =
+#|{"runtime":"claude","id":"11111111-1111-4111-8111-111111111111","runner":"claude-r","turn":{"busy":false,"aborting":false,"authFailure":null,"tasks":{},"compacting":false},"machineExpires":4102444800000,"live":null}
+
+test "claude tui: a Claude left running is said to run out only in a terminal, and then when it does" (w : World) {
+  station_sys::set_world(w)
+  let left = fn(expires : Option[Int64]) -> String {
+    let io = bs_io([], fn(_ : String) -> Array[String] { [] })
+    let agent = claude_agent(w, io, Some("tok-1"), true, "11111111-1111-4111-8111-111111111111", profile_id="cc", runner="claude-r", expires~)
+    (agent.close)(true)
+  }
+  debug_assert(left(None) == CLS_PRINT, "print mode, its token renewed as it runs: " + left(None))
+  debug_assert(left(Some(4102444800000L)) == CLS_TERMINAL, "in a terminal: " + left(Some(4102444800000L)))
+}

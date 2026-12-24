@@ -1,0 +1,75 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// An agent that lost the station's tools goes on in a process of its own (actor_run_turn.pion `resolve_lost`): asked in
+// the one it had, it would reach nobody again.
+
+// An ACP agent that keeps every line it is written in `in` and ends each prompt's turn.
+fn tlp_acp(dir : String) -> String {
+  let say = fn(result : String) -> String { "printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":" + result + "}\\n' \"$id\"" }
+  "echo $$ >> '" + dir + "/pids'\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + dir + "/in'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) " + say("{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"hermes\",\"version\":\"0.21.7\"}}") + " ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*) " + say("{\"stopReason\":\"end_turn\"}") + " ;;\n" +
+  "    *'\"method\":\"session/'*) " + say("{\"sessionId\":\"hermes-s1\"}") + " ;;\n" +
+  "  esac\n" +
+  "done\n"
+}
+
+test "tools lost: the agent is asked again in a new process, unless the one it has reached the station since" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let key = "print"
+  for kind in [station_drivers::RuntimeKind::Claude, station_drivers::RuntimeKind::Hermes] {
+    for again in [false, true] {
+      let rt = station_drivers::runtime_kind_to_str(kind)
+      let name = rt + (if again { "-again" } else { "" })
+      let (dir, engine, db) = ctm_setup(w, "lost-process-" + name, 0L)
+      if !(kind is Claude) {
+        let cfg = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config") }
+        debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.replace("\"runtime\":\"claude\"", "\"runtime\":\"" + rt + "\"").to_bytes()), "config")
+        debug_assert(db.exec("UPDATE sessions SET runtime='" + rt + "',model=NULL WHERE key='print'").is_ok(), "runtime")
+      }
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let launched : Channel[String] = Channel::new(8)
+      let owner = TurnOwner::{ ..mbw_make_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+      let spec = if kind is Claude { bgw_spec(dir, "claude-opus-5-5") } else { station_drivers::DriverLaunchSpec::{ ..acp_live_spec(kind, dir, None), args: ["-c", tlp_acp(dir)] } }
+      let row = ctm_row(db, key)
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, launched)
+        let give = fn(id : String, said : String) -> Unit {
+          let turn = bgw_turn(owner, key, id, said)
+          let first = if kind is Claude { turn } else { WarmTurn::{ ..turn, input: RunnerInput::{ ..turn.input, resume: "", profile_home: dir } } }
+          match warm_start(w, s, owner, row, bin, spec, false, first) { Err(e) => panic(e); Ok(_) => () }
+          bgw_pump(owner, owner.box, false)
+        }
+        r2_seed_turn(db, key, "t-1", "cc", "message", 1L)
+        let run = r2_make_run("cc", "t-1", [])
+        run.thread_id = 2L
+        owner.active.set(key, run)
+        mcp_note_method_heard(owner, key, "tools/list")
+        give("t-1", "begin")
+        heard_tools_lost(owner, key, "t-1", "fetch failed: connect ECONNREFUSED 127.0.0.1:4750")
+        if again { mcp_note_method_heard(owner, key, "tools/call") }
+        let _ = owner.active.remove(key)
+        let _ = nudge_undeclared(w, s, engine, db, owner, key, run)
+        let asked = bpr_launched(launched).join("\n")
+        debug_assert(asked != "" && asked.contains(station_drivers::TOOLS_LOST.slice(0, 40)) == !again, name + " asked: " + asked)
+        // (as the station's own start of that turn gives it)
+        give("t-2", "asked again")
+        let pids = bgw_file(dir, "pids")
+        debug_assert(pids.length() == (if again { 1 } else { 2 }) && bgw_file(dir, "in").join("").contains("asked again"), name + " processes: " + pids.join(","))
+        launches.close()
+        bgw_end(owner, key)
+      })
+      engine.close()
+    }
+  }
+}

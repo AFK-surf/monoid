@@ -136,9 +136,14 @@ test "bridges: a conversation that is gone goes on in a new one, its agent told 
   }
 }
 
+// The line a runtime ends a turn by that failed with `why`.
+fn bs_failed(kind : station_drivers::RuntimeKind, why : String) -> String {
+  if kind is Dsh { "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":{\"kind\":\"error\",\"error\":{\"message\":\"" + why + "\"}}}}" } else { "{\"ev\":\"end\",\"status\":\"error\",\"error\":{\"message\":\"" + why + "\"}}" }
+}
+
 // A session's turn on processes started one after another, the first refusing its opening with `refused`: what each was
 // opened with, what the last was prompted, how the turn ended.
-fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ : Bool = false) -> (Array[String], String, Result[Unit, String]) {
+fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ : Bool = false, ended_by~ : String = "") -> (Array[String], String, Result[Unit, String]) {
   let opened : Array[String] = []
   let prompted : Array[String] = [""]
   let input = RunnerInput::{ ..warm_input("s-old"), compact }
@@ -152,8 +157,8 @@ fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ :
       let nth = opened.length()
       let io = bs_io([], fn(line : String) -> Array[String] {
         match bs_op(line) {
-          "open" | "get_state" => if nth == 1 { ["{\"id\":\"open\",\"error\":\"" + refused + "\"}"] } else { [bs_open(kind, "s-new")] }
-          "prompt" => { prompted[0] = line; [bs_end(kind)] }
+          "open" | "get_state" => if nth == 1 && refused != "" { ["{\"id\":\"open\",\"error\":\"" + refused + "\"}"] } else { [bs_open(kind, if nth == 1 { "s-old" } else { "s-new" })] }
+          "prompt" => { prompted[0] = prompted[0] + line; [if ended_by == "" { bs_end(kind) } else { bs_failed(kind, ended_by) }] }
           _ => []
         }
       })
@@ -176,7 +181,7 @@ fn bs_agent(kind : station_drivers::RuntimeKind, io : AgentIo, spec : station_dr
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit, String] {
       if kind is Dsh { dsh_exchange(p, spec, t.prompt, t.input.stop, t.input, fail_kind=fk) } else { bridge_exchange(p, spec, t.prompt, t.input.stop, t.input, fail_kind=fk) }
     },
-    leavable: fn() -> Bool { p.opened && !p.opening },
+    leavable: fn() -> Bool { p.prompted() },
     close: fn(_ : Bool) -> String { "" },
     outlived: None, sign_in_expired: None, credential_lease: None,
   }
@@ -203,6 +208,29 @@ test "bridges: an opening that failed for the sign-in or the network keeps the c
   }
 }
 
+test "bridges: a message its agent was given is given to no other process, whatever its turn failed with" (w : World) {
+  station_sys::set_world(w)
+  let why = BRIDGE_SESSION_LOST + "the run is gone"
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot, station_drivers::RuntimeKind::Dsh] {
+    let (opened, prompt, ended) = bs_reopened(kind, "", ended_by=why)
+    debug_assert(opened.length() == 1 && prompt.split("carry on").length() == 2, bs_name(kind) + " given again: " + prompt)
+    debug_assert(ended.is_err(), bs_name(kind) + " failed")
+  }
+  // (the same of a turn on a process of its own)
+  if station_sys::os_name() == "win32" { return }
+  for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Dsh] {
+    let dir = rl_temp_dir("bridge-given-once")
+    let script = "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '" + dir + "/in'\n  case \"$line\" in\n    *'\"op\":\"open\"'*) echo '" + bs_open(kind, "s-old") + "' ;;\n    *carry*) echo '" + bs_failed(kind, why) + "' ;;\n  esac\ndone\n"
+    let spec = station_drivers::DriverLaunchSpec::{ ..bs_spec(kind, "s-old"), program: "/bin/sh", args: ["-c", script], cwd: dir }
+    let input = warm_input("s-old")
+    let ran = run_bridge_runtime(w, spec, user_line("carry on"), input.stop, input)
+    let given = bgw_file(dir, "in").join("\n")
+    debug_assert(given.split("carry on").length() == 2, bs_name(kind) + " given again: " + given)
+    debug_assert(match ran { Err((_, e)) => e.contains("the run is gone"); Ok(_) => false }, bs_name(kind) + " says why")
+    rl_rm_tree(dir)
+  }
+}
+
 test "bridges: Copilot is asked to compact its own conversation, and refuses one that is gone" (w : World) {
   station_sys::set_world(w)
   let (dir, engine, db) = ctm_setup(w, "copilot-compact", 0L)
@@ -210,6 +238,7 @@ test "bridges: Copilot is asked to compact its own conversation, and refuses one
   debug_assert(db.exec("UPDATE sessions SET runtime='copilot' WHERE key='print';UPDATE sessions SET runtime='cursor' WHERE key='tui'").is_ok(), "runtimes")
   debug_assert(match compact_chat_preflight(db, owner, "print") { Ok(_) => true; Err(_) => false }, "Copilot compacts")
   debug_assert(match compact_chat_preflight(db, owner, "tui") { Err(CannotCompact(_)) => true; _ => false }, "Cursor does not")
+  debug_assert(steered_runtime(db, "tui") == station_drivers::runtime_label(station_drivers::RuntimeKind::Cursor), "the log names what did not take a message")
   engine.close()
   let kind = station_drivers::RuntimeKind::Copilot
   let given : Array[String] = []

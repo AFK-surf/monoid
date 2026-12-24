@@ -26,7 +26,11 @@ fn agy_background(holding : Bool) -> String { if holding { AGY_BACKGROUND } else
 
 // The process `stamp` of `key` said what it has in the background; one no longer the session's says nothing more.
 fn background_said(owner : TurnOwner, key : String, stamp : String, tasks : String) -> Bool {
-  match owner.warm.get(key) { Some(r) if r.stamp == stamp => (); _ => return false }
+  match owner.warm.get(key) {
+    // (nothing begins in a process being ended: one of a chat archived since is not to be told of it)
+    Some(r) if r.stamp == stamp && (!host_runtime::cancelled(r.stop) || owner.failover.going_tasks.contains(key)) => ()
+    _ => return false
+  }
   tell_tasks(owner, key, tasks)
   if tasks == "[]" { let _ = owner.failover.going_tasks.remove(key) } else { owner.failover.going_tasks.set(key, GoingTasks::{ stamp, tasks, left: false, tried: false }) }
   true
@@ -54,6 +58,14 @@ fn background_taken_up(owner : TurnOwner, key : String, stamp : String) -> Unit 
   }
 }
 
+// `key` was archived: what its process had ends with it, and there is nobody to tell.
+fn background_forgotten(owner : TurnOwner, key : String) -> Unit {
+  if owner.failover.going_tasks.contains(key) { tell_tasks(owner, key, "[]") }
+  let _ = owner.failover.going_tasks.remove(key)
+  let _ = owner.failover.stopped_tasks.remove(key)
+  let _ = owner.failover.stopped_told.remove(key)
+}
+
 // The runner of `key` was left with `tasks` in its background, to be taken up at once (`settle_background`): an idle one
 // is let go in time, and what it has with it.
 fn background_left(owner : TurnOwner, key : String, tasks : String) -> Unit {
@@ -61,7 +73,7 @@ fn background_left(owner : TurnOwner, key : String, tasks : String) -> Unit {
 }
 
 // The runners left with work in their background taken up now, no turn waited for (hub.ts `adoptOne`: an idle process
-// is the session's as any), once their login is read; one gone meanwhile had its work stopped with it.
+// is the session's as any), once what that needs is ready; one gone meanwhile had its work stopped with it.
 fn settle_background(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner) -> Unit {
   for key in owner.failover.going_tasks.keys() {
     let g = owner.failover.going_tasks[key]
@@ -113,13 +125,13 @@ fn background_stopped(owner : TurnOwner, key : String, tasks : String) -> Unit {
 
 // `turn` as it is given to `key`'s process: told what was stopped, where something was. Claude Code's subagents are in
 // the conversation it goes on with (`resumes`), so a message to one goes on from where it stopped.
-fn background_noted(owner : TurnOwner, key : String, turn : WarmTurn, resumes : Bool) -> WarmTurn {
+fn background_noted(owner : TurnOwner, key : String, turn : WarmTurn, resumes : Bool, now_ms : Int64) -> WarmTurn {
   if turn.warm_only || turn.input.compact || turn.prompt == "" { return turn }
   let stopped = match owner.failover.stopped_tasks.get(key) { Some(ts) if ts.length() > 0 => ts; _ => return turn }
   let resumable : Array[String] = []
   if resumes { for t in stopped { if t.kind == "agent" { resumable.push(t.id) } } }
   owner.failover.stopped_told.set(key, turn.input.turn)
-  WarmTurn::{ ..turn, prompt: noted_prompt(turn.prompt, background_stopped_note(stopped, resumable)) }
+  WarmTurn::{ ..turn, prompt: inbound_timed_line(noted_prompt(turn.prompt, background_stopped_note(stopped, resumable)), now_ms) }
 }
 
 // The prompt of `turn` was written: what it said was stopped is not said again.
@@ -156,25 +168,45 @@ fn tell_background(agent : WarmAgent, input : RunnerInput, stamp : String) -> Un
 
 // ── A Claude Code process set another model (claude.ts `retune`) ──
 
-// The model the process started for `was` is set to go on for `now`: nothing else it was started for is asked otherwise,
-// and one is named (`spec`). Another effort needs a new process.
-fn claude_retuned(spec : station_drivers::DriverLaunchSpec, tui : Bool, was : String, now : String) -> Option[String] {
-  if !(spec.runtime is Claude) || tui || was == now || but_model(was) != but_model(now) { return None }
+// What a Claude Code process runs with that its session's row alone does not say, as its launch does: the model named,
+// Fast and the context cap, each its profile's where the session has none of its own. "" for another runtime.
+fn claude_tuned(spec : station_drivers::DriverLaunchSpec) -> String {
+  if !(spec.runtime is Claude) { return "" }
+  let settings = match base_codec::json_parse(claude_arg(spec, "--settings").unwrap_or("{}")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let model = match claude_arg(spec, "--model") { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+  base_codec::json_stringify(base_codec::json_arr([model, prop(settings, "fastMode"), prop(settings, "autoCompactWindow")]))
+}
+
+fn claude_arg(spec : station_drivers::DriverLaunchSpec, name : String) -> Option[String] {
   let args = spec.args.to_array()
-  for i in 0..<args.length() { if args[i] == "--model" && i + 1 < args.length() { return Some(args[i + 1]) } }
+  for i in 0..<args.length() { if args[i] == name && i + 1 < args.length() { return Some(args[i + 1]) } }
   None
 }
 
-// A Claude `warm_signature` with no model said.
-fn but_model(signature : String) -> String {
-  match base_codec::json_parse(signature) {
-    Ok(Arr(fields)) if fields.length() > CLAUDE_SIGNED_MODEL => {
-      let out = fields.copy()
-      out[CLAUDE_SIGNED_MODEL] = base_codec::json_null()
-      base_codec::json_stringify(base_codec::json_arr(out))
-    }
-    _ => signature
+// What a warm process is held to: its `warm_signature`, and `tuned` of a Claude Code.
+fn signed_as(signature : String, tuned : String) -> String { if tuned == "" { signature } else { signature + "\n" + tuned } }
+
+// The model the process held to `was` is set to go on for `now`: nothing else it runs with is asked otherwise, and one
+// is named (`spec`). Another effort, Fast or context cap needs a new process.
+fn claude_retuned(spec : station_drivers::DriverLaunchSpec, tui : Bool, was : String, now : String) -> Option[String] {
+  if !(spec.runtime is Claude) || tui || was == now || but_model(was) != but_model(now) { return None }
+  claude_arg(spec, "--model")
+}
+
+// What a Claude Code process is held to with no model said, nor what its row says of Fast (`claude_tuned` has it).
+fn but_model(signed : String) -> String {
+  let out : Array[String] = []
+  for line in signed.split("\n") {
+    out.push(match base_codec::json_parse(line) {
+      Ok(Arr(fields)) => {
+        let kept = fields.copy()
+        for at in if out.length() == 0 { CLAUDE_SIGNED_TUNED.to_array() } else { [0] } { if at < kept.length() { kept[at] = base_codec::json_null() } }
+        base_codec::json_stringify(base_codec::json_arr(kept))
+      }
+      _ => line
+    })
   }
+  out.join("\n")
 }
 
 fn set_model_request(turn : String, model : String) -> String {
@@ -188,8 +220,8 @@ fn set_model_request(turn : String, model : String) -> String {
 // ── What a Claude Code process has, handed from one station to the next (claude.ts `ClaudeSnapshot`) ──
 
 // What is said of a Claude Code process left running: Node's snapshot, its tasks by id.
-// `expires`: when the login it holds is taken to run out, where it holds one (the next station's next turn starts it
-// again on a current one), else none.
+// `expires`: when the login a process in a terminal holds runs out. None for one in print mode, whose token is renewed
+// as it runs: Node gives no turn to a process said to be about to run out, and starts only a terminal's again.
 fn claude_snapshot(id : String, runner : String, turn : parse_claude::Turn, expires : Option[Int64]) -> String {
   let tasks : Array[(String, base_codec::Json)] = []
   for item in turn.tasks.unwrap_or([]) {

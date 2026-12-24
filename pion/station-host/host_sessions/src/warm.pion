@@ -332,8 +332,8 @@ fn warm_session_run(
         let exited = close_link()
         return (WarmSessionResult::RetryOpen(e, t), false, exited)
       }
-      // (its conversation will not open: once more in a new one, bridge_session.pion)
-      Err(e) if first_turn && bridge_session_lost(e) && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
+      // (its conversation will not open: once more in a new one, bridge_session.pion; never once its prompt was written)
+      Err(e) if first_turn && bridge_session_lost(e) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
         let _ = (agent.close)(false)
         let exited = close_link()
         return (WarmSessionResult::RetryOpen(e, t), false, exited)
@@ -972,8 +972,8 @@ fn normalize_mcp_mounts(mounts : Array[String]) -> Array[String] {
   out
 }
 
-// Where a Claude `warm_signature` says its model.
-let CLAUDE_SIGNED_MODEL : Int = 2
+// Where a Claude `warm_signature` says its row's model and Fast (background_work.pion `claude_tuned`).
+let CLAUDE_SIGNED_TUNED : ImmArray[Int] = [2, 5]
 
 // What a session's warm process was started for, as its settings say it: one whose session asks otherwise now is not
 // prompted, here or by the station after this one (runner_identity.pion), but ended and started again. Antigravity
@@ -1024,16 +1024,19 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let profile_id = text_column(row,"profile")
   let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts)
   let signature = if spec.runtime is Acp { base_signature + generic_acp_digest(spec,profile_id) } else { base_signature }
+  let tuned = claude_tuned(spec)
+  let signed = signed_as(signature,tuned)
+  let tui = claude_tui_row(row)
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {
-      let model = claude_retuned(spec,claude_tui_row(row),old.signature,signature)
-      if !fresh && (old.signature == signature || model is Some(_)) && !host_runtime::cancelled(old.stop) && !warm_runner_outlived(old, clock_now_ms(w)) {
-        let next = background_noted(owner,key,first,false)
+      let model = claude_retuned(spec,tui,old.signature,signed)
+      if !fresh && (old.signature == signed || model is Some(_)) && !host_runtime::cancelled(old.stop) && !warm_runner_outlived(old, clock_now_ms(w)) {
+        let next = background_noted(owner,key,first,false,clock_now_ms(w))
         if old.box.send(if model is Some(_) { WarmTurn::{ ..next, mar: model } } else { next }) {
           old.idle_at = -1L
           if model is Some(_) {
-            old.signature = signature
+            old.signature = signed
             let dir = station_drivers::runners_dir(owner.data,"/")
             let runner = pid_of(json_under(dir,old.id + ".json"),"runner")
             if runner > 0 { match write_who(dir,old.id,runner,spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () } }
@@ -1051,13 +1054,21 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   // (what the process before said of its process, read before it is taken up)
   let said = match owner.left.get(id) { Some(l) if previous.is_none() => l.agent; _ => "" }
   let slot_stop = host_runtime::CancelToken::child(owner.runners_stop)
+  // (a Claude Code taken up: what it was set up with, and until when it may run in a terminal)
+  let had = match who_tuned(runners,id) { "" => tuned; t => t }
+  let set_to = claude_retuned(spec,tui,signed_as(signature,had),signed)
+  let left_lease = if previous.is_none() && tui { claude_left_lease(w,owner,runners,id,profile_id,text_column(row,"ws"),said) } else { None }
+  // (one kept with no turn to run is held to these as its next turn comes)
+  let usable = fn() -> Bool {
+    left_only || ((had == tuned || set_to is Some(_)) && match left_lease { Some(l) => !station_drivers::credential_lease_needs_eviction(l,clock_now_ms(w),host_upkeep::CLAUDE_TOKEN_MARGIN_MS); None => true })
+  }
   let adopted = match resolve_left_runner_from(
     owner,
     runners,
     id,
     owner.mono_ms(),
     previous.is_none(),
-    fn() -> Bool { !fresh && runs_as(runners,id,spec,signature,profile_id=profile_id) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
+    fn() -> Bool { !fresh && runs_as(runners,id,spec,signature,profile_id=profile_id) && usable() && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
     fn(socket : String, pid : Int) -> Result[RunnerLinked,String] { runner_linked(w,socket,pid,slot_stop) },
   ) {
     Ok(v) => v
@@ -1069,12 +1080,20 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if left_only { box.stop(); box.release(w); return Ok(()) }
     let _ = background_ended(owner,key,None)
   }
-  let first = if is_adopted { first } else { background_noted(owner,key,first,!fresh && spec.runtime is Claude && first.input.resume != "") }
-  let lease = match claude_tui_lease(w, owner, spec, profile_id, text_column(row,"ws")) {
+  let signed = if is_adopted && left_only { signed_as(signature,had) } else { signed }
+  let first = if !is_adopted {
+    background_noted(owner,key,first,!fresh && spec.runtime is Claude && first.input.resume != "",clock_now_ms(w))
+  } else if !left_only && set_to is Some(_) {
+    match write_who(runners,id,pid_of(json_under(runners,id + ".json"),"runner"),spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+    WarmTurn::{ ..first, mar: set_to }
+  } else { first }
+  let tui_lease = if is_adopted { left_lease } else { claude_tui_lease(w,owner,spec,profile_id,text_column(row,"ws")) }
+  let expires = match tui_lease { Some(l) => l.expires_at_ms; None => None }
+  let lease = match tui_lease {
     Some(l) => Some(l)
     None => warm_runner_lease_for(w, owner.data, spec, profile_id, first.input.profile_home, is_adopted, said)
   }
-  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signature,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease}
+  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signed,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease}
   owner.warm_put(key,slot)
   if is_adopted { background_taken_up(owner,key,slot.stamp) }
   sync_owner_read_procs(owner)
@@ -1139,7 +1158,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         Err(e) => (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), false, first)
         Ok(link) => {
           let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
-          match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,true,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws) {
+          match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,!(spec.runtime is Claude) || env_value(env,CLAUDE_TOKEN_VAR) == spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or(""),profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,expires~) {
             Ok(agent) => {
               let (ws, _left, ex) = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
               match ws {
@@ -1195,7 +1214,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
                 let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
                 let (ws, ex) = spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,queued,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
                   match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-                  warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost)
+                  warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
                 },retry_open=can_retry)
                 match ws {
                   Done(Err(e)) => {
@@ -1215,7 +1234,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
           spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost)
+            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
           },retry_open=can_retry)
         },
         fn() -> Option[String] {

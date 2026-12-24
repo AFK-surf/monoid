@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 import "station_hooks_tui"
@@ -98,10 +99,17 @@ test "claude tui: started again before its token runs out, and not started on on
   let owner = ctm_owner(dir, launches)
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
-    match start_runner(w, s, engine, db, owner, ctm_row(db, "tui"), "tui", "t1", user_line("go"), false) {
-      Err(e) => debug_assert(e.contains("about to expire") || e.contains("sign in"), e)
-      Ok(_) => panic("started on a token with four minutes left")
-    }
+    let failure = [TurnFailKind::Other]
+    let why = match start_runner(w, s, engine, db, owner, ctm_row(db, "tui"), "tui", "t1", user_line("go"), false, failure~) { Err(e) => e; Ok(_) => panic("started on a token with four minutes left") }
+    // (its login's failure, which another account may go on from, said in the station's words by their code)
+    debug_assert(failure[0] is Auth && is_open_auth_error(why), "no failure of its login: " + why)
+    let words = host_upkeep::config_lang(w, dir)
+    let said = words.tr("station.claudeAuth.machineRunsOut", [])
+    let (text, entry) = failed_turn_notice_payload(why, words=Some(words), kind=failure[0])
+    debug_assert(text == "⚠️ " + words.tr("station.notice.cannotStartWhy", [("why", said)]), text)
+    debug_assert(entry.notice.unwrap_or("").contains("station.claudeAuth.machineRunsOut"), "its code")
+    let (compact, _) = compact_failed_notice_payload(words, why, failure[0])
+    debug_assert(compact == "⚠️ " + words.tr("station.notice.compactFailed", [("why", said)]), compact)
     debug_assert(bpr_launched(launched).length() == 0, "nothing started")
     match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t2", user_line("go"), false) { Err(e) => panic(e); Ok(_) => () }
     debug_assert(bpr_launched(launched).length() == 1, "one that is handed a new token as it runs starts")

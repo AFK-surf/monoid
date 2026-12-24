@@ -55,7 +55,8 @@ fn run_dsh_turn(
   fail_kind : Array[TurnFailKind] = [],
 ) -> Result[Unit, String] {
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
-    dsh_exchange(BridgeProcess::new(child_io(w, child, 50, stop), false), spec, prompt, stop, input, fail_kind=fail_kind)
+    let p = BridgeProcess::new(child_io(w, child, 50, stop), false)
+    bridge_ended(p, dsh_exchange(p, spec, prompt, stop, input, fail_kind=fail_kind))
   })
 }
 

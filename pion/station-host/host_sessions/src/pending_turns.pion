@@ -503,6 +503,14 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
   }
 }
 
+// What a message its running turn did not take was given to, for the log.
+fn steered_runtime(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match station_drivers::runtime_kind_from_str(text_column(r, "runtime")) { Some(k) => station_drivers::runtime_label(k); None => text_column(r, "runtime") }
+    _ => "The agent"
+  }
+}
+
 // Keep the rejected deliveries queued for the next turn. Retrying this batch in the same turn could reject it again.
 fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) -> Unit {
   match owner.active.get(key) {

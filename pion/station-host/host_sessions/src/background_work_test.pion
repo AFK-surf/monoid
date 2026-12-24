@@ -200,10 +200,55 @@ test "background work: one stopped as its station was away ends the wait on it, 
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now + 1800000L, seconds: 1800L })
     background_left(owner, key, "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]")
     settle_background(w, s, db, owner)
+    // (it is also due to be asked how it goes: those words say the wait is over, which it is not)
+    debug_assert(install_progress_last_post(db).is_ok() && silent_progress(db, key, "W1", owner.wall_ms(w), 0L).is_some(), "silent for long")
     fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
     let got = bpr_launched(launched)
     debug_assert(got.length() == 1 && got[0].contains("but what you waited on was stopped with your process (see above)"), got.join("|"))
     launches.close()
   })
   engine.close()
+}
+
+test "background work: what an account sets for its chats reaches the process they have; Fast and the context cap start another" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("background-account-set")
+  let owner = mbw_make_owner(dir)
+  let key = "chat:account"
+  // (the chat names none of them: its row says the same throughout)
+  let row = bgw_row("", "high")
+  scope(w, fn(s : Scope) -> Unit {
+    let give = fn(id : String, model : String, settings : String) -> Int {
+      let base = bgw_spec(dir, model)
+      let args = base.args.to_array()
+      args.push("--settings"); args.push(settings)
+      match warm_start(w, s, owner, row, bin, station_drivers::DriverLaunchSpec::{ ..base, args: args.to_imm() }, false, bgw_turn(owner, key, id, "go on")) { Err(e) => panic(e); Ok(_) => () }
+      bgw_pump(owner, owner.box, false)
+      bgw_file(dir, "pids").length()
+    }
+    debug_assert(give("t1", "claude-opus-5-5", "{\"fastMode\":false}") == 1, "started")
+    debug_assert(give("t2", "claude-sonnet-5-6", "{\"fastMode\":false}") == 1, "the process it had")
+    let got = bgw_file(dir, "in")
+    debug_assert(got.length() == 3 && got[1].contains("\"subtype\":\"set_model\",\"model\":\"claude-sonnet-5-6\""), "set the account's model: " + got.join("|"))
+    debug_assert(give("t3", "claude-sonnet-5-6", "{\"fastMode\":true}") == 2, "Fast is fixed as it starts")
+    debug_assert(give("t4", "claude-sonnet-5-6", "{\"fastMode\":true,\"autoCompactWindow\":200000}") == 3, "and so is the context cap")
+    debug_assert(give("t5", "claude-sonnet-5-6", "{\"fastMode\":true,\"autoCompactWindow\":200000}") == 3, "kept while nothing changes")
+    bgw_end(owner, key)
+  })
+  owner.box.release(w)
+  owner.events.release(w)
+  rl_rm_tree(dir)
+}
+
+test "background work: the note of what stopped keeps the line that says when the message came" (w : World) {
+  station_sys::set_world(w)
+  let owner = mbw_make_owner(scratch("background-timed"))
+  background_stopped(owner, "k", "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]")
+  let given = WarmTurn::{ ..bgw_turn(owner, "k", "t1", "hello"), prompt: inbound_timed_line(user_line("hello"), 1798135000000L) }
+  let told = background_noted(owner, "k", given, false, 1798135000000L).prompt
+  debug_assert(told.contains("watch CI") && told.contains("hello") && told.split("[Delivered at ").length() == 2, "told: " + told)
+  owner.box.release(w)
+  owner.events.release(w)
 }

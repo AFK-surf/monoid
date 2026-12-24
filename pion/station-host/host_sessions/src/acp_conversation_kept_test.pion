@@ -20,7 +20,7 @@ fn ack_home(kind : station_drivers::RuntimeKind, name : String) -> String {
 
 // A turn "carry on" of the conversation ACK_OLD on an agent that says of its load, or of a prompt of it, what `fails`
 // says: its requests, and how the turn ended.
-fn ack_turn(kind : station_drivers::RuntimeKind, home : String, input : RunnerInput, load_error : String, prompt_error : String) -> (Array[(String, String)], Result[Unit, String]) {
+fn ack_turn(kind : station_drivers::RuntimeKind, home : String, input : RunnerInput, load_error : String, prompt_error : String, meanwhile~ : () -> Bool = fn() -> Bool { false }) -> (Array[(String, String)], Result[Unit, String]) {
   let asked : Array[(String, String)] = []
   let error = fn(why : String) -> String { "\"error\":{\"code\":-32000,\"message\":\"" + why + "\"}" }
   let io = bs_io([], fn(line : String) -> Array[String] {
@@ -33,7 +33,7 @@ fn ack_turn(kind : station_drivers::RuntimeKind, home : String, input : RunnerIn
       "initialize" => "\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}"
       "session/load" => if load_error != "" { error(load_error) } else { "\"result\":{" + models + "}" }
       "session/new" => "\"result\":{\"sessionId\":\"" + ACK_NEW + "\"," + models + "}"
-      "session/prompt" => if prompt_error != "" && line.contains(ACK_OLD) { error(prompt_error) } else { "\"result\":{\"stopReason\":\"end_turn\"}" }
+      "session/prompt" => if meanwhile() { return [] } else if prompt_error != "" && line.contains(ACK_OLD) { error(prompt_error) } else { "\"result\":{\"stopReason\":\"end_turn\"}" }
       _ => "\"result\":{}"
     }
     ["{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\"," + said + "}"]
@@ -87,4 +87,37 @@ test "acp: Antigravity's conversation without its trajectory is given the same w
   let mut written = 0
   for r in rdl_drain_requests(input.sessions) { match r { RuntimeId(_, _, id) => last = id; Written(_, _) => written += 1; _ => () } }
   debug_assert(last == ACK_NEW && written == 1, "the chat's conversation now: " + last + ", written " + written.to_string())
+}
+
+test "acp: a message Antigravity was given into a turn whose conversation is gone goes with it into the new one" (w : World) {
+  station_sys::set_world(w)
+  let kind = station_drivers::RuntimeKind::Agy
+  let home = ack_home(kind, "trajectory-steered")
+  let input = ack_input(home)
+  // (it comes as the turn begins, and is taken into it; both are answered as gone)
+  let mut sent = false
+  let (asked, ran) = ack_turn(kind, home, input, "", "trajectory not found", meanwhile=fn() -> Bool {
+    if sent { return false }
+    sent = true
+    debug_assert(input.inbox.send(user_line("one more thing")), "said")
+    true
+  })
+  debug_assert(ran.is_ok(), "answered: " + match ran { Err(e) => e; Ok(_) => "" })
+  let prompts = ack_of(asked, "session/prompt")
+  let last = prompts[prompts.length() - 1]
+  debug_assert(last.contains(ACK_NEW) && last.contains("carry on") && last.contains("one more thing"), "the new one is told: " + prompts.join(""))
+}
+
+test "acp: a turn that said its state is not given again where its conversation is gone" (w : World) {
+  station_sys::set_world(w)
+  let kind = station_drivers::RuntimeKind::Agy
+  let (dir, engine, db) = ctm_setup(w, "trajectory-declared", 0L)
+  r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+  debug_assert(db.exec("UPDATE turns SET declared='all_done' WHERE id='t-1'").is_ok(), "declared")
+  let home = ack_home(kind, "trajectory-declared")
+  let (asked, ran) = ack_turn(kind, home, RunnerInput::{ ..ack_input(home), data: dir, key: "print" }, "", "trajectory not found")
+  debug_assert(ack_of(asked, "session/prompt").length() == 1 && ran.is_err(), "given again: " + ack_of(asked, "session/prompt").join(""))
+  // (nor for words that only have these in them)
+  debug_assert(agy_trajectory_lost("error: Trajectory not found.") && !agy_trajectory_lost("trajectory not foundation") && !agy_trajectory_lost("subtrajectory not found"), "its own words alone")
+  engine.close()
 }

@@ -88,6 +88,12 @@ fn failed_notice(words : host_upkeep::Words, key : String, args : Array[(String,
   ("⚠️ " + with_said(words.tr(key, args), said), entry)
 }
 
+// The key of what a failure is said by whole, the station's own words with nothing of the error under them (Node's
+// `Said`: dsh.ts `station.dsh.noTools`, claude.ts `station.claudeAuth.machineRunsOut`); "" for any other.
+fn said_whole(error : String) -> String {
+  if error.starts_with(DSH_NO_TOOLS) { "station.dsh.noTools" } else if error == CLAUDE_RUNS_OUT { "station.claudeAuth.machineRunsOut" } else { "" }
+}
+
 // A failed turn's notice: its text and code, from what failed said (`msg`, as the turn's error keeps it: a bare
 // kind or one followed by ":" and the runtime's words) and how the turn failed (`kind`).
 fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other, profile~ : Option[String] = None) -> (String, station_store::EntryNotice) {
@@ -112,10 +118,10 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
-  // (`Said`: the station's own words whole, dsh.ts `station.dsh.noTools`)
-  if trimmed.starts_with(DSH_NO_TOOLS) {
-    let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr("station.dsh.noTools", []))])
-    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.dsh.noTools"))], failed=true)
+  let whole = said_whole(trimmed)
+  if whole != "" {
+    let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(whole, []))])
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(whole))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
   let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }

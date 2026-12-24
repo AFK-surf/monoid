@@ -102,6 +102,8 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false,lost_heard:-1}; owner.nudging.set(key,fresh); fresh }
   }
   if n.lost && n.lost_heard >= 0 && owner.failover.tools.heard_of(key) > n.lost_heard { n.lost = false }
+  // (told again in that process it would reach nobody again: actor_run_turn.pion `resolve_lost`)
+  if n.lost { end_toolless(owner, key) }
   if unposted_all_done && n.answer == "" { n.answer = unposted_said }
   if matches_null(n.since) { n.since = sql_db::row_val(row,"started_at") }
   let session = if (n.lost || n.count < max_nudges(w,owner.data)) && !owner.rooms.held(key) {
