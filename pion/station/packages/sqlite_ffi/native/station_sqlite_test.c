@@ -708,13 +708,14 @@ static void test_budgets(void) {
     REQUIRE(conn->progress_every == 1000);
     REQUIRE(run_steps(conn, 100000) == 1000);
     REQUIRE(stq_budget_disarm(db) == 2);
-    // Giving way: not while nothing waits, at the first look once something does.
+    // Giving way alone: not while nothing waits, within 50 steps once something does.
     static int64_t waiting = 0;
     stq_set_waiting(&waiting);
     REQUIRE(stq_budget_arm(db, -1, -1, 1) == 0);
+    REQUIRE(conn->progress_every == 50);
     REQUIRE(run_steps(conn, 5000) == -1);
     __atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);
-    REQUIRE(run_steps(conn, 5000) == 1000);
+    REQUIRE(run_steps(conn, 5000) == 50);
     REQUIRE(stq_budget_disarm(db) == 3);
     REQUIRE(stq_waiting_now() == 1);
     // A budget that did not run out says so.
