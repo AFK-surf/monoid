@@ -33,8 +33,6 @@
 #endif
 
 #include "pion_core_engine.h"
-/* (the environment's old names carried to their new ones as the host starts) */
-#include "../../../../client-core/packages/core_runtime/native/env_renamed.h"
 
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
@@ -70,14 +68,6 @@ static int64_t pion_sf_linux_tell(
     (void)a; (void)a_len; (void)b; (void)b_len; (void)n; (void)m;
     if (what && what_len == 10 && memcmp(what, "boot_ready", 10) == 0) {
         mb_host_update_mark_ready();
-        /* Once this build is committed healthy (a rollback no longer runs one from before the rename), the launcher
-         * script and .desktop file an install.sh from before wrote are rewritten to the new names (`env_renamed.h`);
-         * a failure leaves them as they were for the next start. */
-        static int healed;
-        if (!healed) {
-            healed = 1;
-            (void)pion_env_renamed_heal_launcher();
-        }
         return 1;
     }
     return 0;
@@ -384,12 +374,10 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
- * `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
+ * populate default `STILLFAIL_LOCALE` / `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
  * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `INVAR_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
-    pion_env_renamed_carry();
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
 #elif defined(_WIN32)
@@ -487,7 +475,6 @@ void pion_stillfail_host_attach(void) {
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
 #if defined(_WIN32)
-    pion_env_renamed_carry();
     host_win_init_env();
 #endif
 #endif

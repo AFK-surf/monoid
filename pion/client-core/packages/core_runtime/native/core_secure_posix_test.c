@@ -24,7 +24,6 @@ static int test_fsync(int fd) {
 #define CORE_SECURE_FSYNC(fd) test_fsync(fd)
 #include "core_secure_posix.c"
 #include "core_data_dir.h"
-#include "env_renamed.h"
 
 #include <stdio.h>
 
@@ -191,130 +190,6 @@ static taken take_one(int64_t want) {
 }
 
 #define KEY(s) s, (int64_t)strlen(s)
-
-// What install.sh wrote before the rename (old) and writes now (now), the launcher script and the .desktop file, with
-// the values (id, feed) it still writes.
-#define HL_WRAP(ID, NAME, FEED, BETA)                                                                      \
-  "#!/bin/sh\nexport " ID "=\"${" ID ":-fail.still.mbui}\"\nexport " NAME "=\"${" NAME                     \
-  ":-still.fail preview}\"\nexport " FEED "=\"${" FEED ":-linux/mbui}\"\nexport " BETA "=\"${" BETA ":-1}\"\n" \
-  "exec \"/d/fail.still.mbui/stillfail-updater\" launch-slot --root \"/d/fail.still.mbui\" --exe stillfail -- \"$@\"\n"
-#define HL_DESK(ID, NAME, FEED, BETA)                                                                     \
-  "[Desktop Entry]\nType=Application\nName=still.fail preview\nExec=env " ID "=fail.still.mbui \"" NAME   \
-  "=still.fail preview\" " FEED "=linux/mbui " BETA "=1 \"/d/fail.still.mbui/stillfail-updater\" launch-slot\n" \
-  "Icon=fail.still.mbui\nStartupWMClass=fail.still.mbui\n"
-#define HL_OLD(M) M("MBUI_APP_ID", "MBUI_APP_NAME", "MBUI_UPDATE_FEED", "MBUI_BETA")
-#define HL_NOW(M) M("INVAR_APP_ID", "INVAR_APP_NAME", "STILLFAIL_UPDATE_FEED", "STILLFAIL_APP_BETA")
-
-static void hl_put(const char *path, const char *text, mode_t mode) {
-  FILE *f = fopen(path, "w");
-  if (f) {
-    fputs(text, f);
-    fclose(f);
-  }
-  chmod(path, mode);
-}
-
-static int hl_is(const char *path, const char *want) {
-  char got[4096];
-  FILE *f = fopen(path, "r");
-  if (!f) return 0;
-  size_t n = fread(got, 1, sizeof got - 1, f);
-  fclose(f);
-  got[n] = '\0';
-  return !strcmp(got, want);
-}
-
-// The Linux app's rewrite of install.sh's launcher script and .desktop file to the new names (env_renamed.h): each
-// old name written as its new one, values kept, the mode kept; once only (a second start rewrites nothing, the same
-// file left); only those two files, the script only with install.sh's marker beside it; a symlink, a file not given
-// or one it cannot write left as it was, never a crash; a name only starting as an old one left as it is.
-static void test_heal_launcher(void) {
-  char base[] = "/tmp/heal-launcher-XXXXXX", p[512], app[512], desk[512], data[512];
-  if (!mkdtemp(base)) {
-    CHECK(0, "mkdtemp");
-    return;
-  }
-  snprintf(data, sizeof data, "%s/share", base);
-  snprintf(p, sizeof p, "%s/share/fail.still.mbui/app", base);
-  CHECK(mkdir(data, 0700) == 0, "mkdir share");
-  snprintf(app, sizeof app, "%s/share/fail.still.mbui", base);
-  mkdir(app, 0700);
-  mkdir(p, 0700);
-  snprintf(app, sizeof app, "%s/share/applications", base);
-  mkdir(app, 0700);
-  snprintf(app, sizeof app, "%s/share/fail.still.mbui/app/stillfail", base);
-  snprintf(desk, sizeof desk, "%s/share/applications/fail.still.mbui.desktop", base);
-  setenv("XDG_DATA_HOME", data, 1);
-
-  CHECK(pion_env_renamed_heal_launcher() == 0, "nothing installed: nothing done");
-  hl_put(app, HL_OLD(HL_WRAP), 0755);
-  hl_put(desk, HL_OLD(HL_DESK), 0644);
-  CHECK(pion_env_renamed_heal_launcher() == 1, "a script without install.sh's marker left, the .desktop file rewritten");
-  CHECK(hl_is(app, HL_OLD(HL_WRAP)), "the script without the marker as it was");
-  CHECK(hl_is(desk, HL_NOW(HL_DESK)), "the .desktop file as install.sh writes it now");
-  snprintf(p, sizeof p, "%s/share/fail.still.mbui/app/.updater-wrapper", base);
-  hl_put(p, "1\n", 0644);
-  hl_put(desk, HL_OLD(HL_DESK), 0644);
-  CHECK(pion_env_renamed_heal_launcher() == 2, "both rewritten");
-  CHECK(hl_is(app, HL_NOW(HL_WRAP)), "the script as install.sh writes it now");
-  CHECK(hl_is(desk, HL_NOW(HL_DESK)), "the .desktop file again");
-  struct stat st1, st2;
-  CHECK(stat(app, &st1) == 0 && (st1.st_mode & 07777) == 0755, "the script still executable");
-  CHECK(stat(desk, &st2) == 0 && (st2.st_mode & 07777) == 0644, "the .desktop file's mode kept");
-  CHECK(pion_env_renamed_heal_launcher() == 0, "a second start rewrites nothing");
-  struct stat st3;
-  CHECK(stat(app, &st3) == 0 && st3.st_ino == st1.st_ino, "the same file left");
-
-  // a name only starting or ending as an old one is another name
-  char *out = NULL;
-  size_t out_n = 0;
-  const char *other = "XMBUI_BETA=1 MBUI_BETAX=1 MBUI_APP_IDS=a";
-  CHECK(pion_env_renamed_rewrite(other, strlen(other), &out, &out_n) == 0 && out == NULL, "other names left");
-  const char *edge = "MBUI_BETA";
-  CHECK(pion_env_renamed_rewrite(edge, strlen(edge), &out, &out_n) == 1 && out_n == 18 && !memcmp(out, "STILLFAIL_APP_BETA", 18), "a name at the very end");
-  free(out);
-
-  // a symlink is not followed or replaced
-  char target[512];
-  snprintf(target, sizeof target, "%s/elsewhere.desktop", base);
-  hl_put(target, HL_OLD(HL_DESK), 0644);
-  unlink(desk);
-  CHECK(symlink(target, desk) == 0, "symlink");
-  CHECK(pion_env_renamed_heal_launcher() == 0, "a symlinked .desktop file left");
-  struct stat lst;
-  CHECK(lstat(desk, &lst) == 0 && S_ISLNK(lst.st_mode) && hl_is(target, HL_OLD(HL_DESK)), "the link and its file as they were");
-  unlink(desk);
-
-  // a directory it cannot write in: the file left as it was, the failure said, nothing left behind
-  hl_put(desk, HL_OLD(HL_DESK), 0644);
-  snprintf(p, sizeof p, "%s/share/applications", base);
-  chmod(p, 0500);
-  if (access(p, W_OK) != 0) {
-    CHECK(pion_env_renamed_heal_launcher() == -1, "a .desktop file it cannot rewrite said");
-    CHECK(hl_is(desk, HL_OLD(HL_DESK)), "and left as it was");
-  }
-  chmod(p, 0700);
-  CHECK(pion_env_renamed_heal_launcher() == 1 && hl_is(desk, HL_NOW(HL_DESK)), "rewritten at the next start");
-
-  // an XDG_DATA_HOME not absolute is ignored for HOME's .local/share
-  setenv("XDG_DATA_HOME", "share", 1);
-  setenv("HOME", base, 1);
-  snprintf(p, sizeof p, "%s/.local", base);
-  mkdir(p, 0700);
-  snprintf(p, sizeof p, "%s/.local/share", base);
-  mkdir(p, 0700);
-  snprintf(p, sizeof p, "%s/.local/share/applications", base);
-  mkdir(p, 0700);
-  snprintf(p, sizeof p, "%s/.local/share/applications/fail.still.mbui.desktop", base);
-  hl_put(p, HL_OLD(HL_DESK), 0644);
-  CHECK(pion_env_renamed_heal_launcher() == 1 && hl_is(p, HL_NOW(HL_DESK)), "HOME's .local/share");
-  unsetenv("XDG_DATA_HOME");
-  unsetenv("HOME");
-
-  char cmd[600];
-  snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
-  CHECK(system(cmd) == 0, "clean up");
-}
 
 int main(void) {
   char root[512];
@@ -859,24 +734,6 @@ int main(void) {
     setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA: %s\n", dir);
     unsetenv("STILLFAIL_CORE_DATA");
-    // what a Linux launcher from before gives under the old names (env_renamed.h): carried to the new ones as the host
-    // starts, never over a new one given, an empty one given too, and no other old name carried
-    setenv("MBUI_UPDATE_FEED", "linux/mbui", 1);
-    setenv("MBUI_BETA", "1", 1);
-    pion_env_renamed_carry();
-    CHECK(getenv("STILLFAIL_UPDATE_FEED") && !strcmp(getenv("STILLFAIL_UPDATE_FEED"), "linux/mbui") && getenv("STILLFAIL_APP_BETA") && !strcmp(getenv("STILLFAIL_APP_BETA"), "1"), "a Linux launcher's feed and channel carried\n");
-    setenv("STILLFAIL_UPDATE_FEED", "linux", 1);
-    setenv("STILLFAIL_APP_BETA", "", 1);
-    pion_env_renamed_carry();
-    CHECK(!strcmp(getenv("STILLFAIL_UPDATE_FEED"), "linux") && !*getenv("STILLFAIL_APP_BETA"), "new names given kept, an empty one too\n");
-    unsetenv("MBUI_UPDATE_FEED");
-    unsetenv("MBUI_BETA");
-    unsetenv("STILLFAIL_UPDATE_FEED");
-    unsetenv("STILLFAIL_APP_BETA");
-    setenv("MBUI_CORE_DATA", "/srv/old", 1);
-    pion_env_renamed_carry();
-    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && strcmp(dir, "/srv/old"), "MBUI_CORE_DATA no longer carried: %s\n", dir);
-    unsetenv("MBUI_CORE_DATA");
     unsetenv("XDG_DATA_HOME");
     unsetenv("HOME");
     const struct passwd *pw = getpwuid(getuid());
@@ -891,7 +748,6 @@ int main(void) {
     CHECK(pion_core_posix_data_dir(mid, sizeof mid) == -1 && !strcmp(mid, "/tmp/fail.still.mbui/core"), "too long: the fallback: %s\n", mid);
     CHECK(pion_core_posix_data_dir(NULL, 0) == -1, "no room at all\n");
   }
-  test_heal_launcher();
   printf("core_secure_posix_test: %s\n", bad ? "FAILED" : "ok");
   return bad;
 }

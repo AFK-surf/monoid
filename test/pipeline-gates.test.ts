@@ -4025,7 +4025,6 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
       id: "static-b",
       env: "STATIC_B",
       inputs: [
-        "pion/client-core/packages/core_runtime/native/env_renamed.h",
         "pion/client-core/packages/core_runtime/native/core_data_dir.h",
         ".github/workflows/pion-ui.yml",
         "pion/client-core/packages/core_abi/native/",
@@ -4043,7 +4042,6 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
       id: "static-c",
       env: "STATIC_C",
       inputs: [
-        "pion/client-core/packages/core_runtime/native/env_renamed.h",
         "pion/client-core/packages/core_runtime/native/core_data_dir.h",
         "bin/stillfail.ps1",
         ".github/workflows/pion-ui.yml",

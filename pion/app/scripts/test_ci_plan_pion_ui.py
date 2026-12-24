@@ -4794,7 +4794,6 @@ class PlanLaneGatesTest(unittest.TestCase):
                 "static-b",
                 "static_b",
                 [
-                    "pion/client-core/packages/core_runtime/native/env_renamed.h",
                     "pion/client-core/packages/core_runtime/native/core_data_dir.h",
                     ".github/workflows/pion-ui.yml",
                     "pion/client-core/packages/core_abi/native/core_api.h",
@@ -4817,7 +4816,6 @@ class PlanLaneGatesTest(unittest.TestCase):
                 "static-c",
                 "static_c",
                 [
-                    "pion/client-core/packages/core_runtime/native/env_renamed.h",
                     "pion/client-core/packages/core_runtime/native/core_data_dir.h",
                     "bin/stillfail.ps1",
                     ".github/workflows/pion-ui.yml",
