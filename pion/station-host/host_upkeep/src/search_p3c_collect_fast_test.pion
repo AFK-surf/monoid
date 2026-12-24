@@ -299,7 +299,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
     (["foo:"], true, "normal word foo: uses fast path"),
     (["q/r"], false, "slash word bypasses fast path"),
     (["\"quoted\""], false, "quote word bypasses fast path"),
-    (["中文"], false, "non-ASCII bypasses fast path"),
+    (["中文"], true, "safe non-ASCII uses fast path"),
   ]
   for i in 0..<queries.length() {
     let (words, expect_fast, label) = queries[i]
@@ -440,6 +440,83 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
   debug_assert(r3fo == 0, "r3 fo must be 0")
   debug_assert(r3fn > 0, "r3 expected fast_counted_lines > 0 on trailing function_call")
   r3_db.close()
+
+  // 6. End-to-end Wave P3f adversarial differential parity (CJK, mixed, case-folding non-ASCII,
+  //    \u001b, \u4e2d, \u0061, \u212a, \u0130, \u0009, odd/even backslash runs, attachment).
+  let p3f_db = match sql_db::Db::create(dir + "/p3f.db") { Ok(d) => d; Err(e) => panic("create p3f db: " + e.message) }
+  debug_assert(station_store::init_schema(p3f_db, 1).is_ok(), "p3f init_schema")
+  debug_assert(station_store::install_session_list_index(p3f_db).is_ok(), "p3f index")
+  let p3f_cc =
+  "{\"type\":\"progress\",\"pass1\":\"部署 SQLite索引 中文命中 alpha_hit k_hit i_hit i\u{0307}_hit \u{0130} i\u{0307} ß é Ä ä tq a k i 中文 …\"}\n" +
+  "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_response\",\"output\":\"ignored\"}}\n" +
+  "{\"type\":\"user\",\"message\":{\"content\":\"中文对话 \\u001b[32mgreen\\u001b[0m a\\\\\\\"b c\\\\\\\\n d\\\\\\\\\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u4e2d文命中\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0061lpha_hit\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u212a_hit\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0130_hit\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"sh\",\"input\":{\"k\":\"\\u0009q\"}}]}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\x\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u12\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"caf\\u00e9 ß é Ä\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"SQLite索引 命中\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"real 部署 ok\"}}\n" +
+  "{\"type\":\"assistant\",\"message\":{\"content\":\"" + p3c_repeat("w", 4005) + "\"}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_cc + "/projects/-w-s/rs-p3f-cc.jsonl", p3f_cc.to_bytes()), "write p3f cc")
+  let p3f_cx =
+  "{\"type\":\"event_msg\",\"pass1\":\"fa_dbl fb_trp\"}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u0061_dbl\\\"}\"}}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\u0062_trp\\\"}\"}}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"純中文 \\u001b[0m \\\\\\\"ok\\\\\\\" \\\\\\\\n\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_cx + "/sessions/rollout-2026-12-23-rs-p3f-cx.jsonl", p3f_cx.to_bytes()), "write p3f cx")
+  debug_assert(
+    p3f_db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-p3f-cc','ember','t','claude','cc','/w/s','tf1',1,20,'rs-p3f-cc','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-p3f-cx','ember','t','codex','cx','/w/s','tf2',1,10,'rs-p3f-cx','W');",
+    ).is_ok(),
+    "seed p3f",
+  )
+  let p3f_cases : Array[(Array[String], Bool, Bool, String)] = [
+    (["部署"], true, true, "p3f zh pure"),
+    (["sqlite索引"], true, true, "p3f mixed zh+ascii (terms lowercased)"),
+    (["SQLite索引"], true, false, "p3f mixed zh+ascii raw upper parity"),
+    (["中文命中"], true, true, "p3f u4e2d fallback hit"),
+    (["alpha_hit"], true, true, "p3f u0061 fallback hit"),
+    (["k_hit"], true, true, "p3f u212a k fallback hit"),
+    (["i_hit"], true, false, "p3f u0130 i fallback (lower is i+U+0307)"),
+    (["i\u{0307}_hit"], false, true, "p3f u0130 U+0307 rejected and hits"),
+    (["tq"], true, true, "p3f u0009->t guard"),
+    (["fa_dbl"], true, true, "p3f double-escaped \\\\u0061"),
+    (["fb_trp"], true, false, "p3f triple-escaped \\\\\\u0062"),
+    (["\u{0130}"], false, false, "p3f dotted I rejected"),
+    (["i\u{0307}"], false, true, "p3f dotted I lowered rejected and hits"),
+    (["ß"], false, true, "p3f eszett rejected"),
+    (["é"], false, true, "p3f e-acute rejected"),
+    (["Ä"], false, false, "p3f A-umlaut rejected"),
+    (["ä"], false, true, "p3f A-umlaut lowered rejected and hits"),
+    (["…"], false, true, "p3f clip ellipsis U+2026 rejected and hits"),
+  ]
+  for fi in 0..<p3f_cases.length() {
+    let (words, expect_fast, expect_hit, label) = p3f_cases[fi]
+    builders_search::clear_history_prefilter_cache()
+    let (ro, fo, sto) = p3c_run_hist(p3f_db, dir, words, false)
+    builders_search::clear_history_prefilter_cache()
+    let (rn, fn_cnt, stn) = p3c_run_hist(p3f_db, dir, words, true)
+    let so = p3c_res_str(ro)
+    let sn = p3c_res_str(rn)
+    debug_assert(so == sn, label + " mismatch:\nOLD=" + so + "\nNEW=" + sn)
+    debug_assert(fo == 0 && sto.collect_fast_lines == 0, label + " fo must be 0")
+    debug_assert(stn.collect_fast_lines == fn_cnt, label + " stats fast count mismatch")
+    debug_assert(stn.collect_bytes == sto.collect_bytes && stn.collect_bytes > 0L, label + " collect_bytes mismatch")
+    if expect_fast {
+      debug_assert(fn_cnt > 0, label + " expected fast_counted_lines > 0")
+    } else {
+      debug_assert(fn_cnt == 0, label + " expected fast_counted_lines == 0, got " + fn_cnt.to_string())
+    }
+    if expect_hit {
+      debug_assert(so.starts_with("OK:"), label + " expected hit, got " + so)
+    }
+  }
+  p3f_db.close()
 
   db.close()
   host_native::release_shell()

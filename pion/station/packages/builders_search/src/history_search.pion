@@ -79,6 +79,9 @@ pub struct HistStats {
   pub bytes : Int64
   pub prefilter_skips : Int
   pub prefilter_misses : Int
+  pub collect_bytes : Int64
+  pub collect_fast_lines : Int
+  pub collect_fallback_lines : Int
 }
 
 fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
@@ -121,6 +124,8 @@ pub struct HistoriesStepper {
   mut prefilter_skips : Int
   mut prefilter_misses : Int
   mut fast_counted_lines : Int
+  mut collect_bytes : Int64
+  mut collect_fallback_lines : Int
 }
 
 pub fn HistoriesStepper::new(
@@ -169,6 +174,8 @@ pub fn HistoriesStepper::new(
     prefilter_skips: 0,
     prefilter_misses: 0,
     fast_counted_lines: 0,
+    collect_bytes: 0L,
+    collect_fallback_lines: 0,
   }
 }
 
@@ -190,6 +197,9 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     bytes: self.bytes,
     prefilter_skips: self.prefilter_skips,
     prefilter_misses: self.prefilter_misses,
+    collect_bytes: self.collect_bytes,
+    collect_fast_lines: self.fast_counted_lines,
+    collect_fallback_lines: self.collect_fallback_lines,
   }
 }
 
@@ -465,23 +475,13 @@ fn HistoriesStepper::collect_session_entries_with(
   let mut oldest = 0
   let mut entry_idx = 0
   let allow_raw_prefilter = driver.standard_parse_line && words_allow_collect_raw_prefilter(self.words)
-  let query_matchers : Array[WordMatcher] = []
+  let query_pats : Array[AsciiCiPattern] = []
   let word_flags : Array[Int] = []
   if allow_raw_prefilter {
     for wi in 0..<self.words.length() {
-      let m = make_word_matcher(self.words[wi])
-      let flags = match m {
-        WordMatcher::AsciiLower(pats) => {
-          let mut f = 0
-          for pi in 0..<pats.length() {
-            f = f | word_prefilter_flags(pats[pi])
-          }
-          f
-        }
-        _ => 7
-      }
-      query_matchers.push(m)
-      word_flags.push(flags)
+      let pat = compile_ascii_ci_pattern(self.words[wi])
+      query_pats.push(pat)
+      word_flags.push(word_prefilter_flags(pat))
     }
   }
   let fast_stack : Array[Int] = []
@@ -499,6 +499,7 @@ fn HistoriesStepper::collect_session_entries_with(
           match (driver.text_next)(hid) {
             Ok(Some(text)) => {
               let tlen = text.length()
+              self.collect_bytes = self.collect_bytes + tlen.to_int64()
               let mut line_start = 0
               while true {
                 let mut lf = line_start
@@ -519,21 +520,8 @@ fn HistoriesStepper::collect_session_entries_with(
                   if allow_raw_prefilter {
                     let mut miss_idx = -1
                     let mut miss_flags = 99
-                    for wi in 0..<query_matchers.length() {
-                      let hit = match query_matchers[wi] {
-                        WordMatcher::AsciiLower(pats) => {
-                          let mut any = false
-                          for p_i in 0..<pats.length() {
-                            if contains_ascii_ci_bmh_range(text, line_start, line_end, pats[p_i]) {
-                              any = true
-                              break
-                            }
-                          }
-                          any
-                        }
-                        _ => true
-                      }
-                      if !hit {
+                    for wi in 0..<query_pats.length() {
+                      if !contains_ascii_ci_bmh_range(text, line_start, line_end, query_pats[wi]) {
                         let flags = word_flags[wi]
                         if flags < miss_flags {
                           miss_idx = wi
@@ -548,7 +536,8 @@ fn HistoriesStepper::collect_session_entries_with(
                       let ck = (miss_flags & 1) != 0
                       let ci = (miss_flags & 2) != 0
                       let ce = (miss_flags & 4) != 0
-                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce) {
+                      let na = (miss_flags & 8) != 0
+                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na) {
                         Some(cnt) => {
                           self.fast_counted_lines = self.fast_counted_lines + 1
                           entry_idx = entry_idx + cnt
@@ -559,6 +548,7 @@ fn HistoriesStepper::collect_session_entries_with(
                     }
                   }
                   if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
+                    self.collect_fallback_lines = self.collect_fallback_lines + 1
                     let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
                     match js_json::parse(line) {
                       Ok(record) => {
