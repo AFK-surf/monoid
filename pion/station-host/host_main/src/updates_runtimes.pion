@@ -703,7 +703,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
         let suffix = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
         let backup = found.on_path + ".stillfail-backup-" + suffix
         match switch_codex_checked(found, captured_lstat, captured_stat, launcher, home, os, backup) {
-          Ok(_) => { switched = true; works.put(door, Work::Repaired(gen, backup)); None }
+          Ok(_) => { let (kept, why) = codex_switched(path, found.on_path, launcher, backup); switched = kept; if why is None { works.put(door, Work::Repaired(gen, backup)) }; why }
           Err(_) => Some(said("station.updates.codexRepairIncomplete", []))
         }
       } else {

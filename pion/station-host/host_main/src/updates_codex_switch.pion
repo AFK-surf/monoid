@@ -1,0 +1,31 @@
+import "host_upkeep"
+import "station_sys"
+
+// A Codex put in place by its repair, looked for as a chat would find it (updates.ts `repairCodexInBackground`): where
+// another one comes first on the PATH, the repair did nothing for anybody, and the command there before is put back.
+
+/// Whether the repaired Codex at `launcher`, switched to at `on_path`, stays, and why it is none that `path` finds. Not
+/// found, the switch is undone; where it cannot be, the new one stays too, the words naming the backup.
+fn codex_switched(path : String, on_path : String, launcher : String, backup : String) -> (Bool, Option[host_upkeep::Said]) {
+  let real = station_sys::realpath(launcher)
+  match find_command(path, "codex") {
+    Some(f) if real == Some(f.real) => (true, None)
+    _ => match undo_codex_switch(on_path, launcher, backup) {
+      Ok(_) => (false, Some(said("station.updates.codexRepairNotOnPath", [])))
+      Err(why) => (true, Some(host_upkeep::Said::Text(why)))
+    }
+  }
+}
+
+/// `restoreCodex`: never over a command someone put there since.
+fn undo_codex_switch(on_path : String, launcher : String, backup : String) -> Result[Unit, String] {
+  if station_sys::readlink(on_path) != Some(launcher) { return Err("Codex command changed; its backup is " + backup) }
+  let moved = backup + ".failed"
+  if !station_sys::rename(on_path, moved) { return Err("Codex command could not be restored; its backup is " + backup) }
+  if station_sys::readlink(moved) != Some(launcher) || !restore_codex_backup_safe(backup, on_path) {
+    let _ = restore_codex_backup_safe(moved, on_path)
+    return Err("Codex command could not be restored; its backup is " + backup)
+  }
+  let _ = station_sys::unlink(moved)
+  Ok(())
+}
