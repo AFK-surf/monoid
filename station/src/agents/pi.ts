@@ -27,7 +27,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { facts } from "../accounts/catalog.ts";
+import { limitsAt } from "../accounts/catalog.ts";
 import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
@@ -79,7 +79,7 @@ function isAnthropicModel(model: string): boolean {
 }
 
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
-/// output as the model catalog says them (Pi knows nothing of a model on a provider of its own), images where the model
+/// output as its provider and the model catalog say them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
 /// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
 /// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
@@ -87,9 +87,7 @@ function isAnthropicModel(model: string): boolean {
 /// because Pi's `registerProvider` (`extensionModelFromDefinition`) copies model fields directly and ignores
 /// provider-level `compat`.
 export function piProvider(route: PiRoute, model: string, effort: string | undefined, sessionRoute: string): Json {
-  const known = facts(model);
-  const window = known?.context;
-  const output = known?.output;
+  const { context: window, output } = limitsAt(model, route.baseURL);
   const compat: Json = {};
   if (route.api === "anthropic-messages") {
     if (thinksAdaptively(model)) compat.forceAdaptiveThinking = true;
