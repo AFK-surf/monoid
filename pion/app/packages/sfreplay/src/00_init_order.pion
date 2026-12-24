@@ -210,6 +210,7 @@ let init_source_3 : Unit = {
   sfbase::topic_policy_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_TOPIC_POLICY") }
   sfbase::usage_workload_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_USAGE_WORKLOAD") }
   sfbase::passwords_plugin_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_PASSWORDS_PLUGIN") }
+  sfbase::suggests_on.v = false
   sfbase::places_seed_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_PLACES_SEED") }
   sfbase::covered_park_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_COVERED_PARK") }
   sfbase::hub_enabled.v = fn() { sfcore::trace_switch("STILLFAIL_HUB") }
