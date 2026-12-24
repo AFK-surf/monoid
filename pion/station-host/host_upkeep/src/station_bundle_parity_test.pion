@@ -64,6 +64,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     "natives/stillfail-station-pion", "natives/stillfail-station-pion.exe", "natives/stillfail-cli", "natives/stillfail-cli.exe",
     "natives/stillfail-updater", "natives/stillfail-updater.exe",
     "natives/mar", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper",
+    "natives/monoid Helper.app/Contents/MacOS/helper",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
   sb_write(root, "station/dist/stale/old-worker.js", "stale")
@@ -109,6 +110,9 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     debug_assert(sb_exists(st_dir + "/" + (if win { "mar.exe" } else { "mar" })), platform + ": mar")
     if win { debug_assert(!sb_exists(st_dir + "/mar"), platform + ": unexpected mar without .exe") }
     debug_assert(sb_exists(root + "/out/stillfail/rescue/" + (if win { "stillfail-rescue.exe" } else { "stillfail-rescue" })), platform + ": rescue")
+    for product in ["still.fail", "monoid"] {
+      debug_assert(sb_exists(st_dir + "/" + product + " Helper.app/Contents/MacOS/helper") == (platform == "darwin-arm64"), platform + ": " + product + " Helper")
+    }
     debug_assert(sb_exists(st_dir + "/stillfail-screen.exe") == win, platform + ": stillfail-screen.exe")
     debug_assert(sb_exists(st_dir + "/agent-desktop.exe") == win, platform + ": agent-desktop.exe")
     debug_assert(sb_exists(st_dir + "/ghostty-vt.dll") == (platform == "win32-arm64"), platform + ": ghostty-vt.dll")

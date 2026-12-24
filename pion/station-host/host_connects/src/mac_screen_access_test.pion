@@ -1,0 +1,133 @@
+// A Mac's desktop opened before macOS allows it (`mac_screen_access.pion`), against `mac_screen_view_test.pion`'s Helper.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_ops"
+
+fn mac_words(lang : String) -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::product_of("https://app.monoid.build") }
+}
+
+fn refused_doc(got : Result[Unit, String]) -> base_codec::Json {
+  match got {
+    Err(e) => fake_mac_doc(mac_refused_body(e).unwrap_or(""))
+    Ok(_) => panic("the screen opened")
+  }
+}
+
+test "a person opening a Mac's screen it does not allow: its window goes up there, and they are told so" (w : World) {
+  with_fake_mac(w, "mac-ask", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let views = AtomicInt::new(0)
+    let view = fn(_at : base_codec::Json) -> Result[Unit, String] { let _ = views.fetch_add(1); Ok(()) }
+    let doc = refused_doc(mac.helper.view_granted(w, stop, Some(mac_words("zh")), false, view))
+    debug_assert(mac.shown.load() == 1 && views.load() == 0, "the window, and no view")
+    let ask = mac.said.lock()
+    mac.said.unlock()
+    debug_assert(ask.contains("\"grants\":[\"capture\",\"control\"]"), "both asked for: " + ask)
+    let error = station_common::json_str_field(doc, "error").unwrap_or("")
+    debug_assert(
+      error == "这台 Mac 还没允许 monoid 录屏和操作。请在 Mac 弹出的窗口里允许 monoid Helper，再重新打开。",
+      error,
+    )
+    let access = base_codec::json_get(doc, "access").unwrap_or(base_codec::json_null())
+    debug_assert(
+      base_codec::json_get(access, "capture") is Some(Bool(false)) && base_codec::json_get(access, "control") is Some(Bool(false))
+      && base_codec::json_get(access, "asking") is Some(Bool(true))
+      && station_common::json_str_field(access, "app") == Some("monoid Helper")
+      && station_common::json_str_field(access, "message") == Some(error),
+      base_codec::json_stringify(access),
+    )
+  })
+}
+
+test "a Mac whose window does not come up: where to allow it by hand, on every way to ask" (w : World) {
+  with_fake_mac(w, "mac-unshown", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    mac.stuck.store(1)
+    let words = mac_words("zh")
+    let view = fn(_at : base_codec::Json) -> Result[Unit, String] { Ok(()) }
+    let said = fn() -> String { station_common::json_str_field(refused_doc(mac.helper.view_granted(w, stop, Some(words), false, view)), "error").unwrap_or("") }
+    let by_hand_said = "这台 Mac 还没允许 monoid 录屏和操作。授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › 屏幕录制 / 辅助功能」里允许 monoid Helper"
+    if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
+    let asked = mac.helper.request_grant(w, stop, "capture", words, true)
+    debug_assert(asked is Err(_), "asked in settings: never said to be up")
+    // It refuses the ask itself.
+    mac.stuck.store(2)
+    if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
+    // So too while its window is up for a folder alone.
+    mac.folder.store(1)
+    mac.up.store(1)
+    if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
+    // It comes up the next time: said so again.
+    mac.stuck.store(0)
+    let error = said()
+    debug_assert(error.contains("请在 Mac 弹出的窗口里允许"), error)
+  })
+}
+
+test "a preview and an agent put no window up on a Mac" (w : World) {
+  with_fake_mac(w, "mac-quiet", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let view = fn(_at : base_codec::Json) -> Result[Unit, String] { Ok(()) }
+    let doc = refused_doc(mac.helper.view_granted(w, stop, Some(mac_words("en")), true, view))
+    let error = station_common::json_str_field(doc, "error").unwrap_or("")
+    debug_assert(error == "This Mac hasn't let monoid record or control its screen yet. It will ask for permission when you open the screen.", error)
+    debug_assert(mac.helper.view_granted(w, stop, None, false, view) is Err(HELPER_NO_CAPTURE), "an agent is told of its tool")
+    debug_assert(mac.shown.load() == 0, "no window")
+  })
+}
+
+test "a Helper starting again for a new grant is asked once more; one that stays down is told of" (w : World) {
+  with_fake_mac(w, "mac-restart", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    mac.capture.store(1)
+    mac.control.store(1)
+    let tries = AtomicInt::new(0)
+    let view = fn(_at : base_codec::Json) -> Result[Unit, String] {
+      if tries.fetch_add(1) == 0 { let _ = mac.pid.fetch_add(1); return Err(HELPER_RESTARTING) }
+      Ok(())
+    }
+    debug_assert(mac.helper.view_granted(w, stop, Some(mac_words("en")), false, view) is Ok(_), "opened after it came back")
+    debug_assert(tries.load() == 2 && mac.shown.load() == 0, "once more, no window")
+    // What fails for another reason is not tried again.
+    tries.store(5)
+    let broken = fn(_at : base_codec::Json) -> Result[Unit, String] { let _ = tries.fetch_add(1); Err("no display") }
+    debug_assert(mac.helper.view_granted(w, stop, Some(mac_words("en")), false, broken) is Err("no display") && tries.load() == 6, "as it said")
+  })
+}
+
+test "a Mac that only lacks control opens, asking for it; its window comes back with the Helper until granted" (w : World) {
+  with_fake_mac(w, "mac-again", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let words = mac_words("en")
+    mac.helper.screen_window_again(w, stop)
+    debug_assert(mac.shown.load() == 0, "nobody asked for the screen")
+    mac.capture.store(1)
+    debug_assert(mac.helper.view_granted(w, stop, Some(words), false, fn(_at : base_codec::Json) -> Result[Unit, String] { Ok(()) }) is Ok(_), "opens to look")
+    debug_assert(mac.shown.load() == 1, "and asks for control")
+    let at = mac.helper.cached_status().unwrap_or(base_codec::json_null())
+    let access = base_codec::json_stringify(mac_access(at, words, false).unwrap_or(base_codec::json_null()))
+    debug_assert(access.contains("\"capture\":true,\"control\":false"), "the view says why it only looks: " + access)
+    mac.helper.screen_window_again(w, stop)
+    debug_assert(mac.shown.load() == 1, "still up")
+    mac.up.store(0)
+    mac.helper.screen_window_again(w, stop)
+    debug_assert(mac.shown.load() == 2, "up again after Quit & Reopen")
+    mac.up.store(0)
+    mac.control.store(1)
+    mac.helper.screen_window_again(w, stop)
+    mac.control.store(0)
+    mac.helper.screen_window_again(w, stop)
+    debug_assert(mac.shown.load() == 2, "granted: wanted no more")
+  })
+}
+
+test "a permission that could not be asked for says what to do on that Mac" {
+  let zh = mac_words("zh")
+  let said = fn(key : String, grant : String) -> String { permission_refused(zh, key, grant) }
+  debug_assert(
+    said("station.permissions.noHelper", "capture") == "monoid Helper 没有响应，请重启 station 再试",
+    said("station.permissions.noHelper", "capture"),
+  )
+  debug_assert(said("station.permissions.none", "control").contains("隐私与安全性 › 辅助功能」里允许 monoid Helper"), said("station.permissions.none", "control"))
+  debug_assert(said("station.permissions.none", "documents") == said("station.permissions.noHelper", "documents"), "a folder never asks for the whole disk")
+  debug_assert(said("station.permissions.none", "localNetwork").contains("」里允许 stillfail-station"), said("station.permissions.none", "localNetwork"))
+  debug_assert(said("station.permissions.signedOut", "capture").contains("登录这台 Mac"), said("station.permissions.signedOut", "capture"))
+}

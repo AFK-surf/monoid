@@ -366,3 +366,37 @@ test "outside: outside_declared_as and Plane::request_head route same-ws peer wi
   ]))
   outside_ck(p.spool_decide(q4, OUT_SECS) == Some("peer not admitted"), "declared outside session.put fails closed when outside handler absent")
 }
+
+// A whole station of w1 that only runs tasks for w2, whose station st-host shares a chat with w1.
+fn outside_rig_store(root : String, w2_is_rig : Bool) -> station_cloud::CloudStore {
+  let fs = MemFs::{ files: Map::new() }
+  let rig = if w2_is_rig { "\"rig\":{\"owner\":\"p-owner\",\"person\":\"" + OUT_ME + "\"}," } else { "" }
+  fs.files.set(root + "/mesh/cloud.json", "{\"origin\":\"https://still.fail\",\"station\":\"" + OUT_ME + "\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"Here\",\"relay_urls\":[]," +
+    "\"peers\":[{\"id\":\"" + OUT_ME + "\",\"name\":\"Here\"}]," +
+    "\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"Here\"," + rig + "\"peers\":[{\"id\":\"st-host\",\"name\":\"Host\"}]}]}")
+  let store = station_cloud::CloudStore::open(root, fs.as_fs())
+  store.peers_current = true
+  store.reached = true
+  store
+}
+
+test "outside: a rig of the workspace sharing a chat asks for it as its own workspace's station" {
+  let store = outside_rig_store("/outside-rig", true)
+  outside_ck(store.rig_in("w2").is_some() && store.membership("w2", OUT_SECS.to_double()).is_some(), "a rig of w2")
+  outside_ck(resolve_ask_target(store, OUT_ME, Some("w2"), "st-host", "session.read", OUT_SECS, false, false) is Err(_), "as w2's rig it reads no chat")
+  let inbox = PlaneInbox::new()
+  outside_ck(outside_target(store, inbox.reach, Some("w2"), "st-host", OUT_SECS, asked_as="w1").is_none(), "nothing shared yet")
+  inbox.reach([("st-host", "w2")])
+  outside_ck(outside_target(store, inbox.reach, Some("w2"), "st-host", OUT_SECS, asked_as="w1") == Some("w2"), "asked for w1, the shared way")
+  outside_ck(outside_target(store, inbox.reach, Some("w2"), "st-host", OUT_SECS).is_none(), "what the rig asks goes as ever")
+  outside_ck(outside_target(store, inbox.reach, Some("w2"), "st-host", OUT_SECS, asked_as="w2").is_none(), "never for the workspace it is a rig of")
+  outside_ck(outside_target(store, inbox.reach, Some("w2"), "st-host", OUT_SECS, asked_as="w9").is_none(), "nor for one it is no station of")
+
+  let q = exchange_for("st-host", "w2", Bytes::new(), None, None, Some(Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }), -1L, Write, 0L)
+  q.outside = true
+  outside_ck(outside_still(store, inbox.reach, q, OUT_SECS), "its answer is taken")
+  let full = outside_rig_store("/outside-full", false)
+  outside_ck(outside_target(full, inbox.reach, Some("w2"), "st-host", OUT_SECS, asked_as="w1").is_none() && !outside_still(full, inbox.reach, q, OUT_SECS), "a whole station of w2 asks as one")
+  inbox.reach([])
+  outside_ck(!outside_still(store, inbox.reach, q, OUT_SECS), "cut once no longer shared")
+}

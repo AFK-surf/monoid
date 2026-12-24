@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "net"
-import "nodepath"
 import "station_common"
 
 struct PermissionSnapshot {
@@ -120,13 +119,10 @@ fn PermissionWatch::refresh_with(
 }
 
 fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], force : Bool = true) -> Unit {
-  let exe = world_args(w)[0]
-  let app = exe.index_of(".app/Contents/")
-  let name = if app < 0 { "stillfail-station" } else { nodepath::basename("/", exe.slice(0, app)) }
   let _ = self.refresh_with(
     dirty,
     clock_monotonic_us(),
-    name,
+    local_network_app(w),
     force,
     fn(f : Bool) -> Result[base_codec::Json, String] { self.helper.status(w, stop, force=f) },
     fn(st : base_codec::Json) -> String { desktop_grant_state(st, "localNetwork") },
@@ -222,6 +218,7 @@ fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host
                   Err(_) => None
                 }
               })?
+              if next_w && !watching { self.helper.screen_window_again(w, stop) }
               watching = next_w
               refresh = refresh || do_ref
               recheck_files = recheck_files || do_files

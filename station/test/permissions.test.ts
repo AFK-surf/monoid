@@ -14,7 +14,7 @@ import { routes, permissionsView } from "../src/api/routes/permissions.ts";
 import type { Request } from "../src/api/request.ts";
 import { HELPER_APP, HelperApp } from "../src/helper/app.ts";
 import { HelperFiles } from "../src/helper/files.ts";
-import { AGAIN_MS, HelperGrants, LOCAL_NETWORK_SETTINGS } from "../src/helper/grants.ts";
+import { AGAIN_MS, type GrantId, HelperGrants, LOCAL_NETWORK_SETTINGS, grantRefusedWords } from "../src/helper/grants.ts";
 import { WINDOWS } from "../src/platform/index.ts";
 import { Desktop } from "../src/screens/desktop.ts";
 import { permissionTools } from "../src/tools/permissions.ts";
@@ -117,7 +117,9 @@ function station(options: { folders?: boolean } = {}) {
   // Whether the station reaches its LAN (none by default: no LAN), and System Settings' panes opened on the Mac.
   const lan: { now: "granted" | "denied" | null } = { now: null };
   const opened: string[] = [];
-  const grants = new HelperGrants({ helper, folders: options.folders, now: () => clock.now, volumes, mounts: () => [], reach: async () => lan.now, open: (url) => void opened.push(url) });
+  // Whether nobody is signed in to the Mac's desktop.
+  const seat = { empty: false };
+  const grants = new HelperGrants({ helper, folders: options.folders, now: () => clock.now, volumes, mounts: () => [], reach: async () => lan.now, open: async (url) => !seat.empty && opened.push(url) > 0, signedOut: async () => seat.empty });
   let changes = 0;
   grants.onChange(() => changes++);
   // Ends with its test: nothing left to keep the process.
@@ -126,7 +128,7 @@ function station(options: { folders?: boolean } = {}) {
     fake.close();
     rmSync(base, { recursive: true, force: true });
   };
-  return { base, volumes, fake, helper, grants, clock, lan, opened, changes: () => changes, end };
+  return { base, volumes, fake, helper, grants, clock, lan, opened, seat, changes: () => changes, end };
 }
 
 const member: Request["viewer"] = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
@@ -215,11 +217,19 @@ test("a helper that cannot start: tried again once SHOWN_MS went by as pages rea
   assert.equal(s.fake.launches, 3);
   await s.grants.refresh(true);
   assert.equal(s.fake.launches, 4);
+  // Who asked is told what to do: nobody at that desktop, or a helper that does not answer.
+  s.seat.empty = true;
+  const out = await ask(s.grants, "capture");
+  assert.deepEqual([out.status, out.body.error], [503, "请先用运行 station 的账号登录这台 Mac，再试一次"]);
+  s.seat.empty = false;
+  const silent = await ask(s.grants, "capture");
+  assert.deepEqual([silent.status, silent.body.error], [503, "still.fail Helper 没有响应，请重启 station 再试"]);
+  assert.equal(s.fake.launches, 6);
   assert.equal(readFileSync(join(s.base, "helper", HELPER_APP, "Contents/MacOS/stillfail-helper"), "utf8"), "code");
   // It can start now: looked at, and the copy it runs is the one installed.
   s.fake.failing = false;
   await s.grants.refresh(true);
-  assert.equal(s.fake.launches, 5);
+  assert.equal(s.fake.launches, 7);
   assert.equal(s.grants.view()!.screen, true);
   await s.end();
 });
@@ -513,4 +523,14 @@ test("permissions tool links the calling session's workspace desktop screen", as
   } finally {
     await s.end();
   }
+});
+
+test("a window that could not be shown: where to allow it by hand on that Mac, by the name listed there", () => {
+  const said = (grant: GrantId, lang: "zh" | "en" = "zh") => grantRefusedWords(lang, "station.permissions.none", grant);
+  assert.equal(said("capture"), "授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › 屏幕录制」里允许 still.fail Helper");
+  assert.match(said("control"), /隐私与安全性 › 辅助功能」里允许 still\.fail Helper/);
+  // A folder never asks for the whole disk.
+  assert.equal(said("documents"), "still.fail Helper 没有响应，请重启 station 再试");
+  assert.match(said("localNetwork"), /隐私与安全性 › 本地网络」里允许 /);
+  assert.match(said("capture", "en"), /allow still\.fail Helper in System Settings › Privacy & Security › ./);
 });

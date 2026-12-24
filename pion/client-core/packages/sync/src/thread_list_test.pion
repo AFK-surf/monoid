@@ -392,7 +392,10 @@ test "thread list reconnects over the event stream and skips both lists on resum
     hrb_must(rs_count(st, "GET /threads?archived=0&page=") == 1, "one whole read " + st.seen.join(" "))
     hrb_must(rs_count(st, "POST /changed/threads?archived=0") == (if i == 0 { 0 } else { 1 }), "one delta read")
     hrb_must(rs_count(st, "GET /sessions") == (if i == 0 { 1 } else { 2 }), "sessions on snapshots only")
-    hrb_must(!core.events.heard_needs_refresh() && store::heard_read(db, OPS_WS, station) == Some(pos), "paid cursor " + pos)
+    // Within a minute, an empty resumed burst advances the cursor without a separate disk write.
+    let kept = if i == 2 { "af.2" } else { pos }
+    hrb_must(!core.events.heard_needs_refresh() && core.events.cursor.since() == Some(pos), "paid cursor " + pos)
+    hrb_must(store::heard_read(db, OPS_WS, station) == Some(kept), "saved cursor " + kept)
     hrb_must(core.history_link(station).thread_held.is_some(), "digests available")
     if i < 2 {
       (stream.k)(effect::Exit::Succeeded(()))

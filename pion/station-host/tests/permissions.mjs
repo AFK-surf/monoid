@@ -134,7 +134,7 @@ try {
 
   if (!onMac) {
     const result = await call({});
-    assert.equal(result.content[0].text, "This station is not a Mac with still.fail Helper: there is nothing to grant here.");
+    assert.equal(result.content[0].text, "This station is not a Mac with the Helper app: there is nothing to grant here.");
   } else {
     const shown = await call({});
     assert.match(shown.content[0].text, /- capture \(Screen Recording\): not granted/);

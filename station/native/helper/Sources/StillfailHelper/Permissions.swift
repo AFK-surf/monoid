@@ -97,7 +97,7 @@ final class Permissions {
     }
     previous = NSWorkspace.shared.frontmostApplication
     let host = NSHostingController(rootView: PermissionsView(model: model, onClose: { [weak self] in self?.windowController?.window?.performClose(nil) }))
-    let window = Self.makeWindow(contentViewController: host, title: model.word("title", "still.fail"))
+    let window = Self.makeWindow(contentViewController: host, title: model.word("title", Product.name))
     delegate.closed = { [weak self] in self?.closed() }
     window.delegate = delegate
     let controller = NSWindowController(window: window)
@@ -333,9 +333,9 @@ struct PermissionsView: View {
         .frame(width: 72, height: 72)
         .padding(.top, 10)
       VStack(spacing: 8) {
-        Text(model.word("title", "Let still.fail see and control this Mac"))
+        Text(model.word("title", "Let \(Product.name) see and control this Mac"))
           .font(.system(size: 20, weight: .bold, design: .rounded))
-        Text(model.word("subtitle", "Someone asked to see this Mac's screen from the still.fail app."))
+        Text(model.word("subtitle", "Someone asked to see this Mac's screen from the \(Product.name) app."))
           .font(.system(size: 13))
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)

@@ -492,6 +492,8 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
   let srv_stop = AtomicInt::new(0)
   let srv_done : Channel[Bool] = Channel::new(1)
   let quit_seen : Channel[Bool] = Channel::new(1)
+  // (1: what answers says it is another product's)
+  let others = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
@@ -504,7 +506,8 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
           tcp_close(w, cfd)
           let _ = quit_seen.try_send(true)
         } else {
-          let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777}\n")
+          let app = if others.load() == 1 { "/x/monoid Helper.app" } else { "/x/" + HELPER_APP }
+          let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777,\"app\":\"" + app + "\"}\n")
           tcp_close(w, cfd)
         }
       }
@@ -550,6 +553,49 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
     )
     debug_assert(up_res is Ok(()) && up_launches.load() == 1, "upgrade waited and launched once")
 
+    // 3) Another product's Helper that does not quit and still answers is never taken for ours: while it cannot be ended
+    // (no process of ours holds the lock) the start fails.
+    others.store(1)
+    let stuck = spawn_flock_child(w, lock)
+    let sw_launches = AtomicInt::new(0)
+    let launcher = fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
+      let _ = sw_launches.fetch_add(1)
+      debug_assert(helper_lock_state(lock) is LockFree, "the old one gone before the new one starts")
+      others.store(0)
+      Ok(())
+    }
+    let ensure_sw = fn(helper : DesktopHelper) -> Result[Unit, String] {
+      helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=Some(launcher))
+    }
+    let stuck_res = ensure_sw(DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(3000000L)))
+    debug_assert(stuck_res is Err(_) && sw_launches.load() == 0, "the old one not taken for the new one")
+    stop_flock_child(w, stuck)
+
+    // The same, its process ours: ended, then the new one started.
+    let deaf = spawn_orphan_helper_sleep(w, lock, fake_bin)
+    let helper_sw = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(4000000L))
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ended and replaced")
+    let _ = proc::child_wait(w, deaf)
+    proc::child_close(w, deaf)
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ours left as it is")
+
+    // 4) Another product's start cancelled on its way, whose Helper answers only as ours waits for one: not taken either.
+    let late = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(5000000L))
+    let cut = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      launcher=Some(fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] { Err("cancelled") }),
+    )
+    debug_assert(cut is Err(_), "a start on its way")
+    let late_res = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      force=true,
+      launcher=Some(launcher),
+      on_grace=Some(fn() -> Unit { others.store(1); late.test_port.store(port) }),
+    )
+    debug_assert(late_res is Ok(()) && sw_launches.load() == 2, "started beside the late one")
+
     srv_stop.store(1)
     let wake_fd = tcp_connect(w, "127.0.0.1", port)
     if wake_fd >= 0 { tcp_close(w, wake_fd) }
@@ -557,5 +603,85 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
     let _ = srv_done.recv()
   })
 
+  helper_rm_tree(base)
+}
+
+fn make_named_helper(app : String, code : String) -> Unit {
+  let _ = station_sys::mkdir_p(app + "/Contents/MacOS")
+  let _ = station_sys::mkdir_p(app + "/Contents/_CodeSignature")
+  let write = fn(file : String, text : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(app + "/Contents/" + file, text.to_bytes()), "write " + file)
+  }
+  write("MacOS/stillfail-helper", code)
+  write("Info.plist", app)
+  write("_CodeSignature/CodeResources", "signed")
+}
+
+test "the Helper is the station's product's: monoid's installs monoid Helper in still.fail Helper's place" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-named")
+  let data = base + "/data"
+  let release = base + "/release"
+  let old = "/still.fail Helper.app"
+  let new = "/monoid Helper.app"
+  make_named_helper(release + old, "code")
+  let helper = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
+  let cloud = fn(origin : String) -> Unit {
+    let _ = station_sys::mkdir_p(data + "/mesh")
+    let doc = "{\"workspace\":\"w\",\"station\":\"s\",\"origin\":\"" + origin + "\"}"
+    debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", doc.to_bytes()), "write cloud.json")
+  }
+  let mut quits = 0
+  let mut launched : Array[String] = []
+  // (the app of the Helper that is up, as it says it)
+  let mut up = ""
+  let mut fail = false
+  let ensure = fn(helper : DesktopHelper) -> Unit {
+    let app = helper.bundle(w)
+    let r = helper.ensure_with_attempt(
+      true,
+      fn() -> Bool { false },
+      fn() -> HelperHello { if up == "" { HelloDown } else if up == drive_base_name(app) { HelloUp(4242L) } else { HelloOther(4242L) } },
+      fn() -> Result[HelperInstallResult, String] {
+        let installed = install_helper_bundle_fs(app, data + "/helper")?
+        helper_drop_others(w, data + "/helper", installed.path)
+        Ok(installed)
+      },
+      fn(_pid : Int64) -> Bool { quits = quits + 1; true },
+      fn(path : String, _a : Array[Int64]) -> Result[Unit, String] {
+        launched.push(path)
+        if fail { return Err("no one is signed in") }
+        up = drive_base_name(path)
+        Ok(())
+      },
+      wanted=drive_base_name(app),
+    )
+    debug_assert(r.is_ok() == !fail, "ensure")
+  }
+  // A release from before there was one a product: its only one.
+  cloud("https://app.monoid.build")
+  debug_assert(helper.bundle(w) == release + old, helper.bundle(w))
+  make_named_helper(release + new, "code")
+  debug_assert(helper.bundle(w) == release + new, helper.bundle(w))
+  cloud("https://app.still.fail")
+  ensure(helper)
+  debug_assert(launched == [data + "/helper" + old] && quits == 0, "still.fail's")
+  // What a person keeps beside it, a copy of it under another name too, is theirs.
+  make_named_helper(data + "/helper/Backup.app", "code")
+  // In monoid's cloud since: the other one quit, but the station ends before its own is up.
+  cloud("https://app.monoid.build")
+  fail = true
+  ensure(helper)
+  debug_assert(quits == 1, "the other one asked to quit")
+  // The next station finds the other one still up, which says whose it is.
+  fail = false
+  let next = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
+  ensure(next)
+  debug_assert(launched.length() == 3 && launched[2] == data + "/helper" + new && quits == 2, "monoid's")
+  debug_assert(!fs_exists(w, data + "/helper" + old) && fs_exists(w, data + "/helper" + new + HELPER_PROGRAM), "one app there")
+  debug_assert(fs_exists(w, data + "/helper/Backup.app" + HELPER_PROGRAM), "the person's copy")
+  ensure(next)
+  debug_assert(launched.length() == 3 && quits == 2, "left as it is")
   helper_rm_tree(base)
 }

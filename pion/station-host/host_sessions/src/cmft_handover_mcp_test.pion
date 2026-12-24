@@ -32,8 +32,8 @@ test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, a
   let ch1 : Channel[host_http::Reply] = Channel::new(1)
   let ch2 : Channel[host_http::Reply] = Channel::new(1)
   let gone = AtomicInt::new(0)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: 5500L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch1) })
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: 6000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting_with_gone(ch2, gone) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 5500L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch1) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 6000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting_with_gone(ch2, gone) })
   debug_assert(st.delay(1500L) == 4000L, "delay picks earliest deadline across waking and mcp_waiters")
 
   gone.store(1)
@@ -50,14 +50,14 @@ test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, a
   srv.settled = false
   st.waking.set(key, 9000L)
   let ch3 : Channel[host_http::Reply] = Channel::new(1)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: 7000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch3) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 7000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch3) })
   let due_to = st.take_due_mcp_waiters(7000L)
   debug_assert(due_to.length() == 1, "waiter released at deadline_mono")
 
   // drop(key) answers parked waiters for that key with 503 and clears hydrated_empty.
   let ch4 : Channel[host_http::Reply] = Channel::new(1)
   st.hydrated_empty.set(key, true)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch4) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch4) })
   st.drop(key)
   debug_assert(!st.hydrated_empty.contains(key), "drop clears hydrated_empty")
   match ch4.try_recv() {
@@ -67,7 +67,7 @@ test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, a
 
   // stop_all() answers remaining parked waiters with 503.
   let ch5 : Channel[host_http::Reply] = Channel::new(1)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key: "channel:c:cm-w:other", target: "", deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch5) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key: "channel:c:cm-w:other", target: "", own_call: false, deadline_mono: 9000L, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch5) })
   st.stop_all()
   match ch5.try_recv() {
     Ok(Some(rep)) => debug_assert(rep.status == 503, "stop_all replies 503 to parked waiter")
@@ -92,9 +92,9 @@ test "CmftMcpWaiter: each waits its own CMFT_MCP_WAKE_MS for its own server, wha
   let ch_slow : Channel[host_http::Reply] = Channel::new(1)
   let ch_fast : Channel[host_http::Reply] = Channel::new(1)
   let ch_all : Channel[host_http::Reply] = Channel::new(1)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "slow", deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:slow", done: host_http::Pending::waiting(ch_slow) })
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "fast", deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:fast", done: host_http::Pending::waiting(ch_fast) })
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch_all) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "slow", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:slow", done: host_http::Pending::waiting(ch_slow) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "fast", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "x:fast", done: host_http::Pending::waiting(ch_fast) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: 8000L + CMFT_MCP_WAKE_MS, auth: "Bearer t", raw: "{}", mcp_scope: "", done: host_http::Pending::waiting(ch_all) })
   let due = st.take_due_mcp_waiters(8000L)
   debug_assert(due.length() == 1 && due[0].target == "fast", "the fast server's ask goes at once, the slow one holds no other")
   debug_assert(st.take_due_mcp_waiters(8000L + CMFT_MCP_WAKE_MS - 1L).length() == 0, "the others wait their own full window though the hold ran out")

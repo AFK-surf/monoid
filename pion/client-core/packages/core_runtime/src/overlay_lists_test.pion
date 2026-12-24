@@ -96,3 +96,38 @@ test "overlay scope: empty lists, changed readers, account and permission bounda
   rtc_must(!old.current(sess), "account changed")
   sess.core.stop()
 }
+
+test "a list's cause is what its frame's events were, whether its refresh can be narrowed or not" {
+  let st = IT_WS1 + "/" + IT_ST1
+  let applied = sync::CoreEvent::OverlayApplied(st, "thread:42", "chat.hide")
+  let back = sync::CoreEvent::OverlayRolledBack(st, "thread:42", "chat.hide", "offline", "offline")
+  let read = sync::CoreEvent::ThreadReadChanged(st, 42, 0, 0)
+  for want in [([], "event"), ([applied], "overlay"), ([back], "overlay"), ([applied, back], "overlay"), ([read], "event"), ([back, read], "event")] {
+    rtc_must(chats_event_why(want.0) == want.1, want.0.length().to_string() + " events said " + chats_event_why(want.0))
+  }
+  let sess = rtc_session(Harness::new(), 30)
+  sess.live_sync_enabled = true
+  let _ = runtime_subscribe(sess, 20L, overlay_reader(IT_WS1), false, None, None)
+  // the same refusal: its workspace's lists alone, then every list
+  for whole in [false, true] {
+    sess.refreshes.let_go()
+    let t = sync::ChatTally::new()
+    t.overlay_workspace = Some(IT_WS1)
+    t.chat_all = whole
+    chats_later(sess, [back], t, None, None)
+    let r = sess.refreshes.waiting[0]
+    rtc_must(r.lists.is_none() == whole && r.why == Some("overlay"), "a refusal: " + r.why.unwrap_or(""))
+  }
+  // a chat read, in a pass of its call's own
+  sess.core.outbox.clear()
+  sess.refreshes.let_go()
+  let req = protocol::CoreRequest::Call(3L, "chat.read", base_codec::json_obj([]), None)
+  let c = match chat_call_refresh(sess, req) { Some(call) => call; None => panic("no call") }
+  sess.core.outbox.tell(read)
+  let _ = sess.core.outbox.take()
+  c.events = 1
+  chats_later(sess, [read], sync::ChatTally::new(), Some([(st, "c-42")]), Some(c))
+  let r = sess.refreshes.waiting[0]
+  rtc_must(r.lists.is_some() && r.why == Some("event"), "a chat read: " + r.why.unwrap_or(""))
+  sess.core.stop()
+}

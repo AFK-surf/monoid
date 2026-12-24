@@ -77,7 +77,7 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
     Ok(v) => v
     Err(e) => panic(e)
   }
-  let rep = grant_report(drivable)
+  let rep = grant_report(drivable, "still.fail Helper")
   debug_assert(rep.contains("- capture (Screen Recording): granted"), "capture granted: " + rep)
   debug_assert(rep.contains("- control (Accessibility): granted"), "control granted")
   debug_assert(rep.contains("- documents (Documents folder): granted"), "documents granted")
@@ -89,31 +89,31 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
     Ok(v) => v
     Err(e) => panic(e)
   }
-  let rep2 = grant_report(not_drivable)
+  let rep2 = grant_report(not_drivable, "still.fail Helper")
   debug_assert(rep2.contains("The screen cannot be seen and driven: a person grants at the Mac itself."), "screen not drivable: " + rep2)
 
   // member_permission_response: 200 ok, 400 unknown, 409 noDisk (zh exact wording), 503 noHelper.
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
-  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh)
+  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh, "removable")
   debug_assert(r200.status == 200 && r200.body.contains("\"window\":\"up\"") && r200.body.contains("\"screen\":true"), "200 ok: " + r200.body)
-  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh)
+  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh, "removable")
   debug_assert(r400.status == 400, "400 unknown")
-  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh)
+  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh, "removable")
   debug_assert(r409.status == 409 && r409.body.contains("该 Mac 未连接外接磁盘，请连接后再申请"), "409 noDisk zh: " + r409.body)
-  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh)
+  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh, "removable")
   debug_assert(r503.status == 503, "503 noHelper")
 
   // format_agent_permission_outcome: drivable with link, drivable without pages, non-drivable, closed, granted.
   let link = "https://still.fail/w/W/s/S/screen/desktop"
-  let a_remote = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_remote = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_remote.contains("post " + link + " on a line of its own (it shows as the screen's card) with chat_post kind=need_human"), "remote link wording: " + a_remote)
-  let a_nopages = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, "") { Ok(s) => s; Err(e) => panic(e) }
+  let a_nopages = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "up", status: drivable }, "", "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_nopages.contains("this control plane has no pages") && a_nopages.contains("Their app's station page shows the grants as they change."), "no pages wording: " + a_nopages)
-  let a_local = match format_agent_permission_outcome("control", host_connects::HelperGrantOutcome::{ window: "up", status: not_drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_local = match format_agent_permission_outcome("control", host_connects::HelperGrantOutcome::{ window: "up", status: not_drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_local.contains("has to do it at the Mac itself: post chat_post kind=need_human asking them to go to ") && !a_local.contains("/screen/desktop") && a_local.contains("Their app's station page shows the grants as they change."), "non-drivable wording: " + a_local)
-  let a_closed = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "closed", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_closed = match format_agent_permission_outcome("desktop", host_connects::HelperGrantOutcome::{ window: "closed", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_closed.contains("shown less than 3 minutes ago"), "closed wording: " + a_closed)
-  let a_granted = match format_agent_permission_outcome("documents", host_connects::HelperGrantOutcome::{ window: "granted", status: drivable }, link) { Ok(s) => s; Err(e) => panic(e) }
+  let a_granted = match format_agent_permission_outcome("documents", host_connects::HelperGrantOutcome::{ window: "granted", status: drivable }, link, "still.fail Helper") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(a_granted.contains("Documents folder is granted already."), "granted wording: " + a_granted)
 }
 

@@ -87,6 +87,7 @@ fn gc_norm_garden(g : station_cloud::CloudGarden) -> station_cloud::CloudGarden 
     tenant_slug: g.tenant_slug,
     handle: g.handle,
     token: g.token,
+    bucket: g.bucket,
   }
 }
 
@@ -448,6 +449,7 @@ fn gc_sync_one_thread(
   now_ms : Int64,
   backfill_tid : Option[Int64] = None,
   watches_cache : Option[GcWatchesCache] = None,
+  outcomes : GcFileOutcomes = GcFileOutcomes::new(),
 ) -> GcSyncStep {
   if host_runtime::cancelled(b.cancel) { return GcSyncStep::Deferred }
   let target_paused = gc_target_pause_left(self, b.target_key, b.garden.token, now_ms) > 0L
@@ -481,7 +483,7 @@ fn gc_sync_one_thread(
       }
       if is_evicted { return Ok(GcSnapPlan::Evicted(cur2)) }
       if !is_retry && cur2.next_retry_at > now_ms { return Ok(GcSnapPlan::RetryLater) }
-      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr, watches_cache=watches_cache)? {
+      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr, watches_cache=watches_cache, outcomes=outcomes)? {
         Some(p) => Ok(GcSnapPlan::Plan(cur2, p))
         None => Ok(GcSnapPlan::Empty(cur2))
       }
@@ -655,7 +657,7 @@ fn gc_sync_one_thread(
     }
 
     // 2. Plan and upload one delta segment (single consistent WAL read snapshot; settle if empty/up-to-date).
-    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address, watches_cache=watches_cache) {
+    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address, watches_cache=watches_cache, outcomes=outcomes) {
       Ok(Some(p)) => p
       Ok(None) => {
         if cur.retries > 0 || cur.next_retry_at > 0L {
@@ -759,6 +761,15 @@ fn gc_sync_one_thread(
     }
   }
 
+  // One file a round, so another chat's words never wait behind this one's files.
+  if plan.files.length() > 0 {
+    match gc_upload_chat_file(self, w, outcomes, b, thread_id, plan.files[0]) {
+      Ok(_) => gc_clear_target_pause(self, b.target_key)
+      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid)
+    }
+    return if gc_save_cursor_checked(w, sync_db, cur, "file") { GcSyncStep::More } else { GcSyncStep::LocalDbErr }
+  }
+
   // Enforce 32 MiB outbox hard cap before writing new pending payload (reclaim inactive targets first).
   let payload_bytes = plan.payload.to_bytes().length().to_int64()
   let mut used_bytes = match gc_outbox_total_bytes(sync_db) {
@@ -790,6 +801,7 @@ fn gc_sync_one_thread(
     next_retry_at: gc_nonzero_ms(now_ms),
   }
   if !gc_save_cursor_checked(w, sync_db, cur, "pre-io-outbox") { return GcSyncStep::LocalDbErr }
+  outcomes.drop_thread(b.target_key, thread_id)
   match garden_post_segments(w, b.garden.origin, b.garden.token, cur.garden_chat_id, cur.pending_payload, cur.pending_key, b.cancel) {
     Ok(_) => {
       gc_clear_target_pause(self, b.target_key)

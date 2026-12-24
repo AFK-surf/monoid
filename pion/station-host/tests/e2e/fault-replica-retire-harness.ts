@@ -657,3 +657,19 @@ export async function attach(port: number, thread: number, name: string, bytes: 
 /// The move page of `port` toward `to`.
 export const movePage = async (port: number, to: string) => (await http(port, `/admin-api/move?to=${to}`)).json;
 export const itemOf = (page: any, module: string, id: string) => page?.modules?.find((m: any) => m.id === module)?.items?.find((x: any) => x.id === id);
+
+const RELAY = process.env.STILLFAIL_IROH_RELAY_DIR ? join(process.env.STILLFAIL_IROH_RELAY_DIR, "iroh-relay") : "";
+export const relaySkip: string | false = RELAY === "" || !existsSync(RELAY) ? "no iroh-relay (STILLFAIL_IROH_RELAY_DIR)" : false;
+
+/// A real iroh-relay of this run's own, ended with it: its URL.
+export async function relayUp(): Promise<string> {
+  const dir = fresh("relay");
+  writeFileSync(join(dir, "relay.toml"), `enable_relay = true\nhttp_bind_addr = "127.0.0.1:0"\nenable_metrics = false\nenable_quic_addr_discovery = false\n`);
+  const child = spawn(RELAY, ["--dev", "--config-path", join(dir, "relay.toml")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } });
+  children.push(child);
+  let log = "";
+  child.stdout!.on("data", (d) => (log += d));
+  child.stderr!.on("data", (d) => (log += d));
+  const address = await given("the relay serving", () => /relay: serving on (127\.0\.0\.1:[1-9]\d*)/.exec(log)?.[1], () => log.slice(-2000));
+  return `http://${address}`;
+}

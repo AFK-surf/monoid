@@ -11,7 +11,7 @@ enum Ui {
   /// One agent-desktop command: its exit status and what it printed (one JSON envelope).
   static func run(_ arguments: [String]) -> [String: Any] {
     guard let executable = Bundle.main.url(forAuxiliaryExecutable: "agent-desktop") else {
-      return ["error": "this still.fail Helper carries no agent-desktop", "code": "missing"]
+      return ["error": "this \(Product.name) Helper carries no agent-desktop", "code": "missing"]
     }
     let process = Process()
     process.executableURL = executable

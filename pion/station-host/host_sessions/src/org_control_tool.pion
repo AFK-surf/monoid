@@ -164,6 +164,16 @@ fn org_control_resolve_chat_target(
   }
 }
 
+// What a read asks the station for: the link as given, as it may name one agent of the chat and one entry of its history
+// (`?history=<session>&entry=<n>`), which that station reads itself; the chat's key where the link names the station
+// otherwise than by its id, or none was given.
+fn org_control_read_reference(given : String, ws : String, station : String, key : String) -> String {
+  match peer_chat_location(given) {
+    Some((there, on, _)) if there == ws && on == station => given
+    _ => key
+  }
+}
+
 fn org_control_list_json(cws : Array[station_cloud::ControlledWorkspace]) -> String {
   let out : Array[base_codec::Json] = []
   for cw in cws {
@@ -308,82 +318,6 @@ fn org_control_run_batch(
   parts
 }
 
-fn org_control_format_file_bytes(raw : Bytes) -> String {
-  let total = raw.length()
-  if !station_common::is_valid_utf8(raw) {
-    let truncated = total > ORG_CONTROL_B64_RAW_LIMIT
-    let cut = if truncated { ORG_CONTROL_B64_RAW_LIMIT } else { total }
-    let slice = if truncated { station_common::bytes_slice(raw, 0, cut) } else { raw }
-    return base_codec::json_stringify(base_codec::json_obj([
-      ("encoding", base_codec::json_str("base64")),
-      ("bytes", base_codec::json_int(total)),
-      ("truncated", base_codec::json_bool(truncated)),
-      ("data", base_codec::json_str(base_codec::base64_encode(slice))),
-    ]))
-  }
-  let text = raw.to_string()
-  if total > ORG_CONTROL_TEXT_LIMIT {
-    let shown = station_common::truncate_utf8(text, ORG_CONTROL_TEXT_LIMIT)
-    return shown + "\n[truncated: showed " + shown.to_bytes().length().to_string() + " of " + total.to_string() + " bytes]"
-  }
-  text
-}
-
-fn org_control_fetch_file_chunked(
-  plane : host_mesh::PlaneInbox,
-  cw : station_cloud::ControlledWorkspace,
-  pid : String,
-  pname : String,
-  session : String,
-  key : String,
-  path : String,
-  offset : Int64,
-  parts : Array[Bytes],
-) -> Result[String, String] {
-  let max_bytes = 16L * 1024L * 1024L
-  let req = base_codec::json_obj([
-    ("method", base_codec::json_str("file.get")),
-    ("session", base_codec::json_str(session)),
-    ("key", base_codec::json_str(key)),
-    ("path", base_codec::json_str(path)),
-    ("offset", base_codec::json_int64(offset)),
-    ("whole", base_codec::json_bool(true)),
-  ])
-  let ans = org_control_ask(plane, cw, pid, pname, req, None)?
-  match ans.bytes() {
-    Some(b) => {
-      if offset + b.length().to_int64() > max_bytes { return Err("downloaded file exceeds 16 MiB limit") }
-      if offset == 0L { return Ok(org_control_format_file_bytes(b)) }
-      parts.push(b)
-      return Ok(org_control_format_file_bytes(station_common::bytes_concat_all(parts)))
-    }
-    None => ()
-  }
-  let j = ans.json()
-  match base_codec::json_get(j, "data") {
-    Some(base_codec::Json::Str(s)) => {
-      let chunk = match base_codec::base64_decode(s) {
-        Some(b) => b
-        None => return Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "error: invalid base64 file data"))
-      }
-      let next_off = offset + chunk.length().to_int64()
-      if next_off > max_bytes { return Err("downloaded file exceeds 16 MiB limit") }
-      parts.push(chunk)
-      let eof = match base_codec::json_get(j, "eof") {
-        Some(base_codec::Json::Bool(b)) => b
-        None => true
-        _ => true
-      }
-      if eof || chunk.length() == 0 {
-        Ok(org_control_format_file_bytes(station_common::bytes_concat_all(parts)))
-      } else {
-        org_control_fetch_file_chunked(plane, cw, pid, pname, session, key, path, next_off, parts)
-      }
-    }
-    _ => Ok(org_control_answer_text(ans))
-  }
-}
-
 fn org_control_task_spec(args : base_codec::Json, command : String) -> base_codec::Json {
   let spec_fs : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(args, "params") {
@@ -500,7 +434,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
     }
     "chat_read" | "session_history" => {
       let (cw, pid, pname, chat_key) = org_control_resolve_chat_target(cws, args, "chat")?
-      let read_args : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(chat_key))]
+      let read_args : Array[(String, base_codec::Json)] = [("chat", base_codec::json_str(org_control_read_reference(field(args, "chat").trim(), cw.workspace, pid, chat_key)))]
       for k in ["before", "limit", "max_chars", "entry"] {
         match base_codec::json_get(args, k) { Some(v) => read_args.push((k, v)); None => () }
       }
@@ -575,6 +509,10 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
       if child == "" { return Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "error: the controlled station returned no session")) }
       let link = field(created, "link")
       if !(prop(created, "said") is Bool(true)) {
+        let files = match org_control_send_files(plane, cw, pid, call, child, args) {
+          Ok(f) => f
+          Err(e) => return Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "chat already created (" + optional(link).unwrap_or(child) + ", session=" + child + "), but its first message was not sent: " + e))
+        }
         let msg_req = base_codec::json_obj([
           ("method", base_codec::json_str("session.message")),
           ("session", base_codec::json_str(call.session)),
@@ -583,7 +521,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           ("text", base_codec::json_str(text)),
           ("from", from),
           ("opened", base_codec::json_bool(true)),
-          ("files", base_codec::json_arr([])),
+          ("files", base_codec::json_arr(files)),
         ])
         match plane.ask_controlled(cw.workspace, pid, msg_req, None, timeout_ms=75000L) {
           Ok(_) => ()
@@ -600,7 +538,12 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
     "session_send" => {
       let (cw, pid, pname, target_key) = org_control_resolve_chat_target(cws, args, "to")?
       let text = field(args, "text").trim()
-      if text == "" { return Err("text is required for org_control session_send") }
+      let attached = values(prop(args, "files")).length()
+      if text == "" && attached == 0 { return Err("text or files are required for org_control session_send") }
+      let files = match org_control_send_files(plane, cw, pid, call, target_key, args) {
+        Ok(f) => f
+        Err(e) => return Err(org_control_fail(cw, pid, pname, e))
+      }
       let req = base_codec::json_obj([
         ("method", base_codec::json_str("session.message")),
         ("session", base_codec::json_str(call.session)),
@@ -609,7 +552,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         ("text", base_codec::json_str(text)),
         ("from", org_control_sender_book(call)),
         ("opened", base_codec::json_bool(false)),
-        ("files", base_codec::json_arr([])),
+        ("files", base_codec::json_arr(files)),
       ])
       let ans = org_control_ask(plane, cw, pid, pname, req, None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
@@ -726,41 +669,19 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
       let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(fs), None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
-    "file" => {
-      let cw = org_control_match_ws(cws, field(args, "workspace"))?
-      let (pid, pname) = org_control_match_peer(cw, field(args, "station"))?
-      let op = field(args, "op").trim()
-      let key = field(args, "key").trim()
-      if key == "" { return Err("key is required for org_control file (the prepared task key)") }
-      let path = field(args, "path").trim()
-      if path == "" { return Err("path is required for org_control file") }
-      if op == "get" {
-        let body = org_control_fetch_file_chunked(plane, cw, pid, pname, call.session, key, path, 0L, [])?
-        Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, body))
-      } else if op == "put" {
-        let content = field(args, "content").to_bytes()
-        let req = base_codec::json_obj([
-          ("method", base_codec::json_str("file.put")),
-          ("session", base_codec::json_str(call.session)),
-          ("key", base_codec::json_str(key)),
-          ("path", base_codec::json_str(path)),
-          ("offset", base_codec::json_int(0)),
-          ("size", base_codec::json_int64(content.length().to_int64())),
-          ("final", base_codec::json_bool(true)),
-        ])
-        let ans = org_control_ask(plane, cw, pid, pname, req, Some(content))?
-        Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
-      } else {
-        Err("op must be \"get\" or \"put\" for org_control file")
-      }
-    }
+    "file" => org_control_file(plane, cws, call, args)
+    "devices" => org_control_devices(plane, cws, call, args)
+    "forward" => org_control_forward(plane, cws, call, args)
     "rpc" => {
       let cw = org_control_match_ws(cws, field(args, "workspace"))?
       let (pid, pname) = org_control_match_peer(cw, field(args, "station"))?
       let method = field(args, "method").trim()
       if method == "" { return Err("method is required for org_control rpc") }
-      if method == "file.put" || method == "sync.put" || method == "session.put" {
-        return Err("use the file action for raw binary upload methods (" + method + ")")
+      match method {
+        "file.put" => return Err("file.put carries a file's bytes: use action=file with op=put")
+        "session.put" => return Err("session.put carries a file's bytes: give files to session_send or chat_create")
+        "sync.put" => return Err("sync.put carries a directory's packed bytes: pack the directory (tar), send it with action=file op=put, and unpack it in the task")
+        _ => ()
       }
       if !host_mesh::inbound_controller_method(method) {
         return Err("method not allowed for one-way controller: " + method)

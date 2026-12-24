@@ -181,6 +181,19 @@ fn main() -> Unit {
       let words = native_env("STILLFAIL_FILM_SPEECH_WORDS")
       sffixture::speech_fixture(h, speech, if words == "" { "帮我看一下昨晚的构建为什么失败" } else { words })
     }
+    // (STILLFAIL_FILM_GRANTS: what a Mac says of the system's grants, 权限; STILLFAIL_FILM_LOCAL_STATION: of its own station)
+    let film_grants = native_env("STILLFAIL_FILM_GRANTS")
+    let film_station = native_env("STILLFAIL_FILM_LOCAL_STATION")
+    if film_grants != "" || film_station != "" {
+      let said = h.app_said
+      h.app_said = fn(name) {
+        match name {
+          "permissions" if film_grants != "" => film_grants
+          "local_station" if film_station != "" => film_station
+          _ => said(name)
+        }
+      }
+    }
     // (STILLFAIL_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
     // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first, the next 2, …)
     if native_env("STILLFAIL_FILM_WINDOWS_HERE") == "1" {

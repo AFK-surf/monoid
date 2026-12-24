@@ -217,22 +217,6 @@ fn gc_text_or_null(v : base_codec::Json, k : String) -> base_codec::Json {
   }
 }
 
-fn gc_attachments(v : base_codec::Json) -> Option[base_codec::Json] {
-  let items = match gc_parse_json(gc_str(v, "attachments")) {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => return None
-  }
-  let out : Array[base_codec::Json] = []
-  for item in items {
-    out.push(base_codec::json_obj([
-      ("name", base_codec::json_str(gc_str(item, "name"))),
-      ("size", base_codec::json_int64(gc_i64(item, "size"))),
-      ("uri", base_codec::json_str("file://" + gc_str(item, "path"))),
-    ]))
-  }
-  Some(base_codec::json_arr(out))
-}
-
 fn gc_session_field(session : Option[(String, String)]) -> Option[(String, base_codec::Json)] {
   match session {
     Some((runtime, id)) => {
@@ -252,7 +236,7 @@ fn gc_session_field(session : Option[(String, String)]) -> Option[(String, base_
 }
 
 /// Encodes one `entries` row into 1 or 2 `garden.chat.v1` JSONL record strings.
-pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)]) -> Array[String] {
+pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)], place : Option[(String, String) -> Option[GardenFileObject]] = None) -> Array[String] {
   let out : Array[String] = []
   let id = gc_i64(v, "n").to_string()
   let kind = gc_clean_or(gc_str(v, "author_kind"), "station")
@@ -270,9 +254,11 @@ pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)])
   if is_edit {
     fields.push(("target", base_codec::json_str(gc_i64(v, "target").to_string())))
     fields.push(("text", gc_text_or_null(v, "text")))
+    // A message's files come later than it does where they are fetched on demand: the edit that brings them says them all.
+    match gc_attachments(v, place) { Some(base_codec::Json::Arr(a)) if a.length() > 0 => fields.push(("attachments", base_codec::Json::Arr(a))); _ => () }
   } else {
     fields.push(("text", base_codec::json_str(gc_str(v, "text"))))
-    match gc_attachments(v) { Some(a) => fields.push(("attachments", a)); None => () }
+    match gc_attachments(v, place) { Some(a) => fields.push(("attachments", a)); None => () }
     match gc_parse_json(gc_str(v, "card")) {
       Some(card) => match base_codec::json_get(card, "options") {
         Some(base_codec::Json::Arr(o)) => fields.push(("options", base_codec::Json::Arr(o)))
@@ -294,7 +280,7 @@ pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)])
 }
 
 /// Encodes one `letters` row into a `garden.chat.v1` JSONL record string (or "" if `letter` JSON invalid).
-pub fn gc_monoid_letter(v : base_codec::Json, session : Option[(String, String)], peer : String) -> String {
+pub fn gc_monoid_letter(v : base_codec::Json, session : Option[(String, String)], peer : String, place : Option[(String, String) -> Option[GardenFileObject]] = None) -> String {
   let letter = match gc_parse_json(gc_str(v, "letter")) { Some(j) => j; None => return "" }
   let way = if gc_str(letter, "way") == "in" { "in" } else { "out" }
   let kind = gc_clean_or(gc_str(v, "author_kind"), "agent")
@@ -318,7 +304,7 @@ pub fn gc_monoid_letter(v : base_codec::Json, session : Option[(String, String)]
       ("peer", base_codec::json_obj(peer_fields)),
     ])),
   ]
-  match gc_attachments(v) { Some(a) => fields.push(("attachments", a)); None => () }
+  match gc_attachments(v, place) { Some(a) => fields.push(("attachments", a)); None => () }
   match gc_session_field(session) { Some(f) => fields.push(f); None => () }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }

@@ -310,6 +310,7 @@ test "CoreSimulator over callback fires before writer drains and without writer_
       let lstop = host_runtime::CancelToken::new()
       let views = ScreenViews::new()
       let cap = ScreenCapture::{
+        access: None,
         next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] { Err("capture broke") },
         input: fn(_a, _b, _c) { Ok(()) },
         volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,
@@ -471,6 +472,7 @@ test "CoreSimulator an older empty answer does not end what a later read still l
 
 test "CoreSimulator a picture asked ahead that fails says the end at once" {
   let cap = ScreenCapture::{
+    access: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] { Err("capture broke") },
     input: fn(_a, _b, _c) { Ok(()) },
     volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,

@@ -185,7 +185,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
             g.show(fn() { size() > 0.0 }, fn(r) {
               sf::link_row_node(r, fn() { sf::t("web-pages.about.perf.share") }, acts=true, fn() {
                 if active_token() > 0 {
-                  hostapi::share("", "still.fail-perf.log", "text/plain", hostapi::perf_read()) |> ignore
+                  hostapi::share("", sf::product() + "-perf.log", "text/plain", hostapi::perf_read()) |> ignore
                 }
               }, loc="src/sfpages/about.pion@stillfail")
             }, loc="src/sfpages/about.pion@stillfail")
@@ -409,9 +409,10 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }, loc="src/sfpages/about.pion@stillfail")
   // (why an update asked here failed, under it: as under its page's software)
-  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/about.pion@stillfail")
-    sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(f) {
+    sw_foot_row_node(f, fn(foot) {
+      sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+    })
   }, loc="src/sfpages/about.pion@stillfail")
 }
 
