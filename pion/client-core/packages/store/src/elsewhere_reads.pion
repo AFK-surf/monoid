@@ -66,6 +66,11 @@ fn elsewhere_members_put(db : sql::Sql, mg : Int64, entry_key : String, ids : Ar
   projection_put(db, CACHE_ELSEWHERE_MEMBERS, mg, 0L, entry_key, elsewhere_encode_member_ids(ids))
 }
 
+fn elsewhere_thread_read(db : sql::Sql) -> (Int64, Option[Map[String, (Option[Int64], String)]]) {
+  let tg = db.table_generation("thread")
+  (tg, elsewhere_thread_map(db, tg))
+}
+
 fn elsewhere_thread_map(db : sql::Sql, tg : Int64) -> Option[Map[String, (Option[Int64], String)]] {
   if db.is_closed() || !row_cache_trusted(db) || tg < 0L { return None }
   match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
@@ -84,7 +89,7 @@ fn elsewhere_thread_hit(map : Map[String, (Option[Int64], String)], st : String,
 
 fn elsewhere_thread_put_batch(db : sql::Sql, tg : Int64, st : String, entries : Map[Int, Option[String]]) -> Unit {
   if entries.length() == 0 || entries.length() > ELSEWHERE_THREAD_CACHE_MAX { return }
-  if db.is_closed() || !row_cache_trusted(db) || tg < 0L { return }
+  if db.is_closed() || !row_cache_trusted(db) || tg < 0L || db.table_generation("thread") != tg { return }
   let map = match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
     Some((cached_gen, m)) if cached_gen == tg => m
     _ => Map::new()
@@ -126,6 +131,8 @@ fn elsewhere_ids(raw : Option[base_codec::Json]) -> Array[Int] {
   }
   ids
 }
+
+fn elsewhere_own_surface(surface : String) -> Bool { surface == "chat" || surface == "ember" || surface == "stillfail" }
 
 fn elsewhere_external(value : Option[String], own : (String) -> Bool) -> Bool {
   match value { Some(s) => !own(s); None => false }
@@ -199,7 +206,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   if need.length() == 0 { return out }
   let trusted = !db.is_closed() && row_cache_trusted(db)
   let mg = db.table_generation("thread_member")
-  let tg = db.table_generation("thread")
+  let (tg, warm_map) = elsewhere_thread_read(db)
   let member_ids : Map[String, Array[Int]] = Map::new()
   let cold_members : Array[String] = []
   for key in need {
@@ -220,10 +227,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   // can neither drop precision nor poison another thread's cached surface.
   if cold_members.length() > 0 {
     let one = cold_members.length() == 1
-    let warm_threads = match elsewhere_thread_map(db, tg) {
-      Some(map) => trusted && map.length() > 0
-      None => false
-    }
+    let warm_threads = trusted && warm_map is Some(map) && map.length() > 0
     let members_sql = if !warm_threads {
       if one {
         "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
@@ -407,8 +411,6 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
       }
     }
   }
-  if trusted && publish_threads && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread") == tg {
-    elsewhere_thread_put_batch(db, tg, st, fetched_surfaces)
-  }
+  if trusted && publish_threads { elsewhere_thread_put_batch(db, tg, st, fetched_surfaces) }
   out
 }

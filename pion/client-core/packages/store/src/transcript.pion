@@ -549,7 +549,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
 }
 
 /// Only the threads of the details requested, in the same order and with the same marks as a full detail.
-pub fn session_detail_threads_many(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Map[String, Array[base_codec::Json]] {
+pub fn session_detail_threads_many(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])], external_only~ : Bool = false) -> Map[String, Array[base_codec::Json]] {
   let out : Map[String, Array[base_codec::Json]] = Map::new()
   if key_ids.length() == 0 { return out }
   if !has_session_detail(db) {
@@ -564,17 +564,30 @@ pub fn session_detail_threads_many(db : sql::Sql, st : String, key_ids : Array[(
     }
     return out
   }
-  detail_threads_batch(db, st, key_ids)
+  detail_threads_batch(db, st, key_ids, external_only~)
 }
 
-fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Map[String, Array[base_codec::Json]] {
+fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])], external_only~ : Bool = false) -> Map[String, Array[base_codec::Json]] {
   let out : Map[String, Array[base_codec::Json]] = Map::new()
   if key_ids.length() == 0 { return out }
+  let (tg, cached_threads) = if external_only { elsewhere_thread_read(db) } else { (-1L, None) }
+  let cold_ids : Map[Int, Bool] = Map::new()
   // (each session's threads, those it is a member of and those its detail named, each once)
   let threads_of : Map[String, Map[Int, Bool]] = Map::new()
   let all : Map[Int, Bool] = Map::new()
   let all_ids : Array[base_codec::Json] = []
   let take = fn(key : String, t : Int) -> Unit {
+    if !all.contains(t) {
+      all.set(t, true)
+      if external_only && cached_threads is Some(map) {
+        match elsewhere_thread_hit(map, st, t) {
+          Some(Some(s)) if elsewhere_own_surface(s) => return
+          None => cold_ids.set(t, true)
+          _ => ()
+        }
+      } else if external_only { cold_ids.set(t, true) }
+      all_ids.push(base_codec::json_int(t))
+    }
     match threads_of.get(key) {
       Some(m) => m.set(t, true)
       None => {
@@ -582,10 +595,6 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
         m.set(t, true)
         threads_of.set(key, m)
       }
-    }
-    if !all.contains(t) {
-      all.set(t, true)
-      all_ids.push(base_codec::json_int(t))
     }
   }
   let made_keys : Array[base_codec::Json] = []
@@ -650,13 +659,14 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
           // Non-exact members (64-bit ids, REAL, TEXT) bypass col_int and thread_json_read so
           // narrowed keys can neither merge into real 32-bit rows nor collide in staged writes.
           let _ = db.query_each(
-            "SELECT m.session, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at, CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END FROM json_each(?1) AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t ON t.station = m.station AND t.id = m.thread WHERE m.station = ?2 AND m.session = k.value AND NOT (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647)",
+            "SELECT m.session, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at, CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END, t.surface FROM json_each(?1) AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t ON t.station = m.station AND t.id = m.thread WHERE m.station = ?2 AND m.session = k.value AND NOT (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647)",
             [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(unexact_arr))), sql::SqlParam::Text(st)],
             fn(r : sql::SqlRow) -> Bool {
               match base_codec::json_parse(r.col_text(1)) {
                 base_codec::JsonParseResult::Ok(v) => {
+                  if external_only && (match r.col_opt_text(8) { Some(s) => elsewhere_own_surface(s); None => base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) && elsewhere_own_surface(s) }) { return true }
                   let key = r.col_text(0)
-                  let item = ((r.col_int64(5), r.col_int64(6), r.col_int64(7)), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)]))
+                  let item = ((r.col_int64(5), r.col_int64(6), r.col_int64(7)), if external_only { v } else { thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)]) })
                   let xs = match extra_of.get(key) {
                     Some(cur) => cur
                     None => {
@@ -690,26 +700,40 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
   // (the threads in the station's order, as `session_detail_threads` reads them: an order of them all, so each
   // session's are in it as its own read would put them; put in place here as they come, few as one page's agents
   // name, so the statement sorts none apart)
-  let threads : Array[(Int, base_codec::Json)] = []
-  let places : Array[(Int64, Int64, Int64)] = []
+  let threads : Array[(Int, (Int64, Int64, Int64), base_codec::Json)] = []
   if all_ids.length() > 0 {
-    let _ = db.query_each(
-      "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
+    let need_surf = external_only && cold_ids.length() > 0
+    let th_sql = if need_surf {
+      "SELECT t.id, CASE WHEN t.surface IN ('chat', 'ember', 'stillfail') THEN NULL ELSE t.json END, t.surface, NULL, NULL, t.sort_at, t.created_at FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value"
+    } else if external_only {
+      "SELECT t.id, t.json, NULL, NULL, NULL, t.sort_at, t.created_at FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value"
+    } else {
+      "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value"
+    }
+    let fetched_surfaces : Map[Int, Option[String]] = Map::new()
+    let th_res = db.query_each(
+      th_sql,
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(all_ids))), sql::SqlParam::Text(st)],
       fn(r : sql::SqlRow) -> Bool {
-        match base_codec::json_parse(thread_json_read(db, st, r.col_int(0), r.col_text(1))) {
+        let id = r.col_int(0)
+        let col_s = if need_surf { r.col_opt_text(2) } else { None }
+        let is_cold = need_surf && cold_ids.contains(id)
+        if is_cold && col_s is Some(s) { fetched_surfaces.set(id, Some(s)) }
+        let raw = match r.col_opt_text(1) { Some(raw) => raw; None => return true }
+        match base_codec::json_parse(thread_json_read(db, st, id, raw)) {
           base_codec::JsonParseResult::Ok(v) => {
-            threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
-            places.push((r.col_int64(5), r.col_int64(6), r.col_int64(0)))
-            // (moved back past those it comes before: in place, one step at a time)
+            if need_surf {
+              let eff_s = if col_s.is_some() { col_s } else if base_codec::json_get(v, "surface") is Some(base_codec::Json::Str(s)) { Some(s) } else { None }
+              if is_cold && col_s.is_none() { fetched_surfaces.set(id, eff_s) }
+              if eff_s is Some(s) && elsewhere_own_surface(s) { return true }
+            }
+            let item = if external_only { v } else { thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)]) }
+            threads.push((id, (r.col_int64(5), r.col_int64(6), r.col_int64(0)), item))
             let mut at = threads.length() - 1
-            while at > 0 && thread_place_after(places[at - 1], places[at]) {
-              let t = threads[at - 1]
+            while at > 0 && thread_place_after(threads[at - 1].1, threads[at].1) {
+              let prev = threads[at - 1]
               threads[at - 1] = threads[at]
-              threads[at] = t
-              let p = places[at - 1]
-              places[at - 1] = places[at]
-              places[at] = p
+              threads[at] = prev
               at -= 1
             }
           }
@@ -718,6 +742,10 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
         true
       },
     )
+    if th_res is sql::SqlResult::Ok(_) && trusted && cold_ids.length() > 0 {
+      for cid in cold_ids.keys() { if !fetched_surfaces.contains(cid) { fetched_surfaces.set(cid, None) } }
+      elsewhere_thread_put_batch(db, tg, st, fetched_surfaces)
+    }
   }
   for pair in key_ids {
     let key = pair.0
@@ -730,11 +758,11 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
           Some(m) => {
             for i in 0..<threads.length() {
               if m.contains(threads[i].0) {
-                while ei < xs.length() && thread_place_after(places[i], xs[ei].0) {
+                while ei < xs.length() && thread_place_after(threads[i].1, xs[ei].0) {
                   list.push(xs[ei].1)
                   ei += 1
                 }
-                list.push(threads[i].1)
+                list.push(threads[i].2)
               }
             }
           }
@@ -746,7 +774,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
         }
       }
       _ => match mine {
-        Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
+        Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.2) } } }
         None => ()
       }
     }

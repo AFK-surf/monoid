@@ -799,7 +799,7 @@ pub fn ClientCore::sent_elsewhere_of(
     agents.push(present::ElsewhereAgent::{ key, session: with_people, threads: [], said })
   }
   if key_ids.length() > 0 {
-    let threads = store::session_detail_threads_many(self.db, st, key_ids)
+    let threads = store::session_detail_threads_many(self.db, st, key_ids, external_only=true)
     for i in 0..<agents.length() {
       let a = agents[i]
       agents[i] = present::ElsewhereAgent::{ ..a, threads: threads.get(a.key).unwrap_or([]) }

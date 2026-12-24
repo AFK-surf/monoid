@@ -134,8 +134,9 @@ test "elsewhere loads marked threads only for agents with messages and never for
     let out = core.sent_elsewhere_of(EMS_ST, "chat", shown, [], own, [], false, false, "en", base_codec::Json::Null)
     let mut loaded = 0
     for i in start..<s.ran.length() {
-      if s.ran[i].contains("t.json, t.last") {
+      if s.ran[i].contains("t.json, t.last") || s.ran[i].contains("THEN NULL ELSE t.json END") || s.ran[i].contains("t.json, NULL, NULL, NULL") {
         ems_must(i >= at, "outline reads no full thread rows")
+        ems_must(!s.ran[i].contains("t.last"), "sent_elsewhere reads no water marks")
         loaded += 1
       }
     }
