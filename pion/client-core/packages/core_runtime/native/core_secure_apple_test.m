@@ -363,7 +363,8 @@ static void sealed_errors(NSString *root) {
   NSMutableData *flipped = [blob mutableCopy];
   ((uint8_t *)flipped.mutableBytes)[flipped.length - 1] ^= 0x5a;
   NSArray<NSData *> *broken = @[
-    [blob subdataWithRange:NSMakeRange(0, blob.length - 1)], [blob subdataWithRange:NSMakeRange(0, 7)], flipped,
+    [blob subdataWithRange:NSMakeRange(0, blob.length - 1)], [blob subdataWithRange:NSMakeRange(0, blob.length - 16)],
+    [blob subdataWithRange:NSMakeRange(0, 7)], flipped,
     [@"SFS1" dataUsingEncoding:NSUTF8StringEncoding], [@"not sealed at all" dataUsingEncoding:NSUTF8StringEncoding], [NSData data],
   ];
   for (NSUInteger i = 0; i < broken.count; i++) {
