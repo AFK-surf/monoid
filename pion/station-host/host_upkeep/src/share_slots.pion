@@ -607,7 +607,8 @@ fn Sharing::note_host_slot_epoch(self : Sharing, host : String, epoch : String) 
   }
 }
 
-// `empty`: an account pool is told of the workspaces holding none there too.
+// `empty`: a host holding none of this station's slots (a pool, for each workspace) is told so too; else only what a
+// turn here holds keeps its lease, and nothing is said where none does.
 fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ : Bool = false) -> Unit {
   if self.slots.unsupported_hosts.contains(host) { return }
   // Each a session, share, workspace and whether it is only kept.
@@ -644,12 +645,14 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ 
     }
     for pick_as in by.keys() {
       let (host_ws, list) = by[pick_as]
+      if !empty && list.active.length() == 0 { continue }
       self.ask(host, Some(host_ws), self.pool_decorate_request(list.request(), pick_as), SlotRenewed(host))
     }
     return
   }
   let list = RenewList::new()
   for one in named { list.add(one.1, one.0, one.3) }
+  if !empty && list.active.length() == 0 { return }
   self.ask(host, None, list.request(), SlotRenewed(host))
 }
 
@@ -730,7 +733,7 @@ fn Sharing::adopt_borrowed_slots(self : Sharing, now : Int64, all : ImmArray[(St
   for one in all {
     match self.hold_borrowed_slot(now, one.0, one.1, one.2, one.3) { Some(host) => hosts.set(host, true); None => () }
   }
-  for host in hosts.keys() { self.renew_borrowed_slots_for_host(host) }
+  for host in hosts.keys() { self.renew_borrowed_slots_for_host(host, empty=true) }
 }
 
 fn Sharing::adopt_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, ws~ : String = "") -> Unit {
@@ -934,7 +937,8 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
     for host in hosts.keys() { if !self.slots.renew_hosts.contains(host) { self.slots.renew_hosts.set(host, 0L) } }
   }
   // Never while a claim is under way: the host may have granted it, and one from before, reading no `kept`, would let go
-  // of a slot this renewal does not name as held. Put off that way no longer than SLOT_RENEW_PUT_OFF_MS.
+  // of a slot this renewal does not name as held. Put off for SLOT_RENEW_PUT_OFF_MS, the slots turns hold are renewed
+  // all the same, for their leases, and the rest is put off again.
   for host in self.slots.renew_hosts.keys() {
     if self.slots.renew_hosts[host] == 0L { self.slots.renew_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS) }
     let mut asking = false
@@ -942,8 +946,12 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
       let c = self.slots.pending_claims[tok]
       if c.host == host && !c.replied { asking = true; break }
     }
-    if asking && now < self.slots.renew_hosts[host] { continue }
-    let _ = self.slots.renew_hosts.remove(host)
-    self.renew_borrowed_slots_for_host(host, empty=true)
+    if asking {
+      if now < self.slots.renew_hosts[host] { continue }
+      self.slots.renew_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS)
+    } else {
+      let _ = self.slots.renew_hosts.remove(host)
+    }
+    self.renew_borrowed_slots_for_host(host, empty=!asking)
   }
 }
