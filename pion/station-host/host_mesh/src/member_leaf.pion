@@ -76,6 +76,18 @@ fn Plane::leaf_set_available(self : Plane, available : Bool) -> Unit {
   self.members.leaves.available = available
 }
 
+// Marks cached scopes unready and drops old leases when an endpoint detaches or rebinds so outbound
+// dials never pass an unconfigured `mesh_scope` to a restarted front before `MeshDir` reconfigures it.
+fn Plane::leaf_reset_endpoint(self : Plane) -> Unit {
+  for ws in self.members.leaves.scopes.keys() {
+    let snap = self.members.leaves.scopes[ws]
+    if snap.ready {
+      self.members.leaves.scopes.set(ws, LeafScopeSnapshot::{ ..snap, ready: false })
+    }
+  }
+  self.members.leaves.leases.clear()
+}
+
 fn leaf_scope_json(snap : LeafScopeSnapshot) -> base_codec::Json {
   let relays : Array[base_codec::Json] = []
   for u in snap.relay_urls { relays.push(base_codec::json_str(u)) }
