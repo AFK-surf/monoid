@@ -1,0 +1,180 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+// What goes to another station with little left to do once it answers: a letter or a file sent for a chat handed on from
+// here, a connect's event for the station with its thread, the bots told, a call's answer sent after its chat. Whoever
+// asks goes on at once: `PeerForwards` keeps what is still to be done until the mesh answers it, within the transport's
+// own deadlines, and its one thread does it. How many are kept is bounded by what the pools and the mesh take in. Why no
+// thread waits for one: two stations each sending on to the other must never hold what their own chats' letters need, and
+// one slow station held what everything else on its pool waited for.
+
+struct PeerForward {
+  req : host_mesh::PeerRequest
+  // (no update of the station while one is under way)
+  hold : host_runtime::UpdateHold
+}
+
+enum PeerKept {
+  KeptRequest(PeerForward)
+  KeptConnect(PeerConnectForward)
+  KeptBots(PeerConnectBotsBroadcast)
+  KeptMoved
+}
+
+struct PeerForwardsHeld {
+  mut open : Bool
+  mut next : Int64
+  asks : Map[Int64,PeerKept]
+}
+
+struct PeerForwards {
+  replies : host_mesh::ReplyQueue
+  held : Mutex[PeerForwardsHeld]
+}
+
+fn PeerForwards::new() -> PeerForwards {
+  PeerForwards::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(PeerForwardsHeld::{open:false,next:0L,asks:Map::new()})}
+}
+
+fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h) { h.asks.length() }) }
+
+// Taken from here on: its thread is about to run.
+fn PeerForwards::open(self : PeerForwards) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
+
+// Keeps `kept` and says where its answer goes: None where no thread here will take it (the station stopping).
+fn PeerForwards::keep(self : PeerForwards, kept : PeerKept) -> Option[host_mesh::Reply] {
+  let token = self.held.with_lock(fn(h) {
+    if h.open { h.next += 1L; h.asks.set(h.next,kept); h.next } else { 0L }
+  })
+  if token == 0L { None } else { Some(host_mesh::Reply::{queue:self.replies,token:token,wake:0L}) }
+}
+
+// Asks `station` and keeps `kept` until it answered; where nothing keeps it, it is told so at once.
+fn PeerForwards::ask(self : PeerForwards, w : World, plane : host_mesh::PlaneInbox, station : String, ws : String, request : base_codec::Json, kept : PeerKept) -> Unit {
+  match self.keep(kept) {
+    Some(to) => { let _ = plane.ask_to(Some(ws),station,request,None,to) }
+    None => kept.told(w,Err("station stopping"))
+  }
+}
+
+fn PeerForwards::keep_request(self : PeerForwards, req : host_mesh::PeerRequest) -> Option[host_mesh::Reply] {
+  if req.is_cancelled() { req.discard_spool(); return None }
+  let hold = host_runtime::UpdateHold::acquire()
+  let to = self.keep(KeptRequest(PeerForward::{req:req,hold:hold}))
+  if to.is_none() {
+    hold.release()
+    req.discard_spool()
+    req.no_room("station stopping")
+  }
+  to
+}
+
+fn PeerForwards::letter(self : PeerForwards, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, station : String, ws : String, request : base_codec::Json) -> Unit {
+  match self.keep_request(req) { Some(to) => { let _ = plane.ask_to(Some(ws),station,request,None,to) }; None => () }
+}
+
+fn PeerForwards::put(self : PeerForwards, plane : host_mesh::PlaneInbox, data : String, req : host_mesh::PeerRequest, station : String, ws : String, request : base_codec::Json) -> Unit {
+  let to = match self.keep_request(req) { Some(to) => to; None => return }
+  match put_forwarded(data,req,ws,request) {
+    Ok((asked,Some(file))) => { let _ = plane.ask_file_to(Some(ws),station,asked,file,to) }
+    Ok((asked,None)) => { let _ = plane.ask_to(Some(ws),station,asked,None,to) }
+    Err(e) => to.tell(Err(e))
+  }
+}
+
+fn PeerForwards::take(self : PeerForwards, token : Int64) -> Option[PeerKept] {
+  self.held.with_lock(fn(h) {
+    let kept = h.asks.get(token)
+    let _ = h.asks.remove(token)
+    kept
+  })
+}
+
+// The thread that takes the answers as they come; closed, what is still waited for is told the station is stopping.
+fn PeerForwards::run(self : PeerForwards, w : World) -> Unit {
+  while true {
+    match self.replies.recv() {
+      None => break
+      Some(r) => match self.take(r.token) { Some(kept) => kept.told(w,r.result); None => () }
+    }
+  }
+  let left = self.held.with_lock(fn(h) {
+    let left : Array[PeerKept] = []
+    for k in h.asks.keys() { left.push(h.asks[k]) }
+    h.asks.clear()
+    left.to_imm()
+  })
+  for kept in left { kept.told(w,Err("station stopping")) }
+}
+
+fn PeerForwards::close(self : PeerForwards) -> Unit {
+  self.held.with_lock(fn(h) { h.open = false })
+  self.replies.close()
+}
+
+// What is left to do of `self`, nothing of it waiting for anything.
+fn PeerKept::told(self : PeerKept, w : World, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  match self {
+    KeptRequest(forward) => forward.told(got)
+    KeptConnect(forward) => forward.told(w,got)
+    KeptBots(told) => if got.is_err() { told.forget() }
+    KeptMoved => match got { Err(e) => io_eprintln(w,"a call's answer did not reach the station its chat went to: "+e); Ok(_) => () }
+  }
+}
+
+fn PeerForward::told(self : PeerForward, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  match got {
+    Ok(a) => self.req.answer(Ok(host_mesh::PeerAnswer::of(a.json(),None)))
+    // (any other failure counts: one too large to send on would fail for good)
+    Err(e) => if e == host_mesh::PEER_TRANSPORT_BUSY { self.req.no_room(e) } else { self.req.answer(Err(e)) }
+  }
+  self.req.discard_spool()
+  self.hold.release()
+}
+
+// The `session.put` sent on of `request`: with the file it came with, opened as it was staged, or its one piece.
+fn put_forwarded(data : String, req : host_mesh::PeerRequest, ws : String, request : base_codec::Json) -> Result[(base_codec::Json,Option[station_sys::ReadOnlyFile]),String] {
+  let fields = [
+    ("method",base_codec::json_str("session.put")),
+    ("session",base_codec::json_str(field(request,"session"))),
+    ("to",base_codec::json_str(field(request,"to"))),
+    ("toWorkspace",base_codec::json_str(ws)),
+    ("id",base_codec::json_str(field(request,"id"))),
+    ("name",base_codec::json_str(optional(field(request,"name")).unwrap_or("file"))),
+  ]
+  match req.spool {
+    Some(spool) => {
+      let size = station_common::json_strict_int64_field(request,"size").unwrap_or(-1L)
+      if size < 0L || size > MAX_UPLOAD.to_int64() { return Err("too large (over 50 MB)") }
+      if spool.error != "" { return Err(spool.error) }
+      let root = real_dir(data)
+      if !spool.path.starts_with(root+"/remote/spool/") { return Err("invalid staged file location") }
+      let incoming = match station_sys::file_open_ro_under_nofollow(root,spool.path.slice(root.length()+1,spool.path.length())) {
+        Ok(f) => f
+        Err(_) => return Err("cannot open staged file")
+      }
+      if size != incoming.size {
+        let _ = incoming.close()
+        return Err("the file did not all come")
+      }
+      fields.push(("size",base_codec::json_int64(size)))
+      fields.push(("workspace",base_codec::json_str(req.workspace)))
+      Ok((base_codec::json_obj(fields),Some(incoming)))
+    }
+    None => {
+      let offset = station_common::json_strict_int64_field(request,"offset").unwrap_or(-1L)
+      if offset < 0L { return Err("a file needs a nonnegative offset") }
+      let piece = field(request,"data")
+      let count = match base_codec::base64_decode(piece) { Some(b) => b.length().to_int64(); None => return Err("invalid base64 data") }
+      if count > 262144L || offset > MAX_UPLOAD.to_int64()-count { return Err("too large (over 50 MB)") }
+      fields.push(("offset",base_codec::json_int64(offset)))
+      fields.push(("data",base_codec::json_str(piece)))
+      fields.push(("final",base_codec::json_bool(prop(request,"final") is Bool(true))))
+      fields.push(("workspace",base_codec::json_str(req.workspace)))
+      Ok((base_codec::json_obj(fields),None))
+    }
+  }
+}
