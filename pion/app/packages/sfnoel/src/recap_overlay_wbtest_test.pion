@@ -4576,3 +4576,164 @@ test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit w
   recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
 }
+
+test "recap: fallback card scrolls cleanly on landscape phones with bottom safe area and stays centered on portrait and desktop" {
+  // 1. Landscape phones (780x360 and 844x390) in both Comma and still.fail looks:
+  //    header is unclipped at scroll=0, scrolling reaches the Close button clear of bottom safe area, and tapping Close dismisses.
+  for comma in [true, false] {
+    for dim in [(780.0, 360.0), (844.0, 390.0)] {
+      let (w, h) = dim
+      let tag = "comma=\{comma} \{w}x\{h}"
+      recap_reset()
+      sf::set_comma_look(comma)
+      sfbase::christmas_recap_feature.set(true)
+      sf::set_words(sfbase::fill)
+      let calls : Array[(String, codec::Json)] = []
+      let src = recap_test_source(calls)
+      let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = ui::Tester::new(
+        fn(_) { },
+        tree=fn(root) {
+          recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        },
+        w=w,
+        h=h,
+        platform=2,
+        env=env,
+        loc="src/sfnoel/recap_overlay_wbtest_test.pion:4595@stillfail",
+      )
+      ui::set_system_bars(0.0, 21.0, 0.0, 0.0)
+      t.draw()
+      recap_maybe_auto_open(src)
+      t.run_for(ui::move_most_ms + recap_enter_ms)
+      if !recap_open() {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: recap should open")
+      }
+      let wo0 = t.words_over_now()
+      let sf0 = t.scroll_faults()
+      let cf0 = t.corner_faults()
+      if wo0.length() > 0 || sf0.length() > 0 || cf0.length() > 0 {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag} top faults: words_over=\{wo0.length()} scroll=\{sf0.length()} corner=\{cf0.length()}")
+      }
+      // Header must stay visible at scroll=0 (never pushed above top edge).
+      match recap_find_word(t, sf::t("web-main.recap.title")) {
+        Some(rt) if rt.1 >= 0.0 && rt.1 + rt.3 <= h => ()
+        Some(rt) => {
+          sf::set_comma_look(false)
+          recap_reset()
+          panic("\{tag}: title clipped at scroll=0: y=\{rt.1} h=\{rt.3}")
+        }
+        Option::None => {
+          sf::set_comma_look(false)
+          recap_reset()
+          panic("\{tag}: missing title at scroll=0")
+        }
+      }
+      // Scroll to the bottom of the fallback card and verify Close button is reachable above bottom safe area (21pt).
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
+      let wo1 = t.words_over_now()
+      let sf1 = t.scroll_faults()
+      let cf1 = t.corner_faults()
+      if wo1.length() > 0 || sf1.length() > 0 || cf1.length() > 0 {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag} scrolled faults: words_over=\{wo1.length()} scroll=\{sf1.length()} corner=\{cf1.length()}")
+      }
+      let close_lbl = sf::t("web-main.recap.close")
+      let (bx, by, bw, bh) = match recap_find_button(t, close_lbl) {
+        Some(rb) => rb
+        Option::None => {
+          sf::set_comma_look(false)
+          recap_reset()
+          panic("\{tag}: Close button not reachable after scrolling")
+        }
+      }
+      if by < 0.0 || by + bh > h - 21.0 + 0.5 {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: Close button outside safe viewport after scroll: y=\{by} h=\{bh} win_h=\{h}")
+      }
+      t.tap(bx + bw / 2.0, by + bh / 2.0)
+      t.draw()
+      if recap_open() {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: tapping scrolled Close button must dismiss recap")
+      }
+      let mut marked = false
+      for c in calls {
+        if c.0 == "prefs.set" {
+          marked = true
+        }
+      }
+      if !marked {
+        ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: Close must persist christmasRecapSeen")
+      }
+      ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    }
+  }
+
+  // 2. Portrait phone (390x844) and desktop (1280x800) stay vertically centered with zero faults.
+  for cfg in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = cfg
+    let tag = "tall \{w}x\{h}"
+    recap_reset()
+    sf::set_comma_look(true)
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    let src = recap_test_source([])
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+      },
+      w=w,
+      h=h,
+      platform=platform,
+      env=[("STILLFAIL_LOOK", "comma")],
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:4700@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms + recap_enter_ms)
+    let wo = t.words_over_now()
+    let sfl = t.scroll_faults()
+    let cfl = t.corner_faults()
+    if wo.length() > 0 || sfl.length() > 0 || cfl.length() > 0 {
+      sf::set_comma_look(false)
+      recap_reset()
+      panic("\{tag}: faults: words_over=\{wo.length()} scroll=\{sfl.length()} corner=\{cfl.length()}")
+    }
+    let title_y = match recap_find_word(t, sf::t("web-main.recap.title")) {
+      Some(rt) => rt.1
+      Option::None => {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: missing title")
+      }
+    }
+    let close_bot = match recap_find_button(t, sf::t("web-main.recap.close")) {
+      Some(rb) => rb.1 + rb.3
+      Option::None => {
+        sf::set_comma_look(false)
+        recap_reset()
+        panic("\{tag}: missing Close button")
+      }
+    }
+    if title_y < 40.0 || close_bot > h - 20.0 {
+      sf::set_comma_look(false)
+      recap_reset()
+      panic("\{tag}: expected vertically centered fallback card, got title_y=\{title_y} close_bot=\{close_bot} h=\{h}")
+    }
+  }
+  sf::set_comma_look(false)
+  recap_reset()
+}

@@ -1235,14 +1235,6 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
     wrap
     .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
     .ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
-    .gap(.By(fn() { if is_narrow() { 6.0 } else { 12.0 } }), loc="src/sfnoel/recap_poster.pion@stillfail")
-    .padding(.By(fn() {
-      let narrow = is_narrow()
-      let (l, r) = sides()
-      (l + 16.0, if narrow { 2.0 } else { 4.0 }, r + 16.0, if narrow { 4.0 } else { 8.0 })
-    }), loc="src/sfnoel/recap_poster.pion@stillfail")
     |> ignore
 
     // Wide-screen dark "2026" watermark & subtle ambient snow dots + 2 faint vector snowflakes
@@ -1293,59 +1285,84 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
       poster_stage_dot(bg, Option::None, Option::None, Some(260.0), Some(72.0), 3.5, 0xF0C36F28L)
     }, loc="src/sfnoel/recap_poster.pion@stillfail")
 
-    // Main poster canvas (reactive to late-arriving `workspaces`/`accounts`, personal `usage`, and window resize)
-    wrap.pick(fn() {
-      let (ww, wh) = parent.window()
-      sess.summary_sig.get() + "|" + (ww.floor().to_int() / 4).to_string() + "x" + (wh.floor().to_int() / 4).to_string()
-    }, fn(c, _) {
-      recap_poster_canvas_node(c, sess.summary, false)
-    }, loc="src/sfnoel/recap_poster.pion@stillfail")
-
-    // Action bar below poster: Save 3x PNG + Copy (desktop/web when not narrow) + Replay + Close
-    wrap.pick(is_narrow, fn(ac, narrow) {
-      ac.box(fn(actions) {
-        actions
-        .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
-        .gap(.Is(if narrow { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
-        |> ignore
-        recap_action_pill(
-          actions,
-          fn() { if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") } },
-          Some("download"),
-          true,
-          fn() { recap_export_poster_3x(sess, false) },
-          compact=narrow,
-        )
-        if !sf::picture_to_album() && !narrow {
-          recap_action_pill(
-            actions,
-            fn() { if sess.copied.get() { sf::t("web-main.recap.copiedImage") } else { sf::t("web-main.recap.copyImage") } },
-            Some("copy"),
-            false,
-            fn() { recap_export_poster_3x(sess, true) },
-            compact=narrow,
-          )
-        }
-        recap_action_pill(
-          actions,
-          fn() { sf::t("web-main.recap.replayShort") },
-          Option::None,
-          false,
-          fn() { recap_open_with(src) },
-          compact=narrow,
-        )
-        recap_action_pill(
-          actions,
-          fn() { sf::t("web-main.recap.close") },
-          Option::None,
-          false,
-          fn() { recap_close(src=Some(src), mark_seen=true) },
-          compact=narrow,
-        )
-      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+    // Vertical scroller so short viewports (such as landscape phones) can reach the header and Close/action buttons,
+    // while `min_height_share(1.0)` keeps tall portrait and desktop viewports vertically centered.
+    wrap.box(fn(port) {
+      port
+      .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .min_height(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
       |> ignore
+      port.scrolls(view::Scroll::new(), fill=true, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+        sc
+        .min_height_share(.Is(Some(1.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .gap(.By(fn() { if is_narrow() { 6.0 } else { 12.0 } }), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .padding(.By(fn() {
+          let narrow = is_narrow()
+          let (l, r) = sides()
+          let foot = sf::bars_foot()
+          (l + 16.0, if narrow { 2.0 } else { 4.0 }, r + 16.0, (if narrow { 4.0 } else { 8.0 }) + foot)
+        }), loc="src/sfnoel/recap_poster.pion@stillfail")
+        |> ignore
+
+        // Main poster canvas (reactive to late-arriving `workspaces`/`accounts`, personal `usage`, and window resize)
+        sc.pick(fn() {
+          let (ww, wh) = parent.window()
+          sess.summary_sig.get() + "|" + (ww.floor().to_int() / 4).to_string() + "x" + (wh.floor().to_int() / 4).to_string()
+        }, fn(c, _) {
+          recap_poster_canvas_node(c, sess.summary, false)
+        }, loc="src/sfnoel/recap_poster.pion@stillfail")
+
+        // Action bar below poster: Save 3x PNG + Copy (desktop/web when not narrow) + Replay + Close
+        sc.pick(is_narrow, fn(ac, narrow) {
+          ac.box(fn(actions) {
+            actions
+            .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .gap(.Is(if narrow { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+            recap_action_pill(
+              actions,
+              fn() { if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") } },
+              Some("download"),
+              true,
+              fn() { recap_export_poster_3x(sess, false) },
+              compact=narrow,
+            )
+            if !sf::picture_to_album() && !narrow {
+              recap_action_pill(
+                actions,
+                fn() { if sess.copied.get() { sf::t("web-main.recap.copiedImage") } else { sf::t("web-main.recap.copyImage") } },
+                Some("copy"),
+                false,
+                fn() { recap_export_poster_3x(sess, true) },
+                compact=narrow,
+              )
+            }
+            recap_action_pill(
+              actions,
+              fn() { sf::t("web-main.recap.replayShort") },
+              Option::None,
+              false,
+              fn() { recap_open_with(src) },
+              compact=narrow,
+            )
+            recap_action_pill(
+              actions,
+              fn() { sf::t("web-main.recap.close") },
+              Option::None,
+              false,
+              fn() { recap_close(src=Some(src), mark_seen=true) },
+              compact=narrow,
+            )
+          }, loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+        }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      })
     }, loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
   }, loc="src/sfnoel/recap_poster.pion@stillfail")
   |> ignore
 }
