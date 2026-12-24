@@ -875,14 +875,8 @@ fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request :
   q.priority = priority
   q.source = source
   q.controlled_target = true
-  let raw_ips : Array[String] = []
-  match base_codec::json_get(target_peer, "ips") {
-    Some(Arr(values)) => { for v in values { match v { Str(s) => raw_ips.push(s); _ => () } } }
-    _ => ()
-  }
-  let ips = filter_peer_ips(raw_ips)
   let addr = self.dial_addr(ws, id, secs)
-  self.pool_ask(q, addr.relays, ips, now, secs)
+  self.pool_ask(q, addr.relays, peer_row_ips(target_peer), now, secs)
   Ok(())
 }
 

@@ -4,184 +4,31 @@
 //    never mixing either into `workspaces` / `peers`.
 // 2. A's normal MCP tools (`station_list`, `chat_list`) do not leak `ws_b` / `st_b` or B's conversations.
 // 3. A's MCP `org_control` reaches B over real mesh for `list`, `chat_create` (`for: "person"`), `chat_list`,
-//    `chat_read`, `session_send`, `task` (`sleep 300` + `task_action: "get"`), and `file` (`put` + `get`),
+//    `chat_read`, `session_send` (with an attachment), `task` (`sleep 300` + `task_action: "get"`), `file` (`put` + `get`,
+//    text and a file of A's chat) and `forward`,
 //    wrapping replies in `[BEGIN/END EXTERNAL WORKSPACE DATA]` and stamping B's persisted messages with
 //    B's trusted local `inbound_controllers` label (`[External workspace: Alpha / alpha-1]`).
-// 4. Reverse isolation: B has no `org_control` tool (`-32602`) and A refuses B’s session.list on the wire.
+// 4. Reverse isolation: B has no `org_control` tool (`-32602`) and A refuses B’s session.list and forwards on the wire.
 // 5. Real-time revocation: clearing the control edge stops B's running task immediately, and both A's tool and B itself refuse A's next call.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
-import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
-import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { LineReader, writeLine } from "./member-door.ts";
+import { given, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { assertWrapped, mcpCall, oneWayStations, toolText } from "./org-oneway-harness.ts";
 
 setupRetireHarness();
 
-const BEGIN_MARK = "[BEGIN EXTERNAL WORKSPACE DATA";
-const END_MARK = "[END EXTERNAL WORKSPACE DATA]";
-
-function mcpCall(port: number, token: string, id: number, method: string, params: Record<string, unknown> = {}): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    const req = httpRequest(
-      {
-        host: "127.0.0.1",
-        port,
-        path: "/mcp",
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${token}`,
-          "content-length": Buffer.byteLength(payload),
-        },
-      },
-      (res) => {
-        let out = "";
-        res.on("data", (d) => (out += d));
-        res.on("end", () => {
-          try {
-            resolve(JSON.parse(out));
-          } catch {
-            reject(new Error(`non-JSON MCP reply (${res.statusCode}): ${out}`));
-          }
-        });
-      },
-    );
-    req.on("error", reject);
-    req.end(payload);
-  });
-}
-
-function toolText(res: any): string {
-  assert.equal(res?.error, undefined, `unexpected JSON-RPC error: ${JSON.stringify(res)}`);
-  assert.notEqual(res?.result?.isError, true, `unexpected tool error: ${JSON.stringify(res)}`);
-  const text = res?.result?.content?.map((c: any) => c?.text ?? "").join("\n") ?? "";
-  return String(text);
-}
-
-function assertWrapped(text: string, label: string): string {
-  assert.ok(text.includes(BEGIN_MARK), `${label}: missing begin external-data marker in: ${text}`);
-  assert.ok(text.endsWith(END_MARK), `${label}: missing end external-data marker in: ${text}`);
-  return text.split("\n").slice(2, -1).join("\n");
-}
-
-const json = (o: unknown) => Buffer.from(JSON.stringify(o));
-const profile = {
-  id: "p",
-  name: "p",
-  runtime: "claude",
-  home: "homes/p",
-  access: { kind: "anthropic-api", key: "sk-ant-fixture-key" },
-  models: ["claude-opus-5-5"],
-};
-
 test("org one-way control: dual-station mesh isolation, external markers, origin label, task/file, and live revoke", { skip, timeout: 20_000 }, async () => {
-  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en", profiles: [profile], connects: [] });
-  const b = stationDir({ language: "en", profiles: [profile], connects: [] });
-
-  let edgeActive = true;
-  let bIps: string[] = [];
-  let aIps: string[] = [];
-
-  const orgOf = (ws: string) => ({
-    id: "org_acme",
-    name: "Acme",
-    managed: true,
-    mode: "agent",
-    allow_external_xshare: false,
-    workspaces: [ws],
-  });
-
-  const placeOf = (st: string) => {
-    if (st === a.id) {
-      return {
-        workspace: "ws_a",
-        workspace_name: "Alpha",
-        name: "alpha-1",
-        org: orgOf("ws_a"),
-        peers: [{ id: a.id, name: "alpha-1", ips: aIps }],
-        controlled_workspaces: edgeActive
-          ? [{ workspace: "ws_b", workspace_name: "Beta", peers: [{ id: b.id, name: "beta-1", version: "1.0.0", ips: bIps }] }]
-          : [],
-        inbound_controllers: [],
-        grant_keys: grantKeys,
-      };
-    }
-    return {
-      workspace: "ws_b",
-      workspace_name: "Beta",
-      name: "beta-1",
-      org: orgOf("ws_b"),
-      peers: [{ id: b.id, name: "beta-1", ips: bIps }],
-      controlled_workspaces: [],
-      inbound_controllers: edgeActive
-        ? [{ id: a.id, name: "alpha-1", workspace: "ws_a", workspace_name: "Alpha" }]
-        : [],
-      grant_keys: grantKeys,
-    };
-  };
-
-  const p = await plane(placeOf);
-  for (const s of [a, b]) {
-    mkdirSync(join(s.data, "mesh"), { recursive: true });
-    writeFileSync(
-      join(s.data, "mesh", "cloud.json"),
-      JSON.stringify({ origin: p.origin, station: s.id, relay_url: "", relay_urls: [], revocations: [], ...placeOf(s.id) }),
-    );
-  }
-
-  const env = (name: string) => ({
-    PATH: binOf(`${name}-reply`),
-    FAKE_OUT: fresh(`out-${name}`),
-    FAKE_STATION: name,
-    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
-  });
-  const [sa, sb] = [await launch(a.data, a.app, env("alpha")), await launch(b.data, b.app, env("beta"))];
-  const detail = () => `A ${sa.err()}\nB ${sb.err()}`;
-
-  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
-  const owner = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const { a, b, detail, addon, owner, ownerA, ownerB, sessionOf, roomOf, grant, aIps, bIps } = await oneWayStations();
+  const held = new Set<Socket>();
+  const echo = createServer((s) => { held.add(s); s.on("error", () => {}); s.pipe(s); });
 
   try {
-    const [pa, pb] = [await given("A's mesh port", () => sa.meshPort(), detail), await given("B's mesh port", () => sb.meshPort(), detail)];
-    aIps = [`127.0.0.1:${pa}`];
-    bIps = [`127.0.0.1:${pb}`];
-    p.push();
-
-    for (const [s, label] of [[a, "A"], [b, "B"]] as const) {
-      await given(`${label} online at fake cloud`, () => readJson(join(s.data, "run", "presence.json"))?.online === true, detail);
-    }
-    await given(
-      "A sees B in controlled_workspaces with IP",
-      () => readJson(join(a.data, "mesh", "cloud.json"))?.controlled_workspaces?.[0]?.peers?.[0]?.ips?.length === 1,
-      detail,
-    );
-    await given(
-      "B sees A in inbound_controllers",
-      () => readJson(join(b.data, "mesh", "cloud.json"))?.inbound_controllers?.[0]?.id === a.id,
-      detail,
-    );
-
-    const ownerA = (await openAdminConn(owner, a.id, `127.0.0.1:${pa}`, signMemberJwt("ws_a", owner.id()))).conn;
-    const ownerB = (await openAdminConn(owner, b.id, `127.0.0.1:${pb}`, signMemberJwt("ws_b", owner.id()))).conn;
-
-    const sessionOf = async (conn: Connection, data: string, title: string) => {
-      const made = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, json({ runtime: "claude", profile: "p", title }));
-      assert.equal(made.status, 200, made.body);
-      const key = JSON.parse(made.body).key as string;
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-      const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(key) as { token: string }).token;
-      db.close();
-      const port = await given("mcp port", () => readJson(join(data, "run", "mcp.json"))?.port ?? readJson(join(data, "run", "ports.json"))?.mcp ?? null, detail);
-      return { key, token, port: port as number };
-    };
-
     const chatA = await sessionOf(ownerA, a.data, "Alpha-Control-Chat");
     const chatB = await sessionOf(ownerB, b.data, "Beta-Private-Chat");
 
@@ -326,7 +173,50 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
     const ocGet = toolText(ocGetRes);
     assert.equal(assertWrapped(ocGet, "org_control file get"), filePayload);
 
-    // 7. Reverse isolation: B has no `org_control` tool (-32602) and A refuses B’s session.list on the wire.
+    // 7. A file of A's chat: put to a task there and brought back whole, and sent with a message, which names it.
+    const control = async (id: number, args: Record<string, unknown>) =>
+      assertWrapped(toolText(await mcpCall(chatA.port, chatA.token, id, "tools/call", { name: "org_control", arguments: { workspace: "ws_b", station: b.id, ...args } })), `org_control ${args.action}`);
+    const roomA = roomOf(a.data, chatA.key);
+    // (over a piece of file.get's, and no text)
+    const bytes = randomBytes(1_500_000);
+    writeFileSync(join(roomA, "sent.bin"), bytes);
+    await control(20, { action: "file", op: "put", key: fileKey, path: "sent.bin", local: "sent.bin" });
+    await control(21, { action: "file", op: "get", key: fileKey, path: "sent.bin", local: "back.bin" });
+    assert.ok(readFileSync(join(roomA, "back.bin")).equals(bytes), "the file came back as it was sent");
+    await control(22, { action: "session_send", to: childKey, text: "Look at the attachment", files: ["sent.bin"] });
+    await given("B keeps the attachment's message", () => bLetters().some((t) => t.includes("Look at the attachment")), detail);
+    // (the task's own copy is one, the attachment B took the other)
+    const copies = readdirSync(b.data, { recursive: true, encoding: "utf8" }).filter((p) => p.endsWith("sent.bin"));
+    assert.equal(copies.length, 2, `B keeps the task's file and the attachment: ${copies}`);
+    for (const p of copies) assert.ok(readFileSync(join(b.data, p)).equals(bytes), `${p} is the bytes A sent`);
+
+    // 8. A port of B's at A, which carries both ways; a session link naming an entry is read as it says.
+    await new Promise<void>((r) => echo.listen(0, "127.0.0.1", () => r()));
+    const echoPort = (echo.address() as AddressInfo).port;
+    const first = JSON.parse(await control(29, { action: "forward", port: echoPort }));
+    assert.match(await control(30, { action: "forward", close: Number(first.local.split(":")[1]) }), /^Closed: /);
+    assert.equal(toolText(await mcpCall(chatA.port, chatA.token, 31, "tools/call", { name: "org_control", arguments: { action: "forward" } })), "No forwarded ports.");
+    const forwarded = JSON.parse(await control(23, { action: "forward", port: echoPort }));
+    const at = /^127\.0\.0\.1:(\d+)$/.exec(forwarded.local)?.[1];
+    assert.ok(at, JSON.stringify(forwarded));
+    const line = connect(Number(at), "127.0.0.1");
+    held.add(line);
+    let heard = "", lineEnded = false;
+    line.on("data", (d) => (heard += d)).on("close", () => (lineEnded = true)).on("error", () => {});
+    line.write("over the forward");
+    await given("B's port answers at A", () => heard === "over the forward", detail);
+    assert.deepEqual(JSON.parse(await control(24, { action: "devices" })), { devices: [] });
+    const plain = await mcpCall(chatA.port, chatA.token, 25, "tools/call", { name: "peer_forward", arguments: { station: b.id, port: echoPort } });
+    assert.equal(plain?.result?.isError, true, `an ordinary forward reaches B: ${JSON.stringify(plain)}`);
+    // The chat's ordinary list does not name it, nor its close touch it; org_control's own do, saying whose it is.
+    const ordinary = await mcpCall(chatA.port, chatA.token, 26, "tools/call", { name: "peer_forward", arguments: {} });
+    assert.equal(toolText(ordinary), "No forwarded ports.");
+    const untouched = await mcpCall(chatA.port, chatA.token, 27, "tools/call", { name: "peer_forward", arguments: { close: Number(at) } });
+    assert.equal(untouched?.result?.isError, true, JSON.stringify(untouched));
+    const mine = JSON.parse(await control(28, { action: "forward" }));
+    assert.deepEqual([mine.local, mine.workspace, mine.station_id, mine.station_state], [forwarded.local, "ws_b", b.id, "online"]);
+
+    // 9. Reverse isolation: B has no `org_control` tool (-32602) and A refuses B’s session.list on the wire.
     const toolsB = await mcpCall(chatB.port, chatB.token, 1, "tools/list", {});
     const toolNamesB = (toolsB?.result?.tools ?? []).map((t: any) => t.name);
     assert.ok(!toolNamesB.includes("org_control"), `B must not expose org_control in tools/list: ${toolNamesB}`);
@@ -353,25 +243,27 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
       } finally {
         conn.close(0, "");
       }
+      // Nor a port of A's, in either workspace's name.
+      for (const workspace of ["ws_a", "ws_b"]) {
+        const status = await (async () => {
+          const http = await reverse.connect({ id: a.id, relays: [], ips: aIps }, Buffer.from("stillfail/http/1"));
+          try {
+            const stream = await http.openBi();
+            await writeLine(stream, { workspace, port: echoPort, tcp: true });
+            return (await new LineReader(stream).line())?.status;
+          } finally {
+            http.close(0, "");
+          }
+        })().catch(() => "closed");
+        assert.ok(status === "closed" || status === 403, `A served B a port: ${status}`);
+      }
     } finally {
       reverse.close();
     }
 
-    // 8. Real-time revocation: clearing the control edge stops B's running task and refuses A's next org_control call.
+    // 10. Real-time revocation: clearing the control edge stops B's running task, cuts the open forward and refuses A's next org_control call.
     assert.equal(bJobState(), "running", "the task still runs as the edge goes");
-    edgeActive = false;
-    p.push();
-    await given(
-      "A cleared controlled_workspaces",
-      () => (readJson(join(a.data, "mesh", "cloud.json"))?.controlled_workspaces ?? []).length === 0,
-      detail,
-    );
-    await given(
-      "B cleared inbound_controllers",
-      () => (readJson(join(b.data, "mesh", "cloud.json"))?.inbound_controllers ?? []).length === 0,
-      detail,
-    );
-
+    await grant(false);
     await given(
       "B stopped running task after revoke",
       () => {
@@ -380,6 +272,13 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
       },
       () => `${detail()}\nB job state: ${bJobState()}`,
     );
+
+    await given("the open forward is cut after revoke", () => lineEnded, detail);
+    const refused = await new Promise<string>((r) => {
+      const late = connect(Number(at), "127.0.0.1");
+      late.on("connect", () => (late.destroy(), r("connected"))).on("error", (e: NodeJS.ErrnoException) => r(String(e.code)));
+    });
+    assert.equal(refused, "ECONNREFUSED", "its port at A is closed too");
 
     // A's own key, past A's tools: B itself refuses what it answered before.
     const direct = await addon.bind({
@@ -406,6 +305,8 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
     const afterRevoke = await mcpCall(chatA.port, chatA.token, 13, "tools/call", { name: "org_control", arguments: { action: "list" } });
     assert.equal(afterRevoke?.error?.code, -32602, JSON.stringify(afterRevoke));
   } finally {
+    for (const s of held) s.destroy();
+    echo.close();
     owner.close();
   }
 });

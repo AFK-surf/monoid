@@ -14,21 +14,19 @@ import os from "node:os";
 import path from "node:path";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
-import { binary, binOf, children, closers, fresh, given, launch, plane, readJson, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
+import { binary, binOf, children, closers, fresh, given, launch, plane, readJson, relaySkip, relayUp, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
 export const WS = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const BUILD = "0.1.99999";
 const REPO = path.resolve(import.meta.dirname, "../../../..");
 const PIONC = process.env.PIONC ?? path.join(os.homedir(), ".pion/bin/pionc");
 const RT = process.env.PION_RT_DIR ?? path.join(os.homedir(), ".pion/share/pion/runtime");
-const RELAY = process.env.STILLFAIL_IROH_RELAY_DIR ? path.join(process.env.STILLFAIL_IROH_RELAY_DIR, "iroh-relay") : "";
 
 export const coreSkip: string | false =
   binary === null ? "no station host built (STILLFAIL_MB_STATION_BIN)"
     : process.platform === "win32" ? "the core's stdio driver is POSIX's"
       : !fs.existsSync(PIONC) || !fs.existsSync(path.join(RT, "pion_rt.c")) ? "no pionc to build the core with (PIONC, PION_RT_DIR)"
-        : RELAY === "" || !fs.existsSync(RELAY) ? "no iroh-relay (STILLFAIL_IROH_RELAY_DIR)"
-          : false;
+        : relaySkip;
 
 /// `core_runtime_stdio`, as the live contract builds it: the core's static library and its natives, linked to the shell.
 /// When `E2E_PION_CORE_OBJS` holds the objects `build-e2e-stdio.sh --compile-only` already built in the same job,
@@ -389,18 +387,6 @@ export class Hub {
     for (const d of this.#drips) clearInterval(d);
     for (const c of this.conns) c.socket.destroy();
   }
-}
-
-async function relayUp(): Promise<string> {
-  const dir = fresh("relay");
-  fs.writeFileSync(path.join(dir, "relay.toml"), `enable_relay = true\nhttp_bind_addr = "127.0.0.1:0"\nenable_metrics = false\nenable_quic_addr_discovery = false\n`);
-  const child = spawn(RELAY, ["--dev", "--config-path", path.join(dir, "relay.toml")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } });
-  children.push(child);
-  let log = "";
-  child.stdout!.on("data", (d) => (log += d));
-  child.stderr!.on("data", (d) => (log += d));
-  const address = await given("the relay serving", () => /relay: serving on (127\.0\.0\.1:[1-9]\d*)/.exec(log)?.[1], () => log.slice(-2000));
-  return `http://${address}`;
 }
 
 export type World = { station: Launched; data: string; id: string; door: Connection; core: Core; cloud: Cloud; st: string };
