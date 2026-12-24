@@ -240,7 +240,7 @@ fn drop_follows_top(v : view::View, days : () -> Array[sfbase::ChatDay]) -> Bool
 
 ///|
 /// Keep only keys while the request is pending. A late rejection belongs to this act alone.
-fn drop_requested(src : sfbase::Source, ws : String, group : String, moved : String, before : Option[String], after : Option[String]) -> () -> Unit {
+pub fn drop_requested(src : sfbase::Source, ws : String, group : String, moved : String, before : Option[String], after : Option[String]) -> () -> Unit {
   let (shown, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   let mut prior_count : Option[Int] = None
   if before is None && after is None && (group == "unclassified" || group.starts_with("folder:")) && shown is Some(chats) {

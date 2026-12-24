@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 import "sql"
 import "store"
 
@@ -118,4 +119,232 @@ test "personal arc window: a folder just opened keeps its extra rows while a cha
   wc_pending(core)
   core.chats_windows.forget_made()
   wc_must(core, 30, "being made", "folder:fa=" + wc_down(19, 20) + " unclassified=p-1," + wc_ids("l", 0, 29), 20, 11)
+}
+
+fn wc_focus(c : ClientCore, s : String) -> Unit {
+  let _ = c.handle_wire("{\"id\":112,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"" + s + "\"}}}")
+}
+
+test "personal arc window: the chat open, taken out of its folder here, is put at the end of the unclassified" {
+  let c = wc_core(40, 4)
+  wc_focus(c, "f0")
+  gp_must(arc_shape(carry_value(c,30)).contains("f0"),"no f0 initially")
+  wc_ask(c, "chat.pin", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":500,\"session\":\"f0\",\"pinned\":false")
+  let v = carry_value(c,30)
+  gp_must(arc_shape(v).contains("f0"),arc_shape(v)+" more="+arc_n(v,"more").to_string())
+}
+test "personal arc window: the chat open on the window's last row stays while a chat is being made" {
+  let c = wc_core(40, 4)
+  wc_focus(c, "l29")
+  gp_must(arc_shape(carry_value(c,30)).contains("l29"),"no l29 initially")
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  let v = carry_value(c,30)
+  gp_must(arc_shape(v).contains("l29"),arc_shape(v)+" more="+arc_n(v,"more").to_string())
+}
+test "personal arc window: a pinned chat with no thread the top names by its session stays while a chat is being made" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<5 { rows.push(gp_chat("p" + i.to_string(), 700 + i, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L - i.to_int64()))) }
+  rows.push(with_field(with_field(gp_chat("old",99,"",WC_NOW-9900000L,pinned=Some(WC_NOW-9900000L)),"thread",None),"session",Some(base_codec::json_str("alias"))))
+  let (c, _) = personal_kept(effect::Runtime::new(),rows)
+  c.set_online(true)
+  personal_top(c,["pin:"+OPS_WS+"/st1/alias"])
+  let before = arc_shape(carry_value(c,2))
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  let after = arc_shape(carry_value(c,2))
+  gp_must(before.contains("old") && after.contains("old"),before+" -> "+after)
+}
+test "personal arc window: a pinned chat with no thread the top names by its id stays while a chat is being made" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<5 { rows.push(gp_chat("p" + i.to_string(), 700 + i, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L - i.to_int64()))) }
+  rows.push(with_field(with_field(gp_chat("old",99,"",WC_NOW-9900000L,pinned=Some(WC_NOW-9900000L)),"thread",None),"session",Some(base_codec::json_str("alias"))))
+  let (c, _) = personal_kept(effect::Runtime::new(),rows)
+  c.set_online(true)
+  personal_top(c,["pin:"+OPS_WS+"/st1/old"])
+  let before = arc_shape(carry_value(c,2))
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  let after = arc_shape(carry_value(c,2))
+  gp_must(before.contains("old") && after.contains("old"),before+" -> "+after)
+}
+test "personal arc window: the chats of a folder deleted here take places as unclassified ones" {
+  let c = wc_core(40,4)
+  let _ = gp_call(c,901,"folder.delete","{\"scope\":\""+OPS_WS+"\",\"id\":\"fa\"}")
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  let v = carry_value(c,30)
+  gp_must(arc_shape(v) == "unclassified=p-1,"+wc_ids("l",0,29) && arc_n(v,"more")==15, arc_shape(v)+" more="+arc_n(v,"more").to_string())
+}
+test "personal arc window: a folded folder keeps its count while a chat is being made" {
+  let c = wc_core(40,4)
+  pa_collapse(c,901,"\\\"folder:fa\\\"")
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  wc_must(c,30,"hidden","folder:fa= unclassified=p-1,"+wc_ids("l",0,29),4,11)
+  wc_must(c,60,"next","folder:fa= unclassified=p-1,"+wc_ids("l",0,40),4,-1)
+}
+test "personal arc window: a filtered list counts only the filed chats it shows" {
+  for f in ["tag","unread","both"] {
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<40 { rows.push(gp_chat("l"+i.to_string(),i+1,"",WC_NOW-i.to_int64()*1000L,unread=true,tags=["bug"])) }
+    rows.push(gp_chat("yes",501,"fa",WC_NOW-900000L,unread=true,tags=["bug"],running=true))
+    rows.push(gp_chat("no",502,"fa",WC_NOW-950000L))
+    let (c, _) = personal_kept(effect::Runtime::new(),rows)
+    c.set_online(true)
+    wc_ask(c, "chat.rename", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":3,\"session\":\"l2\",\"title\":\"renamed\"")
+    let p = [("scope",base_codec::json_str(OPS_WS)),("groupBy",base_codec::json_str("arc"))]
+    if f != "unread" { p.push(("tag",base_codec::json_str("bug"))) }
+    if f != "tag" { p.push(("unread",base_codec::json_bool(true))) }
+    let topic = protocol::Topic::{name:"chats",params:p}
+    let v = match c.answer_chats_topic(0L,topic,c.own_topic_host(),window=Some(30)) {
+      Some(protocol::CoreEvent::Value(_,v,_)) => v
+      _ => panic("no value")
+    }
+    let g = arc_group(v,"folder:fa")
+    gp_must(arc_shape(v) == "folder:fa=yes unclassified="+wc_ids("l",0,29) && arc_n(v,"more")==11 && arc_n(g,"chatCount")==1 && arc_n(g,"unreadCount")==0 && arc_n(g,"runningCount")==1,f+" "+arc_shape(v)+" more="+arc_n(v,"more").to_string()+base_codec::json_stringify(g))
+  }
+}
+
+test "personal arc window: a list by time counts filed chats as any others" {
+  let c = wc_core(40,4)
+  wc_pending(c)
+  c.chats_windows.forget_made()
+  let topic = protocol::Topic::{ name:"chats",params:[("scope",base_codec::json_str(OPS_WS))] }
+  let v = match c.answer_chats_topic(0L,topic,c.own_topic_host(),window=Some(30)) {
+    Some(protocol::CoreEvent::Value(_,v,_)) => v
+    _ => panic("no value")
+  }
+  gp_must(w7_rows(v)==(30,15), "plain")
+}
+test "personal arc window: the chat open, taken out of its folder here, is shown once where all fit" {
+  let c = wc_core(40,4)
+  wc_focus(c,"f0")
+  wc_ask(c, "chat.pin", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":500,\"session\":\"f0\",\"pinned\":false")
+  let v = carry_value(c,60)
+  gp_must(arc_shape(v).contains("f0") && arc_n(v,"more") == -1,arc_shape(v))
+}
+
+fn wc_drop(c : ClientCore, args : String, id : String) -> Unit {
+  let a = carry_value(c,30)
+  gp_must(arc_shape(a).contains(id),"missing initial "+id)
+  let old = arc_n(arc_group(a,"unclassified"),"chatCount")
+  wc_ask(c,"chat.pin",args)
+  let b = carry_value(c,30)
+  let now = arc_n(arc_group(b,"unclassified"),"chatCount")
+  gp_must(!arc_shape(b).contains(id) && now > old,old.to_string()+" -> "+now.to_string()+" "+arc_shape(b)+" more="+arc_n(b,"more").to_string())
+}
+test "personal arc window: a chat taken out of its folder past the page raises the unclassified count" {
+  wc_drop(wc_core(40,4),"\"station\":\"" + OPS_WS + "/st1\",\"thread\":500,\"session\":\"f0\",\"pinned\":false","f0")
+}
+test "personal arc window: a chat taken from the top past the page raises the unclassified count" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  rows.push(gp_chat("p2", 702, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L)))
+  rows.push(gp_chat("f0",500,"fa",WC_NOW - 910000L))
+  let (c, _) = personal_kept(effect::Runtime::new(),rows)
+  c.set_online(true)
+  personal_top(c,["pin:"+OPS_WS+"/st1/p2", "folder:fa"])
+  wc_drop(c,"\"station\":\"" + OPS_WS + "/st1\",\"thread\":702,\"session\":\"p2\",\"pinned\":false","p2")
+}
+
+/// The unclassified group's day breaks: where each stands.
+fn wc_breaks(v : base_codec::Json) -> String {
+  let at : Array[String] = []
+  match base_codec::json_get(arc_group(v, "unclassified"), "dayBreaks") {
+    Some(base_codec::Json::Arr(bs)) => { for b in bs { at.push(arc_n(b, "at").to_string()) } }
+    _ => ()
+  }
+  at.join(",")
+}
+
+/// `f0` unfiled here, asked and not taken.
+fn wc_unfile(core : ClientCore) -> Unit {
+  wc_ask(core, "chat.pin", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":500,\"session\":\"f0\",\"pinned\":false")
+}
+
+test "personal arc window: the chat open is let go of as another is opened, and with its station's word" {
+  let core = wc_core(40, 4)
+  wc_focus(core, "f0")
+  wc_unfile(core)
+  let page = "folder:fa=f3,f2,f1 unclassified=" + wc_ids("l", 0, 27)
+  // (27 of 41 shown in their places: the chat open at the end is counted among those further down)
+  wc_must(core, 30, "open", page + ",f0", 3, 14)
+  gp_must(arc_n(arc_group(carry_value(core, 30), "unclassified"), "chatCount") == 41, "count")
+  wc_focus(core, "l5")
+  wc_must(core, 30, "another open", page, 3, 14)
+  wc_focus(core, "f0")
+  wc_must(core, 30, "open again", page + ",f0", 3, 14)
+  // (in its own place, once)
+  wc_must(core, 60, "all of them", "folder:fa=f3,f2,f1 unclassified=" + wc_ids("l", 0, 40) + ",f0", 3, -1)
+  // Its station took it: an unclassified chat past the window, as any other.
+  match core.db.exec("DELETE FROM changing") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let row = gp_chat("f0", 500, "", WC_NOW - 900000L)
+  match core.db.exec("UPDATE chat SET json = '" + base_codec::json_stringify(row) + "', pin_folder = NULL WHERE id = 'f0'") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  core.chats_windows.forget_made()
+  wc_must(core, 30, "taken", page, 3, 14)
+  gp_must(arc_n(arc_group(carry_value(core, 30), "unclassified"), "chatCount") == 41, "count taken")
+  wc_must(core, 60, "taken, all of them", "folder:fa=f3,f2,f1 unclassified=" + wc_ids("l", 0, 40) + ",f0", 3, -1)
+}
+
+test "personal arc window: the chat open put at the end stands under its own day" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  rows.push(gp_chat("f0", 500, "fa", WC_NOW - 5L * 86400000L))
+  rows.push(gp_chat("f1", 501, "fa", WC_NOW - 6L * 86400000L))
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  core.set_online(true)
+  let before = wc_breaks(carry_value(core, 30))
+  wc_focus(core, "f0")
+  wc_unfile(core)
+  let v = carry_value(core, 30)
+  gp_must(arc_shape(v) == "folder:fa=f1 unclassified=" + wc_ids("l", 0, 29) + ",f0", arc_shape(v))
+  gp_must(wc_breaks(v) == (if before == "" { "29" } else { before + ",29" }), before + " -> " + wc_breaks(v))
+}
+
+test "personal arc window: a page full of pinned chats shows no unclassified one, open or not" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<12 { rows.push(gp_chat("p" + i.to_string(), 700 + i, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L - i.to_int64()))) }
+  for i in 0..<5 { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  rows.push(gp_chat("f0", 500, "fa", WC_NOW - 900000L))
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  core.set_online(true)
+  wc_focus(core, "f0")
+  wc_unfile(core)
+  let v = carry_value(core, 10)
+  gp_must(!arc_shape(v).contains("unclassified") && arc_n(v, "more") == 8, arc_shape(v) + " more=" + arc_n(v, "more").to_string())
+  // (two pinned chats further, the unclassified count is of its own chats alone)
+  let w = carry_value(core, 14)
+  gp_must(arc_n(arc_group(w, "unclassified"), "chatCount") == 6, arc_shape(w) + " count " + arc_n(arc_group(w, "unclassified"), "chatCount").to_string())
+}
+
+/// The unclassified count of `core`'s list with it open, then folded: one number, `want`.
+fn wc_same_count(core : ClientCore, window : Int, what : String, want : Int) -> Unit {
+  pa_collapse(core, 903, "")
+  let open = arc_n(arc_group(carry_value(core, window), "unclassified"), "chatCount")
+  pa_collapse(core, 904, "\\\"unclassified\\\"")
+  let folded = arc_n(arc_group(carry_value(core, window), "unclassified"), "chatCount")
+  pa_collapse(core, 905, "")
+  gp_must(open == want && folded == want, what + ": open " + open.to_string() + ", folded " + folded.to_string() + ", want " + want.to_string())
+}
+
+test "personal arc window: the unclassified count is one number open and folded" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  for i in 0..<3 { rows.push(gp_chat("p" + i.to_string(), 700 + i, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L - i.to_int64()))) }
+  for i in 0..<4 { rows.push(gp_chat("f" + i.to_string(), 500 + i, "fa", WC_NOW - 900000L - i.to_int64() * 1000L)) }
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  core.set_online(true)
+  personal_top(core, ["pin:" + OPS_WS + "/st1/p2", "folder:fa"])
+  for window in [8, 10, 30, 60] { wc_same_count(core, window, "window " + window.to_string(), 40) }
+  wc_ask(core, "chat.rename", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":3,\"session\":\"l2\",\"title\":\"renamed\"")
+  wc_same_count(core, 10, "renamed", 40)
+  wc_unfile(core)
+  wc_same_count(core, 10, "unfiled", 41)
+  wc_focus(core, "f0")
+  wc_same_count(core, 10, "unfiled and open", 41)
+  wc_pending(core)
+  core.chats_windows.forget_made()
+  wc_same_count(core, 10, "being made", 42)
+  wc_same_count(core, 60, "being made, all of them", 42)
 }
