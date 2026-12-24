@@ -1704,7 +1704,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
     if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
-    sfbase::app.nav.top() != .Home && pane_ready(src, sfbase::app.nav.top()) {
+    sfdesk::shown_in_page(sfbase::app.nav.top()) && pane_ready(src, sfbase::app.nav.top()) {
       sfdesk::wide.tape_at.set(.Page)
       sfdesk::wide.tape_ask.set(Option::None)
     }
