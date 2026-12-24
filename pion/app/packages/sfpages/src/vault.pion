@@ -2066,7 +2066,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
 fn vault_find_node(b : view::View) -> Unit {
   b.box(fn(f) {
     sf::style_node(f, fn() { vt_find() }, loc="src/sfpages/vault.pion@stillfail")
-    sf::input_node(f, vault_find, placeholder=sf::t("web-pages.vault.find")) |> ignore
+    sf::input_node(f, vault_find, placeholder_by=fn() { sf::t("web-pages.vault.find") }) |> ignore
   }, loc="src/sfpages/vault.pion@stillfail")
   |> ignore
 }
