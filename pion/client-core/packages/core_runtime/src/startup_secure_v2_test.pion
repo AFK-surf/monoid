@@ -1,0 +1,70 @@
+// The app's real start (`start_runtime_on_shell`) on `secure/v2` with its keyring locked, three accounts signed in: what
+// it wires alone (`on_fault_change`, `startup.pion`) tells every account's core once the keyring opens.
+
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "sync"
+
+extern "C" fn pion_rt_test_secure_v2(on : Int) -> Unit
+extern "C" fn pion_rt_test_secure_v2_locked(locked : Int) -> Unit
+
+fn sv_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("startup_secure_v2_test: " + msg)
+  }
+}
+
+test "startup on secure/v2: locked as the app starts, open later with no press: every account told its keys and that the fault is gone" {
+  let was = pub_save()
+  pion_rt_test_secure_v2(1)
+  // What an earlier run of the app kept.
+  let k1 = fb246_seed(201)
+  let drawn = [0]
+  let made = bootstrap_runtime_secure("/cold", fn(n : Int) -> Bytes { drawn[0] += 1; fb246_seed(210 + drawn[0]).slice(0, n) }, fn() -> Int64 { COLD_NOW })
+  sv_must(made.v2_active && made.fault.is_none(), "secure/v2 begun: " + made.fault.unwrap_or(""))
+  let seed = match made.device_seed { Some(s) => s; None => panic("no device seed") }
+  // (said before anything reads it: a seed is wiped once used)
+  let device = device_id_of_base(seed).unwrap_or("none")
+  let kept = [false]
+  secure_set_k(SIGNER_KEY, false, k1, fn(r : Result[Unit, String]) -> Unit { kept[0] = r.is_ok() })
+  sv_must(kept[0], "K1 kept")
+  let storage : Map[String, Bytes] = Map::new()
+  storage.set(DEVICE_BASE_KEY, copy_bytes(seed))
+  storage.set("device/prefs", "{\"device\":{\"workspace\":\"ws2\"}}".to_bytes())
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  for i in 1..<4 {
+    let sub = "s" + i.to_string()
+    let ws = "ws" + i.to_string()
+    let db = cold_account(s, sub=sub)
+    cold_put(db, "INSERT INTO account_doc(name,json) VALUES ('me',?)", [cs("{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\"},\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\",\"role\":\"owner\"}]}")])
+    db.close()
+  }
+  pion_rt_test_secure_v2_locked(1)
+  let _ = cold_run(s, fn(_ : ColdRun) -> Unit {
+    let sess = match current_session() { Some(x) => x; None => panic("no session") }
+    // (the other accounts opened as they are once the first chats are shown)
+    open_deferred_slots(sess)
+    cold_wake()
+    let slots = all_slots(sess)
+    sv_must(slots.length() == 3, "three accounts run: " + slots.length().to_string())
+    for x in slots {
+      sv_must(x.core.secure_fault() == Some(SECURE_FAULT_KEK_LOCKED), "told locked: " + x.core.secure_fault().unwrap_or("none"))
+      sv_must(x.core.device_sign_key.is_none() && !x.core.pair.keys_loading, "no key, and nothing said still read")
+    }
+    pion_rt_test_secure_v2_locked(0)
+    // The next read of any key finds it open: nobody pressed anything.
+    let read = [false]
+    secure_get_k("ps-any", false, "", fn(r : Result[Option[Bytes], String]) -> Unit { read[0] = r.is_ok() })
+    cold_wake()
+    sv_must(read[0], "read once open")
+    for x in slots {
+      sv_must(x.core.secure_fault().is_none(), "the fault gone: " + x.core.secure_fault().unwrap_or(""))
+      sv_must(x.core.device_id == device, "told the device: " + x.core.device_id)
+      sv_must(x.core.device_sign_key == Some(pub_id(k1)) && !x.core.pair.keys_loading, "told K1")
+    }
+  }, storage=storage, multi=true)
+  s.dispose()
+  pion_rt_test_secure_v2(0)
+  was.restore()
+}

@@ -37,9 +37,9 @@ Rules only: a file's Node source is its head comment's to say.
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
-- A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
-  for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over,
-  counted by the launcher; agents' runners stay for it.
+- A stalled actor is logged; one not stopped in time when told to ends the process with 1, the ready station's sessions
+  actor on one step for 90 s awake with 75 (`actor_watch.pion`), so the next takes over; runners stay for it.
+  75 is that stall alone, no crash (`pion/launcher`).
 
 ## Files shared with the Node station
 

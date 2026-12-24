@@ -22,6 +22,9 @@ struct Times {
   front_probe : Int64
   kill_grace : Int64
   mesh_unready : Int64
+  stall_retry : Int64
+  stall_retry_max : Int64
+  stall_clean : Int64
 }
 
 fn duration(w : World, key : String, override : String, default_ms : Int64) -> Int64 {
@@ -65,5 +68,8 @@ fn times(w : World) -> Times {
     front_probe : duration(w, "front_probe", "FRONT_PROBE", 30000L),
     kill_grace : duration(w, "kill_grace", "", 10000L),
     mesh_unready : duration(w, "mesh_unready", "MESH_UNREADY", 90000L),
+    stall_retry : duration(w, "stall_retry", "", 3600000L),
+    stall_retry_max : duration(w, "stall_retry_max", "", 86400000L),
+    stall_clean : duration(w, "stall_clean", "", 86400000L),
   }
 }

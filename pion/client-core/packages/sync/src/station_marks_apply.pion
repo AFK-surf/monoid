@@ -43,6 +43,9 @@ pub fn StationEvents::apply_marks_to_db(
   let sliced_whole = defer_slice.is_some() && ready is Some(snapshot) && shared_listing_rows(base_codec::json_arr(snapshot.rows)).is_some()
   let sliced_delta = defer_slice.is_some() && ready.is_none() && staged.is_none() &&
   ready_delta.is_some() && shared_delta_needs_slice(ready_delta_raw, ready_delta.unwrap_or([]).length(), self.woke.staged_delta_gone.length())
+  // (the viewer's aliases as this station said them last, a run before included: which of its archived chats are theirs is
+  // its word for those, and another station's aliases say nothing of it)
+  let aliases_were = if base_codec::json_get(payload, "selves") is Some(base_codec::Json::Arr(_)) { self.read_shared_meta_selves(self.viewer_email) } else { None }
   let relist = [false]
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
@@ -387,6 +390,10 @@ pub fn StationEvents::apply_marks_to_db(
       for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
+      match (aliases_were, self.woke.archive_outbox) {
+        (Some(were), Some(outbox)) if !str_arrays_equal_cc(were, selves) => { let tell = outbox.on_archive_changed; tell(self.station) }
+        _ => ()
+      }
       self.publish_changed_rows(affected, staged_first[0], listed_now=staged_first[0])
       if is_whole && !refetch {
         self.read_committed(OverlayDomain::Marks, marks_epoch)

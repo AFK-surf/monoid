@@ -241,7 +241,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_base == 'true'\) \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
-  // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
+  // (a branch's natives: what station=true wants of Linux, and the runner always; the mesh part is the prebuild workflow's)
   const planJob = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
   assert.match(pipeline, /run: bash scripts\/plan-job\.sh\n/);
   assert.match(planJob, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
@@ -249,7 +249,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
   for (const part of ["pion-reader:linux-x64", "station-pion:linux-x64"]) assert.ok(want[1]!.split(" ").includes(part), part);
   const branch = /^ {2}BRANCH_NATIVES: (.+)$/m.exec(pipeline)![1]!.split(" ");
-  for (const part of ["runner:linux-x64", "mesh:linux-x64"]) assert.ok(branch.includes(part), part);
+  assert.ok(branch.includes("runner:linux-x64"));
   // (the step: every binary it runs by native.ts, the sessions host said on, the leak guard of station tests, 15 s)
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");

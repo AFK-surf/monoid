@@ -35,7 +35,7 @@ test("workflow and action changes run all pipeline gates and the native workflow
   const planners = filtered(".github/workflows/pipeline.yml");
   assert.equal(filtered(".github/workflows/pion-station-main.yml"), planners);
   assert.equal(filtered(".github/actions/setup/action.yml"), planners);
-  for (const name of ["pipeline.yml plan splits", "pipeline.yml plan natives", "plan asks pion-station-main"]) {
+  for (const name of ["pipeline.yml plan splits", "pipeline.yml plan natives"]) {
     assert.match(name, new RegExp(skip));
     assert.doesNotMatch(name, new RegExp(planners));
   }

@@ -12,8 +12,7 @@ import "view"
 ///|
 /// The tone a compact allowance chip is drawn in by what is left of its window: green from 40, amber from 15, red under
 /// it (`tone-green`, `tone-amber`, `tone-red`, what `fill_chip_node`'s `level` takes for the account pool's colours).
-pub fn chip_tone_level(w : Option[codec::Json]) -> String {
-  let left = chip_left(w)
+pub fn chip_tone_level(left : Int) -> String {
   if left >= 40 {
     "tone-green"
   } else if left >= 15 {
@@ -417,10 +416,15 @@ pub fn chip_str(v : Option[codec::Json], key : String) -> String {
 ///|
 /// What is left (0–100) of a window or a meter (`left`).
 pub fn chip_left(v : Option[codec::Json]) -> Int {
-  let n = match chip_field(v, "left") {
+  chip_left_in(match chip_field(v, "left") {
     Some(codec::Json::Number(x, _)) => x.to_int()
     _ => 0
-  }
+  })
+}
+
+///|
+/// What is left as a chip shows it: 0–100.
+pub fn chip_left_in(n : Int) -> Int {
   if n < 0 {
     0
   } else if n > 100 {

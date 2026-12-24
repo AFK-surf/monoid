@@ -1,3 +1,4 @@
+import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -261,8 +262,10 @@ pub struct PatrolWorker {
 // What its thread is called as it runs (host_mesh `owner_thread`).
 pub fn PatrolWorker::thread_name(self : PatrolWorker) -> String { if self.disk { "upkeep_disk" } else { "upkeep_rounds" } }
 
-// Build machine and service callbacks on their owning thread.
-pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, String) -> PatrolWorld = PatrolWorld::system) -> Unit {
+// Build machine and service callbacks on their owning thread. `threads` knows it by its `thread_name`, and is told each
+// step it is at.
+pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, String) -> PatrolWorld = PatrolWorld::system, threads : Option[host_mesh::ShutdownTracker] = None) -> Unit {
+  let steps = PatrolSteps::new(threads, self.thread_name())
   let w = self.w
   let data = self.data
   let database = self.database
@@ -297,10 +300,10 @@ pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, Stri
       continue
     }
     if disk {
-      let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 }, dedicated=Some(dedicated))
+      let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 }, dedicated=Some(dedicated), steps=steps)
       next = (world.mono_now)() + delay
     } else {
-      patrol_tick(w, token, db, data, p, lock, st, world)
+      patrol_tick(w, token, db, data, p, lock, st, world, steps=steps)
       next = st.next
     }
     pion_rt_trim_thread()

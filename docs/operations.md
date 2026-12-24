@@ -18,6 +18,8 @@ docker run -d --name stillfail --restart unless-stopped -v stillfail:/home/still
 
 station 必须加入 workspace 才接 Slack、运行 agent。数据默认在 `~/.stillfail`（`STILLFAIL_DATA` 可改，那样会被当作开发用的另一台 station：不占固定端口，app 和 `stillfail` 命令也不认它）。monoid 的安装命令默认装在 `~/.monoid`；这台电脑上已有 still.fail 的 station（`~/.stillfail`）而还没有 monoid 自己的时，它接着用原来那台，对话、账号和所在的 workspace 都在，不会再装出第二台空的（新装的或原来那台只跑任务时除外）。确实要两台并存，就用 `STILLFAIL_DATA=~/.monoid` 运行安装命令。要把本机 station 的数据放到别的盘（比如外接盘），用 `stillfail move <文件夹>` 或 app「本机 Station」⋯ 菜单里的「更改存储位置…」（macOS、Linux）：停掉 station 和它跑着的进程，把数据复制到 `<文件夹>/stillfail`（同一块盘上直接改名），`~/.stillfail` 换成指向它的链接，再启动；新位置上 station 没起来（磁盘对 station 不可访问、太慢）就自动移回原处，起来了才删旧的。选个人文件夹则移回 `~/.stillfail`。盘没接上时服务启动不了，接上后 launchd/systemd 会自己再拉起；`stillfail uninstall --purge` 会连链接指向的数据一起删。开发测试使用独立数据目录，不使用已有真实会话的 station。
 
+station 在用哪个引擎、为什么、什么时候换回来：`stillfail engine`。它只读不改，输出不含账号和聊天内容，报告问题时可以直接贴上。station 自己卡住退出（退出码 75）与崩溃分开计：30 分钟内 5 次才先换上一个 Pion 版或 Node 版，1 小时后自动再试 Pion，再失败间隔翻倍，最长 24 小时。
+
 查内存：station 每 10 分钟在日志里记一行 `memory: now`（主线程的 heap、external，各读取线程的 heap）。`stillfail heap` 让运行中的 station 把主线程的堆快照写到 `<数据目录>/run/heap-*.heapsnapshot`（只留最新一份，0600：里面有 station 持有的 token），用 Chrome DevTools 的 Memory 打开；写的几秒里 station 不响应（station/src/ops/heap.ts）。macOS 上看进程占用以 footprint 为准（`footprint -p <pid>`），RSS 含共享库。
 
 查主线程 CPU 卡顿：`stillfail cpu-profile [秒数]` 让运行中的 Node station 在进程内通过 `node:inspector` 采集主线程 V8 CPU profile（默认 30 秒，范围 1–300 秒；走 `<数据目录>/run` 下的请求/应答文件，不发 SIGUSR1，同一时间只跑一个），把结果写到 `<数据目录>/run/cpu-*.cpuprofile`（只留最新一份，0600），用 Chrome DevTools 的 Performance 面板或 speedscope 打开（station/src/ops/cpu-profile.ts）。采集结束时会在主线程上 `JSON.stringify` 整份 profile，采得越久文件越大，这一步会把主线程占住几百毫秒；在本来就卡顿的站上建议先采 30–60 秒。

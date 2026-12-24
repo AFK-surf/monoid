@@ -456,16 +456,16 @@ struct OpsJob {
   work : OpsWork
 }
 
-fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
+fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "", leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   let r = match self.work {
     GetResources(watch) => {
-      run_get_resources(w, self.stop, self.data, names_of(self.names), watch, self.ask)
+      run_get_resources(w, host_runtime::CancelToken::any(self.stop, leaving), self.data, names_of(self.names), watch, self.ask)
       return
     }
     EndProcess(watch, pid, session) => process_ended(w, watch, pid, session)
     LinkPreview(href) => { let (status, body) = link_preview_answer(w, self.stop, href); reply(status, body) }
     UpdatesAsked(door, path, box) => {
-      let answer = updates_asked(w, self.data, door, self.ask, path)
+      let answer = updates_asked(w, self.data, door, self.ask, path, stop=leaving)
       // (the lines are as the person asked by now; what they come to later, the updates tell by themselves)
       if answer.status == 200 && box.send(Request::PersonChangedOverview) { wake() }
       answer

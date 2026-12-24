@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -28,7 +29,7 @@ pub fn station_peek_card_node(
   peek_with_core(v, fn(b, core) {
     let st = peek_station_topics(core, address)
     let t = fn() { sf::theme() }
-    let online = fn() { flag((st.s)(), "online") && offline_note() == "" }
+    let online = fn() { peek_online((st.s)()) && offline_note() == "" }
     b.box(fn(card) {
       sf::style_node(card, fn() { peek_card() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       card.min_width(.Is(Some(308.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
@@ -80,7 +81,7 @@ pub fn station_peek_card_node(
 /// (peek_name's), the station as its own page has it, its screens.
 struct PeekTopics {
   name : () -> String
-  s : () -> Option[codec::Json]
+  s : () -> Option[core_bus::TypedStationView]
   screens : () -> Option[codec::Json]
   screens_retained : () -> Bool
 }
@@ -90,12 +91,7 @@ fn peek_station_topics(core : Core, address : String) -> PeekTopics {
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let station = (core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address))), ("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
-  let said = signals::computed(fn(_) {
-    match station.get().value {
-      Some(s) if s is codec::Json::Object(_) => Some((typed_said.v)(s))
-      _ => Option::None
-    }
-  }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+  let said = signals::computed(fn(_) { (station_view_read.v)(station.get().value) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   PeekTopics::{
     name: fn() { peek_name_of(stations.get().value, address) },
     s: fn() { said.get() },
@@ -119,15 +115,17 @@ fn peek_with_core(v : view::View, make : (view::View, Core) -> Unit) -> Unit {
 ///|
 /// Its mark (16) in `ink` where it has one (station_mark's in the card's head), none where it has none.
 fn peek_mark_node(p : view::View, st : PeekTopics, stint : () -> Int, ink : () -> Int64) -> Unit {
-  p.show(fn() { sf::has_station_mark(text((st.s)(), "emoji"), text((st.s)(), "icon")) }, at_once=true, fn(m) {
-    sf::station_mark_node(m, fn() { text((st.s)(), "emoji") }, fn() { text((st.s)(), "icon") }, peek_card_mark, ink, stint, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+  let emoji = fn() { collections::opt_bind((st.s)(), fn(v) { v.emoji }).unwrap_or("") }
+  let icon = fn() { collections::opt_bind((st.s)(), fn(v) { v.icon }).unwrap_or("") }
+  p.show(fn() { sf::has_station_mark(emoji(), icon()) }, at_once=true, fn(m) {
+    sf::station_mark_node(m, emoji, icon, peek_card_mark, ink, stint, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
 }
 
 ///|
 /// Concise one-segment connection badge for the light Station peek card header (preferring `p2p` RTT over `hub` RTT,
 /// never showing hostnames, relay cities, or B/s rates). Returns `(text, rtt_level)`.
-fn peek_net_badge(s : Option[codec::Json], net : Option[codec::Json]) -> (String, String) {
+fn peek_net_badge(s : Option[core_bus::TypedStationView], net : Option[codec::Json]) -> (String, String) {
   let p2p = net_field(net, "p2p")
   let p2p_rtt = net_field(p2p, "rtt")
   let p2p_rtt_text = net_text(p2p_rtt, "text")
@@ -142,7 +140,7 @@ fn peek_net_badge(s : Option[codec::Json], net : Option[codec::Json]) -> (String
   }
   let direct_word = tr("android-settings.ways.straight")
   let relay_word = tr("core-views.present.net.relay")
-  let way_label = match station_via(s) {
+  let way_label = match station_view_via(s) {
     "direct" => direct_word
     "relay" => relay_word
     "waiting" | "offline" | "updating" => ""
@@ -158,10 +156,10 @@ fn peek_net_badge(s : Option[codec::Json], net : Option[codec::Json]) -> (String
 ///|
 /// Subscribes to `stationNet` directly inside an `if is_online` view scope so the subscription is owned by that
 /// branch, automatically disposed on disconnect (`online: true -> false`), and cleanly recreated on reconnect.
-fn peek_station_net(core : Core, address : String, s : () -> Option[codec::Json]) -> () -> Option[codec::Json] {
-  let station_key = match signals::untracked(fn() { text(s(), "station") }) {
-    "" => address
-    k => k
+fn peek_station_net(core : Core, address : String, s : () -> Option[core_bus::TypedStationView]) -> () -> Option[codec::Json] {
+  let station_key = match signals::untracked(s) {
+    Some(v) if v.station != "" => v.station
+    _ => address
   }
   let topic = (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", str(station_key))]; collections::ordered_map_from_array(pairs) }))
   fn() { station_net_of(topic.get().value) }
@@ -170,7 +168,7 @@ fn peek_station_net(core : Core, address : String, s : () -> Option[codec::Json]
 ///|
 /// Right-aligned muted running-agent count for desktop & grouped card headers (`2 个 agent 正在运行`),
 /// zero width when idle.
-fn peek_running_badge_node(rb : view::View, s : () -> Option[codec::Json]) -> Unit {
+fn peek_running_badge_node(rb : view::View, s : () -> Option[core_bus::TypedStationView]) -> Unit {
   rb.show(fn() { peek_running(s()) > 0 }, at_once=true, fn(rn) {
     rn
     .shrink(.Is(0.0), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
@@ -192,7 +190,7 @@ fn peek_running_badge_node(rb : view::View, s : () -> Option[codec::Json]) -> Un
 /// never jump vertically when `stationNet` arrives.
 fn peek_net_summary_node(
   p : view::View,
-  s : () -> Option[codec::Json],
+  s : () -> Option[core_bus::TypedStationView],
   net : () -> Option[codec::Json],
   leading_dot? : () -> Bool,
   offline_note? : () -> String,
@@ -205,7 +203,7 @@ fn peek_net_summary_node(
     let sv = s()
     let nv = net()
     let (badge, level) = peek_net_badge(sv, nv)
-    let egress = text(field(sv, "host"), "egressText")
+    let egress = collections::opt_map(peek_host(sv), fn(h) { h.egress_text }).unwrap_or("")
     let up = net_text(nv, "up")
     let down = net_text(nv, "down")
     (badge, level, egress, up, down)
@@ -276,38 +274,45 @@ fn peek_net_summary_node(
 ///|
 /// A machine's `meters` formatted as used percentage (`CPU 19%`, `内存 28%`, `磁盘 64%`) so chip text matches
 /// the `100 - left` fill bar 1:1 while preserving `label`/`value`/`note` for hover tooltips.
-fn peek_meters_used_pct(meters : Array[codec::Json]) -> Array[codec::Json] {
-  collections::arr_map(meters, fn(m) {
-    match m {
-      codec::Json::Object(o) => {
-        let left = count(Some(m), "left")
-        let used = if left < 0 { 100 } else if left > 100 { 0 } else { 100 - left }
-        let used_s = used.to_string()
-        let turned = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(o))
-        turned.set("remaining", codec::Json::String(used_s + "%"))
-        turned.set("big", codec::Json::String(used_s))
-        turned.set("unit", codec::Json::String("%"))
-        codec::Json::Object(turned)
-      }
-      _ => m
-    }
+fn peek_meters_used_pct(meters : ImmArray[core_bus::TypedMeter]) -> Array[sf::Meter] {
+  collections::arr_map(meters.to_array(), fn(m) {
+    let used = 100 - sf::chip_left_in(m.left.to_int())
+    sf::Meter::{ label: m.label, short: m.short, left: 100 - used, level: m.level, value: m.value, remaining: used.to_string() + "%", big: used.to_string(), unit: "%", note: m.note.unwrap_or("") }
   })
 }
 
 ///|
+fn peek_online(s : Option[core_bus::TypedStationView]) -> Bool {
+  s is Some(v) && v.online
+}
+
+///|
+fn peek_reconnecting(s : Option[core_bus::TypedStationView]) -> Bool {
+  s is Some(v) && v.reconnecting
+}
+
+///|
+fn peek_host(s : Option[core_bus::TypedStationView]) -> Option[core_bus::TypedHost] {
+  collections::opt_bind(s, fn(v) { v.host })
+}
+
+///|
+/// Its files, where it lends some.
+fn peek_drive(s : Option[core_bus::TypedStationView]) -> Option[core_bus::TypedDriveRoots] {
+  collections::opt_bind(collections::opt_bind(s, fn(v) { v.overview }), fn(o) { o.drive })
+}
+
+///|
 /// Shared resource meter chips for all Station peek cards in unified used-% format, faded while reconnecting.
-fn peek_meters_node(p : view::View, s : () -> Option[codec::Json]) -> Unit {
-  let meters = signals::computed(fn(_) { peek_meters_used_pct(items(field(s(), "host"), "meters")) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+fn peek_meters_node(p : view::View, s : () -> Option[core_bus::TypedStationView]) -> Unit {
+  let meters = signals::computed(fn(_) { collections::opt_map(peek_host(s()), fn(h) { peek_meters_used_pct(h.meters) }).unwrap_or([]) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   p.box(fn(f) {
     sf::style_node(f, fn() { peek_figures_box() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-    f.alpha(.By(fn() { if flag(s(), "reconnecting") { peek_faded } else { 1.0 } }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
+    f.alpha(.By(fn() { if peek_reconnecting(s()) { peek_faded } else { 1.0 } }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
     f.box(fn(m) {
       sf::style_node(m, fn() { peek_meters_room() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       let way = fn() {
-        match field(s(), "host") {
-          Some(codec::Json::Object(_)) => 1
-          _ => if unreadable(s()) { 0 } else { 2 }
-        }
+        if peek_host(s()) is Some(_) { 1 } else if unreadable(s()) { 0 } else { 2 }
       }
       m.pick(way, fn(x, k) {
         match k {
@@ -329,36 +334,31 @@ fn peek_meters_node(p : view::View, s : () -> Option[codec::Json]) -> Unit {
 
 ///|
 /// Running agent count from `overview.counts.running`.
-fn peek_running(s : Option[codec::Json]) -> Int {
-  count(field(field(s, "overview"), "counts"), "running")
+fn peek_running(s : Option[core_bus::TypedStationView]) -> Int {
+  match collections::opt_bind(collections::opt_bind(s, fn(v) { v.overview }), fn(o) { o.counts }) {
+    Some(c) => c.running.to_int()
+    Option::None => 0
+  }
 }
 
 ///|
 /// First non-empty problem `(text, level)` from `problems`.
-fn peek_online_problem(s : Option[codec::Json]) -> Option[(String, String)] {
-  for p in items(s, "problems") {
-    let msg = text(Some(p), "text")
-    if msg != "" {
-      return Some((msg, text(Some(p), "level")))
-    }
+fn peek_online_problem(s : Option[core_bus::TypedStationView]) -> Option[(String, String)] {
+  match s {
+    Some(v) => collections::opt_map(collections::arr_iter(v.problems.to_array()).find_first(fn(p) { p.text != "" }), fn(p) { (p.text, p.level) })
+    Option::None => Option::None
   }
-  Option::None
 }
 
 ///|
-/// Whether `problems` contains a `silent` entry (connection silent / retryable).
-fn peek_has_silent_problem(s : Option[codec::Json]) -> Bool {
-  for p in items(s, "problems") {
-    if text(Some(p), "key") == "silent" {
-      return true
-    }
-  }
-  false
+/// Whether `problems` contains a `key` entry (`silent`: connection silent / retryable).
+fn peek_has_problem(s : Option[core_bus::TypedStationView], key : String) -> Bool {
+  s is Some(v) && collections::arr_any(v.problems.to_array(), fn(p) { p.key == key })
 }
 
 ///|
 /// Optional online alert line (`problems`) shown only when non-empty; zero height when healthy.
-fn peek_alert_node(p : view::View, s : () -> Option[codec::Json]) -> Unit {
+fn peek_alert_node(p : view::View, s : () -> Option[core_bus::TypedStationView]) -> Unit {
   p.show(fn() { peek_online_problem(s()) is Some(_) }, at_once=true, fn(al) {
     al
     .words(.By(fn() {
@@ -386,13 +386,13 @@ fn peek_action_rows_node(
   p : view::View,
   core : Core,
   address : String,
-  s : () -> Option[codec::Json],
+  s : () -> Option[core_bus::TypedStationView],
   online : () -> Bool,
   screens : () -> Option[codec::Json],
   screens_retained : () -> Bool,
   close : () -> Unit,
 ) -> Unit {
-  let can_retry = fn() { !online() || flag(s(), "reconnecting") || peek_has_silent_problem(s()) }
+  let can_retry = fn() { !online() || peek_reconnecting(s()) || peek_has_problem(s(), "silent") }
   p.show(can_retry, at_once=true, fn(rt) {
     let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
     let asleep = fn() {
@@ -429,7 +429,7 @@ fn peek_action_rows_node(
       }
     }, icon=fn() { "refresh" }, plain=true, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-  let abnormal_online = fn() { online() && (flag(s(), "reconnecting") || peek_has_silent_problem(s())) }
+  let abnormal_online = fn() { online() && (peek_reconnecting(s()) || peek_has_problem(s(), "silent")) }
   p.show(abnormal_online, at_once=true, fn(ab) {
     let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
     let can_restart = fn() { manager_of(core, here_ws) == Some(true) }
@@ -447,9 +447,9 @@ fn peek_action_rows_node(
   sf::submenu_row_node(p, fn() { tr("android-misc.screen.section") }, fn() {
     peek_screen_items(core, address, screens(), close, screens_retained=screens_retained())
   }, icon=fn() { "monitor" }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-  p.show(fn() { field(field(s(), "overview"), "drive") is Some(codec::Json::Object(_)) }, fn(d) {
+  p.show(fn() { peek_drive(s()) is Some(_) }, fn(d) {
     sf::submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
-      peek_file_items(core, address, field(field(s(), "overview"), "drive"), close)
+      peek_file_items(core, address, peek_drive(s()), close)
     }, icon=fn() { "folder" }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   sf::panel_row_node(p, fn() { tr("android-chat.station.details") }, fn() {
@@ -485,12 +485,12 @@ fn peek_ways_node(
 // moved to 00_init_order.pion: peek_card_said
 
 ///|
-/// The dot of a station's card (station_peek_card_node's), as `s` (its `stations` row) says how it is reached, with the
+/// The dot of a station's card (station_peek_card_node's), as `s` says how it is reached, with the
 /// note the chat it was opened from says of it being down (`offline_note`, "" none): as its tile's dot in the chat's
 /// bar (station_via), one down for its update the muted dot of one coming back, whatever the note says, never 离线's
 /// red; one down otherwise, or the chat saying it is, red.
-pub fn station_peek_dot(s : Option[codec::Json], offline_note : String) -> String {
-  let via = station_via(s)
+pub fn station_peek_dot(s : Option[core_bus::TypedStationView], offline_note : String) -> String {
+  let via = station_view_via(s)
   if via == "updating" {
     "waiting"
   } else if offline_note != "" {

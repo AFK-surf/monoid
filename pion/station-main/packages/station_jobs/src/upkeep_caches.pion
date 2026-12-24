@@ -155,43 +155,44 @@ struct AgedFile {
   mtime_ms : Int64
 }
 
-pub fn cap_by_age(fs : FsPort, dir : String, max_bytes : Int64) -> Int64 {
+/// The files of `dir` held to `max_bytes` (`let_oldest_go`). How many bytes went. Once `stop` says so no other file is
+/// looked at or let go.
+pub fn cap_by_age(fs : FsPort, dir : String, max_bytes : Int64, stop : () -> Bool = fn() -> Bool { false }) -> Int64 {
   let names = match (fs.read_dir)(dir) {
     Some(ns) => ns
     None => return 0.to_int64()
   }
   let files : Array[AgedFile] = []
-  let mut total : Int64 = 0.to_int64()
   for i in 0..<names.length() {
+    if stop() { return 0L }
     let p = nodepath::join(fs.sep, [dir, names[i]])
-    let st = match (fs.lstat)(p) {
-      Some(s) => s
-      None => continue
+    match (fs.lstat)(p) {
+      Some(st) if st.is_file() && !st.is_symlink() => files.push(AgedFile::{ path: p, bytes: st.size, mtime_ms: st.mtime_ms })
+      _ => ()
     }
-    if !st.is_file() || st.is_symlink() {
-      continue
-    }
-    total = total + st.size
-    files.push(AgedFile::{ path: p, bytes: st.size, mtime_ms: st.mtime_ms })
   }
-  if total <= max_bytes {
-    return 0.to_int64()
-  }
-  for i in 1..<files.length() {
-    let cur = files[i]
-    let mut j = i - 1
-    while j >= 0 && files[j].mtime_ms > cur.mtime_ms {
-      files[j + 1] = files[j]
-      j = j - 1
-    }
-    files[j + 1] = cur
-  }
-  let mut freed : Int64 = 0.to_int64()
+  let_oldest_go(fs, files, max_bytes, stop)
+}
+
+// Of `files`, those written longest ago let go until the rest are within `max_bytes`; those written at one time in the
+// order of their paths. How many bytes went.
+fn let_oldest_go(fs : FsPort, files : Array[AgedFile], max_bytes : Int64, stop : () -> Bool) -> Int64 {
+  let mut total = 0L
+  for i in 0..<files.length() { total = total + files[i].bytes }
+  if total <= max_bytes { return 0L }
+  // (a time as text of one length, whatever its sign: the text's order is the time's)
+  let by_age : Map[String, AgedFile] = Map::new()
+  let order : Array[String] = []
   for i in 0..<files.length() {
-    if total <= max_bytes {
-      break
-    }
-    let f = files[i]
+    let key = (4000000000000000000L + files[i].mtime_ms).to_string() + "\u{0}" + files[i].path
+    by_age.set(key, files[i])
+    order.push(key)
+  }
+  order.sort()
+  let mut freed = 0L
+  for i in 0..<order.length() {
+    if total <= max_bytes || stop() { break }
+    let f = match by_age.get(order[i]) { Some(f) => f; None => continue }
     let _ = (fs.remove_file)(f.path)
     total = total - f.bytes
     freed = freed + f.bytes
@@ -370,6 +371,7 @@ pub struct DedicatedMbcCursor {
   mut mbc_removed : Int
   mut bytes_removed : Int64
   ports : DedicatedCachePorts
+  stop : () -> Bool
 }
 
 fn is_lower_hex_exact(s : String, expected_len : Int) -> Bool {
@@ -458,14 +460,21 @@ fn protected_cache(name : String) -> Bool {
   lower.starts_with("vf-") || lower.starts_with("vesperforge-")
 }
 
-// Share the visit limit across all children of a target. Count bytes even for partial removal.
+// Share the visit limit across all children of a target. Count bytes even for partial removal. A stop (`stop`) ends it
+// as the limit does; None where an entry must go whole.
 struct RemovalBudget {
   mut left : Int
   mut removed_any : Bool
+  stop : Option[() -> Bool]
 }
 
-fn removal_budget() -> RemovalBudget {
-  RemovalBudget::{ left: 65536, removed_any: false }
+fn removal_budget(stop : Option[() -> Bool] = None) -> RemovalBudget {
+  RemovalBudget::{ left: 65536, removed_any: false, stop }
+}
+
+fn RemovalBudget::spent(self : RemovalBudget) -> Bool {
+  if self.left > 0 { match self.stop { Some(f) if f() => self.left = 0; _ => () } }
+  self.left <= 0
 }
 
 fn remove_owned_tree_bounded(
@@ -476,7 +485,7 @@ fn remove_owned_tree_bounded(
   budget : RemovalBudget,
   depth : Int = 0,
 ) -> Bool {
-  if budget.left <= 0 || depth > 64 { return false }
+  if budget.spent() || depth > 64 { return false }
   budget.left = budget.left - 1
   if depth == 0 && (protected_cache(name) || name.ends_with(".lock") || name == ".cargo-lock") { return false }
   let path = nodepath::join(fs.sep, [parent, name])
@@ -533,7 +542,7 @@ fn clean_cargo(fs : FsPort, c : DedicatedMbcCursor, path : String, is_dedicated 
     FlockProbeOutcome::Acquired(release) => {
       if is_dedicated() && valid_cache_base(fs, c, c.root) && cargo_idle(fs, c, path) && (match owned_file(fs, c, lock_path) { Some(s) => s.ino == ino; None => false }) {
         let children = (fs.read_dir)(path).unwrap_or([])
-        let budget = removal_budget()
+        let budget = removal_budget(stop=Some(c.stop))
         for i in 0..<children.length() {
           if budget.left <= 0 { break }
           let name = children[i]
@@ -688,6 +697,7 @@ pub fn begin_dedicated_mbc_cursor(
   now_ms : Int64,
   no_gain_until_cell : Array[Int64],
   ports : DedicatedCachePorts,
+  stop : () -> Bool = fn() -> Bool { false },
 ) -> Option[DedicatedMbcCursor] {
   if !is_dedicated || fs.sep == "\\" {
     return None
@@ -770,12 +780,13 @@ pub fn begin_dedicated_mbc_cursor(
     mbc_removed: 0,
     bytes_removed: 0L,
     ports: ports,
+    stop: stop,
   })
 }
 
 /// Visit at most `max_buckets` directories and `max_units` entries, or one Cargo target,
 /// per event-loop tick so `whole_daemon` / `rig_daemon` heartbeats never stall.
-/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain.
+/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain or once its `stop` says so.
 pub fn step_dedicated_mbc_cursor(
   fs : FsPort,
   data_dir : String,
@@ -796,6 +807,7 @@ pub fn step_dedicated_mbc_cursor(
     cur.native = inventory()
   }
   while true {
+    if (cur.stop)() { return None }
     if cur.unit_idx < cur.units.length() {
       if units_checked >= u_limit {
         return None
@@ -898,7 +910,7 @@ pub fn step_dedicated_mbc_cursor(
           }
         }
         while inv.next < inv.ordered.length() {
-          if units_checked >= u_limit { return None }
+          if units_checked >= u_limit || (cur.stop)() { return None }
           evict_native(fs, cur, inv.ordered[inv.next])
           inv.next = inv.next + 1
           units_checked = units_checked + 1

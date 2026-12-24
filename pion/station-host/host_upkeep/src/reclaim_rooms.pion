@@ -59,18 +59,20 @@ fn transcript_referenced(db : sql_db::Db, runtime : String, id : String) -> Resu
   Ok(r2.is_some())
 }
 
-fn dir_newest_mtime(w : World, dir : String, depth : Int) -> Option[Int64] {
+// (None too where `t` was cancelled part way: not known, so what it is of stays)
+fn dir_newest_mtime(list : (String) -> Array[String], t : host_runtime::CancelToken, dir : String, depth : Int) -> Option[Int64] {
   if depth > 16 { return None }
   let st = stat(dir)
   if st.kind != 1 { return None }
   let mut newest = st.mtime
-  for name in fs_list_dir(w, dir) {
+  for name in list(dir) {
+    if host_runtime::cancelled(t) { return None }
     let p = dir + "/" + name
     let cst = stat(p)
     if cst.kind < 0 || cst.kind == 3 { return None }
     if cst.mtime > newest { newest = cst.mtime }
     if cst.kind == 1 {
-      match dir_newest_mtime(w, p, depth + 1) {
+      match dir_newest_mtime(list, t, p, depth + 1) {
         Some(sub) => if sub > newest { newest = sub }
         None => return None
       }
@@ -224,16 +226,16 @@ pub fn prune_orphan_rooms_now(
         if stat(room_path).kind != 1 || real(room_path) != Some(room_path) || !within(room_path, connect_path) { return Ok(()) }
         if !confirm_orphan_unreferenced(db, room_path, raw_room)? { return Ok(()) }
         // The walk deadline admits rooms. Once admitted, give this room and its worktree
-        // registrations their own timeouts. A partial removal would make the room look new.
+        // registrations their own timeouts. It goes aside first: a room partly removed would look new.
         let wts = collect_worktrees_for_room(w, t, root, [room_path, raw_room])
-        match remove_tree_under_root_cancellable(w, t, root, room_path, 60000) {
-          Ok(_) => {
+        match remove_set_aside(w, t, root, room_path, 60000) {
+          Ok(deleted) => {
             for admin in wts {
               if stat(admin + "/locked").kind == 0 {
                 let _ = remove_tree_under_root_cancellable(w, t, root, admin, 15000)
               }
             }
-            gone.push(connect + "/" + room)
+            if deleted { gone.push(connect + "/" + room) }
             Ok(())
           }
           Err(e) => Err(e)
@@ -250,10 +252,11 @@ pub fn prune_orphan_rooms_now(
   Ok(gone)
 }
 
-fn walk_codex_files(w : World, dir : String, depth : Int, out : Array[(String, String, Int64)]) -> Unit {
+fn walk_codex_files(list : (String) -> Array[String], t : host_runtime::CancelToken, dir : String, depth : Int, out : Array[(String, String, Int64)]) -> Unit {
   if depth > 6 { return }
-  if stat(dir).kind != 1 { return }
-  for name in fs_list_dir(w, dir) {
+  if host_runtime::cancelled(t) || stat(dir).kind != 1 { return }
+  for name in list(dir) {
+    if host_runtime::cancelled(t) { return }
     if name.starts_with(".") { continue }
     let p = dir + "/" + name
     let st = stat(p)
@@ -263,12 +266,17 @@ fn walk_codex_files(w : World, dir : String, depth : Int, out : Array[(String, S
         None => ()
       }
     } else if st.kind == 1 {
-      walk_codex_files(w, p, depth + 1, out)
+      walk_codex_files(list, t, p, depth + 1, out)
     }
   }
 }
 
-pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64, low_bytes : Int64, full : Bool) -> Result[Array[String], String] {
+pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64, low_bytes : Int64, full : Bool, steps : PatrolSteps = PatrolSteps::unnamed()) -> Result[Array[String], String] {
+  relieve_orphans_listing(w, t, db, data, now, low_bytes, full, fn(d : String) -> Array[String] { fs_list_dir(w, d) }, steps=steps)
+}
+
+// (`list`: a directory's names; once `t` is cancelled no other directory is looked into)
+fn relieve_orphans_listing(w : World, t : host_runtime::CancelToken, db : sql_db::Db, data : String, now : Int64, low_bytes : Int64, full : Bool, list : (String) -> Array[String], steps : PatrolSteps = PatrolSteps::unnamed()) -> Result[Array[String], String] {
   if !full {
     match disk_space(data) {
       Some((free, _)) if free >= low_bytes => return Ok([])
@@ -287,7 +295,8 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
 
   let homes_dir = real_data + "/homes"
   if stat(homes_dir).kind == 1 {
-    for hname in fs_list_dir(w, homes_dir) {
+    for hname in list(homes_dir) {
+      if host_runtime::cancelled(t) { return Ok([]) }
       if hname.starts_with(".") { continue }
       let hp = homes_dir + "/" + hname
       if stat(hp).kind != 1 { continue }
@@ -314,16 +323,17 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
   let limit = if full { 1000000 } else { 64 }
 
   for root in claude_roots {
-    if gone.length() >= limit { break }
-    for proj in fs_list_dir(w, root) {
-      if gone.length() >= limit { break }
+    if gone.length() >= limit || host_runtime::cancelled(t) { break }
+    for proj in list(root) {
+      if gone.length() >= limit || host_runtime::cancelled(t) { break }
       if proj.starts_with(".") { continue }
       let proj_path = root + "/" + proj
       if stat(proj_path).kind != 1 { continue }
       let files : Array[(String, String, Int64)] = []
       let uuid_dirs : Array[(String, String)] = []
       let main_present : Map[String, Bool] = Map::new()
-      for entry in fs_list_dir(w, proj_path) {
+      for entry in list(proj_path) {
+        if host_runtime::cancelled(t) { return Ok(gone) }
         let p = proj_path + "/" + entry
         let st = stat(p)
         if st.kind == 2 {
@@ -350,7 +360,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
           gone.push(rel_of(path))
           let comp = proj_path + "/" + id
           if safe_inside(comp) {
-            match dir_newest_mtime(w, comp, 0) {
+            match dir_newest_mtime(list, t, comp, 0) {
               Some(newest) if now - newest >= min_age => {
                 let _ = remove_tree_under_root_cancellable(w, t, real_data, comp, 60000)
               }
@@ -370,7 +380,7 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
           Err(_) => return Ok(gone)
         }
         if !safe_inside(path) { continue }
-        match dir_newest_mtime(w, path, 0) {
+        match dir_newest_mtime(list, t, path, 0) {
           Some(newest) if now - newest >= min_age => {
             if remove_tree_under_root_cancellable(w, t, real_data, path, 60000).is_ok() {
               gone.push(rel_of(path))
@@ -383,9 +393,9 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
   }
 
   for root in codex_roots {
-    if gone.length() >= limit { break }
+    if gone.length() >= limit || host_runtime::cancelled(t) { break }
     let files : Array[(String, String, Int64)] = []
-    walk_codex_files(w, root, 0, files)
+    walk_codex_files(list, t, root, 0, files)
     for item in files {
       if gone.length() >= limit || host_runtime::cancelled(t) { break }
       if !full { match disk_space(data) { Some((free, _)) if free >= low_bytes => break; _ => () } }
@@ -403,20 +413,22 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
 
   // Antigravity conversations no session names (`relieve_agy_orphans`, storage.ts `relieveAgyOrphans`).
   if gone.length() < limit && !host_runtime::cancelled(t) {
-    for p in relieve_agy_orphans(db, data, now, limit - gone.length(), fn() -> Bool {
-      host_runtime::cancelled(t) || (!full && match disk_space(data) { Some((free, _)) => free >= low_bytes; None => false })
-    }) {
-      gone.push(p)
-    }
+    let agy = steps.during("agy", fn() -> Array[String] {
+      relieve_agy_orphans(db, data, now, limit - gone.length(), fn() -> Bool {
+        host_runtime::cancelled(t) || (!full && match disk_space(data) { Some((free, _)) => free >= low_bytes; None => false })
+      }, t=t)
+    })
+    for p in agy { gone.push(p) }
   }
 
   Ok(gone)
 }
 
-fn keep_newest_files(w : World, dir : String, prefix : String, kept : Int) -> Unit {
+fn keep_newest_files(w : World, t : host_runtime::CancelToken, dir : String, prefix : String, kept : Int) -> Unit {
   if stat(dir).kind != 1 { return }
   let dated : Array[(String, Int64)] = []
   for name in fs_list_dir(w, dir) {
+    if host_runtime::cancelled(t) { return }
     if !name.starts_with(prefix) { continue }
     let st = stat(dir + "/" + name)
     if st.kind > 0 { dated.push((name, st.mtime)) }
@@ -432,6 +444,7 @@ fn keep_newest_files(w : World, dir : String, prefix : String, kept : Int) -> Un
     dated[j + 1] = cur
   }
   for i in kept..<dated.length() {
+    if host_runtime::cancelled(t) { return }
     let p = dir + "/" + dated[i].0
     let _ = fs_remove(w, p)
   }
@@ -441,6 +454,7 @@ fn remove_stale_entries(w : World, t : host_runtime::CancelToken, data : String,
   if stat(dir).kind != 1 { return }
   let real_data = real(data).unwrap_or(data)
   for name in fs_list_dir(w, dir) {
+    if host_runtime::cancelled(t) { return }
     if !name.starts_with(prefix) { continue }
     let p = dir + "/" + name
     let st = stat(p)
@@ -454,9 +468,10 @@ fn remove_stale_entries(w : World, t : host_runtime::CancelToken, data : String,
   }
 }
 
-fn clean_orphan_marks(w : World, dir : String) -> Unit {
+fn clean_orphan_marks(w : World, t : host_runtime::CancelToken, dir : String) -> Unit {
   if stat(dir).kind != 1 { return }
   for name in fs_list_dir(w, dir) {
+    if host_runtime::cancelled(t) { return }
     if !name.ends_with(".json") { continue }
     let file = dir + "/" + name
     let target = match fs_read(w, file) {
@@ -610,37 +625,16 @@ fn upkeep_files(
       )?
     }
   }
-  let _ = prune_expired_repo_bundles(w, data, now)
-  keep_newest_files(w, data, "config.json.bak-", 3)
+  let _ = prune_expired_repo_bundles(w, data, now, stop=t)
+  keep_newest_files(w, t, data, "config.json.bak-", 3)
   remove_stale_entries(w, t, data, data + "/node", ".part-", 86400000L, now)
   remove_stale_entries(w, t, data, data + "/node", ".old-", 86400000L, now)
-  clean_orphan_marks(w, data + "/transcript-marks")
+  clean_orphan_marks(w, t, data + "/transcript-marks")
   clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
-  let _ = clean_retiring_dir(data)
+  let _ = clean_retiring_dir(data, stop=t)
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
   let (free, total) = disk_space(data).unwrap_or((0L, 0L))
   Ok((free, total, wts.length()))
-}
-
-/// Removes leftover entries under `<data>/.retiring/*` from prior cascade deletes (called on startup / upkeep).
-pub fn clean_retiring_dir(data : String) -> Int {
-  let retiring = data + "/.retiring"
-  let real_data = station_sys::realpath(data).unwrap_or(data)
-  let names = match station_sys::read_dir(retiring) {
-    Some(ns) => ns
-    None => return 0
-  }
-  let mut removed = 0
-  for name in names {
-    if name == "." || name == ".." { continue }
-    let p = retiring + "/" + name
-    let raw = station_sys::lstat_raw(p).unwrap_or("")
-    if raw.starts_with("dir|") {
-      if remove_tree_under_root(real_data, p).is_ok() { removed += 1 }
-    } else if raw != "" {
-      if station_sys::unlink(p) { removed += 1 }
-    }
-  }
-  removed
 }
 
 pub let RELIEVE_FULL_EVERY_MS : Int64 = 1800000L
@@ -665,6 +659,7 @@ pub fn relieve_low_disk_full(
   on_error : (String) -> Unit = fn(_ : String) -> Unit { () },
   now_end : Option[() -> Int64] = None,
   clones_active : () -> Bool = fn() -> Bool { false },
+  steps : PatrolSteps = PatrolSteps::unnamed(),
 ) -> Result[Bool, String] {
   let _ = lock.lock()
   let fields_res = state_fields(w, data)
@@ -679,7 +674,7 @@ pub fn relieve_low_disk_full(
     _ => return Ok(false)
   }
   // Step 1: idle rebuildable caches across all eligible sessions (no early stop when free rises).
-  match clean_idle_custom(w, t, db, data, now, 3600000L, 1000000, owner, lock, None) {
+  match steps.during("idle", fn() -> Result[Int, String] { clean_idle_custom(w, t, db, data, now, 3600000L, 1000000, owner, lock, None) }) {
     Ok(_) => ()
     Err(e) => on_error("relieve_low_disk_full(idle): " + e)
   }
@@ -691,12 +686,12 @@ pub fn relieve_low_disk_full(
     }
   }
   // Step 3: orphan transcripts (full=true, uncapped, no early stop).
-  match relieve_orphan_transcripts_now(w, t, db, data, now, low_bytes, true) {
+  match steps.during("orphans", fn() -> Result[Array[String], String] { relieve_orphan_transcripts_now(w, t, db, data, now, low_bytes, true, steps=steps) }) {
     Ok(_) => ()
     Err(e) => on_error("relieve_low_disk_full(orphans): " + e)
   }
   // Step 4: idle recoverable shared repos.
-  match relieve_repos_now(w, t, db, data, now, low_bytes, clones_active=clones_active) {
+  match steps.during("repos", fn() -> Result[Array[String], String] { relieve_repos_now(w, t, db, data, now, low_bytes, clones_active=clones_active) }) {
     Ok(_) => ()
     Err(e) => on_error("relieve_low_disk_full(repos): " + e)
   }

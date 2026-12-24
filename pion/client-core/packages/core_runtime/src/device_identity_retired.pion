@@ -1,0 +1,206 @@
+// The retired signing key (`lock-signer-prev`, `DeviceIdentity`'s `prev_*`): the one another took the place of, sealed and
+// read back first, whichever way that one came (promoted, `promote_next_signer_k`; found again, `recover_signer_k`), and
+// read beside the others. What a lock that names it is signed with, `sync`'s `cc_lock_self_heal_retired.pion`.
+
+/// The signing key in hand kept under `lock-signer-prev`, sealed and read back the same, before `for_id` takes its place;
+/// nothing where none is kept, or it is `for_id`'s already. Refused, the slot as it was, where that cannot be done:
+/// one retired before, in the slot or in hand, is still a lock's or may be (`free` says no), or the slot cannot be read or
+/// holds no key's seed. One such in hand whose slot is gone is sealed there again, the replacement refused all the same.
+/// Called inside an op of the queue.
+fn DeviceIdentity::retire_signer_k(
+  self : DeviceIdentity,
+  for_id : String,
+  free : (String) -> Bool,
+  k : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  let (seed, id) = match (self.signer, self.seed) {
+    (SignerRead::NoneKept, _) => {
+      k(Ok(()))
+      return
+    }
+    (SignerRead::Kept(id), _) if id == for_id => {
+      k(Ok(()))
+      return
+    }
+    (SignerRead::Kept(id), Some(held)) => (self.hold(held.slice(0, held.length())), id)
+    _ => {
+      k(Err("lock-signer not in hand: not retired"))
+      return
+    }
+  }
+  let failed = fn(why : String) -> Unit {
+    wipe(seed)
+    k(Err(why))
+  }
+  let took = fn() -> Unit {
+    self.drop_prev()
+    self.prev_seed = Some(seed)
+    self.prev_signer_id = Some(id)
+    self.prev_signer_status = "loaded"
+    k(Ok(()))
+  }
+  self.keep.get_sealed(SIGNER_PREV_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
+    let kept = match g {
+      Ok(Some(b)) => {
+        let i = signer_id_of(b)
+        wipe(b)
+        Some(i)
+      }
+      _ => None
+    }
+    if self.closed {
+      failed("closed")
+      return
+    }
+    match (g, kept) {
+      (Err(e), _) => {
+        failed("lock-signer-prev not read: " + e)
+        return
+      }
+      (_, Some(None)) => {
+        failed("lock-signer-prev is invalid")
+        return
+      }
+      _ => ()
+    }
+    let still = "lock-signer-prev may still be a lock's"
+    // (the one in hand may be all there is of it: its slot lost since it was read)
+    match (self.prev_signer_id, self.prev_seed) {
+      (Some(p), Some(held)) if p != id && !free(p) => {
+        if kept.is_some() {
+          failed(still)
+          return
+        }
+        let again = self.hold(held.slice(0, held.length()))
+        self.seal_prev_k(again, fn(r : Result[Unit, String]) -> Unit {
+          wipe(again)
+          failed(match r { Ok(_) => still; Err(e) => e })
+        })
+        return
+      }
+      _ => ()
+    }
+    match kept {
+      // (retired already, the replacement cut short after)
+      Some(Some(i)) if i == id => {
+        took()
+        return
+      }
+      Some(Some(i)) if !free(i) => {
+        failed(still)
+        return
+      }
+      _ => ()
+    }
+    self.seal_prev_k(seed, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Ok(_) => took()
+        Err(e) => failed(e)
+      }
+    })
+  })
+}
+
+/// `seed` sealed under `lock-signer-prev` and read back the same. Still the caller's to wipe.
+fn DeviceIdentity::seal_prev_k(self : DeviceIdentity, seed : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+  self.keep.set_sealed(SIGNER_PREV_KEY, seed, fn(st : Result[Unit, String]) -> Unit {
+    match st {
+      Err(e) => {
+        k(Err("lock-signer-prev not kept: " + e))
+        return
+      }
+      Ok(_) => ()
+    }
+    if self.closed {
+      k(Err("closed"))
+      return
+    }
+    self.keep.get_sealed(SIGNER_PREV_KEY, fn(back : Result[Option[Bytes], String]) -> Unit {
+      let same = match back {
+        Ok(Some(b)) => {
+          let eq = same_bytes(b, seed)
+          wipe(b)
+          eq
+        }
+        _ => false
+      }
+      k(if self.closed { Err("closed") } else if same { Ok(()) } else { Err("lock-signer-prev did not read back as it was kept") })
+    })
+  })
+}
+
+/// The retired key in hand wiped and let go of, any read of it still to answer void.
+fn DeviceIdentity::drop_prev(self : DeviceIdentity) -> Unit {
+  match self.prev_seed {
+    Some(old) => wipe(old)
+    None => ()
+  }
+  self.prev_seed = None
+  self.prev_signer_id = None
+  self.prev_gen += 1
+}
+
+/// The retired key's id, None where none is, or it is the signing key itself (retired, the replacement cut short).
+pub fn DeviceIdentity::prev_signer_id(self : DeviceIdentity) -> Option[String] {
+  if self.prev_signer_id == self.signer_id() { None } else { self.prev_signer_id }
+}
+
+pub fn DeviceIdentity::prev_signer_status(self : DeviceIdentity) -> String {
+  self.prev_signer_status
+}
+
+/// Read the retired key as K2 is read (`load_next_signer_bg`): its failure is its own, what is in hand kept.
+fn DeviceIdentity::load_prev_signer_bg(self : DeviceIdentity, primary : SignerRead, read : () -> Unit) -> Unit {
+  if self.plain_only || self.closed {
+    self.prev_signer_status = "absent"
+    read()
+    return
+  }
+  match primary {
+    SignerRead::Unreadable(_) => {
+      self.prev_signer_status = "unloaded"
+      read()
+      return
+    }
+    _ => ()
+  }
+  self.prev_gen += 1
+  let gen = self.prev_gen
+  self.prev_signer_status = "unloaded"
+  self.keep.get_sealed(SIGNER_PREV_KEY, fn(r : Result[Option[Bytes], String]) -> Unit {
+    if self.closed || self.prev_gen != gen {
+      match r {
+        Ok(Some(b)) => wipe(b)
+        _ => ()
+      }
+      read()
+      return
+    }
+    match r {
+      Err(e) => {
+        self.prev_signer_status = "failed"
+        log_runtime_warn("lock-signer-prev not read: " + e)
+      }
+      Ok(None) => self.prev_signer_status = if self.prev_seed.is_some() { "loaded" } else { "absent" }
+      Ok(Some(b)) => match signer_id_of(b) {
+        None => {
+          wipe(b)
+          self.prev_signer_status = "failed"
+          log_runtime_warn("lock-signer-prev is invalid")
+        }
+        Some(id) => {
+          self.drop_prev()
+          self.prev_seed = Some(b)
+          self.prev_signer_id = Some(id)
+          self.prev_signer_status = "loaded"
+        }
+      }
+    }
+    read()
+  })
+}
+
+/// Both keys beside the signing key read (`load_next_signer_bg`, `load_prev_signer_bg`).
+fn DeviceIdentity::load_side_signers_bg(self : DeviceIdentity, primary : SignerRead, read : () -> Unit) -> Unit {
+  self.load_next_signer_bg(primary, fn() -> Unit { self.load_prev_signer_bg(primary, read) })
+}
