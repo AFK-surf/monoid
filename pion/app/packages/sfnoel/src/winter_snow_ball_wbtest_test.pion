@@ -375,8 +375,12 @@ test "winter_snow_ball_bigger_than_its_window_it_still_grows_and_says_how_it_got
   let rig = ws_ball_rig("ball-over", top=80.0, h=150.0)
   let said = fn(key : String) { collections::arr_iter(rig.t.words()).any(fn(w) { w.5 > 0.05 && w.0 == sf::t(key) }) }
   rig.roll_to(400L)
+  // (drawn whole and round: the room over the control, (80 - 8) / 2, is under the least it is given, so as big as that, worked out up to twice as big)
   let u = rig.spy.ball_u
-  ws_check(u[4] * 2.0 > 399.0 && u[1] <= 224.0, "of one bigger than the window what it shows is drawn: r=\{u[4]} high=\{u[1]}")
+  let s = u[4] / ws_ball_room_least
+  ws_check((u[0] - u[1]).abs() < 1.0e-6, "all of its box drawn, never cut: \{u[0]} x \{u[1]}")
+  ws_check((s - 2.0).abs() < 1.0e-6, "as big as its room, twice as fine: look=\{u[4]}")
+  ws_check((u[2] - u[3]).abs() < 1.0e-6 && (u[2] * 2.0 - u[0]).abs() < 1.0e-6, "its middle the middle of its box: \{u[2]} \{u[3]}")
   ws_check(rig.spy.ball_px <= 1280 * 1280 + 4000, "in no more pixels: \{rig.spy.ball_px}")
   ws_check(!said("web-main.snowball.slipped") && !said("web-main.snowball.rolledOff"), "nothing of its getting away yet")
   rig.on(400.0, 720.0, 60.0)
@@ -485,6 +489,47 @@ test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
   t.run_for(600.0)
   ws_check(!sf::presenting(), "closed")
   ws_assert_gpu_baseline(base_sh, base_tgt, "ball-share")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_ball_its_picture_is_as_big_as_it_got" {
+  // (each ten times bigger as much bigger again: 700 and 5000, 5000 and 50000 told apart alike)
+  let r = fn(size : Int64) { ws_share_ball_shown(size) }
+  ws_check(r(100L) == ws_share_ball_least && r(50L) == ws_share_ball_least, "the least that counts: \{r(100L)}")
+  ws_check(r(700L) < r(5000L) && r(5000L) < r(50000L) && r(50000L) < r(1000000L), "bigger the bigger it got")
+  ws_check((r(1000L) - r(100L) - (r(10000L) - r(1000L))).abs() < 1.0e-9, "by as much each ten times")
+  ws_check(r(50000L) > r(700L) * 2.0, "tens of thousands more than twice 700: \{r(50000L)} \{r(700L)}")
+  // (700: all of it, lying on the snow under the words; tens of thousands: wider than the picture)
+  let mid = ws_share_ball_mid(r(700L))
+  ws_check(mid + r(700L) == ws_share_snow_y + ws_share_ball_sinks && mid - r(700L) >= ws_share_ball_top, "700 lies on the snow")
+  ws_check(r(50000L) * 2.0 > ws_share_w, "tens of thousands fill it across: \{r(50000L)}")
+  for size in [100L, 700L, 5000L, 50000L, 9007199254740991L] {
+    ws_check(ws_share_ball_mid(r(size)) - r(size) >= ws_share_ball_top - 1.0e-9, "under the words at \{size}")
+    ws_check(r(size) <= ws_share_ball_most, "no bigger than the most at \{size}")
+  }
+  // (drawn so: the ball's own texture bigger for the bigger one)
+  sf::set_words(sfbase::fill)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      sf::presented_nodes(root)
+    },
+    w=800.0,
+    h=700.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let px : Array[Int] = []
+  for size in [700L, 5000L, 50000L] {
+    ws_share_open(WsShare::{ key: "k", size, best: size, r: size.to_double() * 0.5, turn: 2.0 })
+    t.run_for(600.0)
+    px.push(spy.ball_px)
+    sf::close_presented_of(sf::last_presented())
+    t.run_for(600.0)
+  }
+  ws_check(px[0] > 0 && px[0] < px[1] && px[1] < px[2], "its pixels: \{px[0]} \{px[1]} \{px[2]}")
   ws_spy_cleanup()
 }
 

@@ -9,10 +9,11 @@ import "ui"
 import "view"
 
 // A snowball rolled up off a control's crest: held on the snow and drawn along it, a ball winds the snow up as it goes,
-// growing as long as it is kept rolling, past the window and with no end to it. The bigger it is the more it takes to set
-// it going and to stop it. Let go of, slipped from or rolled past an end, it drops whole out of the window. Once it is
-// big enough to count (`ws_score_least`), how big it is and the biggest on this device are said while it rolls
-// (`ws_score_node`), and a picture of it is offered once it has dropped (winter_snow_share.pion).
+// growing as long as it is kept rolling, past the room over the control and with no end to it; however big, it is drawn
+// whole and round in that room (`WsBall::shown`). The bigger it is the more it takes to set it going and to stop it.
+// Let go of, slipped from or rolled past an end, it drops whole out of the window. Once it is big enough to count
+// (`ws_score_least`), how big it is and the biggest on this device are said while it rolls (`ws_score_node`), and a
+// picture of it is offered once it has dropped (winter_snow_share.pion).
 
 ///|
 /// The ball is worked out at 240 Hz whatever the frames come at: the same strokes roll the same ball.
@@ -43,8 +44,13 @@ let ws_max_drops : Int = 4
 ///| The biggest size that is told apart from the next (a `Double`'s whole numbers, as the prefs keep it).
 let ws_size_told : Double = 9007199254740991.0
 
-///| How much (pt of radius) of a ball the window can show: what it sheds comes off that much of it.
+///| How big (pt of radius) a ball is drawn at most when nothing says the room it has (`WsBall::most`).
 let ws_ball_seen : Double = 420.0
+
+///| How far under the top of its layer (pt) a ball drawn as big as its room keeps, and the least room it is given.
+let ws_ball_head : Double = 8.0
+
+let ws_ball_room_least : Double = 40.0
 
 ///| The hand never has to be further (pt) from it than this to push it as hard as it can: a composer has no more room.
 let ws_ball_reach_most : Double = 170.0
@@ -145,7 +151,8 @@ fn ws_ball_winding(r : Double) -> Double {
 
 ///|
 /// A ball being rolled: where its middle is across, how fast it goes, how big it is, how far it has turned; the hand as
-/// it feels it (smoothed) and how long that has been out of reach; the snow it has shaken loose, owed as pieces.
+/// it feels it (smoothed) and how long that has been out of reach; the snow it has shaken loose, owed as pieces; the
+/// most (pt of radius) the room over its control lets it be drawn.
 struct WsBall {
   key : String
   mut x : Double
@@ -156,11 +163,19 @@ struct WsBall {
   mut hand_v : Double
   mut late : Double
   mut loose : Double
+  mut most : Double
 }
 
 ///|
 fn WsBall::new(key : String, x : Double) -> WsBall {
-  WsBall::{ key, x, v: 0.0, r: 4.0, turn: 0.0, hand: x, hand_v: 0.0, late: 0.0, loose: 0.0 }
+  WsBall::{ key, x, v: 0.0, r: 4.0, turn: 0.0, hand: x, hand_v: 0.0, late: 0.0, loose: 0.0, most: ws_ball_seen }
+}
+
+///|
+/// How big (pt of radius) it is drawn: as it is, or as big as its room once it is bigger. Cut off by the top of the
+/// window it read as flat.
+fn WsBall::shown(self : WsBall) -> Double {
+  self.r.min(self.most)
 }
 
 ///|
@@ -220,7 +235,7 @@ fn WsBall::step(
   }
   got = got * (self.v.abs() / 70.0).min(1.0)
   self.loose += got / 12.8 * 0.48 * much
-  let seen = self.r.min(ws_ball_seen)
+  let seen = self.shown()
   while self.loose >= 1.0 {
     self.loose -= 1.0
     if rng.next() < 0.72 {
@@ -261,20 +276,21 @@ fn WsBall::step(
 }
 
 ///|
-/// A ball let go of, falling whole, still going the way it went.
+/// A ball let go of, falling whole, still going the way it went: `r` as big as it is drawn, `look` as big as it is.
 struct WsDrop {
   mut x : Double
   mut y : Double
   vx : Double
   mut vy : Double
   r : Double
+  look : Double
   mut turn : Double
 }
 
 ///|
 fn WsDrop::fall(self : WsDrop, dt : Double) -> Unit {
   // (one bigger than the window is out of it as soon as one of 400)
-  self.vy += 1050.0 * (self.r / 400.0).max(1.0) * dt
+  self.vy += 1050.0 * (self.look / 400.0).max(1.0) * dt
   self.x += self.vx * dt
   self.y += self.vy * dt
   self.turn += self.vx * dt / self.r.max(4.0)
@@ -392,7 +408,7 @@ fn WsEngine::let_go(self : WsEngine, world : WsWorld, b : WsBall, on : Option[Ws
       if balls.drops.length() >= ws_max_drops {
         collections::arr_remove(balls.drops, 0) |> ignore
       }
-      balls.drops.push(WsDrop::{ x: b.x, y: t.top_at(b.x) - b.r + 0.8, vx: b.v, vy: 0.0, r: b.r, turn: b.turn })
+      balls.drops.push(WsDrop::{ x: b.x, y: t.top_at(b.x) - b.shown() + 0.8, vx: b.v, vy: 0.0, r: b.shown(), look: b.r, turn: b.turn })
       self.say_ball(world, b, t, Some(how))
     }
     None => world.score.set(ws_score_none)
@@ -471,6 +487,7 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
     match self.track_of(places, b.key) {
       None => self.let_go(world, b, None, .Hand, dropped=false)
       Some((p, on)) => {
+        b.most = self.room(on, b.x)
         let mut away : Option[WsLet] = if blocked || !hold.down || hold.id != balls.used { Some(.Hand) } else { None }
         balls.acc += dt
         while balls.acc >= ws_ball_dt {
@@ -492,7 +509,7 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
     let d = balls.drops[i]
     d.fall(dt)
     if self.rng.next() < dt * d.r.min(90.0) * 0.5 * self.budget.emit_scale() {
-      let seen = d.r.min(ws_ball_seen)
+      let seen = d.r
       self.emit_bit(d.x + self.rng.next(lo=-0.9, hi=0.9) * seen, d.y - seen * self.rng.next(lo=0.1, hi=0.7), 0.0, false)
     }
     if d.y - d.r > self.h + 20.0 {
@@ -505,11 +522,29 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
 }
 
 ///|
-/// Draws one ball with texture `slot`: its box a little larger than it and its shadow, in steps (no texture made anew
-/// every frame as it grows), and of one bigger than the window only what the window shows, at most so many pixels.
-fn WsEngine::draw_ball(self : WsEngine, sh : ui::CustomShader, slot : Int, x : Double, y : Double, r : Double, turn : Double, dark : Bool) -> Unit {
+/// The most (pt of radius) a ball on `on` at `x` may be drawn: all of it under the top of the layer (and the system's
+/// bar over it), none of it wider than the layer.
+fn WsEngine::room(self : WsEngine, on : WsTrack, x : Double) -> Double {
+  let bar = (signals::untracked(fn() { ui::system_bars().top }) - self.oy).max(0.0)
+  ((on.top_at(x) - bar - ws_ball_head) * 0.5).min(self.w * 0.5).max(ws_ball_room_least)
+}
+
+///|
+/// How big (pt of radius) the ball drawn `shown` across is worked out as: as it is, up to twice as big as it is drawn
+/// (its winding finer the bigger it got), never finer than that.
+fn ws_ball_look(r : Double, shown : Double) -> Double {
+  r.min(shown * 2.0).max(shown)
+}
+
+///|
+/// Draws one ball with texture `slot`, `r` pt of radius as it is drawn, worked out as one of `look`: its box a little
+/// larger than it and its shadow, in steps (no texture made anew every frame as it grows), and of one off the edge of the
+/// window only what the window shows, at most so many pixels.
+fn WsEngine::draw_ball(self : WsEngine, sh : ui::CustomShader, slot : Int, x : Double, y : Double, r : Double, look : Double, turn : Double, dark : Bool) -> Unit {
   let balls = self.balls
-  let winding = ws_ball_winding(r)
+  // (the shader's units: points of the ball as big as it is worked out)
+  let s = look / r
+  let winding = ws_ball_winding(look) / s
   let soft = 5.0 + r.min(400.0) * 0.08
   let down = 3.0 + r.min(400.0) * 0.03
   let side = ((r + winding * 0.6 + soft + down + 2.0) * 2.0 / 32.0).ceil() * 32.0
@@ -534,17 +569,17 @@ fn WsEngine::draw_ball(self : WsEngine, sh : ui::CustomShader, slot : Int, x : D
   }
   guard tgt.is_alive() else { return }
   let u = balls.u
-  u[0] = w
-  u[1] = h
-  u[2] = x - left
-  u[3] = y - top
-  u[4] = r
-  u[5] = winding
+  u[0] = w * s
+  u[1] = h * s
+  u[2] = (x - left) * s
+  u[3] = (y - top) * s
+  u[4] = look
+  u[5] = winding * s
   u[6] = turn - (turn / ws_tau).floor() * ws_tau
   u[7] = if dark { 1.0 } else { 0.0 }
-  u[8] = q
-  u[9] = soft
-  u[10] = down
+  u[8] = q / s
+  u[9] = soft * s
+  u[10] = down * s
   u[11] = if dark { 0.40 } else { 0.24 }
   if sh.run(tgt, uniforms=u) {
     self.begin()
@@ -564,13 +599,16 @@ fn WsEngine::draw_balls(self : WsEngine, places : Array[WsPlace], dark : Bool) -
   }
   let mut slot = 0
   for d in balls.drops {
-    self.draw_ball(sh, slot, d.x, d.y, d.r, d.turn, dark)
+    self.draw_ball(sh, slot, d.x, d.y, d.r, ws_ball_look(d.look, d.r), d.turn, dark)
     slot += 1
   }
   match balls.ball {
     Some(b) =>
     match self.track_of(places, b.key) {
-      Some((_, on)) => self.draw_ball(sh, slot, b.x, on.top_at(b.x) - b.r + 0.8, b.r, b.turn, dark)
+      Some((_, on)) => {
+        b.most = self.room(on, b.x)
+        self.draw_ball(sh, slot, b.x, on.top_at(b.x) - b.shown() + 0.8, b.shown(), ws_ball_look(b.r, b.shown()), b.turn, dark)
+      }
       None => ()
     }
     None => ()
