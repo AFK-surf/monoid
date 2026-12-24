@@ -142,6 +142,28 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
 
 
 class CheckAndroidJavaTest(unittest.TestCase):
+    def test_link_filters_need_the_default_category(self) -> None:
+        app = SCRIPT_DIR.parent / "android/app/src/main/AndroidManifest.xml"
+        real = app.read_text(encoding="utf-8")
+        default = '<category android:name="android.intent.category.DEFAULT" />'
+        at = real.index(default, real.index('android:pathPrefix="/o/"') - 700)
+        whole = real[:at], real[at + len(default) :]
+        with tempfile.TemporaryDirectory() as td:
+            stage = Path(td)
+
+            def check(manifest: str) -> None:
+                (stage / "AndroidManifest.xml").write_text(manifest, encoding="utf-8")
+                MOD.check_link_filters(stage)
+
+            check(real)
+            with self.assertRaisesRegex(MOD.GateError, r"MainActivity: a BROWSABLE .* without .*/o/"):
+                check("".join(whole))
+            with self.assertRaisesRegex(MOD.GateError, r"intent\.action\.DEFAULT\"/> names an action"):
+                check(whole[0] + default.replace("category.DEFAULT", "action.DEFAULT") + whole[1])
+            # (beside the right one, the wrong name is refused too)
+            with self.assertRaisesRegex(MOD.GateError, "names an action"):
+                check(whole[0] + default + default.replace("category.DEFAULT", "action.DEFAULT") + whole[1])
+
     def test_artifact_path_3_and_4_parts(self) -> None:
         self.assertEqual(
             MOD.artifact_path("androidx.webkit:webkit:1.12.1", "aar"),
