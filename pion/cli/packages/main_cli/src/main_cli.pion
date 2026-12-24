@@ -39,9 +39,9 @@ pub enum Plan {
   Swap(Job)
 }
 
-pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
+pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
-pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
+pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
 pub let USAGE_WORKTREE : String = "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]"
 
@@ -649,7 +649,7 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   if first == "start" {
     return launcher(["run", "--app", app, "--data", data], 1)
   }
-  if first == "status" || first == "heap" {
+  if first == "status" || first == "engine" || first == "heap" {
     return launcher([first], 1)
   }
   if first == "station" && (second == "enroll" || second == "status" || second == "id") {

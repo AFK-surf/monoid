@@ -420,10 +420,10 @@ export class Twins {
   }
 
   /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js; for the Pion
-  /// station ("pion"), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
-  static layOut(app: string, kind: "node" | "pion") {
+  /// station ("pion"; "both": Node beside it, for the launcher to choose), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
+  static layOut(app: string, kind: "node" | "pion" | "both") {
     mkdirSync(join(app, "station"), { recursive: true });
-    if (kind === "pion") {
+    if (kind !== "node") {
       // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
       const next = join(app, "station", "stillfail-station-pion.next");
       rmSync(next, { force: true });
@@ -436,7 +436,7 @@ export class Twins {
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
-    if (kind === "node") {
+    if (kind !== "pion") {
       // Each launch starts a fresh Node process. Only the compile cache is shared within this test file.
       nodeCache ??= fresh("node-cache");
       writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";

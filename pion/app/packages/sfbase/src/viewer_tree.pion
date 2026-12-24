@@ -231,7 +231,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   })
   |> ignore
   // desktop pointer: the bars as the last click left them, never hidden by the hand resting or leaving the window, nor
-  // shown by it moving over the picture (zuozijian, 2026-11-25); leaving, what its hovering lit goes out
+  // shown by it moving over the picture (2026-11-25); leaving, what its hovering lit goes out
   if vw.shown_kind() == Some(KImage) {
     root.reacts(at_start=false, fn() { root.pointer_within() && sf::pointer_rests() }, fn(within) {
       if !within && sf::pointer_rests() {
@@ -1649,7 +1649,7 @@ pub fn bar_as_nodes(v : Viewer, w : Double) -> Bool {
 ///|
 /// How much of the window's top a fitted picture keeps clear of: the system's own band over the window (a phone's status
 /// bar, `ui::system_bars().top`; a phone's browser or installed web page has one too), never the viewer's own bar, which
-/// floats over the full-bleed stage without shrinking the picture (zuozijian, 2026-11-25). None where the host's bars
+/// floats over the full-bleed stage without shrinking the picture (2026-11-25). None where the host's bars
 /// are laid out by the host (iPhone Duo, `native_on`) or the system has none (a desktop window).
 fn Viewer::bar_over(_self : Viewer, _w : Double) -> Double {
   if sf::native_on() { 0.0 } else { sf::dmax(0.0, ui::system_bars().top) }

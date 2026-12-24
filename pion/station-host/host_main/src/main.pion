@@ -286,7 +286,7 @@ fn end_run(w : World, data : String, ver : String, served : Result[Unit, String]
 fn exit_crash(data : String, ver : String, served : Result[Unit, String]) -> Option[(String, host_upkeep::NodeCrash)] {
   match served {
     Err(e) => Some((data, host_upkeep::NodeCrash::{
-      origin: "stationExit", error: e, version: ver, pid: None, at: None, still_running: [],
+      origin: "stationExit", error: e, version: ver, pid: None, at: None, still_running: [], step: "",
     }))
     Ok(_) => None
   }
@@ -812,7 +812,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       tracker.leave("memory_projects")
     })
-    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
+    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share),leaving=shutdown_started)
     // (the station's and its runtimes' updates, their changes told to the overview's readers)
     let updates = host_upkeep::UpdatesDoor::new()
     let release_said = start_updates(w,owners,data,app,updates,plane,token,moves.logins)
@@ -949,7 +949,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             jobs: fn() -> Unit { host_sessions::ask_job_upkeep(sessions) },
             remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(sessions, task) },
             error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
-          })
+          }, threads=Some(host_mesh::owner_threads()))
         }) })
       }
       match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {

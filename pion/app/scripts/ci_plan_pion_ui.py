@@ -546,6 +546,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
 
 # Existing non-.sh files in `pion/app/scripts/` not referenced by any `pion-ui.yml` job or `pion-ui-check` test.
 _APP_SCRIPT_IGNORED = frozenset({
+    "pion/app/scripts/film-pairs.py",
     "pion/app/scripts/gen-carried.mjs",
     "pion/app/scripts/ios-notify-corpus.mjs",
     "pion/app/scripts/ios-notify-test.m",
@@ -556,6 +557,7 @@ _APP_SCRIPT_IGNORED = frozenset({
     "pion/app/scripts/switches_known_upstream_red.json",
     "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test_bench_android.py",
+    "pion/app/scripts/test_film_pairs.py",
     "pion/app/scripts/trace.mjs",
     "pion/app/scripts/trace_test.mjs",
     "pion/app/scripts/waitfor.mjs",
@@ -1113,7 +1115,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/l4es-image.sh",
     "scripts/lex.ts",
     "scripts/mac-feeds.sh",
-    "scripts/mac-natives-matrix.sh",
     "scripts/mesh-base.ts",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",

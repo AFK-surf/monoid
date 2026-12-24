@@ -1,4 +1,3 @@
-import "codec"
 import "collections"
 import "dmath"
 import "signals"
@@ -12,8 +11,9 @@ import "utf16"
 
 ///|
 /// A meter as the core says one (its short name, how much is left in %, its level, its figure and unit).
-fn mb_meter(short : String, left : Int, level : String, big : String, unit : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String(short)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit)), ("label", codec::Json::String(short)), ("value", codec::Json::String(big))]))
+fn mb_meter(short : String, left : Int, level : String, big : String, unit : String) -> Meter {
+  let remaining = if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" }
+  Meter::{ label: short, short, left, level, value: big, remaining, big, unit, note: "" }
 }
 
 ///|

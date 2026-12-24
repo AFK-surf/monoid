@@ -13,7 +13,10 @@ fn replace(w : World, s : State) -> Unit {
       info("the release has no front")
       close_front(s, false)
     }
-    if s.current.taken { renew(w, s) }
+    if s.current.taken {
+      bank(w, s, s.current, uptime_ms(), false)
+      renew(w, s)
+    }
     if s.front.id == 0 { start_front(w, s) }
   }
   prepare_next(w, s)

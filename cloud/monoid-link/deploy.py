@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -104,6 +105,7 @@ TEMPLATE_BASE_CONFIG: dict[str, Any] = {
         "run_worker_first": True,
     },
     "ratelimits": EXPECTED_RATELIMITS,
+    "version_metadata": {"binding": "CF_VERSION_METADATA"},
     "vars": EXPECTED_VARS,
 }
 
@@ -426,6 +428,45 @@ def assert_exact_template_config(config: dict[str, Any]) -> None:
         fail("config template must not contain 'build'")
     if not strict_equal(config, TEMPLATE_BASE_CONFIG):
         fail(f"config template failed strict allowlist check: {_diff_summary(config, TEMPLATE_BASE_CONFIG)}")
+
+
+def binding_names(config: dict[str, Any]) -> set[str]:
+    """Names of the bindings of a Wrangler config, of whatever kind. `vars` are values and may differ: not among them."""
+    names: set[str] = set()
+
+    def walk(value: Any, listed: bool) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item, True)
+        elif isinstance(value, dict):
+            name = value.get("binding", value.get("name") if listed else None)
+            if isinstance(name, str):
+                names.add(name)
+            for item in value.values():
+                walk(item, False)
+
+    for key, value in config.items():
+        if key not in ("vars", "env"):
+            walk(value, False)
+    return names
+
+
+def assert_no_binding_missing(source_config: Path) -> None:
+    """The template is what gets deployed: a binding only the source has would be missing at run time, with no error.
+
+    One only the template has does no harm, and is what a rollback to an older source looks like: it is only said.
+    """
+    try:
+        source = tomllib.loads(source_config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        # (the log is public, and an error's text may quote the file)
+        fail(f"source Wrangler config cannot be read ({type(err).__name__})")
+    ours, theirs = binding_names(TEMPLATE_BASE_CONFIG), binding_names(source)
+    if theirs - ours:
+        fail(f"bindings of the source that the template does not have: {', '.join(sorted(theirs - ours))}")
+    print(f"The template has every binding of the source: {', '.join(sorted(theirs))}", flush=True)
+    if ours - theirs:
+        print(f"Bindings that this source does not use: {', '.join(sorted(ours - theirs))}", flush=True)
 
 
 def assert_exact_rendered_config(
@@ -946,11 +987,17 @@ def build_rendered_config(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Guarded deploy for monoid-link-server Worker")
-    parser.add_argument("--bundle-dir", required=True, type=Path, help="Path to verified dist-bundle directory")
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--bundle-dir", type=Path, help="Path to verified dist-bundle directory")
+    what.add_argument("--check-source-bindings", type=Path, metavar="WRANGLER_TOML", help="Only check that the template has every binding of this config of the source")
     parser.add_argument("--config-template", default=DEFAULT_TEMPLATE, type=Path, help="Path to wrangler.jsonc template")
     parser.add_argument("--dry-run", action="store_true", help="Print rendered config and run wrangler deploy --dry-run")
     parser.add_argument("--verify-bundle-only", action="store_true", help="Verify bundle allowlist and manifest only")
     args = parser.parse_args(argv)
+
+    if args.check_source_bindings is not None:
+        assert_no_binding_missing(args.check_source_bindings)
+        return 0
 
     bundle_dir = args.bundle_dir.resolve()
     if args.verify_bundle_only:

@@ -31,3 +31,14 @@ pub fn wait_until[T](ch : Channel[T], stop : CancelToken, ms : Int64) -> Waited[
   }
   Waited::Late
 }
+
+/// What `ch` brings, however long that takes, or that `stop` was cancelled first (never `Late`).
+pub fn wait_unless[T](ch : Channel[T], stop : CancelToken) -> Waited[T] {
+  while true {
+    match wait_until(ch, stop, 3600000L) {
+      Late => ()
+      got => return got
+    }
+  }
+  Waited::Closed
+}

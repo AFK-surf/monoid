@@ -263,3 +263,50 @@ test "real size: the summary of the chats a chat leads costs what the list is lo
     )
   }
 }
+
+/// The bytes this process has read of its files (`rchar` of Linux's `/proc/self/io`), where the system says.
+fn rs_read_bytes() -> Option[Int64] {
+  let path = "/proc/self/io\u{0}"
+  let mode = "rb\u{0}"
+  let f = wo_fopen(path.as_cstr(), mode.as_cstr())
+  if path.length() + mode.length() == 0 || ptr_is_null(f) { return None }
+  let buf = Bytes::new(64)
+  let n = wo_fread(bytes_data_ptr(buf), 1L, 64L, f)
+  let _ = wo_fclose(f)
+  if n <= 0L { return None }
+  let line = buf.to_string().split("\n")[0]
+  base_codec::parse_int64_str(line.replace("rchar: ", ""))
+}
+
+/// The KB read of files for 20 lists of opened chats (`chat_opened`, 8 KB each) by key on a connection just opened, in
+/// an account that keeps `lists` of them under ids that follow no order, as a station's do.
+fn rs_opened_kb(lists : Int) -> Option[Int64] {
+  let r = rig(under="-opened-" + lists.to_string())
+  let first = sn_open(r)
+  let id = "printf('%08x', (i * 2654435761) % 4294967296)"
+  let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + lists.to_string() + ")"
+  let _ = ok(first.exec(seq + " INSERT INTO chat_opened (station, id, archived, json) SELECT 'ws/s1', " + id + ", 0, json_array(hex(zeroblob(4000))) FROM c"))
+  let ids = ok(first.all(seq + " SELECT " + id + " FROM c WHERE i % " + (lists / 20).to_string() + " = 0"))
+  must(ids.length() == 20, "20 lists")
+  first.close()
+  let db = sn_open(r)
+  let before = rs_read_bytes()
+  for row in ids {
+    let found = ok(db.all("SELECT json FROM chat_opened WHERE station = ? AND id = ? AND archived = 0", params=[base_codec::json_str("ws/s1"), row[0]]))
+    must(found.length() == 1 && sql::col_text(found[0], 0).length() == 8004, "the list")
+  }
+  let after = rs_read_bytes()
+  db.close()
+  r.done()
+  match (before, after) { (Some(a), Some(b)) => Some((b - a) / 1024L); _ => None }
+}
+
+// A list lies apart from its key, so a search reads no other chat's list: its own 3 pages, and its place in the key and
+// in the table, whose upper levels the 20 share. (`cache_misses` leaves out an overflow page, read past the cache.)
+test "real size: a chat's opened list costs its own pages, not those of the lists beside it" {
+  match (rs_opened_kb(300), rs_opened_kb(3000)) {
+    (Some(small), Some(large)) =>
+    must(small >= 160L && small <= 400L && large <= 480L, "20 lists of 8 KB read, ten times the lists: " + small.to_string() + " -> " + large.to_string() + " KB")
+    _ => ()
+  }
+}
