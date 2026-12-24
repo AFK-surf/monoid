@@ -364,3 +364,139 @@ test "parity(delete-marks-bounded): 10000-viewer reads deletion keeps all 10000 
   debug_assert(dm_count(db2, "SELECT COUNT(*) AS n FROM pins", []) == 300L * 151L, "300x150 other pins kept")
   db2.close()
 }
+
+test "p4c: letter_deliveries deletion seeks by (thread, session) and pending index on large tables (including negative rowids) while keeping small-table compatibility" {
+  // 1) EXPLAIN QUERY PLAN on exact production SQL constants.
+  let st_eqp = dm_open_store()
+  let db_eqp = st_eqp.db
+  let plan_thr = dm_explain(db_eqp, station_store::DELETE_LETTER_DELIVERIES_BY_THREAD, [sql_db::int64_to_json(1L), base_codec::json_str("a")])
+  let mut saw_thr_seek = false
+  let mut saw_thr_scan = false
+  for d in plan_thr {
+    if d.contains("SEARCH letter_deliveries") && d.contains("thread=?") { saw_thr_seek = true }
+    if d == "SCAN letter_deliveries" { saw_thr_scan = true }
+  }
+  debug_assert(saw_thr_seek && !saw_thr_scan, "by-thread delete must seek PK prefix without SCAN: " + plan_thr.join("; "))
+  let plan_pend = dm_explain(db_eqp, station_store::DELETE_LETTER_DELIVERIES_PENDING, [base_codec::json_str("a")])
+  let mut saw_pend_seek = false
+  let mut saw_pend_scan = false
+  for d in plan_pend {
+    if d.contains("SEARCH letter_deliveries USING INDEX letter_deliveries_pending") { saw_pend_seek = true }
+    if d == "SCAN letter_deliveries" { saw_pend_scan = true }
+  }
+  debug_assert(saw_pend_seek && !saw_pend_scan, "pending delete must seek letter_deliveries_pending without SCAN: " + plan_pend.join("; "))
+  db_eqp.close()
+
+  // 2) Small table (< 512 rowid span) with NO thread_sessions row still deletes everything for session 'a'.
+  let st_sm = dm_open_store()
+  let db_sm = st_sm.db
+  dm_insert_session(db_sm, "a")
+  dm_insert_session(db_sm, "b")
+  debug_assert(
+    db_sm.run(
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES (1,1,'a',100),(1,2,'a',NULL),(1,3,'b',100),(1,4,'b',NULL)",
+      [],
+    ).is_ok(),
+    "seed small letter_deliveries",
+  )
+  debug_assert(match st_sm.delete_session("a") { Ok(true) => true; _ => false }, "delete_session small a")
+  debug_assert(dm_count(db_sm, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'a'", []) == 0L, "small table deleted all 'a' rows")
+  debug_assert(dm_count(db_sm, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'b'", []) == 2L, "small table preserved 'b' rows")
+  db_sm.close()
+
+  // 3) Large table (>= 512 rowid span), both positive and negative rowids.
+  for negative in [false, true] {
+    let st = dm_open_store()
+    let db = st.db
+    dm_insert_session(db, "a")
+    dm_insert_session(db, "b")
+    debug_assert(
+      db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','own',1),(2,'ember','CHAT','shared',1),(3,'ember','CHAT','unlinked',1)", []).is_ok(),
+      "threads",
+    )
+    debug_assert(
+      db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1),(2,'a','ember',1),(2,'b','ember',1)", []).is_ok(),
+      "memberships",
+    )
+    let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "WITH RECURSIVE th(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM th WHERE i + 1 < 70), " +
+        "msg(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM msg WHERE n < 10) " +
+        "INSERT INTO letter_deliveries(thread,n,session,delivered_at) " +
+        "SELECT th.i, msg.n, 'b', 1000 FROM th CROSS JOIN msg",
+        [],
+      )?
+      let _ = t.run(
+        "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES " +
+        "(1,1,'a',1000),(1,2,'a',NULL),(2,1,'a',1000),(2,2,'a',NULL),(2,1,'b',1000),(2,2,'b',NULL),(3,9,'a',NULL),(3,10,'b',1000)",
+        [],
+      )?
+      Ok(())
+    })
+    debug_assert(seeded.is_ok(), "seed large letter_deliveries")
+    if negative {
+      debug_assert(db.exec("UPDATE letter_deliveries SET rowid = -rowid").is_ok(), "negate letter_deliveries rowid")
+    }
+    let bad_sqls : Array[String] = []
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+      if sql.contains("DELETE FROM letter_deliveries WHERE session") && !sql.contains("delivered_at IS NULL") {
+        bad_sqls.push(sql)
+      }
+    }))
+    debug_assert(match st.delete_session("a") { Ok(true) => true; _ => false }, "delete_session large a")
+    db.set_query_observer(None)
+    debug_assert(bad_sqls.length() == 0, "large delete_session must never run full-scan letter_deliveries DELETE: " + bad_sqls.join("; "))
+
+    let kept_after = db.kept_len()
+    debug_assert(db.run(station_store::DELETE_LETTER_DELIVERIES_BY_THREAD, [sql_db::int64_to_json(-999L), base_codec::json_str("__none__")]).is_ok(), "probe by_thread")
+    debug_assert(db.run(station_store::DELETE_LETTER_DELIVERIES_PENDING, [base_codec::json_str("__none__")]).is_ok(), "probe pending")
+    debug_assert(db.kept_len() == kept_after, "delete_session must execute indexed letter_deliveries DELETE statements")
+    let before_small = db.kept_len()
+    debug_assert(db.run(station_store::DELETE_LETTER_DELIVERIES_SMALL, [base_codec::json_str("__none__")]).is_ok(), "probe small")
+    debug_assert(db.kept_len() == before_small + 1, "delete_session must never execute full-table-scan letter_deliveries DELETE on large table")
+
+    debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'a'", []) == 0L, "all 'a' rows deleted (delivered on linked threads + unlinked pending)")
+    debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'b' AND thread = 2", []) == 2L, "shared thread 'b' rows kept")
+    debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'b' AND thread = 3", []) == 1L, "unlinked thread 'b' row kept")
+    debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'b'", []) == 603L, "all 603 'b' rows kept")
+    db.close()
+  }
+
+  // 4) Legacy large table missing `letter_deliveries_pending` index falls back to direct DELETE so unlinked pending rows are not leaked.
+  let db_noidx = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open noidx: " + e.message)
+  }
+  debug_assert(
+    db_noidx.exec(
+      "CREATE TABLE letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));",
+    ).is_ok(),
+    "create legacy letter_deliveries",
+  )
+  debug_assert(
+    db_noidx.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "WITH RECURSIVE th(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM th WHERE i + 1 < 70), " +
+        "msg(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM msg WHERE n < 10) " +
+        "INSERT INTO letter_deliveries(thread,n,session,delivered_at) " +
+        "SELECT th.i, msg.n, 'b', 1000 FROM th CROSS JOIN msg",
+        [],
+      )?
+      let _ = t.run(
+        "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES (999,1,'a',NULL),(999,2,'a',1000),(999,3,'b',NULL)",
+        [],
+      )?
+      Ok(())
+    }).is_ok(),
+    "seed large no-index letter_deliveries",
+  )
+  debug_assert(
+    db_noidx.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      station_store::delete_session_letter_deliveries_in_tx(t, base_codec::json_str("a"), [1L])
+    }).is_ok(),
+    "delete_session_letter_deliveries_in_tx no-index a",
+  )
+  debug_assert(dm_count(db_noidx, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'a'", []) == 0L, "fallback deleted unlinked 'a' rows without pending index")
+  debug_assert(dm_count(db_noidx, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session = 'b'", []) == 601L, "fallback preserved 'b' rows")
+  db_noidx.close()
+}

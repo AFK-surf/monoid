@@ -18,6 +18,16 @@ import "station_sys"
 
 let AUTO_IDENTITY_BACKFILL_MAX : Int = 32
 let AUTO_IDENTITY_SCAN_LIMIT : Int = 64
+let AUTO_IDENTITY_PROBE_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1"
+let AUTO_IDENTITY_PROBE_SLACK_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'slack' AND surface < 'slacl' LIMIT 1"
+let AUTO_IDENTITY_MANY_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1 OFFSET 512"
+let AUTO_IDENTITY_MANY_SLACK_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'slack' AND surface < 'slacl' LIMIT 1 OFFSET 512"
+let AUTO_IDENTITY_SPARSE_FEISHU_SQL : String = "SELECT id, surface, created_by FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' AND hidden_at IS NULL AND archived_at IS NULL ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_SPARSE_SLACK_SQL : String = "SELECT id, surface, created_by FROM threads WHERE surface >= 'slack' AND surface < 'slacl' AND hidden_at IS NULL AND archived_at IS NULL ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_SPARSE_BOTH_SQL : String = "SELECT id, surface, created_by FROM (SELECT id, surface, created_by FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' AND hidden_at IS NULL AND archived_at IS NULL UNION ALL SELECT id, surface, created_by FROM threads WHERE surface >= 'slack' AND surface < 'slacl' AND hidden_at IS NULL AND archived_at IS NULL) ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_FEISHU_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (+surface >= 'feishu' AND +surface < 'feishv') ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_SLACK_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (+surface >= 'slack' AND +surface < 'slacl') ORDER BY id DESC LIMIT ?1"
+let AUTO_IDENTITY_DENSE_BOTH_SQL : String = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND ((+surface >= 'feishu' AND +surface < 'feishv') OR (+surface >= 'slack' AND +surface < 'slacl')) ORDER BY id DESC LIMIT ?1"
 
 pub struct PlatformIdentityResolved {
   pub ws : String
@@ -467,6 +477,50 @@ fn extract_platform_candidate(
   None
 }
 
+fn has_platform_connect_or_route(kind_map : Map[String, String], data : String) -> Bool {
+  if remote_meta_has_known_routes(data) { return true }
+  for k in kind_map.keys() {
+    let v = kind_map.get(k).unwrap_or("")
+    if v == "feishu" || v == "slack" { return true }
+  }
+  false
+}
+
+// Select the indexed or tail-scanning threads query without touching DDL.
+// Uses covering-index probes on `sqlite_autoindex_threads_1` to skip empty tables completely,
+// range-seek sparse (<= 512 per prefix) platform stations, and tail-scan dense (> 512) ones.
+fn select_auto_identity_threads_sql(db : sql_db::Db) -> Option[String] {
+  let has_feishu = match db.first(AUTO_IDENTITY_PROBE_FEISHU_SQL, []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => return None
+  }
+  let has_slack = match db.first(AUTO_IDENTITY_PROBE_SLACK_SQL, []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => return None
+  }
+  if !has_feishu && !has_slack {
+    return None
+  }
+  let many_feishu = has_feishu && match db.first(AUTO_IDENTITY_MANY_FEISHU_SQL, []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  let many_slack = !many_feishu && has_slack && match db.first(AUTO_IDENTITY_MANY_SLACK_SQL, []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  if many_feishu || many_slack {
+    if has_feishu && has_slack { return Some(AUTO_IDENTITY_DENSE_BOTH_SQL) }
+    if has_feishu { return Some(AUTO_IDENTITY_DENSE_FEISHU_SQL) }
+    return Some(AUTO_IDENTITY_DENSE_SLACK_SQL)
+  }
+  if has_feishu && has_slack { return Some(AUTO_IDENTITY_SPARSE_BOTH_SQL) }
+  if has_feishu { return Some(AUTO_IDENTITY_SPARSE_FEISHU_SQL) }
+  Some(AUTO_IDENTITY_SPARSE_SLACK_SQL)
+}
+
 // Bounded, indexed collection of historical Feishu/Slack `(ws, connect, kind, user)` pairs from SQLite.
 // Handles both `slack:<connect>:<user>` (local and `@hub`) and legacy bare `ou_...` / `U...` IDs.
 fn collect_historical_platform_users(
@@ -500,12 +554,12 @@ fn collect_historical_platform_users(
     }
   }
   // 1. Recent unarchived Feishu/Slack threads (indexed PK/FK lookups only; never scans `entries`).
-  let threads = match db.all(
-    "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (surface LIKE 'feishu%' OR surface LIKE 'slack%') ORDER BY id DESC LIMIT ?1",
-    [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)],
-  ) {
-    Ok(rs) => rs
-    Err(_) => []
+  let threads = match select_auto_identity_threads_sql(db) {
+    Some(sql) => match db.all(sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) {
+      Ok(rs) => rs
+      Err(_) => []
+    }
+    None => []
   }
   for tr in threads {
     if out.length() >= limit { break }
@@ -541,7 +595,9 @@ fn collect_historical_platform_users(
     }
   }
   // 2. Recent unarchived non-chat sessions (covers sessions whose thread surface is legacy or absent).
-  if out.length() < limit {
+  // When `surface == ""`, `extract_platform_candidate` can return `Some` only if `kind_map` has a
+  // `feishu`/`slack` connect or `remote_meta` holds a known route.
+  if out.length() < limit && has_platform_connect_or_route(kind_map, data) {
     let sess = match db.all(
       "SELECT connect, ws, created_by FROM sessions WHERE archived_at IS NULL AND connect != '' AND connect != 'chat' AND created_by IS NOT NULL AND created_by != '' ORDER BY last_active_at DESC LIMIT ?1",
       [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)],

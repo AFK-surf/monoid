@@ -523,3 +523,207 @@ test "fb228: backfill_platform_identities batches multiple cached bindings into 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+fn ai_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[String] {
+  match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(text_column(r, "detail")) }
+      out
+    }
+    Err(e) => panic("ai_explain failed: " + e.message)
+  }
+}
+
+fn ai_has_index_seek_no_scan(plan : Array[String]) -> Bool {
+  let mut saw_seek = false
+  let mut saw_scan = false
+  for d in plan {
+    if d.contains("SEARCH threads USING INDEX sqlite_autoindex_threads_1") { saw_seek = true }
+    if d == "SCAN threads" { saw_scan = true }
+  }
+  saw_seek && !saw_scan
+}
+
+fn ai_has_reverse_tail_scan_only(plan : Array[String]) -> Bool {
+  let mut saw_scan = false
+  for d in plan {
+    if d.contains("SCAN threads") { saw_scan = true }
+    if d.contains("TEMP B-TREE") || d.contains("sqlite_autoindex_threads_1") {
+      return false
+    }
+  }
+  saw_scan
+}
+
+fn ai_thread_ids(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[Int64] {
+  match db.all(sql, args) {
+    Ok(rows) => {
+      let out : Array[Int64] = []
+      for r in rows { out.push(int_column(r, "id")) }
+      out
+    }
+    Err(e) => panic("ai_thread_ids failed: " + e.message)
+  }
+}
+
+test "p4c: auto_identity skips 0-platform stations, uses sqlite_autoindex_threads_1 when sparse (<=512), and tail-scans when dense (>512)" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("p4c-plans")
+  let db = ai_open_db(dir)
+  let cfg_empty = "{\"connects\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_empty.to_bytes(), mode=384), "config empty")
+  let ws = "ws-p4c"
+
+  // Seed chat rows, uppercase/boundary non-matches, and hidden/archived rows.
+  let seed0 = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+      "SELECT i, 'chat', 'CHAT', 'c-' || i, 'lin@example.com', i FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES " +
+      "(601, 'Feishu:upper', 'oc_u', '1', 'ou_u', 601), " +
+      "(602, 'SLACK:upper', 'C_u', '1', 'U_u', 602), " +
+      "(603, 'feishv:bound', 'oc_b', '1', 'ou_b', 603), " +
+      "(604, 'slacl:bound', 'C_b', '1', 'U_b', 604)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) " +
+      "VALUES('chat:only', 'chat', 'thread', 'claude', 'p1', '/w', 'ws-p4c', 'tok-0', 'lin@example.com', 1, 1)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(seed0.is_ok(), "seed0")
+
+  // 1) Zero lowercase feishu/slack threads + no platform connect/route -> skips threads & sessions scans completely.
+  debug_assert(select_auto_identity_threads_sql(db) is None, "0 platform rows must skip threads query")
+  let scanned_zero : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM sessions") || (sql.contains("FROM threads") && !sql.contains("LIMIT 1")) {
+      scanned_zero.push(sql)
+    }
+  }))
+  let zero_users = collect_historical_platform_users(w, db, dir, ws)
+  db.set_query_observer(None)
+  debug_assert(zero_users.length() == 0, "0 platform rows yields 0 users")
+  debug_assert(scanned_zero.length() == 0, "0 platform rows must not scan threads or sessions: " + scanned_zero.join("; "))
+
+  // Verify non-platform connect (comma) without remote_meta routes still skips Step 2 sessions scan.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\"}]}".to_bytes(), mode=384), "config comma")
+  let scanned_comma : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM sessions") { scanned_comma.push(sql) }
+  }))
+  let _ = collect_historical_platform_users(w, db, dir, ws)
+  db.set_query_observer(None)
+  debug_assert(scanned_comma.length() == 0, "comma-only station without remote_meta routes must skip sessions scan")
+
+  // Verify configured feishu connect still runs Step 2 even when threads has 0 feishu rows.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"fs_leg\",\"kind\":\"feishu\"}]}".to_bytes(), mode=384), "config feishu")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES('fs_leg:oc:om','fs_leg','thread','claude','p1','/w','ws-p4c','tok-leg','ou_leg_step2',2,2)", []).is_ok(), "seed legacy session")
+  let step2_found = collect_historical_platform_users(w, db, dir, ws)
+  debug_assert(step2_found.length() == 1 && step2_found[0].user == "ou_leg_step2", "step 2 still catches feishu connect session with 0 feishu threads")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_empty.to_bytes(), mode=384), "restore empty config")
+
+  // Verify remote_meta known route also enables Step 2 even with empty config.json connects.
+  remote_meta_note_route(dir, "fs_rt@hub")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES('fs_rt:oc:om','fs_rt@hub','thread','claude','p1','/w','ws-p4c','tok-rt','ou_rt_step2',3,3)", []).is_ok(), "seed remote session")
+  let rt_found = collect_historical_platform_users(w, db, dir, ws)
+  debug_assert(rt_found.length() == 1 && rt_found[0].user == "ou_rt_step2", "step 2 runs when remote_meta has known route")
+  remote_meta_unbind_runtime(dir)
+
+  // 2) Sparse feishu only (exact boundary cases: bare, :, @, hidden_at, archived_at).
+  let seed_fs = db.run(
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,hidden_at,archived_at) VALUES " +
+    "(701, 'feishu', 'oc_1', '1', 'ou_1', 701, NULL, NULL), " +
+    "(702, 'feishu:fs1', 'oc_1', '2', 'ou_2', 702, NULL, NULL), " +
+    "(703, 'feishu@ws1', 'oc_1', '3', 'ou_3', 703, NULL, NULL), " +
+    "(704, 'feishu:fs1', 'oc_1', '4', 'ou_h', 704, 999, NULL), " +
+    "(705, 'feishu:fs1', 'oc_1', '5', 'ou_a', 705, NULL, 999)",
+    [],
+  )
+  debug_assert(seed_fs.is_ok(), "seed sparse feishu")
+  let sql_fs = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse feishu sql")
+  }
+  debug_assert(sql_fs == AUTO_IDENTITY_SPARSE_FEISHU_SQL, "must select AUTO_IDENTITY_SPARSE_FEISHU_SQL")
+  let plan_fs = ai_explain(db, sql_fs, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_fs), "sparse feishu must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_fs.join("; "))
+  debug_assert(ai_thread_ids(db, sql_fs, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) == [703L, 702L, 701L], "sparse feishu exact IDs & filters")
+
+  // 3) Sparse both (feishu + slack, both <= 512).
+  let seed_sl = db.run(
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at,hidden_at,archived_at) VALUES " +
+    "(710, 'slack', 'C1', '1', 'U_1', 710, NULL, NULL), " +
+    "(711, 'slack:T1', 'C1', '2', 'U_2', 711, NULL, NULL), " +
+    "(712, 'slack@ws1', 'C1', '3', 'U_3', 712, NULL, NULL), " +
+    "(713, 'slack:T1', 'C1', '4', 'U_h', 713, 999, NULL)",
+    [],
+  )
+  debug_assert(seed_sl.is_ok(), "seed sparse slack")
+  let sql_both = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse both sql")
+  }
+  debug_assert(sql_both == AUTO_IDENTITY_SPARSE_BOTH_SQL, "must select AUTO_IDENTITY_SPARSE_BOTH_SQL")
+  let plan_both = ai_explain(db, sql_both, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_both), "sparse both must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_both.join("; "))
+  let ref_sql = "SELECT id, surface, created_by FROM threads WHERE hidden_at IS NULL AND archived_at IS NULL AND (surface IN ('feishu','slack') OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%' OR surface LIKE 'slack:%' OR surface LIKE 'slack@%') ORDER BY id DESC LIMIT ?1"
+  debug_assert(ai_thread_ids(db, sql_both, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) == [712L, 711L, 710L, 703L, 702L, 701L], "sparse both exact ORDER BY id DESC")
+  debug_assert(ai_thread_ids(db, sql_both, [base_codec::json_int(4)]) == ai_thread_ids(db, ref_sql, [base_codec::json_int(4)]), "sparse both matches reference LIMIT 4")
+
+  // 4) Exact 512 feishu rows stays sparse; 513th row flips to dense tail-scan with no omissions.
+  let seed_512 = db.run(
+    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 507) " +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+    "SELECT 1000 + i, 'feishu:fs1', 'oc_m', 'm-' || i, 'ou_m', 1000 + i FROM seq",
+    [],
+  )
+  debug_assert(seed_512.is_ok(), "seed to 512 feishu")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_SPARSE_BOTH_SQL), "512 feishu rows stays sparse")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES(2000, 'feishu:fs1', 'oc_m', 'm-513', 'ou_513', 2000)", []).is_ok(), "seed 513th feishu")
+  let sql_dense = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected dense both sql")
+  }
+  debug_assert(sql_dense == AUTO_IDENTITY_DENSE_BOTH_SQL, "513 feishu rows must select AUTO_IDENTITY_DENSE_BOTH_SQL")
+  // Without ANALYZE (matching production stations), every dense query must reverse-scan `threads` without TEMP B-TREE or secondary index.
+  for dense_sql in [AUTO_IDENTITY_DENSE_FEISHU_SQL, AUTO_IDENTITY_DENSE_SLACK_SQL, AUTO_IDENTITY_DENSE_BOTH_SQL] {
+    let dense_plan = ai_explain(db, dense_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+    debug_assert(ai_has_reverse_tail_scan_only(dense_plan), "dense query without ANALYZE must SCAN threads without TEMP B-TREE or sqlite_autoindex_threads_1: " + dense_plan.join("; "))
+  }
+  debug_assert(
+    ai_thread_ids(db, sql_dense, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]) ==
+    ai_thread_ids(db, ref_sql, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)]),
+    "dense both matches reference ORDER BY id DESC LIMIT 64",
+  )
+
+  // 5) Dense feishu-only and sparse/dense slack-only paths.
+  debug_assert(db.run("DELETE FROM threads WHERE surface >= 'slack' AND surface < 'slacl'", []).is_ok(), "clear slack")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_DENSE_FEISHU_SQL), "dense feishu-only")
+  debug_assert(db.run("DELETE FROM threads WHERE surface >= 'feishu' AND surface < 'feishv'", []).is_ok(), "clear feishu")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES(3001, 'slack:T1', 'C1', 's1', 'U_s1', 3001)", []).is_ok(), "seed 1 slack")
+  let sql_sl_sparse = match select_auto_identity_threads_sql(db) {
+    Some(s) => s
+    None => panic("expected sparse slack sql")
+  }
+  debug_assert(sql_sl_sparse == AUTO_IDENTITY_SPARSE_SLACK_SQL, "sparse slack-only")
+  let plan_sl = ai_explain(db, sql_sl_sparse, [base_codec::json_int(AUTO_IDENTITY_SCAN_LIMIT)])
+  debug_assert(ai_has_index_seek_no_scan(plan_sl), "sparse slack must seek sqlite_autoindex_threads_1 without SCAN threads: " + plan_sl.join("; "))
+  debug_assert(db.run(
+    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 512) " +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) " +
+    "SELECT 4000 + i, 'slack:T1', 'C1', 'sd-' || i, 'U_sd', 4000 + i FROM seq",
+    [],
+  ).is_ok(), "seed 513 slack")
+  debug_assert(select_auto_identity_threads_sql(db) == Some(AUTO_IDENTITY_DENSE_SLACK_SQL), "dense slack-only")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

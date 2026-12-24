@@ -100,7 +100,7 @@ fn delete_viewer_mark_table_in_tx(
   }
 }
 
-fn delete_thread_viewer_marks_in_tx(t : sql_db::Db, tid_j : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+pub fn delete_thread_viewer_marks_in_tx(t : sql_db::Db, tid_j : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
   delete_viewer_mark_table_in_tx(t, "reads", tid_j)?
   delete_viewer_mark_table_in_tx(t, "dismissed", tid_j)?
   delete_viewer_mark_table_in_tx(t, "kept_chats", tid_j)?
@@ -110,6 +110,45 @@ fn delete_thread_viewer_marks_in_tx(t : sql_db::Db, tid_j : base_codec::Json) ->
   delete_viewer_mark_table_in_tx(t, "thread_mentions", tid_j)
 }
 
-fn delete_session_pins_in_tx(t : sql_db::Db, key_j : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+pub fn delete_session_pins_in_tx(t : sql_db::Db, key_j : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
   delete_viewer_mark_table_in_tx(t, "pins", key_j)
+}
+
+// `letter_deliveries` has PRIMARY KEY (thread, n, session) and partial index `letter_deliveries_pending`
+// on (session) WHERE delivered_at IS NULL, with no full (session) index. On tables with rowid span >= 512,
+// delete by each known (thread, session) via the PK prefix and clear any remaining undelivered rows via
+// `letter_deliveries_pending` instead of taking a full-table scan under the write lock.
+pub let LETTER_DELIVERIES_SPAN_SQL : String =
+"SELECT COALESCE((SELECT MAX(rowid) FROM letter_deliveries) - (SELECT MIN(rowid) FROM letter_deliveries), 0) AS span"
+pub let DELETE_LETTER_DELIVERIES_BY_THREAD : String =
+"DELETE FROM letter_deliveries WHERE thread = ?1 AND session = ?2"
+pub let DELETE_LETTER_DELIVERIES_PENDING : String =
+"DELETE FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL"
+pub let DELETE_LETTER_DELIVERIES_SMALL : String =
+"DELETE FROM letter_deliveries WHERE session = ?1"
+
+pub fn delete_session_letter_deliveries_in_tx(
+  t : sql_db::Db,
+  key_j : base_codec::Json,
+  threads : Array[Int64],
+) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "letter_deliveries")? {
+    return Ok(())
+  }
+  let span = match t.first(LETTER_DELIVERIES_SPAN_SQL, [])? {
+    Some(row) => row_i64(row, "span", 0L)
+    None => 0L
+  }
+  if span < 512L || !t.has_schema("index", "letter_deliveries_pending")? {
+    let _ = t.run(DELETE_LETTER_DELIVERIES_SMALL, [key_j])?
+    return Ok(())
+  }
+  let seen : Map[Int64, Bool] = Map::new()
+  for tid in threads {
+    if tid <= 0L || seen.contains(tid) { continue }
+    seen.set(tid, true)
+    let _ = t.run(DELETE_LETTER_DELIVERIES_BY_THREAD, [sql_db::int64_to_json(tid), key_j])?
+  }
+  let _ = t.run(DELETE_LETTER_DELIVERIES_PENDING, [key_j])?
+  Ok(())
 }

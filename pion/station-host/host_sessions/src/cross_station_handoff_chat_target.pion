@@ -842,10 +842,21 @@ fn handoff_chat_cleanup_prepared(
     _ => ""
   }
   let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let cleanup_threads : Array[Int64] = []
+    if tid > 0L { cleanup_threads.push(tid) }
+    match t.all("SELECT thread FROM thread_sessions WHERE session=?1", [k]) {
+      Ok(rows) => {
+        for r in rows {
+          let mtid = int_column(r, "thread")
+          if mtid > 0L && !cleanup_threads.contains(mtid) { cleanup_threads.push(mtid) }
+        }
+      }
+      Err(_) => ()
+    }
     let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
     let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM letter_deliveries WHERE session=?1", [k])
-    let _ = t.run("DELETE FROM pins WHERE session=?1", [k])
+    let _ = station_store::delete_session_letter_deliveries_in_tx(t, k, cleanup_threads)
+    let _ = station_store::delete_session_pins_in_tx(t, k)
     // (what was staged of it alone: nothing here named it before it came)
     let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
     let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1", [k], session_key, true)
@@ -860,9 +871,10 @@ fn handoff_chat_cleanup_prepared(
         _ => false
       }
       if !still_used {
-        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"] {
+        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
           let _ = t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j])
         }
+        let _ = station_store::delete_thread_viewer_marks_in_tx(t, tid_j)
         let _ = t.run("DELETE FROM threads WHERE id=?1", [tid_j])
       }
     }

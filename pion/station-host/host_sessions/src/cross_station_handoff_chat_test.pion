@@ -739,3 +739,110 @@ test "cross_station_handoff_chat: R1 P1-3 2MiB byte paging & oversize error, P1-
   debug_assert(r_del == 0L, "P2-4: abort must clear staged undelivered deliveries")
   db_bb.close()
 }
+
+test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, and viewer-mark deletes on large tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("p4c-cleanup")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open: " + e.message)
+  }
+  let db = store.db
+  let owner = csh_chat_owner(dir)
+  let key_a = "chat:c-p4c-a"
+  let key_b = "chat:c-p4c-b"
+  let tid_a = csh_chat_seed_native(db, dir, key_a, "ws-1", 2)
+  let tid_b = csh_chat_seed_native(db, dir, key_b, "ws-1", 1)
+  let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // >= 512 rows in letter_deliveries, pins, reads, hidden_chats, shown_chats, muted_chats, thread_mentions, kept_chats, dismissed.
+    let _ = t.run(
+      "WITH RECURSIVE th(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM th WHERE i + 1 < 160), " +
+      "msg(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM msg WHERE n < 10) " +
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) " +
+      "SELECT th.i, msg.n, 'chat:c-p4c-b', 1000 FROM th CROSS JOIN msg",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES " +
+      "(?1, 1, 'chat:c-p4c-a', 1000), (?1, 2, 'chat:c-p4c-a', NULL), (?2, 1, 'chat:c-p4c-b', 1000), (999, 1, 'chat:c-p4c-a', NULL)",
+      [sql_db::int64_to_json(tid_a), sql_db::int64_to_json(tid_b)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+      "INSERT INTO pins(viewer,session,at) SELECT 'v-other', 'chat:other-' || i, i FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+      "INSERT INTO reads(viewer,thread,n,at) SELECT 'v-other', 1000 + i, 1, i FROM seq",
+      [],
+    )?
+    let _ = t.run("INSERT OR IGNORE INTO hidden_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)])?
+    let _ = t.run("INSERT OR IGNORE INTO shown_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)])?
+    let _ = t.run("INSERT OR IGNORE INTO muted_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)])?
+    let _ = t.run("INSERT OR IGNORE INTO thread_mentions(viewer,thread,n,at) VALUES('lin@example.com',?1,1,1)", [sql_db::int64_to_json(tid_a)])?
+    let _ = t.run("INSERT OR IGNORE INTO kept_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)])?
+    let _ = t.run("INSERT OR IGNORE INTO dismissed(viewer,thread,n,at) VALUES('lin@example.com',?1,1,1)", [sql_db::int64_to_json(tid_a)])?
+    Ok(())
+  })
+  debug_assert(seed.is_ok(), "seed p4c handoff cleanup")
+
+  let bad_sqls : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if (sql.contains("DELETE FROM letter_deliveries WHERE session") && !sql.contains("delivered_at IS NULL")) ||
+    sql.contains("DELETE FROM pins WHERE session") ||
+    sql.contains("DELETE FROM reads WHERE thread") {
+      bad_sqls.push(sql)
+    }
+  }))
+  let meta = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-p4c-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("thread", sql_db::int64_to_json(tid_a)),
+    ("wasHanded", base_codec::json_bool(false)),
+  ])
+  handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta)
+  db.set_query_observer(None)
+  debug_assert(bad_sqls.length() == 0, "handoff cleanup must never run full-table-scan DELETE: " + bad_sqls.join("; "))
+
+  let kept_after = db.kept_len()
+  let sentinel_tid = sql_db::int64_to_json(-999L)
+  let sentinel_sess = base_codec::json_str("__none__")
+  for pair in [
+    (station_store::DELETE_LETTER_DELIVERIES_BY_THREAD, [sentinel_tid, sentinel_sess]),
+    (station_store::DELETE_LETTER_DELIVERIES_PENDING, [sentinel_sess]),
+    (station_store::DELETE_PINS_OF_SESSION, [sentinel_sess]),
+    (station_store::DELETE_READS_OF_THREAD, [sentinel_tid]),
+  ] {
+    debug_assert(db.run(pair.0, pair.1).is_ok(), "probe indexed cache hit")
+  }
+  debug_assert(db.kept_len() == kept_after, "handoff cleanup must execute indexed letter_deliveries, pins, and reads SQL")
+
+  for miss in [
+    ("DELETE FROM letter_deliveries WHERE session = ?1", [sentinel_sess]),
+    ("DELETE FROM letter_deliveries WHERE session=?1", [sentinel_sess]),
+    ("DELETE FROM pins WHERE session=?1", [sentinel_sess]),
+    ("DELETE FROM reads WHERE thread=?1", [sentinel_tid]),
+  ] {
+    let before = db.kept_len()
+    debug_assert(db.run(miss.0, miss.1).is_ok(), "probe miss")
+    debug_assert(db.kept_len() == before + 1, "handoff cleanup must not run full-scan SQL: " + miss.0)
+  }
+
+  let cnt = fn(sql : String) -> Int64 {
+    match db.first(sql, []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  }
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM letter_deliveries WHERE session='chat:c-p4c-a'") == 0L, "all a letter_deliveries deleted")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM letter_deliveries WHERE session='chat:c-p4c-b'") == 601L, "all b letter_deliveries preserved")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM pins WHERE session='chat:c-p4c-a'") == 0L, "a pins deleted")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM pins WHERE session='chat:c-p4c-b'") == 1L, "b pin preserved")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM pins") == 601L, "other pins preserved")
+  for tbl in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"] {
+    debug_assert(cnt("SELECT COUNT(*) AS n FROM " + tbl + " WHERE thread=" + tid_a.to_string()) == 0L, tbl + " orphan row deleted")
+  }
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM reads WHERE viewer='v-other'") == 600L, "unrelated reads preserved")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM reads WHERE thread=" + tid_b.to_string()) == 1L, "b read preserved")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM threads WHERE id=" + tid_a.to_string()) == 0L, "orphan thread deleted")
+  debug_assert(cnt("SELECT COUNT(*) AS n FROM threads WHERE id=" + tid_b.to_string()) == 1L, "other thread preserved")
+  db.close()
+}
