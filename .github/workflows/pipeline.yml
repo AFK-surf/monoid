@@ -7288,6 +7288,7 @@ jobs:
           key: app-mac-dmg-bg-v1-${{ hashFiles('pion/app/scripts/mac-dmg-bg.swift') }}
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Fetch unsigned beta Mac bundle from R2 handoff
         if: needs.desktop-build.outputs.hand != ''
         env:
