@@ -991,7 +991,7 @@ test "b6b1 R6 pair: verified personal pairing drops peer revoked on refreshed pe
   let rem_d2 = lw_entry(tp, "person:u-alice", 2, Some(lw_hash(add_d2)), 2.0, "device.remove", form::Json::Obj([
     ("key", lw_s(ed25519_key_id(d2_pseed))),
   ]))
-  let (w, _th, _nh) = pp_world("b6b1-r6-personal-live", [g, add_d2], tp, np)
+  let (w, _th, _nh) = pp_world("b6b1-r6-personal-live", [g, add_d2], tp, np, safe=false)
   let late_a2 : Array[() -> Unit] = []
   let a2_received : Array[base_codec::Json] = []
   let a2_closed = [false]
@@ -1154,7 +1154,7 @@ test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks 
   ]))
   let g_b = pp_genesis(tp_b, k.a2_base, k.a2_sign)
 
-  let (w, _th, _nh) = pp_world("b6b1-r8-personal-multi-root", [g_a, add_d2], tp_a, np)
+  let (w, _th, _nh) = pp_world("b6b1-r8-personal-multi-root", [g_a, add_d2], tp_a, np, safe=false)
   let late_a2 : Array[() -> Unit] = []
   let a2_received : Array[base_codec::Json] = []
   let a2_closed = [false]

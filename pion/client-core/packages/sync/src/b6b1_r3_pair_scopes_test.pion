@@ -123,7 +123,7 @@ test "b6b1 R10 pair: personal lock requires explicit person workspace in code ac
     let tp = lw_seed(431)
     let np = lw_seed(432)
     let g = pp_genesis(tp, k.a1_base, k.a1_sign)
-    let (w, _th, _nh) = pp_world("b6b1-r10-direct-" + bad_mode, [g], tp, np)
+    let (w, _th, _nh) = pp_world("b6b1-r10-direct-" + bad_mode, [g], tp, np, safe=false)
     let a1_id = lw_pub_hex(k.a1_base)
     w.fresh.set_pair_host(PairHost::new(
       fn(ws, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, ws, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))) },
