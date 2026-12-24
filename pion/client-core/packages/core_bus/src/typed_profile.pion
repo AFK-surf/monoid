@@ -1024,6 +1024,40 @@ fn tp_profile_of(row : base_codec::Json) -> TypedProfile {
   }
 }
 
+/// Account `p` with its fields `keys` read of `v`, None where one of them is not told apart here (all of it read then).
+fn tp_profile_beside(p : TypedProfile, v : Option[base_codec::Json], keys : Array[String]) -> Option[TypedProfile] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "name" => TypedProfile::{ ..out, name: btext(v, "name") }
+      "check" => TypedProfile::{ ..out, check: tp_profile_check_of(bfield(v, "check")) }
+      "checkText" => TypedProfile::{ ..out, check_text: btext(v, "checkText") }
+      "checkTone" => TypedProfile::{ ..out, check_tone: btext(v, "checkTone") }
+      "checkLine" => TypedProfile::{ ..out, check_line: btext(v, "checkLine") }
+      "quota" => TypedProfile::{ ..out, quota: tp_quota_of(bfield(v, "quota")) }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+/// Account `p` with its fields `keys` read of `v`, None where one of them is not told apart here (all of it read then).
+fn tp_station_profile_beside(p : TypedStationProfile, v : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationProfile] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "name" => TypedStationProfile::{ ..out, name: btext(v, "name") }
+      "check" => TypedStationProfile::{ ..out, check: tp_station_check_of(bfield(v, "check")) }
+      "checkText" => TypedStationProfile::{ ..out, check_text: btext(v, "checkText") }
+      "checkTone" => TypedStationProfile::{ ..out, check_tone: btext(v, "checkTone") }
+      "checkLine" => TypedStationProfile::{ ..out, check_line: btext(v, "checkLine") }
+      "quota" => TypedStationProfile::{ ..out, quota: tp_profile_quota_of(bfield(v, "quota")) }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
 fn tp_station_profile_of(row : base_codec::Json) -> TypedStationProfile {
   let rv = Some(row)
   TypedStationProfile::{
@@ -1127,7 +1161,7 @@ fn tp_machine_login_of(row : base_codec::Json) -> TypedMachineLogin {
 
 /// The rows of `j`, those the same in `was` taken from `olds`, what `was` was read as (`kept_rows`).
 fn tp_profiles_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedProfile] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedProfile] {
-  kept_items(arr_of(j), arr_of(was), olds, "id", tp_profile_of)
+  kept_items_beside(arr_of(j), arr_of(was), olds, "id", tp_profile_of, tp_profile_beside)
 }
 
 fn tp_pending_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedPendingLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedPendingLogin] {

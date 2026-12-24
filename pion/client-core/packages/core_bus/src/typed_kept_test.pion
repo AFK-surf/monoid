@@ -58,16 +58,54 @@ fn tkp_shown(run : Array[base_codec::Json]) -> String {
   s
 }
 
-/// `tst_whole` with `n` accounts, each with a state.
+/// `tst_whole` with `n` accounts like its own, each with a state.
 fn tkp_station(n : Int) -> base_codec::Json {
+  let whole = tst_whole()
+  let one = arr_of(bfield(bfield(Some(whole), "overview"), "profiles"))[0]
   let rows : Array[base_codec::Json] = []
   let states : Array[(String, base_codec::Json)] = []
   for i in 0..<n {
-    rows.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string())), ("name", base_codec::json_str("n" + i.to_string()))]))
-    states.push(("p" + i.to_string(), base_codec::json_obj([("text", base_codec::json_str("on"))])))
+    let id = "p" + i.to_string()
+    rows.push(tkp_at(tkp_at(one, ["id"], fn(_) { base_codec::json_str(id) }), ["name"], fn(_) { base_codec::json_str("n" + i.to_string()) }))
+    states.push((id, base_codec::json_obj([("text", base_codec::json_str("on"))])))
   }
-  let j = tkp_at(tst_whole(), ["overview", "profiles"], fn(_) { base_codec::json_arr(rows) })
+  let j = tkp_at(whole, ["overview", "profiles"], fn(_) { base_codec::json_arr(rows) })
   tkp_at(j, ["profileStates"], fn(_) { base_codec::json_obj(states) })
+}
+
+/// Each path of `j` down to `deep` fields, a list's first two rows alone.
+fn tkp_paths(j : base_codec::Json, at : Array[String], deep : Int, out : Array[Array[String]]) -> Unit {
+  let into = fn(key : String, v : base_codec::Json) {
+    let next = at.copy()
+    next.push(key)
+    out.push(next)
+    if deep > 1 { tkp_paths(v, next, deep - 1, out) }
+  }
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields { into(f.0, f.1) } }
+    base_codec::Json::Arr(rows) => { for i, r in rows { if i < 2 { into(i.to_string(), r) } } }
+    _ => ()
+  }
+}
+
+test "each field of a station changed alone is read as it reads afresh" {
+  let was = tkp_station(3)
+  let prev = typed_station_from_base(was)
+  let paths : Array[Array[String]] = []
+  tkp_paths(was, [], 6, paths)
+  if paths.length() < 300 { panic("paths: " + paths.length().to_string()) }
+  for path in paths {
+    for to in [base_codec::Json::Null, base_codec::json_str("Birch"), base_codec::json_int(3), base_codec::json_bool(true), base_codec::json_obj([]), base_codec::json_arr([])] {
+      let next = tkp_at(was, path, fn(_) { to })
+      let kept = typed_station_from_base(next, prev=prev, was=was)
+      if kept != typed_station_from_base(next) { panic(path.join(".") + " as " + base_codec::json_stringify(to)) }
+      if typed_station_same(prev, kept) != (prev == kept) { panic("same: " + path.join(".")) }
+      let part = bfield(bfield(Some(next), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
+      let part_was = bfield(bfield(Some(was), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
+      guard typed_station_part_from_base("profiles", part_was) is Some(rows) else { panic("rows") }
+      if path[0] == "overview" && typed_station_part_from_base("profiles", part, prev=rows, was=part_was) != typed_station_part_from_base("profiles", part) { panic("part: " + path.join(".")) }
+    }
+  }
 }
 
 test "a station read beside its last view says what it says read afresh, through any run of changes" {

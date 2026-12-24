@@ -565,15 +565,43 @@ fn tst_move_offer_of(v : Option[base_codec::Json]) -> Option[TypedStationMoveOff
   Some(TypedStationMoveOffer::{ offered: bflag(v, "offered") })
 }
 
+fn tst_profiles_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> ImmArray[TypedStationProfile] {
+  match (prev, v, bfield(was, "profiles")) {
+    (Some(p), Some(n), Some(s)) if physical_equal(n, s) => p.profiles
+    (Some(p), _, s) => kept_items_beside(arr_of(v), arr_of(s), p.profiles, "id", tp_station_profile_of, tp_station_profile_beside)
+    _ => kept_items(arr_of(v), [], [].take_imm(), "id", tp_station_profile_of)
+  }
+}
+
+/// Overview `p` with its fields `keys` read of `v`, `p` read of `was`: None where one of them is not told apart here
+/// (`tst_overview_of` then).
+fn tst_overview_beside(p : TypedStationOverview, v : Option[base_codec::Json], was : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationOverview] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "profiles" => TypedStationOverview::{ ..out, profiles: tst_profiles_of(bfield(v, "profiles"), Some(p), was) }
+      "counts" => TypedStationOverview::{ ..out, counts: tst_counts_of(bfield(v, "counts")) }
+      "processes" => TypedStationOverview::{ ..out, processes: tst_processes_of(bfield(v, "processes")) }
+      "processesText" => TypedStationOverview::{ ..out, processes_text: btext(v, "processesText") }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
 fn tst_overview_of(v : Option[base_codec::Json], prev~ : Option[TypedStationOverview] = None, was~ : Option[base_codec::Json] = None) -> Option[TypedStationOverview] {
   if !bis_obj(v) { return None }
+  match (prev, kept_changed(v, was)) {
+    (Some(p), Some(keys)) => match tst_overview_beside(p, v, was, keys) { Some(o) => return Some(o); None => () }
+    _ => ()
+  }
   Some(TypedStationOverview::{
     scheduling: kept_field(v, was, "scheduling", prev, fn(p) { p.scheduling }, tst_scheduling_of),
     archiving: kept_field(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
     auto_chats: kept_field(v, was, "autoChats", prev, fn(p) { p.auto_chats }, tst_auto_chats_of),
     disabled_runtimes: tc_opt_strings(v, "disabledRuntimes"),
     connects: kept_list(v, was, "connects", prev, fn(p) { p.connects }, "id", tst_connect_of),
-    profiles: kept_list(v, was, "profiles", prev, fn(p) { p.profiles }, "id", tp_station_profile_of),
+    profiles: tst_profiles_of(bfield(v, "profiles"), prev, was),
     processes: kept_field(v, was, "processes", prev, fn(p) { p.processes }, tst_processes_of),
     counts: kept_field(v, was, "counts", prev, fn(p) { p.counts }, tst_counts_of),
     machine_logins: kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins }, "runtime", tp_machine_login_of),
@@ -686,7 +714,7 @@ fn tst_state_rows(v : Option[base_codec::Json]) -> Array[(String, base_codec::Js
 fn tst_profile_states_of(v : Option[base_codec::Json], prev~ : Option[ImmArray[TypedProfileStateEntry]] = None, was~ : Option[base_codec::Json] = None) -> Option[ImmArray[TypedProfileStateEntry]] {
   guard v is Some(base_codec::Json::Obj(_)) else { return None }
   let olds = match prev { Some(xs) => xs; None => [].take_imm() }
-  Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f) {
+  Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f, _) {
     TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) }
   }))
 }
@@ -794,10 +822,30 @@ fn tst_way_of(v : Option[base_codec::Json]) -> Option[TypedStationWay] {
   Some(TypedStationWay::{ path: btext(v, "path"), via: bopt_text(v, "via") })
 }
 
+/// Station `p` with its fields `keys` read of `v`, as `tst_overview_beside`.
+fn tst_station_beside(p : TypedStationView, v : Option[base_codec::Json], was : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationView] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "host" => TypedStationView::{ ..out, host: tst_host_of(bfield(v, "host")) }
+      "overview" => TypedStationView::{ ..out, overview: tst_overview_of(bfield(v, "overview"), prev=p.overview, was=bfield(was, "overview")) }
+      "profileStates" => TypedStationView::{ ..out, profile_states: tst_profile_states_of(bfield(v, "profileStates"), prev=p.profile_states, was=bfield(was, "profileStates")) }
+      "stateText" => TypedStationView::{ ..out, state_text: btext(v, "stateText") }
+      "stateBusy" => TypedStationView::{ ..out, state_busy: bflag(v, "stateBusy") }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
 /// The `station` value `j` read typed: what is the same in `was`, the value `prev` was read of, is `prev`'s own
 /// (`kept_field`, `kept_rows`).
 pub fn typed_station_from_base(j : base_codec::Json, prev? : TypedStationView, was? : base_codec::Json) -> TypedStationView {
   let v = Some(j)
+  match (prev, kept_changed(v, was)) {
+    (Some(p), Some(keys)) => match tst_station_beside(p, v, was, keys) { Some(s) => return s; None => () }
+    _ => ()
+  }
   TypedStationView::{
     station: btext(v, "station"),
     id: btext(v, "id"),

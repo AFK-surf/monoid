@@ -13,6 +13,19 @@ fn kept_field[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json]
   }
 }
 
+/// The keys whose values are other objects in `v` than in `was`, None where the two do not hold the same keys in the same
+/// order: with a few of them alone changed, a view is the last one with those read (`{ ..prev, … }`), the rest not
+/// looked at.
+fn kept_changed(v : Option[base_codec::Json], was : Option[base_codec::Json]) -> Option[Array[String]] {
+  guard v is Some(base_codec::Json::Obj(now)) && was is Some(base_codec::Json::Obj(said)) && now.length() == said.length() else { return None }
+  let out : Array[String] = []
+  for i in 0..<now.length() {
+    if now[i].0 != said[i].0 { return None }
+    if !physical_equal(now[i].1, said[i].1) { out.push(now[i].0) }
+  }
+  Some(out)
+}
+
 /// `kept_field` of a list of objects, a list that changed read row by row (`kept_items`).
 fn kept_list[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json], key : String, prev : Option[P], of : (P) -> ImmArray[T], row_key : String, read : (base_codec::Json) -> T) -> ImmArray[T] {
   kept_field(v, was, key, prev, of, fn(j) {
@@ -21,8 +34,9 @@ fn kept_list[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json],
 }
 
 /// `rows` read, each that is the same row of `said` (what `olds` were read of, one of each) taken from `olds`: the one at
-/// its place, else the first of its `key`, so a row come, gone or moved reads no other.
-fn kept_rows[R, T](rows : Array[R], said : Array[R], olds : ImmArray[T], same : (R, R) -> Bool, key : (R) -> String, read : (R) -> T) -> ImmArray[T] {
+/// its place, else the first of its `key`, so a row come, gone or moved reads no other. One that changed is read beside
+/// what it was.
+fn kept_rows[R, T](rows : Array[R], said : Array[R], olds : ImmArray[T], same : (R, R) -> Bool, key : (R) -> String, read : (R, Option[(T, R)]) -> T) -> ImmArray[T] {
   let out : Array[T] = Array::with_capacity(rows.length())
   let kept = if said.length() == olds.length() { said.length() } else { 0 }
   let mut by_key : Option[Map[String, Int]] = None
@@ -31,8 +45,12 @@ fn kept_rows[R, T](rows : Array[R], said : Array[R], olds : ImmArray[T], same : 
       out.push(olds[i])
       continue
     }
-    if kept == 0 || (i < kept && key(said[i]) == key(r)) {
-      out.push(read(r))
+    if kept == 0 {
+      out.push(read(r, None))
+      continue
+    }
+    if i < kept && key(said[i]) == key(r) {
+      out.push(read(r, Some((olds[i], said[i]))))
       continue
     }
     let at = match by_key {
@@ -48,8 +66,8 @@ fn kept_rows[R, T](rows : Array[R], said : Array[R], olds : ImmArray[T], same : 
       }
     }
     out.push(match at.get(key(r)) {
-      Some(k) if same(said[k], r) => olds[k]
-      _ => read(r)
+      Some(k) => if same(said[k], r) { olds[k] } else { read(r, Some((olds[k], said[k]))) }
+      None => read(r, None)
     })
   }
   out.take_imm()
@@ -57,7 +75,18 @@ fn kept_rows[R, T](rows : Array[R], said : Array[R], olds : ImmArray[T], same : 
 
 /// `kept_rows` of a list of objects, by their field `key`.
 fn kept_items[T](rows : Array[base_codec::Json], said : Array[base_codec::Json], olds : ImmArray[T], key : String, read : (base_codec::Json) -> T) -> ImmArray[T] {
-  kept_rows(rows, said, olds, fn(a, b) { physical_equal(a, b) }, fn(r) { btext(Some(r), key) }, read)
+  kept_rows(rows, said, olds, fn(a, b) { physical_equal(a, b) }, fn(r) { btext(Some(r), key) }, fn(r, _) { read(r) })
+}
+
+/// `kept_items`, a row that changed read by `beside` where that knows each of the keys that did (`kept_changed`).
+fn kept_items_beside[T](rows : Array[base_codec::Json], said : Array[base_codec::Json], olds : ImmArray[T], key : String, read : (base_codec::Json) -> T, beside : (T, Option[base_codec::Json], Array[String]) -> Option[T]) -> ImmArray[T] {
+  kept_rows(rows, said, olds, fn(a, b) { physical_equal(a, b) }, fn(r) { btext(Some(r), key) }, fn(r, last) {
+    let near = match last {
+      Some((old, s)) => match kept_changed(Some(r), Some(s)) { Some(keys) => beside(old, Some(r), keys); None => None }
+      None => None
+    }
+    match near { Some(t) => t; None => read(r) }
+  })
 }
 
 fn arr_of(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
