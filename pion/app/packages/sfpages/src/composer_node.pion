@@ -2423,9 +2423,9 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     said != "" &&
     !locked() &&
     !sf::presenting() &&
-    !w.field.parked() &&
+    !composer_field_parked(w.field) &&
     !sf::soft_keyboard() &&
-    !w.field.focused() {
+    !composer_field_focused(w.field) {
       match settings::reachable_key_label(prefs(), "composer.focus", words, window_id=wid) {
         "" => said
         key => sf::t("web-main.composer.pressToTypeCjk", args=[("key", key)])
@@ -3159,7 +3159,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               // (its comment written in grows it up to 4 lines (its field's max_lines): while it has the focus, the card
               // brought into sight again as it is next laid out, then its field, so the line the caret is on stays in
               // sight even where the cap is shorter than the whole card)
-              row.reacts(fn() { if f.focused() { Some(f.text()) } else { Option::None } }, fn(typed) {
+              row.reacts(fn() { if composer_field_focused(f) { Some(f.text()) } else { Option::None } }, fn(typed) {
                 guard typed is Some(_) else { return }
                 show_quote_row(row)
                 match comment_view.v {
