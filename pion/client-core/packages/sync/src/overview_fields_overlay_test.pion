@@ -258,12 +258,12 @@ fn ofo_trace(ps : Array[base_codec::Json], initial : Array[(String, base_codec::
   trace
 }
 
-fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
+fn ofo_measure(world : World, round : Int, order : Int, overlay : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofo-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("ofo", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("ofo", path, world=Some(world))
   let bound = [0L]
   let counted = shell::Shell::stood_in(
     rt,
@@ -325,12 +325,12 @@ fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
   }
 }
 
-test "overview fields overlay: alternating file WAL benchmark" {
+test "overview fields overlay: alternating file WAL benchmark" (world : World) {
   let p = smf_getenv(str_data_ptr("OVERVIEW_FIELD_BENCH\u{0}"))
   if !ptr_is_null(p) && cstr_to_str(p) == "1" {
     for round in 1..<6 {
-      ofo_measure(round, 1, round % 2 == 0)
-      ofo_measure(round, 2, round % 2 != 0)
+      ofo_measure(world, round, 1, round % 2 == 0)
+      ofo_measure(world, round, 2, round % 2 != 0)
     }
   }
 }

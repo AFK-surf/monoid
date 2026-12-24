@@ -468,7 +468,7 @@ jobs:
         if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
-          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          toolchain_rev=$(python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))')
           [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
           cached_pionc="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-toolchain/${toolchain_rev}/bin/pionc"
           if [ -x "$cached_pionc" ]; then
@@ -585,7 +585,7 @@ jobs:
               node scripts/native.ts ensure runner:linux-x64 mesh:linux-x64 cli:linux-x64 launcher:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait_bg acq-shell "acquire-shell-station" "$RUNNER_TEMP/acq-shell.log" "$((JOB_END - 25))" || exit $?
@@ -1175,7 +1175,7 @@ jobs:
         if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
-          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          toolchain_rev=$(python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))')
           [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
           cached_pionc="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-toolchain/${toolchain_rev}/bin/pionc"
           if [ -x "$cached_pionc" ]; then
@@ -1259,7 +1259,7 @@ jobs:
           mkfifo "$lane_ev"
           exec 9<>"$lane_ev"
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path 9>&-)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           shell_pid=""
@@ -2265,7 +2265,7 @@ jobs:
           }
           trap 'stop_bg_shell; rm -rf "$fb241_bridge_src"' EXIT
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
@@ -3483,7 +3483,7 @@ jobs:
         if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
-          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          toolchain_rev=$(python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))')
           [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
           cached_pionc="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-toolchain/${toolchain_rev}/bin/pionc"
           if [ -x "$cached_pionc" ]; then
@@ -3572,7 +3572,7 @@ jobs:
               node scripts/native.ts ensure runner:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           shell_pid=""

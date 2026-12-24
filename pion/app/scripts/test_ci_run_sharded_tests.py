@@ -1074,17 +1074,19 @@ class ShardedRunnerSignalTests(unittest.TestCase):
         from unittest import mock
 
         seen: dict[str, int] = {}
+        cleanup_t0: list[float] = []
         real_wait = _wait_for_marker
 
         def wait_then_fail(path: str, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> dict[str, int]:
             seen.update(real_wait(path, proc, timeout_s=timeout_s))
+            cleanup_t0.append(time.monotonic())
             raise AssertionError("simulated marker wait failure")
 
-        t0 = time.monotonic()
         with mock.patch.object(sys.modules[__name__], "_wait_for_marker", side_effect=wait_then_fail):
             with self.assertRaisesRegex(AssertionError, "simulated marker wait failure"):
                 self._run_cancel_scenario(stage="chunk", sig=signal.SIGTERM, expected_rc=143)
-        elapsed = time.monotonic() - t0
+        self.assertTrue(cleanup_t0)
+        elapsed = time.monotonic() - cleanup_t0[0]
         self.assertLess(elapsed, 5.0, f"marker timeout cleanup hung for {elapsed:.2f}s")
         self.assertTrue(seen.get("child_pid", 0) > 0)
         self.assertTrue(seen.get("grand_pid", 0) > 0)

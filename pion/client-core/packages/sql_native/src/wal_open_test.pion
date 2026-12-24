@@ -32,10 +32,10 @@ fn wo_left(r : Rig, db : sql::Sql, name : String, to : String) -> Unit {
   let d = r.dir + "/databases/"
   // (the worker, where it gives the WAL back, kept off the files while they are copied)
   let h = wal_worker_of(db.id)
-  if h > 0L { must(ww_pause(h) == 0, "paused") }
+  if h > 0L { wal_worker_pause(h) }
   wo_copy(d + name + ".db", d + to + ".db")
   wo_copy(d + name + ".db-wal", d + to + ".db-wal")
-  if h > 0L { must(ww_resume(h, 0) == 0, "resumed") }
+  if h > 0L { wal_worker_resume(h, false) }
 }
 
 fn wo_text(n : Int) -> String {
@@ -63,7 +63,7 @@ fn wo_passive(db : sql::Sql) -> (Int64, Int64, Int64) {
   ask()
   let h = wal_worker_of(db.id)
   if got[0] == 1L && h > 0L {
-    must(ww_settle(h, 1) == 1, "the worker gave it back")
+    must(wal_worker_settle(h, 1) == 1, "the worker gave it back")
     ask()
   }
   if got[0] == 0L { db.clear_wal_dirty_writes() }
@@ -74,8 +74,8 @@ fn wo_owes(db : sql::Sql, writes : Int64, bytes : Int64, what : String) -> Unit 
   must(db.wal_dirty_writes() == writes && db.wal_dirty_bytes() == bytes, what + ": writes " + db.wal_dirty_writes().to_string() + " bytes " + db.wal_dirty_bytes().to_string())
 }
 
-test "writes on the host's own SQLite owe their text and blob bytes, or a row's share a row" {
-  let r = rig()
+test "writes on the host's own SQLite owe their text and blob bytes, or a row's share a row" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   wo_owes(db, 0L, 0L, "a new database")
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v)"))
@@ -106,13 +106,10 @@ test "writes on the host's own SQLite owe their text and blob bytes, or a row's 
   r.done()
 }
 
-test "a large WAL left as a process ended is owed once as the database opens, given back by one quiet checkpoint" {
-  let r = rig()
+test "a large WAL left as a process ended is owed once as the database opens, given back by one quiet checkpoint" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v)"))
-  // (the worker, where it gives the WAL back, kept off it till the 12 MiB are copied as never given back)
-  let h = wal_worker_of(db.id)
-  if h > 0L { must(ww_pause(h) == 0, "paused") }
   let mib = wo_text(1048576)
   for k in 0..<12 {
     let _ = ok(db.run_typed("INSERT INTO t (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(k), sql::SqlParam::Text(mib)]))
@@ -120,7 +117,6 @@ test "a large WAL left as a process ended is owed once as the database opens, gi
   must(file_size(r.dir + "/databases/acct.db-wal") >= sql::WAL_INHERITED_MIN_BYTES, "a WAL of 12 MiB")
   // (killed with 12 MiB never checkpointed)
   wo_left(r, db, "acct", "left")
-  if h > 0L { must(ww_resume(h, 0) == 0, "resumed") }
   // (killed after a checkpoint gave it all back and a small write began the WAL again: a large file, little in it)
   let (busy, log, done) = wo_passive(db)
   must(busy == 0L && done == log, "the first given back")
