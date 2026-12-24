@@ -14,9 +14,9 @@ import "view"
 // session open). Only pictures (md_image_kind) of at most md_image_most are read, each once for the file however often
 // it names it, as its block is first drawn (the reader draws a block only as it comes near the view), and none read
 // is taken once the reader is gone; one not found, not a picture, too big or on the web keeps its words. Each is drawn
-// at its own size (md_image_box: its pixels on the screen's, never grown, at most as wide as the column, its height by
-// its own proportions) at the column's leading edge, as GitHub and Typora draw them; a low line stands for it while it
-// comes. The reader's list makes a block a little before it shows and holds what is read where it is as a block over
+// at its own size (md_image_box: a pixel of it a point, as a browser draws it, whatever the screen's pixels to a point,
+// never grown past that, at most as wide as the column, its height by its own proportions) at the column's leading
+// edge, as GitHub and Typora draw them; a low line stands for it while it comes. The reader's list makes a block a little before it shows and holds what is read where it is as a block over
 // it grows (View::scrolls_window's anchor), so one come over what is read moves none of it.
 
 ///|
@@ -39,16 +39,16 @@ fn md_image_waiting() -> Double {
 }
 
 ///|
-/// The width and height a picture is drawn at in a column `room` wide on a screen of `scale` pixels to a point: `size`
-/// its own (width, height, and whether in points: an SVG's), never grown past it, at most `room` wide, as high as its
-/// proportions make it; while it comes (`come` false) a low line; come of no size to be had, its band (md_image_band).
-pub fn md_image_box(room : Double, scale : Double, size : Option[(Double, Double, Bool)], come : Bool) -> (Double, Double) {
+/// The width and height a picture is drawn at in a column `room` wide: `size` its own (width and height, a pixel a
+/// point, an SVG's in its own units: the same on every screen, as a browser lays it out), never grown past it, at most
+/// `room` wide, as high as its proportions make it; while it comes (`come` false) a low line; come of no size to be
+/// had, its band (md_image_band).
+pub fn md_image_box(room : Double, size : Option[(Double, Double)], come : Bool) -> (Double, Double) {
   let room = sf::dmax(0.0, room)
   guard come else { return (room, md_image_waiting()) }
   match size {
-    Some((w, h, points)) if w > 0.0 && h > 0.0 => {
-      let own = if points || scale <= 0.0 { w } else { w / scale }
-      let drawn = sf::dmin(own, room)
+    Some((w, h)) if w > 0.0 && h > 0.0 => {
+      let drawn = sf::dmin(w, room)
       (drawn, drawn * h / w)
     }
     _ => (room, md_image_band(room))
@@ -155,18 +155,18 @@ pub fn md_svg_size(b : Bytes) -> Option[(Double, Double)] {
 
 ///|
 /// A picture's own size as its bytes say it (md_image_box's `size`): a PNG's, JPEG's, GIF's or WebP's pixels by its
-/// header, an SVG's points; else what the screen made of it (`key`, once put up); None where none says it.
-fn md_image_size(bytes : Bytes, key : String) -> Option[(Double, Double, Bool)] {
+/// header, an SVG's by its own units; else what the screen made of it (`key`, once put up); None where none says it.
+fn md_image_size(bytes : Bytes, key : String) -> Option[(Double, Double)] {
   match pixels::image_size(bytes) {
-    Some((w, h)) if w > 0 && h > 0 => return Some((w.to_double(), h.to_double(), false))
+    Some((w, h)) if w > 0 && h > 0 => return Some((w.to_double(), h.to_double()))
     _ => ()
   }
   match md_svg_size(bytes) {
-    Some((w, h)) => return Some((w, h, true))
+    Some((w, h)) => return Some((w, h))
     Option::None => ()
   }
   match ui::image_natural(key) {
-    Some((w, h)) if w > 0.0 && h > 0.0 => Some((w, h, false))
+    Some((w, h)) if w > 0.0 && h > 0.0 => Some((w, h))
     _ => None
   }
 }
@@ -345,7 +345,7 @@ fn md_images_from(vw : Viewer) -> Option[MdImagesFrom] {
 /// `size` its own (md_image_size, set as it comes, before `shown`), `asked` once its read is asked.
 struct MdImageRead {
   shown : signals::Signal[String]
-  mut size : Option[(Double, Double, Bool)]
+  mut size : Option[(Double, Double)]
   mut asked : Bool
 }
 
@@ -398,7 +398,7 @@ fn md_image_node(d : view::View, read : MdImageRead) -> Unit {
     p.box(fn(b) {
       let drawn = fn() {
         let k = read.shown.get()
-        md_image_box(given.width(), b.pixel_scale(), read.size, k != "" && k != "!")
+        md_image_box(given.width(), read.size, k != "" && k != "!")
       }
       b
       .width(.By(fn() { Some(drawn().0) }), loc="src/sfbase/viewer_md_images.pion@stillfail")

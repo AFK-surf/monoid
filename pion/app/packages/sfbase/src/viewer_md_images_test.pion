@@ -50,24 +50,21 @@ test "md_image_band holds one height for a column, 400 at most" {
 }
 
 ///|
-test "md_image_box draws a picture at its own size, never grown, at most the column's width" {
+test "md_image_box draws a picture a pixel a point, never grown, at most the column's width" {
   let same = fn(got : (Double, Double), w : Double, h : Double, what : String) {
     if (got.0 - w).abs() > 0.001 || (got.1 - h).abs() > 0.001 {
       panic(what + ": got " + got.0.to_string() + "x" + got.1.to_string() + ", expected " + w.to_string() + "x" + h.to_string())
     }
   }
-  // (a small one at 1x: its pixels as points; at 2x half that, its pixels the screen's)
-  same(md_image_box(800.0, 1.0, Some((64.0, 64.0, false)), true), 64.0, 64.0, "64px at 1x")
-  same(md_image_box(800.0, 2.0, Some((64.0, 64.0, false)), true), 32.0, 32.0, "64px at 2x")
+  // (a small one: its pixels as points)
+  same(md_image_box(800.0, Some((64.0, 64.0)), true), 64.0, 64.0, "64px")
   // (a wide one: the column's width, as high as its proportions make it)
-  same(md_image_box(800.0, 1.0, Some((4000.0, 1000.0, false)), true), 800.0, 200.0, "wide")
+  same(md_image_box(800.0, Some((4000.0, 1000.0)), true), 800.0, 200.0, "wide")
   // (a tall one: narrower than the column, its own height)
-  same(md_image_box(800.0, 2.0, Some((600.0, 2400.0, false)), true), 300.0, 1200.0, "tall")
-  // (an SVG's size is in points already)
-  same(md_image_box(800.0, 3.0, Some((120.0, 60.0, true)), true), 120.0, 60.0, "svg")
+  same(md_image_box(800.0, Some((600.0, 2400.0)), true), 600.0, 2400.0, "tall")
   // (while it comes a low line; come of no size, the band)
-  same(md_image_box(800.0, 2.0, Option::None, false), 800.0, 24.0, "waiting")
-  same(md_image_box(320.0, 2.0, Option::None, true), 320.0, 240.0, "no size")
+  same(md_image_box(800.0, Option::None, false), 800.0, 24.0, "waiting")
+  same(md_image_box(320.0, Option::None, true), 320.0, 240.0, "no size")
 }
 
 ///|

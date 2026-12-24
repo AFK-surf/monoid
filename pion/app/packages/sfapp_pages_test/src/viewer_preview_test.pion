@@ -840,7 +840,7 @@ test "markdown preview draws the images it names beside it, each read once by it
 }
 
 ///|
-test "markdown preview draws a small picture at its own size and a wide one the column's width, both at the text's edge" {
+test "markdown preview draws a small picture at its own size and a wide one the column's width, both at the text's edge, alike at 1x, 2x and 3x" {
   let doc = "# Report\n\n![icon](icon.png)\n\n![wide](wide.png)\n\n![tall](tall.png)\n\nThe end of the report, its words as wide as the column they are in so the column's width is seen by them alone here.\n"
   let blocks = [
     md_images_head("Report"),
@@ -850,39 +850,55 @@ test "markdown preview draws a small picture at its own size and a wide one the 
     md_images_para("The end of the report, its words as wide as the column they are in so the column's width is seen by them alone here."),
   ]
   let pictures = [("/w/docs/icon.png", md_images_png(64, 64)), ("/w/docs/wide.png", md_images_png(1600, 400)), ("/w/docs/tall.png", md_images_png(100, 300))]
-  let rig = md_images_open(doc, blocks, pictures, [], 1.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-sizes@stillfail")
-  let t = rig.t
-  t.draw()
-  let shown = md_images_shown(t)
-  if shown.length() != 3 {
-    panic("expected three pictures drawn, got " + shown.length().to_string())
-  }
-  let left = match md_images_word(t, "Report") {
-    Some((x, _)) => x
-    Option::None => panic("expected the heading to show")
-  }
-  let (_, ix, _, iw, ih) = shown[0]
-  let (_, wx, _, ww, wh) = shown[1]
-  let (_, tx, _, tw, th) = shown[2]
-  // (at 1x a 64-pixel picture is 64 points, never grown)
-  if (iw - 64.0).abs() > 0.5 || (ih - 64.0).abs() > 0.5 {
-    panic("expected the 64px icon drawn 64x64 at 1x, got " + iw.to_string() + "x" + ih.to_string())
-  }
-  if (th - 300.0).abs() > 0.5 || (tw - 100.0).abs() > 0.5 {
-    panic("expected the tall one at its own 100x300, got " + tw.to_string() + "x" + th.to_string())
-  }
-  // (the wide one as wide as the column, narrower than its own 1600, as high as its proportions make it)
-  if !(ww < 1600.0 && ww > 400.0) || (wh - ww / 4.0).abs() > 0.5 {
-    panic("expected the wide one the column's width at 4:1, got " + ww.to_string() + "x" + wh.to_string())
-  }
-  // (each at the column's leading edge, where its text starts)
-  for x in [ix, wx, tx] {
-    if (x - left).abs() > 0.5 {
-      panic("expected each picture at the text's left edge " + left.to_string() + ", got " + x.to_string())
+  let mut first : Option[Array[Double]] = Option::None
+  for scale in [1.0, 2.0, 3.0] {
+    let rig = md_images_open(doc, blocks, pictures, [], scale, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-sizes@stillfail")
+    let t = rig.t
+    t.draw()
+    let shown = md_images_shown(t)
+    if shown.length() != 3 {
+      panic("expected three pictures drawn, got " + shown.length().to_string())
     }
+    let left = match md_images_word(t, "Report") {
+      Some((x, _)) => x
+      Option::None => panic("expected the heading to show")
+    }
+    let (_, ix, _, iw, ih) = shown[0]
+    let (_, wx, _, ww, wh) = shown[1]
+    let (_, tx, _, tw, th) = shown[2]
+    // (a 64-pixel picture is 64 points on every screen, never grown)
+    if (iw - 64.0).abs() > 0.5 || (ih - 64.0).abs() > 0.5 {
+      panic("expected the 64px icon drawn 64x64 at " + scale.to_string() + "x, got " + iw.to_string() + "x" + ih.to_string())
+    }
+    if (th - 300.0).abs() > 0.5 || (tw - 100.0).abs() > 0.5 {
+      panic("expected the tall one at its own 100x300, got " + tw.to_string() + "x" + th.to_string())
+    }
+    // (the wide one as wide as the column, narrower than its own 1600, as high as its proportions make it)
+    if !(ww < 1600.0 && ww > 400.0) || (wh - ww / 4.0).abs() > 0.5 {
+      panic("expected the wide one the column's width at 4:1, got " + ww.to_string() + "x" + wh.to_string())
+    }
+    // (laid out alike at 1x, 2x and 3x: a pixel a point, as a browser lays it out)
+    let sizes = [iw, ih, ww, wh, tw, th]
+    let said = fn(xs : Array[Double]) -> String { collections::arr_map(xs, fn(v) { v.to_string() }).join(",") }
+    match first {
+      Some(was) => {
+        for i, v in sizes {
+          if (v - was[i]).abs() > 0.5 {
+            panic("expected the pictures laid out as at 1x at " + scale.to_string() + "x, got " + said(sizes) + " against " + said(was))
+          }
+        }
+      }
+      Option::None => first = Some(sizes)
+    }
+    // (each at the column's leading edge, where its text starts)
+    for x in [ix, wx, tx] {
+      if (x - left).abs() > 0.5 {
+        panic("expected each picture at the text's left edge " + left.to_string() + ", got " + x.to_string())
+      }
+    }
+    sfbase::close_now()
+    t.draw()
   }
-  sfbase::close_now()
-  t.draw()
 }
 
 ///|
