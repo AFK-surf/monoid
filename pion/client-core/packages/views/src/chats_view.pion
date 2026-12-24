@@ -773,7 +773,6 @@ pub fn project_chats(
   pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: changing_id_map, by_thread: changing_th_map, moved: moved_set }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
 
-  let use_explicit_dirty = changed_keys.is_some()
   let dirty_set : Map[String, Bool] = Map::new()
   match changed_keys {
     Some(cks) => {
@@ -924,7 +923,8 @@ pub fn project_chats(
     }
     let idx_fp = wr.archived.to_string() + "|" + pin + "|" + wr.last_active.to_string() + "|" + wr.ord.to_string()
     selected.push((wr, apart, idx_fp))
-    // Matching index fields alone cannot prove the JSON and unread are current.
+    // Matching index fields alone cannot prove the JSON and unread are current, nor can the keys a caller names: a
+    // row held since before the list's last making (past its page meanwhile, or read of a write lost since) is of older ones.
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
     if dirty_set.contains(dk) {
       match list.told.get(dk) {
@@ -937,10 +937,10 @@ pub fn project_chats(
       }
     }
     match memo.rows.get(mk) {
-      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
+      Some(prev) if !dirty_set.contains(dk) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
-        station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
+        station_map.get(wr.station) is Some(_) &&
         prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or("")) {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)

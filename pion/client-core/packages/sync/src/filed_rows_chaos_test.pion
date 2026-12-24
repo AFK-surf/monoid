@@ -164,21 +164,27 @@ fn fc_cmds(rng : prop::Rng, steps : Int) -> Array[FcCmd] {
   for _i in 0..<steps {
     let (k, i) = (rng.below(3), rng.below(FC_CHATS))
     let a = rng.below(114)
+    // (a row told at the time it had, `fc_side`: then no column of the list's order says that it moved)
     // (what one step seldom comes to alone, about one filed chat past what is shown)
     if a >= 105 && a < 108 {
       if rng.chance(0.7) { out.push(FcCmd::Sort(5)) }
       out.push(FcCmd::Window(3 + rng.below(12)))
       let (f, i) = (1 + rng.below(3), if i == FC_CHATS - 1 { 0 } else { i })
-      for c in match rng.below(4) {
+      for c in match rng.below(6) {
         0 => [FcCmd::Send(k, i), FcCmd::Answer(k, false)]
         1 => [FcCmd::Made(k, i), FcCmd::Send(k, i)]
         2 => [FcCmd::Row(k, i, f, 1, 1, 0), FcCmd::Row((k + 1) % 3, i, f, 4, 1, 0)]
+        // (shown, put past the page by another, told anew at the time it had, and back as that one goes)
+        3 | 4 => [
+          FcCmd::Window(1), FcCmd::Row(k, i, 1, 0, 3, 2), FcCmd::Row((k + 1) % 3, i, 1, 0, 1, 0), FcCmd::Row(k, i, 1, rng.below(2), 1, 2),
+          FcCmd::Gone((k + 1) % 3, i, false), FcCmd::Advance(400),
+        ]
         _ => [FcCmd::Row(k, i, f, 1, 17, 0), FcCmd::Act(k, i + 1, 3)]
       } { out.push(c) }
       continue
     }
     out.push(
-      if a < 30 { FcCmd::Row(k, i, rng.below(5), if rng.chance(0.5) { 0 } else { 1 + rng.below(4) }, [0, 1, 1, 3][rng.below(4)] | (if rng.chance(0.4) { 1 << rng.below(9) } else { 0 }), rng.below(400)) }
+      if a < 30 { FcCmd::Row(k, i, rng.below(5), if rng.chance(0.5) { 0 } else { 1 + rng.below(4) }, [0, 1, 1, 3][rng.below(4)] | (if rng.chance(0.4) { 1 << rng.below(9) } else { 0 }), if rng.chance(0.3) { i * 3 + k } else { rng.below(400) }) }
       else if a < 34 { FcCmd::Gone(k, i, rng.chance(0.5)) }
       else if a < 46 { FcCmd::Act(k, i, rng.below(6)) }
       else if a < 50 { FcCmd::Send(k, i) }
@@ -489,6 +495,14 @@ test "filed rows: what this device lays over a chat past those shown, one case e
     // (its column says one folder and its record another, till the rows are looked through)
     ("a column not its record's", [FcCmd::Fold(7), FcCmd::Older(0, 18, 2), FcCmd::Filter(0), FcCmd::Looked, FcCmd::Filter(0), FcCmd::Fold(0)]),
     ("a column of none", [FcCmd::Window(3), FcCmd::Older(0, 0, 0), FcCmd::Older(1, 1, 3), FcCmd::Row(0, 0, 2, 0, 1, 0), FcCmd::Looked]),
+    // (shown, put past the page, read there, and back as those before it go: the row held of it is the old one)
+    ("read past the page", [
+      FcCmd::Gone(0, 0, false), FcCmd::Advance(400), FcCmd::Gone(1, 0, false), FcCmd::Advance(400), FcCmd::Row(0, 0, 1, 0, 3, 0),
+      FcCmd::Row(1, 0, 1, 0, 3, 1), FcCmd::Advance(400), FcCmd::Row(1, 12, 1, 0, 1, 37), FcCmd::Advance(400), FcCmd::Gone(0, 0, false),
+      FcCmd::Advance(400), FcCmd::Gone(1, 0, false), FcCmd::Advance(400),
+    ]),
+    // (a row read of a write that was lost, and told again as another chat moves)
+    ("a write lost", [FcCmd::Window(60), FcCmd::Window(16), FcCmd::Lost(1, 10), FcCmd::Row(0, 14, 2, 0, 0, 0)]),
     // (a station says a pin by its time in a row; whether it is one, in the event beside its time)
     ("pinned in its row", [FcCmd::Fold(7), FcCmd::Row(0, 18, 1, 0, 9, 0), FcCmd::Mark(0, 18, true), FcCmd::Window(2), FcCmd::Mark(0, 18, false), FcCmd::Row(0, 18, 1, 0, 1, 0)]),
   ] { prop::replay_commands("filed rows: " + case.0, case.1, fc_replay, fc_show) }
