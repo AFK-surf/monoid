@@ -5131,8 +5131,9 @@ jobs:
 
       - uses: ./.github/actions/linux-linker
 
-      # (Node at .node-version for scripts/native.ts and android-pion.sh; kept after cache restores and linux-linker)
-      - uses: ./.github/actions/node
+      # (Node at .node-version for android-pion.sh; when py_java is false, PID_GVT resolves Node >= 24 directly from the tool cache or PATH)
+      - if: needs.plan.result != 'success' || needs.plan.outputs.py_java != 'false'
+        uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
       - name: Configure toolchain & start Android arm64 gate
@@ -5196,6 +5197,7 @@ jobs:
         id: build
         run: |
           set -euo pipefail
+          echo "Phase build-step start: +$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))s"
           # Start resolving libghostty-vt in the background and prepare the CI-only `sf_shell_*` link stub
           # before waiting on the background apt unpack (neither depends on GTK4/epoxy headers; `pionc fetch
           # pion/app` already ran in the previous step before launching the Android gates). Only `link-stillfail.sh`
@@ -5204,17 +5206,79 @@ jobs:
           rm -f "$RUNNER_TEMP/gvt_dir.txt" "$RUNNER_TEMP/gvt_dir.log"
           (
             set -euo pipefail
-            node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r' > "$RUNNER_TEMP/gvt_dir.txt"
-          ) 2>"$RUNNER_TEMP/gvt_dir.log" &
+            TGVT0="$(date +%s)"
+            echo "gvt start: +$(( TGVT0 - ${JOB_START_EPOCH:-$TGVT0} ))s"
+            NODE_ARCH="$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')"
+            NODE_BIN=""
+            NODE_VER=""
+            NODE_PROBE_LOG=""
+            probe_node() {
+              local label="$1" cand="$2" ver major
+              if [ ! -x "$cand" ]; then
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} ${label}:missing"
+                return 1
+              fi
+              ver="$("$cand" -e 'console.log(process.versions.node)' 2>/dev/null || true)"
+              ver="${ver%$'\r'}"
+              if [ -z "$ver" ]; then
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} ${label}:probe-failed"
+                return 1
+              fi
+              major="${ver%%.*}"
+              case "$major" in
+                ''|*[!0-9]*)
+                  NODE_PROBE_LOG="${NODE_PROBE_LOG} ${label}:bad-ver(${ver})"
+                  return 1
+                  ;;
+              esac
+              if [ "$major" -lt 24 ]; then
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} ${label}:too-old(${ver})"
+                return 1
+              fi
+              NODE_BIN="$cand"
+              NODE_VER="$ver"
+              return 0
+            }
+            if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
+              while IFS= read -r dir; do
+                [ -n "$dir" ] || continue
+                if probe_node "tc:$(basename "$dir")" "$dir/$NODE_ARCH/bin/node"; then
+                  break
+                fi
+              done <<EOF
+          $(find "$RUNNER_TOOL_CACHE/node" -maxdepth 1 -mindepth 1 -type d -name '24.*' 2>/dev/null \
+            | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
+            | LC_ALL=C sort -r | cut -f2-)
+          EOF
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              if path_node="$(command -v node 2>/dev/null)"; then
+                probe_node "path-node" "$path_node" || true
+              else
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} path-node:missing"
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              echo "::error::No Node >= 24 found in RUNNER_TOOL_CACHE/node/24.*/$NODE_ARCH/bin/node or PATH (checked:${NODE_PROBE_LOG:- none})" >&2
+              exit 1
+            fi
+            echo "gvt using Node v$NODE_VER ($NODE_BIN) at +$(( $(date +%s) - ${JOB_START_EPOCH:-$TGVT0} ))s"
+            "$NODE_BIN" scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r' > "$RUNNER_TEMP/gvt_dir.txt"
+            TGVT1="$(date +%s)"
+            echo "gvt end: $(( TGVT1 - TGVT0 ))s (+$(( TGVT1 - ${JOB_START_EPOCH:-$TGVT1} ))s)"
+          ) >"$RUNNER_TEMP/gvt_dir.log" 2>&1 &
           PID_GVT=$!
+          echo "Phase gvt launched: +$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))s"
           trap 'kill "$PID_GVT" 2>/dev/null || true' EXIT
           sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          echo "Phase shell-stub done: +$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))s"
           TA0="$(date +%s)"
           while [ ! -f "$RUNNER_TEMP/apt-app-linux-x64.rc" ]; do sleep 0.2; done
+          TA1="$(date +%s)"
           APT_RC="$(cat "$RUNNER_TEMP/apt-app-linux-x64.rc" 2>/dev/null || echo 1)"
-          echo "Phase wait apt (app-linux-x64): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          echo "Phase wait apt (app-linux-x64): $(( TA1 - TA0 ))s (start=+$(( TA0 - ${JOB_START_EPOCH:-$TA0} ))s end=+$(( TA1 - ${JOB_START_EPOCH:-$TA1} ))s exit $APT_RC)"
           if [ "$APT_RC" -ne 0 ]; then
             cat "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
             exit "$APT_RC"
@@ -7448,6 +7512,116 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
+      # sql_native's WAL worker (ASan/UBSan) has zero dependency on pionc, ~/.cache/pion/*, or PION_TOKEN.
+      # Start it right after checkout so its shell download + C compile/run (~18s) overlap pin, toolchain/git/CAS
+      # restores, linux-linker, and actions/node (and warm the shell cache ahead of live-contract).
+      # If no preinstalled Node >= 24 is present yet, mark status=deferred so the main step runs it after actions/node.
+      - name: Start WAL worker (ASan/UBSan) in background
+        id: start-wal
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/wal-bg.pid" "$RUNNER_TEMP/wal-bg.status" "$RUNNER_TEMP/wal-bg.status.tmp" \
+            "$RUNNER_TEMP/wal-shell.ready" "$RUNNER_TEMP/wal.log"
+          nohup setsid env -u RUNNER_TRACKING_ID -u GITHUB_ENV -u GITHUB_OUTPUT -u GH_TOKEN -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            repo="$2"
+            j0="$3"
+            W=""
+            PID_CHILD=""
+            finish() {
+              local frc="$1" ecode="${2:-$1}"
+              : > "$rtmp/wal-shell.ready" 2>/dev/null || true
+              if [ -n "$W" ]; then rm -rf "$W" 2>/dev/null || true; fi
+              printf "%s\n" "$frc" > "$rtmp/wal-bg.status.tmp"
+              mv "$rtmp/wal-bg.status.tmp" "$rtmp/wal-bg.status"
+              exit "$ecode"
+            }
+            on_term() {
+              trap "" TERM
+              local wal_pgid
+              wal_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d "[:space:]" || true)"
+              if [ "$$" -gt 1 ] && [ "$wal_pgid" = "$$" ]; then
+                kill -TERM -- "-$$" 2>/dev/null || true
+              elif [ -n "$PID_CHILD" ] && [ "$PID_CHILD" -gt 1 ]; then
+                kill -TERM "$PID_CHILD" 2>/dev/null || true
+              fi
+              if [ -n "$PID_CHILD" ] && [ "$PID_CHILD" -gt 1 ]; then
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                  kill -0 "$PID_CHILD" 2>/dev/null || break
+                  sleep 0.2
+                done
+                if kill -0 "$PID_CHILD" 2>/dev/null; then
+                  kill -KILL "$PID_CHILD" 2>/dev/null || true
+                fi
+                wait "$PID_CHILD" 2>/dev/null || true
+              fi
+              finish 143
+            }
+            trap on_term TERM
+            exec > "$rtmp/wal.log" 2>&1
+            cd "$repo" || finish 1
+            TWAL="$(date +%s)"
+            echo "WAL worker start: +$(( TWAL - j0 ))s"
+            NODE_ARCH="$(uname -m | sed "s/x86_64/x64/; s/aarch64/arm64/")"
+            NODE_BIN=""
+            NODE_VER=""
+            probe_node() {
+              local cand="$1" ver major
+              [ -x "$cand" ] || return 1
+              ver="$("$cand" -e "console.log(process.versions.node)" 2>/dev/null || true)"
+              ver="${ver%$'\''\r'\''}"
+              [ -n "$ver" ] || return 1
+              major="${ver%%.*}"
+              case "$major" in ""|*[!0-9]*) return 1 ;; esac
+              [ "$major" -ge 24 ] || return 1
+              NODE_BIN="$cand"
+              NODE_VER="$ver"
+              return 0
+            }
+            if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
+              while IFS= read -r dir; do
+                [ -n "$dir" ] || continue
+                if probe_node "$dir/$NODE_ARCH/bin/node"; then break; fi
+              done < <(find "$RUNNER_TOOL_CACHE/node" -maxdepth 1 -mindepth 1 -type d -name "24.*" 2>/dev/null \
+                | awk "{ n = split(\$0, p, \"/\"); m = split(p[n], vp, \".\"); if (m == 3 && vp[1] == \"24\" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf \"%06d %06d %06d\t%s\n\", vp[1], vp[2], vp[3], \$0 }" \
+                | LC_ALL=C sort -r | cut -f2-)
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              if path_node="$(command -v node 2>/dev/null)"; then
+                probe_node "$path_node" || true
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              echo "WAL worker deferred: no preinstalled Node >= 24 found before actions/node"
+              finish deferred 0
+            fi
+            echo "WAL worker using Node v$NODE_VER ($NODE_BIN) at +$(( $(date +%s) - j0 ))s"
+            SHELL_DIR="$("$NODE_BIN" scripts/native.ts path shell linux-x64 | tr -d "\r")" || finish 1
+            : > "$rtmp/wal-shell.ready"
+            TSH="$(date +%s)"
+            echo "WAL shell ready: $(( TSH - TWAL ))s (+$(( TSH - j0 ))s)"
+            N=pion/client-core/packages/sql_native/native
+            W="$(mktemp -d)" || finish 1
+            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+              -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+              -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test" &
+            PID_CHILD=$!
+            wait "$PID_CHILD" || { rc=$?; PID_CHILD=""; finish "$rc"; }
+            PID_CHILD=""
+            TC="$(date +%s)"
+            echo "WAL compile done: $(( TC - TSH ))s (+$(( TC - j0 ))s)"
+            (cd "$W" && TMPDIR="$W" exec ./sql_native_wal_worker_test) &
+            PID_CHILD=$!
+            wait "$PID_CHILD" || { rc=$?; PID_CHILD=""; finish "$rc"; }
+            PID_CHILD=""
+            TEND="$(date +%s)"
+            echo "WAL worker test: $(( TEND - TWAL ))s (+$(( TWAL - j0 ))s..+$(( TEND - j0 ))s)"
+            finish 0
+          ' _ "$RUNNER_TEMP" "$PWD" "${JOB_START_EPOCH:-$(date +%s)}" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/wal-bg.pid"
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -7541,44 +7715,80 @@ jobs:
         with: { allow-preinstalled: 'true' }
 
       - name: Live contract against the cloud's and the station's sources, WAL worker (ASan/UBSan), and the core's gates beside it
+        id: contract
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          J0="${JOB_START_EPOCH:-$T0}"
+          echo "Contract step start: +$(( T0 - J0 ))s"
           touch "$RUNNER_TEMP/pion-ui-cas-start"
           contract_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           if [ -n "$contract_tmp" ]; then
             trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
           fi
           export NODE_COMPILE_CACHE="${contract_tmp:-$RUNNER_TEMP}/node-compile-cache"
-          # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
-          # exports, so no SQLite is built here; runs in parallel beside live-contract and core_gate with zero CAS dependency)
-          (
-            set -euo pipefail
-            TWAL="$(date +%s)"
-            SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
-            N=pion/client-core/packages/sql_native/native
-            W="$(mktemp -d)"
-            trap 'rm -rf "$W" 2>/dev/null || true' EXIT
-            cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
-              -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
-              -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
-            (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
-            echo "WAL worker test: $(( $(date +%s) - TWAL ))s"
-          ) > "$RUNNER_TEMP/wal.log" 2>&1 &
-          PID_WAL=$!
+          # Wait briefly for early WAL worker's `scripts/native.ts path shell linux-x64` to finish (usually already
+          # ready during cache restores) so live-contract never races native.ts's rmSync+renameSync install.
+          WAL_PID=""
+          if [ -s "$RUNNER_TEMP/wal-bg.pid" ]; then
+            WAL_PID="$(cat "$RUNNER_TEMP/wal-bg.pid" 2>/dev/null || true)"
+          fi
+          if [ -n "$WAL_PID" ] && [ ! -f "$RUNNER_TEMP/wal-shell.ready" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; then
+            while [ ! -f "$RUNNER_TEMP/wal-shell.ready" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; do
+              if ! kill -0 "$WAL_PID" 2>/dev/null; then break; fi
+              if [ "$(date +%s)" -ge $(( J0 + 170 )) ]; then break; fi
+              sleep 0.2
+            done
+          fi
+          PID_WAL=""
+          WAL_MODE="early"
+          if [ -f "$RUNNER_TEMP/wal-bg.status" ] && [ "$(cat "$RUNNER_TEMP/wal-bg.status" 2>/dev/null || true)" = "deferred" ]; then
+            WAL_MODE="fallback"
+          elif [ -z "$WAL_PID" ]; then
+            WAL_MODE="fallback"
+          fi
+          if [ "$WAL_MODE" = "fallback" ]; then
+            (
+              set -euo pipefail
+              TWAL="$(date +%s)"
+              echo "WAL worker (fallback) start: +$(( TWAL - J0 ))s"
+              SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
+              N=pion/client-core/packages/sql_native/native
+              W="$(mktemp -d)"
+              trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+              cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+                -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+                -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
+              (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
+              TEND="$(date +%s)"
+              echo "WAL worker test: $(( TEND - TWAL ))s (+$(( TWAL - J0 ))s..+$(( TEND - J0 ))s)"
+            ) > "$RUNNER_TEMP/wal.log" 2>&1 &
+            PID_WAL=$!
+          fi
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
           # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at nice -n 2
           # so core_gate and live-contract keep priority without starving warm wasm32 links past the tail.
           (
             set -euo pipefail
             TW="$(date +%s)"
+            echo "wasm32 start: +$(( TW - J0 ))s"
             (
               set -euo pipefail
+              TW_S="$(date +%s)"
               nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              echo "wasm32 sync: $(( $(date +%s) - TW_S ))s (+$(( TW_S - J0 ))s..+$(( $(date +%s) - J0 ))s)"
               rc_sv=0
-              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              (
+                TW_V="$(date +%s)"
+                nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm"
+                echo "wasm32 views: $(( $(date +%s) - TW_V ))s (+$(( TW_V - J0 ))s..+$(( $(date +%s) - J0 ))s)"
+              ) &
               PID_W_VIEWS=$!
-              nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              (
+                TW_P="$(date +%s)"
+                nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm"
+                echo "wasm32 present: $(( $(date +%s) - TW_P ))s (+$(( TW_P - J0 ))s..+$(( $(date +%s) - J0 ))s)"
+              ) &
               PID_W_PRESENT=$!
               wait "$PID_W_VIEWS" || rc_sv=1
               wait "$PID_W_PRESENT" || rc_sv=1
@@ -7587,8 +7797,12 @@ jobs:
             PID_W_MAIN=$!
             (
               set -euo pipefail
+              TW_VT="$(date +%s)"
               nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              echo "wasm32 vault: $(( $(date +%s) - TW_VT ))s (+$(( TW_VT - J0 ))s..+$(( $(date +%s) - J0 ))s)"
+              TW_PW="$(date +%s)"
               nice -n 2 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+              echo "wasm32 passwords: $(( $(date +%s) - TW_PW ))s (+$(( TW_PW - J0 ))s..+$(( $(date +%s) - J0 ))s)"
             ) &
             PID_W_CRYPTO=$!
             rc_w=0
@@ -7596,10 +7810,11 @@ jobs:
             wait "$PID_W_CRYPTO" || rc_w=1
             [ "$rc_w" -eq 0 ] || exit "$rc_w"
             ls -lh "$RUNNER_TEMP"/client_core_*.wasm
-            echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
+            TW_END="$(date +%s)"
+            echo "Phase client-core wasm32 (5 pkgs): $(( TW_END - TW ))s (+$(( TW - J0 ))s..+$(( TW_END - J0 ))s)"
           ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
           PID_WASM=$!
-          # Build core_gate (nice 0) and pc_alloc_gate (nice -n 2, minimal --profile=alloc worker sharing gate_session) in parallel
+          # Build core_gate (nice 0) and pc_alloc_gate (nice 0, minimal --profile=alloc worker sharing gate_session) in parallel
           # beside the live contract, then fan out the deterministic lanes as soon as their inputs are ready:
           # (1) 3-scale view-work (after core_gate; counts SQL/wire work only, no wall-clock thresholds),
           # (2) sfreplay-audit, math drawing + tofu vectors (after core_gate),
@@ -7613,14 +7828,16 @@ jobs:
             (
               set -euo pipefail
               TA="$(date +%s)"
-              env -u PION_RT_LIB nice -n 2 "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/pc_alloc_gate" pion/client-core/packages/pc_alloc_gate
-              echo "pc_alloc_gate: $(( $(date +%s) - TA ))s"
+              env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/pc_alloc_gate" pion/client-core/packages/pc_alloc_gate
+              TA_END="$(date +%s)"
+              echo "pc_alloc_gate: $(( TA_END - TA ))s (+$(( TA - J0 ))s..+$(( TA_END - J0 ))s)"
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_ALLOC_BUILD=$!
             T1="$(date +%s)"
             "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+            T1_END="$(date +%s)"
             export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
-            echo "core_gate: $(( $(date +%s) - T1 ))s"
+            echo "core_gate: $(( T1_END - T1 ))s (+$(( T1 - J0 ))s..+$(( T1_END - J0 ))s)"
             (
               set -euo pipefail
               vw_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -7630,7 +7847,8 @@ jobs:
               fi
               T5="$(date +%s)"
               "$RUNNER_TEMP/core_gate" view-work "$PWD"
-              echo "3-scale view work: $(( $(date +%s) - T5 ))s"
+              T5_END="$(date +%s)"
+              echo "3-scale view work: $(( T5_END - T5 ))s (+$(( T5 - J0 ))s..+$(( T5_END - J0 ))s)"
             ) > "$RUNNER_TEMP/viewwork.log" 2>&1 &
             PID_VIEWWORK=$!
             (
@@ -7648,7 +7866,8 @@ jobs:
                 pion/client-core/test/sfreplay-audit.test.mjs \
                 pion/client-core/test/math-drawing.test.mjs
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
-              echo "Replay audit, math drawing and vectors: $(( $(date +%s) - T4 ))s"
+              T4_END="$(date +%s)"
+              echo "Replay audit, math drawing and vectors: $(( T4_END - T4 ))s (+$(( T4 - J0 ))s..+$(( T4_END - J0 ))s)"
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             (
@@ -7658,8 +7877,10 @@ jobs:
                 trap 'rm -rf "$perf_tmp" 2>/dev/null || true' EXIT
                 export TMPDIR="$perf_tmp"
               fi
-              TIMEFORMAT="core_gate perf: %3R s"
+              TP0="$(date +%s)"
+              TIMEFORMAT="core_gate perf: %3R s (+$(( TP0 - J0 ))s)"
               time nice -n 2 "$RUNNER_TEMP/core_gate" perf "$PWD"
+              echo "core_gate perf end: +$(( $(date +%s) - J0 ))s"
             ) > "$RUNNER_TEMP/perf.log" 2>&1 &
             PID_PERF=$!
             (
@@ -7669,8 +7890,10 @@ jobs:
                 trap 'rm -rf "$budgets_tmp" 2>/dev/null || true' EXIT
                 export TMPDIR="$budgets_tmp"
               fi
-              TIMEFORMAT="core_gate budgets: %3R s"
+              TB0="$(date +%s)"
+              TIMEFORMAT="core_gate budgets: %3R s (+$(( TB0 - J0 ))s)"
               time nice -n 2 "$RUNNER_TEMP/core_gate" budgets "$PWD"
+              echo "core_gate budgets end: +$(( $(date +%s) - J0 ))s"
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
             # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale and pc_alloc_gate.
@@ -7681,8 +7904,10 @@ jobs:
                 trap 'rm -rf "$alloc_tmp" 2>/dev/null || true' EXIT
                 export TMPDIR="$alloc_tmp"
               fi
-              TIMEFORMAT="Allocation gate: %3R s"
+              TAG0="$(date +%s)"
+              TIMEFORMAT="Allocation gate: %3R s (+$(( TAG0 - J0 ))s)"
               time node --test --test-timeout=90000 pion/client-core/test/core-alloc-gate.test.mjs
+              echo "Allocation gate end: +$(( $(date +%s) - J0 ))s"
             ) > "$RUNNER_TEMP/alloc.log" 2>&1 &
             PID_ALLOC_GATE=$!
             rc=0
@@ -7697,8 +7922,10 @@ jobs:
                   export TMPDIR="$scale_tmp"
                 fi
                 echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
-                TIMEFORMAT="Account and station scale gate: %3R s"
+                TSC0="$(date +%s)"
+                TIMEFORMAT="Account and station scale gate: %3R s (+$(( TSC0 - J0 ))s)"
                 time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
+                echo "Account and station scale gate end: +$(( $(date +%s) - J0 ))s"
               ) >> "$RUNNER_TEMP/stateful.log" 2>&1 &
               PID_SCALE=$!
             else
@@ -7720,16 +7947,64 @@ jobs:
           else
             node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
           fi
-          echo "Live contract: $(( $(date +%s) - T0 ))s"
-          wait "$PID_WAL" || rc=1
-          echo "WAL worker ended: $(( $(date +%s) - T0 ))s"
+          TL_END="$(date +%s)"
+          echo "Live contract: $(( TL_END - T0 ))s (+$(( T0 - J0 ))s..+$(( TL_END - J0 ))s)"
+          if [ "$WAL_MODE" = "fallback" ]; then
+            wait "$PID_WAL" || rc=1
+          else
+            while [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; do
+              if ! kill -0 "$WAL_PID" 2>/dev/null; then break; fi
+              if [ "$(date +%s)" -ge $(( J0 + 170 )) ]; then
+                echo "::error::early WAL worker timed out before writing status"
+                rc=1
+                break
+              fi
+              sleep 0.2
+            done
+            WAL_RC="$(cat "$RUNNER_TEMP/wal-bg.status" 2>/dev/null || echo missing)"
+            if [ "$WAL_RC" != "0" ]; then
+              echo "::error::early WAL worker failed (status=$WAL_RC)"
+              rc=1
+            fi
+          fi
+          TWAL_END="$(date +%s)"
+          echo "WAL worker ended: $(( TWAL_END - T0 ))s (+$(( TWAL_END - J0 ))s, mode=$WAL_MODE)"
           wait "$PID_BESIDE" || rc=1
-          echo "Beside the contract: $(( $(date +%s) - T0 ))s"
+          TBES_END="$(date +%s)"
+          echo "Beside the contract: $(( TBES_END - T0 ))s (+$(( TBES_END - J0 ))s)"
           wait "$PID_WASM" || rc=1
-          echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
+          TWASM_END="$(date +%s)"
+          echo "client-core wasm32 ended: $(( TWASM_END - T0 ))s (+$(( TWASM_END - J0 ))s)"
           cat "$RUNNER_TEMP/wal.log" "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/alloc.log" "$RUNNER_TEMP/parity.log" \
             "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/budgets.log" 2>/dev/null || true
           exit "$rc"
+
+      - name: Stop early WAL worker
+        if: always() && steps.start-wal.outcome == 'success'
+        env:
+          CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
+        run: |
+          if [ -s "$RUNNER_TEMP/wal-bg.pid" ] && [ ! -f "$RUNNER_TEMP/wal-bg.status" ]; then
+            wal_pid="$(cat "$RUNNER_TEMP/wal-bg.pid" 2>/dev/null || true)"
+            case "$wal_pid" in ''|*[!0-9]*) wal_pid="" ;; esac
+            if [ -n "$wal_pid" ] && [ "$wal_pid" -gt 1 ]; then
+              pgid="$(ps -o pgid= -p "$wal_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+              if [ "$pgid" = "$wal_pid" ]; then
+                kill -TERM -- "-$wal_pid" 2>/dev/null || true
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                  kill -0 -- "-$wal_pid" 2>/dev/null || break
+                  sleep 0.2
+                done
+                if kill -0 -- "-$wal_pid" 2>/dev/null; then
+                  kill -KILL -- "-$wal_pid" 2>/dev/null || true
+                  sleep 0.1
+                fi
+              fi
+            fi
+          fi
+          if [ "${CONTRACT_OUTCOME:-}" != "success" ] && [ "${CONTRACT_OUTCOME:-}" != "failure" ]; then
+            cat "$RUNNER_TEMP/wal.log" 2>/dev/null || true
+          fi
 
       - name: Pack the contract CAS on main
         id: pack

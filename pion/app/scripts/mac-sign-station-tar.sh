@@ -3,7 +3,9 @@
 # it opens the tar and refuses the whole app for one macOS Mach-O in it without a Developer ID, the hardened runtime or
 # Apple's timestamp. .github/sign-station.sh signs a station's so; the one carried is the channel's last published
 # release (scripts/app-station.ts), which may be from before that, and is signed again here.
-#   MAC_SIGN_IDENTITY="Developer ID Application: …" mac-sign-station-tar.sh STATION_TAR
+#   MAC_SIGN_IDENTITY="Developer ID Application: …" mac-sign-station-tar.sh [--check-only] STATION_TAR
+# With --check-only, nothing is replaced; with SF_STATION_TAR_VERIFIED_SHA_FILE set, a verified tar's SHA-256 is saved
+# there atomically and a later invocation matching that SHA-256 skips unpacking and re-verifying.
 # Where every program is signed so already, not one byte of the tar changes (an app's delta then holds nothing of its
 # station). Else each is signed again under the identifier it has, a bundle after what is in it (it seals that), and the
 # tar is replaced whole once all of them verify: a failure leaves it as it was. What is not macOS's (the Helper's
@@ -13,19 +15,60 @@ set -euo pipefail
 export LC_ALL=C
 # (no ._* files beside what has extended attributes: bsdtar)
 export COPYFILE_DISABLE=1
-TAR=${1:?usage: mac-sign-station-tar.sh STATION_TAR}
+check_only=0
+if [ "${1:-}" = --check-only ]; then
+  check_only=1
+  shift
+fi
+TAR=${1:?usage: mac-sign-station-tar.sh [--check-only] STATION_TAR}
 : "${MAC_SIGN_IDENTITY:?mac-sign-station-tar.sh: MAC_SIGN_IDENTITY names the Developer ID to sign with}"
 [ -f "$TAR" ] || { echo "mac-sign-station-tar.sh: no station at $TAR" >&2; exit 1; }
 
-work='' next=''
+sha_file=${SF_STATION_TAR_VERIFIED_SHA_FILE:-}
+work='' next='' sha_next=''
 cleanup() {
   [ -z "$work" ] || rm -rf "$work"
   [ -z "$next" ] || rm -f "$next"
+  [ -z "$sha_next" ] || rm -f "$sha_next"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+tar_sha256() {
+  python3 -c '
+import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+print(h.hexdigest())
+' "$1"
+}
+write_verified_sha() {
+  [ -n "$sha_file" ] || return 0
+  sha_next=$(mktemp "${sha_file}.XXXXXX")
+  printf '%s\n' "$1" > "$sha_next"
+  mv -f "$sha_next" "$sha_file"
+  sha_next=''
+}
+
+have_sha=''
+if [ "$check_only" = 0 ] && [ -n "$sha_file" ] && [ -f "$sha_file" ]; then
+  want_sha=$(cat "$sha_file" 2>/dev/null || true)
+  case "$want_sha" in
+    ''|*[!0-9a-f]*) want_sha='' ;;
+  esac
+  if [ "${#want_sha}" = 64 ]; then
+    have_sha=$(tar_sha256 "$TAR")
+    if [ "$have_sha" = "$want_sha" ]; then
+      echo "mac-sign-station-tar.sh: the station's programs match verified sha256: left as they are"
+      exit 0
+    fi
+  fi
+fi
+
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/mac-sign-station.XXXXXX")
 mkdir "$work/root"
 tar -C "$work/root" -xpf "$TAR"
@@ -132,7 +175,15 @@ for i in "${!targets[@]}"; do
   notarizable "${targets[$i]}" "$said" || again=$((again + 1))
 done
 if [ "$again" = 0 ]; then
+  if [ -n "$sha_file" ]; then
+    [ -n "$have_sha" ] || have_sha=$(tar_sha256 "$TAR")
+    write_verified_sha "$have_sha"
+  fi
   echo "mac-sign-station-tar.sh: the station's ${#targets[@]} programs are signed for notarization: left as they are"
+  exit 0
+fi
+if [ "$check_only" = 1 ]; then
+  echo "mac-sign-station-tar.sh: the station's ${#targets[@]} programs need signing for notarization ($again are not signed for it)"
   exit 0
 fi
 
@@ -146,4 +197,7 @@ tar -C "$work/root" -cf "$next" stillfail
 python3 -c 'import shutil, sys; shutil.copymode(sys.argv[1], sys.argv[2])' "$TAR" "$next"
 mv -f "$next" "$TAR"
 next=''
+if [ -n "$sha_file" ]; then
+  write_verified_sha "$(tar_sha256 "$TAR")"
+fi
 echo "mac-sign-station-tar.sh: the station's ${#targets[@]} programs signed again for notarization ($again were not signed for it)"

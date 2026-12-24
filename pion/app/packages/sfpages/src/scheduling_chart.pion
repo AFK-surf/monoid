@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "settings"
 import "sf"
@@ -882,7 +883,7 @@ fn chart_down(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Do
 ///|
 /// The chart in `b`: as wide as it is given, as tall as the chart laid out in it comes to, on the page's own paper; its
 /// edges drawn as vectors under its nodes, each put where the layout says.
-fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings::Here, policy : () -> Option[codec::Json], got : () -> Option[codec::Json]) -> Unit {
+fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings::Here, connects : () -> Option[core_bus::TypedConnectsView], policy : () -> Option[codec::Json], got : () -> Option[codec::Json]) -> Unit {
   b.box(fn(holder) {
     sf::style_node(holder, fn() { sc_canvas() }, loc="src/sfpages/scheduling_chart.pion@stillfail")
     holder.by_room(fn(canvas, room) {
@@ -897,7 +898,7 @@ fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings
             _ => ""
           }
           let h = here()
-          let input = ChartIn::{ policy: policy(), kind: sched.v.kind.get(), got: got(), station: fn(id) { sched_station(core, h, id) }, counts: sched_counts(core, h), up_names, named: sched_value_named(core, h), account: fn(id) { sched_account_name(core, h, id) }, load: fn(id) { chart_load_words(chart_station_json(core, h, id)) } }
+          let input = ChartIn::{ policy: policy(), kind: sched.v.kind.get(), got: got(), station: fn(id) { sched_station(core, h, id) }, counts: sched_counts(core, h), up_names, named: sched_value_named_of(connects), account: fn(id) { sched_account_name(core, h, id) }, load: fn(id) { chart_load_words(chart_station_json(core, h, id)) } }
           sched_chart(input, w, !narrow && w >= chart_wide_least * ui::font_scale())
         }
       }, same=fn(a, b) { a == b }, loc="src/sfpages/scheduling_chart.pion@stillfail")

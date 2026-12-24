@@ -175,6 +175,38 @@ pub fn ensure_usage_files_counter_columns(db : sql_db::Db) -> Result[Unit, sql_d
   Ok(())
 }
 
+/// Existing v13 stores opened on the fast path gain `entries.from_bot` and a matching `merged`
+/// view (preserving `legacy_edit_meta` when `entries_edits` is absent). Read-only once current.
+pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "entries")? {
+    return Ok(())
+  }
+  let has_view = db.has_schema("view", "merged")?
+  let cols = if has_view {
+    db.has_columns([("entries", "from_bot"), ("merged", "from_bot")])?
+  } else {
+    db.has_columns([("entries", "from_bot")])?
+  }
+  let has_col = cols[0]
+  let view_missing_col = has_view && !cols[1]
+  if has_col && !view_missing_col {
+    return Ok(())
+  }
+  with_write_tx(db, "st_entries_from_bot", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if !has_column(t, "entries", "from_bot")? {
+      match t.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+    if t.has_schema("view", "merged")? && !has_column(t, "merged", "from_bot")? {
+      rebuild_merged_view_in_tx(t)?
+    }
+    Ok(())
+  })
+}
+
 /// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
 /// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

@@ -4508,6 +4508,8 @@ let words_keys : String =
 "web-main.model.star\u{1e}" +
 "web-main.model.ultrafastNote\u{1e}" +
 "web-main.model.unstar\u{1e}" +
+"web-main.model.unstarModel\u{1e}" +
+"web-main.model.unstarred\u{1e}" +
 "web-main.monoidHint.actionDownload\u{1e}" +
 "web-main.monoidHint.actionOpenWeb\u{1e}" +
 "web-main.monoidHint.actionSite\u{1e}" +
@@ -6969,6 +6971,13 @@ let words_keys : String =
 "web-pages.profiles.resetConfirm\u{1e}" +
 "web-pages.profiles.resetKindBody\u{1e}" +
 "web-pages.profiles.restart\u{1e}" +
+"web-pages.profiles.retryDue\u{1e}" +
+"web-pages.profiles.retryFailed\u{1e}" +
+"web-pages.profiles.retryFailedSaying\u{1e}" +
+"web-pages.profiles.retryNext\u{1e}" +
+"web-pages.profiles.retryNow\u{1e}" +
+"web-pages.profiles.retryOk\u{1e}" +
+"web-pages.profiles.retryRefused\u{1e}" +
 "web-pages.profiles.run\u{1e}" +
 "web-pages.profiles.saved\u{1e}" +
 "web-pages.profiles.savedChecking\u{1e}" +
@@ -10042,6 +10051,8 @@ let en_packed : String =
 "Star\u{1e}" +
 "Availability depends on your model and plan. Uses more of your allowance.\u{1e}" +
 "Unstar\u{1e}" +
+"Unstar {model}\u{1e}" +
+"Unstarred\u{1e}" +
 "Download {name}\u{1e}" +
 "Open {host}\u{1e}" +
 "Visit {host}\u{1e}" +
@@ -10352,11 +10363,11 @@ let en_packed : String =
 "Copied\u{1e}" +
 "Copy Image\u{1e}" +
 "30d ago\u{1e}" +
-"Earliest Prompt\u{1e}" +
+"Earliest\u{1e}" +
 "Open in a 3D-capable client to watch the full 2026 Christmas Recap animation.\u{1e}" +
 "Star Us on GitHub\u{1e}" +
 "{year}, Together\u{1e}" +
-"Latest Prompt\u{1e}" +
+"Latest\u{1e}" +
 "Could not load the Christmas Recap asset. Please try again later.\u{1e}" +
 "Preparing Christmas Recap…\u{1e}" +
 "Connected\u{1e}" +
@@ -12503,6 +12514,13 @@ let en_packed : String =
 "Reset quota?\u{1e}" +
 "Uses one {kind} of “{name}”: {refills}\u{1e}" +
 "Start over\u{1e}" +
+"Google says the quota is used up. Tried again when a chat next needs it.\u{1e}" +
+"Couldn't try it. Try again later.\u{1e}" +
+"Couldn't try it: {detail}\u{1e}" +
+"Google says the quota is used up. Tried again {until}, when a chat needs it.\u{1e}" +
+"Try again now\u{1e}" +
+"The quota is back. The account can be used again.\u{1e}" +
+"Google still says the quota is used up\u{1e}" +
 "Run\u{1e}" +
 "Saved\u{1e}" +
 "Saved, checking\u{1e}" +
@@ -15564,6 +15582,8 @@ let ja_packed : String =
 "スターを付ける\u{1e}" +
 "利用可否はモデルとサブスクリプションプランによって異なり、より多くの利用枠を消費します。\u{1e}" +
 "スターを外す\u{1e}" +
+"{model} のスターを外す\u{1e}" +
+"スターを外しました\u{1e}" +
 "{name} をダウンロード\u{1e}" +
 "{host} を開く\u{1e}" +
 "{host} を開く\u{1e}" +
@@ -18025,6 +18045,13 @@ let ja_packed : String =
 "利用枠をリセットしますか？\u{1e}" +
 "「{name}」の {kind} を 1 回使用します：{refills}\u{1e}" +
 "最初からやり直す\u{1e}" +
+"Google によると利用枠を使い切っています。必要なチャットがあれば自動で再試行します\u{1e}" +
+"試せませんでした。しばらくしてからもう一度お試しください\u{1e}" +
+"試せませんでした: {detail}\u{1e}" +
+"Google によると利用枠を使い切っています。{until}、必要なチャットがあれば自動で再試行します\u{1e}" +
+"今すぐ再試行\u{1e}" +
+"利用枠が回復し、使えるようになりました\u{1e}" +
+"Google の利用枠はまだ使い切った状態です\u{1e}" +
 "実行\u{1e}" +
 "保存済み\u{1e}" +
 "保存しました。確認中\u{1e}" +
@@ -21086,6 +21113,8 @@ let ko_packed : String =
 "별표 추가\u{1e}" +
 "사용 가능 여부는 모델과 요금제에 따라 다르며, 더 많은 한도를 소모합니다.\u{1e}" +
 "별표 해제\u{1e}" +
+"{model} 별표 해제\u{1e}" +
+"별표를 해제했습니다\u{1e}" +
 "{name} 다운로드\u{1e}" +
 "{host} 열기\u{1e}" +
 "{host} 열기\u{1e}" +
@@ -23547,6 +23576,13 @@ let ko_packed : String =
 "한도를 초기화할까요?\u{1e}" +
 "“{name}”의 {kind} 1회를 사용합니다: {refills}\u{1e}" +
 "처음부터 다시 시작\u{1e}" +
+"Google에 따르면 한도를 모두 사용했습니다. 필요한 대화가 있으면 자동으로 다시 시도합니다\u{1e}" +
+"시도하지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
+"시도하지 못했습니다: {detail}\u{1e}" +
+"Google에 따르면 한도를 모두 사용했습니다. {until}, 필요한 대화가 있으면 자동으로 다시 시도합니다\u{1e}" +
+"지금 다시 시도\u{1e}" +
+"한도가 복구되어 다시 사용할 수 있습니다\u{1e}" +
+"Google 한도가 아직 복구되지 않았습니다\u{1e}" +
 "실행\u{1e}" +
 "저장됨\u{1e}" +
 "저장됨, 확인 중\u{1e}" +
@@ -26608,6 +26644,8 @@ let zh_packed : String =
 "收藏\u{1e}" +
 "可用性取决于模型和订阅套餐，消耗更多额度。\u{1e}" +
 "取消收藏\u{1e}" +
+"取消收藏 {model}\u{1e}" +
+"已取消收藏\u{1e}" +
 "下载 {name}\u{1e}" +
 "打开 {host}\u{1e}" +
 "前往 {host}\u{1e}" +
@@ -26918,11 +26956,11 @@ let zh_packed : String =
 "已复制\u{1e}" +
 "复制图片\u{1e}" +
 "30 天前\u{1e}" +
-"最早 Prompt\u{1e}" +
+"最早发消息\u{1e}" +
 "在支持三维画面的客户端中可完整体验 2026 圣诞开场与年度回顾。\u{1e}" +
 "去 GitHub 送颗星\u{1e}" +
 "和你一起的 {year}\u{1e}" +
-"最晚 Prompt\u{1e}" +
+"最晚发消息\u{1e}" +
 "圣诞回顾资源加载失败，请稍后重试。\u{1e}" +
 "正在准备圣诞回顾…\u{1e}" +
 "已接入\u{1e}" +
@@ -29069,6 +29107,13 @@ let zh_packed : String =
 "重置额度？\u{1e}" +
 "将使用「{name}」的 1 次 {kind}：{refills}\u{1e}" +
 "重新开始\u{1e}" +
+"Google 说额度已用完，有会话需要时自动再试\u{1e}" +
+"没试成，请稍后再试\u{1e}" +
+"没试成：{detail}\u{1e}" +
+"Google 说额度已用完，{until}有会话需要时自动再试\u{1e}" +
+"立即重试\u{1e}" +
+"额度已恢复，可以使用了\u{1e}" +
+"Google 仍说额度已用完\u{1e}" +
 "运行\u{1e}" +
 "已保存\u{1e}" +
 "已保存，正在检查\u{1e}" +
@@ -32130,6 +32175,8 @@ let zh_tw_packed : String =
 "收藏\u{1e}" +
 "可用性取決於模型和訂閱方案，消耗更多額度。\u{1e}" +
 "取消收藏\u{1e}" +
+"取消收藏 {model}\u{1e}" +
+"已取消收藏\u{1e}" +
 "下載 {name}\u{1e}" +
 "開啟 {host}\u{1e}" +
 "前往 {host}\u{1e}" +
@@ -34591,6 +34638,13 @@ let zh_tw_packed : String =
 "重設額度？\u{1e}" +
 "將使用「{name}」的 1 次 {kind}：{refills}\u{1e}" +
 "重新開始\u{1e}" +
+"Google 表示額度已用完，有對話需要時自動再試\u{1e}" +
+"沒有試成，請稍後再試\u{1e}" +
+"沒有試成：{detail}\u{1e}" +
+"Google 表示額度已用完，{until}有對話需要時自動再試\u{1e}" +
+"立即重試\u{1e}" +
+"額度已恢復，可以使用了\u{1e}" +
+"Google 仍表示額度已用完\u{1e}" +
 "執行\u{1e}" +
 "已儲存\u{1e}" +
 "已儲存，正在檢查\u{1e}" +

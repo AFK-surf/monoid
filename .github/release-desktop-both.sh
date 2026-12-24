@@ -27,11 +27,22 @@ if [ -z "${STILLFAIL_SKIP_DMG:-}" ] && command -v swift >/dev/null 2>&1 && comma
 fi
 monoid=
 dmg_gate=
+station_tar_dir=
 if [ "${MONOID_CI:-}" = on ]; then
+  # Pre-verify the shared station.tar read-only once before forking so neither brand unpacks and verifies it twice.
+  case "${MAC_SIGN_IDENTITY:-}" in
+    "Developer ID Application:"*)
+      if [ -n "${STILLFAIL_MAC_FROM:-}" ] && [ -f "$STILLFAIL_MAC_FROM/Contents/Resources/station/station.tar" ]; then
+        station_tar_dir=$(mktemp -d "$tmp/station-tar-sha.XXXXXX") || exit $?
+        export SF_STATION_TAR_VERIFIED_SHA_FILE="$station_tar_dir/sha256"
+        bash pion/app/scripts/mac-sign-station-tar.sh --check-only "$STILLFAIL_MAC_FROM/Contents/Resources/station/station.tar" || true
+      fi
+      ;;
+  esac
   # Keep a read-write fd open on the gate FIFO so monoid never observes premature EOF before still.fail finishes.
   dmg_gate=$tmp/stillfail-dmg-done.fifo
   rm -f "$dmg_gate"
-  mkfifo "$dmg_gate" || exit $?
+  mkfifo "$dmg_gate" || { [ -z "$station_tar_dir" ] || rm -rf "$station_tar_dir"; exit 1; }
   exec 8<>"$dmg_gate"
   (
     exec 8>&-
@@ -131,5 +142,6 @@ if [ -n "$monoid" ]; then
     exec 8>&-
   fi
   rm -f "$ended" "$dmg_gate"
+  [ -z "$station_tar_dir" ] || rm -rf "$station_tar_dir"
 fi
 exit "$status"

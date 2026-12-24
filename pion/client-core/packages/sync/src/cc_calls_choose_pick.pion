@@ -1113,7 +1113,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       Err(e) => err(e)
     }
     "pick.like" =>
-    match self.choose_like(station, field("model"), present::cj_true(params, "liked"), combo=if present::cj_true(params, "combo") { Some(params) } else { None }) {
+    match self.choose_like(station, field("model"), present::cj_true(params, "liked"), combo=if present::cj_true(params, "combo") { Some(params) } else { None }, of_name=field("of")) {
       Ok(_) => ok(base_codec::Json::Null)
       Err(e) => err(e)
     }
@@ -1123,7 +1123,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         self.choose_unforget(station, gone)
         ok(base_codec::Json::Null)
       }
-      _ => match self.choose_forget(station, params) { Ok(said) => ok(said); Err(e) => err(e) }
+      _ => match self.choose_forget(station, params, of_name=field("of")) { Ok(said) => ok(said); Err(e) => err(e) }
     }
     "pick.repick" => {
       let (op_params, was, names) = match self.choose_repick(station, field("of")) {

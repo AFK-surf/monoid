@@ -1,7 +1,9 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
@@ -229,12 +231,16 @@ pub fn scheduling_offered(stations : Array[codec::Json]) -> Bool {
 
 ///|
 /// A connect of the workspace by its id, by its name as its list has it (`connects`), else the id as said.
-fn sched_connect_name(core : settings::Core, here : settings::Here, id : String) -> String {
-  let listed = settings::items((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("mine", codec::Json::False)])).get().value, "items")
-  match collections::arr_search_by(listed, fn(c) { settings::text(settings::field(Some(c), "connect"), "id") == id }) {
-    Some(i) => {
-      let name = settings::text(settings::field(Some(listed[i]), "connect"), "name")
-      if name != "" { name } else { id }
+fn sched_connect_name_of(cv : Option[core_bus::TypedConnectsView], id : String) -> String {
+  match cv {
+    Some(view) => {
+      for row in view.items {
+        match row.connect {
+          Some(c) if c.id == id => return if c.name != "" { c.name } else { id }
+          _ => ()
+        }
+      }
+      id
     }
     Option::None => id
   }
@@ -256,8 +262,8 @@ fn sched_account_name(core : settings::Core, here : settings::Here, id : String)
 
 ///|
 /// A rule's condition's value as a person knows it: a connect by its name, else as written.
-fn sched_value_named(core : settings::Core, here : settings::Here) -> (String, String) -> String {
-  fn(key, v) { if key == "connectId" { sched_connect_name(core, here, v) } else { v } }
+fn sched_value_named_of(connects : () -> Option[core_bus::TypedConnectsView]) -> (String, String) -> String {
+  fn(key, v) { if key == "connectId" { sched_connect_name_of(connects(), v) } else { v } }
 }
 
 ///|
@@ -308,11 +314,11 @@ fn sched_scene_request(policy : Option[codec::Json], kind : String, scene : Stri
 ///|
 /// The scenes a check can be tried as, in `sec` over the chart: a row of capsules, the one tried lit; pressed, it is
 /// tried (asked again as that request). The plain one alone (no rule asks more of the kind): no row, nothing to pick.
-fn sched_scenes_node(sec : view::View, core : settings::Core, here : () -> settings::Here, policy : () -> Option[codec::Json]) -> Unit {
+fn sched_scenes_node(sec : view::View, connects : () -> Option[core_bus::TypedConnectsView], policy : () -> Option[codec::Json]) -> Unit {
   sec.show(fn() { sched_scenes(policy(), sched.v.kind.get(), fn(_, v) { v }).length() > 1 }, fn(row) {
     sf::style_node(row, fn() { sc_scenes() }, loc="src/sfpages/scheduling_page.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
-    row.each(fn() { sched_scenes(policy(), sched.v.kind.get(), sched_value_named(core, here())) }, fn(x) { x.0 + "#" + x.1 }, at_once=true, fn(slot, x) {
+    row.each(fn() { sched_scenes(policy(), sched.v.kind.get(), sched_value_named_of(connects)) }, fn(x) { x.0 + "#" + x.1 }, at_once=true, fn(slot, x) {
       sf::filter_toggle_chip_node(slot, fn() { x.get().1 }, fn() { sched.v.scene.get() == x.get().0 }, fn() { sched.v.scene.set(x.untracked().0) }, max_w=200.0, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/scheduling_page.pion@stillfail")
   }, loc="src/sfpages/scheduling_page.pion@stillfail")
@@ -394,6 +400,10 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
     opened.v = up.untracked().length() > 0
   })
   let read = fn() { sched_of(here().workspace) }
+  let connects_now = signals::computed(fn(_) {
+    sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here().workspace)), ("mine", codec::Json::False)])).get().value)
+  }, same=sfbase::opt_connects_same, loc="src/sfpages/scheduling_page.pion@stillfail")
+  let connects = fn() { connects_now.get() }
   let mode = fn() { sched_mode(read()) }
   let policy = fn() { sched_shown_policy(read()) }
   let stats = fn() { settings::field(read(), "shadowStats") }
@@ -487,8 +497,8 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
         }, loc="src/sfpages/scheduling_page.pion@stillfail")
         |> ignore
       }, fn(sec) {
-        sched_scenes_node(sec, core, here, policy)
-        sched_chart_node(sec, core, here, policy, got)
+        sched_scenes_node(sec, connects, policy)
+        sched_chart_node(sec, core, here, connects, policy, got)
         sec.show(fn() { order() != "" }, fn(o) {
           sf::style_node(o, fn() { sc_order_note() }, loc="src/sfpages/scheduling_page.pion@stillfail")
           sf::words_node(o, order, fn() { sc_from }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore

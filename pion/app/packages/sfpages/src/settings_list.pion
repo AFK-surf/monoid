@@ -84,7 +84,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     Some(codec::Json::Array(a)) => Some(a)
     _ => Option::None
   }
-  let connects = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value
+  let connects = sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value)
   let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let vaults = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let profiles = (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
@@ -186,10 +186,17 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   let short = sfbase::count(profiles, "attention")
   let mut failing = 0
-  for x in settings::items(connects, "items") {
-    if settings::text(settings::field(Some(x), "connect"), "presence") == "error" {
-      failing += 1
+  let mut connects_count = 0
+  match connects {
+    Some(cv) => {
+      connects_count = cv.items.length()
+      for x in cv.items {
+        if x.connect is Some(c) && c.presence == "error" {
+          failing += 1
+        }
+      }
     }
+    Option::None => ()
   }
   parts.push(SettingsPart::{
     key: "run",
@@ -202,7 +209,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     } else if failing > 0 {
       sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
     } else {
-      sf::t("android-settings.count", args=[("n", settings::items(connects, "items").length().to_string())])
+      sf::t("android-settings.count", args=[("n", connects_count.to_string())])
     }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
       ""
     } else if short > 0 {
@@ -662,15 +669,17 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "connects" => {
       // (the workspace's connects by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
-      let connects = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value
-      for x in settings::items(connects, "items") {
-        let station = settings::text(Some(x), "station")
-        let c = settings::field(Some(x), "connect")
-        let id = settings::text(c, "id")
-        let name = settings::text(c, "name")
-        if station != "" && id != "" && name != "" {
-          a.push(("cn/" + station + "/" + id, name, .Connect(station, id), settings::text(c, "kind") + " 连接 机器人 connect bot"))
+      match sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value) {
+        Some(cv) => {
+          for x in cv.items {
+            if x.connect is Some(c) {
+              if x.station != "" && c.id != "" && c.name != "" {
+                a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
+              }
+            }
+          }
         }
+        Option::None => ()
       }
       a.push(("add", sf::t("android-settings.flow.title"), .Connects(""), "添加连接 接入 Slack 飞书 Feishu Lark Comma 机器人 add connect bot"))
       a

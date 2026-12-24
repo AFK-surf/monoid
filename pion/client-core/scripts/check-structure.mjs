@@ -352,8 +352,8 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 const R22_UNTYPED_TOPICS = new Set([
   "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
-  "chatRows", "chatSubchats", "chatWatch", "composer", "connect",
-  "connectFlow", "connection", "connects", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
+  "chatRows", "chatSubchats", "chatWatch", "composer",
+  "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
   "driveTransfers", "filePeek", "filesTabs", "fleet", "folder", "folders", "fonts", "host", "hub",
   "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",

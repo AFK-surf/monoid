@@ -27,6 +27,10 @@ enum ProfileWork {
   QuotaAny(String,String,Int64,Int64)
   // Redeem one rate-limit reset (`POST /profiles/:id/reset-quota`): id, profile JSON, idempotency key, kind.
   ResetQuota(String,String,String,String)
+  // A Gemini Team account's limit tried by a real request (team_try.pion): id, home, each (model group, model of it).
+  TeamTry(String,String,ImmArray[(String,String)])
+  // The same asked of borrowed profile `id`'s host.
+  TeamTryHost(String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
   Probe(String,String,String,String,Int64)
   // Host self-verification probe for an outside account-pool borrower's `restricted` report:
@@ -104,6 +108,10 @@ pub enum ProfileDone {
   QuotaChecked(Int64,String,String,Int64,Int64)
   // Rate-limit reset result: ask, id, key, status, body JSON, fresh quota JSON, notify_share.
   QuotaResetDone(Int64,String,String,Int,String,String,Bool)
+  // What each model group's try said (group, "ok" | "refused" | "failed", words) and when the tries began: id first.
+  TeamTried(String,ImmArray[(String,String,String)],Int64)
+  // The host's answer to it (JSON text), or why there is none.
+  TeamTriedThere(String,Result[String,String])
   // Profile `id`'s probe of its login's generation: what it told (its `rate_limit_info` JSON text, "" none) and how
   // it ended ("told", "restricted", "silent", "timeout", "failed").
   Probed(Int64,String,String,String,String,Int64)
@@ -254,6 +262,11 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       let (st,body_j,quota_j,notify) = run_quota_reset(w,self.stop,self.data,self.share,prof,key,kind)
       self.told(QuotaResetDone(self.ask,id,key,st,body_j,quota_j,notify))
     }
+    TeamTry(id,home,groups) => {
+      let (said,began) = team_try_run(w,self.stop,self.data,id,home,groups)
+      self.told(TeamTried(id,said,began))
+    }
+    TeamTryHost(id) => self.told(TeamTriedThere(id,team_try_there(self.share,id)))
     Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token,data=self.data,profile_id=id) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))

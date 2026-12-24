@@ -6054,6 +6054,11 @@ let triple_no_kind : String = "\u{1}"
 // origin: model_triple.mbt:3669:1:30:30
 let triple_flat_most : Int = 12
 
+///|
+/// A sheet's row's star, and how wide its press is.
+let triple_star_glyph : Double = 14.0
+let triple_star_reach : Double = 44.0
+
 // origin: model_triple.mbt:3673:1:34:34
 let triple_sheet_rows : Double = 11.5
 
@@ -8413,7 +8418,7 @@ fn full_tools_box() -> ui::Style {
 
 // origin: screen_styles.mbt:149:1:28:28
 fn rail_box() -> ui::Style {
-  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full, py=.S2, gap=.S1, align=.ACenter) })
+  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full, py=.S2_5, gap=.S1, align=.ACenter) })
 }
 
 // origin: screen_styles.mbt:154:1:36:36

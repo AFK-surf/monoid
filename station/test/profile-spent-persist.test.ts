@@ -9,6 +9,7 @@ import {
   SPENT_BACKOFF_MAX_MS,
   SPENT_FOR_MS,
   SPENT_STRIKE_DECAY_MS,
+  TEAM_TRY_MS,
   isAdminLimitMessage,
   isMonthlyLimitMessage,
   spentCooldownMs,
@@ -308,7 +309,7 @@ test("deleting a profile drops its account's cooldown only when no profile left 
   }
 });
 
-test("an administrator-managed plan's limit outlasts quota reads with room, backs off across a restart, and a personal plan's does not", async () => {
+test("an administrator-managed plan's limit outlasts quota reads with room, is tried again every 15 minutes across a restart, and a personal plan's does not", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-profile-spent-admin-"));
   const dbPath = join(dir, "stillfail.db");
   const time = testClock();
@@ -354,16 +355,15 @@ test("an administrator-managed plan's limit outlasts quota reads with room, back
       const pool = poolOf(store2);
       await time.adjust(60_000);
       assert.equal(can(pool, "team"), false, "still passed over after a restart");
-      // (tried again once its cooldown is over, another limit's words keep it a Team plan's, but wait one hour and count no
-      // strike: they may be a short rate limit's)
-      for (const [strikes, hours, words] of [[2, 2, TEAM], [2, 1, "Resource has been exhausted (e.g. check quota)."], [3, 4, TEAM]] as const) {
+      // (tried again every TEAM_TRY_MS, however often it refuses and in whatever words)
+      for (const words of [TEAM, "Resource has been exhausted (e.g. check quota).", TEAM]) {
         await time.adjust(rowOf(store2).untilAt - now() + 1_000);
         assert.equal(can(pool, "team"), true, "tried once its cooldown is over");
         pool.markExternalSpent("team", "gemini-4-hydrogen", words);
         const row = rowOf(store2);
         assert.equal(row.admin, true);
-        assert.equal(row.strikes, strikes);
-        assert.equal(row.untilAt - row.spentAt, hours * SPENT_FOR_MS);
+        assert.equal(row.strikes, 1);
+        assert.equal(row.untilAt - row.spentAt, TEAM_TRY_MS);
       }
       pool.resetAllowance("team");
       assert.equal(can(pool, "team"), true, "an explicit reset clears it");

@@ -540,6 +540,27 @@ test "a Google subscription's page has the switch for filling in its quota from 
 }
 
 ///|
+test "a Gemini Team account Google refuses has 立即重试 under its dials: when it is tried next, gone once well; no other account has it, nor one turned off" {
+  let said = fn(t : ui::Tester) { collections::arr_map(t.words(), fn(w) { w.0 }).join("") }
+  for platform in [0, 1, 2] {
+    let w = if platform == 0 { 1100.0 } else { 390.0 }
+    let t = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit", w=w, h=1600.0, platform=platform)
+    if !(said(t).contains("Google 说额度已用完，12 分钟后有会话需要时自动再试")) { panic("the next try's time, platform \{platform}: " + said(t)) }
+    if t.squeeze_faults() != [] || t.words_over_now() != [] { panic("the row's words do not fit, platform \{platform}") }
+    t.tap_text("立即重试")
+    t.run_for(ui::move_most_ms)
+    if !(said(t).contains("额度已恢复，可以使用了")) { panic("what the try came to is said, platform \{platform}: " + said(t)) }
+    if t.find("立即重试") is Some(_) { panic("well again, it has no try to offer, platform \{platform}") }
+  }
+  let due = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit-due", h=1600.0)
+  if !(said(due).contains("Google 说额度已用完，有会话需要时自动再试")) { panic("a try that is due: " + said(due)) }
+  let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-team-limit-off", h=1600.0)
+  if off.find("立即重试") is Some(_) { panic("one its person turned off is not tried") }
+  let other = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
+  if other.find("立即重试") is Some(_) { panic("an account that is not refused has no try") }
+}
+
+///|
 test "Google subscription tiers appear beside the account names with four quota windows" {
   for w in [360.0, 1280.0] {
     let list = settings_tester("profiles:ws1/st1", shows="settings-profiles-google", w=w, h=1300.0)

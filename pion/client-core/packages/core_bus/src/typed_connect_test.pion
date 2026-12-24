@@ -1,0 +1,134 @@
+import "base_codec"
+
+fn tcn_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad connect test json")
+  }
+}
+
+fn tc_sample_connect_json() -> String {
+  "{\"id\":\"k1\",\"name\":\"Bot One\",\"team\":\"Team A\",\"botImage\":\"https://example.com/b.png\",\"enabled\":true,\"kind\":\"feishu\",\"mode\":\"multi-session\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"profile\":\"p1\",\"profiles\":[\"p1\",\"p2\"]},\"workerBindOn\":false,\"slack\":{\"appToken\":\"xapp-***\",\"botToken\":\"xoxb-***\"},\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"\",\"domain\":\"lark\",\"threads\":true,\"directThreads\":false,\"console\":\"https://open.larksuite.com/app/cli_1\"},\"weixin\":{\"botId\":\"wx1\",\"baseUrl\":\"https://wx.example\",\"botName\":\"WX\",\"userId\":\"u1\",\"hasToken\":true},\"telegram\":{\"botId\":\"tg1\",\"username\":\"my_bot\",\"botName\":\"My Bot\",\"hasToken\":true,\"link\":\"https://t.me/my_bot\",\"users\":[{\"id\":\"42\",\"name\":\"Alice\",\"by\":\"bob\"}]},\"group\":{\"server\":\"https://grp.example\",\"relays\":[\"r1\"],\"botName\":\"G\",\"memberId\":\"m1\",\"device\":\"d1\",\"joining\":true},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U1\",\"lastError\":\"old\",\"workspace\":{\"team\":\"T\",\"teamId\":\"T1\",\"url\":\"https://t.slack.com\",\"botUserId\":\"U1\",\"botName\":\"B\",\"botImage\":\"img\"},\"error\":\"err\"},\"createdBy\":{\"id\":\"o1\",\"name\":\"Owner\",\"shown\":{\"name\":\"Owner\",\"display\":\"You\",\"picture\":\"pic\",\"mine\":true}},\"sessions\":3,\"session\":\"s1\",\"startsOn\":\"st2\",\"startsOnStations\":[\"st1\",\"st2\"],\"startsOnAuto\":true,\"moves\":false,\"hubTransferPending\":true,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeWords\":{\"multi\":{\"label\":\"M\",\"description\":\"MD\"},\"threads\":{\"label\":\"T\",\"description\":\"TD\"},\"single\":{\"label\":\"S\",\"description\":\"SD\"},\"mentionOn\":\"On\",\"mentionOff\":\"Off\"},\"modeLabel\":\"T\",\"modeSentence\":\"TD\",\"placeText\":\"Lark\"}"
+}
+
+fn tc_sample_connects_json() -> String {
+  "{\"me\":{\"id\":\"a@example.com\",\"email\":\"a@example.com\"},\"items\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"connect\":" +
+  tc_sample_connect_json() +
+  ",\"hubHosted\":false,\"offline\":false}],\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"wait\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"st2\",\"text\":\"St2 down\",\"message\":\"timeout\"}],\"empty\":false},\"slackApps\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"app\":{\"appId\":\"A1\",\"name\":\"App\",\"teamId\":\"T1\",\"team\":\"Team\",\"created\":1700,\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"install\":\"inst\",\"state\":\"wait\",\"installed\":false,\"installedTeam\":\"T2\"}}],\"noProfile\":false,\"stationPlatforms\":{\"ws1/st1\":[\"slack\",\"feishu\",\"telegram\"],\"ws1/st2\":[]}}"
+}
+
+fn tc_sample_connect_view_json() -> String {
+  let sess = "{\"key\":\"s1\",\"conv\":\"c1\",\"connect\":\"k1\",\"scope\":\"ws1\",\"title\":\"Hi\",\"createdBy\":\"u1\",\"creator\":{\"id\":\"u1\",\"name\":\"Alice\",\"email\":\"a@example.com\",\"via\":\"slack\",\"picture\":\"p\",\"shown\":{\"name\":\"Alice\",\"display\":\"Alice\",\"picture\":\"p\",\"mine\":false}},\"runtime\":\"claude\",\"profile\":\"p1\",\"profilePinned\":true,\"profiles\":[\"p1\"],\"model\":\"opus\",\"effort\":\"high\",\"fast\":true,\"tui\":false,\"speed\":\"fast\",\"afresh\":false,\"context\":12000,\"workspace\":\"ws1\",\"running\":true,\"createdAt\":100,\"lastActiveAt\":200,\"process\":\"working\",\"pending\":2,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"reply\",\"ending\":\"done\",\"need\":\"n\",\"about\":{\"thread\":5,\"seq\":9,\"ts\":\"123\"},\"detail\":\"d\"},\"statusText\":\"Working\",\"statusLead\":\"wait\",\"statusRest\":\"rest\",\"tone\":\"green\",\"mark\":\"run\",\"badgeText\":\"Run\",\"titleText\":\"Hi\",\"agentText\":\"Claude\",\"modelName\":\"Opus\",\"modelShort\":\"O\",\"maker\":{\"id\":\"anthropic\"},\"runtimeText\":\"Claude\",\"processText\":\"Run\",\"efforts\":[\"low\",\"high\"],\"canCompact\":true,\"canClear\":true,\"canAfresh\":false,\"compactions\":1,\"time\":{\"lastActiveAt\":{\"at\":123.5,\"ago\":\"1m\",\"full\":\"full\",\"until\":\"u\",\"past\":true}},\"chat\":7,\"description\":\"desc\",\"current\":true,\"watch\":{\"names\":[\"Alice\"],\"since\":10,\"at\":20}}"
+  "{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"connect\":" +
+  tc_sample_connect_json() +
+  ",\"hubHosted\":false,\"leaseHeld\":true,\"revision\":5,\"fingerprint\":\"fp\",\"allowlist\":[\"st1\"],\"autoStation\":true,\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"hubCanResume\":false,\"offline\":false,\"origin\":\"st1\",\"directoryId\":\"dir1\",\"epoch\":9,\"canTakeover\":false,\"targets\":[{\"station\":\"st2\",\"stationName\":\"Box\"}],\"runtimeChanges\":true,\"telegramPairing\":{\"connect\":\"k1\",\"code\":\"ABCD\",\"link\":\"https://t.me/b?start=ABCD\",\"expiresAt\":999},\"telegramPairingQr\":{\"size\":2,\"rows\":[\"10\",\"01\"]},\"auto\":{\"models\":[{\"id\":\"m1\",\"name\":\"M1\"}],\"run\":{\"decisionModel\":\"m1\",\"decisionName\":\"M1\",\"tiers\":{\"high\":\"Claude · Opus\",\"low\":\"Claude · Haiku\"}},\"worker\":{\"decisionModel\":\"m1\",\"decisionName\":\"M1\"}},\"defaultVisibility\":\"show\",\"sessions\":[" +
+  sess +
+  "],\"bound\":" +
+  sess +
+  ",\"running\":1,\"changes\":[{\"mode\":\"single-session\",\"requireMention\":true,\"threads\":false,\"changed\":true,\"effects\":[\"e1\"],\"action\":\"Switch\"}]}"
+}
+
+test "typed connects parses full schema, preserves tri-state bools, and strips heavy keys from head" {
+  let v = typed_connects_from_base(tcn_parse(tc_sample_connects_json()))
+  if v.hub_connectors_available != Some(true) || v.hub_can_manage != Some(true) || v.no_profile {
+    panic("scalar flags")
+  }
+  if v.me is None || v.wait is None || v.items.length() != 1 || v.slack_apps.length() != 1 {
+    panic("top collections")
+  }
+  guard v.items[0].connect is Some(c) else { panic("missing connect") }
+  if c.worker_bind_on != Some(false) || c.feishu is None || c.sessions != 3L || c.place_text != "Lark" {
+    panic("connect fields")
+  }
+  guard c.feishu is Some(fe) else { panic("feishu") }
+  if fe.threads != Some(true) || fe.direct_threads != Some(false) { panic("feishu tri-state") }
+  guard v.station_platforms is Some(sp) else { panic("stationPlatforms") }
+  if sp.length() != 2 || sp[0].platforms.length() != 3 || sp[1].platforms.length() != 0 {
+    panic("stationPlatforms entries")
+  }
+  let want_head = tcn_parse("{\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"noProfile\":false}")
+  if !bus_json_equal(v.head, from_base(want_head)) { panic("connects head not stripped") }
+}
+
+test "typed connect parses full schema and strips heavy keys from head" {
+  let v = typed_connect_from_base(tcn_parse(tc_sample_connect_view_json()))
+  if v.station != "ws1/st1" || v.station_name != "Mac" || v.revision != Some(5L) || v.epoch != Some(9L) || v.running != 1L || !v.runtime_changes || v.default_visibility != Some("show") {
+    panic("scalar fields")
+  }
+  guard v.connect is Some(c) && v.auto is Some(a) && v.telegram_pairing is Some(p) && v.telegram_pairing_qr is Some(q) && v.bound is Some(b) else {
+    panic("missing nested objects")
+  }
+  if c.id != "k1" || a.models.length() != 1 || a.run is None || a.worker is None || p.code != "ABCD" || q.size != 2 || q.rows[1] != "01" {
+    panic("nested object values")
+  }
+  if v.sessions.length() != 1 || v.sessions[0].time.length() != 1 || v.sessions[0].time[0].stamp.at != 123.5 || b.key != "s1" || v.changes.length() != 1 {
+    panic("sessions/bound/changes")
+  }
+  guard v.sessions[0].last_turn is Some(lt) && lt.about is Some(ab) else { panic("lastTurn") }
+  if ab.thread != 5L || ab.seq != 9L || ab.ts != "123" { panic("turn about") }
+  let want_head = tcn_parse("{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"hubHosted\":false,\"leaseHeld\":true,\"revision\":5,\"fingerprint\":\"fp\",\"autoStation\":true,\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"hubCanResume\":false,\"offline\":false,\"origin\":\"st1\",\"directoryId\":\"dir1\",\"epoch\":9,\"canTakeover\":false,\"runtimeChanges\":true,\"defaultVisibility\":\"show\",\"running\":1}")
+  if !bus_json_equal(v.head, from_base(want_head)) { panic("connect head not stripped") }
+}
+
+test "typed connects and connect detect empty defaults, null, tri-state, single-field edits, and edge numerics" {
+  let empty_cs = typed_connects_from_base(tcn_parse("{}"))
+  let null_cs = typed_connects_from_base(base_codec::Json::Null)
+  if empty_cs.me is Some(_) || empty_cs.items.length() != 0 || empty_cs.station_platforms is Some(_) || null_cs.head != BusJson::Null {
+    panic("empty/null connects")
+  }
+  let empty_c = typed_connect_from_base(tcn_parse("{}"))
+  let null_c = typed_connect_from_base(base_codec::Json::Null)
+  if empty_c.connect is Some(_) || empty_c.sessions.length() != 0 || empty_c.bound is Some(_) || null_c.head != BusJson::Null {
+    panic("empty/null connect")
+  }
+  let a = typed_connect_from_base(tcn_parse(tc_sample_connect_view_json()))
+  let b = typed_connect_from_base(tcn_parse(tc_sample_connect_view_json()))
+  if !typed_connect_same(a, b) || !typed_view_same(TypedView::Connect(a), TypedView::Connect(b)) {
+    panic("identical connect views must be equal")
+  }
+  if typed_view_same(TypedView::Connect(a), TypedView::Connects(typed_connects_from_base(tcn_parse("{}")))) {
+    panic("distinct TypedView variants must differ")
+  }
+  // Mutate single field (tri-state workerBindOn false -> omitted/None)
+  let cs_a = typed_connects_from_base(tcn_parse(tc_sample_connects_json()))
+  let cs_b = typed_connects_from_base(tcn_parse(tc_sample_connects_json().replace("\"workerBindOn\":false,", "")))
+  if typed_connects_same(cs_a, cs_b) || !typed_view_same(TypedView::Connects(cs_a), TypedView::Connects(cs_a)) {
+    panic("workerBindOn tri-state None vs Some(false) must differ")
+  }
+  // Edge numerics: NaN, -0.0, Inf
+  let edge1 = base_codec::Json::Obj([
+    ("sessions", base_codec::Json::Arr([
+      base_codec::Json::Obj([
+        ("key", base_codec::Json::Str("s")),
+        ("context", base_codec::Json::Num(0.0 / 0.0, "nan")),
+        ("createdAt", base_codec::Json::Num(1.0 / 0.0, "inf")),
+        ("time", base_codec::Json::Obj([
+          ("t", base_codec::Json::Obj([("at", base_codec::Json::Num(-0.0, "-0.0"))])),
+        ])),
+      ]),
+    ])),
+    ("running", base_codec::Json::Num(-1.0 / 0.0, "ninf")),
+  ])
+  let edge2 = base_codec::Json::Obj([
+    ("sessions", base_codec::Json::Arr([
+      base_codec::Json::Obj([
+        ("key", base_codec::Json::Str("s")),
+        ("time", base_codec::Json::Obj([
+          ("t", base_codec::Json::Obj([("at", base_codec::Json::Num(0.0, "0"))])),
+        ])),
+      ]),
+    ])),
+    ("running", base_codec::Json::Num(0.0, "0")),
+  ])
+  let e1 = typed_connect_from_base(edge1)
+  let e2 = typed_connect_from_base(edge2)
+  if e1.running != 0L || e1.sessions[0].context is Some(_) || e1.sessions[0].created_at is Some(_) {
+    panic("non-finite ints must become 0/None")
+  }
+  if 1.0 / e1.sessions[0].time[0].stamp.at < 0.0 {
+    panic("-0.0 must normalize to +0.0")
+  }
+  if !tc_stamp_same(e1.sessions[0].time[0].stamp, e2.sessions[0].time[0].stamp) {
+    panic("normalized -0.0 must match 0.0")
+  }
+}

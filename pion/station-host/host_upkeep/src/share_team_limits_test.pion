@@ -1,0 +1,88 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// A Gemini Team account's limit between the station that lends it and those it is lent to (share_team_limits.pion).
+
+let TLT_KEY : String = "team\u{0}gemini"
+
+fn tlt_mark(at : Int64) -> Option[TeamMark] { Some(TeamMark::{ at, until: at + TEAM_TRY_MS, peer: "" }) }
+
+fn tlt_json(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn tlt_left(said : base_codec::Json) -> String { base_codec::json_stringify(jget(said, "limits")) }
+
+test "team limit: over, it is one station's to try, and a refusal or a turn that came through reaches every station" (w : World) {
+  station_sys::set_world(w)
+  let root = wqu_tmp_dir("team-limits")
+  let config = "{\"profiles\":[{\"id\":\"team\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\"}},{\"id\":\"own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-2\"}}]}"
+  if !station_sys::write_file_atomic(root + "/config.json", config.to_bytes()) { panic("config") }
+  let (s0, _) = ss_make_sharing()
+  let s = Sharing::{ ..s0, data: root }
+  for id in ["sh-1", "sh-2"] { s.state.hosted.set(id, [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))]) }
+  let team = tlt_json("{\"id\":\"team\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")
+  let own = tlt_json("{\"id\":\"own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  let claim = fn(at : Int64, peer : String, session : String, group : String) -> base_codec::Json {
+    let req = tlt_json("{\"session\":\"" + session + "\"" + (if group != "" { ",\"group\":\"" + group + "\"" } else { "" }) + "}")
+    match s.handle_slot_claim(at, peer, "sh-1", team, req) { Ok(v) => s.team_answered(at, peer, "sh-1", team, req, v); Err(e) => panic(e) }
+  }
+  let t0 = 1000000L
+  // No mark: an answer is what it was before there were any.
+  if tlt_left(claim(t0, "peer-a", "s0", "")) != "null" { panic("no limits said") }
+  s.slots.team.set(TLT_KEY, tlt_mark(t0))
+  let every = TEAM_TRY_MS
+  if tlt_left(claim(t0 + 1000L, "peer-a", "s1", "")) != "[{\"group\":\"gemini\",\"leftMs\":" + (every - 1000L).to_string() + "}]" { panic("how long is left") }
+  // Another account's answers say nothing of it.
+  let r = tlt_json("{\"session\":\"s9\"}")
+  match s.handle_slot_claim(t0, "peer-a", "sh-2", own, r) { Ok(v) => if tlt_left(s.team_answered(t0, "peer-a", "sh-2", own, r, v)) != "null" { panic("another account") }; Err(e) => panic(e) }
+
+  let due = t0 + every + 1L
+  if tlt_left(claim(due, "peer-a", "s2", "gemini")) != "[{\"group\":\"gemini\",\"leftMs\":0}]" { panic("peer-a tries it") }
+  // A turn of the lending station's own that begins now does not take the try from it.
+  if s.slots.team.begins(TLT_KEY, due + 10L) is Some(_) { panic("peer-a has the try") }
+  match s.slots.team.get(TLT_KEY) { Some(m) if m.peer == "peer-a" && m.until == due + every => (); _ => panic("peer-a's mark stands") }
+  let mine = TeamLimits::new()
+  mine.set(TLT_KEY, tlt_mark(t0))
+  if mine.begins(TLT_KEY, due) is None || mine.begins(TLT_KEY, due) is Some(_) { panic("one turn of its own") }
+  let b = tlt_left(claim(due + 1000L, "peer-b", "s3", "gemini"))
+  if b != "[{\"group\":\"gemini\",\"leftMs\":" + (every - 1000L).to_string() + "}]" { panic("peer-b waits: " + b) }
+  if s.slots.team.take_heard().length() != 1 { panic("this station's sessions are told") }
+
+  // peer-b takes over what it was told, once; its own turn's end is said by it, and ends the limit everywhere.
+  let there = TeamLimits::new()
+  if !there.hears(["team"], tlt_json(b), due + 1000L) || there.hears(["team"], tlt_json(b), due + 1100L) { panic("once") }
+  match there.get(TLT_KEY) { Some(m) if m.until == due + every => (); _ => panic("until when") }
+  if there.hears(["team"], base_codec::json_null(), due) { panic("a station from before says nothing") }
+  // A word on a turn begun before the refusal ends nothing; one refused puts it off for everyone.
+  let told = fn(at : Int64, said : String, ran : Int64) -> Unit { let _ = s.team_told(at, team, tlt_json("{\"group\":\"gemini\",\"said\":\"" + said + "\",\"ranMs\":" + ran.to_string() + "}")) }
+  told(due + 5000L, "refused", 0L)
+  if tlt_left(claim(due + 5000L, "peer-a", "s2", "gemini")) != "[{\"group\":\"gemini\",\"leftMs\":" + every.to_string() + "}]" { panic("refused again") }
+  told(due + 6000L, "ok", 60000L)
+  if s.slots.team.get(TLT_KEY) is None { panic("an older turn") }
+  told(due + 9000L, "ok", 1000L)
+  if s.slots.team.get(TLT_KEY) is Some(_) { panic("well again") }
+  let well = tlt_left(claim(due + 9000L, "peer-b", "s3", "gemini"))
+  if well != "[]" || !there.hears(["team"], tlt_json(well), due + 9000L) || there.get(TLT_KEY) is Some(_) { panic("peer-b hears it: " + well) }
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "team limit: every borrower is told as it changes, and nothing of an account without one" (w : World) {
+  station_sys::set_world(w)
+  let s = ss_host_one("team-push", "")
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  let _ = s.handle_slot_claim(100L, "peer-a", "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str("s1"))]))
+  s.asks.clear()
+  s.local_active_changed(200L)
+  if ss_pushed(s, "sh-1", "peer-a").length() != 0 { panic("nothing changed") }
+  s.slots.team.set("max\u{0}gemini", Some(TeamMark::{ at: 200L, until: 900L, peer: "" }))
+  s.local_active_changed(300L)
+  let said = ss_pushed(s, "sh-1", "peer-a")
+  if said.length() != 1 || !said[0].ends_with("|gemini@900") { panic("told: " + said.join(" ")) }
+  s.asks.clear()
+  s.local_active_changed(400L)
+  if ss_pushed(s, "sh-1", "peer-a").length() != 0 { panic("told once") }
+  s.slots.team.set("max\u{0}gemini", None)
+  s.local_active_changed(500L)
+  if ss_pushed(s, "sh-1", "peer-a").length() != 1 { panic("well again") }
+  let _ = wqu_run_sync("/bin/rm", ["-rf", s.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}

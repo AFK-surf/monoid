@@ -448,7 +448,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   p.serve(["task."], base_codec::json_null(), queue, 0L, [], "", None)
   // Fill task. queue to capacity so the next dispatch hits DispatchPeer::Busy.
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "fill queue")
   }
   let busy_work = HubPeerWork::{ id: "ask-busy", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
@@ -476,7 +476,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   let ev_queue = PeerQueue::new()
   p.serve(["connect.event"], base_codec::json_null(), ev_queue, 0L, [], "", None)
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill ev queue")
   }
   let frame = decoded("{\"workspace\":\"w1\",\"from\":\"hub\",\"seq\":1,\"msgId\":\"ev-busy\",\"request\":{\"type\":\"connect.event\"}}")

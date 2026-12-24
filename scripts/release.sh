@@ -325,8 +325,13 @@ for platform in $platforms; do
       app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
       # Verify the signed DMG below, once, after notarization.
       skip_pre_verify=0
+      dmg_staple_state=
+      if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
+        dmg_staple_state="$out/dmg-staple-state"
+        rm -f "$dmg_staple_state"
+      fi
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || skip_pre_verify=1
-      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_DEFER_APP_SPCTL=$skip_pre_verify STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
+      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_DEFER_APP_SPCTL=$skip_pre_verify STILLFAIL_DEFER_DMG_SPCTL=$skip_pre_verify STILLFAIL_STAPLED_MARKER="$dmg_staple_state" STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
         bash "$root/pion/app/scripts/beta.sh" mac
       app_dmg="$out/app/mac/app-$variant.dmg"
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] || { echo "release.sh: missing $app_dmg" >&2; exit 1; }
@@ -389,7 +394,17 @@ for platform in $platforms; do
             dmg_signed=$(codesign -dvv "$app_dmg" 2>&1) || { echo "release.sh: $app_dmg failed codesign -dvv: not released" >&2; exit 1; }
             dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
             [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-            if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
+            need_spctl=
+            if [ -z "${UNSIGNED:-}" ]; then
+              staple_state=
+              [ -z "$dmg_staple_state" ] || [ ! -f "$dmg_staple_state" ] || staple_state=$(cat "$dmg_staple_state")
+              case "$staple_state" in
+                stapled) need_spctl=1 ;;
+                unstapled) ;;
+                *) xcrun stapler validate "$app_dmg" >/dev/null 2>&1 && need_spctl=1 || true ;;
+              esac
+            fi
+            if [ -n "$need_spctl" ]; then
               spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
             fi
           ) || sig_rc=$?
@@ -404,6 +419,7 @@ for platform in $platforms; do
       zip_rc=0 dmg_rc=0
       wait "$zip_pid" || zip_rc=$?
       if [ -n "$dmg_pid" ]; then wait "$dmg_pid" || dmg_rc=$?; fi
+      [ -z "$dmg_staple_state" ] || rm -f "$dmg_staple_state"
       [ "$zip_rc" = 0 ] || exit "$zip_rc"
       [ "$dmg_rc" = 0 ] || exit "$dmg_rc"
       if [ -z "${RELEASE_DIR:-}" ]; then

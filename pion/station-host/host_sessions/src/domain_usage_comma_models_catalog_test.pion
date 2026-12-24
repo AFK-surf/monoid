@@ -62,7 +62,7 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s-gem', 'ember', 'all', 'agy', 'agy', '/w', 's-gem', 0, 0, 'W')", [])?
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s-cc', 'ember', 'all', 'claude', 'cc', '/w', 's-cc', 0, 0, 'W')", [])?
-    let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c1', 's-gem', NULL, NULL, 'p', 'agy', 'agy', 'gemini-4-carbon', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
+    let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c1', 's-gem', NULL, NULL, 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
     let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c2', 's-cc', NULL, NULL, 'p', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
     save_count(t, state, "s-gem", data=root)?
     save_count(t, state, "s-cc", data=root)?
@@ -76,8 +76,8 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "cost") == 0.0, "s-gem cost 0 before catalog")
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "unpricedCalls") == 1.0, "s-gem 1 unpricedCall before catalog")
 
-  // Write catalog naming gemini-4-carbon -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
-  debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"gemini-4-carbon\":{\"name\":\"Gemini 4 Carbon\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
+  // Write catalog naming unpriced-test-model -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
+  debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"unpriced-test-model\":{\"name\":\"Unpriced Test Model\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
   let repriced = reprice_unpriced_sessions(root)
   debug_assert(repriced.length() == 1 && repriced[0] == "s-gem", "only s-gem repriced")
   debug_assert(reprice_unpriced_sessions(root).length() == 0, "no more calls to price")

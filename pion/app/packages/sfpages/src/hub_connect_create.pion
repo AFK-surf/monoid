@@ -16,7 +16,10 @@ import "view"
 // which of them it is and what it asks; added, its page.
 
 fn hub_can_add(core : settings::Core, here : settings::Here) -> Bool {
-  settings::flag(connects_topic_value(core, here), "hubCanManage")
+  match connects_view_now(core, here) {
+    Some(v) => v.hub_can_manage.unwrap_or(false)
+    Option::None => false
+  }
 }
 
 fn hub_input(v : view::View, field : ui::Field, title : String, secret : Bool = false) -> Unit {
@@ -513,7 +516,7 @@ fn hub_run_body(d : HubDraft) -> (view::View, () -> Unit) -> Unit {
     hub_route_node(b, d.core, fn() { d.here }, d.auto, d.route)
     hub_run_model_node(b, d)
     sf::field_node(b, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-      mode_choices_node(m, fn() { hub_mode_words(d.platform) }, fn() { d.mode.get() }, fn(n) { d.mode.set(n) })
+      mode_choices_node(m, fn() { sfbase::mode_words_from_json(hub_mode_words(d.platform)) }, fn() { d.mode.get() }, fn(n) { d.mode.set(n) })
     }, loc="src/sfpages/hub_connect_create.pion@stillfail")
   })
 }
