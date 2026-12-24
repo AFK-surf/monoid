@@ -63,14 +63,36 @@ export function hasWebgpu(
   }
 }
 
-/** Whether `search` explicitly opts into the WebGPU backend: `INVAR_WEB_BACKEND`, else, where an address does not give
- *  it at all, the name it had before (`MBUI_WEB_BACKEND`), kept so a link shared before the rename still asks for what
- *  it did (compatibility with old links, not something Invar's `host.js` is followed in). */
+/** The query parameter Invar's web host (`web/host.js`) reads for an explicit backend, and the name it had before the
+ *  rename, which current Invar no longer reads at all. */
+export const WEB_BACKEND_KEY = "INVAR_WEB_BACKEND";
+export const OLD_WEB_BACKEND_KEY = "MBUI_WEB_BACKEND";
+
+/** `search` with a link from before the rename brought to the name Invar's host reads, or null where it gives no old
+ *  name: the old name's value under the new one where the new one is not given at all (given, even empty, it decides),
+ *  and the old one taken off. The entry (boot-gate.ts) puts this in the address before anything reads it, so the gate
+ *  here and the host Invar loads later read the same parameter: still.fail keeps old links working, not Invar. */
+export function backendSearchRenamed(search: string): string | null {
+  if (!search) return null;
+  try {
+    const q = new URLSearchParams(search);
+    if (!q.has(OLD_WEB_BACKEND_KEY)) return null;
+    const old = q.get(OLD_WEB_BACKEND_KEY) ?? "";
+    q.delete(OLD_WEB_BACKEND_KEY);
+    if (!q.has(WEB_BACKEND_KEY)) q.set(WEB_BACKEND_KEY, old);
+    const s = q.toString();
+    return s ? `?${s}` : "";
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `search` explicitly opts into the WebGPU backend (`INVAR_WEB_BACKEND`, the one parameter Invar's host
+ *  reads; an old link's name is brought to it first, `backendSearchRenamed`). */
 export function wantsWebgpu(search: string): boolean {
   if (!search) return false;
   try {
-    const q = new URLSearchParams(search);
-    const raw = q.get("INVAR_WEB_BACKEND") ?? q.get("MBUI_WEB_BACKEND");
+    const raw = new URLSearchParams(search).get(WEB_BACKEND_KEY);
     return (raw ?? "").trim().toLowerCase() === "webgpu";
   } catch {
     return false;
