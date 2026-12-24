@@ -338,9 +338,10 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         |> ignore
       }, loc="src/sfnoel/recap_overlay.pion@stillfail")
       |> ignore
-      // The scene's Skip stands in that band (the page's `#end` it was ported from): over it, so the band drags around
-      // it and never takes its press.
-      n.show(at_once=true, native_on, fn(top_close) { recap_native_skip_node(top_close, src, sides) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      // Keep the draggable band behind both buttons.
+      if sess.native is Some(nat) {
+        n.show(at_once=true, native_on, fn(top) { recap_native_top_node(top, nat, close_now, sides) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      }
     }, loc="src/sfnoel/recap_overlay.pion@stillfail")
   }
 
