@@ -87,7 +87,7 @@ class CoreReachTest(unittest.TestCase):
                 self.assert_kept()
 
     def test_take_never_fails_the_job(self):
-        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_TOKEN": "token"}
+        env = {"GITHUB_REPOSITORY": REPO, "QUEUE_SHA": SHA, "GITHUB_TOKEN": "token"}
         for how in ({"side_effect": TimeoutError("late")}, {"side_effect": KeyError("digest")}, {"return_value": None}):
             with self.subTest(how), mock.patch.dict(os.environ, env), mock.patch.object(ci_core_reach, "take", **how), \
                     contextlib.redirect_stdout(io.StringIO()):

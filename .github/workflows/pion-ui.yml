@@ -136,6 +136,8 @@ jobs:
       # (only a planned push to main says these; anything but 'true' runs the tests)
       ui_smoke_build_only: ${{ steps.plan.outputs.ui_smoke_build_only }}
       ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
+      # (the commit whose queue run passed client_core_test on these inputs, where main refreshes only its caches)
+      client_core_test_queue_sha: ${{ steps.plan.outputs.client_core_test_queue_sha }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
@@ -199,8 +201,8 @@ jobs:
           validate_plan() {
             local out="$1"
             local n10 n9 n8 uniq total
-            # (main's planner may add these two, each once: a repeated one stays and fails the count below)
-            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
+            # (main's planner may add these three, each once: a repeated one stays and fails the count below)
+            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ || (/^client_core_test_queue_sha=[0-9a-f]+$/ && length($0) == 67) { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
@@ -6848,12 +6850,14 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
-      # The merge queue tested this very commit. With its snapshot, main builds what it must save and tests nothing twice.
+      # The merge queue tested this very commit, or an earlier one since which no input changed (the plan names it).
+      # With its snapshot, main builds what it must save and tests nothing twice.
       # In the background, beside the caches' restores: the tests never wait for it, and take it only if it is there whole.
       - name: Start taking the merge queue's client-core reach snapshot (main push)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          QUEUE_SHA: ${{ needs.plan.outputs.client_core_test_queue_sha || github.sha }}
         run: |
           nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take \
             "$RUNNER_TEMP/queue-reach.json" > "$RUNNER_TEMP/queue-reach.log" 2>&1 < /dev/null &
@@ -7251,7 +7255,7 @@ jobs:
               if [ -s "$RUNNER_TEMP/queue-reach.json" ]; then
                 # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
                 # and the CAS saved here would lack what the next commits build on)
-                echo "The merge queue passed this commit's tests: building them for the CAS, running none"
+                echo "The merge queue passed these tests: building them for the CAS, running none"
                 cp "$RUNNER_TEMP/queue-reach.json" "$reach_out"
                 test_args+=(--no-run)
                 : > "$RUNNER_TEMP/cas-affected-used"

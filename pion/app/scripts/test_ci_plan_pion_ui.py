@@ -1354,6 +1354,9 @@ class WebBuildGroupTest(unittest.TestCase):
             (whole + ["fullstack_build_only=true"], False),
             ([x for x in whole if not x.startswith(("web_build=", "rules_sched="))] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], True),
             (whole[:-3] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], False),
+            (whole + ["ui_smoke_build_only=true", f"client_core_test_queue_sha={'a1' * 20}"], True),
+            (whole + [f"client_core_test_queue_sha={'a1' * 20}"] * 2, False),
+            *((whole + [f"client_core_test_queue_sha={x}"], False) for x in ("", "true", "a1" * 19, "a1" * 21, "g1" * 20)),
         ]
         script = fn + '\nfor arg in "$@"; do\n  if validate_plan "$arg"; then echo 1; else echo 0; fi\ndone\n'
         proc = subprocess.run(
@@ -3436,6 +3439,7 @@ class MainPushTest(unittest.TestCase):
             os.environ.update(old_env)
         self.assertLessEqual(len(deadlines), 1)
         self.build_only = {k for k in BUILD_ONLY_GROUPS if res.pop(f"{k}_build_only", False)}
+        self.queue_sha = res.pop("client_core_test_queue_sha", None)
         self.assertEqual(set(res), set(ALL_KEYS))
         self.assertEqual({x.split(":")[0] for x in logs if ": build only, " in x}, self.build_only)
         return {k for k, v in res.items() if v}, logs
@@ -3673,6 +3677,37 @@ class MainPushTest(unittest.TestCase):
         self.assertLessEqual({"ui_smoke", "ui_suites"}, got, logs)
         self.assertIn("refresh main cache", "\n".join(x for x in logs if x.startswith("ui_suites: run")))
         self.assertEqual(self.build_only, set(), logs)
+
+    def test_a_late_client_core_refresh_names_the_last_commit_the_queue_tested(self) -> None:
+        # The refresh of a commit that changed the client core was replaced by the next push's, which changes no input
+        # and has no snapshot of its own: main takes the earlier commit's instead of running every test.
+        base_sha = self.git("rev-parse", "HEAD")
+        core_sha = self.commit("pion/client-core/packages/store/src/a.pion")
+        core_tree = self.git("rev-parse", "HEAD^{tree}")
+        self.commit("docs/after.md")
+        mg_core, mg_docs = "1a" * 20, "2b" * 20
+
+        def plan(core_jobs):
+            return self.run_main(
+                [self.base(base_sha, updated_at="2027-01-15T07:59:00Z")], now_epoch=1800000000.0,
+                jobs={50: _history_jobs(), 81: core_jobs, 90: _history_jobs(*ALL_KEYS)},
+                mg_runs=[self.base(mg_docs, id=90, run_number=90, event="merge_group"),
+                         self.base(mg_core, id=81, run_number=81, event="merge_group")],
+                mg_trees={mg_core: core_tree, mg_docs: self.git("rev-parse", "HEAD^{tree}")},
+            )
+
+        got, logs = plan(_history_jobs())
+        self.assertIn("client_core_test", got, logs)
+        self.assertEqual(self.queue_sha, core_sha, logs)
+
+        # The queue never passed it there, or an input changed since: no commit is named and the tests run.
+        got, logs = plan(_history_jobs("client_core_test"))
+        self.assertIn("client_core_test", got, logs)
+        self.assertIsNone(self.queue_sha, logs)
+        self.commit("pion/client-core/packages/sync/src/b_test.pion")
+        got, logs = plan(_history_jobs())
+        self.assertIn("client_core_test", got, logs)
+        self.assertIsNone(self.queue_sha, logs)
 
     def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
         import ci_plan_pion_ui as m
@@ -3973,10 +4008,12 @@ class MainPushTest(unittest.TestCase):
             self.assertIsNone(state(group, None, [prior]))
         pin = "pion/app/pion.lock"
         self.assertEqual(state("host_win", [pin], [prior]), ("dirty", 50, 60, pin))
-        for pkg in ("store", "sync"):
-            path = f"pion/client-core/packages/{pkg}/src/a.pion"
-            self.assertIsNone(state("client_core_test", [path], [prior]))
-            self.assertEqual(state("client_core_test", [path], [prior, writer]), ("dirty", 40, 1800, path))
+        path = "pion/client-core/packages/sync/src/a.pion"
+        self.assertIsNone(state("client_core_test", [path], [prior]))
+        self.assertEqual(state("client_core_test", [path], [prior, writer]), ("dirty", 40, 1800, path))
+        # (a foundational input has no freshness window: dirty at once, whoever warmed last)
+        path = "pion/client-core/packages/store/src/a.pion"
+        self.assertEqual(state("client_core_test", [path], [prior, writer]), ("dirty", 50, 60, path))
 
     def test_same_tree_passes_avoid_only_redundant_history(self) -> None:
         prior = self.base(self.shas[-1], id=40, run_number=40)
@@ -4223,33 +4260,20 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
-        # (e) High-fanout foundational source edits (e.g. store, base/packages/mesh) use the 10m (600s) throttle:
-        #     throttled when main warmed < 10m ago, refreshed when last warm is >= 10m ago or unproven.
-        ts_599s_ago = "2027-01-15T07:50:01Z"
+        # (e) High-fanout foundational source edits (e.g. store, base/packages/mesh) refresh at once, however lately main
+        #     warmed: until it does, each queue and PR run compiles and tests them again.
         for n, f_path in enumerate((
             "pion/client-core/packages/store/src/chat_find.pion",
             "pion/base/packages/mesh/src/mesh.pion",
         )):
             f_base = self.git("rev-parse", "HEAD")
-            self.commit(f_path)
+            f_head = self.commit(f_path)
             f_tree = self.git("rev-parse", "HEAD^{tree}")
             mg_f_sha = f"f{n}" * 20
             mg_f = self.base(mg_f_sha, id=130 + n, run_number=130 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-f{n}")
-            # Warmed < 10m ago -> throttled (skipped), reusing merge_group evidence.
-            got_warm, logs_warm = self.run_main(
-                [self.base(f_base, id=87 + n, run_number=87 + n, updated_at=ts_599s_ago)],
-                jobs={87 + n: _history_jobs(), 130 + n: _history_jobs()},
-                mg_runs=[mg_f],
-                mg_trees={mg_f_sha: f_tree},
-                now_epoch=now_epoch,
-            )
-            self.assertEqual(got_warm, set(), (f_path, logs_warm))
-            self.assertIn(f"foundational main cache drift after {f_path!r} throttled", "\n".join(logs_warm))
-            self.assertNotIn("client_core_test: soft main cache drift", "\n".join(logs_warm))
-
-            # Warmed >= 10m ago (or only planned skip within 10m) -> refreshes immediately.
             for label, r_id, r_ts, r_jobs in (
-                ("stale-10m", 90 + n, ts_10m_ago, _history_jobs()),
+                ("just-warmed", 87 + n, "2027-01-15T07:59:59Z", _history_jobs()),
+                ("warmed-10m-ago", 90 + n, ts_10m_ago, _history_jobs()),
                 ("planned-skip-only", 92 + n, ts_5m_ago, _history_jobs("client_core_test")),
             ):
                 got_ref, logs_ref = self.run_main(
@@ -4264,8 +4288,10 @@ class MainPushTest(unittest.TestCase):
                     f"client_core_test: run (refresh main cache after {f_path!r} changed; merge_group does not save main caches)",
                     "\n".join(logs_ref),
                 )
+                # (the queue passed this tree: main builds with its snapshot and runs no test again)
+                self.assertEqual(self.queue_sha, f_head, logs_ref)
 
-        # (e2) Near-leaf views package and unreferenced pion/base packages stay in the 30m soft tier (not 10m foundational).
+        # (e2) Near-leaf views package and unreferenced pion/base packages stay in the 30m soft tier (not foundational).
         for n, soft_only_path in enumerate((
             "pion/client-core/packages/views/src/chat_list.pion",
             "pion/base/packages/unreferenced_future/src/x.pion",
@@ -4275,7 +4301,7 @@ class MainPushTest(unittest.TestCase):
             s_tree = self.git("rev-parse", "HEAD^{tree}")
             mg_s_sha = f"b{n}" * 20
             mg_s = self.base(mg_s_sha, id=150 + n, run_number=150 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-so{n}")
-            # At 10m (>= 600s, < 1800s): must NOT trigger foundational refresh; stays soft-throttled.
+            # At 10m (< 1800s): must NOT trigger foundational refresh; stays soft-throttled.
             got_10m, logs_10m = self.run_main(
                 [self.base(s_base, id=94 + n, run_number=94 + n, updated_at=ts_10m_ago)],
                 jobs={94 + n: _history_jobs(), 150 + n: _history_jobs()},
@@ -4295,7 +4321,7 @@ class MainPushTest(unittest.TestCase):
             )
             self.assertEqual(got_30m, LINUX_CAS_GROUPS | CORE_CAS_GROUPS, (soft_only_path, logs_30m))
 
-        # (f) Test-only edits (*_test.pion) in foundational packages stay excluded from 10m tier (soft-throttled < 30m).
+        # (f) Test-only edits (*_test.pion) in foundational packages stay excluded from it (soft-throttled < 30m).
         for n, test_path in enumerate((
             "pion/client-core/packages/store/src/foo_test.pion",
             "pion/base/packages/mesh/src/mesh_test.pion",
@@ -4792,41 +4818,25 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(got_fresh, set(), logs_fresh)
         self.assertIn("soft main cache drift after 'pion/client-core/packages/sync/src/soft_drift.pion' throttled", "\n".join(logs_fresh))
 
-        # 5. Foundational cache seed input with dirty-baseline lookback:
-        #    prior main run warmed 15m ago (600s <= age < 1800s) -> refreshes; warmed 5m ago (< 600s) -> throttled.
+        # 5. Foundational cache seed input with dirty-baseline lookback: refreshes however lately the prior main run warmed.
         prior_sha_5 = self.git("rev-parse", "HEAD")
         base_sha_5 = self.commit("pion/client-core/packages/store/src/foundational_drift.pion")
         self.commit("docs/after-foundational.md")
         tree_5 = self.git("rev-parse", "HEAD^{tree}")
         mg_sha_5 = "c6" * 20
         mg_5 = self.base(mg_sha_5, id=113, run_number=113, event="merge_group", head_branch="gh-readonly-queue/main/pr-u4")
-        got_f_stale, logs_f_stale = self.run_main(
-            [
-                self.base(base_sha_5, id=75, run_number=75, conclusion="failure", updated_at="2027-01-15T07:56:00Z"),
-                self.base(prior_sha_5, id=65, run_number=65, conclusion="success", updated_at="2027-01-15T07:45:00Z"),
-            ],
-            jobs={75: base_jobs, 65: _history_jobs(), 113: _history_jobs()},
-            mg_runs=[mg_5],
-            mg_trees={mg_sha_5: tree_5},
-            now_epoch=now_epoch,
-        )
-        self.assertEqual(got_f_stale, {"client_core_test"}, logs_f_stale)
-
-        got_f_fresh, logs_f_fresh = self.run_main(
-            [
-                self.base(base_sha_5, id=76, run_number=76, conclusion="failure", updated_at="2027-01-15T07:57:00Z"),
-                self.base(prior_sha_5, id=64, run_number=64, conclusion="success", updated_at="2027-01-15T07:55:00Z"),
-            ],
-            jobs={76: base_jobs, 64: _history_jobs(), 113: _history_jobs()},
-            mg_runs=[mg_5],
-            mg_trees={mg_sha_5: tree_5},
-            now_epoch=now_epoch,
-        )
-        self.assertEqual(got_f_fresh, set(), logs_f_fresh)
-        self.assertIn(
-            "foundational main cache drift after 'pion/client-core/packages/store/src/foundational_drift.pion' throttled",
-            "\n".join(logs_f_fresh),
-        )
+        for prior_ts in ("2027-01-15T07:45:00Z", "2027-01-15T07:55:00Z"):
+            got_f, logs_f = self.run_main(
+                [
+                    self.base(base_sha_5, id=75, run_number=75, conclusion="failure", updated_at="2027-01-15T07:57:00Z"),
+                    self.base(prior_sha_5, id=65, run_number=65, conclusion="success", updated_at=prior_ts),
+                ],
+                jobs={75: base_jobs, 65: _history_jobs(), 113: _history_jobs()},
+                mg_runs=[mg_5],
+                mg_trees={mg_sha_5: tree_5},
+                now_epoch=now_epoch,
+            )
+            self.assertEqual(got_f, {"client_core_test"}, (prior_ts, logs_f))
 
     def test_schedule_lazy_skip_and_warm(self) -> None:
         import ci_plan_pion_ui as m
@@ -5056,7 +5066,8 @@ class MainPushTest(unittest.TestCase):
 
     def test_cli_says_build_only_for_a_planned_push_to_main_alone(self) -> None:
         import ci_plan_pion_ui as m
-        planned = {k: True for k in ALL_KEYS} | {"ui_smoke_build_only": False, "ui_suites_build_only": True}
+        planned = {k: True for k in ALL_KEYS} | {"ui_smoke_build_only": False, "ui_suites_build_only": True,
+                                                  "client_core_test_queue_sha": "a1" * 20}
 
         def said(*args, stdin=""):
             out = io.StringIO()
@@ -5064,9 +5075,10 @@ class MainPushTest(unittest.TestCase):
                     unittest.mock.patch.object(m, "main_push", lambda *a: dict(planned)), \
                     unittest.mock.patch.object(sys, "stdin", io.StringIO(stdin)):
                 self.assertEqual(m.main(list(args)), 0)
-            return [x for x in out.getvalue().split() if "build_only" in x]
+            return [x for x in out.getvalue().split() if "build_only" in x or "queue_sha" in x]
 
-        self.assertEqual(said("--main"), ["ui_smoke_build_only=false", "ui_suites_build_only=true"])
+        self.assertEqual(said("--main"), ["ui_smoke_build_only=false", "ui_suites_build_only=true",
+                                          f"client_core_test_queue_sha={'a1' * 20}"])
         for args in (["--main", "--shadow"], ["--all"], ["--schedule"], ["--event", "merge_group"],
                      ["--event", "pull_request"], ["--event", "push"]):
             self.assertEqual(said(*args, stdin="pion/ui/packages/sf/src/b.pion\n"), [], args)
