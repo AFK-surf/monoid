@@ -255,6 +255,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
       Ok(_) => {
         match status_procs { Some(sp) => { sp.sync_runners(owner); sp.mark_taken_up() }; None => () }
+        remoting.events.recheck_running_rows()
       }
       Err(e) => {
         io_eprintln(w, "take_up_left failed: " + e)
@@ -387,7 +388,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       view
     }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
-    let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) })
+    // (what a stall within an overview, the accounts' round or the share actor's words was on: actor_watch.pion)
+    let phase = fn(p : Int) -> Unit { watch.at_phase(p) }
+    let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }, phase~)
     let auto_timer = AutoArchiveTimer::new()
     let archive_interval = ArchiveInterval::new()
     let config_file = data + "/config.json"
@@ -396,6 +399,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let mut seen_bindings_fail_gen = bindings_fail_gen()
     let mut last_rig_reconcile = 0L
     let idle_release = IdleRelease::new(owner.mono_ms())
+    let trim_pace = host_runtime::TrimPace::new(owner.mono_ms())
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
     if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_dirty) } }
@@ -461,8 +465,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
+      let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      say_handover(w,db,owner,handed,turns_open)
       // Slots may already be free after a restart, with no future release to wake the queue.
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
@@ -804,7 +810,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if now_console_only { retire_withdrawn_profiles_from_disk(w, db, owner) }
         }
         if url_changed || tick_changed || mode_changed {
-          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
+          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~)
         }
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
         profiles.pool_login_publish(owner.borrow.share_events)
@@ -859,6 +865,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now, plane=plane, stop=Some(stop))
         watch.at_sub(SUB_PROFILES)
         let (now_tick, now_mono) = (owner.wall_ms(w), owner.mono_ms())
+        watch.at_sub(SUB_PROFILES_HANDOFF)
         // timer: backoff retry for pending cross-station handoff recovery
         if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
           let cloud_here_tick = field(remoting.cloud_state(), "station")
@@ -874,20 +881,30 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           owner.failover.handoff_batch_retry_next_mono = 0L
           drain_handoff_batch(Some(w), db, owner)
         }
+        watch.at_sub(SUB_PROFILES_LEASES)
         // timer: expire abandoned external account leases so local and borrowed concurrency slots reclaim automatically
         if owner.failover.account_leases.leases.length() > 0 && owner.failover.account_leases.sweep(now_tick, owner.borrow.share) {
           owner.borrow.sync_local_active(owner)
           if owner.failover.cap_queue.len() > 0 { let _ = deliver_pending(w, s, engine, db, owner) }
         }
+        watch.at_sub(SUB_PROFILES_LENGTHS)
         lengths.tick(db, now_mono, w=Some(w))
+        watch.at_sub(SUB_PROFILES_COUNTS)
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
+        watch.at_sub(SUB_PROFILES_STATUS_FLUSH)
         let _ = profiles.flush_status_writes_due(db, now_mono)
+        watch.at_sub(SUB_PROFILES_PROCS)
         sync_owner_read_procs(owner)
+        // (what moved since `fire` flushed, for the next round's flush, asked for at once)
+        remoting.events.tell_run_moved()
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
-        let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
+        watch.at_sub(SUB_PROFILES_ROUND)
+        let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed(),phase~)
+        watch.at_sub(SUB_PROFILES_PUBLISH)
         let team_moved = owner.failover.team_moved_taken()
         if profiles.take_round_wrote_status() || team_moved || remoting.events.take_overview_due(events_now()) { publish() }
+        watch.at_sub(SUB_PROFILES_KIMI)
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
@@ -1083,7 +1100,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
-        pion_rt_trim_thread()
+        trim_pace.waited(owner.mono_ms())
         // (the store connection's clean pages let go once a quiet spell, on this thread: actor_idle_release.pion)
         match ev { None => if idle_release.due(owner.mono_ms()) { db.release_memory() }; Some(_) => idle_release.worked(owner.mono_ms()) }
         // A sweep may complete many small reads together. Take only ready
@@ -1122,7 +1139,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // (what waits for a loan and was stopped meanwhile let go of first, as a local login's arrival does: a
             // loan coming never asks it again)
             drain_waiting_login_starts(w, owner, settle_ended)
-            if drain_borrow_wake(w, s, engine, db, owner, profiles, publish) {
+            if drain_borrow_wake(w, s, engine, db, owner, profiles, publish, phase~) {
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1262,7 +1279,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, bytes)) if id != 1L => {
             let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes, db=Some(db), owner=Some(owner))
             if handled {
-              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
             } else {
               match station_sys::decode_sys_event(bytes) {
                 Some(ev) => {
@@ -1418,7 +1435,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   now_serve,
                   expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
-                publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
+                publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~)
                 let _ = backfill_platform_identities(w, db, data, owner, remoting.events, now_serve, publish)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
@@ -1796,22 +1813,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   PostLogin(body) => {
                     let rep = profile_logins.start_login(body, words=Some(host_upkeep::config_lang(w, data)))
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
                     rep
                   }
                   DeleteLogin(id) => {
                     let rep = profile_logins.drop_login(id)
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
                     rep
                   }
                   SubmitLoginCode(id, body) => {
                     let (rep, changed) = profile_logins.submit_code(id, body)
-                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
                     rep
                   }
                   PoolLogin(kind, id, body, too_large, left) => {
                     let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body, too_large, req_left=left)
-                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
                     profiles.pool_login_publish(owner.borrow.share_events)
                     rep
                   }
@@ -1954,10 +1971,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(MemoryPressure(p)) => {
                 remoting.set_memory_pressure(p)
-                if pressure_releases(p) { db.release_memory(); idle_release.now(owner.mono_ms()) }
+                if pressure_releases(p) { db.release_memory(); idle_release.now(owner.mono_ms()); trim_pace.waited(owner.mono_ms(), idle=true) }
               }
               Some(RunningSessions(ch)) => send_running_sessions(owner, ch)
-              Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)); db.release_memory(); idle_release.now(owner.mono_ms()) }
+              Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)); db.release_memory(); idle_release.now(owner.mono_ms()); trim_pace.waited(owner.mono_ms(), idle=true) }
               Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
               Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
               Some(WorkspaceLeft(ws)) => handle_workspace_left(w, db, owner, ws)

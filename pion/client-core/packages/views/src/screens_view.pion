@@ -11,6 +11,8 @@ pub struct ScreensHeld {
   pub screens : Array[base_codec::Json]
   pub outdated : Bool
   pub browser : Bool
+  /// The phones plugged into it that nothing can open yet, as it says them (`{state, model?}`).
+  pub phones : Array[base_codec::Json]
 }
 
 /// What is held of a station's terminals: its list as last said, or `outdated` (a station from before terminals).
@@ -357,6 +359,23 @@ fn sv_size(j : base_codec::Json, k : String) -> Int64 {
   }
 }
 
+/// The phones plugged into the station that nothing can open yet, each with what its person does about it: beside the
+/// screens, never one of them. A state this core has no words for is left out.
+fn waiting_phones(phones : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for p in phones {
+    let state = sv_str(p, "state").unwrap_or("")
+    let line = match state {
+      "unauthorized" => i18n::tr(lang, "core-views.screen.waiting.unauthorized", [])
+      "offline" => i18n::tr(lang, "core-views.screen.waiting.offline", [])
+      _ => continue
+    }
+    let name = match sv_nonempty(p, "model") { Some(m) => m; None => i18n::tr(lang, "core-views.screen.waiting.name", []) }
+    out.push(base_codec::json_obj([("state", base_codec::json_str(state)), ("name", base_codec::json_str(name)), ("line", base_codec::json_str(line))]))
+  }
+  out
+}
+
 /// The `screens` topic's value (`screensView`): what is held, none while the station is not reached (`online`).
 pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> base_codec::Json {
   let control = env.control
@@ -529,6 +548,10 @@ pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bo
   ]
   if h.browser {
     out.push(("browser", base_codec::json_bool(true)))
+  }
+  let phones = waiting_phones(h.phones, env.lang)
+  if phones.length() > 0 {
+    out.push(("phones", base_codec::json_arr(phones)))
   }
   base_codec::json_obj(out)
 }

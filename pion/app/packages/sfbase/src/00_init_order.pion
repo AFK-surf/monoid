@@ -2806,6 +2806,8 @@ pub let reporting_host : signals::Signal[Option[ReportingHost]] = signals::signa
 
 // origin: settings_core.mbt:234:1:47:54
 let reporting_said : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+// monoid-process-global: presses of the one host's switch, whichever window it is pressed in
+let reporting_press : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: shell.mbt:138:1:65:84
 let back_hold : signals::Ref[Option[(Int, () -> Bool, (() -> Unit) -> Bool)]] = signals::ref_new(Option::None)
@@ -2987,6 +2989,8 @@ let init_app_frame : Unit = {
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // another of the browser's tabs changed whether reports are sent (web/src/app/reports.ts)
+  ui::on_message("reporting", fn(_, _) { reporting_host_moved() })
   // what the system lets the app do may have changed (the app back in front, a prompt answered)
   ui::on_message("permissions", fn(_, _) { settings::grants_posted() })
   // a folder of this machine picked in the system's panel, for this device's own new chat (local_space.pion)
@@ -8209,6 +8213,7 @@ let words_keys : String =
 "web-pages.stations.scheduling.failed\u{1e}" +
 "web-pages.stations.scheduling.fairShareNote\u{1e}" +
 "web-pages.stations.scheduling.lead\u{1e}" +
+"web-pages.stations.scheduling.leadAsk\u{1e}" +
 "web-pages.stations.scheduling.listJoin\u{1e}" +
 "web-pages.stations.scheduling.mode.default\u{1e}" +
 "web-pages.stations.scheduling.mode.enforce\u{1e}" +
@@ -8218,6 +8223,7 @@ let words_keys : String =
 "web-pages.stations.scheduling.modeNote.defaultRoutes\u{1e}" +
 "web-pages.stations.scheduling.modeNote.enforce\u{1e}" +
 "web-pages.stations.scheduling.modeNote.off\u{1e}" +
+"web-pages.stations.scheduling.modeNote.offRoutes\u{1e}" +
 "web-pages.stations.scheduling.modeNote.shadow\u{1e}" +
 "web-pages.stations.scheduling.noStation\u{1e}" +
 "web-pages.stations.scheduling.noStation.note\u{1e}" +
@@ -8227,6 +8233,15 @@ let words_keys : String =
 "web-pages.stations.scheduling.now.reading\u{1e}" +
 "web-pages.stations.scheduling.now.refused\u{1e}" +
 "web-pages.stations.scheduling.now.task\u{1e}" +
+"web-pages.stations.scheduling.off.action\u{1e}" +
+"web-pages.stations.scheduling.off.body\u{1e}" +
+"web-pages.stations.scheduling.off.changed\u{1e}" +
+"web-pages.stations.scheduling.off.confirm\u{1e}" +
+"web-pages.stations.scheduling.off.done\u{1e}" +
+"web-pages.stations.scheduling.off.note\u{1e}" +
+"web-pages.stations.scheduling.off.noteShadow\u{1e}" +
+"web-pages.stations.scheduling.off.title\u{1e}" +
+"web-pages.stations.scheduling.off.what\u{1e}" +
 "web-pages.stations.scheduling.pools.empty\u{1e}" +
 "web-pages.stations.scheduling.refreshFailed\u{1e}" +
 "web-pages.stations.scheduling.route.byExpr\u{1e}" +
@@ -13786,7 +13801,8 @@ let en_packed : String =
 "The check failed: {error}\u{1e}" +
 "Couldn't read the scheduling policy: {error}\u{1e}" +
 "Per person {percent}%\u{1e}" +
-"How this workspace places new chats, accounts and compute tasks on its stations. Read-only: nothing here changes the policy.\u{1e}" +
+"How this workspace places new chats, accounts and compute tasks on its stations.\u{1e}" +
+"How this workspace places new chats, accounts and compute tasks on its stations. To change it, just tell an agent in a chat, for example “run builds on the Linux station, and use the Mac when it's full”.\u{1e}" +
 ", \u{1e}" +
 "Default placement\u{1e}" +
 "On\u{1e}" +
@@ -13795,7 +13811,8 @@ let en_packed : String =
 "No custom policy: the least busy station online is picked.\u{1e}" +
 "No custom policy: new chats and tasks are placed by the default routes below.\u{1e}" +
 "New chats and tasks are placed by the routes below.\u{1e}" +
-"The custom policy is paused; work is placed the old way.\u{1e}" +
+"New chats and tasks are placed the default way.\u{1e}" +
+"The custom policy is off: new chats and tasks are placed by the default routes below.\u{1e}" +
 "Work is still placed the old way; the new policy's choices are compared in the background.\u{1e}" +
 "No station is online\u{1e}" +
 "The scheduling policy shows here once a station is online.\u{1e}" +
@@ -13805,6 +13822,15 @@ let en_packed : String =
 "Checking…\u{1e}" +
 "Can't be placed\u{1e}" +
 "A compute task now\u{1e}" +
+"Turn off\u{1e}" +
+"This applies to the whole workspace. The policy itself is kept.\u{1e}" +
+"Someone just changed the policy, so it was not turned off. The page is up to date now: look again before you decide.\u{1e}" +
+"Turn off the custom policy?\u{1e}" +
+"Custom policy turned off\u{1e}" +
+"New chats and tasks go back to default placement right away.\u{1e}" +
+"The comparison stops. Where new chats and tasks go does not change.\u{1e}" +
+"Turn off the custom policy\u{1e}" +
+"turn off the custom policy\u{1e}" +
 "No members\u{1e}" +
 "Couldn't refresh; this is the policy as last read: {error}\u{1e}" +
 "Stations a condition picks\u{1e}" +
@@ -19352,7 +19378,8 @@ let ja_packed : String =
 "診断に失敗しました：{error}\u{1e}" +
 "スケジューリングポリシーを読み込めませんでした：{error}\u{1e}" +
 "1 人上限 {percent}%\u{1e}" +
-"この workspace が新しいチャット、アカウント、計算タスクを各 station にどう割り当てるか。ここは閲覧専用で、ポリシーは変わりません。\u{1e}" +
+"この workspace が新しいチャット、アカウント、計算タスクを各 station にどう割り当てるか。\u{1e}" +
+"この workspace が新しいチャット、アカウント、計算タスクを各 station にどう割り当てるか。変えたいときは、チャットで agent にそのまま伝えてください。例：「ビルドは Linux の station で、いっぱいなら Mac で」。\u{1e}" +
 "、\u{1e}" +
 "既定の割り当て\u{1e}" +
 "有効\u{1e}" +
@@ -19361,7 +19388,8 @@ let ja_packed : String =
 "カスタムポリシーはなく、オンラインで負荷の最も低い station を選びます。\u{1e}" +
 "カスタムポリシーはなく、新しいチャットとタスクは下の既定ルートで割り当てます。\u{1e}" +
 "新しいチャットとタスクは下のルートで割り当てます。\u{1e}" +
-"カスタムポリシーは停止中で、従来どおり割り当てています。\u{1e}" +
+"新しいチャットとタスクは既定の方法で割り当てます。\u{1e}" +
+"カスタムポリシーはオフです。新しいチャットとタスクは下の既定ルートで割り当てます。\u{1e}" +
 "今は従来どおり割り当て、裏で新しいポリシーの結果と比較しています。\u{1e}" +
 "オンラインの station がありません\u{1e}" +
 "station がオンラインになると、ここにスケジューリングポリシーが表示されます。\u{1e}" +
@@ -19371,6 +19399,15 @@ let ja_packed : String =
 "試算中…\u{1e}" +
 "割り当てできない\u{1e}" +
 "今の計算タスク\u{1e}" +
+"オフにする\u{1e}" +
+"workspace 全体に反映されます。ポリシーの内容は残ります。\u{1e}" +
+"ポリシーが変更されたばかりのため、オフにしていません。ページを更新したので、確認してから決めてください。\u{1e}" +
+"カスタムポリシーをオフにしますか？\u{1e}" +
+"カスタムポリシーをオフにしました\u{1e}" +
+"オフにすると、新しいチャットとタスクはすぐに既定の割り当てに戻ります。\u{1e}" +
+"比較を止めます。新しいチャットとタスクの割り当ては変わりません。\u{1e}" +
+"カスタムポリシーをオフにする\u{1e}" +
+"カスタムポリシーをオフに\u{1e}" +
 "メンバーなし\u{1e}" +
 "更新できませんでした。前回読み込んだポリシーを表示しています：{error}\u{1e}" +
 "条件に合う station\u{1e}" +
@@ -24918,7 +24955,8 @@ let ko_packed : String =
 "진단에 실패했습니다: {error}\u{1e}" +
 "스케줄링 정책을 읽지 못했습니다: {error}\u{1e}" +
 "1인 상한 {percent}%\u{1e}" +
-"이 workspace가 새 대화, 계정, 계산 작업을 각 station에 어떻게 배정하는지 보여 줍니다. 읽기 전용이며 정책은 바뀌지 않습니다.\u{1e}" +
+"이 workspace가 새 대화, 계정, 계산 작업을 각 station에 어떻게 배정하는지 보여 줍니다.\u{1e}" +
+"이 workspace가 새 대화, 계정, 계산 작업을 각 station에 어떻게 배정하는지 보여 줍니다. 바꾸려면 대화에서 agent에게 말하면 됩니다. 예: “빌드는 Linux station에서 하고, 꽉 차면 Mac을 써 줘”.\u{1e}" +
 ", \u{1e}" +
 "기본 배정\u{1e}" +
 "사용 중\u{1e}" +
@@ -24927,7 +24965,8 @@ let ko_packed : String =
 "사용자 정책이 없어 온라인 중 부하가 가장 낮은 station을 고릅니다.\u{1e}" +
 "사용자 정책이 없어 새 대화와 작업은 아래 기본 경로대로 배정합니다.\u{1e}" +
 "새 대화와 작업은 아래 경로대로 배정합니다.\u{1e}" +
-"사용자 정책이 멈춰 있어 기존 방식으로 배정합니다.\u{1e}" +
+"새 대화와 작업을 기본 방식으로 배정합니다.\u{1e}" +
+"사용자 정책이 꺼져 있어 새 대화와 작업은 아래 기본 경로대로 배정합니다.\u{1e}" +
 "지금은 기존 방식으로 배정하고, 새 정책의 결과를 뒤에서 비교합니다.\u{1e}" +
 "온라인인 station이 없습니다\u{1e}" +
 "station이 온라인이 되면 여기에 스케줄링 정책이 표시됩니다.\u{1e}" +
@@ -24937,6 +24976,15 @@ let ko_packed : String =
 "확인 중…\u{1e}" +
 "배정할 수 없음\u{1e}" +
 "지금 계산 작업\u{1e}" +
+"끄기\u{1e}" +
+"workspace 전체에 적용되며 정책 내용은 남아 있습니다.\u{1e}" +
+"방금 다른 사람이 정책을 바꿔서 끄지 않았습니다. 페이지를 새로 고쳤으니 확인한 뒤 결정하세요.\u{1e}" +
+"사용자 정책을 끌까요?\u{1e}" +
+"사용자 정책을 껐습니다\u{1e}" +
+"끄면 새 대화와 작업이 바로 기본 배정으로 돌아갑니다.\u{1e}" +
+"비교를 멈춥니다. 새 대화와 작업의 배정 방식은 바뀌지 않습니다.\u{1e}" +
+"사용자 정책 끄기\u{1e}" +
+"사용자 정책 끄기\u{1e}" +
 "멤버 없음\u{1e}" +
 "새로 고치지 못했습니다. 마지막으로 읽은 정책입니다: {error}\u{1e}" +
 "조건에 맞는 station\u{1e}" +
@@ -30484,16 +30532,18 @@ let zh_packed : String =
 "诊断失败：{error}\u{1e}" +
 "读取调度策略失败：{error}\u{1e}" +
 "单人上限 {percent}%\u{1e}" +
-"workspace 怎样把新对话、账号和计算任务分给各台 station。这里只读，不会改动策略。\u{1e}" +
+"workspace 怎样把新对话、账号和计算任务分给各台 station。\u{1e}" +
+"workspace 怎样把新对话、账号和计算任务分给各台 station。想改的话，在对话里直接跟 agent 说，比如「编译都放 Linux 那台，满了再用 Mac」。\u{1e}" +
 "，\u{1e}" +
 "默认分配\u{1e}" +
 "已启用\u{1e}" +
-"已关闭\u{1e}" +
+"已停用\u{1e}" +
 "试运行对比中\u{1e}" +
 "未配置自定义策略，系统自动选择在线且负载最低的 station。\u{1e}" +
 "未配置自定义策略，新对话与任务按下方默认路线分配。\u{1e}" +
 "新对话与任务按下方路线分配。\u{1e}" +
-"自定义策略已暂停，目前按原方式分配。\u{1e}" +
+"新对话和任务按默认方式分配。\u{1e}" +
+"自定义策略已停用，新对话与任务按下方默认路线分配。\u{1e}" +
 "目前仍按原方式分配，后台同步对比新策略结果。\u{1e}" +
 "没有在线的 station\u{1e}" +
 "有 station 上线后，这里会显示调度策略。\u{1e}" +
@@ -30503,6 +30553,15 @@ let zh_packed : String =
 "正在试算…\u{1e}" +
 "无法分配\u{1e}" +
 "此刻计算任务\u{1e}" +
+"停用\u{1e}" +
+"对整个 workspace 生效，策略内容会保留。\u{1e}" +
+"策略刚被别人改过，这次没有停用。页面已更新，请看过再决定。\u{1e}" +
+"停用自定义策略？\u{1e}" +
+"已停用自定义策略\u{1e}" +
+"停用后，新对话和任务马上恢复默认分配。\u{1e}" +
+"停止对比，新对话和任务的分配方式不变。\u{1e}" +
+"停用自定义策略\u{1e}" +
+"停用自定义策略\u{1e}" +
 "无成员\u{1e}" +
 "刷新失败，显示的是上次读到的策略：{error}\u{1e}" +
 "按条件筛选的 station\u{1e}" +
@@ -36050,16 +36109,18 @@ let zh_tw_packed : String =
 "診斷失敗：{error}\u{1e}" +
 "讀取調度策略失敗：{error}\u{1e}" +
 "單人上限 {percent}%\u{1e}" +
-"workspace 怎樣把新對話、帳號和計算任務分給各台 station。這裡唯讀，不會改動策略。\u{1e}" +
+"workspace 怎樣把新對話、帳號和計算任務分給各台 station。\u{1e}" +
+"workspace 怎樣把新對話、帳號和計算任務分給各台 station。想改的話，在對話裡直接跟 agent 說，例如「編譯都放 Linux 那台，滿了再用 Mac」。\u{1e}" +
 "，\u{1e}" +
 "預設分配\u{1e}" +
 "已啟用\u{1e}" +
-"已關閉\u{1e}" +
+"已停用\u{1e}" +
 "試運行比對中\u{1e}" +
 "未設定自訂策略，系統自動選擇在線且負載最低的 station。\u{1e}" +
 "未設定自訂策略，新對話與任務按下方預設路線分配。\u{1e}" +
 "新對話與任務按下方路線分配。\u{1e}" +
-"自訂策略已暫停，目前按原方式分配。\u{1e}" +
+"新對話和任務按預設方式分配。\u{1e}" +
+"自訂策略已停用，新對話與任務按下方預設路線分配。\u{1e}" +
 "目前仍按原方式分配，背景同步比對新策略結果。\u{1e}" +
 "沒有在線的 station\u{1e}" +
 "有 station 上線後，這裡會顯示調度策略。\u{1e}" +
@@ -36069,6 +36130,15 @@ let zh_tw_packed : String =
 "正在試算…\u{1e}" +
 "無法分配\u{1e}" +
 "此刻計算任務\u{1e}" +
+"停用\u{1e}" +
+"對整個 workspace 生效，策略內容會保留。\u{1e}" +
+"策略剛被別人改過，這次沒有停用。頁面已更新，請看過再決定。\u{1e}" +
+"停用自訂策略？\u{1e}" +
+"已停用自訂策略\u{1e}" +
+"停用後，新對話和任務馬上恢復預設分配。\u{1e}" +
+"停止比對，新對話和任務的分配方式不變。\u{1e}" +
+"停用自訂策略\u{1e}" +
+"停用自訂策略\u{1e}" +
 "無成員\u{1e}" +
 "重新整理失敗，顯示的是上次讀到的策略：{error}\u{1e}" +
 "按條件篩選的 station\u{1e}" +
@@ -37155,6 +37225,10 @@ let pull_shut : Double = 100.0
 
 // origin: viewer_tree.mbt:1293:1:27:27
 let pull_fling : Double = 0.5
+
+// What says a wheel over a picture is no trackpad's plain sweep: a key held with it, a pinch said as a wheel, a mouse's
+// notch. Named one by one: a mark a host adds of the fingers themselves (wheel_fingers, wheel_lift) never stops a sweep.
+let wheel_no_sweep : Int = ui::wheel_mod_shift | ui::wheel_mod_ctrl | ui::wheel_mod_alt | ui::wheel_mod_cmd | view::wheel_pinch | view::wheel_notch
 
 // origin: viewer_tree.mbt:1331:1:39:39
 let wheel_page_rebound_min : Double = 6.0

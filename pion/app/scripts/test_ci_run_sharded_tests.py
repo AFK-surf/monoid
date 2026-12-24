@@ -806,6 +806,47 @@ class ShardedRunnerTests(unittest.TestCase):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 runner_mod.parse_shard_spec(spec)
 
+    def _world_pkg(self, tmp: str) -> str:
+        pkg = os.path.join(tmp, "world_pkg")
+        os.makedirs(os.path.join(pkg, "src"))
+        Path(pkg, "pion.toml").write_text('[package]\nname = "world_selftest"\nversion = "0.1.0"\n')
+        Path(pkg, "src", "a_test.pion").write_text(
+            'test "plain first" {\n  if 1 + 1 != 2 { panic("bad") }\n}\n\n'
+            'test "world (used) {" (w : World) {\n  io_println(w, "world test ran")\n  panic("world body reached")\n}\n\n'
+            'test "world unused" (_w : World) {\n  if 2 + 2 != 4 { panic("bad") }\n}\n'
+        )
+        Path(pkg, "src", "b_test.pion").write_text('test "plain last" {\n  if 1 + 2 != 3 { panic("bad") }\n}\n')
+        return pkg
+
+    def test_world_parameter_tests_run(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-world-") as tmp:
+            pkg = self._world_pkg(tmp)
+            self.assertEqual(
+                runner_mod.discover_tests(pkg),
+                [(0, "a_test.pion", "plain first"), (1, "a_test.pion", "world (used) {"),
+                 (2, "a_test.pion", "world unused"), (3, "b_test.pion", "plain last")],
+            )
+            r = run_runner([pkg, "--shard", "1/1", "--jobs", "1"], os.environ.copy())
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("::error::FAIL: world (used) {", r.stdout)
+            self.assertIn("world body reached", r.stdout)
+            self.assertIn("passed=3, expected_upstream_red=0, unexpected_failed=1", r.stdout)
+
+    def test_undiscovered_test_stops_the_run(self) -> None:
+        # A declaration the source scan does not know must never be left out of a green run.
+        plain_only = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
+        with tempfile.TemporaryDirectory(prefix="test-sharded-missed-") as tmp:
+            pkg = self._world_pkg(tmp)
+            saved = os.path.join(tmp, "saved.testbin")
+            with patch.object(runner_mod, "TEST_RE", plain_only):
+                for args in (["--shard", "1/1"], ["--shard", "1/1", "--build-only", "--save-testbin", saved]):
+                    r = run_runner([pkg, *args], os.environ.copy())
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("discover_tests (2) and pionc's test list (4)", r.stderr)
+                    self.assertIn("first diff at idx 1: discovered='plain last' vs pionc='world (used) {'", r.stderr)
+                    self.assertNotIn("passed=", r.stdout)
+            self.assertFalse(os.path.exists(saved))
+
     def test_runner(self) -> None:
         self.assertEqual(main(), 0)
 

@@ -359,8 +359,6 @@ pub fn PlaneInbox::mesh_tool(self : PlaneInbox, action : String, ws : String, no
   }
 }
 
-extern "C" fn pion_rt_trim_thread() -> Unit
-
 fn MeshDir::drain_plane_inbox(self : MeshDir, inbox : MeshDirInbox) -> Bool {
   let dirty = inbox.take_hub_dirty()
   for ws in dirty { self.hub_changed(ws) }
@@ -386,6 +384,7 @@ fn MeshDir::pump_and_report(self : MeshDir, w : World) -> Unit {
 
 fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
   self.ask_rosters()
+  let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   while true {
     // A hub change can make a job due now. Run it before delay looks for future deadlines.
     if self.drain_plane_inbox(h.inbox) { self.pump_and_report(w) }
@@ -409,7 +408,7 @@ fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
     }
     let _ = self.drain_plane_inbox(h.inbox)
     self.pump_and_report(w)
-    pion_rt_trim_thread()
+    trim_pace.waited(host_runtime::trim_clock_ms())
   }
   self.watchers_close_all()
   for token in self.asks.keys() {

@@ -139,6 +139,7 @@ const SAID = [
   ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
+    '("PUT","/scheduling/policy") =>',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],
@@ -1009,6 +1010,11 @@ class Loopback {
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
     }
+    if (method === "PUT" && p === "/scheduling/policy") {
+      const { policy, expectedEpoch, expectedHash } = this.#readJson(req, raw);
+      if (expectedEpoch !== 2 || expectedHash !== "a".repeat(64)) return this.#refuse(res, `PUT ${p}: stale`, 409, "stale");
+      return this.#json(res, 200, { ok: true, epoch: 3, policyHash: "b".repeat(64), policy }, headers);
+    }
     if (method === "POST" && p === "/scheduling/explain") {
       // (asked as a read: never a sleeping station woken for it, never kept as a write)
       if (req.headers[STATION.readsHeader] !== "1" || req.headers["stillfail-wake"] !== undefined) {
@@ -1505,7 +1511,13 @@ test("live contract: device reporting opt-out wins over a populated account pref
     onAbort(t, core, cloud, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     await core.call(2, "client.error", { source: "test", message: "before opt-in" });
+    // (the app's word alone, made of prefs it was shown before: the device keeps off)
     await core.call(3, "client.reports", { on: true });
+    await core.call(5, "client.error", { source: "test", message: "the app alone" });
+    // (the person's switch, as the app presses it)
+    const pressed = await core.call(6, "prefs.set", { reports: null });
+    assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+    await core.call(7, "client.reports", { on: true });
     await core.call(4, "client.wake", { away: 1 });
     const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
     const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && spans(e).some((s) => s.name === "client.wake"));
@@ -1518,6 +1530,52 @@ test("live contract: device reporting opt-out wins over a populated account pref
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+// The device's record there and not readable at the start (a directory in its place), readable again later.
+for (const off of [true, false]) {
+  test(`live contract: reports wait for the device's record, ${off ? "off drops" : "none sends"} what was held`, { timeout: 60_000 }, async (t) => {
+    const cloud = await new Loopback().listen();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-unread-"));
+    signedIn(dataDir, cloud);
+    const record = path.join(dataDir, "device%2Fprefs");
+    fs.mkdirSync(record);
+    const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
+    const state = { step: "device record unread" };
+    onAbort(t, core, cloud, state);
+    const traces = () => cloud.seen.filter((e) => e.path === "/v1/telemetry/traces");
+    const names = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)).map((s) => s.name);
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      await core.call(1, "client.reports", { on: true });
+      await core.call(2, "client.error", { source: "test", message: "while unread" });
+      const refused = await core.call(3, "prefs.set", { appearance: "dark" });
+      assert.equal(refused.error?.code, "storage_error", JSON.stringify(refused));
+      await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
+      assert.equal(traces().length, 0, "nothing sent while unread");
+      state.step = "device record read";
+      fs.rmdirSync(record);
+      keepStorage(dataDir, "device/prefs", { device: off ? { reports: "off" } : {} });
+      const saved = await core.call(9, "prefs.set", { appearance: "dark" });
+      assert.ok(saved.ok !== undefined, JSON.stringify(saved));
+      if (off) {
+        // (said of the prefs shown before the late ones)
+        await core.call(4, "client.reports", { on: true });
+        await core.call(5, "client.error", { source: "test", message: "after off" });
+        const pressed = await core.call(6, "prefs.set", { reports: null });
+        assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+        await core.call(7, "client.reports", { on: true });
+        await core.call(8, "client.wake", { away: 1 });
+      }
+      await cloud.heard((e) => e.path === "/v1/telemetry/traces" && names(e).includes(off ? "client.wake" : "client.error"));
+      if (off) assert.ok(!traces().flatMap(names).some((n) => n === "client.error" || n === "core.start"), "what was held is gone");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await cloud.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("live contract: telemetry splits UTF-8 request bodies before the Cloud limit", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
@@ -1751,6 +1809,11 @@ test("live contract: the workspace's scheduling policy read and what it would de
     const scheduling = { labels: { pool: "edge-a" }, hasScreen: false, taskCpuSlots: 0 };
     const write = await core.call(6, "scheduling.setStation", { station: ok.station, scheduling });
     assert.deepEqual(write.ok, { supported: true, station: ok.station, scheduling });
+    // the policy written back turned off, against the epoch and hash it was read at
+    const off = { version: 1, mode: "off", pools: [], rules: [] };
+    const kept = await core.call(8, "scheduling.setPolicy", { station: ok.station, policy: off, expectedEpoch: 2, expectedHash: "a".repeat(64) });
+    assert.equal(kept.ok?.epoch, 3);
+    assert.deepEqual(kept.ok?.policy, off);
     // what moving one chat takes, asked as its list of stations opens
     core.send({ id: 7, subscribe: { topic: "stationMove", station: ok.station, targetsOnly: true, item: "s-1" } });
     const size = await station.heard((e) => e.method === "GET" && e.path === "/move/size");
@@ -1758,7 +1821,7 @@ test("live contract: the workspace's scheduling policy read and what it would de
     await core.waitFor(() => viewOf(core, 7)?.size?.light === "2.0 KB", "what moving the chat takes");
     assert.deepEqual(viewOf(core, 7).size, { light: "2.0 KB", full: "3.0 GB", measuring: false });
     const asks = station.seen.filter((e) => e.path.startsWith("/scheduling/"));
-    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station"]);
+    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station", "PUT /scheduling/policy"]);
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);

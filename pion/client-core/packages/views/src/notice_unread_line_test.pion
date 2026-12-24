@@ -1,0 +1,116 @@
+// Tests that non-failure queued/compact (`short`) and foldable system notices do not place `unreadLine`,
+// while failure notices, actionable non-short notices, and normal messages still do.
+
+import "base_codec"
+import "sql"
+import "store"
+
+fn nul_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in: " + s)
+  }
+}
+
+fn nul_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("notice_unread_line_test failed: " + msg)
+  }
+}
+
+test "is_non_unread_notice classifies queued, overage, foldable, failure, and actionable notices" {
+  // Queued/account-cap compact notice (even carrying retry/reassign actions) is never a new message.
+  nul_must(
+    is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\",\"retrySession\":\"s1\",\"reassignSession\":\"s1\"}}")),
+    "queued short notice with actions",
+  )
+  // Overage credits compact notice is never a new message.
+  nul_must(
+    is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"使用额外额度\",\"short\":\"额外额度\"}}")),
+    "overage short notice",
+  )
+  // Plain foldable informational system notice is never a new message.
+  nul_must(
+    is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"上下文已压缩\"}}")),
+    "plain foldable system notice",
+  )
+  // Failure notices still need attention.
+  nul_must(
+    !is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":true,\"words\":\"与模型服务的连接中断\"}}")),
+    "failure notice keeps unread",
+  )
+  // Opened-chat, asked, install/software/profile/retry actions without `short` keep unread.
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"openedChat\":true,\"words\":\"Opened a chat\"}}")), "openedChat")
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"asked\":true,\"notice\":{\"failed\":false,\"words\":\"x\"}}")), "asked")
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"install\":{\"action\":\"install\"},\"notice\":{\"failed\":false,\"words\":\"x\"}}")), "install action")
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"software\":{\"action\":\"update\"},\"words\":\"x\"}}")), "software action")
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"profile\":\"p1\",\"notice\":{\"failed\":false,\"profileAction\":\"auth\",\"words\":\"x\"}}")), "profileAction")
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"retrySession\":\"s1\",\"words\":\"x\"}}")), "retry without short")
+  // Regular person/agent messages always count.
+  nul_must(!is_non_unread_notice(nul_parse("{\"seq\":2,\"system\":false,\"mine\":false}")), "non-system message")
+}
+
+test "project_chat skips queued and foldable notices for unreadLine while advancing to the next real message" {
+  let now = 1700000000000L
+  let run_case = fn(ents : Array[(Int, String)]) -> Option[Int] {
+    let fake = ViewsFakeDb::new()
+    let db = match sql::Sql::open(fake.shell, "acct-nul") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let station = "ws/st-1"
+    fake.threads.set(station + ":9", FakeThreadRow::{
+      id: 9,
+      last: Some(ents.length()),
+      read: Some(1),
+      unread: Some(ents.length() - 1),
+      sort_at: now,
+      created_at: now - 10000L,
+      surface: Some("chat"),
+      first_member: Some("alice@example.com"),
+      json: "{\"title\":\"Test\"}",
+    })
+    fake.entries.set(station + ":9", ents)
+    let md_store = store::MdStore::new(db, station)
+    let view = match project_chat(db, md_store, station, 9, "alice@example.com", now, rows=30) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    j_opt_int(view, "unreadLine")
+  }
+  let queued = "{\"kind\":\"message\",\"authorKind\":\"station\",\"author\":\"station\",\"text\":\"⏳ 排队中：账号「cc」已达并发上限（1/1），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限\",\"noticeCode\":{\"key\":\"station.notice.accountCapPaused\",\"args\":{\"profile\":\"cc\",\"active\":1,\"cap\":1}},\"at\":2000}"
+  let foldable = "{\"kind\":\"message\",\"authorKind\":\"station\",\"author\":\"station\",\"text\":\"上下文已压缩\",\"at\":2000}"
+  let fail = "{\"kind\":\"message\",\"authorKind\":\"station\",\"author\":\"station\",\"text\":\"⚠️ 与模型服务的连接中断\",\"at\":2000}"
+  let first = "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"hi\",\"at\":1000}"
+  let reply = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"s1\",\"text\":\"hello\",\"at\":3000}"
+
+  // Queued only -> no unreadLine.
+  assert_opt_eq(run_case([(1, first), (2, queued)]), None)
+  // Queued followed by a real reply -> unreadLine lands on seq 3.
+  assert_opt_eq(run_case([(1, first), (2, queued), (3, reply)]), Some(3))
+  // Foldable informational notice only -> no unreadLine.
+  assert_opt_eq(run_case([(1, first), (2, foldable)]), None)
+  // Foldable notice followed by a real reply -> unreadLine lands on seq 3.
+  assert_opt_eq(run_case([(1, first), (2, foldable), (3, reply)]), Some(3))
+  // Failure notice -> still gets unreadLine on seq 2.
+  assert_opt_eq(run_case([(1, first), (2, fail)]), Some(2))
+}
+
+test "AttendState::chat skips queued notices for unreadLine while still reading past them" {
+  let a = AttendState::new()
+  let page = nul_parse(
+    "{\"thread\":{\"id\":7,\"read\":1},\"more\":false,\"messages\":[" +
+    "{\"seq\":1,\"createdAt\":100,\"mine\":true}," +
+    "{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\"}}" +
+    "]}",
+  )
+  let (dues, out) = a.chat("st1", Some("s1"), page, 1000L)
+  nul_must(j_opt_int(out, "unreadLine") == None, "queued-only chat has no unreadLine")
+  nul_must(dues.length() == 0, "hidden chat emits no read receipt yet")
+
+  let b = AttendState::new()
+  b.focus("w1", parse_attend_focus(nul_parse("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"st1\",\"thread\":7,\"session\":\"s1\",\"end\":true}}")))
+  let (dues2, out2) = b.chat("st1", Some("s1"), page, 1000L)
+  nul_must(j_opt_int(out2, "unreadLine") == None, "visible queued-only chat has no unreadLine")
+  nul_must(dues2.length() == 1 && dues2[0].thread == 7 && dues2[0].seq == 2, "still advances read watermark past queued notice")
+}

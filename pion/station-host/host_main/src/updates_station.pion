@@ -19,8 +19,9 @@ import "station_sys"
 fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, wants_included : Bool) -> Work {
   let mut result = StationFeed::Unjoined
   let mut included : Option[Included] = None
+  let asked_us = clock_monotonic_us()
   match host_upkeep::release_source(w, data, app, channel) {
-    Some(src) => match src.feed(w, stop) {
+    Some(src) => match src.feed_coded(w, stop) {
       Ok(feed) => {
         result = StationFeed::Text(base_codec::json_stringify(feed))
         if wants_included {
@@ -30,8 +31,11 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
           }
         }
       }
-      Err(why) => {
-        host_upkeep::station_log_warn(w, "updates", "the station's latest release not read", [("channel", base_codec::json_str(channel)), ("error", base_codec::json_str(why))])
+      Err((why, _, detail)) => {
+        let fields = [("channel", base_codec::json_str(channel)), ("error", base_codec::json_str(why))]
+        for f in detail { fields.push(f) }
+        fields.push(("ms", base_codec::json_int64((clock_monotonic_us() - asked_us) / 1000L)))
+        host_upkeep::station_log_warn(w, "updates", "the station's latest release not read", fields)
         result = StationFeed::Failed
       }
     }

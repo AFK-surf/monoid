@@ -594,7 +594,8 @@ fn ClientCore::call_chat_cc(self : ClientCore, id : Int64, params : base_codec::
 }
 
 /// A chat's `cc` (`compute`'s): its agents' Slack, Feishu, Comma and group threads as its thread's record names them,
-/// each where it is, its platform and whether it is ticked; left as the page made it where there are none.
+/// each where it is, its platform and whether it is ticked; left as the page made it where there are none. How many
+/// letters its record counts goes beside them (`views.ts` `compute`'s `letters`), absent when none.
 fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None) -> base_codec::Json {
   let th = match thread {
     Some(t) => t
@@ -624,6 +625,8 @@ fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station 
     ]))
   }
   let mut shown = if out.length() == 0 { view } else { present::cj_with(view, "cc", base_codec::json_arr(out)) }
+  let letters = j_int(summary, "letters")
+  if letters > 0 { shown = present::cj_with(shown, "letters", base_codec::json_int(letters)) }
   let surface = cc_text(summary, "surface")
   let connects = if surface.starts_with("feishu:") { present::cj_arr(overview, "connects") } else { chat_place_connects(view, overview) }
   with_chat_place(shown, surface, summary, connects, lang)

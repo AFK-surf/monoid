@@ -211,9 +211,14 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
   if !self.asks.send(MoveAsk::List(ws,q,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
+// Whether the station is stopping (never `stopping`, a person's word that a move stop): for what reads long.
+fn MoveHandle::told_stop(self : MoveHandle) -> Option[() -> Bool] {
+  let stop = self.stop_token
+  Some(fn() -> Bool { host_runtime::cancelled(stop) })
+}
+
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   host_runtime::cancel(self.stop_token)
-  self.sizes.set_quiet(true)
   self.sizes_wake.close()
   self.size_wake.close()
   self.usage_stop.store(1)
@@ -279,7 +284,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes", fn() -> Unit {
     let warn = Some(fn(msg : String) -> Unit { io_eprintln(w,msg) })
     while h.sizes_wake.wait() {
-      h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn)
+      h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn,cancelled=h.told_stop())
     }
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes_asked", fn() -> Unit { h.measure_sizes_asked(w,data,box) }) })
@@ -350,7 +355,11 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
           let retire_hold = host_runtime::UpdateHold::acquire()
           spawn(s, fn() -> Unit { host_mesh::owner_thread("move_retire", fn() -> Unit {
-            match retire_asked(w,data,plane,req,lang) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+            match retire_asked(w,data,plane,req,lang) {
+              Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None)))
+              // (one told is never taken here, however often it comes: refused for good, or it stays in the Hub's mailbox)
+              Err(e) => if method == "retire.tell" { req.reject(e) } else { req.answer(Err(e)) }
+            }
             retire_hold.release()
           }) })
         } else if method == "move.open" {
@@ -963,7 +972,7 @@ fn MoveHandle::asked_chat_back_with(
   let hist = match field(request, "history").trim() { "with" => "with"; "without" => "without"; _ => "" }
   let keys = together_keys(data, key)
   for k in keys { movable(data, home, ws, k)? }
-  match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, key, history_most, ask_h, hist, lang, fresh=true) {
+  match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, key, history_most, ask_h, hist, lang, fresh=true, cancelled=self.told_stop()) {
     Some(msg) => Err(msg)
     None => match hand_group(keys, hist == "without") {
       Ok(_) => {

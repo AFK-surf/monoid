@@ -830,6 +830,17 @@ fn drain_pending_prefs_calls(dev : RuntimeSession) -> Unit {
 fn enqueue_prefs_reread_call(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool) -> Unit {
   let dev = slot_dev(sess)
   dev.prefs_pending_calls.push((sess, req, quiet))
+  // (the person's own switch: off holds at once, kept or not; on only once it is kept)
+  match req {
+    protocol::CoreRequest::Call(_, "prefs.set", params, _) if base_codec::json_get(params, "reports").is_some() => {
+      if sync::prefs_reports_off(params) {
+        dev.core.reports_consent().press_off()
+        settle_slots_reporting(dev)
+        for s in all_slots(dev) { s.core.refresh_prefs_topic() }
+      }
+    }
+    _ => ()
+  }
   if dev.prefs_reread_in_flight[0] {
     return
   }

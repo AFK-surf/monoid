@@ -1042,7 +1042,7 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-remote-home" || mode == "place-remote-kept" || mode.starts_with("place-remote-pill") {
     // (Home, as the app starts, over 远程's stations: Maple online beside Willow)
     ()
-  } else if mode == "place-remote-tabs" {
+  } else if mode == "place-remote-tabs" || mode == "place-remote-waiting" || mode == "place-remote-ws-waiting" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode == "place-remote-ws" || mode == "place-remote-ws-blank" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))

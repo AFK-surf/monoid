@@ -479,7 +479,9 @@ function verifyDarwinBuiltOutput(part: string, dir: string): void {
 /// A Rust crate of its own (station/native/*), for a station platform: Linux from a Mac with cargo-zigbuild, for
 /// glibc 2.28 and later (Debian 10, Ubuntu 20.04, RHEL 8 on); Windows with it too, as MinGW's (napi-rs finds Node's
 /// symbols in the process at run time, so no MSVC import library is needed). `name`: the file kept, by target.
-function stationCrate(dir: string, artifact: (t: Target) => string, name: string | ((t: Target) => string), extra: string[] = []): Part {
+/// `program`: an executable nothing links to, so macOS's loses its global symbols too, as `strip = true` does elsewhere
+/// (the linker's -x keeps them: 1.6 MB of rescue, 0.3 gzipped).
+function stationCrate(dir: string, artifact: (t: Target) => string, name: string | ((t: Target) => string), extra: string[] = [], program = false): Part {
   const named = (t: Target) => (typeof name === "string" ? name : name(t));
   return {
     files: (t) => [named(t)],
@@ -489,7 +491,7 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
       cargo: cargoCommand(t),
       artifact: artifact(t),
       name: named(t),
-      ...(t === "darwin-arm64" ? { strip: "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
+      ...(t === "darwin-arm64" ? { strip: program ? "ld, strip" : "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
     }),
     build(t, out) {
       const target = stationTargetDir(dir, t);
@@ -499,8 +501,14 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
         ...(WIN(t) ? noLibnode(target) : {}),
       });
       copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), join(out, named(t)));
+      if (program && t === "darwin-arm64") darwinStrip(join(out, named(t)));
     },
   };
+}
+/// Apple's strip (never llvm-objcopy: DARWIN_LD_STRIP_RUSTFLAGS), and the ad hoc signature arm64 runs nothing without.
+function darwinStrip(file: string, ...flags: string[]) {
+  run("strip", [...flags, file]);
+  run("codesign", ["--force", "--sign", "-", file]);
 }
 /// Concurrent station targets must not share Cargo's artifact lock in a CI job.
 const stationTargetDir = (dir: string, t: Target) => targetDir(join(ROOT, dir, "target"), `${basename(dir)}-${t}`);
@@ -730,7 +738,7 @@ const PARTS: Record<string, Part> = {
     },
   }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"], true), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),
@@ -998,7 +1006,7 @@ const PARTS: Record<string, Part> = {
     targets: ["darwin-arm64"],
     env: "STILLFAIL_HELPER",
     inputs: ["station/native/helper", "vendor/PermissionFlow", "vendor/serve-sim"],
-    recipe: () => ({ swift: SWIFT_BUILD, apps: HELPER_APPS, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
+    recipe: () => ({ swift: SWIFT_BUILD, strip: "-S -x", apps: HELPER_APPS, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
     build(_t, out) {
       const dir = join(ROOT, "station/native/helper");
       const scratch = process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "native", "helper") : join(dir, ".build");
@@ -1006,6 +1014,8 @@ const PARTS: Record<string, Part> = {
       const app = join(out, HELPER_APPS[0]!);
       mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
       copyFileSync(swiftProduct(scratch, "stillfail-helper"), join(app, "Contents/MacOS/stillfail-helper"));
+      // (its local symbols, half of it; the global ones still name what a crash report says)
+      darwinStrip(join(app, "Contents/MacOS/stillfail-helper"), "-S", "-x");
       copyFileSync(join(dir, "Info.plist"), join(app, "Contents/Info.plist"));
       const iconset = join(out, "AppIcon.iconset");
       mkdirSync(iconset);
@@ -1144,14 +1154,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.15";
+const MAR_VERSION = "0.1.16";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "f443bcbb1657a9f2218852842f631905c9c24209880204e35f7ef506851533e4" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "cb3ab5d26e1c4873d381cd638ae015f56e2c815af9b505194424c770d0cf373c" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "2aa290989d3e2f3bcc6d41ac22165d42550dfbeef178cce886c5d8a4d8ad2ce5" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "25f2f5d3fc63c5974d8be2f4d0bac029b748076ea4bd1f47de717bda2f4bc139" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "a97e20f78b91a189603e3de3a04da527f9d30e31e2f7778debcc5136d2944a6b" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "072006c4de1ac0da6d17b67a150887cb897b4d80e0f27fa7103ffb8ee305e18b" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "16046b1a4ec64b28f0f7ba1e1ce42434bf870e35e03b766fffd67e54dc9687c7" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "00365e1564b67b6a472e26e1cb69c2736689b1b18e34da993568196a07015ca0" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "8a8543767cf6383006dd7bd2b4b0165f0e1de62a82d8a42611c35c0adaf995e0" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "ad04ee8a27febf4ca164de7921aa4701d52c3f628beaae53fb872a471bf30409" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its

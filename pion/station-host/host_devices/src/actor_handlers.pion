@@ -358,6 +358,9 @@ fn handle_command(
     DeviceCommand::RigDescribeDone(ws, rig_id, res) => {
       handle_rig_describe_done_with(store, rig_reqs, ws, rig_id, res, now_ms, event_subs, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
+    DeviceCommand::RigAccess(ws, session, rig_ids, target_station, reply) => {
+      let _ = reply.send(Ok(rig_access_json(rig_reqs.reqs, rig_reqs.outbox, ws, session, rig_ids, target_station)))
+    }
     DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
       handle_rig_workspace_snapshot_async_with(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply, spawn_rig_describe_dispatch(s, actor_mailbox), spawn_rig_outbox_dispatch(s, actor_mailbox))
     }

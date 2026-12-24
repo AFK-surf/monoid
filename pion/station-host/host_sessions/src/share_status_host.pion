@@ -568,20 +568,28 @@ fn drain_borrow_wake(
   owner : TurnOwner,
   profiles : ProfileDoor,
   publish : () -> Unit,
+  phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> Bool {
+  phase(PHASE_BORROW_RENEW)
   owner.borrow.renew(w, s, owner.data, owner)
+  phase(PHASE_BORROW_HOMES)
   let homes = owner.borrow.homes_made(w, owner.data)
+  phase(PHASE_BORROW_STATUSES)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
+  phase(PHASE_BORROW_EVENTS)
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
   if homes || owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
+  phase(PHASE_BORROW_DRAIN)
   let drained = owner.borrow.drain(w)
   // (after: what a lender said with an answer is heard before the answer is, so whoever goes on with it knows)
   let limits = team_take(Some(w), db, owner, owner.wall_ms(w))
   if limits { publish() }
   let changed = limits || drained
   if changed {
+    phase(PHASE_BORROW_REPLAY)
     for k in owner.borrow.ready_resumes() { replay_parked(w, s, engine, db, owner, k) }
   }
+  phase(0)
   changed
 }
 
