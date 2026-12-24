@@ -549,6 +549,7 @@ fn ProfileDoor::drain_share_events_at(
       host_upkeep::ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req) => {
         if self.handle_host_status_ask(w_opt, db, pid, recheck, restricted, req, now_ms, owner_opt=Some(owner), verify_restricted=verify_restricted) { changed = true }
       }
+      host_upkeep::ShareEvent::TeamTryAsk(pid, req) => self.team_try_for_peer(w_opt, db, owner, pid, req)
       host_upkeep::ShareEvent::PoolConfigured(ops) => {
         let words = match w_opt { Some(w) => host_upkeep::config_lang(w, self.data); None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
         self.pool_configured(words, owner.borrow.share_events, ops, w_opt=w_opt, db_opt=Some(db), owner_opt=Some(owner))
@@ -573,7 +574,11 @@ fn drain_borrow_wake(
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let ev_changed = profiles.drain_share_events_at(Some(w), db, owner, owner.wall_ms(w))
   if homes || owner.borrow.publish_placed || ev_changed { owner.borrow.publish_placed = false; publish() }
-  let changed = owner.borrow.drain(w)
+  let drained = owner.borrow.drain(w)
+  // (after: what a lender said with an answer is heard before the answer is, so whoever goes on with it knows)
+  let limits = team_take(Some(w), db, owner, owner.wall_ms(w))
+  if limits { publish() }
+  let changed = limits || drained
   if changed {
     for k in owner.borrow.ready_resumes() { replay_parked(w, s, engine, db, owner, k) }
   }

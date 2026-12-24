@@ -257,3 +257,48 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
     }
   }
 }
+
+///|
+test "the panel's switch draws how far the panel has come: none closed, all of it open, between as the column slides, either way" {
+  side_slide_reset()
+  let open = signals::signal(false)
+  let src = sfbase::made_source()
+  panel_own.width.set(Some(400.0))
+  let come : signals::Ref[Double] = signals::ref_new(-1.0)
+  let page_key : signals::Ref[Double] = signals::ref_new(-1.0)
+  let own_key : signals::Ref[Double] = signals::ref_new(-1.0)
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(col) {
+      col.reacts(fn() { open.get() }, fn(on) { side_slides(col, src, "test", "test", on) })
+      col
+      .height(.Is(Some(10.0)), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      .width(.By(fn() {
+        come.v = side_come(src, col, "test", open.get())
+        page_key.v = side_come_page_key(src, col, "test", open.get())
+        own_key.v = side_come_own_key(src, col, "test", open.get())
+        Some(10.0 + come.v)
+      }), loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=1400.0, h=800.0, platform=2, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+  t.draw()
+  if come.v != 0.0 { panic("closed: \{come.v}") }
+  for to in [1.0, 0.0] {
+    side_changing("test", if to > 0.0 { [] } else { ["a"] }, "a", to > 0.0)
+    open.set(to > 0.0)
+    t.draw()
+    let mut between = 0
+    for _ in 0..<60 {
+      t.run_for(ui::move_most_ms / 30.0)
+      if come.v > 0.02 && come.v < 0.98 { between += 1 }
+      // (each key as it is where it is seen: the page's while the panel is less than half out, its own at its place)
+      if come.v > 0.5 && page_key.v != 1.0 { panic("the page's key closes before it is seen") }
+      if come.v < 0.8 && own_key.v != 0.0 { panic("the panel's key opens before it is seen") }
+    }
+    if between < 3 { panic("to \{to}: there at once") }
+    if come.v != to || page_key.v != to || own_key.v != to { panic("to \{to}: at \{come.v}, \{page_key.v}, \{own_key.v}") }
+  }
+  side_slide_reset()
+}

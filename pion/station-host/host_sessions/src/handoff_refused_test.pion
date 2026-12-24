@@ -142,7 +142,7 @@ test "refused accounts: a chat handed on is never given the same Team account ag
   again.failover.handoff_here = "station-c"
   handoff_load_prepared_on_start(c.dir, again)
   debug_assert(c.next(again, key, ["mei"], later) == "", "kept across a restart")
-  debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "an hour at most")
+  debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "no longer than that")
   refused_over(again, key)
   let third = wt_test_owner(c.dir)
   handoff_load_prepared_on_start(c.dir, third)
@@ -153,8 +153,8 @@ test "refused accounts: a chat handed on is never given the same Team account ag
 test "refused accounts: one model group's limit leaves the others, and another runtime's account of one address is another" {
   let entry = base_codec::json_obj([("id", base_codec::json_str("p"))])
   let ids = refused_ids("ws-1", "station-a", entry, "agy", "lin@example.com")
-  let refused = refused_of_json(refused_json([RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 9000000L }], HR_NOW), HR_NOW + 5L)
-  debug_assert(refused.length() == 1 && refused[0].until == HR_NOW + 5L + REFUSED_MOST_MS, "by the time left, an hour at most")
+  let refused = refused_of_json(refused_json([RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 9000000L, told: HR_NOW }], HR_NOW), HR_NOW + 5L)
+  debug_assert(refused.length() == 1 && refused[0].until == HR_NOW + 5L + REFUSED_MOST_MS, "by the time left, REFUSED_MOST_MS at most")
   debug_assert(refused_has(refused, ids, "gemini") && !refused_has(refused, ids, "3p") && refused_has(refused, ids, ""), "its own group")
   debug_assert(!refused_has(refused, refused_ids("ws-1", "station-b", entry, "codex", "lin@example.com"), ""), "another runtime's")
   debug_assert(!refused_has(refused, refused_ids("ws-2", "station-a", entry, "agy", "lin@example.com"), ""), "another workspace's hashes say nothing")
@@ -183,7 +183,7 @@ test "refused accounts: an automatic handoff submitted off a spent subscription 
     hs_seed_connect(store.db, "c-" + reason, "a", "om_" + reason)
     for key in ["s-" + reason, "c-" + reason] {
       // ("plain": its ordinary subscription alone is spent)
-      if reason != "plain" { refused_set(owner.failover.team_refused, key, [RefusedAccount::{ ids: ["team"], group: "gemini", until: HR_NOW + 60000L }], HR_NOW) }
+      if reason != "plain" { refused_set(owner.failover.team_refused, key, [RefusedAccount::{ ids: ["team"], group: "gemini", until: HR_NOW + 60000L, told: HR_NOW }], HR_NOW) }
       let words = said(key, if reason == "plain" { "rate_limit" } else { reason })
       debug_assert((words != "") == (reason == "rate_limit"), key + " says the Team account that refused it only by itself, got " + words)
     }
@@ -224,7 +224,7 @@ test "refused accounts: what is said anew comes first and once, within the most 
   a.refuse("s-1", "team", HR_TEAM, HR_NOW)
   let first = match base_codec::json_parse(a.carry("s-1", "rate_limit", HR_NOW)) { Ok(j) => refused_of_json(j, HR_NOW); Err(e) => panic(e) }
   let old : Array[RefusedAccount] = []
-  for i in 0..<REFUSED_MOST { old.push(RefusedAccount::{ ids: ["old-" + i.to_string()], group: "", until: HR_NOW + 60000L }) }
+  for i in 0..<REFUSED_MOST { old.push(RefusedAccount::{ ids: ["old-" + i.to_string()], group: "", until: HR_NOW + 60000L, told: HR_NOW }) }
   old.push(first[0])
   refused_keep(a.owner, "s-1", old, HR_NOW)
   a.refuse("s-1", "team", HR_TEAM, HR_NOW)
@@ -250,7 +250,7 @@ test "refused accounts: a policy's view of this station keeps an account whose o
   debug_assert(station_sys::write_file_mode(a.dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
   fo_set_status(a.store.db, "g", "{\"state\":\"ok\",\"checkedAt\":100,\"account\":\"lin@example.com\"}", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":100}")
   let ids = refused_ids("ws-1", "station-a", base_codec::json_obj([("id", base_codec::json_str("g"))]), "agy", "lin@example.com")
-  let refused = [RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 60000L }]
+  let refused = [RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 60000L, told: HR_NOW }]
   let circuit = fn(model : String) -> String {
     let local = handoff_local(a.store.db, a.owner, "station-a", "ws-1", "ws-1", Map::new(), HR_NOW, HANDOFF_ROUTER_POLICY, refused~, model~)
     let input = match base_codec::json_parse(local.input) { Ok(j) => j; Err(e) => panic(e) }

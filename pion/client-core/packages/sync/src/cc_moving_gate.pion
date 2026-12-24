@@ -313,6 +313,16 @@ fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params 
   }
 }
 
+/// A light move (`files`: "without") asked of a station that does not say it knows one (`lightMove`): refused, saying how
+/// to go on, never sent, since that station would move the chat's files all the same.
+fn ClientCore::light_move_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name != "move.start" || cj_string(params, "files") != Some("without") { return None }
+  match self.choose_overview(cj_string(params, "station").unwrap_or("")) {
+    Some(ov) if store::station_has_capability(ov, "lightMove") => None
+    _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "light_move_unknown", message: i18n::tr(self.lang, "core-logic.looks.moving.lightUnknown", []) }))
+  }
+}
+
 /// The source row of a share is known only after xshare_add resolves its id.
 fn ClientCore::moving_share_refusal(self : ClientCore, station : String, session : String, row : base_codec::Json) -> Option[protocol::CoreError] {
   if !self.any_moving(station) { return None }

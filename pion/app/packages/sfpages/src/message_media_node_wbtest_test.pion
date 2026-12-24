@@ -137,6 +137,16 @@ test "a picture its station could not be reached for says so and is asked again 
   t.run_for(ui::move_most_ms)
   if !(t.find(sf::t("web-main.file.noPreview")) is Some(_)) { panic("assertion failed at message_media_node_wbtest.mbt:139: expected true") }
   if !(t.find(again) is Option::None) { panic("assertion failed at message_media_node_wbtest.mbt:140: expected true") }
+  // (pressed, asked again in its own box, never a preview opened on nothing)
+  let (nx, ny, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.file.noPreview")))
+  t.tap(nx, ny)
+  t.run_for(ui::move_most_ms)
+  if asks.length() != 3 { panic("a picture its station had none of, pressed: asked \{asks.length()} times, not 3") }
+  if sfbase::preview_open() { panic("a picture that failed, pressed, opened a preview of nothing") }
+  if t.find(sf::t("web-main.file.noPreview")) is Some(_) { panic("asked again, it still says it failed") }
+  (asks[2].1)(Ok((codec::Json::Object(collections::ordered_map_new()), Some(media_bytes()))))
+  t.run_for(sf::reveal_ms + media_test_hair)
+  if !((media_drawn_w(t) - media_test_w).abs() < 0.01) { panic("come at last, it is not drawn whole: \{dmath::format_double_shortest(media_drawn_w(t))}") }
   if !(t.audit() == []) { panic("assert_eq failed at message_media_node_wbtest.mbt:141") }
 }
 

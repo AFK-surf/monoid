@@ -91,7 +91,9 @@ pub let HUB_HANDOVER_PEERS_DDL : String = "CREATE TABLE IF NOT EXISTS hub_handov
 "  PRIMARY KEY (session_key, peer_station)" +
 ") WITHOUT ROWID;"
 
-pub let HUB_INBOX_DDL : String = HUB_INBOX_RECEIPTS_DDL + HUB_INBOX_PENDING_DDL + HUB_INBOX_CURSOR_DDL + HUB_RELAY_DEDUP_DDL + HUB_INBOX_ACTIONS_DDL + HUB_HANDOVER_PEERS_DDL
+pub let HUB_INBOX_RECEIPTS_SEQ_INDEX_DDL : String = "CREATE INDEX IF NOT EXISTS hub_inbox_receipts_seq ON hub_inbox_receipts(hub_id, station_id, workspace_id, seq);"
+
+pub let HUB_INBOX_DDL : String = HUB_INBOX_RECEIPTS_DDL + HUB_INBOX_PENDING_DDL + HUB_INBOX_CURSOR_DDL + HUB_RELAY_DEDUP_DDL + HUB_INBOX_ACTIONS_DDL + HUB_HANDOVER_PEERS_DDL + HUB_INBOX_RECEIPTS_SEQ_INDEX_DDL
 
 pub enum HubInboxOutcome {
   Applied
@@ -537,8 +539,9 @@ pub fn hub_inbox_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("table", "hub_relay_dedup"),
     ("table", "hub_inbox_actions"),
     ("table", "hub_handover_peers"),
+    ("index", "hub_inbox_receipts_seq"),
   ])?
-  if has[0] && has[1] && has[2] && has[3] && has[4] && has[5] {
+  if has[0] && has[1] && has[2] && has[3] && has[4] && has[5] && has[6] {
     return Ok(())
   }
   let _ = db.exec(HUB_INBOX_DDL)?
@@ -722,6 +725,26 @@ pub fn hub_inbox_record_rejection(
   Ok(res)
 }
 
+pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
+"DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND (" +
+"  seq <= COALESCE((SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2), 0)" +
+"  OR (hub_inbox_pending.seq > 0 AND EXISTS (" +
+"    SELECT 1 FROM hub_inbox_receipts r " +
+"    WHERE r.hub_id = hub_inbox_pending.hub_id " +
+"      AND r.station_id = hub_inbox_pending.station_id " +
+"      AND r.workspace_id = hub_inbox_pending.workspace_id " +
+"      AND r.seq = hub_inbox_pending.seq" +
+"  ))" +
+"  OR (hub_inbox_pending.msg_id != '' AND EXISTS (" +
+"    SELECT 1 FROM hub_inbox_receipts r " +
+"    WHERE r.hub_id = hub_inbox_pending.hub_id " +
+"      AND r.station_id = hub_inbox_pending.station_id " +
+"      AND r.workspace_id = hub_inbox_pending.workspace_id " +
+"      AND r.is_named = 1 " +
+"      AND r.dedup_id = hub_inbox_pending.msg_id" +
+"  ))" +
+")"
+
 /// Deletes orphan `hub_inbox_pending` rows for `(hub_id, station_id)` that are already at/below
 /// the durable cursor or already have a matching committed receipt in `hub_inbox_receipts`.
 pub fn hub_inbox_prune_stale_pending(
@@ -729,19 +752,16 @@ pub fn hub_inbox_prune_stale_pending(
   hub_id : String,
   station_id : String,
 ) -> Result[Int, sql_db::SqlError] {
+  let has_pending = db.first(
+    "SELECT 1 FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 LIMIT 1",
+    [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+  )?
+  if has_pending.is_none() {
+    return Ok(0)
+  }
   with_write_tx(db, "hub_inbox_prune_pending", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     let deleted = t.run(
-      "DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND (" +
-      "  seq <= COALESCE((SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2), 0)" +
-      "  OR EXISTS (" +
-      "    SELECT 1 FROM hub_inbox_receipts r " +
-      "    WHERE r.hub_id = hub_inbox_pending.hub_id " +
-      "      AND r.station_id = hub_inbox_pending.station_id " +
-      "      AND r.workspace_id = hub_inbox_pending.workspace_id " +
-      "      AND ((hub_inbox_pending.seq > 0 AND r.seq = hub_inbox_pending.seq) " +
-      "        OR (hub_inbox_pending.msg_id != '' AND r.is_named = 1 AND r.dedup_id = hub_inbox_pending.msg_id))" +
-      "  )" +
-      ")",
+      HUB_INBOX_PRUNE_STALE_PENDING_SQL,
       [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
     )?
     Ok(deleted)

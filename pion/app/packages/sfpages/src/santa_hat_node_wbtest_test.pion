@@ -1,0 +1,79 @@
+import "paint"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+fn santa_hat_test_at(shapes : Array[paint::Shape], shape : Int, run : Int, point : Int) -> (Double, Double) {
+  let pts = shapes[shape].outlines[run].0
+  let i = if point < 0 { pts.length() / 2 + point } else { point }
+  (pts[2 * i], pts[2 * i + 1])
+}
+
+fn santa_hat_test_far(a : (Double, Double), b : (Double, Double)) -> Double {
+  ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)).sqrt()
+}
+
+///|
+test "santa hat: the head carries all of it, and the bobble stays behind, falls past its place and comes to rest" {
+  let rest = santa_hat_shapes(16.0, 1.0)
+  // As the head sees it, so without the nod.
+  let seen = fn(q : (Double, Double), ms : Double) {
+    let nod = santa_hat_most * santa_hat_walk(ms, santa_hat_head)
+    let (x, y) = (q.0 - santa_hat_neck.0, q.1 - santa_hat_neck.1)
+    (santa_hat_neck.0 + x * nod.cos() + y * nod.sin(), santa_hat_neck.1 + y * nod.cos() - x * nod.sin())
+  }
+  let place = santa_hat_test_at(rest, 0, 1, 0)
+  let mut last = place
+  let mut low = 0.0
+  let mut high = 0.0
+  let mut late = 0.0
+  for i in 1..<240 {
+    let ms = i.to_double() / 240.0 * santa_hat_ms
+    let now = santa_hat_shapes(16.0, i.to_double() / 240.0)
+    for part in [(0, 0), (1, 1)] {
+      for k in 0..<(rest[part.0].outlines[part.1].0.length() / 2) {
+        if santa_hat_test_far(seen(santa_hat_test_at(now, part.0, part.1, k), ms), santa_hat_test_at(rest, part.0, part.1, k)) > 1.0e-6 { panic("the fur and the fold keep their form, at \{i}") }
+      }
+    }
+    if santa_hat_test_far(seen(santa_hat_test_at(now, 1, 0, -1), ms), santa_hat_test_at(rest, 1, 0, -1)) > 1.0e-6 { panic("the bow left the fur at \{i}") }
+    let bob = santa_hat_test_at(now, 0, 1, 0)
+    if santa_hat_test_far(bob, last) > 0.2 { panic("the bobble jumped at \{i}") }
+    last = bob
+    let fall = seen(bob, ms).1 - place.1
+    if fall < high { high = fall }
+    if high < -0.3 && fall > low {
+      low = fall
+      late = ms
+    }
+    for q in now[0].outlines[1].0 {
+      if q < 0.0 || q > 16.0 { panic("the bobble left its box at \{i}") }
+    }
+    // It never touches the fur it hangs beside.
+    for a in 0..<(rest[0].outlines[1].0.length() / 2) {
+      for b in 0..<(rest[0].outlines[0].0.length() / 2) {
+        if santa_hat_test_far(santa_hat_test_at(now, 0, 1, a), santa_hat_test_at(now, 0, 0, b)) < 0.25 { panic("the bobble touched the fur at \{i}") }
+      }
+    }
+  }
+  if high > -0.4 || low < 0.1 || late < 420.0 { panic("the bobble must be thrown up and fall past its place, got \{high} up, \{low} down at \{late}") }
+  if santa_hat_test_far(last, place) > 0.05 { panic("the hat must end as it is drawn") }
+}
+
+///|
+test "santa hat: it nods once as what it follows turns, either way, never as it is made, and draws nothing once it is over" {
+  let open = signals::signal(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) { santa_hat_node(root, 20.0, .Is(0x000000FFL), fn() { open.get() }) |> ignore }, w=100.0, h=100.0)
+  t.draw()
+  if !t.at_rest() { panic("it must stand still as it is made") }
+  for to in [true, false] {
+    open.set(to)
+    t.run_for(120.0)
+    if t.at_rest() { panic("it must nod as it turns \{to}") }
+    t.run_for(santa_hat_ms)
+    if !t.at_rest() { panic("it must be over after one nod: \{t.rest_why()}") }
+  }
+}

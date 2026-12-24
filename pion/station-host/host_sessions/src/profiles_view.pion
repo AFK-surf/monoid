@@ -98,6 +98,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // All profiles in this view use the same configuration. Resolving the
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
+  let limits = team_limits_kept(db)
   for p in ps {
     let id = field(p,"id")
     if id == "" || (joined.is_some() && joined != Some(host_mesh::LOCAL_WORKSPACE) && station_drivers::custom_acp(p)) { continue }
@@ -110,6 +111,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
     let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
     let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws,host_reachable=host_reachable),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
   match batch { Some(b) => b.profiles.set(key, out); None => () }

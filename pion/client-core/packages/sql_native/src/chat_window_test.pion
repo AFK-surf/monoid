@@ -3,8 +3,8 @@ import "base_codec"
 import "sql"
 import "store"
 
-test "a native chat window reads one descending range through hidden rows and stops at a gap" {
-  let r = rig(under="-window")
+test "a native chat window reads one descending range through hidden rows and stops at a gap" (w : World) {
+  let r = rig(w, under="-window")
   let db = sn_open(r)
   must(db.use_native, "native streaming driver")
   let held : Array[(Int, String)] = []
@@ -42,8 +42,8 @@ test "a native chat window reads one descending range through hidden rows and st
   r.done()
 }
 
-test "a native older chat window streams one descending query, stops at gaps, and matches non-native" {
-  let r = rig(under="-older-window")
+test "a native older chat window streams one descending query, stops at gaps, and matches non-native" (w : World) {
+  let r = rig(w, under="-older-window")
   let db = sn_open(r)
   must(db.use_native, "native streaming driver")
   let held : Array[(Int, String)] = []

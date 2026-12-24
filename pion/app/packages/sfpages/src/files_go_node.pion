@@ -404,7 +404,7 @@ fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, a
     let stations = drive_stations(src, ws).0.unwrap_or([])
     let choices = collections::arr_map(stations, fn(s) {
       let meta : Array[String] = []
-      if s.station == here {
+      if sfbase::same_machine(s.station, here) {
         meta.push(sf::t("web-pages.files.thisMachine"))
       }
       if s.station == at.station {

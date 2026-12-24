@@ -911,9 +911,6 @@ let state_icon_out : Double = 2.0
 // origin: chat_mark.mbt:31:1:29:29
 let lead_loop_ms : Double = 3100.0
 
-// origin: chat_mark.mbt:35:1:35:35
-let wait_delays : Array[Double] = [0.0, 300.0, 600.0]
-
 // origin: chat_mark.mbt:39:1:36:36
 let watch_delays : Array[Double] = [180.0, 420.0]
 
@@ -6770,6 +6767,12 @@ let init_pages : Unit = {
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
   sfbase::on_account_revoked(fn(_) { side_chat_reset() })
+  sfbase::on_account_revoked(fn(old) {
+    if old != "" {
+      clear_vault_ui_secrets("", "")
+      clear_account_ui_secrets()
+    }
+  })
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
   ui::on_reset(screen_leases_reset)
@@ -8432,9 +8435,22 @@ fn full_tools_box() -> ui::Style {
   css_kept("p=S1 gap=S1 align=ACenter radius=Xl4")
 }
 
+// origin: screen_bars_node.pion
+fn full_tools_box_row() -> ui::Style {
+  css_kept("row p=S1 gap=S1 align=ACenter radius=Xl4")
+}
+
+// origin: screen_bars_node.pion
+let full_tools_top_clear : Double = 72.0
+
 // origin: screen_styles.mbt:149:1:28:28
 fn rail_box() -> ui::Style {
-  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full, py=.S2, gap=.S1, align=.ACenter) })
+  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full) })
+}
+
+// origin: screen_bars_node.pion
+fn rail_col_box() -> ui::Style {
+  css_kept("w=Full py=S2_5 gap=S1 align=ACenter")
 }
 
 // origin: screen_styles.mbt:154:1:36:36
@@ -8500,7 +8516,7 @@ fn keys_capsule_line() -> ui::Style {
 
 // origin: screen_bars_node.pion
 fn keys_capsule_box() -> ui::Style {
-  css_kept("px=S1 radius=Full")
+  css_kept("row px=S1 gap=S1 align=ACenter radius=Full")
 }
 
 ///|
@@ -18879,6 +18895,7 @@ let recovery_ids : collections::OrderedMap[String, String] = collections::ordere
 // origin-probes: mbt_val_set_probe=41:31
 let init_vault : Unit = {
   sfbase::clear_vault_secrets.v = clear_vault_ui_secrets
+  sfbase::clear_account_ui_secrets.v = clear_account_ui_secrets
 }
 
 // origin: vault.mbt:1463:1:25:25

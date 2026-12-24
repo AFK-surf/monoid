@@ -4228,7 +4228,7 @@ fn Viewer::check_saved(self : Viewer, src : Source) -> Unit {
     Some(d) => drive_file_here(src, d.station, d.root, d.path, d.size, d.mtime, apply)
     Option::None =>
     if self.named {
-      if self.station != "" && self.station == this_machine() && path_whole(self.file.path) {
+      if is_this_machine(self.station) && path_whole(self.file.path) {
         apply(self.file.path)
       }
     } else {

@@ -40,7 +40,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.slots" {
-    answer_json(req,self.heard_slots(req.peer,id,request))
+    answer_json(req,self.heard_slots(sh_now(w),req.peer,id,request))
     return
   }
   // (another station of a workspace says its records of the workspace's pool hosts: share_pool_zone.pion)
@@ -138,8 +138,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     }
     "share.slotClaim" => {
       match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
-      match self.handle_slot_claim(sh_now(w),req.peer,id,p,request,as_ws=if req.outside { jstr(request,"as") } else { "" }) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+      match self.handle_slot_claim(sh_now(w),req.peer,id,p,request,as_ws=if req.outside { jstr(request,"as") } else { "" }) { Ok(v) => answer_json(req,if req.outside { v } else { self.team_answered(sh_now(w),req.peer,id,p,request,v) }); Err(e) => req.answer(Err(e)) }
     }
+    "share.teamLimit" if !req.outside && subscription(p) => answer_json(req,self.team_told(sh_now(w),p,request))
+    "share.teamTry" if !req.outside && subscription(p) => self.serve_team_try(p,req)
     "share.copilotLease" => self.serve_copilot_lease(w,req,id,p,jstr(request,"rejected"))
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))

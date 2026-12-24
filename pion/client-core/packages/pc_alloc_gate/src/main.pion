@@ -24,6 +24,7 @@ fn alloc_worker(w : World, path : String) -> Result[Unit, String] {
 }
 
 pub fn main(world : World) -> Int {
+  gate_session::gate_sql_set_world(world)
   let args = world_args(world)
   if args.length() != 2 {
     io_eprintln(world, "usage: pc_alloc_gate <spec.json>")

@@ -1,0 +1,122 @@
+// Regression tests for `ComposerManager::switch_db` cross-account draft and read-error isolation.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn csd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("composer_switch_db_test: " + msg)
+  }
+}
+
+test "composer switch_db clears failed draft_saves, draft_soon, and unseen_read_err" {
+  let rt = effect::Runtime::new()
+  let sim_a = SimAccountDb::new(rt)
+  let db_a = match sql::Sql::open(sim_a.sh, "acct-a") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open db_a failed")
+  }
+  let sim_b = SimAccountDb::new(rt)
+  let db_b = match sql::Sql::open(sim_b.sh, "acct-b") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open db_b failed")
+  }
+
+  let mgr = ComposerManager::new(db_a, soon=Some(rt))
+  let key_a = "st1:c-1"
+  let key_err = "st1:c-err"
+
+  // 1. Account A: fail draft writes so the edit stays pending in `draft_saves`,
+  //    and also schedule a deferred draft save timer from Account A.
+  sim_a.fail_sql_contains = "INTO draft"
+  let _ = mgr.text(key_a, "account-a-secret", soon=Some(rt))
+  let _ = mgr.put_draft(
+    "st1",
+    "c-deferred",
+    base_codec::json_obj([("text", base_codec::json_str("account-a-deferred"))]),
+    defer=Some(rt),
+  )
+  csd_must(sim_a.drafts.get(key_a).is_none(), "Account A write must fail")
+  csd_must(mgr.draft_saves.get(key_a).is_some(), "failed draft stays in draft_saves")
+  csd_must(mgr.draft_saves.get("st1:c-deferred").is_some(), "deferred draft queued in draft_saves")
+  csd_must(mgr.draft_save_scheduled, "deferred draft timer is scheduled")
+
+  // 2. Account A: record a failed draft read in `unseen_read_err`, which blocks `composer_refresh`.
+  sim_a.fail_sql_contains = "FROM draft"
+  csd_must(mgr.try_value(key_err).is_none(), "cold read failure returns None")
+  csd_must(mgr.unseen_read_err.contains(key_err), "failed read recorded in unseen_read_err")
+  let watch_blocked = mgr.watch_edit(
+    "composer.text",
+    base_codec::json_obj([("key", base_codec::json_str(key_a))]),
+  )
+  csd_must(watch_blocked.is_none(), "unseen_read_err blocks composer_refresh single_draft")
+
+  // 3. Keep Account A's draft writes failing during `switch_db` so `flush_draft_saves()`
+  //    inside `switch_db` cannot drain Account A's pending drafts.
+  sim_a.fail_sql_contains = "INTO draft"
+  mgr.switch_db(db_b)
+
+  csd_must(mgr.draft_saves.length() == 0, "switch_db must clear draft_saves")
+  csd_must(mgr.draft_soon.length() == 0, "switch_db must clear draft_soon")
+  csd_must(mgr.draft_soon_losses == 0L && mgr.draft_soon_commits == 0L, "switch_db must reset draft_soon counters")
+  csd_must(mgr.unseen_read_err.length() == 0, "switch_db must clear unseen_read_err")
+  csd_must(!mgr.draft_save_scheduled, "switch_db must clear draft_save_scheduled")
+
+  // 4. Advance past Account A's deferred timer and flush explicitly: Account A's drafts
+  //    must NEVER be written into Account B's database.
+  rt.advance(DRAFT_SAVE_MS + 100)
+  let _ = rt.run_ready()
+  mgr.flush_draft_saves_soon(rt)
+  mgr.flush_draft_saves()
+  csd_must(sim_b.drafts.get(key_a).is_none(), "Account A draft must never leak to Account B DB")
+  csd_must(sim_b.drafts.get("st1:c-deferred").is_none(), "Account A deferred draft must never leak to Account B DB")
+
+  // 5. Account B can write its own draft and `composer_refresh` (`watch_edit`) works.
+  let _ = mgr.text(key_a, "account-b-clean", soon=Some(rt))
+  let watch_ok = mgr.watch_edit(
+    "composer.text",
+    base_codec::json_obj([("key", base_codec::json_str(key_a))]),
+  )
+  csd_must(watch_ok.is_some(), "composer_refresh must work for Account B after switch_db")
+  mgr.flush_draft_saves()
+  let b_stored = match store::get_draft(db_b, "st1", "c-1") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => ""
+  }
+  csd_must(b_stored.contains("account-b-clean"), "Account B draft saved cleanly: " + b_stored)
+  csd_must(!b_stored.contains("account-a-secret"), "Account A draft must not appear in Account B: " + b_stored)
+}
+
+test "composer switch_db clears draft_soon on real sqlite when old batch stays open or fails" {
+  let r_a = fst_rig("csd-soon-a")
+  let r_b = fst_rig("csd-soon-b")
+  let core_a = r_a.core
+  fst_pending(core_a, "heard:csd-a")
+
+  // Write Account A draft into an open deferred batch (`draft_soon`).
+  let key = core_a.composers.alias_keys(cts_key("k8"))[0]
+  let _ = core_a.composers.text(key, "account-a-soon-secret", soon=Some(r_a.rt))
+  csd_must(core_a.composers.draft_soon.length() == 1, "Account A draft held in draft_soon")
+  csd_must(core_a.db.has_soon_open(), "Account A deferred batch is open")
+
+  // Close Account A's DB without committing so `flush_draft_saves()` in `switch_db` fails on Account A.
+  core_a.db.close()
+  core_a.composers.switch_db(r_b.core.db)
+
+  csd_must(core_a.composers.draft_saves.length() == 0, "draft_saves cleared after closed-DB switch_db")
+  csd_must(core_a.composers.draft_soon.length() == 0, "draft_soon cleared after closed-DB switch_db")
+  csd_must(
+    core_a.composers.draft_soon_losses == 0L && core_a.composers.draft_soon_commits == 0L,
+    "draft_soon counters reset after switch_db",
+  )
+
+  // Flush on Account B's DB and confirm Account A's secret was never written to Account B.
+  core_a.composers.flush_draft_saves_soon(r_a.rt)
+  core_a.composers.flush_draft_saves()
+  csd_must(cts_draft_text(r_b.core.db, "k8") == "", "Account A soon draft must never leak to Account B DB")
+
+  r_a.s.dispose()
+  r_b.s.dispose()
+}

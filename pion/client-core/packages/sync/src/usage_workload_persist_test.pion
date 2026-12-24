@@ -6,7 +6,11 @@
 // - Per-station persisted workload rows are pruned to at most 4 windows without disturbing `overview` or `usage`
 
 import "base_codec"
+import "crypto"
 import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
 import "store"
 import "views"
 import "wire"
@@ -1363,4 +1367,92 @@ test "usageWorkload: fresh open on same link followed by SSE refetches in 2 GETs
   }
   sim.dispose()
   uwp_must(n == 2, "fresh open same link then SSE got workload GETs: " + n.to_string())
+}
+
+test "usageWorkload: link switch with usage_busy_for releases workload_places and does not stall pump_usage_blocks" {
+  let now = 1796990400000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("uwp-link-switch-slots")
+  let h = match store::open_account_db(sh.sh, "uwp-link-switch-slots") {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let st = CarryStation::new()
+  let addr = OPS_WS + "/stA"
+  let core = ClientCore::new(OPS_WS, addr, rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"stations\":[{\"id\":\"stA\",\"name\":\"A\",\"online\":true}],\"members\":[]}")
+  let _ = store::upsert_station_doc(core.db, addr, "overview", "{\"id\":\"stA\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+  core.live = true
+  core.events.usage_days_supported = Some(true)
+  let win7 = views::workload_window(7, None, now, core.utc_offset_min, offset_at=core.utc_offset_at)
+  let snap1 = uwp_workload_json(win7.from_ms, win7.to_ms, win7.step_ms, 1000)
+
+  // 1. Subscribe to usageWorkload on link 1 -> takes a ReadSlots place in workload_places.
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usageWorkload\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = rt.run_ready()
+  let mut wl_path = ""
+  for p in st.seen {
+    if p.starts_with("GET /usage/workload?") { wl_path = p }
+  }
+  uwp_must(wl_path.length() > 0, "initial /usage/workload requested")
+  uwp_must(core.workload_places.out_count() == 1 && core.station_workloads_inflight.length() == 1, "link 1 holds one workload slot")
+
+  // 2. Switch link (advances transport_epoch) and start /usage so usage_busy_for(addr) is true.
+  core.sync.set_transport(st.transport())
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = rt.run_ready()
+  let idx_reqs = bp_usage_requests(st)
+  uwp_must(idx_reqs.length() == 1 && idx_reqs[0].contains("&daily=index"), "daily index requested on link 2")
+  uwp_must(core.usage_busy_for(addr), "usage is busy on link 2")
+
+  // 3. Re-enter fetch_station_workload on link 2 while link 1 workload is still in flight:
+  //    stale inflight entry is removed and deferred behind /usage; its ReadSlots place must be released.
+  core.fetch_station_workload(addr, win7.from_ms, win7.to_ms, win7.step_ms, false)
+  let _ = rt.run_ready()
+  uwp_must(core.workload_places.out_count() == 0 && core.workload_places.out_bytes() == 0, "stale workload slot released on link switch deferral: out=" + core.workload_places.out_count().to_string())
+
+  // Unsubscribe usageWorkload so settling /usage does not re-issue a new workload fetch.
+  let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+
+  // 4. Old link 1 /usage/workload reply arrives late (!owned) -> slot count stays 0.
+  st.answer(wl_path, 200, snap1)
+  let _ = rt.run_ready()
+  uwp_must(core.workload_places.out_count() == 0 && core.workload_places.out_bytes() == 0, "workload_places.out_count() == 0 after old request completes")
+
+  // 5. Answer daily index with a missing block -> usage_http_settled pumps usage blocks without stalling.
+  let (today, midnight) = usage_day_of(now, core.utc_offset_min)
+  let (yesterday, _) = usage_day_of(now - USAGE_DAY_MS, core.utc_offset_min)
+  let from = midnight - 59L * USAGE_DAY_MS
+  let full = present::cj_with(present::cj_with(umc_usage_doc(yesterday, 2.0, 1), "from", base_codec::json_int64(from)), "history", base_codec::json_obj([]))
+  let visibility = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let row = b6e3_up_row(today, "chat:other", None, 3, thread=8)
+  let doc = present::cj_with(full, "rows", base_codec::json_arr([row]))
+  let rollup = match present::build_usage_rollup(doc, core.utc_offset_min, days=30) { Some(v) => v; None => panic("rollup") }
+  let part = base_codec::json_obj([("part", base_codec::json_int(0)), ("day", present::cj_at(row, "day"))])
+  let body = base_codec::json_stringify(present::cj_with(present::cj_with(present::cj_with(part, "scope", base_codec::json_str(visibility)), "rows", base_codec::json_arr([row])), "threads", present::cj_at(doc, "threads")))
+  let block = present::cj_with(present::cj_with(part, "bytes", base_codec::json_int(body.to_bytes().length())), "sha256", base_codec::json_str(crypto::sha256_hex(body.to_bytes())))
+  let index = present::cj_with(
+    present::cj_with(
+      present::cj_with(
+        base_codec::json_obj([("daily", base_codec::json_int(1)), ("scope", base_codec::json_str(visibility))]),
+        "blocks",
+        base_codec::json_arr([block]),
+      ),
+      "rollup",
+      rollup,
+    ),
+    "to",
+    base_codec::json_int64(9223372036854775807L),
+  )
+  st.answer(idx_reqs[0], 200, base_codec::json_stringify(index))
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  let asks = bp_usage_requests(st)
+  uwp_must(asks.length() == 2 && asks[1].contains("&daily=blocks&parts=" + today + ".0"), "pump_usage_blocks not stalled: " + st.seen.join(" | "))
+  let _ = h.db.close()
 }

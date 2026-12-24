@@ -295,12 +295,12 @@ test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overl
   sh2.dispose()
 }
 
-fn w193_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], Array[Int64], Array[Int64], String) {
+fn w193_open_wal(world : World, tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], Array[Int64], Array[Int64], String) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w193-" + tag + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w193", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w193", path, world=Some(world))
   let ins_sql = [0L]
   let sel_sql = [0L]
   let sp_n = [0L]
@@ -401,9 +401,9 @@ fn w193_old_letters_told(c : ClientCore, st : String, data : base_codec::Json) -
   })
 }
 
-fn w193_s1_arm(overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn w193_s1_arm(world : World, overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = (if overlap { "s1b" } else { "s1" }) + (if new_arm { "n-" } else { "o-" }) + round.to_string()
-  let (_, sh, c, ins_sql, sel_sql, sp_n, bound, path) = w193_open_wal(tag)
+  let (_, sh, c, ins_sql, sel_sql, sp_n, bound, path) = w193_open_wal(world, tag)
   let db = c.db
   letters_seed(db)
   wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate seed")
@@ -437,7 +437,7 @@ fn w193_s1_arm(overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, In
   (tot_us, ins_sql[0], sel_sql[0], sp_n[0], bound[0], wal_b, frames, rn, h)
 }
 
-test "w193 AB/BA 5-round real SQLite WAL benchmark" {
+test "w193 AB/BA 5-round real SQLite WAL benchmark" (world : World) {
   let enabled = cw_getenv(str_data_ptr("W193_BENCH\u{0}"))
   if ptr_is_null(enabled) || cstr_to_str(enabled) != "1" { return }
   cw_say("W193_BENCH_NOTE controlled same-binary direct log_put_in_burst vs staged LETTER_PENDING batch-flush")
@@ -448,7 +448,7 @@ test "w193 AB/BA 5-round real SQLite WAL benchmark" {
     for r in 0..<5 {
       let order = if r % 2 == 0 { [false, true] } else { [true, false] }
       for is_new in order {
-        let (tot, ins_n, sel_n, sps, bbytes, wal_b, frames, rn, h) = w193_s1_arm(overlap, is_new, r)
+        let (tot, ins_n, sel_n, sps, bbytes, wal_b, frames, rn, h) = w193_s1_arm(world, overlap, is_new, r)
         if ref_n < 0 { ref_n = rn; ref_h = h }
         wpk_must(rn == ref_n && h == ref_h, label + " FNV mismatch round=" + r.to_string())
         let arm = if is_new { "NEW" } else { "OLD" }

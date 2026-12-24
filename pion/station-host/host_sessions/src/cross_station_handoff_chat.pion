@@ -19,7 +19,12 @@ let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
 let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
 let HANDOFF_CHAT_STATUS : String = "session.handoff.chat.status"
 let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
-let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 2 * 1024 * 1024
+/// A page goes in the head of a peer request, which `mesh_wire::MAX_PEER_MESSAGE` holds to 1 MiB whole: rows fill a page up
+/// to this, and the rest is room for the request around them (as `HANDOVER_ROWS_HEAD_BUDGET` for a move with files).
+let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 700 * 1024
+/// A row this large cannot fit whatever goes around it. One just under it goes on a page of its own, and the peer encoder
+/// judges the whole request.
+let HANDOFF_CHAT_ROW_MAX_BYTES : Int = 1024 * 1024
 let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
 /// Said both ways once a station hands over the `opened_chats`, `session_creators` and `shown_chats` rows of a native chat:
 /// a target says it in `connect.describe` (it puts them in; one from before refuses those tables, so they are not sent to
@@ -170,6 +175,24 @@ fn handoff_ws_is_inactive(ws_raw : String) -> Bool {
   ws_raw.starts_with("handed:") || ws_raw.starts_with("coming:") || ws_raw.starts_with("retired:")
 }
 
+/// The thread a native chat's rows go with: its own, else the first one it is in.
+fn handoff_native_thread(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], String] {
+  match db.first(
+    "SELECT t.* FROM threads t WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => Ok(Some(r))
+    Ok(None) => match db.first(
+      "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') ORDER BY (t.home=?1) DESC, t.id ASC LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(r) => Ok(r)
+      Err(e) => Err(e.message)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
 /// Checks Phase 2 eligibility for a single-session native client chat (`surface IN ('chat','stillfail','ember')`).
 fn handoff_check_native_chat_eligibility(
   db : sql_db::Db,
@@ -178,8 +201,9 @@ fn handoff_check_native_chat_eligibility(
   key : String,
   home_ws : String,
   allow_pinned_manual~ : Bool = false,
+  move_turn~ : Bool = false,
 ) -> Result[NativeChatEligible, String] {
-  if moving_here(owner, key) { return Err("session is already moving") }
+  if owner.failover.handoff_in_flight.contains(key) || (!move_turn && station_moving_here(owner, key)) { return Err("session is already moving") }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return Err("unknown session " + key)
@@ -204,20 +228,9 @@ fn handoff_check_native_chat_eligibility(
     Err(e) => return Err(e.message)
     Ok(None) => ()
   }
-  let thread_row = match db.first(
-    "SELECT t.* FROM threads t WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => match db.first(
-      "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') ORDER BY (t.home=?1) DESC, t.id ASC LIMIT 1",
-      [base_codec::json_str(key)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err("session has no native home thread")
-      Err(e) => return Err(e.message)
-    }
-    Err(e) => return Err(e.message)
+  let thread_row = match handoff_native_thread(db, key)? {
+    Some(r) => r
+    None => return Err("session has no native home thread")
   }
   if host_upkeep::handover_together(db, key).length() != 1 {
     return Err("multi-session or linked native chat cannot use zero-file handoff")
@@ -298,9 +311,10 @@ fn try_submit_native_chat_handoff(
   unlock_auto~ : Bool = false,
   resume_unanswered~ : Bool = false,
   allow_pinned_manual~ : Bool = false,
+  move_turn~ : Bool = false,
 ) -> Result[Int64, String] {
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
-  let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned)?
+  let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, move_turn~)?
   // (only a person moves a chat its opener put on one station: never a limit, a spent account or a failover)
   let kept_to = session_stations_read(db, key)
   if reason != "manual" && reason != "model_change" && !session_stations_allow_auto(kept_to) {
@@ -361,7 +375,7 @@ fn try_submit_native_chat_handoff(
 }
 
 /// Off-actor read-only SQLite export (`PRAGMA query_only = ON`): exports paginated lightweight chat rows
-/// (`<= 500` rows and `<= 2 MiB` serialized JSON per page); fails closed on SQL errors.
+/// (`<= 500` rows and `<= 700 KiB` serialized JSON per page, a larger row alone); fails closed on SQL errors.
 fn handoff_chat_export_pages_ro(
   data : String,
   key : String,
@@ -397,7 +411,7 @@ fn handoff_chat_export_pages_ro_full(
     for r in rows {
       let obj = handoff_row_to_json(r)
       let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
-      if row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES {
+      if row_bytes >= HANDOFF_CHAT_ROW_MAX_BYTES {
         return Err("chat row exceeds cross-station handoff page byte limit")
       }
       if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {
@@ -414,7 +428,7 @@ fn handoff_chat_export_pages_ro_full(
     Ok(())
   }
   let export_all = fn() -> Result[Unit, String] {
-    // Paginate `entries` (core) and optional migration n-keyed thread tables (`<= 500` rows & `<= 2 MiB`/page).
+    // Paginate `entries` (core) and optional migration n-keyed thread tables (`<= 500` rows & `<= 700 KiB`/page).
     for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
       let optional_tbl = table != "entries"
       let mut after_n = -1L

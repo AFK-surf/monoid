@@ -121,16 +121,18 @@ fn minimap_go(pg : ScreenPage, fx : Double, fy : Double, at : Double) -> Unit {
 /// what is before it; else the end of a column, on a row of its own, `lifted` the gap over what is under it), its foot
 /// `under` up from the stage's (told u.map_reach while it shows: the picture's foot pans up clear of it); `shown`: only
 /// while that holds too.
-fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~ : Double, lifted? : Bool, shown? : () -> Bool) -> Unit {
+fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~ : Double, lifted? : Bool, shown? : () -> Bool, start? : () -> Bool) -> Unit {
   let lifted = lifted.unwrap_or(false)
   let shown = shown.unwrap_or(fn() { true })
+  let start = start.unwrap_or(fn() { false })
   parent.show(at_once=true, fn() { shown() && minimap_shown(parent, pg) }, fn(place) {
     if !row {
-      sf::style_node(place, fn() { if lifted { minimap_end_lifted() } else { minimap_end() } }, loc="src/sfpages/screen_minimap.pion:end")
+      sf::style_node(place, fn() { if lifted { minimap_end_lifted() } else { minimap_end() } }, loc="src/sfpages/screen_minimap.pion@stillfail")
+      place.lies_along(.By(fn() { if start() { .Start } else { .End } }), loc="src/sfpages/screen_minimap.pion@stillfail") |> ignore
     }
     minimap_reaches(place, pg.u, under)
     minimap_node(place, pg)
-  }, loc="src/sfpages/screen_minimap.pion:show")
+  }, loc="src/sfpages/screen_minimap.pion@stillfail")
 }
 
 ///|

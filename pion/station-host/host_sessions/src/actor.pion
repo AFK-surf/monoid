@@ -245,6 +245,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     report_starting_phase(w, control_fd, "sessions_open")
+    match share { Some(sh) => owner.failover.team = sh.team_limits(); None => () }
     owner.failover.load_spent(db, owner.wall_ms(w))
     prepare_actor_startup(w, owner, data, connects, app=app)
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
@@ -884,7 +885,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         sync_owner_read_procs(owner)
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
-        if profiles.take_round_wrote_status() || remoting.events.take_overview_due(events_now()) { publish() }
+        let team_moved = owner.failover.team_moved_taken()
+        if profiles.take_round_wrote_status() || team_moved || remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
@@ -1491,7 +1493,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = req.answer.send(result)
                 }
               }
-              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices)
+              Some(ReplayDeletion(item)) => replay_session_at(Some(w),clock_now_ms(w),db,jobs,owner,item,connects,passwords,copies,devices,remoting=Some(remoting))
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(CascadeDeleteStep(op_id)) => cascade_delete_step_at(Some(w),clock_now_ms(w),db,jobs,owner,op_id,connects,passwords,copies,devices=devices,waits=Some(waits),remoting=Some(remoting))
               Some(CascadeCommitShared(req)) => handle_cascade_commit_shared(Some(w),clock_now_ms(w),db,jobs,owner,req,connects,passwords,copies,devices=devices,remoting=Some(remoting))
@@ -1746,11 +1748,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }
                   SessionHandoff(key, body) => {
-                    let to = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
-                      Ok(j) => field(j, "to").trim()
-                      Err(_) => ""
+                    let (to, move_turn) = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+                      Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))
+                      Err(_) => ("", false)
                     }
-                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true) {
+                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
                       Ok(_) => continue
                       Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
                     }
@@ -2062,6 +2064,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at(STEP_STOPPING)
       watch.at_sub(SUB_STOP_SETTLE)
       let stopping_since = clock_monotonic_us()
+      // (the Comma indexes' build given up now, not once their asks close: it would have run on through the settling)
+      comma_lazy_pools.say_stop()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
       hooks_pool.stop()
@@ -2346,7 +2350,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || is_stall_err {
+        if (fail_kind is TurnFailKind::Auth) || is_stall_err || agent_unheard(plain_err) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false
@@ -2407,7 +2411,7 @@ fn actor_handle_ended_with(
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
-  // A borrowed sign-in expired during a turn. Resume with fresh credentials.
+  // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
@@ -2443,6 +2447,7 @@ fn actor_handle_ended_with(
     }
     owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
     refused_over(owner, key)
+    team_recovered(w_opt, db, owner)
   } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()

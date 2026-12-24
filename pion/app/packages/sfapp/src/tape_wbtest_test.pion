@@ -1856,3 +1856,27 @@ test "a window resized into Medium keeps the open page in the foreground" {
     if !(on_first_chat()) { panic("assertion failed at tape_wbtest.mbt:1650: expected true") }
   }
 }
+
+///|
+test "unfolding from Stacked to Taped on a sidebar place keeps the sidebar in front, while a chat still slides to the page" {
+  let t = tape_chat(2, 344.0, 882.0, width="compact", height="medium")
+  if sfdesk::is_wide(t.ctx()) { panic("expected Stacked shell at 344x882") }
+  if !sfbase::go_place("remote") { panic("failed to open remote place") }
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("remote") { panic("expected .Place(\"remote\") on top") }
+  t.resize(673.0, 841.0)
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::wide.tape.get() { panic("expected Taped shell at 673x841") }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+    panic("expected tape_at to stay Side for .Place(\"remote\")")
+  }
+  let t_chat = tape_chat(2, 344.0, 882.0, width="compact", height="medium")
+  if sfdesk::is_wide(t_chat.ctx()) { panic("expected Stacked shell at 344x882 for chat") }
+  if !on_first_chat() { panic("expected chat on top") }
+  t_chat.resize(673.0, 841.0)
+  t_chat.run_for(ui::move_most_ms)
+  if !sfdesk::wide.tape.get() { panic("expected Taped shell at 673x841 for chat") }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+    panic("expected tape_at to slide to Page for .Chat(...)")
+  }
+}

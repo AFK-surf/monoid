@@ -1,0 +1,126 @@
+import "collections"
+import "invar_icons"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// The santa hat of Invar's icons, and how it moves: AFK-surf/invar-ui (MIT) @
+// 33fdecf4c60924afce63db76b4c71a67f371899a, `santa-hat` in
+// scripts/icon_shards/shard_zzx_feasts.py and `Dangle(9.0)` in
+// packages/desktop_tokens/src/icon_give.pion. Drawn here for its nod: the revision this
+// repository pins has no such act.
+//
+// It is worn: a head nods to one side and back, and all of the hat goes with it. Only the tip is soft, and its bobble a
+// weight: that stays behind, is thrown up, falls past its place and swings until it is at rest.
+
+///| The hat's masses and lines on the 16-unit grid.
+// monoid-process-global: constant table, never written
+let santa_hat_fur : Array[Double] = [7.5596, 13.8415, 7.1136, 13.9404, 6.6572, 13.9205, 6.2215, 13.7831, 5.8362, 13.5376, 5.5276, 13.2008, 5.3166, 12.7956, 5.2177, 12.3496, 5.2377, 11.8932, 5.375, 11.4575, 5.6205, 11.0722, 5.9573, 10.7636, 6.3625, 10.5526, 12.9404, 8.1585, 13.3864, 8.0596, 13.8428, 8.0795, 14.2785, 8.2169, 14.6638, 8.4624, 14.9724, 8.7992, 15.1834, 9.2044, 15.2823, 9.6504, 15.2623, 10.1068, 15.125, 10.5425, 14.8795, 10.9278, 14.5427, 11.2364, 14.1375, 11.4474]
+// monoid-process-global: constant table, never written
+let santa_hat_bobble : Array[Double] = [2.5, 11.0, 2.9529, 11.0596, 3.375, 11.2345, 3.7374, 11.5126, 4.0155, 11.875, 4.1904, 12.2971, 4.25, 12.75, 4.1904, 13.2029, 4.0155, 13.625, 3.7374, 13.9874, 3.375, 14.2655, 2.9529, 14.4404, 2.5, 14.5, 2.0471, 14.4404, 1.625, 14.2655, 1.2626, 13.9874, 0.9845, 13.625, 0.8096, 13.2029, 0.75, 12.75, 0.8096, 12.2971, 0.9845, 11.875, 1.2626, 11.5126, 1.625, 11.2345, 2.0471, 11.0596]
+// monoid-process-global: constant table, never written
+let santa_hat_bow : Array[Double] = [2.5, 11.5, 2.3941, 10.49, 2.2882, 9.4801, 2.2504, 8.6445, 2.3105, 7.8253, 2.4639, 7.0292, 2.7061, 6.2632, 3.0324, 5.5339, 3.4383, 4.8482, 3.9193, 4.2128, 4.4708, 3.6347, 5.0881, 3.1205, 5.7668, 2.6772, 6.5023, 2.3114, 7.29, 2.03, 7.77, 1.89, 8.3201, 1.776, 8.8671, 1.7511, 9.4022, 1.8106, 9.9168, 1.95, 10.4022, 2.1645, 10.8499, 2.4496, 11.2511, 2.8007, 11.5973, 3.2131, 11.8797, 3.6821, 12.0898, 4.2032, 12.4218, 5.2626, 12.7539, 6.3219, 13.0859, 7.3813, 13.418, 8.4406, 13.75, 9.5]
+// monoid-process-global: constant table, never written
+let santa_hat_fold : Array[Double] = [6.75, 11.5, 6.75, 10.5, 6.7886, 9.8642, 6.9029, 9.2422, 7.0903, 8.6405, 7.3485, 8.0657, 7.6749, 7.5241, 8.0672, 7.0222, 8.75, 6.25]
+
+///| The head nods about a point inside the fur, so far (radians): when (ms) it is where, as a share of that. All of the hat goes along.
+let santa_hat_neck : (Double, Double) = (10.25, 12.0)
+let santa_hat_most : Double = 0.15708
+// monoid-process-global: constant table, never written
+let santa_hat_head : Array[(Double, Double)] = [(110.0, -0.33), (270.0, 1.0), (460.0, -0.17), (620.0, 0.0)]
+
+///| Where the soft tip starts to hang, which way it lies from there (one unit long), and how far its ink reaches.
+let santa_hat_foot : (Double, Double) = (7.25, 2.0)
+let santa_hat_way : (Double, Double) = (-0.4042, 0.9147)
+let santa_hat_long : Double = 13.5
+
+///| The bobble as the head sees it: how far to the right and how far down of its place, as shares of how far a stiff tip would have
+///| been carried. The walk is that of a chain of links with a weight on its end, under gravity.
+// monoid-process-global: constant table, never written
+let santa_hat_side : Array[(Double, Double)] = [(153.0, -0.147), (293.0, 0.27), (468.0, -0.256), (660.0, 0.075), (833.0, 0.0)]
+// monoid-process-global: constant table, never written
+let santa_hat_down : Array[(Double, Double)] = [(76.0, -0.062), (183.0, 0.123), (327.0, -0.251), (472.0, 0.085), (595.0, -0.085), (725.0, 0.05), (833.0, 0.0)]
+let santa_hat_ms : Double = 833.0
+
+///| From this share of the tip on it is all bobble, which keeps its form; so far the tip bows out as the bobble comes nearer.
+let santa_hat_weight : Double = 0.75
+let santa_hat_bows : Double = 5.67
+
+fn santa_hat_walk(ms : Double, steps : Array[(Double, Double)]) -> Double {
+  let mut start = 0.0
+  let mut from = 0.0
+  for step in steps {
+    let (stop, to) = step
+    if ms < stop {
+      let u = (ms - start) / (stop - start)
+      return from + (to - from) * u * u * (3.0 - 2.0 * u)
+    }
+    start = stop
+    from = to
+  }
+  from
+}
+
+///| `pts` as the head carries them at `ms`; `hangs`: they belong to the tip, which first gives to its bobble.
+fn santa_hat_carried(pts : Array[Double], ms : Double, hangs : Bool) -> Array[Double] {
+  let out : Array[Double] = Array::with_capacity(pts.length())
+  let nod = santa_hat_most * santa_hat_walk(ms, santa_hat_head)
+  let (c, d) = (nod.cos(), nod.sin())
+  let far = santa_hat_most * santa_hat_long
+  let (side, down) = (far * santa_hat_walk(ms, santa_hat_side), far * santa_hat_walk(ms, santa_hat_down))
+  for i in 0..<(pts.length() / 2) {
+    let mut x = pts[2 * i]
+    let mut y = pts[2 * i + 1]
+    if hangs {
+      let (fx, fy) = (x - santa_hat_foot.0, y - santa_hat_foot.1)
+      let share = (fx * santa_hat_way.0 + fy * santa_hat_way.1) / (santa_hat_long * santa_hat_weight)
+      // The crown on the other side of the root stands as the fur does.
+      let h = if share < 0.0 || fx > 2.0 { 0.0 } else if share > 1.0 { 1.0 } else { share }
+      let left = 1.0 - h
+      x = x + side * h * h * h * h + down * santa_hat_bows * h * h * left
+      y = y + down * (1.0 - left * left * left)
+    }
+    let (px, py) = (x - santa_hat_neck.0, y - santa_hat_neck.1)
+    out.push(santa_hat_neck.0 + px * c - py * d)
+    out.push(santa_hat_neck.1 + px * d + py * c)
+  }
+  out
+}
+
+///| The hat `size` across, `t` of the way (0 to 1) through one nod; at rest at either end.
+fn santa_hat_shapes(size : Double, t : Double) -> Array[paint::Shape] {
+  let scale = size / 16.0
+  let still = t <= 0.0 || t >= 1.0
+  let at = fn(pts : Array[Double], hangs : Bool) { collections::arr_map(if still { pts } else { santa_hat_carried(pts, t * santa_hat_ms, hangs) }, fn(x) { x * scale }) }
+  [
+    paint::shape_of([(at(santa_hat_fur, false), true), (at(santa_hat_bobble, true), true)], fill=0x000000FFL),
+    paint::shape_of([(at(santa_hat_bow, true), false), (at(santa_hat_fold, false), false)], stroke=0x000000FFL, width=invar_icons::invar_pen(2.25, size)),
+  ]
+}
+
+///|
+/// A santa hat in `parent`, `size` across, in `tint`. It nods once each time `turned` says something else (never as
+/// it is made, nor where less motion is asked for).
+pub fn santa_hat_node(parent : view::View, size : Double, tint : view::Live[Int64], turned : () -> Bool) -> view::View {
+  parent.box(fn(i) {
+    let swing = motion::NodeWay::new(1.0)
+    let last : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+    i.reacts(turned, fn(now) {
+      let was = last.v
+      last.v = Some(now)
+      if was is Some(w) && w != now && !ui::reduced_motion() {
+        swing.go_from(i, 0.0, 1.0, motion::tween(santa_hat_ms, ease=.Linear), loc="src/sfpages/santa_hat_node.pion@stillfail")
+      }
+    })
+    i
+    .width(.Is(Some(size)), loc="src/sfpages/santa_hat_node.pion@stillfail")
+    .height(.Is(Some(size)), loc="src/sfpages/santa_hat_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/santa_hat_node.pion@stillfail")
+    .shapes(.By(fn() { santa_hat_shapes(size, swing.shown(i)) }), loc="src/sfpages/santa_hat_node.pion@stillfail")
+    .drawn_as(.Is("/invar-icon/santa-hat/"), loc="src/sfpages/santa_hat_node.pion@stillfail")
+    .tint(tint)
+    |> ignore
+  }, loc="src/sfpages/santa_hat_node.pion@stillfail")
+}

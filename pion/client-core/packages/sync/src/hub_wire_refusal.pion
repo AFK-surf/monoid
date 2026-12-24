@@ -22,7 +22,7 @@ fn hub_refusal(token : String, frame : base_codec::Json) -> HubRefusal {
   let said = j_str(frame, "error")
   let bare = if token != "" { said.replace(token, "[hidden]") } else { said }
   let (why, _) = present::redact(bare, "[hidden]")
-  HubRefusal::{ code: hub_code_said(frame, "code"), why: pw_cap_utf8_bytes(why, HUB_REFUSAL_WORDS) }
+  HubRefusal::{ code: hub_code_said(frame, "code"), why: cap_utf8_bytes(why, HUB_REFUSAL_WORDS) }
 }
 
 /// The word `frame` says at `key`, `unknown` where it says none that is one.

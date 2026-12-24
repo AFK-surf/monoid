@@ -7,7 +7,7 @@ eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
 "$PIONC" check --json pion/runner
 "$PIONC" test --json pion/runner
 work="$(mktemp -d "$here/.test.XXXXXX")"
-mkdir "$work/tmp"
+mkdir "$work/tmp" "$work/tmp/small"
 trap 'rm -rf "$work"' EXIT
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=linux-x64 ;;
@@ -37,6 +37,7 @@ if [[ "$target" = linux-* && "${GITHUB_ACTIONS:-}" = true ]]; then
     test "$$" = 1
     mount --bind "$1" /tmp
     uid=$2 gid=$3
+    mount -t tmpfs -o "size=256k,uid=$uid,gid=$gid" tmpfs /tmp/small
     shift 3
     exec setpriv --reuid="$uid" --regid="$gid" --clear-groups "$@"' bash "$work/tmp" "$(id -u)" "$(id -g)"
     env "HOME=$HOME" "PATH=$PATH" "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "GHOSTTY_VT_DIR=$GHOSTTY_VT_DIR"
@@ -52,11 +53,14 @@ elif [[ "$target" = linux-* ]]; then
     test "$$" = 1
     test "$(id -u)" = "$1"
     mount --bind "$2" /tmp
+    mount -t tmpfs -o size=256k tmpfs /tmp/small
     shift 2
     ps -ef
     "$@"' bash "$(id -u)" "$work/tmp")
 fi
 runner_env=(env "STILLFAIL_RUNNER_TEST_BIN=$work/runner")
+# A 256 KiB file system of the tests' own, which one of them fills.
+if [[ "$target" = linux-* ]]; then runner_env+=("STILLFAIL_RUNNER_SMALL_DIR=/tmp/small"); fi
 echo "Testing pion"
 "${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests
 "${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests -- --ignored

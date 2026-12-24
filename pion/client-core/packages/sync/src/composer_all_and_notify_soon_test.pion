@@ -252,10 +252,10 @@ let CAS_STEPS : Int = 10
 /// file already up, its bytes sent (`went`: 0 and `CAS_STEPS` steps), `quote`, `remove`, `carry` and `notify.set`. As it
 /// was (`soon` false): each a bare write, `went` too. The commits the calls made themselves, the median and p90 µs of a
 /// round, and the µs of the commits after them all.
-fn cas_run(soon : Bool, sync : String) -> (Int, Int64, Int64, Int64) {
+fn cas_run(world : World, soon : Bool, sync : String) -> (Int, Int64, Int64, Int64) {
   let rt = effect::Runtime::new()
   rt.advance(10000)
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = fsb_core(rt, s, "acct-cas-" + (if soon { "soon" } else { "bare" }) + "-" + sync)
   let _ = core.db.exec("PRAGMA synchronous = " + sync)
   let _ = core.db.flush_soon()
@@ -311,13 +311,13 @@ fn cas_run(soon : Bool, sync : String) -> (Int, Int64, Int64, Int64) {
   (commits, sorted[sorted.length() / 2], sorted[sorted.length() * 9 / 10], flush)
 }
 
-test "composer all soon bench: a draft's edits and notify.set on a WAL file, bare commits against the deferred batch" {
+test "composer all soon bench: a draft's edits and notify.set on a WAL file, bare commits against the deferred batch" (world : World) {
   if !fsb_on("COMPOSER_ALL_SOON_BENCH") {
     return
   }
   for sync in ["FULL", "NORMAL"] {
     for soon in [false, true] {
-      let (commits, p50, p90, flush) = cas_run(soon, sync)
+      let (commits, p50, p90, flush) = cas_run(world, soon, sync)
       fsb_say("CAS mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " rounds=" + CAS_ROUNDS.to_string() + " fg_commits=" + commits.to_string() + " p50_round_us=" + p50.to_string() + " p90_round_us=" + p90.to_string() + " flush_total_us=" + flush.to_string())
       if soon {
         fst_must(commits == 0, "deferred: no commit in the calls, got " + commits.to_string())

@@ -486,7 +486,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.connect连接 {name}連線 {name}Connect {name}{name} を接続{name} 연결
   #|core-views.flow.endpoint_hint填写自己的地址，例如 {example}填寫自己的位址，例如 {example}Enter your own address, e.g. {example}独自のアドレスを入力（例: {example}）직접 사용할 주소를 입력하세요(예: {example})
   #|core-views.flow.enterprise企业版 · Gemini Enterprise企業版 · Gemini EnterpriseEnterprise · Gemini Enterpriseエンタープライズ · Gemini Enterprise엔터프라이즈 · Gemini Enterprise
-  #|core-views.flow.enterprise_hintGoogle Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）Google Workspace / Cloud 公司帳號，執行 Antigravity CLI（使用第三方工具有停權風險）Work Google Workspace / Cloud account for Antigravity CLI (risk of suspension under Google's terms)Antigravity CLI 用の職場 Google Workspace / Cloud アカウント（Google の規約によりアカウント停止のリスクがあります）Antigravity CLI 실행용 회사 Google Workspace / Cloud 계정(타사 도구 사용 시 Google 약관에 따라 계정 정지 위험 있음)
+  #|core-views.flow.enterprise_hintGoogle Workspace / Cloud 公司账号，运行 Antigravity CLIGoogle Workspace / Cloud 公司帳號，執行 Antigravity CLIWork Google Workspace / Cloud account for Antigravity CLIAntigravity CLI 用の職場 Google Workspace / Cloud アカウントAntigravity CLI 실행용 회사 Google Workspace / Cloud 계정
   #|core-views.flow.env环境变量（{runtime}）環境變數（{runtime}）Env vars ({runtime})環境変数（{runtime}）환경 변수 ({runtime})
   #|core-views.flow.group.gateways中转站中轉站Gatewaysゲートウェイ게이트웨이
   #|core-views.flow.group.hosted云上托管雲端託管Hostedクラウドホスト클라우드 호스팅
@@ -507,7 +507,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.pick选择服务商選擇服務商Choose a providerプロバイダーを選択제공자 선택
   #|core-views.flow.pick_hint订阅和 API key 都在这里添加，选择服务商开始訂閱和 API key 都在這裡新增，選擇服務商開始Add subscriptions and API keys here; choose a provider to startサブスクリプションと API キーをここから追加できます。プロバイダーを選択して開始してください구독과 API 키를 모두 여기서 추가합니다. 시작하려면 제공자를 선택하세요
   #|core-views.flow.plan订阅 · {plan}訂閱 · {plan}Subscription · {plan}サブスクリプション · {plan}구독 · {plan}
-  #|core-views.flow.plan_hint.agyGoogle AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）Google AI Pro / Ultra、Gemini Team 或免費帳號，執行 Antigravity CLI（使用第三方工具有停權風險）Google AI Pro / Ultra, Gemini Team, or free account for Antigravity CLI (risk of suspension under Google's terms)Antigravity CLI 用の Google AI Pro / Ultra、Gemini Team、または無料アカウント（Google の規約によりアカウント停止のリスクがあります）Antigravity CLI 실행용 Google AI Pro / Ultra, Gemini Team 또는 무료 계정(타사 도구 사용 시 Google 약관에 따라 계정 정지 위험 있음)
+  #|core-views.flow.plan_hint.agyGoogle AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLIGoogle AI Pro / Ultra、Gemini Team 或免費帳號，執行 Antigravity CLIGoogle AI Pro / Ultra, Gemini Team, or free account for Antigravity CLIAntigravity CLI 用の Google AI Pro / Ultra、Gemini Team、または無料アカウントAntigravity CLI 실행용 Google AI Pro / Ultra, Gemini Team 또는 무료 계정
   #|core-views.flow.plan_hint.claudeClaude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。Claude Pro / Max，用於執行 Claude Code。在瀏覽器中登入一次。Claude Pro / Max, runs Claude Code. Sign in once in the browser.Claude Pro / Max で Claude Code を実行します。ブラウザで一度サインインしてください。Claude Pro / Max로 Claude Code를 실행합니다. 브라우저에서 한 번 로그인하세요.
   #|core-views.flow.plan_hint.claude_tokenClaude Pro / Max，用于运行 Claude Code。可在浏览器中登录，或粘贴 claude setup-token 令牌。Claude Pro / Max，用於執行 Claude Code。可在瀏覽器中登入，或貼上 claude setup-token 權杖。Claude Pro / Max, runs Claude Code. Sign in in the browser, or with a token from claude setup-token.Claude Pro / Max で Claude Code を実行します。ブラウザでサインインするか、claude setup-token のトークンを貼り付けてください。Claude Pro / Max로 Claude Code를 실행합니다. 브라우저에서 로그인하거나 claude setup-token 토큰을 붙여넣으세요.
   #|core-views.flow.plan_hint.codexChatGPT Plus / Pro，用于运行 Codex。用设备码登录一次。ChatGPT Plus / Pro，用於執行 Codex。用裝置碼登入一次。ChatGPT Plus / Pro, runs Codex. Sign in once with a device code.ChatGPT Plus / Pro で Codex を実行します。デバイスコードで一度サインインしてください。ChatGPT Plus / Pro로 Codex를 실행합니다. 기기 코드로 한 번 로그인하세요.
@@ -572,6 +572,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.move.all.cannot{n} 项无法迁移{n} 項無法遷移1 can't move{n} can't move{n} 件は移行できません{n}개 이전 불가
   #|core-views.move.all.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
   #|core-views.move.all.title全部迁移到 {name}全部遷移到 {name}Move everything to {name}すべて {name} に移行{name}(으)로 모두 이전
+  #|core-views.move.atLeast至少 {size}至少 {size}at least {size}{size} 以上최소 {size}
   #|core-views.move.back.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
   #|core-views.move.back.title从 {name} 全部迁回從 {name} 全部遷回Move everything back from {name}{name} からすべて戻す{name}에서 모두 되돌리기
   #|core-views.move.count{done} / {total}{done} / {total}{done} / {total}{done} / {total}{done} / {total}

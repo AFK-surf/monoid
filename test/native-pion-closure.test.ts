@@ -75,11 +75,42 @@ function closure(pkg: string): Closure {
   return { built: [...built].sort(), manifests: [...manifests].sort(), testOnly: [...testOnly].sort() };
 }
 
+let trackedFiles: string[] | undefined;
+function allTrackedFiles(): string[] {
+  if (!trackedFiles) {
+    trackedFiles = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+      .split("\n")
+      .filter(Boolean)
+      .sort();
+  }
+  return trackedFiles;
+}
+function filesUnder(spec: string): string[] {
+  const files = allTrackedFiles();
+  const prefix = `${spec}/`;
+  let lo = 0, hi = files.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (files[mid]! < spec) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: string[] = [];
+  for (let i = lo; i < files.length; i++) {
+    const f = files[i]!;
+    if (f === spec || f.startsWith(prefix)) out.push(f);
+    else if (f > prefix) break;
+  }
+  return out;
+}
 // What a package's build reads: its pion.toml and its sources (src/, native/), tests and docs left out.
 function buildFiles(dir: string): string[] {
-  return execFileSync("git", ["ls-files", "--", `${dir}/pion.toml`, `${dir}/src`, `${dir}/native`, `${dir}/csrc`], { cwd: root, encoding: "utf8" })
-    .split("\n")
-    .filter((f) => f !== "" && !/(_test\.(pion|c)|\/(AGENTS|CLAUDE|README)\.md)$/.test(f));
+  const found = new Set<string>();
+  for (const p of [`${dir}/pion.toml`, `${dir}/src`, `${dir}/native`, `${dir}/csrc`]) {
+    for (const f of filesUnder(p)) {
+      if (!/(_test\.(pion|c)|\/(AGENTS|CLAUDE|README)\.md)$/.test(f)) found.add(f);
+    }
+  }
+  return [...found].sort();
 }
 
 for (const { part, script, pkg } of PRODUCTS) {

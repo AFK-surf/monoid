@@ -133,6 +133,7 @@ export const PARAMS: Record<string, string> = {
   "profile.move": "id:string to:string",
   "skill.share": "name:string on?:boolean allow?:strings",
   "profile.resetQuota": "id:string reset?:string",
+  "profile.retryLimit": "id:string",
   "profile.quota": "id:string",
   "profile.check": "id:string",
   "profile.fusion": "id:string",

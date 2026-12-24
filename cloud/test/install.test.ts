@@ -469,12 +469,100 @@ test("with both places there the new one is used and the old one left; a fresh m
   }
 });
 
-test("another product's station is installed beside still.fail's: its own data, command and service", () => {
+test("monoid's installer goes on with the still.fail station already here, whatever is left of it, never a second beside it", () => {
+  const monoid = installScript("https://app.monoid.build");
+  const left: Record<string, (home: string) => void> = {
+    "in a workspace": (home) => {
+      mkdirSync(join(home, ".stillfail", "mesh"), { recursive: true });
+      writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    },
+    // (one that only runs tasks in a workspace it joined is a whole one still)
+    ...Object.fromEntries([2, 0].map((indent) => [`in two workspaces, indent ${indent}`, (home: string) => {
+      mkdirSync(join(home, ".stillfail", "mesh"), { recursive: true });
+      writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), JSON.stringify({ origin: "https://app.still.fail", workspace: "w1", workspace_name: 'a "rig": {', joined: [{ workspace: "w2", rig: { owner: "u2" } }] }, null, indent));
+    }])),
+    "run by the app alone": (home) => mkdirSync(join(home, ".stillfail", "bundled", "1500"), { recursive: true }),
+    "its data on another disk": (home) => {
+      mkdirSync(join(home, "disk"));
+      symlinkSync(join(home, "disk"), join(home, ".stillfail"));
+    },
+  };
+  for (const [what, put] of Object.entries(left)) {
+    const m = machine();
+    try {
+      put(m.home);
+      const done = m.run(["tok"], {}, monoid);
+      const old = join(m.home, ".stillfail");
+      assert.equal(done.status, 0, `${what}: ${done.out}`);
+      assert.ok(existsSync(join(old, "app", "VERSION")), what);
+      assert.ok(!existsSync(join(m.home, ".monoid")), `${what}: no second station`);
+      assert.ok(done.said.includes(`data=${old} stillfail station enroll https://app.monoid.build tok --stay`), `${what}: ${done.said}`);
+      assert.ok(existsSync(join(m.home, "Library", "LaunchAgents", "fail.still.station.plist")), what);
+      assert.ok(!existsSync(join(m.home, "Library", "LaunchAgents", "build.monoid.station.plist")), what);
+      assert.ok(done.out.includes(`STILLFAIL_DATA=${join(m.home, ".monoid")}`), `${what}: how to have one apart is said`);
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("monoid's installer keeps to ~/.monoid where it has a station, on a fresh machine and for one that only runs tasks", () => {
+  const monoid = installScript("https://app.monoid.build");
+  const still = (home: string) => {
+    mkdirSync(join(home, ".stillfail", "mesh"), { recursive: true });
+    writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+  };
+  const cases: Record<string, { put: (home: string) => void; args: string[] }> = {
+    "both there": {
+      put: (home) => {
+        still(home);
+        mkdirSync(join(home, ".monoid", "mesh"), { recursive: true });
+        writeFileSync(join(home, ".monoid", "mesh", "cloud.json"), '{"origin": "https://app.monoid.build"}');
+      },
+      args: ["tok"],
+    },
+    fresh: { put: () => {}, args: ["tok"] },
+    // (a directory with nothing of a station in it is none)
+    "an empty ~/.stillfail": { put: (home) => mkdirSync(join(home, ".stillfail")), args: ["tok"] },
+    "only runs tasks": { put: still, args: ["tok", "rig:9d2e6a41c07b"] },
+    // (what is there only runs tasks: a whole station is one apart; the file on one line, over many, and laid out by hand)
+    ...Object.fromEntries([(t: string) => t, (t: string) => JSON.stringify(JSON.parse(t), null, 2), (t: string) => t.replace('"rig":{', '"rig"\t\r\n :\n\t{')].map((laid, i) => [`a ~/.stillfail that only runs tasks, laid out ${i}`, {
+      put: (home: string) => {
+        still(home);
+        const cloud = { origin: "https://app.still.fail", workspace: "w1", workspace_name: 'ends in \\ and "[', peers: [{ id: "p1" }], rig: { owner: "u1" } };
+        writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), laid(JSON.stringify(cloud)));
+      },
+      args: ["tok"],
+    }])),
+    // (a home copied from a Linux: its service is none of this Mac's)
+    "another system's service": {
+      put: (home) => {
+        mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
+        writeFileSync(join(home, ".config", "systemd", "user", "stillfail-station.service"), "");
+      },
+      args: ["tok"],
+    },
+  };
+  for (const [what, { put, args }] of Object.entries(cases)) {
+    const m = machine();
+    try {
+      put(m.home);
+      const done = m.run(args, {}, monoid);
+      assert.equal(done.status, 0, `${what}: ${done.out}`);
+      assert.ok(existsSync(join(m.home, ".monoid", "app", "VERSION")), what);
+      assert.ok(!existsSync(join(m.home, ".stillfail", "app")), what);
+    } finally {
+      m.done();
+    }
+  }
+});
+
+test("another product's station is installed beside still.fail's where STILLFAIL_DATA says: its own data, command and service", () => {
   const both = machine();
   try {
     mkdirSync(join(both.home, ".stillfail", "mesh"), { recursive: true });
     writeFileSync(join(both.home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
-    const done = both.run(["tok"], {}, installScript("https://app.monoid.build"));
+    const done = both.run(["tok"], { STILLFAIL_DATA: join(both.home, ".monoid") }, installScript("https://app.monoid.build"));
     assert.equal(done.status, 0, done.out);
     assert.ok(existsSync(join(both.home, ".monoid", "app", "VERSION")));
     assert.ok(!existsSync(join(both.home, ".stillfail", "app")), "still.fail's left as it was");

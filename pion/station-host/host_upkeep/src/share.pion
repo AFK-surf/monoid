@@ -45,6 +45,8 @@ pub enum ShareMsg {
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): profile, recheck, restricted, reply.
   Status(String,Bool,String,Channel[Result[String,String]])
+  // Copy `profile`'s Gemini Team account tried now by its host, as a person asks (share_team_limits.pion).
+  TeamTry(String,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
   // Where the sessions actor takes the copies placed anew (local id and host status), woken as `Sessions` says.
@@ -54,7 +56,9 @@ pub enum ShareMsg {
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
   CopilotLease(String,String,Channel[Result[CopilotLease,String]])
   // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, force, reply (JSON text).
-  SlotClaim(String,String,String,Bool,Channel[Result[String,String]])
+  // (the last: the model group it is for, where this station knows of a Team account's limit, share_team_limits.pion)
+  SlotClaim(String,String,String,Bool,Channel[Result[String,String]],String)
+  Team(TeamLimits)
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
   // The slots of what a starting station took up from the process before, registered again together: each a profile id,
@@ -406,7 +410,9 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(Events(queue))) => { self.lending.events = Some(queue); self.pool_said_role() }
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
-      Ok(Some(SlotClaim(profile,session,ws,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws)
+      Ok(Some(SlotClaim(profile,session,ws,force,reply,group))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws,group=group)
+      Ok(Some(TeamTry(profile,reply))) => self.team_try_asked(w,profile,reply)
+      Ok(Some(Team(team))) => self.slots.team = team
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
       Ok(Some(SlotsAdopt(all))) => self.adopt_borrowed_slots(sh_now(w),all)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
@@ -422,6 +428,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(LocalActiveChanged)) => {
         h.local_active_pending.store(0)
         let now = sh_now(w)
+        self.team_say()
         self.local_active_changed(now)
         if self.lending.mar_due < 0L || self.lending.mar_due > now+60000L { self.lending.mar_due = now+60000L }
       }

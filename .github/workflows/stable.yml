@@ -1011,7 +1011,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ]; then
+          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -d "$PREFIX/share/pion/std" ]; then
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
             git -C "$PION_SRC" init -q

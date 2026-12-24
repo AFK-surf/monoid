@@ -1978,6 +1978,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
           }, note=fn() { reset_note(rv()) }, value=fn() { settings::text(rv(), "leftText") }, value_lit=lit, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.resetQuota"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.resetQuota"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
+      profile_team_limit_node(g, core, on, params, p, tips)
       g.each(fn() { profile_users(o(), p()) }, fn(cn) { settings::text(Some(cn), "id") }, fn(r, cn) {
         let cv = fn() { Some(cn.get()) }
         let model = fn() {
@@ -2065,6 +2066,45 @@ fn profile_credits_node(b : view::View, core : settings::Core, credits : () -> O
 /// Under a kind of reset's name: what one gives back, and when they end or why none can be used now.
 fn reset_note(r : Option[codec::Json]) -> String {
   collections::arr_filter([settings::opt_text(r, "refills").unwrap_or(""), settings::text(r, "text")], fn(w) { w != "" }).join(" · ")
+}
+
+///|
+/// The row that tries a Gemini Team account Google refuses again at once (`teamLimit`: its dials say nothing of it), in
+/// its allowance's card: when a chat tries it next is under it, what came of the press said.
+fn profile_team_limit_node(g : view::View, core : settings::Core, on : Array[(String, String)], params : () -> codec::Json, p : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
+  let limit = fn() { settings::field(p(), "teamLimit") }
+  let calls = ["profile.retryLimit"]
+  let busy = fn() { settings::is_doing(core, calls, on) }
+  // (one turned off is never tried: turning it on is the person's own)
+  g.show(at_once=true, fn() { limit() is Some(codec::Json::Object(_)) && !(settings::field(p(), "enabled") is Some(codec::Json::False)) }, fn(x) {
+    x.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
+      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.retryNow") }, fn() {
+        settings::act(core, sf::t("web-pages.profiles.retryNow"), "profile.retryLimit", params(), then=fn(v) { (core.say)(team_limit_said(v)) })
+      }, note=fn() { team_limit_note(limit()) }, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, calls, on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, calls, on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+fn team_limit_note(limit : Option[codec::Json]) -> String {
+  let until = settings::stamp(limit, "nextTryAt", "until")
+  if until == "" || settings::flag(settings::field(settings::field(limit, "time"), "nextTryAt"), "past") {
+    sf::t("web-pages.profiles.retryDue")
+  } else {
+    sf::t("web-pages.profiles.retryNext", args=[("until", until)])
+  }
+}
+
+/// What a try came to, in words: well again, refused still, or why it could not be told.
+fn team_limit_said(v : codec::Json) -> String {
+  match settings::text(Some(v), "state") {
+    "ok" => sf::t("web-pages.profiles.retryOk")
+    "refused" => sf::t("web-pages.profiles.retryRefused")
+    _ =>
+    match settings::text(Some(v), "detail") {
+      "" => sf::t("web-pages.profiles.retryFailed")
+      detail => sf::t("web-pages.profiles.retryFailedSaying", args=[("detail", detail)])
+    }
+  }
 }
 
 // ── where it is and whom it is shared with ──────────────────────────────

@@ -569,7 +569,7 @@ fn path_whole(path : String) -> Bool {
 pub fn file_here(src : Source, station : String, key : String, name : String, size : Double, path : String, then : (String) -> Unit, failed? : () -> Unit) -> Unit {
   if !hostapi::reveals_files() || name == "" {
     then("")
-  } else if station != "" && station == this_machine() && path_whole(path) {
+  } else if is_this_machine(station) && path_whole(path) {
     then(path)
   } else {
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None))])
@@ -607,7 +607,7 @@ fn drive_local_path(root : String, path : String) -> String {
 pub fn drive_file_here(src : Source, station : String, root : String, path : String, size : Double, mtime : Double, then : (String) -> Unit) -> Unit {
   if !hostapi::reveals_files() || root == "" {
     then("")
-  } else if station != "" && station == this_machine() && path_whole(root) {
+  } else if is_this_machine(station) && path_whole(root) {
     then(drive_local_path(root, path))
   } else {
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("size", codec::Json::Number(size, Option::None)), ("mtime", codec::Json::Number(mtime, Option::None))])

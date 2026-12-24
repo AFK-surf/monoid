@@ -122,6 +122,7 @@ pub struct SidecarCandidates {
   pub query_grams : Int
   pub used_grams : Int
   pub schema_sv_stale : Bool
+  pub snap_epoch : Int64
 }
 
 pub enum SidecarLookup {
@@ -3687,6 +3688,7 @@ fn finalize_candidates(
   query_grams : Int,
   used_grams : Int,
   schema_sv_stale : Bool,
+  snap_epoch : Int64,
 ) -> SidecarCandidates {
   let mut cand_blocks = 0
   let mut all_block_threads = 0
@@ -3712,6 +3714,7 @@ fn finalize_candidates(
     query_grams,
     used_grams,
     schema_sv_stale,
+    snap_epoch,
   }
 }
 
@@ -4014,10 +4017,11 @@ pub fn with_sidecar_candidates[T](
         }
         schema_sv_stale = true
       }
-      let snap_epoch = match read_epoch(main_db) {
-        Ok(v) => v.to_string()
+      let snap_epoch_i64 = match read_epoch(main_db) {
+        Ok(v) => v
         Err(e) => return Err("epoch_error:" + e)
       }
+      let snap_epoch = snap_epoch_i64.to_string()
       if snap_epoch != p1.meta.non_append_epoch {
         return Err("epoch_changed")
       }
@@ -4146,7 +4150,7 @@ pub fn with_sidecar_candidates[T](
         Ok(_) => ()
         Err(r) => return Err(r)
       }
-      let final_cands = finalize_candidates(cands, cand_keys, delta_rows, unique_grams.length(), p1.used_grams, schema_sv_stale)
+      let final_cands = finalize_candidates(cands, cand_keys, delta_rows, unique_grams.length(), p1.used_grams, schema_sv_stale, snap_epoch_i64)
       invoked_res = Some(f(SidecarLookup::Candidates(final_cands)))
       Ok(())
     },

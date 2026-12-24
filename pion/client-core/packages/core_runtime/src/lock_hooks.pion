@@ -23,7 +23,7 @@ fn wire_lock_signer_recovery(
   })
 }
 
-/// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud).
+/// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud, a sign-in made or ended).
 fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEvent) -> Unit {
   if sess.stopped {
     return
@@ -31,6 +31,8 @@ fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEven
   sess.core.on_cloud_event(sub, ev)
   match ev {
     sync::CloudEvent::Release => runtime_release_out(sess)
+    // (a device signed in or out elsewhere: `login_sessions.pion`)
+    sync::CloudEvent::Other("login_sessions", _) => read_login_sessions_k(sess, sub, fn() -> Unit { () })
     _ => ()
   }
   let _ = drain_and_emit(sess)

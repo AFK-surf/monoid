@@ -346,12 +346,12 @@ fn vs_payload(i : Int, node : Bool, active : Bool, revision : Int) -> String {
   base_codec::json_stringify(j_set_field(full, "lastActiveAt", base_codec::json_int64(1797200000000L + revision.to_int64())))
 }
 
-fn vs_measure(label : String, n : Int, node : Bool, active : Bool, mixed : Bool) -> Unit {
+fn vs_measure(world : World, label : String, n : Int, node : Bool, active : Bool, mixed : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/session-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("vs", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("vs", path, world=Some(world))
   let bound = [0L]
   let counted = shell::Shell::stood_in(
     rt,
@@ -428,13 +428,13 @@ fn vs_measure(label : String, n : Int, node : Bool, active : Bool, mixed : Bool)
   }
 }
 
-test "session volatile file WAL benchmark" {
+test "session volatile file WAL benchmark" (world : World) {
   let p = smf_getenv(str_data_ptr("SESSION_VOLATILE_BENCH\u{0}"))
   if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
-  for n in [100, 200, 400] { vs_measure("pure_pion_100pct_volatile", n, false, true, false) }
-  vs_measure("pure_pion_80pct_volatile_mixed", 200, false, true, true)
-  for n in [100, 400] { vs_measure("node_station_control", n, true, true, false) }
-  vs_measure("pure_pion_idle_control", 100, false, false, false)
+  for n in [100, 200, 400] { vs_measure(world, "pure_pion_100pct_volatile", n, false, true, false) }
+  vs_measure(world, "pure_pion_80pct_volatile_mixed", 200, false, true, true)
+  for n in [100, 400] { vs_measure(world, "node_station_control", n, true, true, false) }
+  vs_measure(world, "pure_pion_idle_control", 100, false, false, false)
 }
 
 fn vs_durable_reason(d : VolatileDiff) -> String {

@@ -922,16 +922,13 @@ pub fn chat_marks(
     Ok(dk) => dk
     Err(e) => return Err(e)
   }
-  let selves_rows = match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(email)]) {
-    Ok(rs) => rs
+  let selves = match readops_core::viewer_slack_users(db, email) {
+    Ok(v) => v
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
-  let selves : Array[String] = []
   let selves_json : Array[base_codec::Json] = []
-  for i in 0..<selves_rows.length() {
-    let su = readops_core::js_text(readops_core::field(selves_rows[i], "slack_user"))
-    selves.push(su)
-    selves_json.push(base_codec::json_str(su))
+  for i in 0..<selves.length() {
+    selves_json.push(base_codec::json_str(selves[i]))
   }
   let mut pin_folders : Array[(String, base_codec::Json)] = []
   let times : Map[String,Double] = Map::new()

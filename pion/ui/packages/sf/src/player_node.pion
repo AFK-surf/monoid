@@ -1191,7 +1191,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
 /// press while `on()` holds not (faded where `faint`); `press` as it is pressed; `ripples`: a finger's press ripples over
 /// it (a phone's). The node.
 
-fn media_key_node(parent : view::View, icon : () -> String, label : () -> String, on : () -> Bool, ink : () -> MediaInk, press : () -> Unit, side? : Double, icon_size? : Double, previous~ : Bool = false, bright? : Bool, lit? : () -> Bool, faint? : Bool, ripples? : Bool, tips? : TipLayer, focus_pn? : PlayerNode, loc~ : String = "") -> view::View {
+fn media_key_node(parent : view::View, icon : () -> String, label : () -> String, on : () -> Bool, ink : () -> MediaInk, press : () -> Unit, side? : Double, icon_size? : Double, bright? : Bool, lit? : () -> Bool, faint? : Bool, ripples? : Bool, tips? : TipLayer, focus_pn? : PlayerNode, loc~ : String = "") -> view::View {
   let comma = comma_look_now()
   let side = if comma { if side is Some(_) { 44.0 } else { bar_key_side() } } else { side.unwrap_or(media_key_d) }
   let icon_size = if comma { if side >= 44.0 { 20.0 } else { 16.0 } } else { icon_size.unwrap_or(viewer_back_icon) }
@@ -1239,12 +1239,10 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
       }), loc="src/controls/player_node.pion@ui")
     }
     face.box(fn(i) {
-      // The shared skip-back glyph is a delete key. Rotate the matching forward symbol.
-      if comma && previous { i.turn(.Is(accordion_pi)) |> ignore }
       i
       .width(.Is(Some(icon_size)), loc="src/controls/player_node.pion@ui")
       .height(.Is(Some(icon_size)), loc="src/controls/player_node.pion@ui")
-      .shapes(.By(fn() { tool_shapes_sized(if comma && previous { "skip-forward" } else { icon() }, icon_size) }), loc="src/controls/player_node.pion@ui")
+      .shapes(.By(fn() { tool_shapes_sized(icon(), icon_size) }), loc="src/controls/player_node.pion@ui")
       .drawn_as(.By(fn() { "/icon/" + icon() + "/" }), loc="src/controls/player_node.pion@ui")
       .tint(.By(fn() {
         let k = ink()
@@ -1278,10 +1276,7 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
 ///|
 /// Icon `name` drawn `size` across in no colour of its own (the node's tint).
 fn tool_shapes_sized(name : String, size : Double) -> Array[paint::Shape] {
-  match icon_numbers(name) {
-    Some(d) => icon_shapes(d, size / 24.0, 0x000000FFL)
-    Option::None => []
-  }
+  icon_drawn(name, size, 0x000000FFL)
 }
 
 ///|
@@ -2125,7 +2120,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         }, loc="src/controls/player_node.pion@ui")
       }
       row.show(at_once=true, fn() { pn.pl.many() && steps_fit() }, fn(k) {
-        media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), previous=true, icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        media_key_node(k, fn() { "skip-back" }, fn() { t("web-pages.drive.player.prev") }, fn() { on() && pn.pl.prev() is Some(_) }, ink, step_to(fn() { pn.pl.prev() }), icon_size=viewer_tool_icon, tips=tips, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }, loc="src/controls/player_node.pion@ui")
       let next_episode = fn() {
@@ -2850,7 +2845,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
             Some(o) => pn.go(o)
             Option::None => ()
           }
-        }, previous=icon == "skip-back", side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+        }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
         |> ignore
       }
       row.show(at_once=true, fn() { pn.pl.many() }, fn(slot) {
