@@ -99,8 +99,8 @@ test "parity(model-catalog): usage_page dynamically reprices calls when ReaderSt
   }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let _ = db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('s1', 'ember', 'all', 'agy', 'agy', '/w', 's1', 0, 0, 'W')", [])
-  let _ = db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c1', 's1', NULL, NULL, 'p', 'agy', 'agy', 'gemini-4-hydrogen', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])
-  let _ = db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c2', 's1', NULL, NULL, 'p', 'agy', 'agy', 'gemini-4-hydrogen-high', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])
+  let _ = db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c1', 's1', NULL, NULL, 'p', 'agy', 'agy', 'unpriced-agy-model', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])
+  let _ = db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c2', 's1', NULL, NULL, 'p', 'agy', 'agy', 'unpriced-agy-model-high', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])
   let _ = db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c3', 's1', NULL, NULL, 'p', 'agy', 'agy', 'claude-opus-5-5-medium', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])
 
   let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
@@ -117,34 +117,34 @@ test "parity(model-catalog): usage_page dynamically reprices calls when ReaderSt
     ),
   ])
 
-  // Before catalog: gemini-4-hydrogen* cost is null; builtin claude-opus-5-5-medium cost is 4.
+  // Before catalog: unpriced-agy-model* cost is null; builtin claude-opus-5-5-medium cost is 4.
   let s1 = match readops_usage::usage_page_json_str(db, state, dir, ask) {
     Ok(s) => s
     Err(e) => panic(readops_core::read_error_message(e))
   }
   let p1 = match base_codec::json_parse(s1) { Ok(j) => j; Err(e) => panic(e) }
   let r1 = match readops_core::json_val_or_null(p1, "rows") { base_codec::Json::Arr(xs) => xs; _ => panic("rows") }
-  debug_assert(readops_core::json_val_or_null(mc_find_row(r1, "gemini-4-hydrogen").unwrap_or(base_codec::json_null()), "cost") is base_codec::Json::Null, "unpriced before catalog")
-  debug_assert(readops_core::json_val_or_null(mc_find_row(r1, "gemini-4-hydrogen-high").unwrap_or(base_codec::json_null()), "cost") is base_codec::Json::Null, "tiered unpriced before catalog")
+  debug_assert(readops_core::json_val_or_null(mc_find_row(r1, "unpriced-agy-model").unwrap_or(base_codec::json_null()), "cost") is base_codec::Json::Null, "unpriced before catalog")
+  debug_assert(readops_core::json_val_or_null(mc_find_row(r1, "unpriced-agy-model-high").unwrap_or(base_codec::json_null()), "cost") is base_codec::Json::Null, "tiered unpriced before catalog")
   debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r1, "claude-opus-5-5-medium").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_int(4)), "builtin opus cost == 4")
 
   // Learn catalog v1 (input=1.5): both base and tiered reprice to 1.5.
-  let cat1 = match base_codec::json_parse("{\"gemini-4-hydrogen\":{\"cost\":{\"input\":1.5,\"output\":7.5,\"cacheRead\":0.075}}}") { Ok(j) => j; Err(e) => panic(e) }
+  let cat1 = match base_codec::json_parse("{\"unpriced-agy-model\":{\"cost\":{\"input\":1.5,\"output\":7.5,\"cacheRead\":0.075}}}") { Ok(j) => j; Err(e) => panic(e) }
   readops_local::learn_catalog(state, cat1)
   let s2 = match readops_usage::usage_page_json_str(db, state, dir, ask) { Ok(s) => s; Err(e) => panic(readops_core::read_error_message(e)) }
   let p2 = match base_codec::json_parse(s2) { Ok(j) => j; Err(e) => panic(e) }
   let r2 = match readops_core::json_val_or_null(p2, "rows") { base_codec::Json::Arr(xs) => xs; _ => panic("rows2") }
-  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r2, "gemini-4-hydrogen").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(1.5)), "repriced to 1.5")
-  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r2, "gemini-4-hydrogen-high").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(1.5)), "tiered repriced to 1.5")
+  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r2, "unpriced-agy-model").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(1.5)), "repriced to 1.5")
+  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r2, "unpriced-agy-model-high").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(1.5)), "tiered repriced to 1.5")
 
   // Learn catalog v2 (input=2.5): subsequent update propagates immediately.
-  let cat2 = match base_codec::json_parse("{\"gemini-4-hydrogen\":{\"cost\":{\"input\":2.5,\"output\":10,\"cacheRead\":0.1}}}") { Ok(j) => j; Err(e) => panic(e) }
+  let cat2 = match base_codec::json_parse("{\"unpriced-agy-model\":{\"cost\":{\"input\":2.5,\"output\":10,\"cacheRead\":0.1}}}") { Ok(j) => j; Err(e) => panic(e) }
   readops_local::learn_catalog(state, cat2)
   let s3 = match readops_usage::usage_page_json_str(db, state, dir, ask) { Ok(s) => s; Err(e) => panic(readops_core::read_error_message(e)) }
   let p3 = match base_codec::json_parse(s3) { Ok(j) => j; Err(e) => panic(e) }
   let r3 = match readops_core::json_val_or_null(p3, "rows") { base_codec::Json::Arr(xs) => xs; _ => panic("rows3") }
-  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r3, "gemini-4-hydrogen").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(2.5)), "updated to 2.5")
-  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r3, "gemini-4-hydrogen-high").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(2.5)), "tiered updated to 2.5")
+  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r3, "unpriced-agy-model").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(2.5)), "updated to 2.5")
+  debug_assert(base_codec::json_eq(readops_core::json_val_or_null(mc_find_row(r3, "unpriced-agy-model-high").unwrap_or(base_codec::json_null()), "cost"), base_codec::json_num(2.5)), "tiered updated to 2.5")
 
   db.close()
   host_native::release_shell()

@@ -233,8 +233,8 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const seed = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
   seed.insertSession({ key: "s1", connect: "local", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
   for (const ts of ["t1", "t2"]) seed.joinThread(seed.openThread("ember", "local", ts, `chat ${ts}`, null).id, "s1", "local");
-  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "gemini-4-carbon" }, "agy", [[{
-    id: "c-gem-1", at: Date.now(), model: "gemini-4-carbon", subagent: false, fast: false,
+  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "unpriced-test-model" }, "agy", [[{
+    id: "c-gem-1", at: Date.now(), model: "unpriced-test-model", subagent: false, fast: false,
     input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
   }, { turn: null, thread: null, person: "p", profile: "agy" }]]);
   keepUsage(seed, "s1", true);
@@ -267,7 +267,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   plane.catalog.etag = '"m-3"';
   plane.catalog.models = {
     "claude-opus-5-5": { name: "Opus", cost: { input: 7, output: 35, cacheRead: 0.7 } },
-    "gemini-4-carbon": { name: "Gemini 4 Carbon", cost: { input: 2, output: 10, cacheRead: 0.1 } },
+    "unpriced-test-model": { name: "Unpriced Test Model", cost: { input: 2, output: 10, cacheRead: 0.1 } },
   };
   plane.push({ type: "models", etag: '"m-3"' });
   await given("model-catalog.json written with a price", () => readJson(join(data, "model-catalog.json"))?.etag === '"m-3"', a.err);
