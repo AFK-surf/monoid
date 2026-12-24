@@ -106,6 +106,8 @@ struct Keeping {
   // Being brought level now; asked again meanwhile (copies.ts `busy`, `asked`).
   mut busy : Bool
   mut asked : Bool
+  // The manifests its other generations name, read there once (copies_manifests.pion).
+  manifests : ReadManifests
 }
 
 struct Copies {

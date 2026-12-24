@@ -537,6 +537,12 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
   if kind == "describe" {
     if deleted { let _ = h.describes.remove(map_key) }
     else if h.describes.length() < 4096 || h.describes.contains(map_key) { h.describes.set(map_key, value) }
+    // (a station speaks for itself alone; heard once a `seq`, so one kept there never undoes what a dial or a stop
+    // cleared since: only what the station puts next does)
+    if key != self.client.key.id {
+      if deleted { let _ = self.net.pool.mux_capable.remove(key) }
+      else if key == from { self.net.pool.heard_describe(key, value) }
+    }
     return false
   }
   if kind == "scope" || kind == "relays" {
@@ -579,6 +585,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   }
   if kind == "ask.ok" {
     let result = base_codec::json_get(frame, "result").unwrap_or(base_codec::json_null())
+    if ask.listed.is_some() || hub_text(ask.request, "method") == "describe" { self.net.pool.heard_describe(ask.peer, result) }
     match ask.listed {
       Some(text) => {
         self.rescue_heard(ask.ws, ask.peer, hub_text(decoded(text), "name"), result, secs)

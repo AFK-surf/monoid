@@ -31,7 +31,7 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
   match self.keeping.get(key) {
     Some(k) => k
     None => {
-      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,again_fresh:true,at:-1L,missing:0,partial:false,lacking:0,busy:false,asked:false}
+      let k = Keeping::{to:0L,error:None,reason:"",answers:false,tries:0,known:None,head:"",again_at:-1L,again_fresh:true,at:-1L,missing:0,partial:false,lacking:0,busy:false,asked:false,manifests:ReadManifests::new()}
       self.keeping.set(key,k)
       k
     }
@@ -71,6 +71,7 @@ fn Copies::level_newest_on(
   on_partial~ : (Int64, Int) -> Unit = fn(_to : Int64, _lacking : Int) -> Unit { () },
 ) -> Result[(station_replica::Head,Levelled),Failed] {
   let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{refused: false, why:"no copy of this workspace's",unreached:false}) }
+  let manifests = match self.keeping.get(ws + "\n" + peer) { Some(k) => k.manifests; None => ReadManifests::new() }
   let mut known = initial
   let mut from_initial = initial is Some(_)
   let mut no_progress = 0
@@ -99,6 +100,7 @@ fn Copies::level_newest_on(
       chat=self.chat_path(peer),
       include_attachments=self.backup.include_attachments,
       include_transcripts=!self.chat_path(peer) && self.backup.include_transcripts,
+      manifests=manifests,
       on_partial=on_partial,
     ) {
       Ok(done) => return Ok((cur,done))

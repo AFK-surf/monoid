@@ -414,12 +414,20 @@ fn own_manifest_parts(data : String, root : String) -> Option[Array[String]] {
   }
 }
 
-fn known_from(own : station_replica::Head, held : station_replica::Held, manifest : (String) -> Result[(Map[String,Int64], Array[String]), String]) -> (Known, Option[station_replica::Head]) {
+fn known_from(own : station_replica::Head, held : station_replica::Held, manifests : ReadManifests, read : (String) -> Result[(Map[String,Int64], Array[String]), String]) -> (Known, Option[station_replica::Head]) {
   let mut holding : Option[station_replica::Holding] = None
   let others : Map[String,Bool] = Map::new()
   let mut unverified = held.has_unverified_head || held.unverified_gens.length() > 0
   let unverified_gens : Map[String,Bool] = Map::new()
   for g in held.unverified_gens { unverified_gens.set(g,true) }
+  let files : Map[String,Bool] = Map::new()
+  for f in held.files { files.set(f,true) }
+  let roots : Map[String,Bool] = Map::new()
+  for g in held.gens {
+    if g.gen == own.gen { continue }
+    match g.head { Some(h) => match h.transcript_manifest { Some(m) => roots.set(m,true); None => () }; None => () }
+  }
+  manifests.keep_only(roots)
   for g in held.gens {
     if g.gen == own.gen { holding = Some(g); continue }
     match g.head {
@@ -428,10 +436,10 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
         add_all(others, h.files)
         add_all(others, h.light())
         match h.transcript_files { Some(tf) => add_all(others, tf); None => () }
-        // (a manifest's parts, read from the place: all of them kept; one that cannot be read keeps every file there)
+        // (a manifest's parts, read from the place once: all of them kept; one that cannot be read keeps every file there)
         match h.transcript_manifest {
-          Some(m) => match manifest(m) {
-            Ok((chunks, parts)) => { add_all(others, chunks); for x in parts { others.set(x,true) } }
+          Some(m) => match manifests.get(m, files, read) {
+            Ok(got) => { for x in got.chunks { others.set(x,true) }; for x in got.parts { others.set(x,true) } }
             Err(_) => { others.set(m,true); unverified = true; unverified_gens.set(g.gen,true) }
           }
           None => ()
@@ -440,8 +448,6 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
     }
   }
   let batches : Map[String,Bool] = Map::new()
-  let files : Map[String,Bool] = Map::new()
-  for f in held.files { files.set(f,true) }
   let (to, made, head) = match holding {
     Some(g) => {
       for b in g.batches { batches.set(b,true) }
@@ -598,6 +604,7 @@ fn level_place_with(
   include_attachments~ : Bool = true,
   include_transcripts~ : Bool = true,
   allow_encoding_fallback~ : Bool = true,
+  manifests~ : ReadManifests = ReadManifests::new(),
   on_partial~ : (Int64, Int) -> Unit = fn(_to : Int64, _lacking : Int) -> Unit { () },
 ) -> Result[Levelled, Failed] {
   let own = original
@@ -615,7 +622,7 @@ fn level_place_with(
     _ => {
       let held = place_held_with(ask, ws, origin, on_zstd=set_zstd, on_patch=set_patch, on_manifest=set_manifest, on_light=fn(v) { light = v; on_light(v) })?
       if behind(own, held) { return Ok(Behind) }
-      let (k, h) = known_from(own, held, fn(m : String) -> Result[(Map[String,Int64], Array[String]), String] { place_manifest_with(ask, ws, origin, m) })
+      let (k, h) = known_from(own, held, manifests, fn(m : String) -> Result[(Map[String,Int64], Array[String]), String] { place_manifest_with(ask, ws, origin, m) })
       initial = h
       k
     }
@@ -872,7 +879,15 @@ fn level_place_with(
     let fields = [("gen",base_codec::json_str(own.gen)),("batches",strs_json(old_batches)),("files",strs_json(page))]
     // (the transcripts the current generation names go too: this target omits history, places.ts `dropOpts`)
     if !include_transcripts { fields.push(("allowCurrentGenTranscripts",base_codec::json_bool(true))) }
-    let _ = ask(req("replica.drop", ws, origin, fields), None)?
+    match ask(req("replica.drop", ws, origin, fields), None) {
+      Ok(_) => ()
+      Err(f) => {
+        // (a keeper checks every generation's manifest before a drop: one it finds damaged is read anew by the next
+        // levelling, which then drops nothing there)
+        if !f.unreached { manifests.keep_only(Map::new()) }
+        return Err(f)
+      }
+    }
     for b in old_batches { let _ = k.batches.remove(b) }
     old_batches.clear()
     for f in page { let _ = k.files.remove(f) }

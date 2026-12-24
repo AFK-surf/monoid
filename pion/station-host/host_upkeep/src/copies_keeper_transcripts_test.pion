@@ -159,6 +159,7 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   let put = json_of("{\"method\":\"replica.put\",\"kind\":\"batch\",\"workspace\":\"w1\"}")
   let patch = json_of("{\"method\":\"replica.put\",\"kind\":\"head-patch\",\"workspace\":\"w1\"}")
   let held = json_of("{\"method\":\"replica.held\",\"workspace\":\"w1\"}")
+  let get = json_of("{\"method\":\"replica.get\",\"workspace\":\"w1\"}")
   let hello = json_of("{\"method\":\"replica.hello\",\"workspace\":\"w1\"}")
   // (what the plane counted of each: taken, came back, the path its connection said)
   let carried = fn(sent : Int, recv : Int, path : Int, ok : Bool) -> (Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed] {
@@ -180,6 +181,7 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   let _ = sent_ask(m, "sync", OTHER, put, at, say, carried(0, 0, 0, false))
   let _ = sent_ask(m, "handover", OTHER, held, at, say, carried(30, 120, 0, true))
   let _ = sent_ask(m, "sync", OTHER, patch, at, say, carried(9, 3, 1, true))
+  let _ = sent_ask(m, "sync", OTHER, get, at, say, carried(20, 400, 1, true))
   let _ = sent_ask(m, "sync", OTHER, hello, at, say, carried(0, 0, 0, true))
   debug_assert(said.length() == 0 && m.next_due() == 61000L, "a deadline only for the minute with something")
   now = 61000L
@@ -192,7 +194,8 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   debug_assert(num("put:batch.sync.relay.n") == 2L && num("put:batch.sync.relay.sent") == 210L && num("put:batch.sync.relay.recv") == 12L, "a failed put's bytes so far")
   debug_assert(num("put:batch.sync.unknown.n") == 1L && num("put:batch.sync.unknown.sent") == 0L, "one refused before a stream: nothing")
   debug_assert(num("held.handover.unknown.recv") == 120L && num("put:head-patch.sync.direct.n") == 1L, "an answer's bytes; a patch")
-  debug_assert(num("n") == 5L && num("sent") == 249L && num("recv") == 135L, "hello not counted")
+  debug_assert(num("get.sync.direct.n") == 1L && num("get.sync.direct.recv") == 400L, "a read of what it keeps")
+  debug_assert(num("n") == 6L && num("sent") == 269L && num("recv") == 535L, "hello not counted")
   // (what is left said as the station stops)
   let _ = sent_ask(m, "sync", OTHER, put, at, say, carried(5, 1, 1, true))
   debug_assert(m.due(now).length() == 0 && m.due(now, all=true).length() == 1, "all of it as it stops")
