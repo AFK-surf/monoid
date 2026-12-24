@@ -103,6 +103,12 @@ pub struct SkydiveUiState {
   pub draft_nonce : Int
   pub step_copies : Array[String]
   pub steps : Array[(String, String)]
+  /// What was just asked of QCC waits for these grants of still.fail Helper (`capture`, `control`, `microphone`), and goes
+  /// on by itself once they are given; `helper_failed`: for the Helper, which did not come.
+  pub grants_missing : Array[String]
+  pub helper_failed : Bool
+  /// Asked for in the Helper's window: the capsule no longer says them over it, and has its way back to it.
+  pub grants_asked : Bool
 }
 
 ///|
@@ -158,6 +164,9 @@ pub fn skydive_default_state() -> SkydiveUiState {
     draft_nonce: 0,
     step_copies: [],
     steps: [],
+    grants_missing: [],
+    helper_failed: false,
+    grants_asked: false,
   }
 }
 
@@ -405,7 +414,16 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
     draft_nonce: 0,
     steps: [],
     step_copies: [],
+    grants_missing: [],
+    helper_failed: false,
+    grants_asked: false,
   }
+}
+
+///|
+/// Whether QCC waits for a person to let still.fail Helper do its work.
+pub fn skydive_waits_for_grants(s : SkydiveUiState) -> Bool {
+  s.helper_failed || s.grants_missing.length() > 0
 }
 
 ///|
@@ -894,6 +912,7 @@ pub fn skydive_reset() -> Unit {
     Option::None => ()
   }
   skydive_actions_kept.v = Option::None
+  skydive_guide_words_lang.v = ""
   skydive_profile_lease_requester_kept.v = Option::None
   skydive_now_ms_kept.v = Option::None
   skydive_lease_in_flight_until_ms.v = 0L

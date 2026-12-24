@@ -1,0 +1,63 @@
+import "codec"
+import "hostapi"
+import "sf"
+import "ui"
+
+// The words of still.fail Helper's window that asks for its grants, as this app has it put up (Helper Permissions.swift
+// `permissions.show`; the station says its own: helper_grants.pion): the app's language, told to the Mac host before
+// anything asks. The host says the Helper's grants only where it runs QCC (device_grants.pion).
+
+///|
+/// QCC's three grants, asked for in that window: which are missing the host says.
+pub fn skydive_ask_grants() -> Unit {
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, grants_asked: s.grants_missing.length() > 0 } })
+  grant_ask("helper", "")
+}
+
+///|
+/// Told the host as the library's words are set, and as the language changes.
+pub fn skydive_guide_words_sync() -> Unit {
+  let lang = sf::language()
+  // (macOS alone; its host keeps them for as long as it asks nothing)
+  if skydive_guide_words_lang.v == lang || ui::platform() != 0 {
+    return
+  }
+  skydive_guide_words_lang.v = lang
+  hostapi::app_tell("permissions.words", skydive_guide_words().stringify())
+}
+
+///|
+fn skydive_guide_words() -> codec::Json {
+  obj([
+    ("title", str(tr("station.helper.window.askTitle"))),
+    ("subtitle", str(tr("web-pages.skydive.grants.windowSubtitle"))),
+    ("capture", str(tr("station.helper.window.capture"))),
+    ("captureWhy", str(tr("web-pages.permissions.helper.capture"))),
+    ("control", str(tr("station.helper.window.control"))),
+    ("controlWhy", str(tr("web-pages.permissions.helper.control"))),
+    ("microphone", str(tr("web-pages.permissions.microphone.name"))),
+    ("microphoneWhy", str(tr("web-pages.permissions.helper.microphone"))),
+    ("microphoneDeniedWhy", str(tr("web-pages.skydive.grants.microphoneDenied"))),
+    ("deniedWhy", str(tr("station.helper.window.deniedWhy"))),
+    ("allow", str(tr("station.helper.window.allow"))),
+    ("done", str(tr("station.helper.window.done"))),
+    ("panel", obj([
+      // (String(format:) positions: the app, then the grant)
+      ("permission_flow.panel.title", str(fill("station.helper.window.drag", [("app", "%1$@"), ("grant", "%2$@")]))),
+      ("permission_flow.panel.step", str(fill("station.helper.window.step", [("n", "%d")]))),
+      ("permission_flow.drag.label", str(tr("station.helper.window.dragLabel"))),
+      ("permission_flow.pane.screen_recording", str(tr("station.helper.window.capture"))),
+      ("permission_flow.pane.accessibility", str(tr("station.helper.window.control"))),
+      ("permission_flow.pane.device_control_and_data_access", str(tr("station.helper.window.deviceControl"))),
+      ("permission_flow.pane.system_and_app_protection_override", str(tr("station.helper.window.override"))),
+      ("permission_flow.pane.permission", str(tr("station.helper.window.grant"))),
+      ("permission_flow.app.this_app", str("still.fail Helper")),
+      ("permission_flow.picker.screen_recording", str(fill("station.helper.window.pickCapture", [("app", "%@")]))),
+      ("permission_flow.picker.accessibility", str(fill("station.helper.window.pickControl", [("app", "%@")]))),
+      ("permission_flow.picker.copy", str(tr("station.helper.window.copyPath"))),
+      ("permission_flow.picker.copied", str(tr("station.helper.window.copied"))),
+      ("permission_flow.picker.failed", str(tr("station.helper.window.copyFailed"))),
+      ("permission_flow.picker.paste", str(tr("station.helper.window.pasteHint"))),
+    ])),
+  ])
+}

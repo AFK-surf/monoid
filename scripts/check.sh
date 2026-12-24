@@ -609,6 +609,9 @@ if part ts; then
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
   step --inline "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
   if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step --inline "mesh front generation guard test" node --test test/front-generation.test.ts; fi
+  # The Helper a person's programs share is replaced only by a newer version (scripts/helper-version.ts).
+  if [ -n "${range:-}" ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/'; then step --inline "still.fail Helper: a change raises its version" node scripts/helper-version.ts "$range"; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/helper-version\.ts$|^test/helper-version\.test\.ts$|^station/native/helper/Info\.plist$'; then step --inline "still.fail Helper version guard test" node --test test/helper-version.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
   step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts

@@ -222,7 +222,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "screen-tools", class: "authoritative", what: "tools a screen needs (Linux)" },
   { name: "tools", class: "bounded-ephemeral", what: "on-demand helper virtual environments (devices/airplay/install.ts)", maxBytes: 512 * MiB, reclaim: "rebuilt on demand when removed" },
   { name: "devices", class: "authoritative", what: "encrypted credentials of attached devices (devices/airplay/credentials.ts)" },
-  { name: "helper", class: "authoritative", what: "still.fail Helper" },
+  { name: "helper", class: "authoritative", what: "a still.fail Helper of the station's own: one no team signed (a checkout's), or one from before the shared one, until it ends" },
   { name: "browser", class: "authoritative", what: "the station's own Chrome profiles (sign-ins)" },
   { name: "shells", class: "authoritative", what: "the agents' shells' settings" },
   { name: "shell", class: "authoritative", what: "the agents' shell's settings" },

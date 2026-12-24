@@ -39,7 +39,7 @@ import { uiBinary } from "./screens/ui.ts";
 import { type Drive, droppedInto, stationDrive } from "./drive/drive.ts";
 import { appDir, stationVersion } from "./ops/version.ts";
 import { channelOf, releaseChannel, releaseChannelSoon } from "./updates/versions.ts";
-import { HelperApp, helperApp } from "./helper/app.ts";
+import { HelperApp, helperApp, shareApp } from "./helper/app.ts";
 import { HelperGrants } from "./helper/grants.ts";
 import { HelperFiles } from "./helper/files.ts";
 import { ConfigFile } from "./ops/config.ts";
@@ -230,7 +230,7 @@ export class Helper extends Context.Service<Helper, HelperApp | null>()("stillfa
     Effect.gen(function* () {
       const { data } = yield* Paths;
       const app = platform.desktopScreen === "helper" ? helperApp() : null;
-      return app === null ? null : new HelperApp({ app, dir: join(data, "helper") });
+      return app === null ? null : new HelperApp({ app, dir: join(data, "helper"), share: shareApp });
     }),
   );
 }

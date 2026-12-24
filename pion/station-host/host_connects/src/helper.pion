@@ -134,14 +134,16 @@ fn DesktopHelper::dial(self : DesktopHelper, w : World) -> Int {
     if fd >= 0 { let _ = tcp_set_nonblock(w, fd, true) }
     return fd
   }
-  let path = self.data + "/helper/helper.sock"
+  let path = self.socket()
   let fd = hc_helper_dial(path.as_cstr())
   let _ = path.length()
   fd
 }
 
-fn helper_token(data : String) -> Result[String, String] {
-  match station_sys::read_file_under_nofollow_capped(data, "helper/token", 4096L) {
+fn helper_token(data : String) -> Result[String, String] { helper_token_under(data, "helper/token") }
+
+fn helper_token_under(root : String, path : String) -> Result[String, String] {
+  match station_sys::read_file_under_nofollow_capped(root, path, 4096L) {
     Ok(raw) if raw.to_string().trim() != "" => Ok(raw.to_string().trim())
     _ => Err("still.fail Helper's token is unavailable")
   }
@@ -420,7 +422,7 @@ fn DesktopHelper::endpoint_rich(
   timeout : Int,
 ) -> Result[base_codec::Json, HelperRefusal] {
   if host_runtime::cancelled(stop) { return Err(helper_refusal("ECANCELED", "station stopping")) }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
@@ -447,7 +449,7 @@ fn DesktopHelper::stream_read(
   on_chunk : (Bytes) -> Result[Unit, HelperRefusal],
 ) -> Result[(base_codec::Json, Int64), HelperRefusal] {
   match self.ensure(w, stop) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
@@ -530,7 +532,7 @@ fn DesktopHelper::stream_write(
   timeout : Int,
 ) -> Result[(Int64, Bool), HelperRefusal] {
   match self.ensure(w, stop) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
@@ -635,7 +637,7 @@ fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runt
 }
 
 fn DesktopHelper::pid(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Option[Int64] {
-  if helper_token(self.data).is_err() { return None }
+  if self.token().is_err() { return None }
   match self.endpoint_rich(w, stop, [("op", base_codec::json_str("hello"))], 1000) {
     Ok(doc) => station_common::json_int64_field(doc, "pid")
     Err(_) => None
@@ -669,16 +671,23 @@ fn DesktopHelper::ensure_with_launcher(
   on_grace : Option[() -> Unit] = None,
 ) -> Result[Unit, String] {
   let bundle = self.bundle(w)
-  let hello = fn() -> HelperHello { self.hello_probe(w, stop, wanted=drive_base_name(bundle)) }
+  // (where the app is shared each product has a place of its own, so the one up there is ours, and never ours to end)
+  let hello = fn() -> HelperHello { self.hello_probe(w, stop, wanted=if shared_helper(self.source) is Some(_) { "" } else { drive_base_name(bundle) }) }
   let mut quitting = false
-  self.ensure_with_attempt(
+  let mut failed = false
+  let result = self.ensure_with_attempt(
     force,
     fn() -> Bool { host_runtime::cancelled(stop) },
     hello,
     fn() -> Result[HelperInstallResult, String] {
-      let installed = install_helper_bundle(w, stop, bundle, self.data + "/helper")?
-      helper_drop_others(w, self.data + "/helper", installed.path)
-      Ok(installed)
+      match self.share(w, stop, bundle)? {
+        Some(place) => Ok(HelperInstallResult::{ path: place.app, replaced: false, had_existing: true })
+        None => {
+          let installed = install_helper_bundle(w, stop, bundle, self.data + "/helper")?
+          helper_drop_others(w, self.data + "/helper", installed.path)
+          Ok(installed)
+        }
+      }
     },
     fn(_old_pid : Int64) -> Bool {
       if host_runtime::cancelled(stop) { return false }
@@ -689,10 +698,14 @@ fn DesktopHelper::ensure_with_launcher(
       true
     },
     fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
-      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=quitting)
+      let up = self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=quitting)
+      failed = up.is_err() && !host_runtime::cancelled(stop)
+      up
     },
     wanted=drive_base_name(bundle),
   )
+  if failed { self.share_failed() }
+  result
 }
 
 fn DesktopHelper::launch_installed(
@@ -703,9 +716,12 @@ fn DesktopHelper::launch_installed(
   replacing : Bool = false,
 ) -> Result[Unit, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
+  // (a shared app's token is made as it is put there; its socket may be another program's start's, and one that holds
+  // its lock may serve another program: neither is this station's to take away)
+  let shared = shared_helper(self.source) is Some(_)
   let mode = self.test_launch_mode.load()
-  let sock = self.data + "/helper/helper.sock"
-  let lock = self.data + "/helper/helper.lock"
+  let sock = self.socket()
+  let lock = self.dir() + "/helper.lock"
   if mode == 0 {
     let elapsed = self.now_ms() - attempt[1]
     if elapsed >= 0L && elapsed < self.start_timeout_ms {
@@ -739,9 +755,9 @@ fn DesktopHelper::launch_installed(
       }
     }
   }
-  let _ = ensure_helper_token(self.data)?
+  if !shared { let _ = ensure_helper_token(self.data)? }
   if host_runtime::cancelled(stop) { return Err("station stopping") }
-  if mode == 0 {
+  if mode == 0 && !shared {
     match helper_lock_state(lock) {
       LockUnknown => return Err("still.fail Helper's lock could not be checked")
       LockBusy => {
@@ -764,7 +780,7 @@ fn DesktopHelper::launch_installed(
       LockFree => ()
     }
   }
-  let _ = hc_path_unlink(sock.as_cstr())
+  if !shared { let _ = hc_path_unlink(sock.as_cstr()) }
   let _ = sock.length()
   if mode == 1 { let _ = self.test_launches.fetch_add(1) }
   else if mode == 2 { let _ = self.test_launches.fetch_add(1); return Err("LSOpenURLsWithRole() failed with error -610 at 0x7a68c38ff0") }

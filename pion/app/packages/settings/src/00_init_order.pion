@@ -633,6 +633,9 @@ let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::r
 let grants_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 let grants_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
+// skydive_guide.pion: the language the host was last told the Helper's window's words in
+let skydive_guide_words_lang : signals::Ref[String] = signals::ref_new("")
+
 // local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
 let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
@@ -2332,6 +2335,24 @@ let words_keys : String =
 "desktop.local.move.8\u{1e}" +
 "desktop.local.move.other\u{1e}" +
 "desktop.local.noService\u{1e}" +
+"station.helper.window.allow\u{1e}" +
+"station.helper.window.askTitle\u{1e}" +
+"station.helper.window.capture\u{1e}" +
+"station.helper.window.control\u{1e}" +
+"station.helper.window.copied\u{1e}" +
+"station.helper.window.copyFailed\u{1e}" +
+"station.helper.window.copyPath\u{1e}" +
+"station.helper.window.deniedWhy\u{1e}" +
+"station.helper.window.deviceControl\u{1e}" +
+"station.helper.window.done\u{1e}" +
+"station.helper.window.drag\u{1e}" +
+"station.helper.window.dragLabel\u{1e}" +
+"station.helper.window.grant\u{1e}" +
+"station.helper.window.override\u{1e}" +
+"station.helper.window.pasteHint\u{1e}" +
+"station.helper.window.pickCapture\u{1e}" +
+"station.helper.window.pickControl\u{1e}" +
+"station.helper.window.step\u{1e}" +
 "web-main.about\u{1e}" +
 "web-main.attention.entry\u{1e}" +
 "web-main.filter.all\u{1e}" +
@@ -3435,6 +3456,15 @@ let words_keys : String =
 "web-pages.skydive.error.token\u{1e}" +
 "web-pages.skydive.error.waiting\u{1e}" +
 "web-pages.skydive.error.window\u{1e}" +
+"web-pages.skydive.grants.failedHint\u{1e}" +
+"web-pages.skydive.grants.failedTitle\u{1e}" +
+"web-pages.skydive.grants.hint\u{1e}" +
+"web-pages.skydive.grants.microphoneDenied\u{1e}" +
+"web-pages.skydive.grants.retry\u{1e}" +
+"web-pages.skydive.grants.title\u{1e}" +
+"web-pages.skydive.grants.view\u{1e}" +
+"web-pages.skydive.grants.waiting\u{1e}" +
+"web-pages.skydive.grants.windowSubtitle\u{1e}" +
 "web-pages.skydive.launch.hide\u{1e}" +
 "web-pages.skydive.launch.needAccount\u{1e}" +
 "web-pages.skydive.launch.open\u{1e}" +
@@ -4549,6 +4579,24 @@ let en_packed : String =
 "The disk the data is on isn't connected; connect it and try again\u{1e}" +
 "The move didn't finish and the data stays where it was: {said}\u{1e}" +
 "No separately installed station on this machine\u{1e}" +
+"Allow\u{1e}" +
+"Allow still.fail to use these permissions on this Mac\u{1e}" +
+"Screen Recording\u{1e}" +
+"Accessibility\u{1e}" +
+"Copied\u{1e}" +
+"Copy Failed\u{1e}" +
+"Copy App Path\u{1e}" +
+"Refused before: Allow opens System Settings › Files and Folders, to turn it on there\u{1e}" +
+"Device Control and Data Access\u{1e}" +
+"Permissions enabled\u{1e}" +
+"Drag the app below into System Settings' list to allow **{grant}**.\u{1e}" +
+"Drag\u{1e}" +
+"Permission\u{1e}" +
+"System & App Protection Override\u{1e}" +
+"Or press ⇧⌘G in the chooser and paste.\u{1e}" +
+"If macOS shows a message, click “Open System Settings”.\nTurn on {app} in the upper list, and enter your password if asked.\nIf macOS asks to quit the app, click “**Later**”.\u{1e}" +
+"Click +, then choose {app} under “Recently Requested”.\nIn the next window, click “**Override System Protections**” at the lower left, not the blue “Choose Apps”.\nRead each warning and click OK. Then click “**Allow System & App Protection Override**” at the bottom and enter your password.\u{1e}" +
+"Step {n}\u{1e}" +
 "About\u{1e}" +
 "To do\u{1e}" +
 "All\u{1e}" +
@@ -5652,6 +5700,15 @@ let en_packed : String =
 "Couldn’t get access to this account. Try again or choose another account.\u{1e}" +
 "Connecting the account. Try again once it’s ready.\u{1e}" +
 "Couldn’t open the QCC window. Try again.\u{1e}" +
+"QCC sees and controls this Mac through it. If trying again doesn’t help, reopen still.fail\u{1e}" +
+"still.fail Helper didn’t start\u{1e}" +
+"Allow access in the still.fail Helper window to continue\u{1e}" +
+"Refused before: Allow opens System Settings › Microphone, to turn it on there\u{1e}" +
+"Try Again\u{1e}" +
+"Let QCC use this Mac\u{1e}" +
+"View Permissions\u{1e}" +
+"Waiting for permissions\u{1e}" +
+"still.fail Helper uses them only while the feature that needs them is in use\u{1e}" +
 "Hide QCC\u{1e}" +
 "Select or sign in to an account below to launch\u{1e}" +
 "Floating control bar is open\u{1e}" +
@@ -6754,6 +6811,24 @@ let ja_packed : String =
 "データがあるディスクが接続されていません。接続してから再試行してください\u{1e}" +
 "移動が完了せず、データは元の場所のままです：{said}\u{1e}" +
 "このマシンには個別にインストールされた station はありません\u{1e}" +
+"許可\u{1e}" +
+"still.fail にこの Mac の権限の使用を許可\u{1e}" +
+"画面収録\u{1e}" +
+"アクセシビリティ\u{1e}" +
+"コピーしました\u{1e}" +
+"コピーできませんでした\u{1e}" +
+"アプリのパスをコピー\u{1e}" +
+"以前に拒否されています：「許可」をクリックするとシステム設定の「ファイルとフォルダ」が開くので、そこでオンにしてください\u{1e}" +
+"デバイスの制御とデータへのアクセス\u{1e}" +
+"権限が有効になりました\u{1e}" +
+"下のアプリをシステム設定のリストにドラッグして、**{grant}**を許可してください。\u{1e}" +
+"ドラッグ\u{1e}" +
+"権限\u{1e}" +
+"システムとアプリの保護の上書き\u{1e}" +
+"選択画面で ⇧⌘G を押してパスをペーストすることもできます。\u{1e}" +
+"メッセージが表示されたら、「システム設定を開く」をクリックします。\n上のリストで {app} をオンにし、求められたらパスワードを入力します。\nアプリの終了を求められたら、「**あとで行う**」をクリックします。\u{1e}" +
+"「+」をクリックし、「最近の要求」から {app} を選びます。\n次の画面で左下の「**システム保護を上書き**」をクリックします。青い「アプリを選択」は選びません。\n警告を 1 つずつ確認して「OK」をクリックし、一番下の「**システムとアプリの保護の上書きを許可**」をクリックしてパスワードを入力します。\u{1e}" +
+"ステップ {n}\u{1e}" +
 "概要\u{1e}" +
 "要対応\u{1e}" +
 "すべて\u{1e}" +
@@ -7857,6 +7932,15 @@ let ja_packed : String =
 "このアカウントの認可を取得できませんでした。もう一度試すか、別のアカウントを選んでください\u{1e}" +
 "アカウントに接続しています。接続後にもう一度お試しください\u{1e}" +
 "QCC のウインドウを開けませんでした。もう一度お試しください\u{1e}" +
+"QCC はこれを通じてこの Mac を表示・操作します。再試行しても起動しない場合は、still.fail を開き直してください\u{1e}" +
+"still.fail Helper を起動できませんでした\u{1e}" +
+"still.fail Helper のウインドウですべて許可すると、自動的に続行します\u{1e}" +
+"以前拒否されています：「許可」をクリックするとシステム設定の「マイク」が開くので、そこでオンにしてください\u{1e}" +
+"再試行\u{1e}" +
+"QCC にこの Mac の使用を許可\u{1e}" +
+"権限を表示\u{1e}" +
+"権限の許可を待っています\u{1e}" +
+"still.fail Helper は該当機能の使用中のみこれらの権限を使用します\u{1e}" +
 "QCC を隠す\u{1e}" +
 "下でアカウントを選択またはサインインすると起動できます\u{1e}" +
 "フローティングバーを開いています\u{1e}" +
@@ -8959,6 +9043,24 @@ let ko_packed : String =
 "데이터가 있는 디스크가 연결되어 있지 않습니다. 연결한 뒤 다시 시도하세요\u{1e}" +
 "이동을 완료하지 못해 데이터가 원래 위치에 그대로 있습니다: {said}\u{1e}" +
 "이 기기에 별도로 설치된 station이 없습니다\u{1e}" +
+"허용\u{1e}" +
+"still.fail 앱이 이 Mac의 권한을 사용하도록 허용\u{1e}" +
+"화면 기록\u{1e}" +
+"손쉬운 사용\u{1e}" +
+"복사됨\u{1e}" +
+"복사 실패\u{1e}" +
+"앱 경로 복사\u{1e}" +
+"이전에 거부됨: ‘허용’을 클릭하면 열리는 시스템 설정 › 파일 및 폴더에서 직접 켜세요\u{1e}" +
+"기기 제어 및 데이터 접근\u{1e}" +
+"권한이 켜졌습니다\u{1e}" +
+"아래 앱을 시스템 설정 목록으로 드래그하여 **{grant}** 권한을 켜세요.\u{1e}" +
+"드래그\u{1e}" +
+"권한\u{1e}" +
+"시스템 및 앱 보호 기능 오버라이드\u{1e}" +
+"선택 창에서 ⇧⌘G를 누르고 경로를 붙여넣을 수도 있습니다.\u{1e}" +
+"메시지가 나타나면 ‘시스템 설정 열기’를 클릭하세요.\n위쪽 목록에서 {app}를 켜고, 요청하면 암호를 입력하세요.\n앱을 종료하라고 하면 ‘**나중에**’를 클릭하세요.\u{1e}" +
+"‘+’를 클릭하고 ‘최근 요청’에서 {app}를 선택하세요.\n다음 창에서 왼쪽 아래의 ‘**시스템 보호 기능 오버라이드**’를 클릭하세요. 파란색 ‘앱 선택’은 클릭하지 마세요.\n경고를 하나씩 읽고 ‘확인’을 클릭한 다음, 맨 아래의 “**‘시스템 및 앱 보호 기능 오버라이드’ 허용**”을 클릭하고 암호를 입력하세요.\u{1e}" +
+"{n}단계\u{1e}" +
 "정보\u{1e}" +
 "할 일\u{1e}" +
 "전체\u{1e}" +
@@ -10062,6 +10164,15 @@ let ko_packed : String =
 "이 계정의 승인을 받지 못했습니다. 다시 시도하거나 다른 계정을 선택하세요\u{1e}" +
 "계정을 연결하는 중입니다. 연결된 뒤 다시 시도하세요\u{1e}" +
 "QCC 창을 열지 못했습니다. 다시 시도하세요\u{1e}" +
+"QCC는 이를 통해 이 Mac을 보고 제어합니다. 다시 시도해도 안 되면 still.fail을 다시 여세요\u{1e}" +
+"still.fail Helper를 시작하지 못했습니다\u{1e}" +
+"still.fail Helper 창에서 모두 허용하면 자동으로 계속됩니다\u{1e}" +
+"이전에 거부되었습니다. ‘허용’을 클릭하면 시스템 설정의 ‘마이크’가 열리며, 거기서 켤 수 있습니다\u{1e}" +
+"다시 시도\u{1e}" +
+"QCC가 이 Mac을 사용하도록 허용\u{1e}" +
+"권한 보기\u{1e}" +
+"권한 허용 대기 중\u{1e}" +
+"still.fail Helper는 해당 기능을 사용하는 동안에만 이 권한을 사용합니다\u{1e}" +
 "QCC 숨기기\u{1e}" +
 "아래에서 계정을 선택하거나 로그인하면 실행할 수 있습니다\u{1e}" +
 "플로팅 제어 바가 열려 있습니다\u{1e}" +
@@ -11164,6 +11275,24 @@ let zh_packed : String =
 "数据所在的磁盘没有连接，请接上后重试\u{1e}" +
 "移动没有完成，数据仍在原处：{said}\u{1e}" +
 "本机没有单独安装的 station\u{1e}" +
+"允许\u{1e}" +
+"允许 still.fail 使用这台 Mac 的权限\u{1e}" +
+"屏幕录制\u{1e}" +
+"辅助功能\u{1e}" +
+"已拷贝\u{1e}" +
+"拷贝失败\u{1e}" +
+"拷贝应用路径\u{1e}" +
+"之前被拒绝了：点「允许」会打开系统设置的「文件与文件夹」，在那里打开它\u{1e}" +
+"设备控制和数据访问\u{1e}" +
+"权限已开启\u{1e}" +
+"将下方应用拖入系统设置的列表，开启**{grant}**。\u{1e}" +
+"拖拽\u{1e}" +
+"权限\u{1e}" +
+"系统与App保护覆盖\u{1e}" +
+"也可以在选取窗口里按 ⇧⌘G，粘贴路径。\u{1e}" +
+"系统弹出提示时，点「打开系统设置」。\n在上方的列表里打开 {app} 的开关，按提示输入密码。\n系统要求退出应用时，点「**以后**」。\u{1e}" +
+"点「+」，在「最近请求」里选 {app}。\n在下一个窗口点左下角的「**覆盖系统保护**」，不要点蓝色的「选取App」。\n逐条看完警告并点「好」，再点最下方的「**允许系统与App保护覆盖**」，输入密码。\u{1e}" +
+"第 {n} 步\u{1e}" +
 "说明\u{1e}" +
 "待处理\u{1e}" +
 "全部\u{1e}" +
@@ -12267,6 +12396,15 @@ let zh_packed : String =
 "没能拿到这个账号的授权，请重试或换一个账号\u{1e}" +
 "正在连接账号，连上后请再试一次\u{1e}" +
 "没能打开 QCC 浮窗，请重试\u{1e}" +
+"QCC 通过它查看和操作这台 Mac；重试仍不行时，重新打开 still.fail\u{1e}" +
+"still.fail Helper 未能启动\u{1e}" +
+"在 still.fail Helper 窗口中全部允许后，自动继续\u{1e}" +
+"之前被拒绝了：点「允许」会打开系统设置的「麦克风」，在那里打开它\u{1e}" +
+"重试\u{1e}" +
+"允许 QCC 使用这台 Mac\u{1e}" +
+"查看权限\u{1e}" +
+"等待允许权限\u{1e}" +
+"still.fail Helper 仅在使用相应功能时使用这些权限\u{1e}" +
 "收起 QCC\u{1e}" +
 "在下方选择或登录可用账号后即可唤起\u{1e}" +
 "悬浮控制栏已打开\u{1e}" +
@@ -13369,6 +13507,24 @@ let zh_tw_packed : String =
 "資料所在的磁碟沒有連接，請接上後重試\u{1e}" +
 "移動沒有完成，資料仍在原處：{said}\u{1e}" +
 "本機沒有單獨安裝的 station\u{1e}" +
+"允許\u{1e}" +
+"允許 still.fail 使用這台 Mac 的權限\u{1e}" +
+"螢幕錄製\u{1e}" +
+"輔助使用\u{1e}" +
+"已拷貝\u{1e}" +
+"拷貝失敗\u{1e}" +
+"拷貝應用程式路徑\u{1e}" +
+"之前被拒絕了：點「允許」會打開系統設定的「檔案和資料夾」，在那裡開啟它\u{1e}" +
+"裝置控制和資料取用\u{1e}" +
+"權限已開啟\u{1e}" +
+"將下方應用程式拖入系統設定的列表，開啟**{grant}**。\u{1e}" +
+"拖曳\u{1e}" +
+"權限\u{1e}" +
+"覆蓋系統與App防護\u{1e}" +
+"也可以在選擇視窗中按 ⇧⌘G，貼上路徑。\u{1e}" +
+"系統顯示提示時，按「打開系統設定」。\n在上方的列表中開啟 {app} 的開關，依提示輸入密碼。\n系統要求結束應用程式時，按「**稍後**」。\u{1e}" +
+"按「+」，在「最近要求」中選擇 {app}。\n在下一個視窗按左下角的「**覆蓋系統防護**」，不要按藍色的「選擇App」。\n逐項看完警告並按「好」，再按最下方的「**允許覆蓋系統與App防護**」，輸入密碼。\u{1e}" +
+"第 {n} 步\u{1e}" +
 "說明\u{1e}" +
 "待處理\u{1e}" +
 "全部\u{1e}" +
@@ -14472,6 +14628,15 @@ let zh_tw_packed : String =
 "沒能取得這個帳號的授權，請重試或換一個帳號\u{1e}" +
 "正在連接帳號，連上後請再試一次\u{1e}" +
 "沒能開啟 QCC 浮窗，請重試\u{1e}" +
+"QCC 透過它檢視和操作這台 Mac；重試仍不行時，重新開啟 still.fail\u{1e}" +
+"still.fail Helper 未能啟動\u{1e}" +
+"在 still.fail Helper 視窗中全部允許後，自動繼續\u{1e}" +
+"之前被拒絕了：點「允許」會打開系統設定的「麥克風」，在那裡打開它\u{1e}" +
+"重試\u{1e}" +
+"允許 QCC 使用這台 Mac\u{1e}" +
+"檢視權限\u{1e}" +
+"等待允許權限\u{1e}" +
+"still.fail Helper 僅在使用相應功能時使用這些權限\u{1e}" +
 "收合 QCC\u{1e}" +
 "在下方選擇或登入可用帳號後即可喚起\u{1e}" +
 "懸浮控制列已開啟\u{1e}" +

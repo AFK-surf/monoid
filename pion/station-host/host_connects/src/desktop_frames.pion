@@ -442,7 +442,7 @@ pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper
 fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, at : base_codec::Json, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let codec = options.choose(["h265","h264","jpeg"])?
   let fields = options.fields(codec)
-  fields.push(("token",base_codec::json_str(helper_token(helper.data)?)))
+  fields.push(("token",base_codec::json_str(helper.token()?)))
   fields.push(("op",base_codec::json_str("screen.view")))
   if options.gamepad_mouse { fields.push(("gamepadMouse",base_codec::json_bool(true))) }
   if options.audio {
@@ -458,7 +458,7 @@ fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper 
   helper.ensure(w,stop)?
   let codec = options.choose(["h265","h264","jpeg"])?
   let fields = options.fields(codec)
-  fields.push(input_word("token",helper_token(helper.data)?))
+  fields.push(input_word("token",helper.token()?))
   fields.push(input_word("op","simulator.view"))
   fields.push(input_word("udid",device.udid))
   let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
@@ -531,7 +531,7 @@ fn[T] with_helper_socket_wire(
 }
 
 fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, codec : String, fields : Array[(String,base_codec::Json)], wire : DesktopWire, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
-  let path = helper.data+"/helper/helper.sock"
+  let path = helper.socket()
   let fd = hc_helper_dial(path.as_cstr())
   let _ = path.length()
   if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }

@@ -74,7 +74,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("screen-tools", StorageClass::Authoritative, "tools a screen needs (Linux)"),
     manifest_entry("tools", StorageClass::BoundedEphemeral, "on-demand helper virtual environments", max_bytes=Some(512L * MIB), reclaim=Some("rebuilt on demand when removed")),
     manifest_entry("devices", StorageClass::Authoritative, "encrypted credentials of attached devices"),
-    manifest_entry("helper", StorageClass::Authoritative, "still.fail Helper"),
+    manifest_entry("helper", StorageClass::Authoritative, "a still.fail Helper of the station's own: one no team signed (a checkout's), or one from before the shared one, until it ends"),
     manifest_entry("browser", StorageClass::Authoritative, "the station's own Chrome profiles (sign-ins)"),
     manifest_entry("shells", StorageClass::Authoritative, "the agents' shells' settings"),
     manifest_entry("shell", StorageClass::Authoritative, "the agents' shell's settings"),

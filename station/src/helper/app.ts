@@ -4,9 +4,15 @@
 // own responsible process: the one macOS asks about, the one a person drags into System Settings. A process the
 // station started would be the launcher's.
 //
-// The release's app is copied to <data>/helper first (a path of its own, outside any other app: the desktop app has
-// the station inside it), anew when its code changed. The station talks to it on a Unix socket there, each connection
-// one request: a JSON line with the token in <data>/helper/token (0600; the app reads it there too, so the app macOS
+// A person's programs on this Mac share one app: their stations and the still.fail app, whoever needs it first putting
+// it in `~/Library/Application Support/<its name>/` (still.fail Helper, monoid Helper: one a product; Install.swift, run
+// as the release's own copy with `install`, says how: the newest version stays, and one is never replaced under a
+// running app). None of them is its owner, so a station stopping lets go of it and leaves it running; it ends by itself
+// once nobody is connected. A checkout's app,
+// signed by no team, is one station's alone: copied to <data>/helper, anew when its code changed, ended with the station.
+//
+// The station talks to it on a Unix socket beside it, each connection
+// one request: a JSON line with the token in `token` there (0600; the app reads it there too, so the app macOS
 // starts again itself after a grant, its Quit & Reopen, finds the station), answered with a JSON line, or with a
 // stream (`screen.view`). One app a directory: a lock there ends any second one.
 //
@@ -294,22 +300,43 @@ export async function install(app: string, dir: string): Promise<{ path: string;
   return { path, replaced: true, hadExisting: existing.exists };
 }
 
-/// Takes the other products' Helpers out of `dir`, from before the station changed cloud, now that `path` is there. No
+/// Where each product's Helper would be in `dir`, but `path`.
+const otherApps = (dir: string, path?: string): string[] => [STILLFAIL, ...PRODUCTS.map((p) => p.product)].map((p) => join(dir, `${p.name} Helper.app`)).filter((app) => app !== path);
+
+/// Takes the other products' Helpers out of `dir`, from before the station changed cloud, now that `path` is there (all
+/// of them where the station's is the shared one). No
 /// other name is ever looked at: what a person keeps there is theirs. One still running says which it is (`HelloInfo`
 /// `other`), so nothing depends on its app being there.
-async function dropOthers(dir: string, path: string): Promise<void> {
-  for (const product of [STILLFAIL, ...PRODUCTS.map((p) => p.product)]) {
-    const other = join(dir, `${product.name} Helper.app`);
-    if (other === path) continue;
+async function dropOthers(dir: string, path?: string): Promise<void> {
+  for (const other of otherApps(dir, path)) {
     await rm(other, { recursive: true, force: true }).catch((error) => log.warn("helper", "another product's Helper not taken away", { app: other, error: (error as Error).message }));
   }
 }
 
+/// Where a person's programs share the app, and the app there, as the release's copy put it; null for a copy that is
+/// this station's alone.
+export type Share = (app: string) => Promise<{ dir: string; app: string } | null>;
+export const shareApp: Share = (app) =>
+  new Promise((resolve, reject) => {
+    execFile(join(app, "Contents/MacOS/stillfail-helper"), ["install"], { timeout: START_MS }, (error, stdout) => {
+      let said: { shared?: boolean; dir?: string; app?: string; error?: string } = {};
+      try {
+        said = JSON.parse(stdout);
+      } catch {}
+      if (said.shared === true && said.dir && said.app) resolve({ dir: said.dir, app: said.app });
+      else if (said.shared === false) resolve(null);
+      else reject(new Error(said.error ?? (error?.signal ? `still.fail Helper's install was ended (${error.signal})` : "still.fail Helper was not put in its place")));
+    });
+  });
+
 export class HelperApp {
   readonly #app: () => string;
+  /// This station's own directory for it: used where the app is not shared, and by stations from before it was.
   readonly dir: string;
-  readonly socket: string;
   readonly #launch: Launch;
+  readonly #share: Share | null;
+  /// Where the shared app is, once it was put there (its socket and token beside it).
+  #shared: string | null = null;
   /// How long the app is given to answer, to come back, and how often it is asked meanwhile (a TestClock in tests).
   readonly #clock: Clock.Clock;
   readonly #evict: () => Promise<EvictResult>;
@@ -333,6 +360,7 @@ export class HelperApp {
     app: string | (() => string);
     dir: string;
     launch?: Launch;
+    share?: Share;
     onBack?: () => void;
     clock?: Clock.Clock;
     evict?: () => Promise<EvictResult>;
@@ -341,8 +369,8 @@ export class HelperApp {
     const given = options.app;
     this.#app = typeof given === "string" ? () => given : given;
     this.dir = options.dir;
-    this.socket = join(options.dir, "helper.sock");
     this.#launch = options.launch ?? openApp;
+    this.#share = options.share ?? null;
     this.#clock = options.clock ?? liveClock;
     this.#evict = options.evict ?? (() => evictOrphanHelper(this.dir, { clock: this.#clock, isCancelled: () => this.#quitting }));
     this.#waitExit = options.waitExit ?? ((pid) => waitHelperExit(pid, this.dir, { clock: this.#clock, isCancelled: () => this.#quitting }));
@@ -352,6 +380,10 @@ export class HelperApp {
     } catch {
       this.#token = null;
     }
+  }
+
+  get socket(): string {
+    return join(this.#shared ?? this.dir, "helper.sock");
   }
 
   /// A request's answer (`op` and its fields), the app started first when it is not up.
@@ -481,6 +513,8 @@ export class HelperApp {
     // (another name than the one installed: the station is in another product's cloud since)
     if (this.#installed !== null && basename(this.#installed) === basename(app)) {
       path = this.#installed;
+    } else if (await this.#sharing(app)) {
+      path = this.#installed!;
     } else {
       const installed = await install(app, this.dir);
       path = installed.path;
@@ -492,7 +526,7 @@ export class HelperApp {
     const info = await this.#helloInfo();
     if (info.status === "busy") throw new Error(info.error);
     // Its code or its product changed: the one running is the old one.
-    if (info.status === "up" && (this.#pendingRestart || info.other)) {
+    if (info.status === "up" && (this.#pendingRestart || (info.other && this.#shared === null))) {
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
       let quitSent = true;
       await this.#ask({ op: "quit" }).catch(() => {
@@ -510,14 +544,50 @@ export class HelperApp {
       await writeFile(join(this.dir, "token"), token, { mode: 0o600 });
       this.#token = token;
     }
+    // A Helper holding the lock and not answering is ended only where it is this station's own: the shared one may serve
+    // another of the person's programs. (A socket left there refuses, and the app puts its own over it; the shared one's
+    // may be another program's start's.)
+    if (this.#shared === null) {
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
+      if ((await this.#evict()) === "still-held") throw new Error("still.fail Helper is still holding its lock");
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
+      await rm(this.socket, { force: true });
+    }
     if (this.#quitting) throw new Error("still.fail Helper is stopping");
-    if ((await this.#evict()) === "still-held") throw new Error("still.fail Helper is still holding its lock");
-    if (this.#quitting) throw new Error("still.fail Helper is stopping");
-    await rm(this.socket, { force: true });
     log.info("helper", "starting still.fail Helper", { app: path });
-    await this.#launch(path, { STILLFAIL_HELPER_SOCKET: this.socket });
-    await this.back();
+    try {
+      await this.#launch(path, { STILLFAIL_HELPER_SOCKET: this.socket });
+      await this.back();
+    } catch (error) {
+      // The shared app may be gone (its directory taken away): put there again the next time it is needed.
+      if (this.#shared !== null) this.#installed = null;
+      throw error;
+    }
     this.#pendingRestart = false;
+  }
+
+  /// The app a person's programs share, put in its place where it is not there or older; false where this one is the
+  /// station's alone. Asked once a process, and again once it did not start.
+  async #sharing(app: string): Promise<boolean> {
+    const at = this.#share === null ? null : await this.#share(app);
+    if (at === null) return false;
+    const token = (await readFile(join(at.dir, "token"), "utf8")).trim();
+    if (this.#shared === null) await this.#leaveOwn();
+    // (another product's directory than before: what was heard was the other one's, which stays up for whoever has it)
+    else if (this.#shared !== at.dir) this.#watch?.destroy();
+    this.#token = token;
+    this.#shared = at.dir;
+    this.#installed = at.app;
+    return true;
+  }
+
+  /// The app a station from before it was shared had for itself: ended, and its copy taken away (its token and socket
+  /// stay, small, for such a station come back).
+  async #leaveOwn(): Promise<void> {
+    const there = await Promise.all(otherApps(this.dir).map((own) => lstat(own).then(() => true, () => false)));
+    if (!there.includes(true)) return;
+    if (await this.#hello()) await this.#ask({ op: "quit" }).catch(() => {});
+    await dropOthers(this.dir);
   }
 
   /// Until it answers again (started, or starting itself again for a grant), at most `ms`.
@@ -602,13 +672,13 @@ export class HelperApp {
     return this.#askOnSocket(socket, op);
   }
 
-  /// The station stopping: the app ends too (started again when next needed).
+  /// The station stopping: an app of its own ends too (started again when next needed); the shared one is let go of.
   async quit() {
     this.#quitting = true;
     await this.#starting?.catch(() => {});
     // One being opened is let go as it opens (`#openWatch`).
     await this.#opening?.catch(() => {});
-    if (await this.#hello()) await this.#ask({ op: "quit" }).catch(() => {});
+    if (this.#shared === null && (await this.#hello())) await this.#ask({ op: "quit" }).catch(() => {});
     this.#watch?.destroy();
     this.#watch = null;
   }

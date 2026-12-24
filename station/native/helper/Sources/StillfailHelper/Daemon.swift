@@ -21,12 +21,65 @@ final class Daemon {
   let startedFiles: [String: String]
   /// The station's watches (`watch`), told when a grant changes.
   private var watchers: [Channel] = []
+  /// What goes on through this process and ends with it: the screens watched, QCC's programs.
+  private var views = 0
+  private var programs = 0
+  /// To start again once what goes on is over (`whenIdle`): for a grant, or to be replaced by the version waiting.
+  private var waiting: (grant: Bool, update: Bool) = (false, false)
 
   init(socketPath: String, token: String) {
     self.socketPath = socketPath
     self.token = token
     started = (CGPreflightScreenCaptureAccess(), Status.inputAllowed())
     startedFiles = Files.grants()
+  }
+
+  /// `body` while a screen is watched (`view`) or QCC runs through this process.
+  private func during(view: Bool, _ body: () -> Void) {
+    lock.lock()
+    if view { views += 1 } else { programs += 1 }
+    lock.unlock()
+    body()
+    lock.lock()
+    if view { views -= 1 } else { programs -= 1 }
+    lock.unlock()
+    startAgainWhereWaiting()
+  }
+
+  /// Whether this app may start again now. For a grant, not while QCC runs, whose program would end with it (a screen's
+  /// view is opened again by itself, and wants the grant); to be replaced by another version, with neither going on.
+  static func mayStartAgain(grant: Bool, update: Bool, views: Int, programs: Int) -> Bool {
+    programs == 0 && (grant || (update && views == 0))
+  }
+
+  /// This app again for a grant, or as the version waiting beside it (`Install.update`), at once or as soon as it may.
+  func whenIdle(grant: Bool = false, update: Bool = false) {
+    lock.lock()
+    waiting = (waiting.grant || grant, waiting.update || update)
+    lock.unlock()
+    startAgainWhereWaiting()
+  }
+
+  /// Whether a grant is taken up at once; not while QCC runs, and whoever wants it then is told.
+  var startsAgainAtOnce: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return Self.mayStartAgain(grant: true, update: false, views: views, programs: programs)
+  }
+  static let afterQcc = "\(Product.name) Helper takes up the new permission once QCC on this Mac is closed"
+
+  private func startAgainWhereWaiting() {
+    lock.lock()
+    let now = Self.mayStartAgain(grant: waiting.grant, update: waiting.update, views: views, programs: programs)
+    let update = waiting.update
+    if now { waiting = (false, false) }
+    lock.unlock()
+    guard now else { return }
+    DispatchQueue.global().async { [self] in
+      // (the one waiting is put in its place by the one it replaces, which is about to end)
+      if update { do { try Install(directory: URL(fileURLWithPath: home, isDirectory: true)).update() } catch { FileHandle.standardError.write(Data("stillfail-helper: not updated: \(error)\n".utf8)) } }
+      DispatchQueue.main.async { self.restart() }
+    }
   }
 
   /// Every watch told `event` (a JSON line after its `{ok}`).
@@ -72,6 +125,19 @@ final class Daemon {
     }
     idle.resume()
     idleTimer = idle
+    // (this class's lock too: each connection takes it)
+    let pulse = Pulse { [self] answer in
+      DispatchQueue.main.async { [self] in
+        lock.lock()
+        lock.unlock()
+        answer()
+      }
+    }
+    pulse.follow {
+      FileHandle.standardError.write(Data("stillfail-helper: it stood still for \(Int(Pulse.limit)) s: ended, for the next to start\n".utf8))
+      Qcc.endAll()
+      _exit(70)
+    }
   }
 
   private var idleTimer: DispatchSourceTimer?
@@ -90,6 +156,7 @@ final class Daemon {
       // then put back by the next helper, `keep`)
       let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
       source.setEventHandler {
+        Qcc.endAll()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
           Curtain.shared.deactivate(.anyway)
@@ -108,7 +175,10 @@ final class Daemon {
       let client = accept(server, nil, nil)
       if client < 0 {
         if errno == EINTR || errno == ECONNABORTED { continue }
-        return
+        // (closed as it ends; with no descriptor left it serves the next once one is free)
+        guard errno == EMFILE || errno == ENFILE else { return }
+        usleep(100_000)
+        continue
       }
       Thread.detachNewThread { [self] in serve(client) }
     }
@@ -139,7 +209,7 @@ final class Daemon {
     }
     switch request["op"] as? String {
     case "hello":
-      channel.line(["ok": true, "v": 1, "pid": Int(getpid()), "app": Bundle.main.bundlePath, "capabilities": ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain"]])
+      channel.line(["ok": true, "v": 1, "pid": Int(getpid()), "app": Bundle.main.bundlePath, "version": Install.version(started: Bundle.main), "capabilities": ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain", "qcc"]])
     case "status":
       var status = Status.fresh() ?? Status.now()
       // (the display a view captures: still.fail's own where there is one, which a new process knows nothing of)
@@ -210,8 +280,13 @@ final class Daemon {
       // Granted since this process started: it starts again to have it (the station asks again once it is back).
       if !CGPreflightScreenCaptureAccess() && request["synthetic"] == nil {
         let granted = (Status.fresh()?["capture"] as? Bool) ?? false
+        if granted && !startsAgainAtOnce {
+          whenIdle(grant: true)
+          channel.sendJSON(1, ["error": Self.afterQcc, "code": "busy", "capture": granted])
+          return
+        }
         channel.sendJSON(1, ["error": granted ? "restarting to take Screen Recording" : "Screen Recording is not granted", "code": granted ? "restart" : "capture", "capture": granted])
-        if granted { DispatchQueue.main.async { self.restart() } }
+        if granted { whenIdle(grant: true) }
         return
       }
       // A Mac with no display: one of the helper's own to capture (1920×1080 points, HiDPI), until the view's end.
@@ -220,17 +295,20 @@ final class Daemon {
         if VirtualDisplays.shared.id == nil { _ = VirtualDisplays.shared.show(width: 1920, height: 1080, physical: nil) }
         if let own = VirtualDisplays.shared.id { options["display"] = NSNumber(value: own) }
       }
-      ScreenView(channel: channel, options: options).run()
+      during(view: true) { ScreenView(channel: channel, options: options).run() }
     case "simulator.view":
       // A booted simulator's screen: nothing of macOS's to grant (SimulatorView.swift).
       guard let udid = request["udid"] as? String, UUID(uuidString: udid) != nil else {
         channel.sendJSON(1, ["error": "no simulator named", "code": "simulator"])
         return
       }
-      SimulatorView(channel: channel, options: request, udid: udid).run()
+      during(view: true) { SimulatorView(channel: channel, options: request, udid: udid).run() }
     case "frames.encode":
       // Pure JPEG -> H.264 hardware encoder (FrameEncoder.swift): no Screen Recording permission needed.
       FrameEncoder(channel: channel, options: request).run()
+    case "qcc.run":
+      // QCC's program for the still.fail app, which must be the one asking (Qcc.swift).
+      during(view: false) { Qcc.serve(channel) }
     case "watch":
       // The station's watch: open for as long as this process is (its end is how the station learns this one ended).
       channel.line(["ok": true])
@@ -243,12 +321,16 @@ final class Daemon {
       lock.unlock()
     case "restart":
       channel.line(["ok": true])
-      DispatchQueue.main.async { self.restart() }
+      whenIdle(grant: true)
+    case "update":
+      channel.line(["ok": true])
+      whenIdle(update: true)
     case "quit":
       // Gone from its path before it answers: whoever asks next starts another. No display of its own left behind,
       // no curtain left up.
       DispatchQueue.main.sync { Curtain.shared.deactivate(.anyway) }
       VirtualDisplays.shared.remove()
+      Qcc.endAll()
       unlink(socketPath)
       close(server)
       channel.line(["ok": true])
@@ -282,15 +364,18 @@ final class Daemon {
     return Self.grantedSince(started: started, startedFiles: startedFiles, fresh: fresh)
   }
 
-  /// The lock this process holds (main.swift), and how macOS opens the app again (a test's its own).
+  /// The lock this process holds and the token its environment gave it (main.swift), and how macOS opens the app again
+  /// (a test's its own).
   var lockHeld: Int32 = -1
+  var tokenGiven: String?
   var opens: (URL, NSWorkspace.OpenConfiguration, @escaping @Sendable (NSRunningApplication?, Error?) -> Void) -> Void = {
     NSWorkspace.shared.openApplication(at: $0, configuration: $1, completionHandler: $2)
   }
 
   /// This app again, a new process with the same socket and token (it takes the socket over as it starts), then this
   /// one ends: what macOS granted since is had from then on. The station's process is left as it is.
-  func restart() {
+  private func restart() {
+    Qcc.endAll()
     Curtain.shared.deactivate(.anyway)
     Curtain.shared.whenDown { self.reopen() }
   }
@@ -300,7 +385,9 @@ final class Daemon {
     configuration.createsNewApplicationInstance = true
     configuration.activates = false
     configuration.addsToRecentItems = false
-    configuration.environment = ["STILLFAIL_HELPER_SOCKET": socketPath, "STILLFAIL_HELPER_TOKEN": token, "STILLFAIL_HELPER_TAKEOVER": "1"]
+    // (its token is read from the file beside it, as at its first start: never in an environment but where it was given there)
+    configuration.environment = ["STILLFAIL_HELPER_SOCKET": socketPath, "STILLFAIL_HELPER_TAKEOVER": "1"]
+    if let tokenGiven { configuration.environment["STILLFAIL_HELPER_TOKEN"] = tokenGiven }
     // Let go of first: macOS says it opened once the new one is up, which it is only with the lock. Each waiting for the
     // other, the new one gave up and both were gone.
     if lockHeld >= 0 { _ = flock(lockHeld, LOCK_UN) }
