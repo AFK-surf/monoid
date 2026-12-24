@@ -1,0 +1,29 @@
+import "base_codec"
+import "station_sys"
+
+// The `idle` draft at a Router turn's end names the messages the turn took (cmft_turns.pion `draft`), so Comma knows them
+// taken even where the turn called none of its tools. Helpers (`tt_*`) are cmft_turn_tokens_test.pion's.
+
+test "cmft idle draft: names the messages the turn took and not one still waiting" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-idle-src")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:comma-tt:cmft:router:proj-tt"
+  let now = 1700006000000L
+  let url = "https://comma.example/api/cft/mcp"
+  let srow = tt_seed_session(db, dir, key, now)
+  tt_seed_turn(db, owner, key, srow, "turn-1", now)
+  let m1 = tt_seed_frame(db, owner, key, 1L, "f-1", "src-1", url, "tok-1", now + 1L)
+  let m2 = tt_seed_frame(db, owner, key, 2L, "f-2", "src-2", url, "tok-2", now + 2L)
+  let _ = tt_seed_frame(db, owner, key, 3L, "f-3", "src-3", url, "tok-3", now + 3L)
+  let run = Running::{ ..r2_make_run("idle", "turn-1", ["idle"]), steerable: true, pending: Some(tt_pending_of([m1, m2])) }
+  debug_assert(acknowledge(db, owner, key, run, now + 10L).is_ok(), "taken")
+  cmft_turn_ended_at(db, owner, key, "turn-1", 0L, now + 20L, now + 20L)
+  // (no connect is up: the draft is kept to be sent, as it is)
+  let raw = match owner.cmft.pending_idle.get(key) { Some((_, r)) => r; None => panic("idle draft kept") }
+  let said = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("idle draft") }
+  debug_assert(field(said, "status") == "idle", "idle")
+  debug_assert(tt_meta_ids(Some(said)) == ["src-1", "src-2"], "the turn's messages: " + raw)
+  db.close()
+}

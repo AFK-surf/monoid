@@ -36,6 +36,21 @@ fn cn_usage(n : Int) -> QueuedOutbound {
   QueuedOutbound::{ gen: 1L, workspace: "", deadline_ms: 0L, cmd: CommaOutboundCmd::Notify("cmft.usage", p) }
 }
 
+test "an idle draft that names its turn's messages is sent before the session's next draft, not let go of" {
+  let named = base_codec::json_stringify(base_codec::json_obj([("chat_key", base_codec::json_str("a")), ("status", base_codec::json_str("idle")), ("source_message_ids", base_codec::json_arr([base_codec::json_str("m-1")]))]))
+  let queued : Array[QueuedOutbound] = []
+  queued.push(QueuedOutbound::{ ..cn_draft("a", "idle"), cmd: CommaOutboundCmd::Notify("cmft.draft", named) })
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "working"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "idle"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "working"))
+  comma_notices_bound(queued)
+  debug_assert(cn_statuses(queued) == ["a:idle", "a:working", "a:working"], "the named idle first, the other let go of: " + cn_statuses(queued).join(","))
+  match queued[0].cmd { Notify(_, p) => debug_assert(p == named, "with its messages"); _ => panic("a notice") }
+}
+
 test "kept usage reports and idle drafts are each bounded on their own: idles never push a usage out" {
   let queued : Array[QueuedOutbound] = []
   for i in 0..<129 {
