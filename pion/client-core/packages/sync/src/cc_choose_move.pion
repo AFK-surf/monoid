@@ -29,7 +29,8 @@ fn ClientCore::choose_elsewhere_route(self : ClientCore, station : String, o : p
 /// a manager can borrow counts as not had by who is none), put among those to borrow; `list` false: `options` as they
 /// are, only whether there is any. `unrunnable`: whether nothing installed here runs an option: one another station runs
 /// takes its place. `asked`: the model picked (its key), had from the station chosen for it
-/// (`pick.set {elsewhere}`) in control `key` where that one still has it.
+/// (`pick.set {elsewhere}`) in control `key` where that one still has it. `ready`: it runs here too, its allowance used
+/// up, and is had elsewhere only where some is left.
 fn ClientCore::choose_with_elsewhere(
   self : ClientCore,
   station : String,
@@ -41,8 +42,50 @@ fn ClientCore::choose_with_elsewhere(
   unrunnable~ : (base_codec::Json) -> Bool,
   asked~ : String,
   key~ : String,
+  runtime~ : Option[String],
+  ready~ : Bool = false,
 ) -> (Array[base_codec::Json], Bool) {
   guard self.choose_elsewhere_route(station, o) is Some((route, busy)) else { return (options, false) }
+  let manages = self.choose_manages(station)
+  let have : Array[base_codec::Json] = []
+  for i in 0..<options.length() {
+    let had = i < here || (manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending"))
+    if had && !unrunnable(options[i]) { have.push(options[i]) }
+  }
+  let moved : Array[base_codec::Json] = []
+  for x in self.choose_had_elsewhere(station, route, busy, have, stations, list~, asked~, prefer=self.choose.elsewhere.get(key).unwrap_or(""), runtime~) {
+    if !(ready && choose_spent_whole(x) && present::elsewhere_key(x) == asked) { moved.push(x) }
+  }
+  if !list || moved.length() == 0 { return (options, moved.length() > 0) }
+  let own : Array[base_codec::Json] = []
+  let borrowed : Array[base_codec::Json] = []
+  let gone : Map[String, Bool] = Map::new()
+  for x in moved { gone.set(present::elsewhere_key(x), true) }
+  for i in 0..<options.length() {
+    if i >= here {
+      borrowed.push(options[i])
+    } else if !(unrunnable(options[i]) && gone.contains(present::elsewhere_key(options[i]))) {
+      own.push(options[i])
+    }
+  }
+  for x in present::merge_elsewhere(borrowed, moved, self.lang) { own.push(x) }
+  (own, true)
+}
+
+/// The models `stations` run that `have` has none of, each had by `route`; `only`: of the model of that key alone.
+fn ClientCore::choose_had_elsewhere(
+  self : ClientCore,
+  station : String,
+  route : String,
+  busy : Bool,
+  have : Array[base_codec::Json],
+  stations : Array[present::ChooseStation],
+  list~ : Bool,
+  asked~ : String,
+  prefer~ : String = "",
+  runtime~ : Option[String] = None,
+  only~ : Bool = false,
+) -> Array[base_codec::Json] {
   let ws = choose_scope_of(station)
   let tasks : Map[String, Bool] = Map::new()
   for s in self.choose_ws_stations(ws) {
@@ -58,20 +101,21 @@ fn ClientCore::choose_with_elsewhere(
     addrs.push(s.station)
     joined.set(s.station, s.joined)
   }
-  if to.length() == 0 { return (options, false) }
-  let manages = self.choose_manages(station)
-  let have : Array[base_codec::Json] = []
-  for i in 0..<options.length() {
-    let had = i < here || (manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending"))
-    if had && !unrunnable(options[i]) { have.push(options[i]) }
-  }
+  if to.length() == 0 { return [] }
   self.preload_profiled_overviews(addrs, fit=true)
   let takes : Map[String, Bool] = Map::new()
-  let moved = present::elsewhere_options(to, have, route, self.lang,
+  present::elsewhere_options(to, have, route, self.lang,
     fn(st : String) -> Array[base_codec::Json] {
       let ps : Array[base_codec::Json] = []
       for p in self.choose_readable_profiles(st).unwrap_or([]) {
-        if present::profile_serves(p, ws, joined.get(st) == Some(true)) { ps.push(project_borrow_profile(p)) }
+        if !present::profile_serves(p, ws, joined.get(st) == Some(true)) { continue }
+        // (an ACP agent's names of its models are read of the profile whole)
+        let acp = present::ch_has(present::ch_strings(present::cj_arr(p, "runtimes")), "acp")
+        let said_as = fn() -> base_codec::Json { if acp { p } else { project_borrow_profile(p) } }
+        if !only { ps.push(said_as()); continue }
+        let ms : Array[String] = []
+        for m in present::ch_strings(present::cj_arr(p, "models")) { if present::pick_model_key(Some(m), acp, None) == asked { ms.push(m) } }
+        if ms.length() > 0 { ps.push(present::cj_with(said_as(), "models", present::ch_str_arr(ms))) }
       }
       ps
     },
@@ -94,22 +138,84 @@ fn ClientCore::choose_with_elsewhere(
     busy~,
     first=!list,
     asked~,
-    prefer=self.choose.elsewhere.get(key).unwrap_or(""),
+    prefer~,
+    runtime~,
   )
-  if !list || moved.length() == 0 { return (options, moved.length() > 0) }
-  let own : Array[base_codec::Json] = []
-  let borrowed : Array[base_codec::Json] = []
-  let gone : Map[String, Bool] = Map::new()
-  for x in moved { gone.set(present::model_key(cj_string(x, "model").unwrap_or("")), true) }
-  for i in 0..<options.length() {
-    if i >= here {
-      borrowed.push(options[i])
-    } else if !(unrunnable(options[i]) && gone.contains(present::model_key(cj_string(options[i], "model").unwrap_or("")))) {
-      own.push(options[i])
+}
+
+/// Whether every account that runs `opt` has used up its allowance; of those `runtime` can use as it is set, kept to
+/// `asked` where any of them has it (the accounts of another runtime are not switched to).
+fn choose_is_spent(opt : base_codec::Json, asked : Array[String], runtime : Option[String]) -> Bool {
+  if choose_spent_whole(opt) { return true }
+  let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
+  let on = match runtime {
+    Some(r) if present::ch_has(rts, r) => r
+    _ => if rts.length() > 0 { rts[0] } else { "" }
+  }
+  let accounts = present::cj_arr(present::cj_at(opt, "accounts"), on)
+  let mut any = false
+  let mut kept = false
+  let mut kept_left = false
+  let mut left = false
+  for a in accounts {
+    any = true
+    let some_left = present::cj_none(present::cj_at(a, "spent"))
+    if some_left { left = true }
+    if present::ch_has(asked, cj_string(a, "id").unwrap_or("")) {
+      kept = true
+      if some_left { kept_left = true }
     }
   }
-  for x in present::merge_elsewhere(borrowed, moved, self.lang) { own.push(x) }
-  (own, true)
+  if kept { !kept_left } else { any && !left }
+}
+
+/// Whether every account that runs `opt`, on whichever runtime, has used up its allowance.
+fn choose_spent_whole(opt : base_codec::Json) -> Bool {
+  !present::cj_none(present::cj_at(opt, "spent"))
+}
+
+/// The model picked runs here with its allowance used up while other stations have some left (`here`: this station's own
+/// options, `picked` its key, `spent` whether one has none left as it is set): nobody is sent there unasked, so the
+/// stations are offered to choose among, this one first (but once gone from it, only where it runs here: `runs`). Gives
+/// `borrow` with them where another was chosen, else what the panel says of staying (`PickStay`).
+fn ClientCore::choose_spent_here(
+  self : ClientCore,
+  station : String,
+  o : present::ChooseOf,
+  here : Array[base_codec::Json],
+  picked : String,
+  stations : Array[present::ChooseStation],
+  borrow : base_codec::Json,
+  spent~ : (base_codec::Json) -> Bool,
+  runs~ : (base_codec::Json) -> Bool,
+) -> (base_codec::Json, base_codec::Json) {
+  let none = (borrow, base_codec::Json::Null)
+  let mut own : Option[base_codec::Json] = None
+  for x in here { if present::elsewhere_key(x) == picked && spent(x) { own = Some(x); break } }
+  guard own is Some(had) && self.choose_elsewhere_route(station, o) is Some((route, busy)) else { return none }
+  if !present::cj_none(borrow) && !runs(had) { return none }
+  let mut at : Array[base_codec::Json] = []
+  for s in stations { if s.station == station { at.push(present::station_choice(s)) } }
+  guard at.length() == 1 else { return none }
+  let this = at[0]
+  // (going there already: the stations with some left were found as its way was)
+  if !present::cj_none(borrow) {
+    let ready = present::cj_arr(borrow, "at")
+    if ready.length() > 0 { for s in ready { at.push(s) } } else { at.push(present::cj_at(borrow, "station")) }
+    return (present::cj_with(borrow, "at", base_codec::json_arr(at)), base_codec::Json::Null)
+  }
+  for x in self.choose_had_elsewhere(station, route, busy, [], stations, list=true, asked=picked, only=true) {
+    if present::elsewhere_key(x) != picked || choose_spent_whole(x) { continue }
+    let ready = present::cj_arr(present::cj_at(x, "borrow"), "at")
+    if ready.length() > 0 { for s in ready { at.push(s) } } else { at.push(present::cj_at(x, "fromStation")) }
+  }
+  if at.length() == 1 { return none }
+  let there = if choose_spent_whole(had) { i18n::tr(self.lang, "core-logic.choose.stay.there") } else { i18n::tr(self.lang, "core-logic.choose.stay.accounts") }
+  (borrow, base_codec::json_obj([
+    ("station", this),
+    ("at", base_codec::json_arr(at)),
+    ("there", base_codec::json_str(there)),
+  ]))
 }
 
 /// Whether nothing installed here runs `opt`; the stations' union (`union`) says its own.
@@ -119,8 +225,41 @@ fn choose_cannot_run(uninstalled : present::UninstalledRuntimes, union : Bool, o
 
 /// Whether the model picked (drafted, or the one set while the others' are listed) does not run here. The list and the
 /// press both read it, so what is shown is what is done.
-fn choose_gone_from(here : Array[base_codec::Json], model : Option[String], lang : String, unrunnable : (base_codec::Json) -> Bool) -> Bool {
-  model.is_some() && (match present::option_of(here, model, lang) { Some(x) => unrunnable(x); None => true })
+fn choose_gone_from(here : Array[base_codec::Json], model : Option[String], asked : String, lang : String, runtime : Option[String], unrunnable : (base_codec::Json) -> Bool) -> Bool {
+  // (an ACP agent's: told by the agent, never another runtime's model of the same name)
+  if asked.starts_with("acp") && asked.contains("\u{0}") {
+    for x in here { if present::elsewhere_key(x) == asked { return unrunnable(x) } }
+    return true
+  }
+  model.is_some() && (match present::option_of(here, model, lang, runtime~) {
+    // (nor another runtime's by an agent here that has one of its name)
+    Some(x) => unrunnable(x) || (runtime.is_some() && present::elsewhere_key(x).starts_with("acp\u{0}"))
+    None => true
+  })
+}
+
+/// The key of the model `m` picked (`present::pick_model_key`), run as the draft that names it says, else as it runs now.
+fn choose_asked_key(draft : base_codec::Json, value : base_codec::Json, m : Option[String]) -> String {
+  let of = if present::cj_in(draft, "model") { draft } else { value }
+  let acp = cj_string(if present::cj_in(draft, "runtime") { draft } else { of }, "runtime") == Some("acp")
+  present::pick_model_key(m, acp, present::cj_text(if present::cj_in(draft, "profile") { draft } else { of }, "profile"))
+}
+
+/// The accounts it is set to run on (none: any that can), and whether they are several to switch among.
+fn choose_asked_accounts(draft : base_codec::Json, value : base_codec::Json) -> (Array[String], Bool) {
+  if present::cj_in(draft, "profiles") {
+    match present::norm_profiles(present::cj_get(draft, "profiles")) {
+      Some(ps) => (ps, true)
+      None => ([], false)
+    }
+  } else if present::cj_in(draft, "profile") {
+    match present::cj_text(draft, "profile") {
+      Some(p) => ([p], false)
+      None => ([], false)
+    }
+  } else {
+    present::choice_accounts(value)
+  }
 }
 
 /// The way to the model of `option` (`PickBorrow.way`): its route, the station that has it and the account lent.
@@ -170,18 +309,19 @@ fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, 
   let v = self.choose_pick_now(station, of_name, full=false)?
   let option = present::cj_at(v, "borrowOption")
   let route = present::elsewhere_route(option)
-  if cj_string(shown, "way") is Some(was) && was != choose_way(option) {
+  let view = present::cj_at(v, "borrow")
+  if cj_string(shown, "way") is Some(was) && Some(was) != cj_string(view, "way") {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
   }
   if route == "" { return Ok(None) }
-  let view = present::cj_at(v, "borrow")
   if !present::cj_true(view, "allowed") { return Err(invalid_params(cj_string(view, "why").unwrap_or(""))) }
   let b = present::cj_at(option, "borrow")
   let to = present::choose_station_id(cj_string(b, "station").unwrap_or(""))
   let name = cj_string(b, "stationName").unwrap_or(to)
-  // (no account named: the station picks one of its own)
+  // (no account named but an ACP agent's: the station picks one of its own)
   let d = present::cj_at(v, "draft")
-  let picks : Array[(String, base_codec::Json)] = [("model", present::cj_at(option, "model"))]
+  // (an ACP agent's default model has no name, and its account is the one it was listed of)
+  let picks : Array[(String, base_codec::Json)] = [("model", if present::cj_true(option, "acpDefault") { base_codec::Json::Null } else { present::cj_at(option, "model") })]
   for f in ["runtime", "effort", "fast", "speed", "tui", "context"] {
     if !present::cj_none(present::cj_at(d, f)) { picks.push((f, present::cj_at(d, f))) }
   }
@@ -201,7 +341,7 @@ fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, 
     ]), name, settings)))
     _ => {
       let scope_ws = choose_scope_of(station)
-      let kept : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(to)), ("profile", base_codec::json_str("")), ("profiles", base_codec::Json::Null)]
+      let kept : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(to)), ("profile", base_codec::json_str(cj_string(b, "profile").unwrap_or(""))), ("profiles", base_codec::Json::Null)]
       for f in ["effort", "fast", "speed", "context"] {
         if present::cj_none(present::cj_at(d, f)) { kept.push((f, if f == "effort" { base_codec::json_str("") } else { base_codec::Json::Null })) }
       }
