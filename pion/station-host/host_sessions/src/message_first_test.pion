@@ -53,8 +53,9 @@ test "message first: a command known as a task only after the message is moved t
   let held = mf_started(",\"is_backgrounded\":false")
   mf_is(mf_written([one], [held], true), "move say move")
   mf_is(mf_written([one], [held, held], true), "move say move move")
+  mf_is(mf_written([one], [mf_started("")], true), "move say move")
   mf_is(mf_written([one], [MF_REQUESTING, held], true), "move say")
-  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":true"), mf_started(""), mf_started(",\"is_backgrounded\":false,\"owned_by_subagent\":true")], true), "move say")
+  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":true"), mf_started(",\"is_backgrounded\":false,\"owned_by_subagent\":true")], true), "move say")
 }
 
 fn mf_dir(w : World, config : String) -> String {
@@ -67,9 +68,9 @@ fn mf_dir(w : World, config : String) -> String {
 }
 
 test "message first: on unless the profile turns it off, a pool copy's own choice first" (w : World) {
-  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"plain\"},{\"id\":\"off\",\"backgroundOnMessage\":false},{\"id\":\"pool-on\",\"backgroundOnMessage\":false,\"share\":{\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"pool-off\",\"share\":{\"poolLocal\":{\"backgroundOnMessage\":false}}}]}")
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"plain\"},{\"id\":\"off\",\"backgroundOnMessage\":false},{\"id\":\"pool-on\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"left\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"pool-off\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":false}}}]}")
   debug_assert(message_first(w, dir, "plain") && message_first(w, dir, "gone") && message_first(w, dir, "pool-on"))
-  debug_assert(!message_first(w, dir, "off") && !message_first(w, dir, "pool-off"))
+  debug_assert(!message_first(w, dir, "off") && !message_first(w, dir, "left") && !message_first(w, dir, "pool-off"))
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
@@ -94,6 +95,7 @@ test "message first: a message ends the wait of the station's own reads and keye
   owner.active.set("chat:a", Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") })
   let (_, log) = mf_hold(owner, "station_task", mf_args("log", "k"))
   let (_, run) = mf_hold(owner, "station_task", mf_args("run", "k"))
+  let (_, auto) = mf_hold(owner, "station_task", base_codec::json_obj([("station", base_codec::json_str("auto")), ("action", base_codec::json_str("run")), ("key", base_codec::json_str("a"))]))
   let (_, stop) = mf_hold(owner, "station_task", mf_args("stop", "k"))
   let (_, post) = mf_hold(owner, "chat_post", base_codec::json_obj([]))
   let (ended, search) = mf_hold(owner, "search", base_codec::json_obj([]))
@@ -105,7 +107,7 @@ test "message first: a message ends the wait of the station's own reads and keye
   debug_assert(told.contains("\"id\":7") && told.contains("Nothing was changed"), told)
   let on = mf_said(run)
   debug_assert(on.contains("goes on by itself") && on.contains("same key"), on)
-  debug_assert(mf_said(stop) == "" && mf_said(post) == "")
+  debug_assert(mf_said(stop) == "" && mf_said(post) == "" && mf_said(auto) == "")
   debug_assert(mf_said(search) == "found" && mf_said(search) == "", "one answer alone")
   // (the work's own answer, once it comes, goes nowhere)
   let (late, ch) = mf_hold(owner, "station_task", mf_args("get", "k"))
@@ -115,6 +117,10 @@ test "message first: a message ends the wait of the station's own reads and keye
   let (_, kept) = mf_hold(owner, "station_task", mf_args("log", "k"))
   answer_held_calls(w, owner, "chat:a", "turn-2")
   debug_assert(mf_said(kept) == "", "turned off")
+  owner.active.set("chat:a", Running::{ ..hpa_make_run("turn-3", 2L), queue: steer_queue("codex") })
+  let (_, codex) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  answer_held_calls(w, owner, "chat:a", "turn-3")
+  debug_assert(mf_said(codex) == "", "Claude Code's alone")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

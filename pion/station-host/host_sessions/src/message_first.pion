@@ -7,12 +7,14 @@ import "host_http"
 // waited out a minute of `station_task log` to a slow station.
 
 // Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
-// comes, so a switch turned meanwhile holds for the turn under way. A pool copy's own choice here goes first
-// (config.ts `poolLocal`).
+// comes, so a switch turned meanwhile holds for the turn under way. A copy of a pool's subscription has a choice of its
+// own here, which goes first (config.ts `poolLocal`); left on any other profile it says nothing.
 fn message_first(w : World, data : String, id : String) -> Bool {
   let entry = profile_entry_json(w, data, id)
-  match prop(prop(prop(entry, "share"), "poolLocal"), "backgroundOnMessage") {
-    Bool(own) => own
+  let share = prop(entry, "share")
+  let pooled = prop(share, "borrowed") is Bool(true) && field(share, "origin") == "pool" && !(prop(share, "policyUpgrade") is Bool(true)) && field(prop(entry, "access"), "kind") == "subscription"
+  match prop(prop(share, "poolLocal"), "backgroundOnMessage") {
+    Bool(own) if pooled => own
     _ => !(prop(entry, "backgroundOnMessage") is Bool(false))
   }
 }
@@ -25,9 +27,10 @@ fn background_request(turn : String, n : Int) -> String {
 }
 
 // A command or subagent the turn itself now waits on. Claude Code knows one as a task only some seconds after it began
-// and answers a background_tasks before that as done, moving nothing: a message that came by then asks again here.
+// and answers a background_tasks before that as done, moving nothing: a message that came by then asks again here. One
+// that says nothing of the background is the turn's (as parse_claude reads it).
 fn claude_holds_turn(frame : base_codec::Json) -> Bool {
-  field(frame,"type") == "system" && field(frame,"subtype") == "task_started" && prop(frame,"is_backgrounded") is Bool(false) && !(prop(frame,"owned_by_subagent") is Bool(true))
+  field(frame,"type") == "system" && field(frame,"subtype") == "task_started" && !(prop(frame,"is_backgrounded") is Bool(true)) && !(prop(frame,"owned_by_subagent") is Bool(true))
 }
 
 struct HeldCall {
@@ -38,12 +41,13 @@ struct HeldCall {
 }
 
 // The tools whose wait a message may end: those that only read, and station_task's steps, each kept by its task's key.
-// None else: an agent told nothing of how a post, a file or a secret's command went would do it twice.
+// None else: an agent told nothing of how a post, a file or a secret's command went would do it twice, and one told
+// nothing of the station an "auto" task went to could not ask after it.
 fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
   match name {
     "station_task" => match field(args, "action").trim() {
       "get" | "log" | "list" | "mirrors" => Some(false)
-      "run" | "prepare" | "start" if field(args, "key").trim() != "" => Some(true)
+      "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "auto" => Some(true)
       _ => None
     }
     "station_list" | "chat_read" | "chat_history" | "chat_list" | "session_history" | "session_usage" | "search" => Some(false)
@@ -51,8 +55,9 @@ fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
   }
 }
 
+// Claude Code's alone: the setting is its own.
 fn hold_call(owner : TurnOwner, session : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending) -> Unit {
-  let q = match owner.active.get(session) { Some(r) if r.queue.numbered => r.queue; _ => return }
+  let q = match owner.active.get(session) { Some(r) if r.queue.exact => r.queue; _ => return }
   let keyed = match yields_to_message(name, args) { Some(k) => k; None => return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }

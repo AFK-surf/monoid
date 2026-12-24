@@ -65,7 +65,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
   }
 }
 
-fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,(TurnFailKind, String)] {
+fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput, profile_id~ : String = "") -> Result[Unit,(TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
   let (spec, resume_lost) = resolve_claude_resume_spec(w, spec, input.profile_home)
   if resume_lost && input.compact {
@@ -102,7 +102,7 @@ fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt :
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx | Vibe => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx | Vibe => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind,profile_id~) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -123,7 +123,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
 
 enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Exited(String); Closed; Idle }
 
-fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
+fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken, fail_kind : Array[TurnFailKind] = [], profile_id~ : String = "") -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
     match proc::child_read_stderr_timeout(w,child,65536,0)? {
       Data(bytes) => return Ok(ErrorStream(bytes))
@@ -136,7 +136,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind,backgrounds=fn() -> Bool { message_first(w,input.data,profile_id) })
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
