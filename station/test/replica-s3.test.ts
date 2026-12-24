@@ -1644,7 +1644,7 @@ test("cloud deletions stop at once on a process handover: what is unacknowledged
   assert.equal(await Promise.race([closed, turned]), "closed");
 });
 
-function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock(), leftCleared?: () => void) {
+function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock(), leftCleared?: () => void, within?: () => readonly string[]) {
   const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: targets };
   const origin = sid("a"), data = dataDir("s3-close"), db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
@@ -1657,7 +1657,7 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Cl
     restart: async () => null,
     retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
     clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
-    leftCleared,
+    leftCleared, within,
   });
   t.after(async () => {
     await copies.close();
@@ -1711,7 +1711,8 @@ test("a Live copy left in the target of a workspace this station left is let go,
   await s3.start();
   const target = s3.target();
   let cleared = 0;
-  const { backup, origin, data, store, copies, archive } = shutdownCopies(t, [target], testClock(), () => { cleared++; });
+  let within = [HOME];
+  const { backup, origin, data, store, copies, archive } = shutdownCopies(t, [target], testClock(), () => { cleared++; }, () => within);
   chat(store, data, "chat:stay", null, 1);
   await copies.start();
   await copies.settle();
@@ -1732,6 +1733,13 @@ test("a Live copy left in the target of a workspace this station left is let go,
   assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
   store.deleteSession("chat:stay");
   assert.equal(await archive.drainDeleteQueue(), 1);
+  // Still in it, though it takes no members of it now (`places` is without it), or not known to be in any: it stays.
+  for (within of [[HOME, "left"], []]) {
+    copies.clearLeft();
+    await copies.levelsSettled();
+    assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  }
+  within = [HOME];
   copies.clearLeft();
   await copies.levelsSettled();
   assert.deepEqual([pinned(), cleared], [[], 1]);

@@ -1969,6 +1969,14 @@ export class Cloud {
     return all.length > 0 && all.every((m) => m.rig !== undefined);
   }
 
+  /// Every workspace this station is in as a full station, its home one first, those it takes no members of now too
+  /// (`leftOut`), as cloud.json says; none once removed. Whether it left one goes by this, never by `fullMemberships`.
+  joinedWorkspaces(): string[] {
+    const home = this.home();
+    if (home === null) return [];
+    return [...new Set([home, ...(this.state?.joined ?? []).flatMap((j) => (j.rig === undefined ? [j.workspace] : []))])];
+  }
+
   /// The full (non-rig) workspaces this station is in.
   fullMemberships(): Membership[] {
     return this.memberships().filter((m) => m.rig === undefined);

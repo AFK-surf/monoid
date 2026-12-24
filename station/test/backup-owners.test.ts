@@ -8,12 +8,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { routes } from "../src/api/routes/copies.ts";
 import { applyBackupUpdate, buildBackupView, readBackupConfig, settleBackups, stoppedAt } from "../src/replica/backup-config.ts";
-import { deleteRoutes, deleteTargetScope, takersAt } from "../src/replica/catalog-access.ts";
+import { Cloud, type CloudState, joinedPendingPath, writeState } from "../src/cloud/state.ts";
+import { backupStanding } from "../src/replica/backup-standing.ts";
+import { deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
 import { CloudArchive, DAY_MS, HOME_AGAIN_MS } from "../src/replica/cloud-archive.ts";
 import { retireStaleLive } from "../src/replica/live-retire-former.ts";
-import { cloudAway, cloudHasOf, cloudLeftThere, cloudPinnedWs } from "../src/store/cloud-archive.ts";
+import { cloudAway, cloudHasOf, cloudPinnedWs } from "../src/store/cloud-archive.ts";
 import { Store } from "../src/store/store.ts";
 import { Bucket, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
+import { WS, WS2, world } from "./lock-moved-world.ts";
 
 // (nothing listens there: a request that would leave this process fails)
 const OLD = { ...targetConfig().backup.s3[0]!, endpoint: "http://127.0.0.1:1" };
@@ -137,10 +140,7 @@ function station(t: TestContext) {
     now: () => now, advance: (ms: number) => { now += ms; },
     disk: (free: number) => { disk = { free, total: 1e9 }; }, leave: (ws: string) => { joined = joined.filter((x) => x !== ws); },
     /// What module.ts `settle` does.
-    settle: () => settleBackups(raw, {
-      home: home(), joined, now, wrote: (x) => cloudPinnedWs(store.db, deleteTargetScope(x)), holds: (ws) => cloudHasOf(store.db, ws, ws === home()),
-      owed: (x) => cloudLeftThere(store.db, x.id, deleteTargetScope(x), x.ws!, takersAt(backup().s3, deleteTargetScope(x))),
-    }),
+    settle: () => settleBackups(raw, backupStanding({ home, joinedWorkspaces: () => joined }, store.db, backup, now)!),
     takenFor: (ws: string | null) => { as = ws; },
     reopen: () => { store.close(); store = Store.open(join(dataDir, "stillfail.db")); cloud = start(); },
   };
@@ -373,4 +373,69 @@ test("a workspace with its own target in the same place keeps none of the one th
   await s.cloud.seal(c.key, "theirs");
   await ownerLeaves(s);
   assert.deepEqual(s.backup().s3.map((x) => x.id), ["theirs"]);
+});
+
+test("a place cleared of what a workspace left there takes and gives back its archives again, set up there anew", async (t) => {
+  const s = await shared(t, 1);
+  const c = s.theirs[0]!;
+  await s.cloud.bringBack(c.key);
+  await ownerLeaves(s);
+  s.store.deleteSession(c.key);
+  assert.equal(await s.cloud.drainDeleteQueue(), 1);
+  await cleared(s);
+  assert.ok(!cloudPinnedWs(s.store.db, deleteTargetScope(readBackupConfig({ backup: { s3: [OLD] } }, "ws").s3[0]!)).includes("other"), "nothing is kept of what it had there");
+  s.raw.workspaceBackups = { s3: { other: [{ ...OLD, id: "again" }] } };
+  const next = s.add("other");
+  assert.equal((await s.cloud.upkeep(s.now())).sealed, 1);
+  assert.deepEqual(s.store.cloudReceipts(next.key).map((r) => r.targetId), ["again"]);
+  assert.ok(await s.cloud.evictNow(next.key));
+  assert.ok(!existsSync(next.file) && !existsSync(s.copies(next.key)));
+  await s.cloud.bringBack(next.key);
+  whole(s, next);
+});
+
+/// A station as cloud.json says, its home `WS` and joined to `WS2`, which it takes no members of now for `why`.
+function leavingOut(t: TestContext, why: "home" | "pending" | "unpinned") {
+  const dataDir = mkdtempSync(join(tmpdir(), "backup-left-out-"));
+  const store = Store.open(join(dataDir, "stillfail.db"));
+  t.after(() => { store.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const w = world();
+  const says = (o: Partial<CloudState>) => {
+    writeState(dataDir, {
+      origin: "https://app.still.fail", station: w.stations[0]!.hex, workspace: WS, workspace_name: "Home", name: "s0", relay_url: "", relay_urls: [],
+      grant_keys: { keys: [] }, peers: [], revocations: [],
+      joined: [{ workspace: WS2, workspace_name: "Other", name: "s0", peers: [], revocations: [], ...(why === "unpinned" ? { locked: true as const } : {}) }], ...o,
+    });
+    const cloud = new Cloud(dataDir, false);
+    if (why === "home") cloud.takeLock([w.first]);
+    return cloud;
+  };
+  if (why === "pending") {
+    mkdirSync(join(joinedPendingPath(dataDir, WS2), ".."), { recursive: true });
+    writeFileSync(joinedPendingPath(dataDir, WS2), JSON.stringify({ hash: "ab".repeat(32) }));
+  }
+  const raw: Raw = { backup: { s3: [OLD] }, workspaceBackups: { owners: { r2: WS }, s3: { [WS2]: [own("theirs", "second")] } } };
+  const settle = (cloud: Cloud) => {
+    const standing = backupStanding(cloud, store.db, () => readBackupConfig(raw, cloud.home()), 100);
+    return standing !== null && settleBackups(raw, standing);
+  };
+  return { raw, says, settle };
+}
+
+for (const why of ["home", "pending", "unpinned"] as const) test(`a workspace whose members are not taken for now (${why}) keeps its target and keys, which go once it is left`, (t) => {
+  const s = leavingOut(t, why);
+  const before = structuredClone(s.raw);
+  const cloud = s.says({});
+  assert.equal(cloud.leftOut(WS2), why);
+  assert.deepEqual(cloud.fullMemberships().map((m) => m.workspace), [WS], "nothing is written there meanwhile");
+  assert.equal(s.settle(cloud), false);
+  assert.deepEqual(s.raw, before, "nor is it said to have stopped");
+  // (a station whose removal was said is told nothing of what it is in)
+  const removed = s.says({ joined: [], removed_at: 1 });
+  assert.deepEqual(removed.joinedWorkspaces(), []);
+  assert.equal(s.settle(removed), false);
+  assert.deepEqual(s.raw, before);
+  assert.equal(s.settle(s.says({ joined: [] })), true);
+  assert.deepEqual(ids(s.raw, WS).map(([id]) => id), ["r2"]);
+  assert.ok(!JSON.stringify(s.raw).includes("second"), "its keys and place went too");
 });

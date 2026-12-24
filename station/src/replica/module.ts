@@ -16,10 +16,11 @@ import { Agents } from "../sessions/agents.ts";
 import { retiredWs } from "../sessions/hub.ts";
 import { Copies } from "./copies.ts";
 import { backupStatus, cloudDeletes, compactRequests, sessionReplays } from "./cloud-deletes.ts";
-import { cloudHasOf, cloudLeftThere, cloudPinnedWs, pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
-import { deleteRoutes, deleteTargetScope, takersAt } from "./catalog-access.ts";
+import { pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
+import { deleteRoutes } from "./catalog-access.ts";
 import { CloudArchive } from "./cloud-archive.ts";
 import { transcriptCopy } from "../sessions/lifecycle.ts";
+import { backupStanding } from "./backup-standing.ts";
 import { readBackupConfig, settleBackups, stoppedAt } from "./backup-config.ts";
 import { Retire } from "./retire.ts";
 import { RetireAsks, chatCards } from "./retire-asks.ts";
@@ -61,6 +62,7 @@ export const CopiesLive = Layer.effectDiscard(
       data, store,
       here: () => key.id,
       places: () => ({ home: cloud.home(), workspaces: cloud.fullMemberships().map((m) => ({ workspace: m.workspace, name: m.name })) }),
+      within: () => cloud.joinedWorkspaces(),
       roster: (ws) => {
         const m = cloud.membership(ws);
         if (m === null || !cloud.peersCurrent) return null;
@@ -144,16 +146,8 @@ export const CopiesLive = Layer.effectDiscard(
     // Whose each target is, written down as the station starts, joins or leaves a workspace, or its config changes
     // (backup-config.ts `settleBackups`); nothing is written where nothing changed.
     const settleIn = (raw: Json): boolean => {
-      const home = cloud.home();
-      return home !== null && settleBackups(raw, {
-        home, joined: joined(), now: hub.now(),
-        wrote: (t) => cloudPinnedWs(store.db, deleteTargetScope(t)),
-        holds: (ws) => cloudHasOf(store.db, ws, ws === home),
-        owed: (t) => {
-          const scope = deleteTargetScope(t);
-          return cloudLeftThere(store.db, t.id, scope, t.ws ?? "", takersAt(backup().s3, scope));
-        },
-      });
+      const standing = backupStanding(cloud, store.db, backup, hub.now());
+      return standing !== null && settleBackups(raw, standing);
     };
     const settle = () => {
       const { backup: b, workspaceBackups: w } = agents.config.raw() ?? {};
@@ -165,8 +159,8 @@ export const CopiesLive = Layer.effectDiscard(
     // (once nothing is left here of a workspace this station left, its targets go: as its last chat does, the last
     // deletion owed to them is done, or the last Live copy others left there is gone, asked for here)
     settleLeft = () => {
-      const here = new Set(joined());
-      if (!backup().s3.some((t) => t.ws !== null && !here.has(t.ws))) return;
+      const here = new Set(cloud.joinedWorkspaces());
+      if (here.size === 0 || !backup().s3.some((t) => t.ws !== null && !here.has(t.ws))) return;
       settle();
       copies.clearLeft();
     };
@@ -332,7 +326,7 @@ export const CopiesLive = Layer.effectDiscard(
     yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskSpace((tier) => copies.setDiskSpace(tier))), (off) => Effect.sync(off));
     // (the workspaces, or their stations, changed: what this station keeps and whom it tells, worked out again)
     let roster = "";
-    const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)]]));
+    const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)], cloud.joinedWorkspaces()]));
     yield* Effect.acquireRelease(
       Effect.sync(() => cloud.listen(() => {
         const now = rosterNow();

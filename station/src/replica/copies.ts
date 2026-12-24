@@ -266,6 +266,9 @@ export type CopiesDeps = {
   away?: (ws: string) => { left: number; short?: number } | null;
   /// How many of other workspaces' lie only in target `id` (cloud-archive.ts `othersHeld`).
   othersHeld?: (id: string) => number;
+  /// Every workspace this station is in, those `places` leaves out as it takes no members of them now too (cloud/state.ts
+  /// `joinedWorkspaces`): only what is not among them was left. None: not known, and nothing was.
+  within?: () => readonly string[];
   /// The last of a workspace's left a target of one this station left (`clearLeft`): that target may go.
   leftCleared?: () => void;
   /// Since when `ws`'s chats no longer go to another workspace's target (backup-config.ts `stoppedAt`).
@@ -1806,8 +1809,8 @@ export class Copies {
 
   /// Whether `target` is one of a workspace this station left (it is still in another).
   #leftBehind(target: NormalizedS3Target): boolean {
-    const { home, workspaces } = this.#d.places();
-    return home !== null && target.ws !== null && !workspaces.some((w) => w.workspace === target.ws);
+    const within = this.#d.within?.() ?? [];
+    return within.length > 0 && target.ws !== null && !within.includes(target.ws);
   }
 
   /// Lets go of what other workspaces left in the targets of those this station left, theirs it is in no more too: each

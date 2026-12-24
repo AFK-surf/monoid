@@ -352,7 +352,7 @@ export function stoppedAt(rawConfig: unknown, ws: string): number | null {
 
 /// What `settleBackups` asks of the station.
 export type BackupStanding = {
-  /// Its home workspace, and all it is in.
+  /// Its home workspace, and all it is in, those it takes no members of now too (cloud/state.ts `joinedWorkspaces`).
   home: string;
   joined: readonly string[];
   now: number;
