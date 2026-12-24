@@ -915,9 +915,14 @@ NOT_INPUTS = {
 }
 
 
-def _job_blocks(text: str) -> dict[str, str]:
+@functools.lru_cache(maxsize=8)
+def _job_blocks_cached(text: str) -> tuple[tuple[str, str], ...]:
     jobs_match = re.search(r"^jobs:\n([\s\S]*)$", text, re.M)
-    return dict(re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M))
+    return tuple(re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M))
+
+
+def _job_blocks(text: str) -> dict[str, str]:
+    return dict(_job_blocks_cached(text))
 
 
 def _code_of(block: str) -> str:
@@ -1318,25 +1323,30 @@ class WebBuildGroupTest(unittest.TestCase):
         body = re.search(r"^          (validate_plan\(\) \{\n[\s\S]*?^          \})$", plan, re.M).group(1)
         fn = "\n".join(line[10:] if line.startswith("          ") else line for line in body.split("\n"))
         keys = list(ALL_KEYS)
-        def ok(lines: list[str]) -> bool:
-            script = fn + '\nvalidate_plan "$1"\n'
-            return subprocess.run(["bash", "-c", script, "x", "\n".join(lines)]).returncode == 0
         whole = [f"{k}=false" for k in keys]
-        self.assertTrue(ok(whole))
-        self.assertTrue(ok([f"{k}=true" for k in keys]))
-        self.assertTrue(ok([x for x in whole if not x.startswith("web_build=")]))
-        self.assertTrue(ok([x for x in whole if not x.startswith(("web_build=", "rules_sched="))]))
-        for bad in (
-            whole + ["web_build=garbage"],
-            whole + ["web_build=true"],
-            whole + ["junk"],
-            whole + [""] + ["web_build=true"],
-            whole[:-1] + ["fullstack=true"],
-            whole[:-1] + ["web_build=maybe"],
-            [x for x in whole if not x.startswith("web_build=")] + ["fullstack=false"],
-            [],
-        ):
-            self.assertFalse(ok(bad), bad)
+        cases = [
+            (whole, True),
+            ([f"{k}=true" for k in keys], True),
+            ([x for x in whole if not x.startswith("web_build=")], True),
+            ([x for x in whole if not x.startswith(("web_build=", "rules_sched="))], True),
+            (whole + ["web_build=garbage"], False),
+            (whole + ["web_build=true"], False),
+            (whole + ["junk"], False),
+            (whole + [""] + ["web_build=true"], False),
+            (whole[:-1] + ["fullstack=true"], False),
+            (whole[:-1] + ["web_build=maybe"], False),
+            ([x for x in whole if not x.startswith("web_build=")] + ["fullstack=false"], False),
+            ([], False),
+        ]
+        script = fn + '\nfor arg in "$@"; do\n  if validate_plan "$arg"; then echo 1; else echo 0; fi\ndone\n'
+        proc = subprocess.run(
+            ["bash", "-c", script, "x", *("\n".join(lines) for lines, _ in cases)],
+            capture_output=True, text=True, check=True,
+        )
+        got = [line == "1" for line in proc.stdout.strip().split("\n")]
+        self.assertEqual(len(got), len(cases), proc.stdout)
+        for (lines, want), ok in zip(cases, got):
+            self.assertEqual(ok, want, lines)
 
     def test_the_queues_plan_fails_open_on_a_repeated_or_extra_line(self) -> None:
         # (the plan step's own script, run as a merge_group's under bash over a planner that says too much or fails:
@@ -1365,18 +1375,43 @@ class WebBuildGroupTest(unittest.TestCase):
             git("commit", "-q", "-m", "base")
             base = git("rev-parse", "HEAD")
             git("remote", "add", "origin", "file://" + tmp)
-            for said, rc, want in cases:
-                with open(os.path.join(tmp, "pion/app/scripts/ci_plan_pion_ui.py"), "w") as f:
+            step_path = os.path.join(tmp, "step.sh")
+            with open(step_path, "w", encoding="utf-8") as f:
+                f.write(script)
+            for i, (said, rc, _want) in enumerate(cases):
+                with open(os.path.join(tmp, f"stub_{i}.py"), "w", encoding="utf-8") as f:
                     f.write(f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
-                out = os.path.join(tmp, "out.txt")
-                open(out, "w").close()
-                env = dict(os.environ, GITHUB_EVENT_NAME="merge_group", MERGE_GROUP_BASE_SHA=base,
-                           GITHUB_OUTPUT=out, RUNNER_TEMP=tmp)
-                proc = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 0, (said, proc.stderr))
-                with open(out, encoding="utf-8") as f:
+            harness = (
+                'set -u\n'
+                'for i in "$@"; do\n'
+                '  cp "stub_${i}.py" "pion/app/scripts/ci_plan_pion_ui.py"\n'
+                '  : > "out_${i}.txt"\n'
+                '  (\n'
+                '    GITHUB_EVENT_NAME=merge_group\n'
+                '    MERGE_GROUP_BASE_SHA="$BASE_SHA"\n'
+                '    GITHUB_OUTPUT="$PWD/out_${i}.txt"\n'
+                '    RUNNER_TEMP="$PWD"\n'
+                '    export GITHUB_EVENT_NAME MERGE_GROUP_BASE_SHA GITHUB_OUTPUT RUNNER_TEMP\n'
+                '    source "$PWD/step.sh"\n'
+                '  ) >"stdout_${i}.txt" 2>"stderr_${i}.txt"\n'
+                '  printf "%s\\n" "$?"\n'
+                'done\n'
+            )
+            env = dict(os.environ, BASE_SHA=base)
+            proc = subprocess.run(
+                ["bash", "-c", harness, "x", *(str(i) for i in range(len(cases)))],
+                cwd=tmp, env=env, capture_output=True, text=True, check=True,
+            )
+            rcs = [int(x) for x in proc.stdout.strip().split("\n")]
+            for i, (said, rc, want) in enumerate(cases):
+                with open(os.path.join(tmp, f"stderr_{i}.txt"), encoding="utf-8") as f:
+                    err = f.read()
+                with open(os.path.join(tmp, f"stdout_{i}.txt"), encoding="utf-8") as f:
+                    so = f.read()
+                self.assertEqual(rcs[i], 0, (said, err))
+                with open(os.path.join(tmp, f"out_{i}.txt"), encoding="utf-8") as f:
                     lines = [x for x in f.read().split("\n") if x]
-                self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, proc.stdout))
+                self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, so))
 
     def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
         for p in (
@@ -2865,6 +2900,218 @@ class MainPushTest(unittest.TestCase):
         return subprocess.check_output([*cls._git, "rev-parse", "HEAD"], cwd=repo).decode().strip()
 
     @classmethod
+    def _read_loose_obj(cls, repo: str, sha: str) -> tuple[str, bytes] | None:
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return None
+        path = os.path.join(repo, ".git", "objects", sha[:2], sha[2:])
+        if not os.path.isfile(path):
+            return None
+        import zlib
+        with open(path, "rb") as fh:
+            raw = zlib.decompress(fh.read())
+        head, body = raw.split(b"\0", 1)
+        kind, _size = head.decode("ascii").split(" ", 1)
+        return kind, body
+
+    @classmethod
+    def _write_loose_obj(cls, repo: str, kind: str, payload: bytes) -> str:
+        import hashlib, zlib
+        raw = f"{kind} {len(payload)}\0".encode("ascii") + payload
+        sha = hashlib.sha1(raw).hexdigest()
+        obj_dir = os.path.join(repo, ".git", "objects", sha[:2])
+        path = os.path.join(obj_dir, sha[2:])
+        if not os.path.exists(path):
+            os.makedirs(obj_dir, exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(zlib.compress(raw, 0))
+        return sha
+
+    @classmethod
+    def _tree_of_commit(cls, repo: str, sha: str) -> str | None:
+        obj = cls._read_loose_obj(repo, sha)
+        if not obj or obj[0] != "commit":
+            return None
+        first = obj[1].split(b"\n", 1)[0]
+        if not first.startswith(b"tree "):
+            return None
+        tree_sha = first[5:].decode("ascii")
+        return tree_sha if re.fullmatch(r"[0-9a-f]{40}", tree_sha) else None
+
+    @classmethod
+    def _parse_tree_obj(cls, body: bytes) -> dict[bytes, tuple[bytes, bytes]]:
+        entries: dict[bytes, tuple[bytes, bytes]] = {}
+        i = 0
+        n = len(body)
+        while i < n:
+            sp = body.index(b" ", i)
+            nul = body.index(b"\0", sp + 1)
+            mode = body[i:sp]
+            name = body[sp + 1:nul]
+            raw20 = body[nul + 1:nul + 21]
+            entries[name] = (mode, raw20)
+            i = nul + 21
+        return entries
+
+    @classmethod
+    def _put_tree_path(cls, repo: str, tree_sha: str | None, parts: list[bytes], blob_raw20: bytes) -> str:
+        entries: dict[bytes, tuple[bytes, bytes]] = {}
+        if tree_sha is not None:
+            obj = cls._read_loose_obj(repo, tree_sha)
+            if not obj or obj[0] != "tree":
+                raise RuntimeError(f"missing loose tree {tree_sha}")
+            entries = cls._parse_tree_obj(obj[1])
+        name = parts[0]
+        existing = entries.get(name)
+        if len(parts) == 1:
+            mode = existing[0] if existing and existing[0] != b"40000" else b"100644"
+            entries[name] = (mode, blob_raw20)
+        else:
+            child_sha = existing[1].hex() if existing and existing[0] == b"40000" else None
+            new_child = cls._put_tree_path(repo, child_sha, parts[1:], blob_raw20)
+            entries[name] = (b"40000", bytes.fromhex(new_child))
+        ordered = sorted(entries.items(), key=lambda kv: kv[0] + (b"/" if kv[1][0] == b"40000" else b""))
+        body = b"".join(mode + b" " + key + b"\0" + raw20 for key, (mode, raw20) in ordered)
+        return cls._write_loose_obj(repo, "tree", body)
+
+    @classmethod
+    def _parents_of_commit(cls, repo: str, sha: str) -> tuple[str, ...] | None:
+        obj = cls._read_loose_obj(repo, sha)
+        if not obj or obj[0] != "commit":
+            return None
+        header = obj[1].split(b"\n\n", 1)[0]
+        parents: list[str] = []
+        for line in header.split(b"\n"):
+            if line.startswith(b"parent "):
+                p = line[7:].decode("ascii")
+                if not re.fullmatch(r"[0-9a-f]{40}", p):
+                    return None
+                parents.append(p)
+            elif parents:
+                break
+        return tuple(parents)
+
+    @classmethod
+    def _is_ancestor_loose(cls, repo: str, anc: str, desc: str, parents_cache: dict[str, tuple[str, ...]]) -> bool | None:
+        if not (re.fullmatch(r"[0-9a-f]{40}", anc) and re.fullmatch(r"[0-9a-f]{40}", desc)):
+            return None
+        if anc not in parents_cache:
+            ap = cls._parents_of_commit(repo, anc)
+            if ap is None:
+                return None
+            parents_cache[anc] = ap
+        if anc == desc:
+            return True
+        seen = {desc}
+        stack = [desc]
+        while stack:
+            cur = stack.pop()
+            parents = parents_cache.get(cur)
+            if parents is None:
+                parents = cls._parents_of_commit(repo, cur)
+                if parents is None:
+                    return None
+                parents_cache[cur] = parents
+            for p in parents:
+                if p == anc:
+                    return True
+                if p not in seen:
+                    seen.add(p)
+                    stack.append(p)
+        return False
+
+    @classmethod
+    def _collect_tree_paths(
+        cls,
+        repo: str,
+        tree_sha: str,
+        prefix: bytes,
+        out: list[bytes],
+        tree_cache: dict[str, dict[bytes, tuple[bytes, bytes]]],
+    ) -> bool:
+        entries = tree_cache.get(tree_sha)
+        if entries is None:
+            obj = cls._read_loose_obj(repo, tree_sha)
+            if not obj or obj[0] != "tree":
+                return False
+            entries = cls._parse_tree_obj(obj[1])
+            tree_cache[tree_sha] = entries
+        for name, (mode, raw20) in entries.items():
+            full = prefix + name
+            if mode == b"40000":
+                if not cls._collect_tree_paths(repo, raw20.hex(), full + b"/", out, tree_cache):
+                    return False
+            else:
+                out.append(full)
+        return True
+
+    @classmethod
+    def _diff_trees_loose(
+        cls,
+        repo: str,
+        tree_a: str,
+        tree_b: str,
+        prefix: bytes,
+        out: list[bytes],
+        tree_cache: dict[str, dict[bytes, tuple[bytes, bytes]]],
+    ) -> bool:
+        if tree_a == tree_b:
+            return True
+        ea = tree_cache.get(tree_a)
+        if ea is None:
+            oa = cls._read_loose_obj(repo, tree_a)
+            if not oa or oa[0] != "tree":
+                return False
+            ea = cls._parse_tree_obj(oa[1])
+            tree_cache[tree_a] = ea
+        eb = tree_cache.get(tree_b)
+        if eb is None:
+            ob = cls._read_loose_obj(repo, tree_b)
+            if not ob or ob[0] != "tree":
+                return False
+            eb = cls._parse_tree_obj(ob[1])
+            tree_cache[tree_b] = eb
+        for name in ea.keys() | eb.keys():
+            va = ea.get(name)
+            vb = eb.get(name)
+            if va == vb:
+                continue
+            full = prefix + name
+            if va is None:
+                if vb[0] == b"40000":
+                    if not cls._collect_tree_paths(repo, vb[1].hex(), full + b"/", out, tree_cache):
+                        return False
+                else:
+                    out.append(full)
+            elif vb is None:
+                if va[0] == b"40000":
+                    if not cls._collect_tree_paths(repo, va[1].hex(), full + b"/", out, tree_cache):
+                        return False
+                else:
+                    out.append(full)
+            elif va[0] == b"40000" and vb[0] == b"40000":
+                if not cls._diff_trees_loose(repo, va[1].hex(), vb[1].hex(), full + b"/", out, tree_cache):
+                    return False
+            elif va[0] == b"40000" or vb[0] == b"40000":
+                return False
+            else:
+                out.append(full)
+        return True
+
+    @classmethod
+    def _write_head_sha(cls, repo: str, sha: str) -> None:
+        head_path = os.path.join(repo, ".git", "HEAD")
+        with open(head_path, encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref: "):
+            ref_path = os.path.join(repo, ".git", head[5:])
+            os.makedirs(os.path.dirname(ref_path), exist_ok=True)
+            with open(ref_path, "w", encoding="utf-8") as rfh:
+                rfh.write(sha + "\n")
+        else:
+            with open(head_path, "w", encoding="utf-8") as fh:
+                fh.write(sha + "\n")
+
+    @classmethod
     def _commit_in(cls, repo: str, p: str) -> str:
         os.makedirs(os.path.join(repo, os.path.dirname(p) or "."), exist_ok=True)
         with open(os.path.join(repo, p), "a", encoding="utf-8") as f:
@@ -2879,6 +3126,11 @@ class MainPushTest(unittest.TestCase):
         shutil.copytree(self._base_tmp, self.tmp, ignore=shutil.ignore_patterns("*.lock"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.shas = list(self._base_shas)
+        self._index_dirty = False
+        self._commit_ts = 1700000000
+        self._tree_cache: dict[str, str] = {}
+        self._parents_cache: dict[str, tuple[str, ...]] = {}
+        self._tree_entries_cache: dict[str, dict[bytes, tuple[bytes, bytes]]] = {}
 
         import ci_plan_pion_ui as m
         from unittest.mock import patch
@@ -2897,7 +3149,70 @@ class MainPushTest(unittest.TestCase):
         fixed = functools.cache(m._git)
         self.read_git = functools.cache(m._git)
 
+        def cached_tree(sha: str) -> str | None:
+            t = self._tree_cache.get(sha)
+            if t is None:
+                t = self._tree_of_commit(self.tmp, sha)
+                if t is not None:
+                    self._tree_cache[sha] = t
+            return t
+
+        def no_packs_or_alt() -> bool:
+            pack_dir = os.path.join(self.tmp, ".git", "objects", "pack")
+            alt = os.path.join(self.tmp, ".git", "objects", "info", "alternates")
+            if os.path.exists(alt):
+                return False
+            return not (os.path.isdir(pack_dir) and any(n.endswith(".pack") for n in os.listdir(pack_dir)))
+
+        def resolve_ref(ref: str) -> str:
+            return self._head_sha(self.tmp) if ref == "HEAD" else ref
+
         def read(*args):
+            if args == ("rev-parse", "HEAD"):
+                return (self._head_sha(self.tmp) + "\n").encode("utf-8")
+            if args == ("rev-parse", "HEAD", "HEAD^{tree}"):
+                h = self._head_sha(self.tmp)
+                t = cached_tree(h)
+                if t is not None:
+                    return f"{h}\n{t}\n".encode("utf-8")
+            if (
+                len(args) == 2
+                and args[0] == "rev-parse"
+                and args[1].endswith("^{tree}")
+                and re.fullmatch(r"[0-9a-f]{40}", args[1][:-7])
+            ):
+                t = cached_tree(args[1][:-7])
+                if t is not None:
+                    return (t + "\n").encode("utf-8")
+            if (
+                len(args) == 5
+                and args[:4] == ("--no-lazy-fetch", "--no-replace-objects", "rev-parse", "--verify")
+                and args[4].endswith("^{tree}")
+                and re.fullmatch(r"[0-9a-f]{40}", args[4][:-7])
+            ):
+                t = cached_tree(args[4][:-7])
+                if t is not None:
+                    return (t + "\n").encode("utf-8")
+                if no_packs_or_alt():
+                    raise subprocess.CalledProcessError(128, ["git", *args], b"", b"Needed a single revision\n")
+            if len(args) == 4 and args[:2] == ("merge-base", "--is-ancestor"):
+                anc = resolve_ref(args[2])
+                desc = resolve_ref(args[3])
+                hit = self._is_ancestor_loose(self.tmp, anc, desc, self._parents_cache)
+                if hit is True:
+                    return b""
+                if hit is False:
+                    raise subprocess.CalledProcessError(1, ["git", *args], b"", b"")
+            if len(args) == 6 and args[:4] == ("diff", "--no-renames", "--name-only", "-z"):
+                ta = cached_tree(resolve_ref(args[4]))
+                tb = cached_tree(resolve_ref(args[5]))
+                if ta is not None and tb is not None:
+                    changed: list[bytes] = []
+                    if self._diff_trees_loose(self.tmp, ta, tb, b"", changed, self._tree_entries_cache):
+                        if not changed:
+                            return b""
+                        changed.sort()
+                        return b"\0".join(changed) + b"\0"
             if args[0] in ("merge-base", "diff") and all(re.fullmatch("[0-9a-f]{40}", a) for a in args[-2:]):
                 return fixed(*args)
             return self.read_git(*args)
@@ -2905,16 +3220,67 @@ class MainPushTest(unittest.TestCase):
         self.addCleanup(setattr, m, "_git", m._git)
         m._git = read
 
+    def _sync_index(self) -> None:
+        if self._index_dirty:
+            subprocess.check_output([*self._git, "read-tree", "HEAD"], cwd=self.tmp)
+            self._index_dirty = False
+
     def git(self, *a) -> str:
         if a == ("rev-parse", "HEAD"):
             return self._head_sha(self.tmp)
+        if a == ("rev-parse", "HEAD^{tree}"):
+            t = self._tree_of_commit(self.tmp, self._head_sha(self.tmp))
+            if t is not None:
+                return t
+        if (
+            len(a) == 2
+            and a[0] == "rev-parse"
+            and a[1].endswith("^{tree}")
+            and re.fullmatch(r"[0-9a-f]{40}", a[1][:-7])
+        ):
+            t = self._tree_of_commit(self.tmp, a[1][:-7])
+            if t is not None:
+                return t
+        if a[0] in ("mv", "rm", "commit", "checkout", "reset", "revert", "status", "diff"):
+            self._sync_index()
         if a[0] != "rev-parse":
             self.read_git.cache_clear()
         return subprocess.check_output([*self._git, *a], cwd=self.tmp).decode().strip()
 
     def commit(self, p: str) -> str:
         self.read_git.cache_clear()
-        return self._commit_in(self.tmp, p)
+        norm = p.replace("\\", "/")
+        if norm.startswith("/") or ".." in norm.split("/") or "" in norm.split("/"):
+            self._sync_index()
+            return self._commit_in(self.tmp, p)
+        parent = self._head_sha(self.tmp)
+        parent_tree = self._tree_cache.get(parent) or self._tree_of_commit(self.tmp, parent)
+        if parent_tree is None:
+            self._sync_index()
+            return self._commit_in(self.tmp, p)
+        full = os.path.join(self.tmp, norm)
+        os.makedirs(os.path.dirname(full) or self.tmp, exist_ok=True)
+        with open(full, "a", encoding="utf-8") as f:
+            f.write(f"# {p}\n")
+        with open(full, "rb") as f:
+            data = f.read()
+        blob_sha = self._write_loose_obj(self.tmp, "blob", data)
+        new_tree = self._put_tree_path(self.tmp, parent_tree, norm.encode("utf-8").split(b"/"), bytes.fromhex(blob_sha))
+        ts = self._commit_ts
+        self._commit_ts += 1
+        commit_body = (
+            f"tree {new_tree}\n"
+            f"parent {parent}\n"
+            f"author Test <test@example.com> {ts} +0000\n"
+            f"committer Test <test@example.com> {ts} +0000\n"
+            f"\n"
+            f"{p}\n"
+        ).encode("utf-8")
+        sha = self._write_loose_obj(self.tmp, "commit", commit_body)
+        self._write_head_sha(self.tmp, sha)
+        self._tree_cache[sha] = new_tree
+        self._index_dirty = True
+        return sha
 
     def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
         import ci_plan_pion_ui as m

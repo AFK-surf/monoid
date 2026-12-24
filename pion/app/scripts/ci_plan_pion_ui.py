@@ -54,7 +54,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fnmatch
-from functools import cache
+from functools import cache, lru_cache
 from datetime import datetime, timezone
 import gzip
 import http.client
@@ -833,9 +833,8 @@ _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 _SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
 
 
-def checkouts(text: str) -> dict[str, list[str]]:
-    """Each job's sparse-checkout entries: the `sparse-checkout: |` or `INPUT_SPARSE_CHECKOUT: |` block of its checkout
-    step, as written (held to PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
+@lru_cache(maxsize=8)
+def _checkouts_cached(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     out: dict[str, list[str]] = {}
     job = None
     block = None
@@ -860,7 +859,13 @@ def checkouts(text: str) -> dict[str, list[str]]:
             if job in out:
                 raise ValueError(f"{job}: two sparse checkouts")
             block = out[job] = []
-    return out
+    return tuple((k, tuple(v)) for k, v in out.items())
+
+
+def checkouts(text: str) -> dict[str, list[str]]:
+    """Each job's sparse-checkout entries: the `sparse-checkout: |` or `INPUT_SPARSE_CHECKOUT: |` block of its checkout
+    step, as written (held to PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
+    return {k: list(v) for k, v in _checkouts_cached(text)}
 
 
 @cache
@@ -908,16 +913,11 @@ def _glob_re(pat: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
-def visible(path: str, sparse: list[str] | None) -> bool:
-    """Whether a sparse checkout of these entries holds the path: cone mode (what is under an entry, plus files beside
-    each ancestor directory) or non-cone mode when any entry starts with `/` or `!` (last-match-wins gitignore rules).
-    None: a whole checkout."""
-    if sparse is None:
-        return True
+@lru_cache(maxsize=64)
+def _compile_sparse(sparse: tuple[str, ...]):
     if any(e.startswith(("/", "!")) for e in sparse):
-        matched = False
-        base = path.rsplit("/", 1)[-1]
-        for e in sparse:
+        rules = []
+        for e in reversed(sparse):
             neg = e.startswith("!")
             pat = (e[1:] if neg else e).rstrip("/")
             if not pat:
@@ -926,25 +926,52 @@ def visible(path: str, sparse: list[str] | None) -> bool:
             if pat.startswith("/"):
                 p = pat[1:]
                 if has_glob:
-                    hit = bool(_glob_re(p).match(path))
+                    rules.append(("re", not neg, _glob_re(p)))
                 else:
-                    hit = path == p or path.startswith(p + "/")
+                    rules.append(("eq_or_pfx", not neg, p, p + "/"))
             elif has_glob:
-                hit = bool(_glob_re(pat).match(path)) or fnmatch.fnmatchcase(base, pat)
+                rules.append(("re_or_base", not neg, _glob_re(pat), pat))
             else:
-                hit = path == pat or path.startswith(pat + "/")
-            if hit:
-                matched = not neg
-        return matched
-    d = path.rsplit("/", 1)[0] if "/" in path else ""
-    for e in sparse:
-        e = e.rstrip("/")
-        if path == e or path.startswith(e + "/"):
-            return True
+                rules.append(("eq_or_pfx", not neg, pat, pat + "/"))
+        return ("non_cone", tuple(rules))
+    exact: set[str] = set()
+    ancestors: set[str] = set()
+    prefixes: list[str] = []
+    for raw in sparse:
+        e = raw.rstrip("/")
+        exact.add(e)
+        prefixes.append(e + "/")
         parts = e.split("/")
-        if d in ("/".join(parts[:i]) for i in range(len(parts))):
-            return True
-    return False
+        for i in range(len(parts)):
+            ancestors.add("/".join(parts[:i]))
+    return ("cone", frozenset(exact), frozenset(ancestors), tuple(prefixes))
+
+
+def visible(path: str, sparse: list[str] | None) -> bool:
+    """Whether a sparse checkout of these entries holds the path: cone mode (what is under an entry, plus files beside
+    each ancestor directory) or non-cone mode when any entry starts with `/` or `!` (last-match-wins gitignore rules).
+    None: a whole checkout."""
+    if sparse is None:
+        return True
+    compiled = _compile_sparse(tuple(sparse))
+    if compiled[0] == "non_cone":
+        base: str | None = None
+        for rule in compiled[1]:
+            kind = rule[0]
+            if kind == "eq_or_pfx":
+                if path == rule[2] or path.startswith(rule[3]):
+                    return rule[1]
+            elif kind == "re":
+                if rule[2].match(path):
+                    return rule[1]
+            else:
+                if base is None:
+                    base = path.rsplit("/", 1)[-1]
+                if rule[2].match(path) or fnmatch.fnmatchcase(base, rule[3]):
+                    return rule[1]
+        return False
+    d = path.rsplit("/", 1)[0] if "/" in path else ""
+    return path in compiled[1] or d in compiled[2] or path.startswith(compiled[3])
 
 
 def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = ()) -> str | None:
