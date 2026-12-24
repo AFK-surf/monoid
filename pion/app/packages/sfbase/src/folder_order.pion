@@ -116,6 +116,8 @@ pub fn folder_reorder(src : Source, ws : String, moved : String, folder? : Strin
 pub fn folder_order_reset() -> Unit {
   list_compact_said.v = Option::None
   folder_order_gen.v = 0
+  folder_sort_said.v = Option::None
+  folder_sort_gen.v = 0
 }
 
 ///|

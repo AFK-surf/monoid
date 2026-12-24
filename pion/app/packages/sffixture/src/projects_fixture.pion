@@ -72,6 +72,8 @@ pub fn fx_projects_reset() -> Unit {
   fx_classify_refuse.v = false
   fx_reorders.clear()
   fx_list_display.v = ""
+  fx_folder_sort.v = ""
+  fx_folder_status_order.v = ""
   fx_chat_project.clear()
   fx_chat_locked.clear()
   fx_chat_tags.clear()
@@ -102,6 +104,12 @@ fn fx_group_collapsed_json() -> codec::Json {
 /// The prefs' `listDisplay` as kept (none: the standard two lines).
 fn fx_list_display_json() -> codec::Json {
   if fx_list_display.v == "" { codec::Json::Null } else { codec::Json::String(fx_list_display.v) }
+}
+
+///|
+/// How the prefs keep the folders' chats ordered (`folderSort`, `folderStatusOrder`; none: null).
+fn fx_folder_sort_json(kept : signals::Ref[String]) -> codec::Json {
+  if kept.v == "" { codec::Json::Null } else { codec::Json::String(kept.v) }
 }
 
 ///|
@@ -348,6 +356,13 @@ fn fx_apply_prefs_list_look(params : codec::Json) -> Unit {
     Some(codec::Json::String("compact")) => fx_list_display.v = "compact"
     Some(codec::Json::Null) => fx_list_display.v = ""
     _ => ()
+  }
+  for f in [("folderSort", fx_folder_sort), ("folderStatusOrder", fx_folder_status_order)] {
+    match settings::field(Some(params), f.0) {
+      Some(codec::Json::String(s)) => f.1.v = s
+      Some(codec::Json::Null) => f.1.v = ""
+      _ => ()
+    }
   }
   match settings::field(Some(params), "groupCollapsed") {
     Some(codec::Json::Object(m)) =>
@@ -603,7 +618,35 @@ fn fx_folder_rows(ws : String, folder : String, rows : Array[(String, codec::Jso
     }
   }
   let loose = collections::arr_filter(rows, fn(r) { !placed.contains(r) })
-  collections::arr_concat(placed, loose)
+  fx_folder_sorted(collections::arr_concat(placed, loose), rows)
+}
+
+///|
+/// A folder's rows as the device's sort has them (the core's `folder_sorted`): `by_hand` where none is chosen, else by
+/// `rows`, newest first as they come (made in the order of their threads).
+fn fx_folder_sorted(by_hand : Array[(String, codec::Json)], rows : Array[(String, codec::Json)]) -> Array[(String, codec::Json)] {
+  let ranked = fn(rank : (codec::Json) -> Int) {
+    let out = collections::arr_mapi(rows, fn(i, r) { (rank(r.1), i, r) })
+    collections::arr_sort_by(out, fn(a, b) { if a.0 != b.0 { a.0 - b.0 } else { a.1 - b.1 } })
+    collections::arr_map(out, fn(x) { x.2 })
+  }
+  let made = fn(j : codec::Json) { settings::number(Some(j), "thread").to_int() }
+  match fx_folder_sort.v {
+    "updated:desc" => rows
+    "updated:asc" => collections::arr_rev(rows)
+    "created:asc" => ranked(made)
+    "created:desc" => ranked(fn(j) { -made(j) })
+    "status" => {
+      let all = sfbase::folder_statuses()
+      let order = if fx_folder_status_order.v == "" { all } else { fx_folder_status_order.v.split(",") }
+      ranked(fn(j) {
+        let tone = settings::text(Some(j), "tone")
+        let s = if tone == "busy" && settings::text(Some(j), "stateLead") == "wait" { "waiting" } else if all.contains(tone) { tone } else { "idle" }
+        collections::arr_search(order, s).unwrap_or(order.length())
+      })
+    }
+    _ => by_hand
+  }
 }
 
 ///|

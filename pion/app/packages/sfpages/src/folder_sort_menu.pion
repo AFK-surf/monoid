@@ -1,0 +1,280 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// How the sidebar's folders order their chats, chosen from its filter panel: by hand, by when they were made or last
+// talked in (either way), or by status, whose statuses a hand puts in order (`folder_status_list_node`), the folders
+// following as it is dragged. A mouse in Comma's look has them as menus beside the panel, else each is a step further
+// in.
+
+///|
+/// The two times a folder's chats sort by: its key in the prefs, its words.
+fn folder_sort_times() -> Array[(String, String)] {
+  [("created", "web-main.folders.sort_created"), ("updated", "web-main.folders.sort_updated")]
+}
+
+///|
+/// Which way a time sorts.
+fn folder_sort_ways() -> Array[(String, String)] {
+  [("desc", "web-main.folders.sort_desc"), ("asc", "web-main.folders.sort_asc")]
+}
+
+///|
+/// Sorted another way from now, the rows shown gliding there.
+fn folder_sort_put(src : sfbase::Source, to : (String, String)) -> Unit {
+  if signals::untracked(fn() { sfbase::folder_sort_kept(src) }) != to { flip_arm_sort() }
+  sfbase::set_folder_sort(src, to)
+}
+
+///|
+fn folder_sort_choose(src : sfbase::Source, sort : String) -> Unit {
+  folder_sort_put(src, (sort, signals::untracked(fn() { sfbase::folder_sort_kept(src) }).1))
+}
+
+///|
+/// Sorted by status, the statuses in this order.
+fn folder_status_put(src : sfbase::Source, order : Array[String]) -> Unit {
+  folder_sort_put(src, ("status", if order == sfbase::folder_statuses() { "" } else { order.join(",") }))
+}
+
+///|
+/// The sort chosen, in words.
+fn folder_sort_said(src : sfbase::Source) -> String {
+  let now = sfbase::folder_sort_now(src)
+  for f in folder_sort_times() { if now.starts_with(f.0) { return sf::t(f.1) } }
+  sf::t(if now == "status" { "web-main.folders.sort_status" } else { "web-main.folders.sort_manual" })
+}
+
+///|
+/// Which way the time `field` sorts by, in words; "" where it is not what sorts.
+fn folder_sort_way_said(src : sfbase::Source, field : String) -> String {
+  let now = sfbase::folder_sort_now(src)
+  for w in folder_sort_ways() { if now == field + ":" + w.0 { return sf::t(w.1) } }
+  ""
+}
+
+///|
+/// Sorted by the time `field`, the latest first, where it is not already.
+fn folder_sort_by_time(src : sfbase::Source, field : String) -> Unit {
+  if !signals::untracked(fn() { sfbase::folder_sort_now(src) }).starts_with(field) { folder_sort_choose(src, field + ":desc") }
+}
+
+///|
+fn folder_sort_items(src : sfbase::Source) -> Array[Option[sf::MenuItem]] {
+  let now = sfbase::folder_sort_now(src)
+  let items = [Some(sf::menu_item_of(sf::t("web-main.folders.sort_manual"), chosen=now == "", fn() { folder_sort_choose(src, "") }))]
+  for f in folder_sort_times() {
+    items.push(Some(sf::menu_item_of(sf::t(f.1), chosen=now.starts_with(f.0), stays_open=true, submenu=fn() {
+      collections::arr_map(folder_sort_ways(), fn(w) {
+        let to = f.0 + ":" + w.0
+        Some(sf::menu_item_of(sf::t(w.1), chosen=sfbase::folder_sort_now(src) == to, fn() { folder_sort_choose(src, to) }))
+      })
+    }, fn() { folder_sort_by_time(src, f.0) })))
+  }
+  items.push(Some(sf::menu_item_of(sf::t("web-main.folders.sort_status"), chosen=now == "status", stays_open=true, submenu_panel=fn(body, _) {
+    folder_status_list_node(body, src, by_finger=false)
+  }, submenu_panel_w=228.0, fn() { folder_sort_choose(src, "status") })))
+  items
+}
+
+///|
+/// The filter panel's row for it (a popover's): `close` lets the panel go where the choice is a step further in.
+fn folder_sort_row_node(parent : view::View, src : sfbase::Source, cascades : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, words_in? : Double) -> Unit {
+  let label = fn() { sf::t("web-main.folders.sort") }
+  let note = fn() { folder_sort_said(src) }
+  if cascades {
+    sf::submenu_row_node(parent, label, fn() { folder_sort_items(src) }, note=note, follows=true, words_in?=words_in, loc="src/sfpages/folder_sort_menu.pion@stillfail")
+  } else {
+    sf::panel_row_node(parent, label, fn() {
+      close()
+      folder_sort_sheet(src, from, along)
+    }, note=note, end="chevron-right", words_in?=words_in, loc="src/sfpages/folder_sort_menu.pion@stillfail")
+  }
+}
+
+///|
+/// A step further in from the filter panel: what sorts, a time's ways and the statuses each one further.
+fn folder_sort_sheet(src : sfbase::Source, from : sf::Anchor, along : view::Along) -> Unit {
+  filter_step_kept(fn(let_go) {
+    sf::panel_nodes(sf::t("web-main.folders.sort"), fn(pv, close) {
+      pv.owns(let_go) |> ignore
+      pv.box(fn(list) {
+        list.row(.Is(false), loc="src/sfpages/folder_sort_menu.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+        // (a popover's column stands at its edge: the rows' ground out to there, not past it)
+        if sf::in_small_panel_node(pv) { list.padding(.Is((arc_filter_outset, 0.0, arc_filter_outset, 0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore }
+        let back = fn() { if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() } }
+        arc_filter_row(list, fn() { "" }, fn() { sf::t("web-main.folders.sort_manual") }, fn() {
+          folder_sort_choose(src, "")
+          back()
+        }, chosen=fn() { sfbase::folder_sort_now(src) == "" }, action=true)
+        for f in folder_sort_times() {
+          arc_filter_row(list, fn() { "" }, fn() { sf::t(f.1) }, fn() {
+            folder_sort_by_time(src, f.0)
+            close()
+            arc_filter_choice(from, along, f.1, folder_sort_ways(), fn() {
+              let now = sfbase::folder_sort_now(src)
+              if now.starts_with(f.0 + ":") { now.slice(f.0.length() + 1, now.length()) } else { "" }
+            }, fn(way) { folder_sort_choose(src, f.0 + ":" + way) })
+          }, value=fn() { folder_sort_way_said(src, f.0) }, chosen=fn() { sfbase::folder_sort_now(src).starts_with(f.0) })
+        }
+        arc_filter_row(list, fn() { "" }, fn() { sf::t("web-main.folders.sort_status") }, fn() {
+          folder_sort_choose(src, "status")
+          close()
+          folder_status_sheet(src, from, along)
+        }, chosen=fn() { sfbase::folder_sort_now(src) == "status" })
+      }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+    }, from=from, w=cvp_panel_w, along=along, hugs=true)
+  })
+}
+
+///|
+fn folder_status_sheet(src : sfbase::Source, from : sf::Anchor, along : view::Along) -> Unit {
+  filter_step_kept(fn(let_go) {
+    sf::panel_nodes(sf::t("web-main.folders.sort_status"), fn(pv, _) {
+      pv.owns(let_go) |> ignore
+      folder_status_list_node(pv, src, by_finger=!sf::pointer_rests())
+    }, from=from, w=cvp_panel_w, along=along, hugs=true)
+  })
+}
+
+///|
+/// A status as its row says it.
+fn folder_status_words(s : String) -> String {
+  sf::t(match s {
+    "idle" => "web-main.folders.sort_idle"
+    "waiting" => "web-main.status.waiting"
+    _ => "web-main.chatMark." + s
+  })
+}
+
+///|
+/// The statuses' order in `list` and the hand that moves one: the folders follow every slot it is held over, and go back
+/// to how they were where it is let go in its own. Its `by` puts one a slot further up or down (the keys').
+struct FolderStatusDrag {
+  order : signals::Signal[Array[String]]
+  rows : ListReorder
+  by : (String, Int) -> Unit
+}
+
+///|
+fn folder_status_drag(list : view::View, src : sfbase::Source, pitch : Double) -> FolderStatusDrag {
+  // (the rows' own order, still while one is held: what makes way is drawn, never laid out again)
+  let order = signals::signal(signals::untracked(fn() { sfbase::folder_status_order(src) }), same=fn(a, b) { a == b })
+  let lifted = signals::signal("", same=fn(a, b) { a == b })
+  let aimed = signals::signal(0, same=fn(a, b) { a == b })
+  let before : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
+  let moved = fn(id : String, to : Int) {
+    let out = collections::arr_filter(order.untracked(), fn(s) { s != id })
+    out.insert(to, id)
+    out
+  }
+  let settle = fn(next : Array[String]) {
+    order.set(next)
+    folder_status_put(src, next)
+  }
+  let scroll = view::Scroll::new()
+  let drag = ListReorder::new(list, list, scroll, fn() { order.get() }, pitch=pitch, side=pitch, lifted_by=lifted, aimed=aimed, save=fn(id, to, done) {
+    before.v = Option::None
+    settle(moved(id, to))
+    done(true)
+  })
+  list.reacts(fn() { (lifted.get(), aimed.get()) }, at_start=false, fn(now) {
+    let (id, to) = now
+    if id != "" {
+      if before.v is None { before.v = Some(signals::untracked(fn() { sfbase::folder_sort_kept(src) })) }
+      folder_status_put(src, moved(id, to))
+      return
+    }
+    // (let go: `save`, where it is kept, comes in this same turn)
+    signals::after_flush(fn() {
+      if before.v is Some(was) && lifted.untracked() == "" {
+        before.v = Option::None
+        folder_sort_put(src, was)
+      }
+    })
+  })
+  list.reacts(fn() { sfbase::folder_status_order(src) }, at_start=false, fn(now) { if before.v is None { order.set(now) } })
+  FolderStatusDrag::{ order, rows: drag, by: fn(id, by) {
+    guard lifted.untracked() == "" else { return }
+    let to = collections::arr_search(order.untracked(), id).unwrap_or(0) + by
+    if to >= 0 && to < order.untracked().length() { settle(moved(id, to)) }
+  } }
+}
+
+///|
+/// Every status, first to last as the folders put them, each moved by a hand (folder_status_drag).
+fn folder_status_list_node(parent : view::View, src : sfbase::Source, by_finger~ : Bool) -> Unit {
+  let pitch = if by_finger { folder_order_pitch } else { 32.0 }
+  parent.box(fn(list) {
+    list.row(.Is(false), loc="src/sfpages/folder_sort_menu.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+    let hand = folder_status_drag(list, src, pitch)
+    let drag = hand.rows
+    list.each(fn() { hand.order.get() }, fn(s) { s }, at_once=true, fn(slot, key) {
+      let id = key.untracked()
+      slot.box(fn(line) {
+        line
+        .row(.Is(true), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .width_share(.Is(1.0), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .height(.Is(Some(pitch)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .gap(.Is(if by_finger { 12.0 } else { 8.0 }), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .radius(.Is(if by_finger { sf::look_corner(sf::row_corner) } else { sf::menu_item_corner() }), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .padding(.Is((if by_finger { 0.0 } else { 10.0 }, 0.0, if by_finger { 0.0 } else { 10.0 }, 0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .ground(.By(fn() {
+          let base = if drag.settling() { sf::panel_ground() } else { 0L }
+          if !by_finger && sf::hovered_node(line) { sf::over(base, ui::tree_theme().color(.Hover)) } else { base }
+        }), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .says(.By(fn() { Some(view::said(.ListItem, label=folder_status_words(id))) }))
+        |> ignore
+        line.box(fn(mark) {
+          mark
+          .row(.Is(true), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .width(.Is(Some(16.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          |> ignore
+          if id == "idle" {
+            mark.box(fn(dot) {
+              dot.width(.Is(Some(5.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail").height(.Is(Some(5.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail").radius(.Is(2.5), loc="src/sfpages/folder_sort_menu.pion@stillfail").ground(.By(fn() { sf::theme().p.subtle }), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+            }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+          } else {
+            chat_mark_node(mark, fn() { id }, echoed=fn() { true }, comma_side=16.0)
+          }
+        }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+        sf::words_node(line, fn() { folder_status_words(id) }, fn() { ui::text_style(size=.Ui, wrap=false, w=.Cut) }, loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        |> ignore
+        let grip = line.box(fn(g) {
+          g
+          .width(.Is(Some(if by_finger { 44.0 } else { 16.0 })), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .height(.Is(Some(pitch)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .gap(.Is(if by_finger { 4.0 } else { 3.0 }), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          .alpha(.Is(0.6), loc="src/sfpages/folder_sort_menu.pion@stillfail")
+          |> ignore
+          for _ in 0..<3 {
+            g.box(fn(bar) {
+              bar.width(.Is(Some(if by_finger { 16.0 } else { 11.0 })), loc="src/sfpages/folder_sort_menu.pion@stillfail").height(.Is(Some(1.5)), loc="src/sfpages/folder_sort_menu.pion@stillfail").radius(.Is(0.75), loc="src/sfpages/folder_sort_menu.pion@stillfail").ground(.By(fn() { sf::theme().p.subtle }), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+            }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/folder_sort_menu.pion@stillfail")
+        // (its press takes the keyboard's focus: ⌥↑ and ⌥↓ move it there as the hand does)
+        line.focusable(.Is(true), keys=0).focus_ring_theme().on_press(fn() { }).on_key(fn(k) {
+          let by = if k.code == ui::key_code_up { -1 } else if k.code == ui::key_code_down { 1 } else { 0 }
+          guard by != 0 && k.mods == ui::mod_alt && line.focused() && !src.read_only else { return false }
+          (hand.by)(id, by)
+          true
+        }) |> ignore
+        // (a mouse takes the row anywhere on it; a finger its grip, the rest the sheet's)
+        drag.row(id, line, line, if by_finger { grip } else { line }, fn() { !src.read_only }, at_once=fn() { true })
+      }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+    }, loc="src/sfpages/folder_sort_menu.pion@stillfail")
+    drag.follow_order()
+  }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
+}
