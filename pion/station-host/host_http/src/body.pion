@@ -98,7 +98,8 @@ pub struct Pending {
 
 struct Behind { said : Mutex[Option[String]]; bell : host_runtime::WakeBell }
 
-// Counted on `once` as a caller is answered before its work ended: the work's own answer then finds just this.
+// Counted on `once` as a caller is answered before its work ended: the work's own answer then finds just this. Counted on
+// `gone` too: a client that leaves from then on ends nothing.
 let MOVED_ON : Int = 1000000
 
 // A reply with the headers it was given (`Pending::headed`).
@@ -157,19 +158,38 @@ pub fn Pending::followed(self : Pending, bell : host_runtime::WakeBell) -> Pendi
   Pending::{..self.once(), behind: Some(Behind::{ said: Mutex::new(None), bell })}
 }
 
-/// Answers the caller with `r` while the work goes on: false where it was answered already, or is not `followed`.
+/// Answers the caller with `r` while the work goes on: false where it was answered already, went away, or is not
+/// `followed`.
 pub fn Pending::move_on(self : Pending, r : Reply) -> Bool {
-  match (self.once, self.behind) {
-    (Some(n), Some(_)) => n.fetch_add(MOVED_ON) == 0 && self.deliver(r, [])
-    _ => false
+  let n = match (self.once, self.behind) { (Some(n), Some(_)) => n; _ => return false }
+  if let Some(g) = self.gone {
+    if g.fetch_add(MOVED_ON) != 0 {
+      let _ = g.fetch_add(0 - MOVED_ON)
+      return false
+    }
   }
+  if n.fetch_add(MOVED_ON) != 0 { return false }
+  // (a door closing takes no answer any more: the work goes on all the same)
+  let _ = self.deliver(r, [])
+  true
 }
 
-/// What the work said once its caller had been moved on, taken once.
-pub fn Pending::take_behind(self : Pending) -> Option[String] {
+/// Ends the work of a request nobody waits for any more, where it looks at its `cancel_token`.
+pub fn Pending::let_go(self : Pending) -> Unit {
+  match self.cancel { Some(tok) => host_runtime::cancel(tok); None => () }
+}
+
+// The client of a held request went, or is sent away: its work ends with it, unless it was moved on.
+fn client_left(gone : Option[AtomicInt], cancel : Option[host_runtime::CancelToken]) -> Unit {
+  let moved = match gone { Some(g) => g.fetch_add(1) >= MOVED_ON; None => false }
+  if moved { return }
+  match cancel { Some(tok) => host_runtime::cancel(tok); None => () }
+}
+
+/// What the work said once its caller had been moved on.
+pub fn Pending::said_behind(self : Pending) -> Option[String] {
   let b = match self.behind { Some(b) => b; None => return None }
   let said = b.said.lock()
-  b.said.set(None)
   b.said.unlock()
   said
 }
@@ -192,7 +212,7 @@ pub fn Pending::is_gone(self : Pending) -> Bool {
     _ => ()
   }
   match self.gone {
-    Some(g) => g.load() != 0
+    Some(g) => { let n = g.load(); n > 0 && n < MOVED_ON }
     None => false
   }
 }

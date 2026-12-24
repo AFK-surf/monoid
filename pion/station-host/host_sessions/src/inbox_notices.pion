@@ -30,8 +30,13 @@ fn InboxNotices::new() -> InboxNotices {
   InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new()}
 }
 
+// Whether session `key` takes notices here: live, and not handed to another station.
+fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] {
+  Ok(db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_some())
+}
+
 fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
-  if db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_none() { return Ok(false) }
+  if !notices_live(db,key)? { return Ok(false) }
   let batch = self.pending.get(key).unwrap_or([])
   // (a run told once however often it is told: one waiting already, from a hand-over or before, is that one)
   if self.waking != "" {

@@ -837,6 +837,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
+        if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1963,7 +1964,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
-              Some(CallsBack) => if tell_moved_calls(w,db,owner) { remoting.notified = true }
+              Some(CallsBack) => ()
               Some(MoveResult(ws,home,raw)) => {
                 if accept_move_result(db,owner,ws,home,raw,owner.wall_ms(w)) { remoting.notified = true }
               }

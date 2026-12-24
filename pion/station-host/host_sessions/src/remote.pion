@@ -772,6 +772,7 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 // A session archived: its prepared remote tasks, remote rooms, views, vault runs and forwards closed.
 fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db] = None) -> Unit {
   self.notices.clear(session)
+  self.notices.forget_calls(session)
   self.close_session(session)
   self.computer_trees.with_lock(fn(items) {
     let _ = items.remove(session)

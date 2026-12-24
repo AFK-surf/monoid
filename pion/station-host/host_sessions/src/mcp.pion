@@ -403,7 +403,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let mut call_name = raw_call.name
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
         done.says(mcp_call_kind(mcp_scope, call_name, call_args))
-        hold_call(owner, session, call_name, call_args, id, done, owner.mono_ms())
+        hold_call(owner, session, mcp_scope, call_name, call_args, id, done, owner.mono_ms())
         if mcp_scope.starts_with("x:") {
           let srv = mcp_scope.slice(2, mcp_scope.length())
           if external || srv == "" { return Some(failure(id, -32602, "unknown tool: " + call_name)) }
