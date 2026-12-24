@@ -67,3 +67,34 @@ test "codex left: the version it runs is read from its own output, for a turn re
   debug_assert(rig.asked().running == "0.91.0", "told apart from the one on disk now")
   rig.close()
 }
+
+test "codex left: of two left on one account, the one that serves waits for the other, whichever is taken up first" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-left-two")
+  for old_first in [true, false] {
+    let owner = wt_test_owner(dir)
+    let old = fake_codex().account.taken_up(dir, "codex-p")
+    old.draining.store(1)
+    old.holds.say([])
+    let serving = fake_codex().account.taken_up(dir, "codex-p.2")
+    let order = if old_first { [(old, "codex-p", true), (serving, "codex-p.2", false)] } else { [(serving, "codex-p.2", false), (old, "codex-p", true)] }
+    let keys : Array[String] = []
+    for one in order { keys.push(codex_taken_up_put(owner, "p", one.1, one.0, one.2)) }
+    let said = if old_first { "the old one first" } else { "the old one last" }
+    debug_assert(keys.contains("p") && keys.contains(codex_drain_key("p", "codex-p")), said + ": each at its own key: " + keys.join(","))
+    let codex = fake_codex()
+    let sent : Array[String] = []
+    let write = fn(line : String) -> Result[Unit, String] {
+      sent.push(match base_codec::json_parse(line) { Ok(f) => field(f, "method"); Err(e) => panic(e) })
+      Ok(())
+    }
+    let held : Map[String, CodexHeldTurn] = Map::new()
+    let (turn, _, _) = cx_make_turn(dir, "k", "t1", "thr-2", "{}", rdl_prompt_json("hi"), false, codex.state.sessions)
+    match codex_open_when_free(write, codex.state, serving, held, ThreadTurn::{ request: turn, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-2", restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new() }, 0L) { Ok(_) => (); Err(e) => panic(e) }
+    debug_assert(sent.length() == 0 && held.contains("k"), said + ": not resumed while the old one may have it: " + sent.join(","))
+    old.holds.note("thr-2", CodexLetGo::Gone)
+    match codex_open_held(write, codex.state, serving, held, 1L) { Ok(_) => (); Err(e) => panic(e) }
+    debug_assert(sent == ["thread/resume"], said + ": resumed once it let go: " + sent.join(","))
+  }
+  rl_rm_tree(dir)
+}

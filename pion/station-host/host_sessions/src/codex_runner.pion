@@ -352,6 +352,19 @@ fn codex_restore_interrupt(interrupts : Map[String,FollowedInterrupt], turn : St
   interrupts.set(turn, if pending { FollowedInterrupt::WaitingForId } else if stopping { FollowedInterrupt::LegacyStop } else { FollowedInterrupt::SentSwitch })
 }
 
+// One taken up is kept, and its key said. In whichever order those of a profile are, the one that serves resumes nothing
+// the others, being replaced, still have.
+fn codex_taken_up_put(owner : TurnOwner, profile : String, id : String, account : AccountRunner, draining : Bool) -> String {
+  let key = if draining { codex_drain_key(profile, id) } else { profile }
+  if draining {
+    match owner.accounts.get(profile) { Some(serving) => serving.follows(account); None => () }
+  } else {
+    account.follows_drained(owner.accounts, profile)
+  }
+  owner.account_put(key, account)
+  key
+}
+
 fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, profile : String, turns : Array[(String,String,Map[String,base_codec::Json])], remote_ids : base_codec::Json, stop_requested : Map[String, String], switching : Map[String, String], interrupt_pending : Map[String, String]) -> Result[Unit,String] {
   let (_, _, first_row) = turns[0]
   // Only a matching launch may serve new turns. A change to the launch settings does not
@@ -412,9 +425,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   }
   sync_owner_read_procs(owner)
-  let key = if draining { codex_drain_key(profile, id) } else { profile }
-  match owner.accounts.get(profile) { Some(serving) if draining => serving.follows(account); _ => () }
-  owner.account_put(key, account)
+  let key = codex_taken_up_put(owner, profile, id, account, draining)
   let data = owner.data
   codex_serving_told(data, key, true)
   codex_rate_limits_register(data, key, slot, account.rate_limits, account.draining)
