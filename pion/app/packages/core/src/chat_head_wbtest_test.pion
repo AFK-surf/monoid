@@ -19,9 +19,9 @@ fn head_field(head : codec::Json, key : String) -> codec::Json {
 fn take_head(s : Sub, snap : core_bus::TypedChatView, bytes : Option[Bytes] = None) -> codec::Json {
   let frame = head_frame(s, snap)
   let plain = core_bus::CoreBusFrame::{ ..frame, kind: core_bus::CoreFrameKind::Value(s.id.to_int64(), snap.head) }
-  let (expected, length) = bus_frame_sized(plain)
+  let (expected, length, _) = bus_frame_sized(plain)
   parsed_said() |> ignore
-  let (msg, n) = bus_frame_read(frame)
+  let (msg, n, _) = bus_frame_read(frame)
   let (count, size, _, _) = parsed_said()
   if count != 1 || size != n || n != length + snap.messages_bytes || msg.stringify() != expected.stringify() {
     panic("typed head changed the wire value or its length")

@@ -33,21 +33,6 @@ fn view_mark() -> codec::Json {
 }
 
 ///|
-/// The struct a frame of the core's bus came with and the mark its message says it by, till that message is taken
-/// (view_taken), let be, or the next frame is read.
-fn view_came(mark : codec::Json, view : core_bus::TypedView) -> Unit {
-  view_in_hand.v = Some((mark, view))
-}
-
-///|
-/// The struct in hand, no longer in it: whoever takes a message asks before it reads another.
-fn view_taken() -> Option[(codec::Json, core_bus::TypedView)] {
-  let got = view_in_hand.v
-  view_in_hand.v = Option::None
-  got
-}
-
-///|
 /// The app's own value of `s` set, the struct with it: the one way either is.
 fn Sub::hold(self : Sub, held : Option[Held]) -> Unit {
   match held {
@@ -75,16 +60,16 @@ pub fn Sub::typed_view(self : Sub) -> Option[core_bus::TypedView] {
 
 ///|
 /// Message `m`'s whole value of topic `name`; none where it says none, or one that cannot be read as the topic's.
-/// `came` is the struct it came with (view_taken).
-fn Held::whole(name : String, m : collections::OrderedMap[String, codec::Json], came : Option[(codec::Json, core_bus::TypedView)]) -> Option[Held] {
+/// `came` is the struct it came with, its value the mark of it.
+fn Held::whole(name : String, m : collections::OrderedMap[String, codec::Json], came : Option[core_bus::TypedView]) -> Option[Held] {
   let value = match collections::ordered_map_get_mapkey(m, "value") { Some(v) => v; Option::None => return Option::None }
   if !core_bus::is_view_topic(name) {
     return Some(Held::json(value))
   }
-  if came is Some((mark, view)) && physical_equal(mark, value) {
-    return Some(Held::of_view(view, -1L))
+  match came {
+    Some(view) => Some(Held::{ value, view: Some((-1L, view)) })
+    Option::None => collections::opt_map(core_bus::view_read(name, wire_body_text(value)), fn(v) { Held::of_view(v, wire_int(m, "ver")) })
   }
-  collections::opt_map(core_bus::view_read(name, wire_body_text(value)), fn(v) { Held::of_view(v, wire_int(m, "ver")) })
 }
 
 ///|
@@ -159,6 +144,16 @@ fn view_wire(text : String) -> Option[collections::OrderedMap[String, codec::Jso
       Some(m)
     }
     _ => Option::None
+  }
+}
+
+///|
+/// Whether the body `m` keeps as its text (view_wire) is JSON at all, where it keeps one so.
+fn wire_body_reads(m : collections::OrderedMap[String, codec::Json]) -> Bool {
+  guard collections::ordered_map_contains_mapkey(m, "ver") else { return true }
+  match collections::ordered_map_get_mapkey(m, if collections::ordered_map_contains_mapkey(m, "change") { "change" } else { "value" }) {
+    Some(codec::Json::String(text)) => codec::parse_json(text) is Ok(_)
+    _ => true
   }
 }
 

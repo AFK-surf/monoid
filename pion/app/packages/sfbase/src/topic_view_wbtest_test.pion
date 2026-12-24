@@ -4,7 +4,9 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "settings"
 import "signals"
+import "ui"
 
 fn tvw_must(ok : Bool, what : String) -> Unit {
   if !ok { panic("a topic made as a struct: " + what) }
@@ -77,4 +79,62 @@ test "a topic made as a struct: a page's own of it reads whole once the topic ho
   tvw_must(gone.view is Option::None && gone.value is Option::None, "neither, its value let go of")
   tvw_must(!collections::arr_any(last_said.v, fn(l) { l.name == "usageWorkload" }), "none kept beside the core's own")
   tvw_must(tvw_agents(shown) == 7L, "what a page kept read whole still")
+}
+
+fn tvw_view(agent : Int) -> core_bus::TypedView {
+  match core_bus::view_read("usageWorkload", tvw_json(agent).stringify()) { Some(v) => v; None => panic("made-up load") }
+}
+
+/// A source as the app's core is one, saying the `n`-th of `views`: its value a mark that says nothing, the struct beside.
+fn tvw_core(views : Array[core_bus::TypedView], n : signals::Signal[Int]) -> Source {
+  Source::{ ..made_source(topic=fn(_, _) { Some(codec::Json::String("view " + n.get().to_string())) }), topic_view: fn(_, _) { Some(views[n.get()]) } }
+}
+
+test "a topic made as a struct: read through a page's own source, the core's very struct, each as it comes" {
+  let views = [tvw_view(5), tvw_view(6)]
+  let n = signals::signal(0)
+  let base = tvw_core(views, n)
+  let made : signals::Ref[Option[(Source, (Bool) -> Unit)]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root) {
+    root.pick(fn() { true }, fn(page, _) { made.v = Some(base.owned_by_parkable(page, auto_park=false)) }, loc="src/sfbase/topic_view_wbtest.pion:1@stillfail")
+  }, keeps_sources=true, loc="src/sfbase/topic_view_wbtest.pion:2@stillfail")
+  t.draw()
+  let (owned, park) = collections::opt_unwrap(made.v)
+  let p = tvw_params("wsA")
+  let a = read_topic_state(owned, "usageWorkload", p)
+  tvw_must(tvw_agents(a) == 5L && a.value is Some(_), "the struct through it")
+  tvw_must(a.view is Some(v) && physical_equal(v, views[0]), "the core's own")
+  n.set(1)
+  tvw_must(tvw_agents(read_topic_state(owned, "usageWorkload", p)) == 6L, "the next")
+  park(true)
+  let away = read_topic_state(owned, "usageWorkload", p)
+  tvw_must(away.view is Option::None && away.value is Option::None, "neither while it is put by")
+  park(false)
+  tvw_must(tvw_agents(read_topic_state(owned, "usageWorkload", p)) == 6L, "back")
+  ui::run_let_go()
+}
+
+test "a topic made as a struct: what was last said of it keeps the struct with its value, and says both again" {
+  last_said_set([])
+  let src = made_source()
+  let p = tvw_params("wsA")
+  let view = tvw_view(7)
+  last_put(src, "usageWorkload", p, "k", codec::Json::String("view 1"), view=Some(view))
+  let again = last_said.v[0].state()
+  tvw_must(again.value is Some(_) && again.view is Some(v) && physical_equal(v, view) && again.kept(), "both again")
+  // (a value of such a topic never stands without its struct: none is kept, nor what was)
+  last_put(src, "usageWorkload", p, "k", codec::Json::String("view 2"))
+  tvw_must(last_said.v.is_empty(), "a value without its struct")
+  last_put(src, "status", p, "s", codec::Json::String("on"))
+  tvw_must(last_said.v[0].state().view is Option::None && last_said.v[0].state().value == Some(codec::Json::String("on")), "any other as it was")
+  last_said_set([])
+}
+
+test "a topic made as a struct: two reads differ where the structs do, though all else is alike" {
+  let of = fn(view : core_bus::TypedView) { TopicState::{ view: Some(view), value: Some(codec::Json::String("view 1")), error: Option::None, version: 1, waiting: false } }
+  let one = tvw_view(1)
+  tvw_must(of(one) == of(one) && of(one) == of(tvw_view(1)), "the same")
+  tvw_must(of(one) != of(tvw_view(9)) && of(one) != TopicState::{ ..of(one), view: Option::None }, "another")
+  let read = fn(s : TopicState) { settings::Read::{ view: s.view, value: s.value, error: s.error, version: s.version } }
+  tvw_must(read(of(one)) == read(of(one)) && read(of(one)) != read(of(tvw_view(9))), "as a settings page reads it")
 }

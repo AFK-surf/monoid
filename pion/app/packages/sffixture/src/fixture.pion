@@ -2453,6 +2453,9 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
     named.set(wire_key(name, w), (name, params))
     let s = core::follow_topic(name, params=w)
     sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
+  }, topic_view: fn(name, params) {
+    // (the client's own, as the app's source says it: its value is a mark)
+    core::follow_topic(name, params=wire(name, params)).typed_view()
   }, topic_key: fn(name, params) { wire_key(name, wire(name, params)) }, topic_keyed: fn(name, params, field, keys) {
     serving()
     core::keyed_of(name, wire(name, params), field, keys)

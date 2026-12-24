@@ -2,6 +2,8 @@
 // process the struct itself (`CoreFrameKind::Typed`), else its JSON text written and read straight from and to the
 // struct. What went before is named by its number (`ViewSaid::ver`), so what changed since goes alone and is put to
 // that very value or to none. A view joins by an arm in each function here, its lists and keys beside its struct.
+// Its numbers are finite, the core makes them so: `NaN` is never the same as itself (a change said for ever) and JSON
+// has no word for it.
 
 import "json"
 
@@ -16,7 +18,7 @@ pub enum TypedViewChange {
   UsageWorkload(TypedWorkloadChange)
 }
 
-/// A change longer than this goes as the whole value.
+/// The most a change's frame is, in bytes: one past it goes as the whole value.
 pub let VIEW_CHANGE_MOST : Int = 4096
 
 let G_VIEW_VER : AtomicInt = AtomicInt::new(0)
@@ -29,6 +31,37 @@ pub fn view_ver_next() -> Int64 {
 /// Whether topic `name`'s value is a view made as a struct.
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload"
+}
+
+/// Whether `view` is such a view: what its topic holds, never found beside a value of JSON.
+pub fn is_struct_view(view : TypedView) -> Bool {
+  view is TypedView::UsageWorkload(_)
+}
+
+/// Whether `a` and `b` are the same view as shown, or neither is one: the one object, mostly.
+pub fn same_view(a : Option[TypedView], b : Option[TypedView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || typed_view_same(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+/// `view` as it may be kept once its topic is let go of (the core's `KeptValues`, the app's `kept` and `last_said`), what
+/// may not outlive it taken out; none where such a view is not kept. Every view is named, so one that becomes a struct
+/// is kept only once it is said here what of it may be.
+pub fn view_to_keep(view : TypedView) -> Option[TypedView] {
+  match view {
+    // (nothing of the machines' load is anyone's secret)
+    TypedView::UsageWorkload(_) => Some(view)
+    // (held as their value's JSON, which is what is kept of them)
+    TypedView::Chats(_) | TypedView::Chat(_) | TypedView::JobLog(_) | TypedView::VaultUses(_) | TypedView::VaultItems(_) |
+    TypedView::Drive(_) | TypedView::UsageRecap(_) | TypedView::Usage(_) | TypedView::WsRecords(_) |
+    TypedView::StationRecords(_) | TypedView::Notices(_) | TypedView::StationMove(_) | TypedView::ChatThings(_) |
+    TypedView::ChatLetters(_) | TypedView::Archive(_) | TypedView::History(_) | TypedView::Search(_) |
+    TypedView::ChatSearch(_) | TypedView::Changelog(_) | TypedView::ConnectCandidates(_) | TypedView::Connects(_) |
+    TypedView::Connect(_) | TypedView::Station(_) | TypedView::StationPart(_) => None
+  }
 }
 
 /// What changed from `was` to `now`, none where they show the same. Two kinds of view are never one topic's.

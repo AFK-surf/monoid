@@ -15,7 +15,7 @@ fn rv_must(ok : Bool, what : String) -> Unit {
 fn rv_view(n : Int, long : Int, live : Int) -> core_bus::TypedView {
   let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
   let more = StringBuilder::new()
-  for _i in 0..<long { more.write_char('x') }
+  for _i in 0..<long { more.write_char('月') }
   let sb = StringBuilder::new()
   sb.write_string("{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[\"Agent\"],\"buckets\":[")
   for i in 0..<n {
@@ -211,4 +211,52 @@ test "router views: asked again with what was kept: the same, what changed of it
   let _ = rv_kept(r, 5L)
   r.invalidate_kept_where(fn(_) { true })
   rv_must(r.kept_count() == 0, "nothing kept once all is let go of")
+}
+
+test "router views: a change goes as one only where its whole frame is within a change's most, and smaller than the value's" {
+  let gen = WireOutGen::{ conn: 1797597055177000L, auth_gen: Some(12), vault_gen: Some(3) }
+  let frame = fn(said : core_bus::ViewSaid) { encode_sub_event_with_auth(CoreEvent::View(1234567L, said), gen).0 }
+  // (labels ever longer, so what changed of them passes the most a few bytes at a time)
+  let mut changes = 0
+  let mut wholes = 0
+  for pad in 0..<250 {
+    let now = rv_view(20, pad, 2)
+    let said = match view_said(view_of(rv_view(20, 0, 1)), now) { Some(s) => s; None => panic("nothing changed") }
+    let text = frame(said)
+    if text.contains(",\"change\":") {
+      changes += 1
+      rv_must(text.to_bytes().length() <= core_bus::VIEW_CHANGE_MOST, "a frame of " + text.to_bytes().length().to_string() + " bytes sent as a change")
+    } else {
+      wholes += 1
+    }
+  }
+  rv_must(changes > 0 && wholes > 0, "both sides of the most")
+  // (a value of one bucket: its scalars and that bucket changed, longer than the value itself)
+  let one = match rv_view(1, 0, 1) { core_bus::TypedView::UsageWorkload(w) => w; _ => panic("a load") }
+  let next = core_bus::TypedView::UsageWorkload(core_bus::TypedWorkloadView::{
+    ..one, title: "load again", buckets: core_bus::Rows::of([core_bus::TypedWorkloadBucket::{ ..one.buckets.items[0], agent: 99L }]),
+  })
+  let said = match view_said(view_of(core_bus::TypedView::UsageWorkload(one)), next) { Some(s) => s; None => panic("nothing changed") }
+  rv_must(!frame(said).contains(",\"change\":"), "a change longer than the value sent as one")
+}
+
+test "router views: one that asked for no keyed changes is told each value whole" {
+  let state = [0]
+  let value = [rv_view(6, 0, 1)]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let r = rv_router(state, value, gens)
+  let ask = fn(id : Int64, have : Option[String]) { r.handle(CoreRequest::Subscribe(id, rv_topic(), false, None, have, SubGen::none())) }
+  let app = RvApp::{ view: None, ver: 0L }
+  rv_must(app.take(ask(1L, None)) == "whole", "first")
+  value[0] = rv_view(6, 0, 2)
+  rv_must(app.take(r.refresh_sub(1L)) == "whole", "its next")
+  app.shows(value[0], "its next")
+  value[0] = rv_view(6, 0, 2)
+  rv_must(app.take(r.refresh_sub(1L)) == "none", "nothing where nothing changed")
+  let tok = rv_kept(r, 1L)
+  rv_must(app.take(ask(2L, Some(tok))) == "same", "the same")
+  let tok2 = rv_kept(r, 2L)
+  value[0] = rv_view(6, 0, 3)
+  rv_must(app.take(ask(3L, Some(tok2))) == "whole", "against what was kept")
+  app.shows(value[0], "against what was kept")
 }

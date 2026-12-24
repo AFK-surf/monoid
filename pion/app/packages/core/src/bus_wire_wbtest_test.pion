@@ -213,7 +213,7 @@ test "frames on the bus taken as they come, left for the frame, let be for a lat
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("done"))), conn: None, auth_gen: None, vault_gen: None })
   if receive_said(mark, Some(b)) { panic("an answer someone reads is left for the frame") }
   match parsed_left.v {
-    Some((t, _, _)) => if !physical_equal(t, mark) { panic("left another") }
+    Some((t, _, _, _)) => if !physical_equal(t, mark) { panic("left another") }
     _ => panic("nothing left")
   }
   receive(mark, Some(b))
@@ -353,7 +353,7 @@ test "a frame receive_said read and left for the frame is taken as read, even on
   let v = bw_mark("{\"id\":\{s.id},\"value\":{\"n\":5}" + tail)
   if receive_said(v, Option::None) { panic("a value an edit's draft waits on was taken as it came") }
   match parsed_left.v {
-    Some((t, _, _)) => if !physical_equal(t, v) { panic("left another") }
+    Some((t, _, _, _)) => if !physical_equal(t, v) { panic("left another") }
     Option::None => panic("nothing left")
   }
   // (let go of, kept, before the frame takes what was left)

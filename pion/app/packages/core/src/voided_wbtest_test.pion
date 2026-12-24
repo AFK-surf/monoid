@@ -167,7 +167,7 @@ test "receive_supersede enforces coalescing, barriers, first-value, trace rules,
   let stopped_calls = signals::ref_new(0)
   let prev_stopped = on_stopped.v
   on_stopped.v = Some(fn() { stopped_calls.v += 1 })
-  parsed_left.v = Some(("x", codec::Json::Null, 1))
+  parsed_left.v = Some(("x", codec::Json::Null, 1, Option::None))
   notify_stopped()
   on_stopped.v = prev_stopped
   if !(stopped_calls.v == 1 && parsed_left.v is Option::None) {

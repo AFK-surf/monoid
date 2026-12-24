@@ -2,6 +2,10 @@
 // beside. Its JSON (a browser's core and app are two threads that share no object) is `#derive(Json)`'s, in the names
 // `shared/shapes/schema.ts` gives. A field a recording from before leaves out reads as its default, one it says that is
 // not here is let be, and a count that is not whole (none was ever said) refuses the view rather than reads as another.
+//
+// Its topic alone may be 40 KB whole, not 32 (`views`' b6e3_usage_workload_test holds it): the derived writer says an
+// absent field as `null`, so 120 buckets of 12 long-named stations come to 33.6 KB. Back to 32 KB, there and in
+// `pion/client-core/AGENTS.md`, once the toolchain can leave such fields out.
 
 import "json"
 

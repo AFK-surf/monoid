@@ -75,8 +75,8 @@ let served_count : signals::Ref[Int] = signals::ref_new(0)
 let serving : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: core.mbt:351:1:42:76
-/// (the text, what it read, and how long it is: its text's, or a bus frame's JSON's, bus_frame_sized)
-let parsed_left : signals::Ref[Option[(String, codec::Json, Int)]] = signals::ref_new(Option::None)
+/// (the text, what it read, how long it is: its text's, or a bus frame's JSON's, bus_frame_sized; the struct it came with)
+let parsed_left : signals::Ref[Option[(String, codec::Json, Int, Option[core_bus::TypedView])]] = signals::ref_new(Option::None)
 
 /// The generation of the core's bus this app's core says its frames on (`core_bus::enable`), 0 while none: what a
 /// marker of another (a core stopped since) says is never taken (bus_wire.pion).
@@ -86,8 +86,8 @@ let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
 /// starts (`bus_on`).
 let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The struct the frame of the core's bus read last came with, by its mark (view_came), till its message is taken.
-let view_in_hand : signals::Ref[Option[(codec::Json, core_bus::TypedView)]] = signals::ref_new(Option::None)
+/// How many whole values of a topic made as a struct could not be read (Client::view_unread).
+let views_unread : signals::Ref[Int] = signals::ref_new(0)
 
 /// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
 /// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.

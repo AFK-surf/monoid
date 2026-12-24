@@ -41,16 +41,18 @@ pub struct TopicState {
 }
 
 ///|
-/// As Topic's, and whether it waits. (Another `view` comes with another `value`: a mark of its own, or its text.)
+/// As Topic's, whether it waits, and the struct.
 pub impl Eq for TopicState {
   fn equal(a : TopicState, b : TopicState) -> Bool {
-    a.version == b.version && a.waiting == b.waiting && a.error == b.error && signals::same_value(a.value, b.value)
+    a.version == b.version && a.waiting == b.waiting && a.error == b.error && signals::same_value(a.value, b.value) && core_bus::same_view(a.view, b.view)
   }
 }
 
 ///|
-/// The fields used by older page code after reading a topic signal, and by a source made over another, which says a
-/// topic made as a struct as its JSON (topic_view_of's text, a tree again).
+/// The fields used by older page code after reading a topic signal, and by a source made over another. Of a topic made as
+/// a struct it says the JSON where the source under it said it so (topic_view_of's text, a tree again), but of the core's
+/// own only the mark, which names no struct: a source over one that has a core under it hands on its `topic_view` too
+/// (Source::owned_by_parkable), or what reads through it is told no value.
 pub fn TopicState::snapshot(self : TopicState) -> Topic {
   let value = match (self.view, self.value) {
     (Some(_), Some(codec::Json::String(text))) => match codec::parse_json(text) { Ok(j) => Some(j); Err(_) => self.value }
@@ -321,12 +323,11 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
   if src.topic_scope is Option::None && !topic_policy_sensitive(name, codec::Json::Object(params)) && topic_policy_lasting_by(name, codec::Json::Object(params), (topic_policy_enabled.v)()) && (src.reads_ahead)() {
     let key = topic_key(name, params)
     match (value, topic.error) {
-      (Some(value), _) => last_put(src, name, params, key, value)
+      (Some(value), _) => last_put(src, name, params, key, value, view=view)
       (None, None) =>
       match last_said_at(src, key) {
         Some(i) => {
-          let l = last_said.v[i]
-          return TopicState::{ view: Option::None, value: Some(l.value), error: Option::None, version: l.version, waiting: false }
+          return last_said.v[i].state()
         }
         Option::None => ()
       }
@@ -581,8 +582,16 @@ struct LastSaid {
   key : String
   value : codec::Json
   version : Int
-  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, `usage`), held while it is.
+  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, `usage`), held while it is; the struct
+  /// itself for a topic made as one.
   typed : Option[core_bus::TypedView]
+}
+
+///|
+/// The topic as it is shown again.
+fn LastSaid::state(self : LastSaid) -> TopicState {
+  let view = if core_bus::is_view_topic(self.name) { self.typed } else { Option::None }
+  TopicState::{ view, value: Some(self.value), error: Option::None, version: self.version, waiting: false }
 }
 
 ///|
@@ -636,16 +645,27 @@ fn last_said_at(src : Source, key : String) -> Option[Int] {
 }
 
 ///|
-fn last_put(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], key : String, value : codec::Json) -> Unit {
+/// What `src` says of a topic kept as it may be: `value`, and for a topic made as a struct that struct with it (`view`),
+/// neither where nothing of it may be.
+fn last_put(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], key : String, value : codec::Json, view : Option[core_bus::TypedView] = Option::None) -> Unit {
   let clean = sanitize_kept_json(name, value)
   let at = last_said_at(src, key)
   match at {
     Some(i) if physical_equal(last_said.v[i].value, clean) => return
     _ => ()
   }
+  let typed = if core_bus::is_view_topic(name) {
+    collections::opt_bind(view, core_bus::view_to_keep)
+  } else if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || name == "usage" || name == "connects" {
+    (chats_typed_lookup.v)(clean)
+  } else {
+    Option::None
+  }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || name == "usage" || name == "connects" { (chats_typed_lookup.v)(clean) } else { Option::None } })
+  if typed is Some(_) || !core_bus::is_view_topic(name) {
+    kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed })
+  }
   last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
 }
 

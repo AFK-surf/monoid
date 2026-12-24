@@ -688,7 +688,7 @@ test "a vault's typed items go as soon as nothing holds them: replaced, refused,
   let snap = core_bus::typed_vault_items_from_base(base_codec::json_obj([("vault", base_codec::json_str("v"))]))
   let head = codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v"))]))
   typed_came(head, core_bus::TypedView::VaultItems(snap), Option::None)
-  parsed_left.v = Some(("left", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(5.0, Option::None)), ("value", head)])), 0))
+  parsed_left.v = Some(("left", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(5.0, Option::None)), ("value", head)])), 0, Option::None))
   typed_prune_sensitive()
   if typed_of(head) is None { panic("left parsed for its frame") }
   serve_end()

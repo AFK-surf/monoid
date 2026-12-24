@@ -91,12 +91,17 @@ fn KeptValues::put(self : KeptValues, key : String, entry : KeptValue) -> Unit {
   if self.order.length() > KEPT_VALUE_MOST { self.remove(self.order[0]) }
 }
 
-/// `remember`, of a view as it was said last.
-pub fn KeptValues::remember_view(self : KeptValues, topic : Topic, said : core_bus::ViewSaid, ag : Int64, vg : Int64) -> String {
-  let value = base_codec::json_arr([])
-  let token = self.token(value)
-  self.put(topic_key(topic), KeptValue::{ topic, token, value, view: Some(said), auth_gen: ag, vault_gen: vg })
-  token
+/// `remember`, of a view as it was said last (its sensitive fields taken out): none where such a view is not kept.
+pub fn KeptValues::remember_view(self : KeptValues, topic : Topic, said : core_bus::ViewSaid, ag : Int64, vg : Int64) -> Option[String] {
+  match core_bus::view_to_keep(said.view) {
+    Some(view) => {
+      let value = base_codec::json_arr([])
+      let token = self.token(value)
+      self.put(topic_key(topic), KeptValue::{ topic, token, value, view: Some(core_bus::ViewSaid::{ ..said, view }), auth_gen: ag, vault_gen: vg })
+      Some(token)
+    }
+    None => None
+  }
 }
 
 /// The view kept of `topic` where it is the one `token` names, under the generations now; released either way.

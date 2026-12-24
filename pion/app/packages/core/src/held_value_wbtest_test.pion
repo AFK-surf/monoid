@@ -169,7 +169,7 @@ test "a workload there, gone and there again" {
 }
 
 ///|
-test "past a boundary neither a subscription, what is kept nor what is in hand holds a workload" {
+test "past a boundary neither a subscription nor what is kept holds a workload" {
   let c = hv_client([])
   hv_took(c, "{\"auth\":{\"conn\":7,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", "auth")
   let gone = c.subscribe("usageWorkload", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
@@ -180,21 +180,18 @@ test "past a boundary neither a subscription, what is kept nor what is in hand h
   c.unsubscribe(gone)
   hv_took(c, "{\"id\":" + gone.id.to_string() + ",\"v\":\"k:1\",\"conn\":7,\"authGen\":1}", "kept")
   if hv_load(s).title != "乙" || c.kept.length() != 1 { panic("held before") }
-  view_came(view_mark(), hv_view("丙", 6, 1L))
   // (another account signed in, or the workspace locked: the generation of what may be read moves)
   hv_took(c, "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", "boundary")
   hv_whole(s, "boundary")
   if s.value is Some(_) || s.held is Some(_) || s.later is Some(_) { panic("the subscription holds it still") }
   if c.kept.length() != 0 { panic("it is kept still") }
-  c.sensitive_let_go()
-  if view_in_hand.v is Some(_) { panic("it is in hand still") }
   // (one said before the boundary, come after it)
   c.receive(gens(hv_text(s, hv_first(hv_view("乙", 6, 2L))))) |> ignore
   if s.value is Some(_) { panic("taken from before the boundary") }
 }
 
 ///|
-test "the struct itself on the bus: the very one, kept, shown again, and none left in hand" {
+test "the struct itself on the bus: the very one, kept, shown again, and none kept beside" {
   let c = hv_client([])
   tw_on()
   hv_took(c, "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", "auth")
@@ -206,14 +203,14 @@ test "the struct itself on the bus: the very one, kept, shown again, and none le
   hv_took(c, sent(s.id, view), "first")
   hv_whole(s, "first")
   let was = match view { core_bus::TypedView::UsageWorkload(v) => v; _ => panic("view") }
-  if !physical_equal(hv_load(s), was) || view_in_hand.v is Some(_) || typed_heads.length() != 0 { panic("not the very struct, or kept beside") }
+  if !physical_equal(hv_load(s), was) || typed_heads.length() != 0 { panic("not the very struct, or kept beside") }
   c.unsubscribe(s)
   // (one more as it is let go of, read later)
   hv_took(c, sent(s.id, hv_view("负载", 84, 6L)), "after")
   hv_took(c, core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: Option::None }), "receipt")
   let again = c.subscribe("usageWorkload")
   hv_whole(again, "again")
-  if again.version != -2 || hv_load(again).buckets.items[83].agent != 6L || view_in_hand.v is Some(_) { panic("kept workload") }
+  if again.version != -2 || hv_load(again).buckets.items[83].agent != 6L { panic("kept workload") }
   // (another core's text for it, its number none this one said: asked whole)
   if !physical_equal(was.buckets.items[83], hv_load(again).buckets.items[83]) && was.buckets.items[83].agent != 5L { panic("the first written over") }
   tw_off()
@@ -249,25 +246,190 @@ test "a view's message is told from any other by its shape alone, its body kept 
 }
 
 ///|
-test "two frames with a struct each, the first let be: the second's subscription takes its own, never the first's" {
-  let (one, two) = (hv_view("一", 3, 1L), hv_view("二", 4, 2L))
-  let (mark_one, mark_two) = (view_mark(), view_mark())
-  let said = fn(v : codec::Json) { collections::ordered_map_from_array([("id", codec::Json::Number(1.0, Option::None)), ("value", v)]) }
-  let title = fn(h : Option[Held]) {
-    match (match h { Some(x) => x.view; Option::None => Option::None }) {
-      Some((_, core_bus::TypedView::UsageWorkload(v))) => v.title
+test "two frames with a struct each, read one after the other: each message its own, whichever is taken first" {
+  let frame = fn(v : core_bus::TypedView) { core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(1L, v), conn: Option::None, auth_gen: Option::None, vault_gen: Option::None } }
+  let title = fn(read : (codec::Json, Int, Option[core_bus::TypedView])) {
+    let (msg, _, came) = read
+    match msg {
+      codec::Json::Object(m) => match Held::whole("usageWorkload", m, came) {
+        Some(h) => match h.view { Some((_, core_bus::TypedView::UsageWorkload(v))) => v.title; _ => "none" }
+        Option::None => "none"
+      }
       _ => "none"
     }
   }
-  // (nobody takes the first: the next frame's stands in its place)
-  view_came(mark_one, one)
-  view_came(mark_two, two)
-  let came = view_taken()
-  if title(Held::whole("usageWorkload", said(mark_two), came)) != "二" { panic("the second message's own") }
-  // (the first's message read late finds a struct of another mark, and has no value rather than the wrong one)
-  if title(Held::whole("usageWorkload", said(mark_one), came)) != "none" { panic("the first message took the second's") }
-  if view_taken() is Some(_) { panic("left in hand") }
-  // (one left by a message nobody took is not the next message's, which came with none)
-  view_came(mark_one, one)
-  if title(Held::whole("usageWorkload", said(mark_two), view_taken())) != "none" { panic("a message without one took what was left") }
+  let one = bus_frame_sized(frame(hv_view("一", 3, 1L)))
+  let two = bus_frame_sized(frame(hv_view("二", 4, 2L)))
+  if title(two) != "二" || title(one) != "一" { panic("not each its own") }
+  // (a mark alone, its struct gone: no value rather than another's)
+  if title((one.0, one.1, Option::None)) != "none" { panic("a mark read as a value") }
+}
+
+///|
+/// A workload on the core's bus left for the frame, read (a call's answer is awaited beside it); then another topic is
+/// let go of, or `told` what it is; then the frame: the struct it came with is still its own.
+fn hv_left(told : Bool, at : String) -> Unit {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("usageWorkload")
+  let sent = fn(id : Int, v : core_bus::TypedView) {
+    core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), v), conn: Some(7L), auth_gen: Some(2), vault_gen: Option::None })
+  }
+  client.echo_waits.set(9001, (s.id, false, false))
+  let mark = sent(s.id, hv_view("负载", 84, 5L))
+  if receive_said(mark, Option::None) || parsed_left.v is Option::None { panic(at + ": not left for the frame") }
+  if told {
+    let other = client.subscribe("usageWorkload", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+    if !receive_said(sent(other.id, hv_view("另一份", 3, 1L)), Option::None) { panic("the other not taken") }
+    if hv_load(other).title != "另一份" { panic("the other's own") }
+  } else {
+    client.unsubscribe(client.subscribe("usage"))
+    typed_prune_sensitive()
+  }
+  receive(mark, Option::None)
+  hv_whole(s, at)
+  if s.value is Option::None { panic(at + ": its value lost") }
+  if hv_load(s).buckets.items[83].agent != 5L || parsed_left.v is Some(_) { panic(at + ": not its own struct") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "a struct whose message waits for the frame is kept with it while another topic is let go of" {
+  hv_left(false, "another let go of")
+}
+
+///|
+test "a struct whose message waits for the frame is kept with it while another topic is told" {
+  hv_left(true, "another told")
+}
+
+///|
+test "a whole workload that cannot be read is asked for again once, noted, and what is shown stays" {
+  let out : Array[String] = []
+  let c = hv_client(out)
+  let s = c.subscribe("usageWorkload")
+  let bad = fn() { "{\"id\":" + s.id.to_string() + ",\"value\":{\"title\":7},\"ver\":3}" }
+  let asked = fn() { collections::arr_filter(out, fn(t) { t.contains("\"subscribe\"") }).length() }
+  let before = asked()
+  let noted = views_unread.v
+  hv_took(c, bad(), "bad")
+  if s.value is Some(_) || asked() != before + 1 || out[out.length() - 1].contains("\"have\"") { panic("the whole asked for again") }
+  // (the core says the same again and again: it is not asked in a loop)
+  hv_took(c, bad(), "bad again")
+  hv_took(c, bad(), "and again")
+  if asked() != before + 1 { panic("asked for in a loop") }
+  if views_unread.v != noted + 3 { panic("not noted") }
+  let one = hv_first(hv_view("负载", 12, 1L))
+  hv_took(c, hv_text(s, one), "good")
+  hv_whole(s, "good")
+  // (one held: it stays, and one that cannot be read after it is asked for once more)
+  hv_took(c, bad(), "bad after")
+  if hv_load(s).buckets.items[11].agent != 1L || asked() != before + 2 { panic("what is shown let go of, or not asked for") }
+  hv_took(c, bad(), "bad after again")
+  if asked() != before + 2 { panic("asked for in a loop after one held") }
+}
+
+///|
+/// A client whose waits are counted: those begun and not ended.
+fn hv_waits(c : Client) -> Array[Int] {
+  let live : Array[Int] = []
+  let next = [0]
+  c.track(fn(_) {
+    next[0] += 1
+    live.push(next[0])
+    next[0]
+  }, fn(t) {
+    match collections::arr_iter(live).find_first(fn(x) { x == t }) {
+      Some(_) => {
+        let rest = collections::arr_filter(live, fn(x) { x != t })
+        live.clear()
+        live.extend(rest)
+      }
+      Option::None => panic("a wait ended twice")
+    }
+  })
+  live
+}
+
+///|
+test "a workload whose text is cut or spoilt: asked for whole once, what is kept and shown as it was, no wait left behind" {
+  let out : Array[String] = []
+  let c = hv_client(out)
+  let live = hv_waits(c)
+  let asked = fn() { collections::arr_filter(out, fn(t) { t.contains("\"subscribe\"") }).length() }
+  let bad = fn(s : Sub, key : String, base : Int64) {
+    "{\"id\":" + s.id.to_string() + ",\"" + key + "\":{\"title\":\"cut,\"ver\":9,\"base\":" + base.to_string() + "}"
+  }
+  // (its first answer)
+  let s = c.subscribe("usageWorkload")
+  c.receive(bad(s, "value", 0L)) |> ignore
+  if asked() != 2 || live.length() != 1 || s.value is Some(_) { panic("first: asked " + asked().to_string() + ", waits " + live.length().to_string()) }
+  c.receive(bad(s, "value", 0L)) |> ignore
+  if asked() != 2 || live.length() != 0 { panic("again: a wait nothing ends") }
+  let one = hv_first(hv_view("负载", 12, 1L))
+  hv_took(c, hv_text(s, one), "good")
+  if hv_load(s).title != "负载" || live.length() != 0 { panic("good") }
+  // (what changed of it, spoilt: what is shown stays till the whole comes)
+  c.receive(bad(s, "change", one.ver)) |> ignore
+  hv_whole(s, "a change spoilt")
+  if hv_load(s).buckets.items[11].agent != 1L || asked() != 3 || live.length() != 1 { panic("a change spoilt") }
+  c.receive(bad(s, "change", one.ver)) |> ignore
+  if asked() != 3 || live.length() != 1 { panic("the whole is on its way") }
+  let two = hv_first(hv_view("负载", 12, 2L))
+  hv_took(c, hv_text(s, two), "whole")
+  if hv_load(s).buckets.items[11].agent != 2L || live.length() != 0 { panic("whole") }
+  // (kept, and its first answer once asked again spoilt: shown as kept still, asked for whole)
+  c.unsubscribe(s)
+  hv_took(c, "{\"id\":" + s.id.to_string() + ",\"v\":\"k:1\"}", "kept")
+  let b = c.subscribe("usageWorkload")
+  let before = asked()
+  c.receive(bad(b, "change", two.ver)) |> ignore
+  hv_whole(b, "kept, a change spoilt")
+  if hv_load(b).buckets.items[11].agent != 2L || b.held is Option::None { panic("what is kept let go of") }
+  if asked() != before + 1 || out[out.length() - 1].contains("\"have\"") || live.length() != 1 { panic("asked for whole") }
+  hv_took(c, hv_text(b, hv_first(hv_view("负载", 12, 3L))), "whole after")
+  if hv_load(b).buckets.items[11].agent != 3L || live.length() != 0 { panic("whole after") }
+}
+
+///|
+test "a spoilt workload with an old generation is no old one: what was said earlier is not kept under the version after it" {
+  let c = hv_client([])
+  hv_took(c, "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", "auth")
+  let said = fn(s : Sub, body : String, gen : Int) { "{\"id\":" + s.id.to_string() + ",\"value\":" + body + ",\"ver\":99,\"conn\":7,\"authGen\":" + gen.to_string() + "}" }
+  let good = core_bus::view_text(hv_view("负载", 3, 1L))
+  let let_go = fn() {
+    let s = c.subscribe("usageWorkload", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+    hv_took(c, said(s, good, 2), "first")
+    c.unsubscribe(s)
+    s
+  }
+  let s = let_go()
+  // (an old one that reads: let be, what it holds kept)
+  if !c.later(said(s, good, 1)) || s.value is Option::None { panic("an old one took its value") }
+  if !c.later(said(s, "{\"title\":\"cut", 1)) { panic("not taken") }
+  if s.value is Some(_) || s.later is Some(_) || s.held is Some(_) { panic("a spoilt one let be as an old one") }
+}
+
+///|
+test "what is kept of a topic made as a struct goes through its own cleaning, one held as JSON through the app's" {
+  let c = hv_client([])
+  let cleaned = [0]
+  c.kept_sanitizer = fn(_, v) {
+    cleaned[0] += 1
+    v
+  }
+  c.kept_clean("profiles", Held::json(codec::Json::Object(collections::ordered_map_new()))) |> ignore
+  if cleaned[0] != 1 { panic("the app's cleaning") }
+  let held = Held::of_view(hv_view("负载", 3, 1L), 4L)
+  match c.kept_clean("usageWorkload", held) {
+    Some(k) => if !(k.view is Some((4L, _))) || k.value != held.value { panic("the machines' load kept as it is") }
+    Option::None => panic("not kept")
+  }
+  // (a view held as its value's JSON is never kept as a struct: nothing says what of it may be)
+  let lines : Array[core_bus::TypedJobLogLine] = []
+  let other = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ head: core_bus::BusJson::Null, lines: lines.take_imm() })
+  if c.kept_clean("jobLog", Held::of_view(other, 1L)) is Some(_) { panic("kept with nothing said of it") }
 }

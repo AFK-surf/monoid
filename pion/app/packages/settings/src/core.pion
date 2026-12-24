@@ -26,7 +26,7 @@ pub struct Read {
 /// equal (a value set again is mostly the one it was).
 pub impl Eq for Read {
   fn equal(a : Read, b : Read) -> Bool {
-    a.version == b.version && a.error == b.error && signals::same_value(a.value, b.value)
+    a.version == b.version && a.error == b.error && signals::same_value(a.value, b.value) && core_bus::same_view(a.view, b.view)
   }
 }
 
