@@ -955,6 +955,7 @@ struct TripleSearchEntry {
   maker_title : String
   ids : Array[String]
   runtimes : Array[String]
+  profiles : Array[String]
 }
 
 fn triple_build_model_index(options : Array[codec::Json]) -> TripleModelIndex {
@@ -997,6 +998,45 @@ struct TripleSearchIndex {
   entries : Array[TripleSearchEntry]
 }
 
+fn triple_search_matches(entry : TripleSearchEntry, tokens : Array[String]) -> Bool {
+  for let mut ti = 0; ti < tokens.length(); ti = ti + 1 {
+    let tok = tokens[ti]
+    let mut hit = entry.name.contains(tok) ||
+    entry.model.contains(tok) ||
+    entry.family.contains(tok) ||
+    entry.maker_id.contains(tok) ||
+    entry.maker_title.contains(tok)
+    if !hit {
+      for let mut ii = 0; ii < entry.ids.length(); ii = ii + 1 {
+        if entry.ids[ii].contains(tok) {
+          hit = true
+          break
+        }
+      }
+    }
+    if !hit {
+      for let mut ri = 0; ri < entry.runtimes.length(); ri = ri + 1 {
+        if entry.runtimes[ri].contains(tok) {
+          hit = true
+          break
+        }
+      }
+    }
+    if !hit {
+      for let mut pi = 0; pi < entry.profiles.length(); pi = pi + 1 {
+        if entry.profiles[pi].contains(tok) {
+          hit = true
+          break
+        }
+      }
+    }
+    if !hit {
+      return false
+    }
+  }
+  true
+}
+
 fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
   // A delta usually replaces one option. Each entry keeps its option, so only reuse it for that exact object.
   let old = match previous {
@@ -1029,6 +1069,12 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
         runtimes_lower.push(utf16::to_lower(settings::runtime_label(s)))
       }
     }
+    let profiles_lower : Array[String] = []
+    for item in settings::items(ov, "profiles") {
+      if item is codec::Json::String(s) {
+        profiles_lower.push(utf16::to_lower(s))
+      }
+    }
     out.push(TripleSearchEntry::{
       option: o,
       name: utf16::to_lower(settings::text(ov, "name")),
@@ -1038,6 +1084,7 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
       maker_title: collections::ordered_map_get_mapkey(maker_titles, raw_maker).unwrap_or(""),
       ids: ids_lower,
       runtimes: runtimes_lower,
+      profiles: profiles_lower,
     })
   }
   TripleSearchIndex::{ makers: kinds, entries: out }
@@ -1162,36 +1209,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
     let out : Array[codec::Json] = []
     for entry in search_index_c.get().entries {
-      let mut all_ok = true
-      for let mut ti = 0; ti < tokens.length(); ti = ti + 1 {
-        let tok = tokens[ti]
-        let mut hit = entry.name.contains(tok) ||
-        entry.model.contains(tok) ||
-        entry.family.contains(tok) ||
-        entry.maker_id.contains(tok) ||
-        entry.maker_title.contains(tok)
-        if !hit {
-          for let mut ii = 0; ii < entry.ids.length(); ii = ii + 1 {
-            if entry.ids[ii].contains(tok) {
-              hit = true
-              break
-            }
-          }
-        }
-        if !hit {
-          for let mut ri = 0; ri < entry.runtimes.length(); ri = ri + 1 {
-            if entry.runtimes[ri].contains(tok) {
-              hit = true
-              break
-            }
-          }
-        }
-        if !hit {
-          all_ok = false
-          break
-        }
-      }
-      if all_ok {
+      if triple_search_matches(entry, tokens) {
         out.push(entry.option)
       }
     }
