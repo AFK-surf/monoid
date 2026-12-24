@@ -65,7 +65,7 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
       Some(x) => Some(x)
       None => cj_string(p, "model")
     }
-    let quota = quota_for(cj_at(p, "quota"), m)
+    let quota = quota_known(quota_for(profile_quota(p), m), c.now)
     if cj_string(quota, "state") == Some("ok") {
       let wins = cj_arr(quota, "windows")
       let marks = views::window_marks_for(wins, lang)
@@ -165,7 +165,7 @@ pub fn chat_agent_overview_parts(
       ("current", base_codec::json_bool(true)),
       ("kind", cj_opt_str(cj_string(cj_at(profile, "access"), "kind"))),
       ("runtime", match runtime { Some(r) => if r != "" { base_codec::json_str(r) } else { base_codec::Json::Null }; None => base_codec::Json::Null }),
-      ("quota", quota_for(match cj_get(profile, "quota") { Some(q) => q; None => base_codec::Json::Null }, m)),
+      ("quota", quota_known(quota_for(profile_quota(profile), m), c.now)),
     ]
     match cj_string(profile, "providerMark") {
       Some(mark) => fields.push(("mark", base_codec::json_str(mark)))

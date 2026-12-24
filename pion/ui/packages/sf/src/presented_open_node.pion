@@ -5,6 +5,8 @@
 /// Whether the one presented as `serial` is open (presented_open_of's), followed: what reads it told again as what is
 /// presented changes (presented_said).
 pub fn presented_open_now(serial : Int) -> Bool {
-  presented_said.v.get() |> ignore
-  presented_open_of(serial)
+  presented_read(fn() {
+    presented_said.v.get() |> ignore
+    presented_open_of(serial)
+  })
 }

@@ -69,7 +69,7 @@ fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
 
 fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, pending : HandoffReply, choice : Option[HandoffChoice], error : String) -> host_http::Reply {
   if let DeferredModelChange(text,by) = pending {
-    let aid = match choice { Some(StayHere(a)) | Some(QueueHere(a)) => a; Some(Declined(why)) => return said(400,why); _ => return said(409,error) }
+    let aid = match choice { Some(StayHere(a)) | Some(QueueHere(a)) => a; Some(Declined(why)) => return said(400,why); _ => return unmoved_refused(error) }
     let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
     return settings_local(w,s,engine,db,owner,key,args,by,true,preferred_account=aid)
   }
@@ -83,8 +83,12 @@ fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
       sched_reply(200,fields)
     }
     (_,Some(Declined(why))) => said(400,why)
-    _ => said(409,error)
+    _ => unmoved_refused(error)
   }
+}
+
+fn unmoved_refused(error : String) -> host_http::Reply {
+  if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { coded(409,error,"station.refused.chat.noAccountThere") } else { said(409,error) }
 }
 
 // The settings parser has already rejected invalid runtime, context and speed values.
