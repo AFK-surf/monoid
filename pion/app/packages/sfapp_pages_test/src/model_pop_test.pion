@@ -2873,22 +2873,80 @@ test "a model panel opened while a pick is on its way shows it, and a refusal gi
   }
 }
 
-/// A new chat's model control whose saves are answered by hand: its saves waiting, each with the model it was asked of.
+/// A new chat's model control whose saves are answered by hand: its saves waiting, each with the model it was asked of,
+/// the last of them shown again as a panel lets go of what it picked (`asked`), as the core does.
 fn picks_by_hand() -> (ui::Tester, sfbase::Source, Array[(String, (Result[codec::Json, codec::Json]) -> Unit)]) {
   let base = sfapp::fixture_app("newchat-model")
   let waits : Array[(String, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    if name == "pick.save" { waits.push((sffixture::new_fix.d_model, done)) } else { (base.call)(name, params, done) }
+    if name == "pick.save" {
+      waits.push((sffixture::new_fix.d_model, done))
+    } else if name == "pick.set" && settings::flag(Some(params), "asked") {
+      let at = pick_named(params)
+      at.set("model", codec::Json::String(waits[waits.length() - 1].0))
+      (base.call)(name, codec::Json::Object(at), done)
+    } else {
+      (base.call)(name, params, done)
+    }
   } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
   t.run_for(ui::move_most_ms)
   (t, src, waits)
 }
 
-test "another model is picked while one is on its way: its control opens, and the newest confirmed is asked after it" {
-  let no = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))])))
-  let yes = Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::True)])))
+fn pick_named(params : codec::Json) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([
+    ("station", codec::Json::String(settings::text(Some(params), "station"))),
+    ("of", codec::Json::String(settings::text(Some(params), "of"))),
+  ])
+}
+
+fn pick_saved(saved : Bool) -> Result[codec::Json, codec::Json] {
+  Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", if saved { codec::Json::True } else { codec::Json::False })])))
+}
+
+fn pick_offline() -> Result[codec::Json, codec::Json] {
+  Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))])))
+}
+
+test "another model is picked while one is on its way: it is under way till the last is answered, which alone is given back" {
   for taken in [true, false] {
+    let (t, src, waits) = picks_by_hand()
+    let press = fn(label : String) { t.click(.Button, label=label); t.run_for(ui::move_most_ms) }
+    let open = fn() {
+      sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+      t.run_for(ui::move_most_ms)
+    }
+    let answer = fn(i : Int, with : Result[codec::Json, codec::Json]) { (waits[i].1)(with); t.run_for(ui::move_most_ms) }
+    let under_way = fn() { sfbase::doing("pick.save/ws1/st1/new") }
+    press("GPT-6 · Medium")
+    press("确认")
+    cl_must(waits.length() == 1 && waits[0].0 == "gpt-6", "the first asked")
+    for label in ["Sonnet 5", "Opus 5.5"] {
+      open()
+      cl_must(t.query(.Dialog).is_some(), "opens while one is on its way")
+      press(label)
+      cl_must(!t.get(.Button, label="确认").disabled, label + " can be confirmed")
+      press("确认")
+      cl_must(t.query(.Dialog).is_none(), label + " confirmed")
+    }
+    let last = sffixture::new_fix.d_model
+    cl_must(last != "gpt-6" && waits.length() == 3 && waits[2].0 == last, "each asked as it was confirmed")
+    // (the core passes over the one between)
+    answer(1, pick_saved(false))
+    cl_must(under_way(), "one passed over ends nothing")
+    answer(0, if taken { pick_saved(true) } else { pick_offline() })
+    cl_must(under_way() && sffixture::new_fix.d_model == last, "nor does the first")
+    answer(2, pick_offline())
+    cl_must(!under_way() && waits.length() == 3, "answered")
+    open()
+    cl_must(sffixture::new_fix.d_model == last, "refused, it is given back")
+    open()
+  }
+}
+
+test "a model picked over one on its way and not confirmed is let go of: the one confirmed stays, given back where refused" {
+  for refused_open in [false, true] {
     let (t, src, waits) = picks_by_hand()
     let press = fn(label : String) { t.click(.Button, label=label); t.run_for(ui::move_most_ms) }
     let open = fn() {
@@ -2897,51 +2955,24 @@ test "another model is picked while one is on its way: its control opens, and th
     }
     press("GPT-6 · Medium")
     press("确认")
-    cl_must(waits.length() == 1 && waits[0].0 == "gpt-6", "the first asked")
-    // Two more confirmed before it is answered: neither asked yet, the last alone is.
-    for label in ["Sonnet 5", "Opus 5.5"] {
-      open()
-      cl_must(t.query(.Dialog).is_some(), "opens while one is on its way")
-      press(label)
-      cl_must(!t.get(.Button, label="确认").disabled, label + " can be confirmed")
-      press("确认")
-      cl_must(t.query(.Dialog).is_none() && waits.length() == 1, label + " waits its turn")
-    }
-    let last = sffixture::new_fix.d_model
-    cl_must(last != "gpt-6", "picked over")
-    (waits[0].1)(if taken { yes } else { no })
-    t.run_for(ui::move_most_ms)
-    cl_must(waits.length() == 2 && waits[1].0 == last && sfbase::doing("pick.save/ws1/st1/new"), "the newest asked once")
-    (waits[1].1)(no)
-    t.run_for(ui::move_most_ms)
-    cl_must(waits.length() == 2 && !sfbase::doing("pick.save/ws1/st1/new"), "answered")
     open()
-    cl_must(sffixture::new_fix.d_model == last, "refused, it is given back")
+    press("Sonnet 5")
+    press("确认")
+    let kept = waits[1].0
+    open()
+    press("Opus 5.5")
+    // (the first answered while the panel holds another)
+    if refused_open { (waits[0].1)(pick_offline()); t.run_for(ui::move_most_ms) }
+    cl_must(sffixture::new_fix.d_model != kept, "another picked")
+    open()
+    cl_must(t.query(.Dialog).is_none() && waits.length() == 2 && sffixture::new_fix.d_model == kept, "closed, what was confirmed shown")
+    if !refused_open { (waits[0].1)(pick_saved(true)) }
+    (waits[1].1)(pick_offline())
+    t.run_for(ui::move_most_ms)
+    open()
+    cl_must(waits.length() == 2 && sffixture::new_fix.d_model == kept, "given back")
     open()
   }
-}
-
-test "a model picked over one on its way and not confirmed is let go of, and the refusal gives neither back" {
-  let (t, src, waits) = picks_by_hand()
-  let open = fn() {
-    sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
-    t.run_for(ui::move_most_ms)
-  }
-  let was = sffixture::new_fix.model
-  t.click(.Button, label="GPT-6 · Medium")
-  t.draw()
-  t.click(.Button, label="确认")
-  t.run_for(ui::move_most_ms)
-  open()
-  t.click(.Button, label="Sonnet 5")
-  t.run_for(ui::move_most_ms)
-  open()
-  cl_must(t.query(.Dialog).is_none() && waits.length() == 1, "closed, nothing asked")
-  (waits[0].1)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))]))))
-  t.run_for(ui::move_most_ms)
-  open()
-  cl_must(waits.length() == 1 && sffixture::new_fix.model == was && sffixture::new_fix.d_model != "gpt-6", "begun over")
-  open()
 }
 
 test "a new chat's model of another station refused is still picked as the panel opens again" {

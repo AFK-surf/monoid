@@ -1002,6 +1002,62 @@ test "instant save restores the original chat model and runtime after an acknowl
   }
 }
 
+test "picks of a chat go to its station one at a time, the newest alone of those waiting, whole; one let go of leaves what was asked" {
+  for taken in [true, false] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    ch_session(core)
+    let of = "\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\""
+    let path = "/sessions/s-1/settings"
+    let shown = fn(id : Int) { ch_text(ch_pick(core, id, ch_st("st1"), "session:s-1"), ["draft", "model"]) }
+    ch_start(core, 1, "pick.save", "{" + of + ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+    let _ = rt.run_ready()
+    ch_start(core, 2, "pick.save", "{" + of + ",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+    ch_start(core, 3, "pick.save", "{" + of + ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\"}")
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 1, "one on its way")
+    ch_must(ch_text(ch_later(core, 2), ["ok", "saved"]) == "false", "the one between passed over")
+    // (another looked at and let go of: what was asked last is shown again)
+    let _ = ch_ok(core, 4, "pick.set", "{" + of + ",\"model\":\"claude-sonnet-5-5\"}")
+    ch_must(shown(5) == "claude-sonnet-5-5", "looked at")
+    let _ = ch_ok(core, 6, "pick.set", "{" + of + ",\"asked\":true}")
+    ch_must(shown(7) == "gpt-6-astra", "back to what was asked")
+    st.answer("POST", path, if taken { 200 } else { 500 }, if taken { "{}" } else { "{\"error\":\"down\"}" })
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 2, "the newest asked after it")
+    let body = st.body_of("POST", path)
+    ch_must(body.contains("\"model\":\"gpt-6-astra\"") && body.contains("\"runtime\":\"codex\"") && body.contains("\"effort\":\"high\""), "said whole, whatever became of the first: " + body)
+    st.answer("POST", path, 500, "{\"error\":\"down\"}")
+    let _ = rt.run_ready()
+    ch_must(ch_s(ch_later(core, 3), "error") != "absent" && shown(8) == "gpt-6-astra", "refused, it stays picked")
+    ch_must(core.choose.turns.keys().length() == 0 && core.choose.saving.keys().length() == 0, "nothing left waiting")
+  }
+}
+
+test "a pick waiting is refused, never sent, where the account changed meanwhile, and the next account waits for nothing" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_session(core)
+  let of = "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\",\"runtime\":\"claude\",\"model\":"
+  let path = "/sessions/s-1/settings"
+  ch_start(core, 1, "pick.save", of + "\"claude-sonnet-5-5\"}")
+  let _ = rt.run_ready()
+  ch_start(core, 2, "pick.save", of + "\"claude-opus-5-5\",\"effort\":\"high\"}")
+  core.account_epoch += 1L
+  core.choose.clear()
+  ch_start(core, 3, "pick.save", of + "\"claude-sonnet-5-5\"}")
+  let _ = rt.run_ready()
+  ch_must(st.count("POST", path) == 2, "the next account's sent at once")
+  st.answer("POST", path, 200, "{}")
+  let _ = rt.run_ready()
+  st.answer("POST", path, 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st.count("POST", path) == 2 && ch_text(ch_later(core, 2), ["error", "code"]) == "auth_stale", "never sent")
+  ch_must(core.choose.turns.keys().length() == 0, "nothing left waiting")
+}
+
 test "instant save uses its own Hub revision until the list catches up and refuses a newer external revision" {
   let overview = mm_overview(",\"autoChats\":{\"enabled\":true,\"canEdit\":true}").replace("\"claude-opus-5-5\"", "\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-4-5\"")
   for control in ["connect:bot", "connect-tier:bot:high"] {

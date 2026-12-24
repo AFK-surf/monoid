@@ -407,7 +407,7 @@ fn choose_gone_said(route : String, said : String) -> base_codec::Json {
 /// The hand-over asked of the chat's station and answered to call `id`: the chat with its new model there, or refused
 /// and left as it was.
 fn ClientCore::choose_go_ask(self : ClientCore, id : Int64, station : String, of_name : String, params : base_codec::Json, name : String, picks : base_codec::Json) -> Unit {
-  self.choose_perform_k("session.handoff", params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  self.choose_in_turn(station, of_name, fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit { self.choose_perform_k("session.handoff", params, k) }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match res {
       Ok(answer) => {
         self.choose_keep_usual(choose_scope_of(station), picks)
@@ -418,7 +418,7 @@ fn ClientCore::choose_go_ask(self : ClientCore, id : Int64, station : String, of
       }
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
-  })
+  }, fn() -> Unit { self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("saved", base_codec::json_bool(false))]), None)) })
 }
 
 /// A station's refusal of what was picked as the person is told it: one with no account to run it says so in its own

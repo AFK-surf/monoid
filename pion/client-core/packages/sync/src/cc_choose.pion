@@ -48,6 +48,11 @@ struct ChooseState {
   saving : Map[String, Int]
   saved_next : Map[String, base_codec::Json]
   drop_after_save : Map[String, Bool]
+  // (what was drafted as the newest save was asked of its station: what a panel picked over it goes back to, `asked`)
+  asked : Map[String, base_codec::Json]
+  /// The controls with a save asked of their station, by account and control (`choose_turn_key`): one at a time, the
+  /// newest asked meanwhile waiting. Kept as the account changes: each is let go of as its station answers.
+  turns : Map[String, ChooseTurn]
   /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
   /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
   /// own was sent at, till the Hub answers it; and the revision the Hub answered it made, till the list is read at it or
@@ -170,6 +175,8 @@ fn ChooseState::new() -> ChooseState {
     saving: Map::new(),
     saved_next: Map::new(),
     drop_after_save: Map::new(),
+    asked: Map::new(),
+    turns: Map::new(),
     hub_rev: Map::new(),
     hub_sent: Map::new(),
     hub_saved: Map::new(),
@@ -231,6 +238,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.saving.clear()
   self.saved_next.clear()
   self.drop_after_save.clear()
+  self.asked.clear()
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
@@ -291,6 +299,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
   maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
   maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
+  maps_drop(choose_keys_where(self.asked, pick_of), fn(k : String) -> Unit { self.asked.remove(k) })
   maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
   maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })
   maps_drop(choose_keys_where(self.hub_saved, pick_of), fn(k : String) -> Unit { self.hub_saved.remove(k) })

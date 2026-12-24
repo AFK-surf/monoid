@@ -16,6 +16,8 @@ import "view"
 pub struct Acting {
   priv moves : sf::LiveMap[String, ChatMoveAsk]
   pub doing : sf::LiveMap[String, Bool]
+  // (how many under one key are not answered yet: it is under way till the last is)
+  priv asked : Map[String, Int]
   pub failed : sf::LiveMap[String, Int]
   pub mut failed_n : Int
 }
@@ -29,6 +31,7 @@ pub struct Acting {
 pub fn acting_reset() -> Unit {
   acting.moves.clear(loc="src/sfbase/act.pion@stillfail")
   acting.doing.clear(loc="src/sfbase/act.pion@stillfail")
+  acting.asked.clear()
   acting.failed.clear(loc="src/sfbase/act.pion@stillfail")
 }
 
@@ -196,6 +199,7 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
     return
   }
   if key != "" {
+    acting.asked.set(key, acting.asked.get(key).unwrap_or(0) + 1)
     acting.doing.put(key, true)
     acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail")
   }
@@ -212,9 +216,11 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   (src.call)(call, params, fn(res) {
     if archive is Some(action) { acted_here_done(action, res is Ok(_)) }
+    let left = acting.asked.get(key).unwrap_or(0) - 1
+    if left > 0 { acting.asked.set(key, left) } else { acting.asked.remove(key) }
     // A late answer from a previous account must not clear the new account's action or tell it the result.
     if current is Some(check) && !check() { return }
-    if key != "" {
+    if key != "" && left <= 0 {
       acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
     if key != "" && res is Err(_) {

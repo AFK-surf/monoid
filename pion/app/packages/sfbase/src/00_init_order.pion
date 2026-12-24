@@ -26,7 +26,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ asked: Map::new(), moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0

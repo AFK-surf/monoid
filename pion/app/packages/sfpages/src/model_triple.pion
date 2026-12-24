@@ -35,10 +35,6 @@ struct Triple {
   open_gens : Map[String, Int]
   // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
   unsaved : Map[String, Bool]
-  // (a pick confirmed while one before it is on its way: asked as that one is answered, the newest alone)
-  next : Map[String, () -> Unit]
-  // (what was on its way let go of: another picked over it and that not confirmed)
-  left : Map[String, Bool]
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
   going : Map[String, Bool]
   mut shown : Int
@@ -120,8 +116,6 @@ fn triple_reset() -> Unit {
   triple.open = ""
   triple.open_gens.clear()
   triple.unsaved.clear()
-  triple.next.clear()
-  triple.left.clear()
   triple.going.clear()
   triple.shown = 0
   triple.accounts_asked = false
@@ -333,23 +327,18 @@ fn pick_save_key(station : String, of : String) -> String {
   "pick.save" + "/" + station + "/" + of
 }
 
-/// Whether nothing can be picked in control `of`: its chat is on its way to another station. A pick merely on its way
-/// holds nobody: another is picked over it and asked after it.
+/// Whether nothing can be picked in control `of`: its chat is on its way to another station, or a connect of the Hub
+/// is being written, which takes one write of a revision. Any other pick on its way holds nobody: another is picked over
+/// it, and the core asks the newest after it.
 fn pick_held(station : String, of : String) -> Bool {
-  sfbase::doing(pick_save_key(station, of)) && triple.going.contains(triple_pick_key(station, of))
+  sfbase::doing(pick_save_key(station, of)) && (triple.going.contains(triple_pick_key(station, of)) || station.ends_with("/hub"))
 }
 
-/// The pick confirmed while the one just answered was on its way, asked now; false where there is none.
-fn pick_next(station : String, of : String) -> Bool {
-  let me = triple_pick_key(station, of)
-  match triple.next.get(me) {
-    Some(ask) => {
-      triple.next.remove(me)
-      ask()
-      true
-    }
-    None => false
-  }
+/// What a panel picked let go of unconfirmed: what is on its way shown again, else what runs.
+fn pick_back(src : sfbase::Source, station : String, of : String) -> Unit {
+  let p = pick_params(station, of)
+  if signals::untracked(fn() { sfbase::doing(pick_save_key(station, of)) }) { p.set("asked", codec::Json::True) } else { p.set("open", codec::Json::False) }
+  (src.call)("pick.set", codec::Json::Object(p), sfbase::answer_unread)
 }
 
 /// Opening, closing and filtering never change the selection.
@@ -416,11 +405,7 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
   let edit = (contents.instant_now)()
   if !edit && pick_held(station, of) { return }
   if pick_move_refused(src, station, of, contents.chat) { on_err(); return }
-  if !edit && sfbase::doing(pick_save_key(station, of)) {
-    // (picked over: what waited to be asked after it is not asked, this one is once it is confirmed)
-    contents.edited.set(true)
-    triple.next.remove(triple_pick_key(station, of))
-  }
+  if sfbase::doing(pick_save_key(station, of)) { contents.edited.set(true) }
 
   let p = pick_params(station, of)
   { let it = collections::ordered_map_iter_lazy(patch); while true { match (it.next)() { Some((k, v)) => {
@@ -491,41 +476,25 @@ fn pick_can_ask(src : sfbase::Source, station : String, of : String, contents : 
   !contents.committed && !pick_held(station, of) && (!sfbase::doing(pick_save_key(station, of)) || contents.edited.untracked()) && !pick_move_refused(src, station, of, contents.chat)
 }
 
-/// What is confirmed in `contents` asked of the station, one at a time: with one on its way, as that is answered. What
-/// is said of an answer is said of the last alone; a refusal is always told (`act`).
+/// What is confirmed in `contents` asked of the core, which sends one at a time and the newest alone of those waiting.
+/// What is said of an answer is said of the last; a refusal is always told (`act`).
 fn pick_ask(src : sfbase::Source, station : String, of : String, contents : TriplePanel, what : String, call : String, params : collections::OrderedMap[String, codec::Json], said : (codec::Json) -> Unit, goes : Bool = false) -> Unit {
   let me = triple_pick_key(station, of)
   let key = pick_save_key(station, of)
-  triple.left.remove(me)
-  let ask = fn() {
-    if goes { triple.going.set(me, true) }
-    sfbase::act(src, what, key, call, codec::Json::Object(params), ok=fn(result) {
-      triple.going.remove(me)
-      triple.left.remove(me)
-      if !pick_next(station, of) { said(result) }
-    }, failed=fn() {
-      triple.going.remove(me)
-      if !pick_next(station, of) { pick_untaken(station, of, contents) }
-    })
-  }
-  if sfbase::doing(key) {
-    triple.next.set(me, fn() {
-      // (its chat may have begun to move since)
-      if pick_move_refused(src, station, of, contents.chat) { pick_untaken(station, of, contents) } else { ask() }
-    })
-  } else {
-    ask()
-  }
+  if goes { triple.going.set(me, true) }
+  sfbase::act(src, what, key, call, codec::Json::Object(params), ok=fn(result) {
+    if goes { triple.going.remove(me) }
+    if !signals::untracked(fn() { sfbase::doing(key) }) { said(result) }
+  }, failed=fn() {
+    if goes { triple.going.remove(me) }
+    if !signals::untracked(fn() { sfbase::doing(key) }) { pick_untaken(station, of, contents) }
+  })
 }
 
 /// The pick confirmed in `contents` was not taken: kept for the next panel opened of it, but where one opened meanwhile
-/// shows it already, or another was picked over it.
+/// shows it already.
 fn pick_untaken(station : String, of : String, contents : TriplePanel) -> Unit {
   let me = triple_pick_key(station, of)
-  if triple.left.contains(me) {
-    triple.left.remove(me)
-    return
-  }
   if triple.open != me || triple_panel_current(station, of, contents) { triple.unsaved.set(me, true) }
 }
 
@@ -712,9 +681,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
         flush_instant_save(src, station, of, contents)
         if contents.saved_once { (contents.on_commit)() }
       } else if contents.edited.untracked() {
-        // (picked over what is on its way and not confirmed: neither is shown again)
-        triple.left.set(me, true)
-        pick_view(src, station, of, contents, "open", true)
+        pick_back(src, station, of)
       }
     }
     gone()
@@ -4412,9 +4379,7 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
     if !ended.v {
       ended.v = true
       if !borrowed.v {
-        let p = pick_params(station, of)
-        p.set("open", codec::Json::False)
-        (src.call)("pick.set", codec::Json::Object(p), fn(_) {})
+        pick_back(src, station, of)
       }
       gone()
     }
