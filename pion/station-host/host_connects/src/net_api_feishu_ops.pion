@@ -92,14 +92,24 @@ fn feishu_files_json(m : station_connects::FeishuInbound) -> String {
   if m.files.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(feishu_files_of(m))) }
 }
 
-/// One message of a history, whoever sent it, this bot too (`surface.ts` `history`), read as one just sent is.
-fn feishu_listed_of_anyone(item : base_codec::Json, bot_open_id : String, app_id : String) -> Option[station_connects::FeishuInbound] {
+/// A message asked of the API (`message_id`), read for what it says as one just sent is. Nothing is routed by it, so one
+/// naming no message or chat of its own is read all the same: a message just sent is dropped without them.
+fn feishu_read_asked(item : base_codec::Json, message_id : String, bot_open_id : String, app_id : String) -> Option[station_connects::FeishuInbound] {
+  let fields : Array[(String, base_codec::Json)] = []
+  match item { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return None }
+  if j_str(item, "message_id") == "" { base_codec::json_obj_set(fields, "message_id", base_codec::json_str(message_id)) }
+  if j_str(item, "chat_id") == "" { base_codec::json_obj_set(fields, "chat_id", base_codec::json_str("unsaid")) }
+  station_connects::feishu_parse_message_for_app(station_connects::feishu_listed_as_event(base_codec::json_obj(fields)), bot_open_id, app_id)
+}
+
+/// One message of a history, whoever sent it, this bot too (`surface.ts` `history`).
+fn feishu_read_asked_of_anyone(item : base_codec::Json, message_id : String, bot_open_id : String, app_id : String) -> Option[station_connects::FeishuInbound] {
   let sid = j_str(base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null()), "id")
   let by = if sid != "" { sid } else if bot_open_id != "" { bot_open_id } else { "app" }
   let fields : Array[(String, base_codec::Json)] = []
   match item { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return None }
   base_codec::json_obj_set(fields, "sender", base_codec::json_obj([("sender_type", base_codec::json_str("user")), ("id", base_codec::json_str(by))]))
-  station_connects::feishu_parse_message_for_app(station_connects::feishu_listed_as_event(base_codec::json_obj(fields)), bot_open_id, app_id)
+  feishu_read_asked(base_codec::json_obj(fields), message_id, bot_open_id, app_id)
 }
 
 fn feishu_is_image_path(path : String) -> Bool {
@@ -1082,8 +1092,7 @@ pub fn feishu_fetch_quoted_message(
     Some(Arr(items)) if items.length() > 0 => items[0]
     _ => return Ok(("", ""))
   }
-  let event = station_connects::feishu_listed_as_event(item)
-  match station_connects::feishu_parse_message_for_app(event, cfg.feishu_bot_open_id, cfg.feishu_app_id) {
+  match feishu_read_asked(item, message_id, cfg.feishu_bot_open_id, cfg.feishu_app_id) {
     Some(m) => Ok((feishu_said(w, data, m), feishu_files_json(m)))
     None => Ok(("", ""))
   }

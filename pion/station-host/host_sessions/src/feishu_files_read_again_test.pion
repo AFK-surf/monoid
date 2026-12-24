@@ -23,6 +23,10 @@ fn frf_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
     let (_, target, _) = fbe_read_req(w, cfd)
     let items = if target.contains("container_id=omt_frf") {
       frf_item("om_both", "post", both) + "," + frf_item("om_alone", "post", alone)
+    } else if target.contains("om_bare") || target.contains("container_id=omt_bare") {
+      // (naming neither its chat nor, where it was asked for by its id, itself)
+      (if target.contains("omt_bare") { "{\"message_id\":\"om_bare\"," } else { "{" }) +
+      "\"msg_type\":\"text\",\"sender\":{\"sender_type\":\"user\",\"id\":\"ou_lin\"},\"body\":{\"content\":\"{\\\"text\\\":\\\"the words\\\"}\"}}"
     } else { frf_item("om_both", "post", both) }
     let resp = if target.contains("/tenant_access_token/") {
       "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
@@ -56,6 +60,8 @@ test "a Feishu rich text read again has its files, and says how many could not b
     spawn(s, fn() { frf_serve(w, lfd, stop) })
     let quoted = host_connects::feishu_fetch_quoted_message(w, dir, "fs-1", "ws-1", "ws-1", "om_both")
     let history = host_connects::feishu_thread_history(w, dir, "fs-1", "ws-1", "ws-1", "omt_frf", "", 10)
+    let bare = host_connects::feishu_fetch_quoted_message(w, dir, "fs-1", "ws-1", "ws-1", "om_bare")
+    let bare_history = host_connects::feishu_thread_history(w, dir, "fs-1", "ws-1", "ws-1", "omt_bare", "", 10)
     stop.store(1)
     let _ = tcp_connect(w, "127.0.0.1", port)
     let (text, files) = match quoted { Ok(v) => v; Err(e) => panic("quoted: " + e) }
@@ -72,6 +78,11 @@ test "a Feishu rich text read again has its files, and says how many could not b
     debug_assert(got.length() == 2, "history: " + got.join(" ; "))
     debug_assert(got[0].starts_with(said + "|") && got[0].contains("feishu:file:om_both:f1"), "history, text and files: " + got[0])
     debug_assert(got[1].starts_with("|") && got[1].contains("feishu:file:om_alone:f2"), "history, files alone: " + got[1])
+    match bare { Ok((text, _)) => debug_assert(text == "the words", "quoted, its chat unsaid: " + text); Err(e) => panic("bare: " + e) }
+    match bare_history {
+      Ok(base_codec::Json::Arr(msgs)) => debug_assert(msgs.length() == 1 && field(msgs[0], "text") == "the words", "history, its chat unsaid")
+      _ => panic("bare history")
+    }
   })
   match before {
     Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
