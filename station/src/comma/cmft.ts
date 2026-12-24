@@ -1575,7 +1575,7 @@ export class CmftConnectRuntime {
       next.splice(0, next.length - CMFT_STAGED_MAX);
       this.stagedOverflow.add(chatKey);
       const turn = this.activeTurns.get(chatKey);
-      if (turn && turn.ordinaryRouter && !turn.adopted) turn.overflowed = true;
+      if (turn && turn.ordinaryRouter) turn.overflowed = true;
     }
     this.stagedFrames.set(chatKey, next);
   }
@@ -1607,16 +1607,74 @@ export class CmftConnectRuntime {
     }
   }
 
+  private isInboundFrame(chatKey: string, frameId: string): boolean {
+    if (!this.hasTables()) return true;
+    try {
+      return this.deps.store.db.prepare("SELECT 1 FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1").get(frameId, chatKey) !== undefined;
+    } catch {
+      return true;
+    }
+  }
+
+  private hasOtherTurnSourceId(sessionKey: string, turn: ActiveTurn, frameId: string, targetId: string): boolean {
+    if (!this.hasTables()) return true;
+    const db = this.deps.store.db;
+    const page = db.prepare(
+      `SELECT ci.id AS cid, ci.metadata_json, d.delivered_at, d.rowid AS rid
+       FROM deliveries d
+       JOIN entries e ON e.thread = d.thread AND e.n = d.n
+       JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+       WHERE d.session = ?1
+         AND d.delivered_at IS NOT NULL
+         AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
+       ORDER BY d.delivered_at ASC, d.rowid ASC
+       LIMIT ${CMFT_META_PAGE}`,
+    );
+    let at = turn.batchAfterDeliveredAt;
+    let rid = turn.batchAfterRowid;
+    try {
+      for (;;) {
+        const got = page.all(sessionKey, at, rid) as { cid: string; metadata_json: string; delivered_at: number; rid: number }[];
+        for (const r of got) {
+          if (r.cid === frameId) continue;
+          const parsed = JSON.parse(r.metadata_json);
+          const sid = isPlainObject(parsed) && typeof parsed.source_message_id === "string" ? parsed.source_message_id.trim() : "";
+          if (sid === targetId) return true;
+        }
+        if (got.length < CMFT_META_PAGE) break;
+        at = got[got.length - 1]!.delivered_at;
+        rid = got[got.length - 1]!.rid;
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
   /// Promotes staged frames into the live turn ONLY after initial prompt succeeds or `steer` returns true.
   confirmTurnFrames(chatKey: string, turnId: string, frameIds: readonly string[]): void {
     const turn = this.activeTurns.get(chatKey);
     const list = this.stagedFrames.get(chatKey);
-    if (!chatKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX) || turnId === "" || !turn || !turn.ordinaryRouter || turn.adopted || turn.turnId === "" || turn.turnId !== turnId || !list?.length) {
+    if (!chatKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX) || turnId === "" || !turn || !turn.ordinaryRouter || turn.turnId === "" || turn.turnId !== turnId || frameIds.length === 0) {
+      return;
+    }
+    if (!list?.length) {
+      if (turn.adopted) {
+        for (const id of frameIds) {
+          if (this.isInboundFrame(chatKey, id)) {
+            turn.overflowed = true;
+            return;
+          }
+        }
+      }
       return;
     }
     for (const id of frameIds) {
       const idx = list.findIndex((f) => f.frameId === id);
-      if (idx < 0) continue;
+      if (idx < 0) {
+        if (turn.adopted && this.isInboundFrame(chatKey, id)) turn.overflowed = true;
+        continue;
+      }
       const frame = list.splice(idx, 1)[0]!;
       this.applyConfirmedFrame(turn, frame);
       if (turn.confirmedLog.length < CMFT_TURN_FRAMES_MAX) turn.confirmedLog.push(frame);
@@ -1631,7 +1689,7 @@ export class CmftConnectRuntime {
 
   /// Reconciles confirmed frames rolled back to `delivered_at IS NULL` in SQLite (including `actor_store.pion` direct writes).
   private reconcileUndelivered(chatKey: string, turn: ActiveTurn): void {
-    if (!turn.ordinaryRouter || turn.adopted || (turn.confirmedLog.length === 0 && turn.lastConfirmed === null)) return;
+    if (!turn.ordinaryRouter || (turn.confirmedLog.length === 0 && turn.lastConfirmed === null)) return;
     const db = this.deps.store.db;
     const pendingRows = db
       .prepare(CMFT_PENDING_DELIVERIES_SQL)
@@ -1729,28 +1787,33 @@ export class CmftConnectRuntime {
   ): { meta: Record<string, unknown> | null; headersOverride?: Record<string, string> } | { error: string } {
     const useLiveTokens = srvName === "cft" && entry.type === "http" && this.isSessionOrdinaryRouter(sessionKey);
     const turn = this.activeTurns.get(sessionKey);
-    if (useLiveTokens && turn && turn.ordinaryRouter && !turn.adopted) this.reconcileUndelivered(sessionKey, turn);
+    if (useLiveTokens && turn && turn.ordinaryRouter) this.reconcileUndelivered(sessionKey, turn);
     const meta = this.buildCallMeta(sessionKey, useLiveTokens);
     if (!useLiveTokens) return { meta };
     const classified = classifyTaskCreateCall(origName, args);
     if (classified !== null) {
       if (classified.sourceId !== null) {
         const targetId = classified.sourceId;
-        if (!turn || !turn.ordinaryRouter || turn.adopted || turn.overflowed || turn.idCounts.get(targetId) !== 1) {
-          return { error: `task_source_invalid: no unique active-turn credentials for source_message_id ${targetId}` };
+        if (!turn || !turn.ordinaryRouter || turn.overflowed || turn.idCounts.get(targetId) !== 1) {
+          const why = turn?.adopted ? " (or arrived before a station handover; wait for the next turn or ask for a follow-up)" : "";
+          return { error: `task_source_invalid: no unique active-turn credentials for source_message_id ${targetId}${why}` };
         }
         const matched = turn.first50Tokens.get(targetId);
         if (!matched || matched.cftUrl !== entry.url || !matched.cftHeaders || Object.keys(matched.cftHeaders).length === 0) {
           return { error: `task_source_invalid: source_message_id ${targetId} has no matching HTTP credentials` };
         }
+        if (turn.adopted && this.hasOtherTurnSourceId(sessionKey, turn, matched.frameId, targetId)) {
+          return { error: `task_source_invalid: source_message_id ${targetId} is ambiguous across handover or could not be verified` };
+        }
         return { meta, headersOverride: { ...matched.cftHeaders } };
       }
-      if (!turn || !turn.ordinaryRouter || turn.adopted || turn.overflowed || !turn.lastConfirmed || turn.lastConfirmed.cftUrl !== entry.url || !turn.lastConfirmed.cftHeaders || Object.keys(turn.lastConfirmed.cftHeaders).length === 0) {
-        return { error: "task_source_invalid: no active-turn last-confirmed HTTP credentials for unnamed task.create" };
+      if (!turn || !turn.ordinaryRouter || turn.overflowed || !turn.lastConfirmed || turn.lastConfirmed.cftUrl !== entry.url || !turn.lastConfirmed.cftHeaders || Object.keys(turn.lastConfirmed.cftHeaders).length === 0) {
+        const why = turn?.adopted && !turn.lastConfirmed ? " (turn was adopted across a station handover; wait for a new message or the next turn)" : "";
+        return { error: `task_source_invalid: no active-turn last-confirmed HTTP credentials for unnamed task.create${why}` };
       }
       return { meta, headersOverride: { ...turn.lastConfirmed.cftHeaders } };
     }
-    if (turn && turn.ordinaryRouter && !turn.adopted && turn.lastConfirmed && turn.lastConfirmed.cftUrl === entry.url && turn.lastConfirmed.cftHeaders && Object.keys(turn.lastConfirmed.cftHeaders).length > 0) {
+    if (turn && turn.ordinaryRouter && turn.lastConfirmed && turn.lastConfirmed.cftUrl === entry.url && turn.lastConfirmed.cftHeaders && Object.keys(turn.lastConfirmed.cftHeaders).length > 0) {
       return { meta, headersOverride: { ...turn.lastConfirmed.cftHeaders } };
     }
     return { meta, headersOverride: { ...entry.headers } };
@@ -1763,7 +1826,7 @@ export class CmftConnectRuntime {
     const turn = this.activeTurns.get(sessionKey);
     // Live non-adopted ordinary-router `cft` HTTP turns read strictly from `first50Ids` / `idsTruncated` / `lastConfirmed`.
     if (useLiveTokens) {
-      if (turn && turn.ordinaryRouter && !turn.adopted) {
+      if (turn && turn.ordinaryRouter && (!turn.adopted || turn.lastConfirmed !== null || turn.overflowed)) {
         return turn.lastConfirmed
           ? buildChannelMcpMeta(threadKey, turn.lastConfirmed.metadata, turn.first50Ids, turn.idsTruncated || turn.overflowed)
           : buildChannelMcpMeta(threadKey, {}, [], turn.idsTruncated || turn.overflowed);
@@ -1867,7 +1930,7 @@ export class CmftConnectRuntime {
       if (existing && existing.type === srv.config.type && existing.url === srv.config.url && existing.client && !existing.failed) {
         // Never overwrite an active ordinary-router turn's `cft` HTTP default headers before confirmation.
         const active = this.activeTurns.get(chatKey);
-        if (!(srv.name === "cft" && srv.config.type === "http" && active?.ordinaryRouter === true && !active.adopted)) {
+        if (!(srv.name === "cft" && srv.config.type === "http" && active?.ordinaryRouter === true)) {
           existing.headers = { ...srv.headers };
           existing.client.updateHeaders?.(existing.headers);
         }
@@ -3036,7 +3099,7 @@ export class CmftConnectRuntime {
       lastConfirmed: null,
       confirmedLog: [],
       confirmedLogTruncated: false,
-      overflowed: ordinaryRouter && !adopted && this.stagedOverflow.has(row.key),
+      overflowed: ordinaryRouter && this.stagedOverflow.has(row.key),
       mcpToolCalls: 0,
       preview: "",
       lastDraftSentMs: 0,
@@ -3099,7 +3162,7 @@ export class CmftConnectRuntime {
   private onTurnEnded(row: SessionRow): void {
     const turn = this.activeTurns.get(row.key);
     if (!turn) return;
-    if (turn.ordinaryRouter && !turn.adopted && (turn.confirmedLog.length > 0 || turn.lastConfirmed !== null)) {
+    if (turn.ordinaryRouter && (turn.confirmedLog.length > 0 || turn.lastConfirmed !== null)) {
       const frames =
         turn.lastConfirmed && !turn.confirmedLog.includes(turn.lastConfirmed)
           ? [...turn.confirmedLog, turn.lastConfirmed]

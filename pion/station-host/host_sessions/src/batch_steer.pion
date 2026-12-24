@@ -45,7 +45,7 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
       Ok(v) => v
       Err(e) => { failure = Some(e); break }
     }
-    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries)
+    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries, db=Some(db))
     match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     committed += 1
   }

@@ -1307,3 +1307,110 @@ test("group 7: R3 reverse-order rollback, >512 truncated rollback fail-closed, s
     }
   }
 });
+
+test("group 8: adopted turn promotes post-handover frames, blocks pre-handover/dup/unstaged CMFT, keeps staged clean", async () => {
+  let clockMs = 1_700_003_000_000;
+  const h = setupHarness({ frozenNow: () => clockMs });
+  try {
+    await h.dispatch("adp-pre", "src-adp-pre", "tok-adp-pre");
+    h.startTurn("turn-adp-1");
+    const rowPre = h.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='adp-pre'")
+      .get(h.chatKey) as { thread: number; n: number };
+    h.store.markDelivered(h.chatKey, [{ thread: rowPre.thread, n: rowPre.n, apart: false }]);
+    await h.rt.close();
+
+    const clients: RecordingMcpClient[] = [];
+    const rt2 = new CmftConnectRuntime({
+      store: h.store,
+      hub: {
+        config: () => ({
+          dataDir: h.dir,
+          profiles: [{ id: "p1", enabled: true, runtimes: ["claude"], models: [], named: [] }],
+        }),
+        workspaces: () => ["ws-1"],
+        projectsOn: () => false,
+        accounts: { pick: (fits: Json[]) => fits[0]! },
+        deliver: () => {},
+        notifySessionChanged: async () => {},
+        unarchiveSession: (key: string) => h.store.setArchived(key, false, "auto"),
+        live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+      } as Json,
+      dataDir: h.dir,
+      sendNotification: () => true,
+      makeClient: (name, cfg) => {
+        const c = new RecordingMcpClient(name, cfg.url, cfg.headers ?? {});
+        clients.push(c);
+        return c;
+      },
+    });
+    const callOnRt2 = (name: string, args: Record<string, unknown>) => {
+      const tool = rt2.sessionToolsFor(h.chatKey).tools.find((x) => x.description === `[cft] orig:${name}`)!;
+      return tool.content!(h.chatKey, args);
+    };
+    const dispatchAndDeliverOnRt2 = async (frameId: string, srcId: string, bearer: string) => {
+      await rt2.dispatch("comma-tt", "https://comma.example", "ws-1", {
+        id: frameId,
+        thread_key: "cmft:router:proj-tt",
+        outbound_mode: "mcp_only",
+        metadata: { project_id: "proj-tt", agent_id: "agent-tt", cft_session_id: "cft-tt", role: "router", source_message_id: srcId, sender_email: "alice@example.com" },
+        text: frameId,
+        session_mcp: { cft: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: `Bearer ${bearer}` } } },
+      });
+    };
+    const markFrameDelivered = (frameId: string) => {
+      const r = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts=?2")
+        .get(h.chatKey, frameId) as { thread: number; n: number };
+      h.store.markDelivered(h.chatKey, [{ thread: r.thread, n: r.n, apart: false }]);
+    };
+
+    rt2.start();
+    await rt2.syncSessionServers(h.chatKey, [
+      { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-adp-pre" } }, headers: { Authorization: "Bearer tok-adp-pre" } },
+    ]);
+
+    // Pre-handover frame & unnamed still fail closed before any post-handover frame is confirmed.
+    assert.equal((await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-pre" })).isError, true);
+    assert.equal((await callOnRt2("im_api.internal.task.create", {})).isError, true);
+    assert.equal(clients[0]!.calls.length, 0);
+
+    // Post-handover frame arrives -> mount holds headers until confirmed.
+    clockMs += 1000;
+    await dispatchAndDeliverOnRt2("adp-post", "src-adp-post", "tok-adp-post");
+    assert.equal(clients[0]!.headers.Authorization, "Bearer tok-adp-pre");
+    markFrameDelivered("adp-post");
+    rt2.confirmTurnFrames(h.chatKey, "turn-adp-1", ["adp-post"]);
+
+    // Post-handover explicit & unnamed succeed; pre-handover stays refused; _meta shows only post-handover id.
+    const okPost = await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-post" });
+    assert.notEqual(okPost.isError, true);
+    assert.equal(clients[0]!.calls.at(-1)!.auth, "Bearer tok-adp-post");
+    assert.deepEqual(clients[0]!.calls.at(-1)!.meta?.source_message_ids, ["src-adp-post"]);
+
+    const okUnnamed = await callOnRt2("im_api.internal.task.create", {});
+    assert.notEqual(okUnnamed.isError, true);
+    assert.equal(clients[0]!.calls.at(-1)!.auth, "Bearer tok-adp-post");
+    assert.equal((await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-pre" })).isError, true);
+
+    // Non-CMFT frame does not latch overflowed.
+    rt2.confirmTurnFrames(h.chatKey, "turn-adp-1", ["ui-non-cmft"]);
+    const stillOk = await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-post" });
+    assert.notEqual(stillOk.isError, true);
+
+    // Cross-handover duplicate source_message_id (reusing src-adp-pre) fails closed.
+    clockMs += 500;
+    await dispatchAndDeliverOnRt2("adp-post-dup", "src-adp-pre", "tok-adp-dup");
+    markFrameDelivered("adp-post-dup");
+    rt2.confirmTurnFrames(h.chatKey, "turn-adp-1", ["adp-post-dup"]);
+    assert.equal((await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-pre" })).isError, true);
+
+    // Unstaged pre-handover CMFT frame delivered after adoption latches overflowed and fails closed.
+    rt2.confirmTurnFrames(h.chatKey, "turn-adp-1", ["adp-pre"]);
+    assert.equal((await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-post" })).isError, true);
+    assert.equal((await callOnRt2("im_api.internal.task.create", {})).isError, true);
+    await rt2.close();
+  } finally {
+    await h.cleanup();
+  }
+});

@@ -227,7 +227,7 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
     runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
     first50_ids: [], ids_truncated: false, id_counts: Map::new(), first50_tokens: Map::new(), last_confirmed: None,
-    overflowed: ordinary_router && !adopted && state.staged_overflow.contains(key),
+    overflowed: ordinary_router && state.staged_overflow.contains(key),
     tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
     heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
   }
@@ -249,17 +249,56 @@ fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String
 
 /// Reattaches CMFT turn tracking (`cmft.draft`, `cmft.usage`, `_meta.source_message_ids`) for a turn adopted
 /// across a hot handover without emitting a blank initial `working` draft that would clobber live preview text.
-fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64) -> Unit {
+fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64, turn_id~ : String = "") -> Unit {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return }
   if owner.cmft.turns.contains(key) { return }
   match cmft_prepare_turn(db, owner.cmft, key) {
-    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, adopted=true)
+    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, turn_id=turn_id, adopted=true)
     _ => ()
   }
 }
 
-fn cmft_adopt_running_turn(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Unit {
-  cmft_adopt_running_turn_at(db, owner, key, row, owner.wall_ms(w), owner.mono_ms())
+fn cmft_adopt_running_turn(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], turn_id~ : String = "") -> Unit {
+  cmft_adopt_running_turn_at(db, owner, key, row, owner.wall_ms(w), owner.mono_ms(), turn_id=turn_id)
+}
+
+/// Checks whether an unstaged delivery in an adopted ordinary-router turn came from `cloud_channel_inbound`.
+/// Fails closed (returns `true`) on malformed identifiers or SQLite errors.
+fn cmft_delivery_is_inbound(db : sql_db::Db, key : String, item : InputMark) -> Bool {
+  if item.letter { return false }
+  let th = match item.thread { Num(d, _) => d.to_int64(); _ => return true }
+  let nn = match item.n { Num(d, _) => d.to_int64(); _ => return true }
+  match db.first("SELECT 1 FROM entries e JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = ?1 WHERE e.thread = ?2 AND e.n = ?3 LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(th), sql_db::int64_to_json(nn)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
+/// Fails closed (returns `true`) if any other delivered CMFT frame in this turn window shares `target_id`,
+/// has unreadable `metadata_json`, or if SQLite cannot be read.
+fn cmft_has_other_turn_source_id(db : sql_db::Db, key : String, t : CmftTurn, frame_id : String, target_id : String) -> Bool {
+  let k = base_codec::json_str(key)
+  let join = "SELECT ci.id AS cid, ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL"
+  let mut at = t.after_at
+  let mut rid = t.after_rowid
+  while true {
+    let page = match db.all(join + " AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) ORDER BY d.delivered_at ASC, d.rowid ASC LIMIT " + CMFT_META_PAGE.to_string(), [k, sql_db::int64_to_json(at), sql_db::int64_to_json(rid)]) {
+      Ok(p) => p
+      Err(_) => return true
+    }
+    for r in page {
+      if text_column(r, "cid") == frame_id { continue }
+      match base_codec::json_parse(text_column(r, "metadata_json")) {
+        Ok(m) => if field(m, "source_message_id").trim() == target_id { return true }
+        Err(_) => return true
+      }
+    }
+    if page.length() < CMFT_META_PAGE { break }
+    at = row_int(page[page.length() - 1], "delivered_at")
+    rid = row_int(page[page.length() - 1], "rid")
+  }
+  false
 }
 
 /// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).

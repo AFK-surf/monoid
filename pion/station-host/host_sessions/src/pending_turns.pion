@@ -427,7 +427,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
     Some(pending) => {
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       run.pending = None
-      owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries)
+      owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db))
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }
     None => ()
