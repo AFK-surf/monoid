@@ -200,6 +200,7 @@ fn StationEvents::apply_sse_session_removed(
               _ => ()
             }
             if kept_sessions.length() == 0 {
+              self.handoff.threads_gone.push(tid)
               if forget_revision(b, self.station, tid, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
               match store::thread_run(b, self.station, tid, "removed", "DELETE FROM thread WHERE station = ? AND id = ?", params=[
                 base_codec::json_str(self.station),
@@ -337,6 +338,7 @@ fn StationEvents::apply_sse_thread_removed(
   changed_chats : Array[String],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
+  self.handoff.threads_gone.push(id)
   if forget_revision(b, self.station, id, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match store::thread_run(b, self.station, id, "removed", "DELETE FROM thread WHERE station = ? AND id = ?", params=[
     base_codec::json_str(self.station),
