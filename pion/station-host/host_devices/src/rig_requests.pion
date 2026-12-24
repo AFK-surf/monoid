@@ -742,7 +742,10 @@ fn handle_decide_via_rig_reqs(
     }
     None => None
   }
-  let before = rig_reqs.reqs.get(dec.request_id)
+  let before = match rig_reqs.reqs.get(dec.request_id) {
+    Some(r) => Some(station_rig::RigRequest::{ ..r, status: r.status })
+    None => None
+  }
   let _ = rig_reqs.persist_err.remove(dec.request_id)
   match rig_reqs.reqs.decide(owner, dec.request_id, dec.workspace, signed_f, chain_f) {
     Some(why) => { let _ = reply.send(Err(why)); return }
