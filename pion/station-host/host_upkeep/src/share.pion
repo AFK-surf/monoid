@@ -237,6 +237,8 @@ struct Sharing {
   mut pool_retry_at : Int64
   // Account pool consumer state (share_pool_consumer.pion).
   pool_c : PoolConsumer
+  // Lazy single-actor read-only handle to `<data>/stillfail.db` for `profile_status` reads (share_status.pion).
+  mut status_db : Option[StatusDb]
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",station_name:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
@@ -291,7 +293,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let ready : Channel[Bool] = Channel::new(1)
   spawn(s,fn() -> Unit {
     let (loaded_pool, pool_err) = load_pool_checked(Some(w),data)
-    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:loaded_pool,pool_read_error:pool_err,pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:loaded_pool,pool_read_error:pool_err,pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None}
     match sharing.pool_read_error {
       Some(reason) => sh_log(Some(w), "share: pool.json is corrupted; failing closed on pool egress until valid pool config is pushed: " + reason)
       None => ()
@@ -462,6 +464,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     }
   }
   self.slots.ask_reach_seq.clear()
+  self.close_status_db()
 }
 
 fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
@@ -596,7 +599,7 @@ fn Sharing::sync_hosted(self : Sharing, w : Option[World]) -> Map[String,base_co
     let pid = jstr(own[id], "id")
     if pid != "" && !profiles.contains(pid) { profiles.push(pid) }
   }
-  let model_hashes = hosted_models_hashes(self.data, profiles)
+  let model_hashes = self.hosted_models_hashes(profiles)
   let mut dirty = false
   // (what it was, put back where what it is now is not written: nothing unwritten is told nor taken as written)
   let was : Map[String,String] = Map::new()
