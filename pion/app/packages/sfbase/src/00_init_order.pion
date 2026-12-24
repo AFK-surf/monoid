@@ -13431,7 +13431,7 @@ let en_packed : String =
 "R2 / S3 storage\u{1e}" +
 "Backup to your own storage bucket can be set up only in the home workspace for now.\u{1e}" +
 "Key {fp}\u{1e}" +
-"{n} archived chats from other workspaces are only stored here and are being moved back. Until then, you cannot remove this target or change its key, bucket, or prefix.\u{1f}{n} archived chat from another workspace is only stored here and is being moved back. Until then, you cannot remove this target or change its key, bucket, or prefix.\u{1e}" +
+"{n} archived chats from other workspaces are only stored here and are being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1f}{n} archived chat from another workspace is only stored here and is being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1e}" +
 "{n} archived chats still to move back from the previous bucket\u{1f}{n} archived chat still to move back from the previous bucket\u{1e}" +
 "Not enough disk space: {size} more needed. The remaining {n} archived chats will move back once there is room.\u{1f}Not enough disk space: {size} more needed. {n} archived chat will move back once there is room.\u{1e}" +
 "Moving archived chats back\u{1e}" +
@@ -19017,7 +19017,7 @@ let ja_packed : String =
 "R2 / S3 ストレージ\u{1e}" +
 "自分のストレージバケットへのバックアップは、現在ホームワークスペースでのみ設定できます。\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
-"他のワークスペースのアーカイブ済みチャット {n} 件がここにだけ残っており、取り戻しています。終わるまで、この保存先の削除や、キー、バケット、プレフィックスの変更はできません。\u{1e}" +
+"他のワークスペースのアーカイブ済みチャット {n} 件がここにだけ残っており、取り戻しています。終わるまで、この保存先の削除や、暗号化キー、バケット、プレフィックスの変更はできません。\u{1e}" +
 "元のバケットからこの Station に戻すアーカイブ済みチャットが、あと {n} 件あります\u{1e}" +
 "ディスクの空きが {size} 足りません。空きができると、残り {n} 件のアーカイブ済みチャットの取り戻しを再開します。\u{1e}" +
 "アーカイブ済みチャットを取り戻しています\u{1e}" +
@@ -24603,7 +24603,7 @@ let ko_packed : String =
 "R2 / S3 오브젝트 스토리지\u{1e}" +
 "내 스토리지 버킷으로의 백업은 현재 홈 워크스페이스에서만 설정할 수 있습니다.\u{1e}" +
 "키 지문 {fp}\u{1e}" +
-"다른 워크스페이스의 보관된 채팅 {n}개가 여기에만 있어 가져오는 중입니다. 끝날 때까지 이 대상을 삭제하거나 키, 버킷, 접두사를 바꿀 수 없습니다.\u{1e}" +
+"다른 워크스페이스의 보관된 채팅 {n}개가 여기에만 있어 가져오는 중입니다. 끝날 때까지 이 대상을 삭제하거나 암호화 키, 버킷, 접두사를 바꿀 수 없습니다.\u{1e}" +
 "이전 버킷에서 이 Station으로 가져올 보관된 채팅이 {n}개 남았습니다\u{1e}" +
 "디스크 공간이 {size} 부족합니다. 공간을 확보하면 남은 보관된 채팅 {n}개를 이어서 가져옵니다.\u{1e}" +
 "보관된 채팅을 가져오는 중\u{1e}" +
@@ -30189,7 +30189,7 @@ let zh_packed : String =
 "R2 / S3 对象存储\u{1e}" +
 "备份到自己的存储桶，目前只能在主工作区里设置。\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
-"其他工作区还有 {n} 个归档对话只存在这里，正在取回。取回完之前，不能删除它，也不能改密钥、桶名或前缀。\u{1e}" +
+"其他工作区还有 {n} 个归档对话只存在这里，正在取回。取回完之前，不能删除它，也不能改加密密钥、桶名或前缀。\u{1e}" +
 "还有 {n} 个归档对话要从原来的存储桶取回本机\u{1e}" +
 "磁盘空间不够，还差 {size}。腾出空间后会接着取回剩下的 {n} 个归档对话。\u{1e}" +
 "正在取回归档对话\u{1e}" +
@@ -35775,7 +35775,7 @@ let zh_tw_packed : String =
 "R2 / S3 物件儲存\u{1e}" +
 "備份到自己的儲存桶，目前只能在主工作區裡設定。\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
-"其他工作區還有 {n} 個封存對話只存在這裡，正在取回。取回完之前，不能刪除它，也不能改金鑰、儲存貯體名稱或前綴。\u{1e}" +
+"其他工作區還有 {n} 個封存對話只存在這裡，正在取回。取回完之前，不能刪除它，也不能改加密金鑰、儲存貯體名稱或前綴。\u{1e}" +
 "還有 {n} 個封存對話要從原來的儲存貯體取回本機\u{1e}" +
 "磁碟空間不足，還差 {size}。騰出空間後會繼續取回剩下的 {n} 個封存對話。\u{1e}" +
 "正在取回封存對話\u{1e}" +
