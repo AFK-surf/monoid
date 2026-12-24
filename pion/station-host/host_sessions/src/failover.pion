@@ -280,7 +280,10 @@ fn select_profile_with_config(
   pending_active~ : Option[Map[String, Int]] = None,
   // (the profiles' last checks a caller read for this one judgment, reused across its picks; none: read here)
   snap~ : Option[ProfileStatusSnapshot] = None,
+  // (accounts the chat's automatic retry was refused by already; none given: those of session `exclude_key`)
+  refused~ : Array[RefusedAccount] = [],
 ) -> Result[station_drivers::Profile, String] {
+  let refused = if refused.length() > 0 { refused } else { refused_for(owner, exclude_key, now_ms) }
   let eff_speed = if speed.trim() != "" { speed.trim() } else if require_ultrafast { "ultrafast" } else { "" }
   let need_uf = require_ultrafast || eff_speed == "ultrafast"
   if need_uf && runtime != "codex" { return Err("no profile to run on") }
@@ -344,6 +347,7 @@ fn select_profile_with_config(
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
     if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
+    if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
     Some(prof_raw)
   }
   let mut serving_strict = false
@@ -561,10 +565,10 @@ fn speed_allows_runtime(runtime : String, speed : String, require_ultrafast : Bo
   !(require_ultrafast || speed == "ultrafast") || runtime == "codex"
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false, refused~ : Array[RefusedAccount] = []) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~, speed~, require_ultrafast~)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~, speed~, require_ultrafast~, refused~)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None, speed~ : String = "", require_ultrafast~ : Bool = false) -> Result[station_drivers::Profile, String] {
@@ -588,10 +592,11 @@ fn select_profile_across_with_config(
   exclude_key~ : String = "", moving~ : Bool = false,
   snap~ : Option[ProfileStatusSnapshot] = None,
   speed~ : String = "", require_ultrafast~ : Bool = false,
+  refused~ : Array[RefusedAccount] = [],
 ) -> Result[(String, station_drivers::Profile), String] {
   // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -606,7 +611,7 @@ fn select_profile_across_with_config(
         for other_rt in rts {
           if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -804,7 +809,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=text_column(row, "speed")) {
+  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p.id
     Err(_) => return None
   }

@@ -2442,6 +2442,7 @@ fn actor_handle_ended_with(
       ("", 0L, "")
     }
     owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
+    refused_over(owner, key)
   } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()

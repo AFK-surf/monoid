@@ -109,7 +109,7 @@ fn csh_chat_make_job(
     origin_link: "https://still.fail/o/ws-1/station-a/" + key, origin_message_count: msg_count, agent_led: false,
     station_scope_json: "{\"autoStation\":true}",
     candidates: ImmArray::from_array(cands), now_ms, stop: host_runtime::CancelToken::new(),
-    plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, resume_unanswered: false,
+    plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", resume_unanswered: false,
   }
 }
 
