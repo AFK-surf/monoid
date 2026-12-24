@@ -185,7 +185,7 @@ fn seen_live_chat_page(
   Ok(live_keys)
 }
 
-fn measure_keys_raw(data : String, db_path : String, keys : Array[String]) -> Result[Array[base_codec::Json], String] {
+fn measure_keys_raw(data : String, db_path : String, keys : Array[String], cancelled : Option[() -> Bool]) -> Result[Array[base_codec::Json], String] {
   if keys.length() == 0 { return Ok([]) }
   with_files(data, fn(files : builders_replica::Files) -> Result[Array[base_codec::Json], String] {
     let sized = jv(builders_replica::carry_sizes(files, data, db_path, keys, MOVE_SIZE_MOST, None)?)
@@ -193,7 +193,7 @@ fn measure_keys_raw(data : String, db_path : String, keys : Array[String]) -> Re
       Arr(xs) => Ok(xs)
       _ => Ok([])
     }
-  })
+  }, stopped=fn() -> Bool { is_cancelled(cancelled) })
 }
 
 fn emit_warn(log_warn : Option[(String) -> Unit], msg : String) -> Unit {
@@ -212,20 +212,22 @@ fn is_cancelled(cancelled : Option[() -> Bool]) -> Bool {
 
 // Measures a batch via `carry_sizes` (`sizes.ts:86-90`): `carry_sizes` itself handles per-session EACCES/missing
 // entries; a whole-batch error logs once, clears that batch's unchanged stale entries, and continues to later batches.
-fn measure_batch(data : String, db_path : String, keys : Array[String], log_warn : Option[(String) -> Unit]) -> Map[String, base_codec::Json] {
+// None: cut short by a stop. Nothing of the batch is known then, so it stays stale, to be measured by the next process.
+fn measure_batch(data : String, db_path : String, keys : Array[String], log_warn : Option[(String) -> Unit], cancelled : Option[() -> Bool]) -> Option[Map[String, base_codec::Json]] {
   let out : Map[String, base_codec::Json] = Map::new()
-  match measure_keys_raw(data, db_path, keys) {
+  match measure_keys_raw(data, db_path, keys, cancelled) {
     Ok(xs) => {
       for x in xs {
         let k = jstr(x, "key")
         if k != "" { out.set(k, x) }
       }
     }
+    Err(_) if is_cancelled(cancelled) => return None
     Err(e) => {
       emit_warn(log_warn, "move: chats' sizes not measured (batch=" + keys.length().to_string() + "): " + e)
     }
   }
-  out
+  Some(out)
 }
 
 fn handed_over_subset(db_path : String, keys : Array[String]) -> Result[Array[String], String] {
@@ -335,7 +337,13 @@ fn MoveSizes::run_pass(
       self.pass_lock.unlock()
       break
     }
-    let by_key = measure_batch(self.data, db_path, batch_keys, log_warn)
+    let by_key = match measure_batch(self.data, db_path, batch_keys, log_warn, cancelled) {
+      Some(m) => m
+      None => {
+        self.pass_lock.unlock()
+        return
+      }
+    }
     let payload = self.state.with_lock(fn(m2) {
       let mut dirty = false
       for pair in batch {
@@ -408,8 +416,9 @@ pub fn MoveSizes::read_pass(
   db_path : String,
   prune_gone : Bool = false,
   log_warn : Option[(String) -> Unit] = None,
+  cancelled : Option[() -> Bool] = None,
 ) -> Unit {
-  self.run_pass(db_path, true, prune_gone, log_warn, None)
+  self.run_pass(db_path, true, prune_gone, log_warn, cancelled)
 }
 
 // Measures all stale entries immediately, even during a turn (`sizes.ts` `settled`); respects `cancelled` between batches.
@@ -448,12 +457,12 @@ fn MoveSizes::seed_keys_from_db(self : MoveSizes, db_path : String, home : Strin
 
 // Total transcript bytes of workspace-authorized `keys` (`sizes.ts` `historyOf`).
 // When `fresh == true`, measures authorized keys directly via `measure_keys_raw` without relying on mutable `stale` flags.
-fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], fresh : Bool = false) -> Option[Double] {
+fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], fresh : Bool = false, cancelled : Option[() -> Bool] = None) -> Option[Double] {
   if keys.length() == 0 { return None }
   let matched = self.seed_keys_from_db(db_path, home, ws, keys)
   if matched.length() == 0 { return None }
   if fresh {
-    let measured = match measure_keys_raw(self.data, db_path, matched) { Ok(xs) => xs; Err(_) => return None }
+    let measured = match measure_keys_raw(self.data, db_path, matched, cancelled) { Ok(xs) => xs; Err(_) => return None }
     let mut sum = 0.0
     let mut any = false
     for x in measured {
@@ -466,7 +475,7 @@ fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws :
   self.state.with_lock(fn(m0) {
     for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
   })
-  if needs_settle { self.settle(db_path) }
+  if needs_settle { self.settle(db_path, cancelled=cancelled) }
   let mut sum = 0.0
   let mut any = false
   self.state.with_lock(fn(m) {
@@ -481,9 +490,12 @@ fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws :
 }
 
 // Whether moving `keys` in workspace `ws` is refused (`chats.ts` `historyAsked`).
-pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], label : String, most : Double, ask_history : Bool, history : String, lang : Words, fresh : Bool = false) -> Option[String] {
+pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], label : String, most : Double, ask_history : Bool, history : String, lang : Words, fresh : Bool = false, cancelled : Option[() -> Bool] = None) -> Option[String] {
   if !ask_history || history == "with" || history == "without" { return None }
-  let bytes = match sizes.history_of(db_path, home, ws, keys, fresh=fresh) { Some(b) => b; None => return None }
+  let known = sizes.history_of(db_path, home, ws, keys, fresh=fresh, cancelled=cancelled)
+  // (a stop leaves it unknown, which is no word that it may go unasked)
+  if is_cancelled(cancelled) { return Some(lang.tr("station.move.why.stopping", [])) }
+  let bytes = match known { Some(b) => b; None => return None }
   if bytes <= most { return None }
   Some(lang.tr("station.move.askHistory", [("chat", label), ("size", gb_tenths(bytes))]))
 }
@@ -734,7 +746,7 @@ pub fn move_room_for_all(
   Ok(Some(msg))
 }
 
-pub fn move_sizes_answer(data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+pub fn move_sizes_answer(data : String, request : base_codec::Json, cancelled : Option[() -> Bool] = None) -> Result[base_codec::Json, String] {
   let from = jstr(request, "fromData")
   let asked = match jget(request, "places") { Arr(ps) => ps; _ => [] }
   if from == "" || asked.length() > MOVE_SIZES_BATCH { return Err("move.sizes: at most a batch of places, and where they are there") }
@@ -757,5 +769,5 @@ pub fn move_sizes_answer(data : String, request : base_codec::Json) -> Result[ba
       _ => ()
     }
     Ok(base_codec::json_obj([("sized", base_codec::json_arr(out))]))
-  })
+  }, stopped=fn() -> Bool { is_cancelled(cancelled) })
 }

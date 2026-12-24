@@ -705,6 +705,56 @@ test "settings: a switch set in another tab is followed as the page says so, and
 }
 
 ///|
+/// Reports off on this device and in its core, `prefs.set` left for the test to answer.
+fn reports_held(on : signals::Ref[Bool], told : Array[Bool], calls : Array[Made]) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }))
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name != "prefs.set" { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/notices_wbtest.mbt:700:3-700:92@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_setting("about")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.wheel(195.0, 400.0, 2000.0)
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "settings: reports turned on are on here only once kept, turned off at once" {
+  let label = "发送使用统计和错误报告"
+  let refused = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("storage_error")), ("message", codec::Json::String("device/prefs unreadable"))])))
+  let kept = Ok(codec::Json::Object(collections::ordered_map_new()))
+  for case in ["refused", "kept", "off meanwhile"] {
+    let on = signals::ref_new(false)
+    let told : Array[Bool] = []
+    let calls : Array[Made] = []
+    let (t, src) = reports_held(on, told, calls)
+    t.click(.Switch, label=label)
+    t.draw()
+    if told.length() != 0 || on.v { panic(case + ": the host turned on before it is kept") }
+    if case == "off meanwhile" {
+      t.click(.Switch, label=label)
+      t.draw()
+      if on.v || told != [false] { panic("off is at once") }
+    }
+    let sets = named(calls, "prefs.set")
+    if sets.length() != (if case == "off meanwhile" { 2 } else { 1 }) { panic(case + ": one write a press") }
+    (sets[0].done)(if case == "refused" { refused } else { kept })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let want = case == "kept"
+    if on.v != want || sfbase::reporting_state(src).0 != Some(want) { panic(case + ": the switch as it is kept") }
+    if case == "refused" && t.find("device/prefs unreadable") is None { panic("the failure is said") }
+    sfbase::reporting_host.set(Option::None)
+  }
+}
+
+///|
 test "settings: read-only prefs do not change the host or report to the core" {
   let calls : Array[Made] = []
   let told : Array[Bool] = []

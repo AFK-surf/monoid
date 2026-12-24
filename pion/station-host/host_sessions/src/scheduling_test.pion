@@ -53,6 +53,9 @@ fn sched_pad(n : Int) -> String {
   parts.join("")
 }
 
+// SCHED_T_POLICY turned off, its rules kept.
+let SCHED_T_OFF : String = SCHED_T_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"")
+
 let SCHED_T_SHADOW : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[],\"rules\":[]}"
 
 fn sched_kept(text : String) -> SchedPolicy {
@@ -224,6 +227,11 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "kept")
   match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "shadow", "the kept one"); Err(e) => panic(e) }
   match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "enforce", "the one given"); Err(e) => panic(e) }
+  // (the one kept turned off: the default, as with none kept; a policy or a world given means what it meant)
+  sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(SCHED_T_OFF), epoch: 2L }) is Ok(_), "off kept")
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(d && base_codec::json_stringify(p) == base_codec::json_stringify(default_policy()), "off: the default"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "enforce", "off kept: the one given"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("world", world)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "off", "over a world given: the one kept"); Err(e) => panic(e) }
   // (the stations as they say they are now: this one, a peer with its scheduling, one that did not answer)
   let dir_rows = [
     sched_j("{\"id\":\"node-a\",\"here\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[1,2,3],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":2}},\"scheduling\":{\"labels\":{\"pool\":\"general\"},\"taints\":[],\"taskCpuSlots\":4}}"),
@@ -581,6 +589,10 @@ test "with no policy kept, GET /scheduling/policy says the one the stations comp
   sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,shadowStats", "in order: " + keys.join(","))
   let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p)))
   sched_must(base_codec::json_get(kept, "defaultPolicy").is_none() && sched_epoch(kept) == 1L, "one kept: no default")
+  let turned_off = sched_kept(SCHED_T_OFF)
+  let off = base_codec::json_obj(sched_policy_fields(turned_off, stats, Some(p)))
+  sched_must(sched_epoch(off) == 1L && field(off, "policyHash") == turned_off.hash && field(prop(off, "policy"), "mode") == "off" && values(prop(prop(off, "policy"), "rules")).length() > 0, "off: what is kept said as it is: " + base_codec::json_stringify(off))
+  sched_must(base_codec::json_stringify(prop(off, "defaultPolicy")) == base_codec::json_stringify(p), "off: the default beside it")
   // (the directory unread: this station alone, by its own config.json)
   let alone = sched_default_policy_of([sched_here_row("node-a", cfg)], cfg, [])
   sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[\"node-a\"]", "this station alone")

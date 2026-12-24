@@ -1291,6 +1291,15 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   fi
 fi
 
+# Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches '^pion/station-host/|^pion/station-main/packages/|^pion/station/packages/|^station/src/|^client/i18n/catalog/zh/station\.json$|^scripts/(pion-station-(gaps\.(ts|allow)|uncalled\.allow)|lex\.ts)$|^test/pion-station-gaps\.test\.ts$'; then
+  step --inline "station: what the Node station does and the Pion station does not" node scripts/pion-station-gaps.ts
+  if [ $tests_ran = 0 ]; then
+    step --inline "Pion station gaps test" node --test test/pion-station-gaps.test.ts
+  fi
+fi
+
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
 # check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
 # alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven

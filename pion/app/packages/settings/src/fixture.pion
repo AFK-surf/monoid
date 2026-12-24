@@ -1125,6 +1125,18 @@ pub fn fixture_remote_made(station : String) -> Array[String] {
 }
 
 ///|
+/// The phones plugged into Maple that nothing can open yet (place-remote-waiting, place-remote-ws-waiting), as its
+/// `screens` says them (`phones`): one that has not allowed debugging, one that does not answer. None in another mode.
+fn fx_remote_phones(mode : String) -> Array[(String, codec::Json)] {
+  if !mode.ends_with("-waiting") { return [] }
+  let phone = fn(state : String, name : String, line : String) { obj([("state", str(state)), ("name", str(name)), ("line", str(line))]) }
+  [("phones", codec::Json::Array([
+    phone("unauthorized", "安卓手机", "还没允许调试，解锁手机点「允许」"),
+    phone("offline", "Pixel 8", "手机没有响应，重新插一下数据线"),
+  ]))]
+}
+
+///|
 /// Station `station`'s `screens` as listed (`listed`), then the tabs 远程's ＋ made on it: a new tab each, blank.
 fn fx_remote_listed(listed : codec::Json, station : String) -> codec::Json {
   match listed {
@@ -4120,7 +4132,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       if personal {
         Some(obj([("id", str("ws2")), ("name", str("个人")), ("role", str("owner")), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])])), ("stations", codec::Json::Array([obj([("id", str("st9")), ("name", str("家里的 mini"))])])), ("rigs", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("added", codec::Json::Array([])), ("relays", codec::Json::Array([]))]),)
       } else {
-        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if fleet_mode(mode) {
+        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str(if fx_sched.v == "member" { "member" } else { "owner" })), ("members", fx_members(me)), ("stations", if fleet_mode(mode) {
           fleet_workspace_stations()
         } else if rigs_fixture_made() {
           codec::Json::Array([obj([("id", str("st2")), ("name", str("Maple"))])])
@@ -4345,7 +4357,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "screens" if mode == "place-remote-ws-blank" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))])])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
-    Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
+    Some(obj(collections::arr_concat([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)], fx_remote_phones(mode))))
     // (Willow's: Maple is away, none of its own known)
     // (Willow's: Maple is away, none of its own known)
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" =>

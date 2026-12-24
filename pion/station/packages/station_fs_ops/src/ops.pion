@@ -15,8 +15,9 @@ pub fn is_op(op : String) -> Bool {
   }
 }
 
-/// What `op` answers for `args` (`bytes`: `fs.put`'s): its JSON value, or why it failed.
-pub fn run(w : World, z : Codec, op : String, a : base_codec::Json, bytes : Option[Bytes]) -> Result[base_codec::Json, String] {
+/// What `op` answers for `args` (`bytes`: `fs.put`'s): its JSON value, or why it failed. `stopped`: whether who asked is
+/// told to stop, which ends a program under way (`proc.run`).
+pub fn run(w : World, z : Codec, op : String, a : base_codec::Json, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> Result[base_codec::Json, String] {
   match op {
     "fs.put" => op_put(w, a, bytes)
     "fs.stat" => op_stat(w, a)
@@ -46,7 +47,7 @@ pub fn run(w : World, z : Codec, op : String, a : base_codec::Json, bytes : Opti
     "text.open" => op_text_open(w, z, a)
     "text.next" => op_text_next(w, z, a)
     "text.close" => op_text_close(w, z, a)
-    "proc.run" => op_proc_run(w, a)
+    "proc.run" => op_proc_run(w, a, stopped=stopped)
     other => Err("no operation " + other)
   }
 }

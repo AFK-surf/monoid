@@ -1008,7 +1008,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 { register_local_door(routes,plane,local_token) }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,write_carry=write_volatile_run_file)
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file)
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -1020,7 +1020,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let uroutes = host_http::Routes::new()
             host_sessions::register_mcp(uroutes, sessions, mcp_lane=Some(mcp_lane))
-            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
+            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines), on_left=log_agents_left(w, "mcp.sock"))
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             ubox.stop()
             let _ = agents_done.send(true)
@@ -1031,7 +1031,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let aroutes = host_http::Routes::new()
             host_sessions::register_account_lease(aroutes, sessions)
-            let result = host_http::serve_routes(w, None, agents_token, account_lease_unix, host_http::Door::Agents, abox, report, al_unix_ready, aroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
+            let result = host_http::serve_routes(w, None, agents_token, account_lease_unix, host_http::Door::Agents, abox, report, al_unix_ready, aroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines), on_left=log_agents_left(w, "account-lease.sock"))
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             abox.stop()
             let _ = agents_done.send(true)
@@ -1067,10 +1067,12 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           agents_drain_deadlines.set((grace_deadline, hard_deadline))
           agents_drain_deadlines.unlock()
           host_runtime::cancel(agents_token)
+          let mut open_doors = agents_doors
           for _ in 0..<agents_doors {
             let rem = (hard_deadline - clock_monotonic_us()) / 1000L
-            if rem > 0L { let _ = agents_done.recv_timeout(rem) }
+            if (if rem > 0L { agents_done.recv_timeout(rem) } else { agents_done.try_recv() }) is Ok(_) { open_doors = open_doors - 1 }
           }
+          if open_doors > 0 { host_upkeep::station_log_info(w, "station", "stop: agents' doors not ended in their time", [("doors", base_codec::json_int(open_doors))]) }
           let drained = host_upkeep::stop_step(w, "agents", served_until)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(plane_stop_budget_ms(stop_at[0], drained))

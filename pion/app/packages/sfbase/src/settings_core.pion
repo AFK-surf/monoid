@@ -120,17 +120,35 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
     set_bars: fn(sets, cur) { set_bars(src, w.id, bars_with_hidden(src, w.id, sets), cur) },
     place_shown: fn(p) { workspace_place_allowed(w.id, p) },
     stations_own: fn() { workspace_org_allow_byod_station(w.id) },
-    reporting: fn() { reporting_state(src).0 },
+    // (on as pressed while it is being kept)
+    reporting: fn() { if reporting_press.get() > 0 { Some(true) } else { reporting_state(src).0 } },
     set_reporting: fn(on) {
       if src.read_only { return }
-      match reporting_host.get() {
-        Some(h) => {
-          (h.set)(on)
-          reporting_said.set(Some(on))
+      let told = fn() {
+        match reporting_host.get() {
+          Some(h) => {
+            (h.set)(on)
+            reporting_said.set(Some(on))
+          }
+          Option::None => ()
         }
-        Option::None => ()
       }
-      settings::set_pref_with(fn(name, params, done) { (src.call)(name, params, done) }, fn(said) { toast_later(said) }, "reports", if on { "" } else { "off" })
+      // (off, the host stops at once; on, only once it is kept and nothing was pressed since: an off kept still stands)
+      let was = signals::untracked(fn() { reporting_press.get() })
+      let press = (if was < 0 { -was } else { was }) + 1
+      reporting_press.set(if on { press } else { -press })
+      if !on { told() }
+      settings::set_pref_with(fn(name, params, done) {
+        (src.call)(name, params, fn(r) {
+          if on && signals::untracked(fn() { reporting_press.get() }) == press {
+            signals::batch(fn() {
+              if r is Ok(_) { told() }
+              reporting_press.set(-press)
+            })
+          }
+          done(r)
+        })
+      }, fn(said) { toast_later(said) }, "reports", if on { "" } else { "off" })
     },
     share_card: share_card,
     face_preview: fn(id, index, variable) { face_preview(src, id, index, variable) },
@@ -193,6 +211,10 @@ pub fn reporting_state(src : Source) -> (Option[Bool], Bool) {
 /// it is set otherwise).
 // kept across runs: put back with the host (pages_reset)
 // moved to 00_init_order.pion: reporting_said
+
+///|
+/// The presses of the reports' switch, counted: above 0 while the last one, on, is being kept.
+// moved to 00_init_order.pion: reporting_press
 
 ///|
 #derive(Eq)

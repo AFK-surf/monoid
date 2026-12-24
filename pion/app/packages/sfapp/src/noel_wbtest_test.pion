@@ -747,3 +747,59 @@ test "a newcomer sees nothing of Christmas: no recap by itself, no replay in the
   sfnoel::recap_reset()
   sfnoel::noel_reset()
 }
+
+///|
+/// The frames counted for each name since the summary before (Invar's hang summary, taken as the app is hidden), the app
+/// shown again after.
+fn recap_frames_said(t : ui::Tester, got : signals::Ref[Option[ui::HangSummary]]) -> (Int, Int) {
+  got.v = Option::None
+  t.app_state(false, false)
+  t.run_for(1000.0)
+  t.app_state(true, true)
+  t.draw()
+  let mut recap = 0
+  let mut chat = 0
+  match got.v {
+    Some(s) => {
+      for p in s.by_page {
+        if p.0.starts_with("Recap ") { recap = recap + p.1 }
+        if p.0 == "Chat" { chat = p.1 }
+      }
+    }
+    Option::None => panic("no summary as the app was hidden")
+  }
+  (recap, chat)
+}
+
+///|
+fn recap_draw_frames(t : ui::Tester, n : Int) -> Unit {
+  for _ in 0..<n { t.draw() }
+}
+
+///|
+test "christmasRecap: the frames drawn while it is open are counted as Recap, not as the chat under it, and as the chat again once it is closed" {
+  sfnoel::recap_reset()
+  let (t, src) = noel_app_tester([], 1280.0, 800.0, 0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+  if ui::journal_shown() != "Chat" { panic("setup: shows \{ui::journal_shown()}") }
+  recap_draw_frames(t, 10)
+  let (recap, chat) = recap_frames_said(t, got)
+  if recap != 0 || chat < 10 { panic("before: \{recap} of Recap, \{chat} of Chat") }
+  sfnoel::recap_open_manual(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  if ui::journal_shown() != "Recap summary" { panic("open: shows \{ui::journal_shown()}") }
+  recap_frames_said(t, got) |> ignore
+  recap_draw_frames(t, 10)
+  let (recap, chat) = recap_frames_said(t, got)
+  if recap < 10 || chat != 0 { panic("open: \{recap} of Recap, \{chat} of Chat") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if ui::journal_shown() != "Chat" { panic("closed: shows \{ui::journal_shown()}") }
+  recap_frames_said(t, got) |> ignore
+  recap_draw_frames(t, 10)
+  let (recap, chat) = recap_frames_said(t, got)
+  if recap != 0 || chat < 10 { panic("closed: \{recap} of Recap, \{chat} of Chat") }
+  ui::hang_summary_told(Option::None)
+  sfnoel::recap_reset()
+}
