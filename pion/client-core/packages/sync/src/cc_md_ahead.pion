@@ -463,19 +463,22 @@ fn ClientCore::md_ahead_words_of(self : ClientCore, m : base_codec::Json) -> Opt
   Some(text)
 }
 
-/// Where a chat opens when not at its end: first unread entry if unread > 0, else saved `place`
-/// (`md-ahead.ts` `#opensAt`).
+/// Where a chat opens when not at its end: first unread entry if previously read (`read > 0`) and `unread > 0`,
+/// else saved `place` (`md-ahead.ts` `#opensAt`, FB-258).
 fn ClientCore::md_ahead_opens_at(self : ClientCore, station : String, thread : Int) -> Option[Int] {
   match self.db.all(
     "SELECT read, unread FROM thread WHERE station = ? AND id = ?",
     params=[base_codec::json_str(station), base_codec::json_int(thread)],
   ) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      let read_opt = sql::col_opt_int64(rows[0], 0)
-      let unread_opt = sql::col_opt_int64(rows[0], 1)
-      match (read_opt, unread_opt) {
-        (Some(r), Some(u)) if u > 0L => return Some(r.to_int() + 1)
-        _ => ()
+      let read_opt : Option[Int] = match sql::col_opt_int64(rows[0], 0) {
+        Some(r) => Some(r.to_int())
+        None => None
+      }
+      let unread = sql::col_opt_int64(rows[0], 1).unwrap_or(0L).to_int()
+      match unread_open_at(unread, read_opt) {
+        Some(n) => return Some(n)
+        None => ()
       }
     }
     _ => ()

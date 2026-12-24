@@ -478,6 +478,15 @@ fn ClientCore::has_unboosted_catching_epoch(self : ClientCore, st : String, th :
   }
 }
 
+/// The entry a chat opens at for unread messages (`read + 1`), or `None` when it has none or was never read in
+/// still.fail (`read <= 0`) so first open lands at the latest message (or the saved `chat.place`).
+fn unread_open_at(unread : Int, read : Option[Int]) -> Option[Int] {
+  match read {
+    Some(r) if unread > 0 && r > 0 => Some(r + 1)
+    _ => None
+  }
+}
+
 /// Coordinate cold-open fetch, unread-around jump, visited-chat `>= 1` page jump + silent backfill, `< 1` page
 /// immediate open + `after=` catch-up, offline fallback, and F2a catching priority (`topics.ts` `#opening`, `#thread`).
 /// Returns `Some(Waiting(id))` while waiting for initial entries to arrive, or `None` when ready to project `ChatView`.
@@ -587,12 +596,12 @@ pub fn ClientCore::prepare_chat_open_sync(
     None => summary_unread
   }
   let place = self.chat_place_for(st, Some(th))
-  let target_at : Option[Int] = if eff_unread > 0 && eff_read.is_some() {
-    Some(eff_read.unwrap_or(0) + 1)
-  } else {
-    place.0
+  let unread_at = unread_open_at(eff_unread, eff_read)
+  let target_at : Option[Int] = match unread_at {
+    Some(_) => unread_at
+    None => place.0
   }
-  let target_at_offset = if eff_unread > 0 && eff_read.is_some() { None } else { place.1 }
+  let target_at_offset = if unread_at.is_some() { None } else { place.1 }
 
   // F2a: prioritize opened cached thread while station is catching up (`f2a-catching-priority.test.ts`).
   if online && summary_rec.is_some() {

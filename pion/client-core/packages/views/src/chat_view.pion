@@ -1364,7 +1364,8 @@ pub fn project_chat(
   push_opt_int(out, "firstEntry", oldest_opt)
   push_opt_int(out, "lastEntry", newest_opt)
   // The unread line (`attend.ts` `chat`'s `unreadLine`, as the chat opens): over the first message past what the viewer
-  // read, said by then, not theirs; none while its page starts past the first unread (older pages to find it).
+  // read (only when `read_cursor > 0`; a chat never read in still.fail opens at its end), said by then, not theirs;
+  // none while its page starts past the first unread (older pages to find it).
   // Use the minimum seq in `shown_messages` because same-turn approval cards may be placed after the reply that follows them.
   let mut first_seq = 0
   for m in shown_messages {
@@ -1373,7 +1374,7 @@ pub fn project_chat(
       first_seq = s
     }
   }
-  if !(has_more && (shown_messages.length() == 0 || first_seq > read_cursor + 1)) {
+  if read_cursor > 0 && !(has_more && (shown_messages.length() == 0 || first_seq > read_cursor + 1)) {
     for m in shown_messages {
       let end = match j_opt_int(base_codec::json_get(m, "notice").unwrap_or(base_codec::Json::Null), "lastSeq") {
         Some(e) => e
