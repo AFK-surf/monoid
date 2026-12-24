@@ -693,6 +693,39 @@ test "hub regain G2: a write fallen back keeps its dial however soon the Hub com
   r.h.stop()
 }
 
+test "hub regain G2b: refused station_offline after the station's newer life came, a read or a keyed write is asked of the Hub again, one without a key never" {
+  let asks : Array[(String, Array[(String, String)], Bool)] = [
+    ("GET", [], true),
+    ("POST", [("idempotency-key", "k")], true),
+    ("POST", [], false),
+  ]
+  for ask in asks {
+    let r = GrRig::new()
+    r.hub_back()
+    let life = fn(at : Int) -> Unit {
+      r.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":" + at.to_string() + "}")
+    }
+    life(10)
+    let out : Array[effect::Exit[HttpReply]] = []
+    r.ask(ask.0, "/threads/x/send", ask.1, out)
+    let opens = r.opens()
+    life(11)
+    let refuse = fn() -> Unit {
+      r.h.frame(hub_test_frame(HUB_RST, r.h.sent[r.h.sent.length() - 1].sid, 0, hub_number(1L, 2)))
+    }
+    refuse()
+    if ask.2 {
+      hub_must(r.opens() == opens + 1 && r.dials.length() == 0 && out.length() == 0, ask.0 + ": asked of the Hub again, never dialed")
+      r.h.frame(hub_test_res(r.h.sent[r.h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+      hub_must(out.length() == 1 && hub_test_status(out, 0) == 200, ask.0 + ": answered by the Hub")
+    } else {
+      hub_must(r.opens() == opens && r.dials.length() == 0, "a write that may have been done is never sent again")
+      hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(_), "it fails")
+    }
+    r.h.stop()
+  }
+}
+
 test "hub regain G3: a Hub that loses each read as it comes back is asked again HUB_REGAIN_MOST times, then the dial alone answers" {
   let r = GrRig::new()
   let out : Array[effect::Exit[HttpReply]] = []

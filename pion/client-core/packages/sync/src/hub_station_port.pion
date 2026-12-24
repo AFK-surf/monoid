@@ -189,12 +189,23 @@ pub fn Transport::sync_on_demand(self : Transport) -> Unit {
   }
 }
 
-/// A stream on the Hub ended `station_offline` while its roster still has the station: gone from the Hub till a newer
-/// life says it online (`sync_on_demand`).
-fn Transport::note_hub_gone(self : Transport, link : SharedHubLink, end : effect::Exit[Unit]) -> Unit {
-  let key = self.workspace + "/" + self.station
-  if end is effect::Exit::Failed(_) && hub_fallback_code(end) == HUB_FALLBACK_OFFLINE && !link.closed && link.is_online(key) {
-    self.hub_gone_at = Some(link.life_at(key))
+/// A stream opened on the Hub under life `opened_at` ended `station_offline` while its roster still has the station:
+/// gone from the Hub till a newer life says it online (`sync_on_demand`). Whether that life came already: the refusal
+/// may be told after it (the Hub looks for the station a second before it refuses), and no other life follows.
+fn Transport::note_hub_gone(self : Transport, link : SharedHubLink, opened_at : Int64, end : effect::Exit[Unit]) -> Bool {
+  if !(end is effect::Exit::Failed(_)) || hub_fallback_code(end) != HUB_FALLBACK_OFFLINE {
+    return false
+  }
+  match self.active_hub_link() {
+    // (a link being replaced says nothing of the one in use)
+    Some(active) if physical_equal(active, link) => {
+      if link.life_at(self.workspace + "/" + self.station) > opened_at {
+        return true
+      }
+      self.hub_gone_at = Some(opened_at)
+      false
+    }
+    _ => false
   }
 }
 
@@ -989,6 +1000,7 @@ fn Transport::routed_k(
   let started = [false]
   let mut exposed = false
   let sent = HubRequest::{ ..req, headers: wire_only_stripped(req.headers) }
+  let opened_at = link.life_at(req.workspace + "/" + req.station)
   self.attempt_k(link, sent, false, started, may_send, fn(status : Int, headers : Array[(String, String)]) -> Bool {
     exposed = true
     self.note_path(req.headers, "hub")
@@ -1010,12 +1022,20 @@ fn Transport::routed_k(
     }
     on_piece(piece)
   }, fn(end : effect::Exit[Unit]) -> Unit {
-    give_back()
     if !may_send() {
+      give_back()
       k(effect::Exit::Interrupted)
       return
     }
-    self.note_hub_gone(link, end)
+    if self.note_hub_gone(link, opened_at, end) && !exposed && hub_can_fallback(end, started[0], exposed, req) {
+      // (the station came back while this was refused: asked of the Hub again at once, its cold gate kept; once for each
+      // newer life, and only what might go on the P2P link instead)
+      let kept = held
+      held = None
+      self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, kept, allow_p2p_fallback=allow_p2p_fallback, deadline_at=deadline_at)
+      return
+    }
+    give_back()
     if allow_p2p_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req, allow_p2p_fallback=allow_p2p_fallback) {
       fallback(hub_fallback_code(end))
     } else {

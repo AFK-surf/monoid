@@ -85,6 +85,38 @@ test "d269: a station back within the Hub's grace, never said offline: its newer
   r.h.stop()
 }
 
+test "d269: the Hub's refusal told after the station's newer life: asked of the Hub again at once, never dialed; refused under that life too, on the P2P link" {
+  let r = FbRig::new()
+  r.heads[0] = false
+  r.life("online", 10)
+  let lives = [0]
+  let heads = [0]
+  // (a cold open: its place in the Hub's cold gate goes with it)
+  r.open_live("/events", lives, heads)
+  let at = r.h.rt.now()
+  // (the Hub looks for the station as it comes back: its new life first, then the refusal of what was opened before)
+  r.life("online", 11)
+  d269_must(r.hub_events() == 1, "the open not refused yet: nothing asked again")
+  r.h.frame(hub_test_frame(HUB_RST, r.last_open_sid(), HUB_SSE_PRIO, hub_number(1L, 2)))
+  d269_must(r.hub_events() == 2 && r.h.rt.now() == at, "asked of the Hub again at once: " + r.hub_events().to_string())
+  d269_must(r.codes.length() == 0 && r.ended.length() == 0 && r.station.hub_return.is_none(), "never on the P2P link, never ended")
+  d269_must(r.station.hub_gone_at.is_none(), "the station is not taken for gone")
+  // (refused again under the same life: gone, never asked over and over)
+  r.h.frame(hub_test_frame(HUB_RST, r.last_open_sid(), HUB_SSE_PRIO, hub_number(1L, 2)))
+  d269_must(r.hub_events() == 2 && r.codes == ["station_offline"], "on the P2P link, asked of the Hub no more")
+  d269_must(r.station.hub_gone_at == Some(11L), "gone since the life it was refused under")
+  r.life("online", 12)
+  d269_must(r.hub_events() == 3 && r.ended.length() == 0, "its next life asks the Hub again")
+  r.h.frame(hub_test_res(r.last_open_sid(), HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  d269_must(lives[0] == 1 && heads[0] == 1, "headed once, over the Hub")
+  // (one that had opened ends late: ended as ever, the station not taken for gone)
+  r.life("online", 13)
+  r.h.frame(hub_test_frame(HUB_RST, r.last_open_sid(), HUB_SSE_PRIO, hub_number(1L, 2)))
+  d269_must(r.ended.length() == 1 && r.hub_events() == 3 && r.codes.length() == 1, "an opened stream is ended, never opened twice here")
+  d269_must(r.station.hub_gone_at.is_none(), "the station is back already")
+  r.h.stop()
+}
+
 test "d269: a Hub flapping HUB_REGAIN_MOST + 1 times is asked HUB_REGAIN_MOST times, then the P2P dial alone answers and is handed back after HUB_RETURN_MS" {
   let r = FbRig::new()
   r.heads[0] = false
