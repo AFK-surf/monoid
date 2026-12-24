@@ -258,6 +258,9 @@ pub struct PatrolWorker {
   disk : Bool
 }
 
+// What its thread is called as it runs (host_mesh `owner_thread`).
+pub fn PatrolWorker::thread_name(self : PatrolWorker) -> String { if self.disk { "upkeep_disk" } else { "upkeep_rounds" } }
+
 // Build machine and service callbacks on their owning thread.
 pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, String) -> PatrolWorld = PatrolWorld::system) -> Unit {
   let w = self.w

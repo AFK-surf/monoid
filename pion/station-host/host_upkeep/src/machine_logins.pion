@@ -69,7 +69,7 @@ pub fn MachineLogins::new() -> MachineLogins { MachineLogins::made(None) }
 pub fn MachineLogins::start(w : World, s : Scope) -> MachineLogins {
   let ch : Channel[Bool] = Channel::new(1)
   let m = MachineLogins::made(Some(ch))
-  spawn(s,fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("machine_logins", fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } }) })
   m.known.with_lock(fn(k) {
     k.set("reading","1")
   })

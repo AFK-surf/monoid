@@ -108,6 +108,23 @@ fn mesh_line_to(sink : Option[LogSink], said : Array[String], level : String, me
   }
 }
 
+// A line of the station's own (`station`, INFO), written as host_upkeep `station_log_emit_ms` writes one, for what is
+// said from this package or below host_upkeep.
+fn station_line(ms : Int64, message : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+  let sink = g_mesh_log_sink.with_lock(fn(current) { current })
+  write_stderr_raw(station_line_to(sink, ms, message, fields))
+}
+
+// The line as written, put on `sink` too.
+fn station_line_to(sink : Option[LogSink], ms : Int64, message : String, fields : Array[(String, base_codec::Json)]) -> String {
+  let doc = base_codec::json_obj(fields)
+  match sink {
+    Some(queue) => queue.add(QueuedLogLine::{ ms, level: 0, at: "station", message, fields_json: base_codec::json_stringify(doc) })
+    None => ()
+  }
+  js_json::format_iso_ms(ms) + "  INFO station: " + mesh_log_format_stderr(MeshLogLine::{ ms, level: "INFO", at: "station", message, fields: doc }) + "\n"
+}
+
 fn Plane::log_member_connected(self : Plane, email : String, device : String, trace : String, via : String) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [
     ("email", base_codec::json_str(email)),

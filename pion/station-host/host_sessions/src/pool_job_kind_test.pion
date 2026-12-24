@@ -2,7 +2,7 @@ import "station_sys"
 import "host_upkeep"
 
 // A pool's worker says which kind of job it runs, alone among the threads a stop waits for once the others ended
-// (pool_job_kind.pion, host_upkeep shutdown_tracker.pion).
+// (pool_job_kind.pion, host_upkeep sessions_threads.pion).
 test "a stop waiting for a pool's job is told the pool and the job's kind, never the thread that ended" (w : World) {
   station_sys::set_world(w)
   let threads = host_upkeep::sessions_threads()
