@@ -4290,6 +4290,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       StationRefRow(s) => sfbase::refs_pick_station(w.key, w.field, start, s)
       ChatRefRow(x) => {
         let item = x.item
+        sfbase::refs_note_chat_title(item.station, item.id, item.session, item.title)
         sfbase::refs_pick_now(src, w.key, w.field, start, into_now(), item.station, item.id, item.title, fn(why) {
           sfbase::toast_later(sf::t("web-main.composer.refFailed", args=[("title", item.title), ("error", why)]))
         }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))

@@ -299,3 +299,65 @@ test "what is known of a chat changed while a computed works out its row: those 
   stop()
   sfbase::refs_reset()
 }
+
+test "board draft card, editor, and dispatch sync renamed chat mentions while preserving custom labels" {
+  sfbase::refs_reset()
+  sfbase::board_reset()
+  let title = signals::signal("rock2a 设备现状复查")
+  let sent_texts : Array[String] = []
+  let base = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chatRow" {
+        let asked = settings::text(Some(codec::Json::Object(params)), "session")
+        if asked == "c2" || asked == "s-c2" {
+          let agent = codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("codex")),
+            ("runtime", codec::Json::String("codex")),
+            ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))]))),
+          ]))
+          let row = codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("c2")),
+            ("session", codec::Json::String("s-c2")),
+            ("station", codec::Json::String("ws1/st1")),
+            ("title", codec::Json::String(title.get())),
+            ("agents", codec::Json::Array([agent])),
+          ]))
+          return sfbase::Topic::{ value: Some(row), error: Option::None, version: 1 }
+        }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+    call: fn(name, params, done) {
+      if name == "newChat.create" {
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      if name == "chat.send" {
+        sent_texts.push(settings::text(Some(params), "text"))
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let raw = "跟进 [rock2a 设备现状复查](" + link + ") 和 [自定义标签](" + link + ")"
+  let card = signals::computed(fn(_) {
+    let synced = sfbase::refs_sync_serialized(src, raw)
+    sfbase::person_runs(synced, Some(sfbase::serialized_words_runs(synced)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
+  }, loc="src/sfpages/mention_marks_everywhere_wbtest_test.pion@stillfail")
+  let joined = fn(runs : Array[text::Run]) { collections::arr_map(runs, fn(r) { r.text }).join("") }
+  mme_must(joined(card.get()).contains("rock2a 设备现状复查") && joined(card.get()).contains("自定义标签"), "initial card runs")
+  title.set("teslastream")
+  let after_card = joined(card.get())
+  mme_must(after_card.contains("teslastream") && !after_card.contains("rock2a") && after_card.contains("自定义标签"), "card updated renamed mention and kept custom label: " + after_card)
+  let synced = sfbase::refs_sync_serialized(src, raw)
+  mme_must(synced == "跟进 [teslastream](" + link + ") 和 [自定义标签](" + link + ")", "serialized sync: " + synced)
+  let draft = sfbase::BoardDraft::{ id: "new:board-sync-1", title: raw, station: "ws1/st1", station_name: "Willow", files: [], encoding: 1 }
+  sfbase::board_start(src, "ws1", draft)
+  mme_must(sent_texts.length() == 1 && sent_texts[0] == synced, "board_start sent synced title: " + sent_texts.join("|"))
+  sfbase::board_reset()
+  sfbase::refs_reset()
+}

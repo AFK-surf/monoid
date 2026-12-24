@@ -616,7 +616,7 @@ fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit
     sfbase::moving_refused_said()
     return
   }
-  chat_rename_call(src, item.station, item.session, item.thread, words)
+  chat_rename_call(src, item.station, item.session, item.thread, words, was=item.title, id=item.id)
 }
 
 ///|
