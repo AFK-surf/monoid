@@ -12,6 +12,11 @@ import "sqlite_ffi"
 let FILE_STAMPS_MAX : Int = 16
 
 let FILE_STAMP_WAVE_MAX : Int = 256
+let FILE_STAMP_LRU_BUMP_GAP : Int = 4
+
+fn file_stamp_should_bump_seq(map_len : Int, cur_seq : Int, entry_seq : Int) -> Bool {
+  map_len >= FILE_STAMPS_MAX && (cur_seq - entry_seq >= FILE_STAMP_LRU_BUMP_GAP || cur_seq < entry_seq)
+}
 
 struct FileStamp {
   w0 : Int64
@@ -295,7 +300,9 @@ pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ex
       match cur_opt {
         Some(cur) if st.has_stamp && stamp_eq(file_stamp_from_state(st), cur) => {
           hit = true
-          m.set(schema_own_str(expected_file_key), FileStampState::{ ..st, seq: FILE_STAMPS_SEQ.fetch_add(1) })
+          if file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), st.seq) {
+            m.set(schema_own_str(expected_file_key), FileStampState::{ ..st, seq: FILE_STAMPS_SEQ.fetch_add(1) })
+          }
           return
         }
         _ => ()
@@ -359,10 +366,7 @@ fn Db::note_file_write_sql(self : Db, sql : String) -> Bool {
   if self.conn_has_temp {
     return true
   }
-  match sql_write_target_table(sql) {
-    Some(_) => false
-    None => true
-  }
+  !is_pure_dml_sql(sql)
 }
 
 /// Brackets an autocommit write or explicit `COMMIT`/`END`/`RELEASE` before SQLite executes it.
