@@ -7,10 +7,10 @@ import "base_codec"
 import "host_mesh"
 import "host_upkeep"
 
-fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String) -> Result[String,String] {
+fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String,stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String,String] {
   if name.trim() == "" { return Ok("") }
   let directory = match plane { Some(p) => p; None => return Err("station directory unavailable") }
-  let raw = directory.list(workspace,name)?
+  let raw = directory.list(workspace,name,stop~)?
   let row = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => return Err(e) }
   match prop(row,"here") { Bool(true) => Ok(""); _ => match optional(field(row,"id")) { Some(id) => Ok(id); None => Err("station not found") } }
 }

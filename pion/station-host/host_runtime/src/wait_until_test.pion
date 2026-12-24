@@ -1,0 +1,22 @@
+test "wait_until takes what came before a stop and waits for nothing after it" (w : World) {
+  let stop = CancelToken::new()
+  let ch : Channel[Int] = Channel::new(2)
+  debug_assert(wait_until(ch, stop, 0L) is Late, "nothing in time")
+  let ready : Channel[Bool] = Channel::new(1)
+  let ended : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(true)
+      // (an hour: only the stop ends it)
+      let _ = ended.send(wait_until(ch, stop, 3600000L) is Stopped)
+    })
+    let _ = ready.recv()
+    cancel(stop)
+    debug_assert(ended.recv() == Some(true), "the wait ended with the stop")
+  })
+  let _ = ch.send(7)
+  debug_assert(wait_until(ch, stop, 3600000L) is Got(7), "what came is taken, stopped or not")
+  debug_assert(wait_until(ch, stop, 3600000L) is Stopped, "nothing waited for once stopped")
+  ch.close()
+  debug_assert(wait_until(ch, stop, 3600000L) is Closed, "closed")
+}

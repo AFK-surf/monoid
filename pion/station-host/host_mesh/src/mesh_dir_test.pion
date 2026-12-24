@@ -832,6 +832,23 @@ test "mesh_dir close drops queued work and refuses further messages" {
   debug_assert(plane.mesh_tool("list", MD_WS, "", "", "") is Err("mesh directory stopped"), "tool stopped")
 }
 
+test "mesh_dir: a tool's wait for the directory ends as its station stops" (w : World) {
+  let inbox = MeshDirInbox::new()
+  let plane = PlaneInbox::new()
+  let _ = plane.mesh_dir.lock()
+  plane.mesh_dir.set(Some(inbox))
+  plane.mesh_dir.unlock()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      debug_assert(inbox.input.recv() is Some(Tool(_, _, _, _, _, _)), "asked")
+      host_runtime::cancel(stop)
+    })
+    debug_assert(plane.mesh_tool("list", MD_WS, "", "", "", stop~) == Err(ASK_STOPPED), "told of the stop")
+  })
+  inbox.close()
+}
+
 fn md_next_roster(plane : PlaneInbox) -> Reply {
   while true {
     match plane.input.recv() {

@@ -1,32 +1,40 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "nodepath"
 import "sql_db"
 import "station_common"
 import "station_sys"
 
+/// Why a request that changes something there has no answer, as its agent is told it. A stop here ends the wait alone:
+/// what went may have been done, and is never asked again by itself.
+fn asked_unheard(why : String) -> String {
+  if why == READ_STOPPED { why+": it may have been done there; look before you ask again" } else { why }
+}
+
 // A chat on another station: its workspace there, the station, its key; the sender's workspace (`as_ws`: another than
 // the chat's for one shared with it, xshare.pion) and the shares' part that sends it the shared way.
 struct PeerChatTarget { workspace : String; station : String; key : String; as_ws : String; xshare : Option[XshareHandle] }
 
-fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
+fn send_peer_message(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
   let text = field(args,"text").trim()
   let attached = values(prop(args,"files"))
   if text=="" && attached.length()==0 { return Err("a letter needs text or files") }
   if attached.length()>10 { return Err("at most 10 files per message") }
   let files : Array[base_codec::Json] = []
   for file in attached {
+    if host_runtime::cancelled(stop) { return Err(READ_STOPPED) }
     let given = match file { Str(s) if s!="" => s; _ => return Err("give files by path") }
     files.push(send_peer_file(target.key,target.workspace,sender,room,given,fn(ask : Array[(String,base_codec::Json)], file : station_sys::ReadOnlyFile) -> host_mesh::PeerReply {
       // (to a chat of another workspace, the shared way: index.ts `address`)
       let (asked,ws) = match target.xshare {
         Some(x) if target.as_ws != target.workspace => {
           ask.push(("workspace",base_codec::json_str(target.as_ws)))
-          x.address(target.station,base_codec::json_obj(ask))
+          x.address(target.station,base_codec::json_obj(ask),stop~)
         }
         _ => (base_codec::json_obj(ask),None)
       }
-      plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file)
+      plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file,stop~)
     })?)
   }
   let ask = base_codec::json_obj([
@@ -34,7 +42,7 @@ fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sen
     ("to",base_codec::json_str(target.key)),("toWorkspace",base_codec::json_str(target.workspace)),
     ("text",base_codec::json_str(text)),("from",origin),("opened",base_codec::json_bool(opened)),("files",base_codec::json_arr(files)),
   ])
-  Ok(peer_ask(plane,target.xshare,target.as_ws,target.station,ask)?.json())
+  Ok(peer_ask(plane,target.xshare,stop,target.as_ws,target.station,ask)?.json())
 }
 
 // A file of the sender's put to chat `key` of `workspace` by `put`, before the message that names it.
@@ -104,8 +112,10 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
   db.close()
   let row = sender?
   let there = target?
-  let _ = send_peer_message(plane,there,call.session,peer_sender_book(row,call.session,cloud,ws),text_column(row,"workspace"),args,false)?
-  Ok("Sent to "+to+".")
+  match send_peer_message(plane,call.stop,there,call.session,peer_sender_book(row,call.session,cloud,ws),text_column(row,"workspace"),args,false) {
+    Ok(_) => Ok("Sent to "+to+".")
+    Err(e) => Err(asked_unheard(e))
+  }
 }
 
 fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
@@ -114,10 +124,10 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
     cloud,
     ws,
     args,
-    fn(named : String) -> Result[String,String] { workspace_station(Some(plane),Some(ws),named) },
+    fn(named : String) -> Result[String,String] { workspace_station(Some(plane),Some(ws),named,stop=call.stop) },
     fn(preset : String) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) },
-    fn(station : String, body : base_codec::Json) -> Result[base_codec::Json,String] { Ok(plane.ask(Some(ws),station,body,None)?.json()) },
-    fn(there : PeerChatTarget, from : base_codec::Json, workdir : String) -> Result[Unit,String] { let _ = send_peer_message(plane,there,call.session,from,workdir,args,true)?; Ok(()) },
+    fn(station : String, body : base_codec::Json) -> Result[base_codec::Json,String] { Ok(plane.ask_cancel(call.stop,Some(ws),station,body,None)?.json()) },
+    fn(there : PeerChatTarget, from : base_codec::Json, workdir : String) -> Result[Unit,String] { let _ = send_peer_message(plane,call.stop,there,call.session,from,workdir,args,true)?; Ok(()) },
     clock_now_ms(w),
   )
 }

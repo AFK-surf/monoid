@@ -118,6 +118,11 @@ pub fn ReplyQueue::recv_timeout(self : ReplyQueue, ms : Int64) -> Result[Option[
   self.replies.recv_timeout(ms)
 }
 
+/// `recv_timeout` that a stop ends too (`host_runtime::wait_until`).
+pub fn ReplyQueue::recv_until(self : ReplyQueue, stop : host_runtime::CancelToken, ms : Int64) -> host_runtime::Waited[PeerReply] {
+  host_runtime::wait_until(self.replies, stop, ms)
+}
+
 pub fn ReplyQueue::close(self : ReplyQueue) -> Unit {
   self.replies.close()
 }

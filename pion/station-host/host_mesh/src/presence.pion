@@ -291,13 +291,14 @@ pub fn PlaneInbox::try_list_to(self : PlaneInbox, ws : Option[String], name : St
 }
 
 // `list_to`, waited for on the calling thread (never an actor's).
-pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
+pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String,String] {
   let queue = ReplyQueue::new(1)
   let _=self.list_to(ws,name,Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_timeout(15000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
-    Ok(None) => Err("station directory stopped")
-    Err(_) => Err("peer describe timed out")
+  match queue.recv_until(stop,15000L) {
+    Got(r) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
+    Closed => Err("station directory stopped")
+    Late => Err("peer describe timed out")
+    Stopped => Err(ASK_STOPPED)
   }
 }
 
@@ -355,20 +356,21 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
 }
 
 /// Lists this station's admitted org one-way controlled workspaces and peers (never mixed into `directory` / `rosters`).
-pub fn PlaneInbox::list_controlled(self : PlaneInbox, timeout_ms : Int64 = 10000L) -> Result[Array[station_cloud::ControlledWorkspace], String] {
+pub fn PlaneInbox::list_controlled(self : PlaneInbox, timeout_ms : Int64 = 10000L, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[Array[station_cloud::ControlledWorkspace], String] {
   let queue = ReplyQueue::new(1)
   let msg = PlaneMessage::ListControlled(Reply::{ queue: queue, token: 0L, wake: 0L })
   if !self.input.send(move msg) { return Err("station mesh stopped") }
-  match queue.recv_timeout(timeout_ms) {
-    Ok(Some(r)) => match r.result {
+  match queue.recv_until(stop, timeout_ms) {
+    Got(r) => match r.result {
       Ok(a) => match station_cloud::parse_cloud_state("{\"workspace\":\"_\",\"controlled_workspaces\":" + base_codec::json_stringify(a.json()) + "}") {
         Ok(st) => Ok(st.controlled_workspaces)
         Err(e) => Err(e)
       }
       Err(e) => Err(e)
     }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("controlled roster lookup timed out")
+    Closed => Err("station mesh stopped")
+    Late => Err("controlled roster lookup timed out")
+    Stopped => Err(ASK_STOPPED)
   }
 }
 
@@ -381,18 +383,19 @@ pub fn PlaneInbox::ask_controlled_to(self : PlaneInbox, ws : String, peer : Stri
   false
 }
 
-pub fn PlaneInbox::ask_controlled_reply(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L) -> PeerReply {
+pub fn PlaneInbox::ask_controlled_reply(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let _ = self.ask_controlled_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L })
-  match queue.recv_timeout(timeout_ms) {
-    Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  match queue.recv_until(stop, timeout_ms) {
+    Got(r) => r
+    Closed => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Late => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+    Stopped => PeerReply::{ token: 0L, result: Err(ASK_STOPPED), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
 }
 
-pub fn PlaneInbox::ask_controlled(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
-  self.ask_controlled_reply(ws, peer, request, bytes, timeout_ms=timeout_ms).result
+pub fn PlaneInbox::ask_controlled(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[PeerAnswer, String] {
+  self.ask_controlled_reply(ws, peer, request, bytes, timeout_ms=timeout_ms, stop~).result
 }
 
 pub fn PlaneInbox::ask_controlled_file_to(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, reply : Reply) -> Bool {
@@ -405,13 +408,14 @@ pub fn PlaneInbox::ask_controlled_file_to(self : PlaneInbox, ws : String, peer :
   true
 }
 
-pub fn PlaneInbox::ask_controlled_file(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, timeout_ms : Int64 = 120000L) -> PeerReply {
+pub fn PlaneInbox::ask_controlled_file(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, timeout_ms : Int64 = 120000L, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let _ = self.ask_controlled_file_to(ws, peer, request, file, Reply::{ queue: queue, token: 0L, wake: 0L })
-  match queue.recv_timeout(timeout_ms) {
-    Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  match queue.recv_until(stop, timeout_ms) {
+    Got(r) => r
+    Closed => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Late => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+    Stopped => PeerReply::{ token: 0L, result: Err(ASK_STOPPED), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
 }
 
