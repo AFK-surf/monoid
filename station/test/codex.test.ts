@@ -437,7 +437,10 @@ describe("the Codex driver", { concurrency: true }, () => {
     const [started] = starts(p.dump);
     assert.deepEqual(started.argv, [
       "app-server",
-      "-c", "features.apps=false",
+      "-c", "apps._default.enabled=false",
+      "-c", "apps.connector_openai_audiogen.enabled=true",
+      "-c", "apps.connector_openai_video_tool.enabled=true",
+      "-c", "features.apps=true",
       "-c", "features.recommended_plugins=false",
       "-c", 'model_provider="opencode-go"',
       "-c", 'model_providers.opencode-go.base_url="https://opencode.ai/zen/go/v1"',
@@ -1174,7 +1177,15 @@ describe("the Codex driver", { concurrency: true }, () => {
     }
     assert.deepEqual(stdin(p.dump).filter((m) => m.method === "turn/start").map((m) => m.params.serviceTier), ["fast", null, "ultrafast", null, "fast", "fast"], "Standard clears Ultrafast even with Fast as the account default");
     const started = starts(p.dump)[0];
-    assert.deepEqual(started.argv, ["app-server", "-c", "features.apps=false", "-c", "features.recommended_plugins=false", "--listen", "stdio://"]);
+    assert.deepEqual(started.argv, [
+      "app-server",
+      "-c", "apps._default.enabled=false",
+      "-c", "apps.connector_openai_audiogen.enabled=true",
+      "-c", "apps.connector_openai_video_tool.enabled=true",
+      "-c", "features.apps=true",
+      "-c", "features.recommended_plugins=false",
+      "--listen", "stdio://",
+    ]);
     const catalog = await d.models(p);
     assert.deepEqual(catalog.models, ["gpt-a", "legacy"]);
     assert.deepEqual(catalog.efforts.get("gpt-a"), ["low", "high"]);
