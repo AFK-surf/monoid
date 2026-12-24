@@ -204,7 +204,9 @@ test "choose move: the way shown is the way taken; one changed since is refused 
 
 test "choose move: a model whose runtime this station has not installed is had where it is" {
   for role in ["owner", "member"] {
-    let core = cm_core(effect::Runtime::new(), ChStation::new())
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = cm_core(rt, st1)
     cm_session(core, "")
     core.viewer_role = role
     let ov1 = ch_ov1()
@@ -231,6 +233,10 @@ test "choose move: a model whose runtime this station has not installed is had w
     let _ = ch_ok(core, 9, "pick.set", cm_of(of, ",\"otherStations\":true"))
     let set = ch_pick(core, 10, ch_st("st1"), of)
     ch_must(ch_text(set, ["value", "model"]) == "gemini-4-neon" && cm_models(set).contains("gemini-4-neon@Elm") && ch_text(set, ["valueOption", "fromStation"]) == "absent", role + " set to it: " + base_codec::json_stringify(set))
+    let _ = ch_call(core, 11, "pick.borrow", cm_of(of, ",\"way\":\"" + ch_text(set, ["borrow", "way"]) + "\""))
+    let _ = rt.run_ready()
+    let body = st1.body_of("POST", "/sessions/s-1/handoff")
+    ch_must(body.contains("\"to\":\"st2\"") && body.contains("gemini-4-neon"), role + " goes there as shown: " + body)
   }
 }
 
