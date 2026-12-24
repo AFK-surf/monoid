@@ -1397,7 +1397,10 @@ fn set_read_counted(
   }
 }
 
-/// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`.
+// A connect's chat may have no thread of its own here. The station marks it by its origin's thread.
+let CHAT_OF_ORIGIN_THREAD : String = " UNION ALL SELECT archived, id, json FROM chat INDEXED BY chat_origin_thread WHERE station = ? AND thread IS NULL AND origin_thread = ?"
+
+/// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`, or of that origin thread.
 /// Marks `rows_told_untracked` (2) whenever any `chat` row is updated so active search caches fail closed.
 fn StationEvents::patch_chats_for_thread_bool_in_burst(
   self : StationEvents,
@@ -1412,7 +1415,8 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
     " AND NOT EXISTS (SELECT 1 FROM shared_sidecar WHERE station = chat.station AND id = chat.id)"
   } else { "" }
   // (read whole before any is written: what is read is the rows as they were)
-  match store::rows_typed(b.db, "SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?" + legacy, [sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, String) {
+  let q = "SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?" + legacy + CHAT_OF_ORIGIN_THREAD + legacy
+  match store::rows_typed(b.db, q, [sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread), sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, String) {
     (r.col_int(0), r.col_text(1), r.col_text(2))
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

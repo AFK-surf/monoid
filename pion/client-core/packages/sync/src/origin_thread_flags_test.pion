@@ -1,0 +1,66 @@
+// `hidden` and `muted` name a thread. A connect's chat with no thread of its own is found by its origin's thread.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn otf_row(i : Int, thread : Option[Int], origin : Option[Int]) -> base_codec::Json {
+  let row = j_without_keys(cm_row(i, false), ["thread"])
+  let row = match thread { Some(n) => j_set_field(row, "thread", base_codec::json_int(n)); None => row }
+  match origin { Some(n) => j_set_field(row, "origin", base_codec::json_obj([("thread", base_codec::json_int(n))])); None => row }
+}
+
+fn otf_flags(core : ClientCore, kind : String) -> String {
+  let out : Array[String] = []
+  for row in pcb_ok(core.db.all("SELECT id, json FROM chat WHERE station = ? ORDER BY id", params=[base_codec::json_str(TS_ST)])) {
+    if j_opt_bool(cue_json(sql::col_text(row, 1)), kind) == Some(true) { out.push(sql::col_text(row, 0)) }
+  }
+  out.join(",")
+}
+
+fn otf_say(core : ClientCore, kind : String, on : Bool) -> Unit {
+  let data = base_codec::json_stringify(base_codec::json_obj([("thread", base_codec::json_int(77)), (kind, base_codec::json_bool(on))]))
+  let parsed = core.events.prepare_sse_chunk_parsed([wire::Event::{ name: kind, id: None, data }])
+  cue_must(core.events.apply_sse_batch_parsed(parsed, already_coalesced=true) is sql::SqlResult::Ok(_), "event " + kind)
+}
+
+test "hidden and muted events reach chats named by their origin thread" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "origin-flags")
+  // c-1: its thread is 77. c-2: only its origin is. c-3: its own thread is another. c-4: another origin.
+  for row in [otf_row(1, Some(77), None), otf_row(2, None, Some(77)), otf_row(3, Some(5), Some(77)), otf_row(4, None, Some(78))] {
+    let _ = ctu_upsert(core, TS_ST, row)
+  }
+  for kind in ["hidden", "muted"] {
+    cue_must(otf_flags(core, kind) == "", kind + " before")
+    let from = s.ran.length()
+    otf_say(core, kind, true)
+    cue_must(otf_flags(core, kind) == "c-1,c-2", kind + " on: " + otf_flags(core, kind))
+    for stmt in ctu_ran_slice(s, from) {
+      if stmt.starts_with("SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?") {
+        pcb_plan(core.db, stmt, 4, "chat_origin_thread")
+      }
+    }
+    otf_say(core, kind, false)
+    cue_must(otf_flags(core, kind) == "", kind + " off")
+  }
+  s.dispose()
+}
+
+test "whole marks reach chats named by their origin thread" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "origin-marks")
+  let _ = ctu_upsert(core, TS_ST, otf_row(2, None, Some(77)))
+  for step in [("[77]", "c-2"), ("[]", "")] {
+    let marks = cue_json("{\"hidden\":" + step.0 + ",\"muted\":" + step.0 + "}")
+    let _ = cue_in(core, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+      core.events.apply_whole_marks_in_burst(burst, marks, [], Map::new())
+    })
+    cue_must(otf_flags(core, "hidden") == step.1 && otf_flags(core, "muted") == step.1, "marks " + step.0)
+  }
+  s.dispose()
+}
