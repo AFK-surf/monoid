@@ -1163,18 +1163,9 @@ fn handle_turn_ended_failover_with(
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
   if fail_kind is TurnFailKind::Overloaded {
-    let prev = owner.failover.overloaded_retries.get(key).unwrap_or(0)
-    if prev < 2 {
-      let next = prev + 1
-      let secs = if next == 1 { 15L } else { 30L }
-      owner.failover.overloaded_retries.set(key, next)
-      owner.release_slot(key)
-      let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
-      return schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, tag)
-    }
-    let _ = owner.failover.overloaded_retries.remove(key)
-    return false
+    return overloaded_wait(w_opt, engine, db, owner, key, run, error_msg, now_ms, now_mono_ms)
   }
+  if !(fail_kind is TurnFailKind::Network) { let _ = owner.failover.overloaded_retries.remove(key) }
   // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
   if upstream_failed(fail_kind, error_msg) { return false }
   let reason = turn_fail_reason(fail_kind, error_msg)
@@ -1189,6 +1180,7 @@ fn handle_turn_ended_failover_with(
       let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms, subscription_first=true)
       match outcome {
         CreditGraceRetry(secs) => {
+          let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.credits")), base_codec::json_bool(false)])
           owner.release_slot(key)
           schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
         }

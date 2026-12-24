@@ -163,3 +163,13 @@ test("hub-rig(model-server-live-e2e): real host_sessions::run + stillfail-runner
 test("hub-rig(updates-cancel-and-registry-live): live http_request_cancel loopback probe, mid-flight cancel, blocked UpdatesDoor waiter wakeup, and unsubscribe", () => runSuite("updates-cancel-and-registry-live"));
 test("hub-rig(worktree-cow-reclaim): relieve_repos_now reclaims idle shared clone containing .git/cow with zero worktrees", () => runSuite("worktree-cow-reclaim"));
 test("hub-rig(dst-chain): long random chains over the real actor (turns, steers, held posts, cards, led chats, letters, failover, archive, restarts) hold delivery, state and read invariants; shrunk regressions replay", () => runSuite("dst-chain"));
+test("hub-rig(turn-ends-told-nobody): a turn that told nobody anything is asked twice, then its chat is told, Claude and Codex alike", () => runSuite("turn-ends-told-nobody"));
+test("hub-rig(turn-ends-posted-no-state): a turn that posted its answer and declared no state is asked once and counts as done", () => runSuite("turn-ends-posted-no-state"));
+test("hub-rig(turn-ends-open-timeout): an agent that does not start is let go of after its deadline and started again, then left for a person", () => runSuite("turn-ends-open-timeout"));
+test("hub-rig(turn-ends-overloaded): a model at capacity is tried again without end with a backoff, the chat told once", () => runSuite("turn-ends-overloaded"));
+test("hub-rig(turn-ends-keep-ask): a chat that needs a person still does after its job woke the agent", () => runSuite("turn-ends-keep-ask"));
+test("hub-rig(turn-ends-limit-shown): a failure that names no limit is told as one where the account's allowance shows it", () => runSuite("turn-ends-limit-shown"));
+test("hub-rig(turn-ends-stopped-chat): a chat stopped by a move says why as a person speaks, once", () => runSuite("turn-ends-stopped-chat"));
+test("hub-rig(turn-ends-after-refill): a chat that waited for its allowance is told so, never that it changed accounts", () => runSuite("turn-ends-after-refill"));
+test("hub-rig(turn-ends-account-came): an account added wakes the chats of its runtime whose start failed", () => runSuite("turn-ends-account-came"));
+test("hub-rig(turn-ends-billed-start): a new chat begun on an account billed per use because the subscriptions are spent tells the managers", () => runSuite("turn-ends-billed-start"));

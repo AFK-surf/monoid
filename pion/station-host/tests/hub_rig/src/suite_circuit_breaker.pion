@@ -125,6 +125,7 @@ fn suite_circuit_breaker(w : World) -> Unit {
     rig.advance_ms(80000L)
     let (k10, t10) = rig.open_chat(profile="acct-sub", title="long-probe")
     let long = cb_turn(rig, t10, "acct-sub", "a long probe")
+    long.mark_written()
     sa_refused(sa_open(rig), "CIRCUIT_OPEN", "a long probe under way")
     rig.advance_ms(120000L)
     sa_is(sa_open(rig), "acct-sub", "two minutes on, the next one may try")

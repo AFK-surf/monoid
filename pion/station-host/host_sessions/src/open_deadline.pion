@@ -1,0 +1,87 @@
+import "base_codec"
+import "host_runtime"
+import "sessions_actors"
+import "sql_db"
+
+// A turn whose agent does not start (sessions_actors `open_timeout_ms_for_runtime`): its process is let go of and its
+// start made again after a while, a few times, by net_retry.pion's rule; then it is left for a person. A start is one
+// process: another account's, or the same one's after a sign-in, has its own deadline.
+struct OpenDeadline {
+  turn : String
+  profile : String
+  tried : Int
+  since_mono_ms : Int64
+}
+
+// What such a turn failed with.
+let OPEN_TIMED_OUT : String = "its startup timed out"
+
+// One held for its account's login to be read, or whose end waits already, has no process to wait for.
+fn open_waits_for_process(owner : TurnOwner, key : String, run : Running) -> Bool {
+  run.opening && !owner.failover.login_starts.contains(key) && !owner.failover.login_holds.contains(key) && !owner.failover.turn_ends.limit_checks.contains(key) && owner.stopping.get(key) != Some(run.turn) && !host_runtime::cancelled(run.stop)
+}
+
+fn opens_under_way(owner : TurnOwner, now_mono_ms : Int64) -> Map[String, OpenDeadline] {
+  let opens = owner.failover.turn_ends.opens
+  for key in opens.keys() {
+    match owner.active.get(key) {
+      Some(r) if open_waits_for_process(owner, key, r) && r.turn == opens[key].turn && r.profile == opens[key].profile && r.tried.length() == opens[key].tried => ()
+      _ => { let _ = opens.remove(key) }
+    }
+  }
+  for key in owner.active.keys() {
+    let r = owner.active[key]
+    if !opens.contains(key) && open_waits_for_process(owner, key, r) { opens.set(key, OpenDeadline::{ turn: r.turn, profile: r.profile, tried: r.tried.length(), since_mono_ms: now_mono_ms }) }
+  }
+  opens
+}
+
+fn open_limit_ms(db : sql_db::Db, key : String) -> Int64 {
+  sessions_actors::open_timeout_ms_for_runtime(session_runtime_of(db, key)).to_int64()
+}
+
+// How long until the next start under way is given up (-1: none).
+fn open_deadline_delay(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  let shortest = sessions_actors::open_timeout_ms_for_runtime("").to_int64()
+  let opens = opens_under_way(owner, now_mono_ms)
+  let mut best = -1L
+  for key in opens.keys() {
+    let spent = now_mono_ms - opens[key].since_mono_ms
+    // (its runtime read only once the shortest of them is over)
+    let limit = if spent < shortest { shortest } else { open_limit_ms(db, key) }
+    let left = if spent >= limit { 0L } else { limit - spent }
+    if best < 0L || left < best { best = left }
+  }
+  best
+}
+
+// The starts given up now, their processes let go of: what each ends with is `OPEN_TIMED_OUT`.
+fn open_deadlines_due(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Array[(String, String)] {
+  let opens = opens_under_way(owner, now_mono_ms)
+  let due : Array[(String, String)] = []
+  for key in opens.keys() { if now_mono_ms - opens[key].since_mono_ms >= open_limit_ms(db, key) { due.push((key, opens[key].turn)) } }
+  for item in due {
+    let (key, turn) = item
+    let _ = opens.remove(key)
+    host_runtime::cancel(owner.active[key].stop)
+    detach_warm_for_retry(owner, key)
+    leave_stuck_codex(owner, key, turn)
+  }
+  due
+}
+
+// The app-server a Codex turn that did not start was given to is not given the next, unless a turn there has begun.
+fn leave_stuck_codex(owner : TurnOwner, key : String, turn : String) -> Unit {
+  for profile in owner.accounts.keys() {
+    let a = owner.accounts[profile]
+    if a.draining.load() != 0 { continue }
+    let mut mine = false
+    let mut begun = false
+    for entry in a.assigned {
+      let (other, given, _) = entry
+      if other == key && given == turn { mine = true; continue }
+      match owner.active.get(other) { Some(r) if r.turn == given && !r.opening => begun = true; _ => () }
+    }
+    if mine && !begun { owner.drain_codex(profile, a) }
+  }
+}

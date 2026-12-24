@@ -448,7 +448,10 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
       _ => continue
     }
     if matches_null(sql_db::row_val(last, "ended_at")) { continue }
-    if text_column(last, "declared") != "waiting" { continue }
+    if secs > 0L && text_column(last, "kind") == "job" && text_column(last, "declared") == "need_help" {
+      owner.failover.turn_ends.kept_waits.set(key, text_column(last, "id"))
+    }
+    if !still_waits(owner, key, last) { continue }
     if !wait_outcome_eligible(last) { continue }
     let db_secs = wait_seconds_of(last)
     let eff_secs = if secs > 0L { secs } else { db_secs }
@@ -569,7 +572,7 @@ fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNot
 
 // Evaluates a due `rate_limit:*` refill wait anchored on `last.ended_at` (falling back to `now_ms` only when missing).
 // Re-arms `owner.waiting[key]` to `now_mono_ms + (refill_at - now_ms)` and returns `None` while `refill_at > now_ms`;
-// otherwise returns `Some(("resume", GO_ON_AFTER_SPENT))` so `fire_due_waiting` resumes the session.
+// otherwise returns `Some(("resume", after_allowance_words))` so `fire_due_waiting` resumes the session.
 fn resolve_due_refill(
   db : sql_db::Db,
   cfg : base_codec::Json,
@@ -620,7 +623,14 @@ fn resolve_due_refill(
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: if rsecs < 1L { 1L } else { rsecs } })
     return None
   }
-  Some(("resume", station_drivers::GO_ON_AFTER_SPENT))
+  Some(("resume", after_allowance_words(last, srow)))
+}
+
+// What an agent whose turn `last` met a limit is told as it goes on: its account's allowance is back, or it runs on
+// another one now (`refill_failover`).
+fn after_allowance_words(last : Map[String, base_codec::Json], srow : Map[String, base_codec::Json]) -> String {
+  let met = text_column(last, "profile")
+  if met == "" || met == text_column(srow, "profile") { station_drivers::GO_ON_AFTER_REFILL } else { station_drivers::GO_ON_AFTER_SPENT }
 }
 
 // Fires every unheld waiting timer whose deadline has arrived:
@@ -696,7 +706,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     if matches_null(sql_db::row_val(last, "ended_at")) { continue }
     let refill = is_rate_limit_refill(last)
-    if !refill && text_column(last, "declared") != "waiting" { continue }
+    if !refill && !still_waits(owner, key, last) { continue }
     if !wait_outcome_eligible(last) { continue }
     let db_secs = wait_seconds_of(last)
     let secs = if timer.seconds > 0L { timer.seconds } else { db_secs }
@@ -817,14 +827,15 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
-  let turn_kind = if refill || retrying { "resume" } else { "nudge" }
+  let lost = !refill && !retrying && waited_on_stopped(owner, key)
+  let turn_kind = if refill || retrying || lost { "resume" } else { "nudge" }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => { owner.release_slot(key); io_eprintln(w, err); return false }
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
   // (what it waited on stopped with its process: the wait is not over, whatever else it might be told)
-  let body = if !refill && !retrying && waited_on_stopped(owner, key) { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { station_drivers::GO_ON_AFTER_SPENT } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

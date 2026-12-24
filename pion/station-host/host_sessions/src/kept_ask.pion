@@ -1,0 +1,67 @@
+import "base_codec"
+import "readops_chats"
+import "sql_db"
+
+// How many of a session's threads are looked at (store.ts `RECENT_THREADS`).
+let KEPT_ASK_THREADS : Int = 20
+
+// A turn its background work woke that ends waiting again, with nobody heard in it, while what the turn before asked of
+// a person still stands (sessions_actors `asked_now_k`, mb-actor.ts `keepAsk`): it ends needing that person as before,
+// about the same message, and its own wait still runs. The wait's seconds where so.
+fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Option[Int64] {
+  let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  if run.queue.seq > 0 || run.unread { return None }
+  let k = base_codec::json_str(key)
+  let id = base_codec::json_str(run.turn)
+  let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 2", [k]) { Ok(rs) => rs; Err(_) => return None }
+  if turns.length() < 2 || text_column(turns[0], "id") != run.turn { return None }
+  let (turn, before) = (turns[0], turns[1])
+  if text_column(turn, "kind") != "job" || text_column(turn, "declared") != "waiting" { return None }
+  if text_column(before, "declared") != "need_help" { return None }
+  let ended = sql_db::row_val(before, "ended_at")
+  if !(ended is Num(_, _)) { return None }
+  let seconds = wait_seconds_of(turn)
+  let threads = match db.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at DESC, rowid DESC LIMIT ?2", [k, base_codec::json_int(KEPT_ASK_THREADS)]) { Ok(rs) => rs; Err(_) => return None }
+  for t in threads {
+    match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND at>=?2 LIMIT 1", [sql_db::row_val(t, "thread"), ended]) {
+      Ok(None) => ()
+      _ => return None
+    }
+  }
+  let mut about = (sql_db::row_val(before, "about_thread"), sql_db::row_val(before, "about_n"), sql_db::row_val(before, "about_ts"))
+  if matches_null(about.1) {
+    for t in threads {
+      let thread = sql_db::row_val(t, "thread")
+      let n = match readops_chats::asking_n(db, thread, base_codec::json_null(), sql_db::row_val(before, "started_at"), ended) { Ok(Some(n)) => n; _ => continue }
+      match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 AND author_kind='agent'", [thread, n]) {
+        Ok(Some(m)) => {
+          about = (thread, n, sql_db::row_val(m, "ts"))
+          break
+        }
+        _ => ()
+      }
+    }
+  }
+  match db.run_outflow_session(
+    "UPDATE turns SET declared='need_help',need=COALESCE(?1,need),wait_seconds=NULL,about_thread=?2,about_n=?3,about_ts=?4 WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
+    [sql_db::row_val(before, "need"), about.0, about.1, about.2, id, k],
+    key,
+  ) {
+    Ok(n) if n > 0 => {
+      owner.failover.turn_ends.kept_waits.set(key, run.turn)
+      Some(seconds)
+    }
+    _ => None
+  }
+}
+
+// The wait a turn that ended so had said, running beside what it asks (sessions_actors `kept_wait`).
+fn arm_kept_wait(owner : TurnOwner, key : String, seconds : Int64, now_mono_ms : Int64) -> Unit {
+  if seconds <= 0L || owner.active.contains(key) || has_suspended_turn(owner, key) { return }
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + seconds * 1000L, seconds })
+}
+
+// Whether turn `last` of `key` waits: it said so, or it asks as before with its own wait kept.
+fn still_waits(owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Bool {
+  text_column(last, "declared") == "waiting" || owner.failover.turn_ends.kept_waits.get(key) == Some(text_column(last, "id"))
+}

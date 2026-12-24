@@ -1,0 +1,67 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+// An account newly available to a workspace (added, enabled, lent or shared with it) wakes that workspace's chats of
+// its runtime whose start failed with messages waiting (hub.ts `profilesChanged`). A start still under way is waited
+// for: only if it fails is it made again. One the station makes again by itself after a while keeps its time.
+
+// The accounts as config.json last said them.
+struct ProfilesSeen {
+  mut cfg : Option[base_codec::Json]
+  // By session, the start under way as an account came ("" for one that had failed): made again once it failed.
+  wake : Map[String, String]
+}
+
+fn ProfilesSeen::new() -> ProfilesSeen { ProfilesSeen::{ cfg: None, wake: Map::new() } }
+
+// The accounts of `cfg` that workspace `ws` may run `runtime` on.
+fn runtime_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, runtime : String, ws : Option[String], home : Option[String]) -> Array[String] {
+  let out : Array[String] = []
+  for p in workspace_runtime_candidates(w_opt, db, cfg, owner.data, runtime, ws, home, console_only=is_console_only_mode(owner.borrow.share)) { out.push(p.id) }
+  out
+}
+
+// config.json's accounts changed: the chats whose failed start is made again now.
+fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> Array[String] {
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => return [] }
+  let seen = owner.failover.turn_ends.profiles
+  let before = match seen.cfg { Some(c) => c; None => { seen.cfg = Some(cfg); return [] } }
+  seen.cfg = Some(cfg)
+  if base_codec::json_stringify(prop(before, "profiles")) == base_codec::json_stringify(prop(cfg, "profiles")) { return [] }
+  let home = failover_home_ws(w_opt, owner.data)
+  let starts : Map[String, String] = Map::new()
+  for key in owner.failed_input.keys() { starts.set(key, "") }
+  for key in owner.active.keys() { let run = owner.active[key]; if run.opening && run.pending.is_some() { starts.set(key, run.turn) } }
+  let came : Map[String, Bool] = Map::new()
+  let woken : Array[String] = []
+  for key in starts.keys() {
+    if net_redeliver_held(owner, key) || moving_here(owner, key) { continue }
+    let row = match db.first("SELECT runtime,ws FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
+    let (runtime, ws) = (text_column(row, "runtime"), text_column(row, "ws"))
+    let place = ws + "\u{0}" + runtime
+    if !came.contains(place) {
+      let had = runtime_accounts(w_opt, db, owner, before, runtime, optional(ws), home)
+      let mut any = false
+      for id in runtime_accounts(w_opt, db, owner, cfg, runtime, optional(ws), home) { if !has_name(had, id) { any = true } }
+      came.set(place, any)
+    }
+    if !came[place] { continue }
+    seen.wake.set(key, starts[key])
+    if starts[key] == "" && has_pending_delivery(db, key) { woken.push(key) }
+  }
+  woken
+}
+
+// Whether the failed start of `key` is made again for an account that came: true once.
+fn wakes_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let seen = owner.failover.turn_ends.profiles
+  let turn = match seen.wake.get(key) { Some(t) => t; None => return false }
+  let _ = seen.wake.remove(key)
+  if net_redeliver_held(owner, key) { return false }
+  if turn == "" { return true }
+  match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "id") == turn
+    _ => false
+  }
+}

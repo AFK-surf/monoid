@@ -96,12 +96,13 @@ pub struct StateWriteRetryJob {
   unposted_text : Bool
 }
 
-fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World) -> Unit {
-  self.run_with_clock(fn() -> Int64 { clock_now_ms(w) })
+// (what it writes is stamped by the clock the actor writes the turns by, `hooks`'; its own deadline runs on the wall)
+fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World, hooks : Option[ActorHooks]) -> Unit {
+  self.run_with_clock(fn() -> Int64 { clock_now_ms(w) }, said_at=Some(fn() -> Int64 { hooks_wall_ms(w, hooks) }))
 }
 
 // (`on_busy`: tests, told of each attempt the store was busy for)
-fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }) -> Unit {
+fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }, said_at~ : Option[() -> Int64] = None) -> Unit {
   if host_runtime::cancelled(self.stop) {
     answer(self.rid, Err("station stopping"), self.done)
     return
@@ -143,7 +144,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       self.session,
       args,
       self.post,
-      now_fn(),
+      match said_at { Some(at) => at(); None => now_fn() },
       now_mono_ms=-1L,
       try_now=false,
       expected_turn=self.turn_id,
@@ -315,7 +316,7 @@ fn post_state_async(
         deadline_ms: 30000L,
         unposted_text: unposted_text,
       }
-      if waits.submit(Job::StateWriteRetry(job)) {
+      if waits.submit(Job::StateWriteRetry(job, owner.hooks)) {
         return None
       }
       Some(text_result("the station is busy; ask again shortly", true))
