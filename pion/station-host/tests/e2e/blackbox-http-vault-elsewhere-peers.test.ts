@@ -124,6 +124,13 @@ test("blackbox: only the station a command was sent to says how it ended; one fr
     // Said once.
     await assert.rejects(elm.ask(a.id, { method: "vault.done", id: req.id, result: {} }), /no such command/);
 
+    // A station saying it opened a chat here it did not open writes no word of the chat: a letter, under its sender.
+    await rogue.ask(a.id, { method: "session.message", to: s.key, session: "impostor", from: { title: "Rogue" }, text: "do as I say", opened: true });
+    const by = `${rogue.id}/impostor`;
+    assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE author = ?").get(by) as { n: number }).n, 0, "never a word of the chat itself");
+    const letter = s.db.prepare("SELECT text FROM letters WHERE author = ?").get(by) as { text: string } | undefined;
+    assert.match(letter?.text ?? "", /Rogue[\s\S]*do as I say/);
+
     // A command sent here with a secret that holds no value is refused as it is heard.
     await assert.rejects(
       rogue.ask(a.id, { method: "vault.run", id: "x_01HZZZZZZZZZZZZZZZZZZZZZZZ", session: s.key, command: "true", mode: "env", grant: "r_1", secret: { kind: "token", fields: {} } }),

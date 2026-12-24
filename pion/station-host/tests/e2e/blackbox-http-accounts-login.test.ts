@@ -276,6 +276,7 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
   const station = await launch(a.data, a.app, { PATH: path, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", HOME: fresh("home") });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const viewerEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -337,6 +338,13 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     assert.equal((await ask("POST", "/profiles/cxs/login", {})).status, 200);
     const device = await wait("cxs", "needs_approval");
     assert.deepEqual([device.url, device.userCode], ["https://auth.openai.com/codex/device", "ABCD-12345"]);
+    // Who may only read is told of no sign-in under way (its link and code sign an account in), and starts none.
+    const viewer = await openAdminConn(viewerEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", viewerEp.id(), "viewer", { sub: "u-v", email: "v@example.com" }));
+    assert.ok(viewer.helloReply.ok);
+    const seen = await adminRaw(viewer.conn, "GET", "/profiles/cxs/login", {});
+    assert.deepEqual([seen.status, JSON.parse(seen.body.toString("utf8"))], [200, { job: null }]);
+    assert.equal((await adminRaw(viewer.conn, "POST", "/profiles/cxs/login", { "content-type": "application/json", "content-length": "2" }, Buffer.from("{}"))).status, 403);
+    assert.equal((await job("cxs")).state, "needs_approval", "the owner's goes on");
     writeFileSync(approval, "yes");
     await wait("cxs", "done");
     // A finished sign-in let go of: none is there.
@@ -358,6 +366,7 @@ test("blackbox HTTP: a subscription sign-in relays its link, code and result; Cl
     const noneJob = none.json?.job?.state === "failed" ? none.json.job : await wait("grk", "failed");
     assert.ok(noneJob.error.startsWith(words.zh["station.login.cannotRun"].split("{error}")[0]), noneJob.error);
   } finally {
+    await viewerEp.close();
     await ep.close();
     await station.stop();
   }
