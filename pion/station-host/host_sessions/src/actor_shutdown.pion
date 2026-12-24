@@ -27,6 +27,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
     enroll_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     folder_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
+    sched_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     match devices { Some(d) => d.notify_session_archived(key); None => () }
   }
   owner.archived.clear()
@@ -93,6 +94,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
     Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
     TaskPlaced(tp) => answer(tp.rid, Err("station stopping"), tp.done)
+    SchedCompared(c) => answer(c.rid, Err("station stopping"), c.done)
     SiteSigninFound(sr) => answer(sr.rid, Err("station stopping"), sr.done)
     SiteSigninRechecked(sr) => answer(sr.rid, Err("station stopping"), sr.done)
     ProfileCreated(id, ask, _, _) => if id != "" { ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}") }

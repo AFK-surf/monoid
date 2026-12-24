@@ -2793,7 +2793,7 @@ fn step_kind(name : String) -> String {
     "Task" | "Agent" | "spawn_agent" | "subagent" | "invoke_subagent" | "define_subagent" | "manage_subagents" | "swarm" | "send_message" | "SendMessage" | "followup_task" | "list_agents" | "wait_agent" => "web-main.history.tool.agent"
     "chat_history" | "chat_list" | "chat_read" | "session_history" | "chat_archive" | "chat_leave" => "web-main.history.tool.thread"
     "chat_post" | "chat_state" | "session_send" | "chat_create" | "feishu_api" | "slack_api" => "web-main.history.tool.message"
-    "station_task" | "station_file" | "station_list" | "station_tool" | "relays" | "workspace_limit" => "web-main.history.tool.remote"
+    "station_task" | "station_file" | "station_list" | "station_tool" | "relays" | "workspace_limit" | "scheduling_policy" => "web-main.history.tool.remote"
     "job_start" | "job_list" | "job_log" | "job_stop" | "sleep" | "get_output" | "clock__curr_time" | "TaskOutput" | "TaskStop" | "schedule" => "web-main.history.tool.job"
     "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" => "web-main.history.tool.plan"
     "AskUserQuestion" | "ask_question" => "web-main.history.tool.ask"

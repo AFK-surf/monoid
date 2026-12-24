@@ -204,6 +204,8 @@ pub enum Request {
   TierDecided(TierDecided)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
+  // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
+  SchedCompared(SchedCompared)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in

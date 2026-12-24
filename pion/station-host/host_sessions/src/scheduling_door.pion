@@ -19,7 +19,6 @@ let SCHED_POLICY_BODY_MOST : Int = 262144
 let SCHED_STATION_BODY_MOST : Int = 65536
 let SCHED_EVAL_BODY_MOST : Int = 524288
 let SCHED_SIMULATE_MOST : Int = 100
-let SCHED_EPOCH_END : String = "the scheduling policy's epoch is at its end: no write can follow it"
 
 fn sched_reply(status : Int, fields : Array[(String,base_codec::Json)]) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj(fields)))
@@ -63,7 +62,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
 fn sched_policy_get(db : sql_db::Db, ask : SettingsAsk, shadow : SchedShadow) -> host_http::Reply {
   if !sched_member(ask.viewer) { return said(403,"the scheduling policy belongs to a workspace") }
   match sched_policy_read(db,ask.viewer.workspace) {
-    Ok(p) => sched_reply(200,sched_policy_fields(p,shadow.stats(ask.viewer.workspace,p.mark()),None))
+    Ok(p) => sched_reply(200,sched_policy_fields(p,shadow.stats(ask.viewer.workspace,p.mark()),None,sched_manager(ask.viewer)))
     Err(e) => said(500,e)
   }
 }
@@ -75,12 +74,13 @@ fn Remoting::sched_policy_route(self : Remoting, w : World, owner : TurnOwner, a
   let ws = a.viewer.workspace
   let kept = match sched_policy_read(self.db,ws) { Ok(p) if sched_member(a.viewer) && p.by_default() => p; _ => return SettingsAnswered(sched_policy_get(self.db,a,self.sched.shadow)) }
   let stats = self.sched.shadow.stats(ws,kept.mark())
+  let can_edit = sched_manager(a.viewer)
   let (here,_) = sched_here(owner.data)
   let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
   let connects = sched_default_connects(w,owner.data,cfg,ws,here)
   self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
     let listed = match rows { Ok(rs) => rs; Err(_) => [sched_here_row(here,cfg)] }
-    let r = sched_reply(200,sched_policy_fields(kept,stats,Some(sched_default_policy_of(listed,cfg,connects))))
+    let r = sched_reply(200,sched_policy_fields(kept,stats,Some(sched_default_policy_of(listed,cfg,connects)),can_edit))
     ask.answer(r.status,"application/json",r.body)
   })
   SettingsLater
@@ -124,15 +124,7 @@ fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -
   let stale = fn(was : SchedPolicy) -> Bool {
     (match expected { Some(e) => e != was.epoch; None => false }) || (match expected_hash { Some(h) => h != was.hash; None => false })
   }
-  let kept = db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,SchedPolicy),String] {
-    let was = sched_policy_read(t,ws)?
-    if stale(was) { return Ok((was,was)) }
-    // (the same policy again keeps its epoch: nothing to tell)
-    if was.hash == hash { return Ok((was,was)) }
-    if was.epoch >= 9007199254740991L { return Err(SCHED_EPOCH_END) }
-    let now = SchedPolicy::{epoch:was.epoch + 1L,hash:hash,text:text}
-    match sched_policy_keep(t,ws,now) { Ok(_) => Ok((was,now)); Err(e) => Err("cannot save the scheduling policy: " + e.message) }
-  },fn(e : sql_db::SqlError) -> String { "cannot save the scheduling policy: " + e.message })
+  let kept = db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,SchedPolicy),String] { sched_policy_write_in_tx(t,ws,hash,text,stale) },fn(e : sql_db::SqlError) -> String { "cannot save the scheduling policy: " + e.message })
   match kept {
     Err(e) => (said(if e == SCHED_EPOCH_END { 409 } else { 500 },e),false)
     Ok((was,now)) => {

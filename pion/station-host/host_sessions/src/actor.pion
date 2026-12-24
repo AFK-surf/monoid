@@ -2026,6 +2026,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
+              Some(SchedCompared(c)) => sched_compared(w,db,owner,c)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
               Some(StationSaid(thread, n, said_by)) => say_station_said(w, db, owner, sayer, [(thread, n, said_by)])
               Some(StationSaidTs(thread, n, platform_ts, expected_ts)) => {

@@ -6293,6 +6293,9 @@ export class Store {
         if (offered === undefined) return "rejected";
         const card = cardOf(offered.card, offered.options);
         if (card === undefined) return "rejected";
+        // A scheduling policy's card, asked by the Pion station: closing it is writing the policy, which this station
+        // does not serve, so it stays as it is for the one that does.
+        if ((card as { schedulingPolicy?: unknown }).schedulingPolicy !== undefined) return "rejected";
         const matched = matchCloseCardOption(card, option, optionId);
         if (matched === null) return "rejected";
         if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) !== undefined) return "already";

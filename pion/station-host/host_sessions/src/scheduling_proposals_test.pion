@@ -1,0 +1,203 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+// A proposed scheduling policy and the press that confirms it (scheduling_proposals.pion), pressed as a member's device
+// presses any card (cards.pion `close_card`). Made-up people, stations and workspaces.
+
+let SPT_SESSION : String = "CHAT/2000.1"
+
+struct SptPressed {
+  told : Array[(String, Int64)]
+}
+
+fn spt_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+
+// A chat of workspace ws-1 with the tables the actor makes as it starts.
+fn spt_station(w : World) -> (sql_db::Db, TurnOwner) {
+  let (db, owner, session) = fp_test_setup(w)
+  sched_must(session == SPT_SESSION && sched_policy_ensure(db) is Ok(_) && sched_proposals_ensure(db) is Ok(_), "tables made")
+  (db, owner)
+}
+
+fn spt_stood(db : sql_db::Db, ws~ : String = "ws-1") -> SchedPolicy {
+  match sched_policy_read(db, ws) { Ok(p) => p; Err(e) => panic(e) }
+}
+
+// `policy` proposed over what stands, `at` the card's time: its id and its card's number in thread 20.
+fn spt_propose(db : sql_db::Db, owner : TurnOwner, policy : String, at : Int64) -> (String, Int64) {
+  let p = sched_kept(policy)
+  let id = match sched_proposal_post(db, spt_words(), owner.box, SPT_SESSION, "ws-1", spt_stood(db), p.hash, p.text, "The card's words.", at) { Ok(id) => id; Err(e) => panic(e) }
+  match db.first("SELECT n FROM entries WHERE thread=20 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => (id, int_column(r, "n")); _ => panic("no card") }
+}
+
+fn spt_viewer(role : String, ws~ : String = "ws-1") -> host_mesh::Viewer { fp_viewer(role, role + "@example.com", "sub-" + role, ws) }
+
+fn spt_press(w : World, db : sql_db::Db, owner : TurnOwner, v : host_mesh::Viewer, n : Int64, option_id : String, set~ : Option[SptPressed] = None) -> host_http::Reply {
+  let label = if option_id == "confirm" { spt_words().tr("station.scheduling.card.confirm", []) } else { spt_words().tr("station.scheduling.card.decline", []) }
+  let body = base_codec::json_stringify(base_codec::json_obj([("n", base_codec::json_int64(n)), ("option", base_codec::json_str(label)), ("optionId", base_codec::json_str(option_id))]))
+  let press = SchedPress::{ viewer: v, set: fn(ws : String, p : SchedPolicy) -> Unit { match set { Some(s) => s.told.push((ws, p.epoch)); None => () } } }
+  close_card(w, db, "20", body, v.email, owner=Some(owner), role=v.role, ws=Some(v.workspace), lang="en", press=Some(press))
+}
+
+fn spt_closed(db : sql_db::Db, n : Int64) -> Bool {
+  match db.first("SELECT 1 FROM closed_cards WHERE thread=20 AND n=?1", [base_codec::json_int64(n)]) { Ok(r) => r is Some(_); Err(e) => panic(e.message) }
+}
+
+fn spt_status(db : sql_db::Db, id : String) -> String {
+  match sched_proposal_get(db, id) { Ok(Some(p)) => p.status; _ => panic("no proposal " + id) }
+}
+
+fn spt_told(owner : TurnOwner) -> String {
+  let out : Array[String] = []
+  for note in owner.notices.pending.get(SPT_SESSION).unwrap_or([]) { out.push(note.text) }
+  out.join("\n")
+}
+
+fn spt_refused(r : host_http::Reply, status : Int, code : String, what : String) -> Unit {
+  sched_must(r.status == status && r.body.contains(code), what + ": " + r.status.to_string() + " " + r.body)
+}
+
+test "scheduling policy card: an owner or admin of the workspace confirms it, nobody else, and it is kept as theirs, once" (w : World) {
+  let (db, owner) = spt_station(w)
+  let set = SptPressed::{ told: [] }
+  let (id, n) = spt_propose(db, owner, SCHED_T_POLICY, clock_now_ms(w))
+  let only = "station.refused.scheduling.managersOnly"
+  for v in [spt_viewer("member"), spt_viewer("viewer"), host_mesh::Viewer::{ ..spt_viewer("admin"), sub: "" }, host_mesh::Viewer::{ ..spt_viewer("owner"), workspace: "" }] {
+    spt_refused(spt_press(w, db, owner, v, n, "confirm", set=Some(set)), 403, only, "not " + v.role + " " + v.workspace)
+  }
+  // (an owner of another workspace of this station, whatever way they came to press it)
+  let other = spt_press(w, db, owner, spt_viewer("owner", ws="ws-2"), n, "confirm", set=Some(set))
+  sched_must(other.status == 409 && !spt_closed(db, n), "another workspace's owner: " + other.body)
+  // (the local entrance, and any other way to close a card: no person of the workspace is behind it)
+  let local = close_card(w, db, "20", "{\"n\":" + n.to_string() + ",\"option\":\"x\",\"optionId\":\"confirm\"}", "admin@example.com", owner=Some(owner), lang="en")
+  spt_refused(local, 403, only, "the local entrance")
+  sched_must(close_card_in_tx_db_matched(db, 20L, n, "", "admin@example.com", clock_now_ms(w), Some("confirm")) is Err(_), "closed no other way")
+  sched_must(!spt_closed(db, n) && spt_status(db, id) == "pending" && spt_stood(db).epoch == 0L && set.told.length() == 0, "nothing written, the card still waits")
+
+  let done = spt_press(w, db, owner, spt_viewer("admin"), n, "confirm", set=Some(set))
+  let kept = sched_kept(SCHED_T_POLICY)
+  sched_must(done.status == 200 && spt_closed(db, n) && spt_status(db, id) == "confirmed", "confirmed: " + done.body)
+  sched_must(spt_stood(db).epoch == 1L && spt_stood(db).hash == kept.hash && spt_stood(db).text == kept.text, "kept at the next epoch")
+  sched_must(spt_stood(db, ws="ws-2").epoch == 0L, "the other workspace's untouched")
+  sched_must(set.told.length() == 1 && set.told[0].0 == "ws-1" && set.told[0].1 == 1L, "told on once")
+  sched_must(spt_told(owner).contains("admin@example.com confirmed"), "its agent told who: " + spt_told(owner))
+  match db.first("SELECT by FROM scheduling_proposals WHERE id=?1", [base_codec::json_str(id)]) { Ok(Some(r)) => sched_must(text_column(r, "by") == "admin@example.com", "kept as theirs"); _ => panic("by") }
+  // (pressed twice: nothing more is written or told)
+  let again = spt_press(w, db, owner, spt_viewer("owner"), n, "confirm", set=Some(set))
+  sched_must(again.status == 409 && spt_stood(db).epoch == 1L && set.told.length() == 1, "a second press: " + again.body)
+  db.close()
+}
+
+test "scheduling policy card: declined by any member who writes, it changes nothing" (w : World) {
+  let (db, owner) = spt_station(w)
+  let (id, n) = spt_propose(db, owner, SCHED_T_POLICY, clock_now_ms(w))
+  spt_refused(spt_press(w, db, owner, spt_viewer("viewer"), n, "decline"), 403, "station.refused.scheduling.managersOnly", "a read-only member")
+  let r = spt_press(w, db, owner, spt_viewer("member"), n, "decline")
+  sched_must(r.status == 200 && spt_closed(db, n) && spt_status(db, id) == "declined" && spt_stood(db).epoch == 0L, "declined: " + r.body)
+  sched_must(spt_told(owner).contains("declined"), "its agent told")
+  db.close()
+}
+
+test "scheduling policy card: void once another policy stands, its day is over or its chat is archived, and its agent told" (w : World) {
+  let (db, owner) = spt_station(w)
+  let now = clock_now_ms(w)
+  // another epoch and hash
+  let (a, an) = spt_propose(db, owner, SCHED_T_POLICY, now)
+  sched_must(sched_policy_merge(db, "ws-1", sched_kept(SCHED_T_SHADOW)) is Ok((_, true)), "changed meanwhile")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), an, "confirm"), 409, "station.refused.scheduling.changed", "stale")
+  sched_must(spt_status(db, a) == "void" && spt_closed(db, an) && spt_stood(db).hash == sched_kept(SCHED_T_SHADOW).hash, "void, what stands left")
+  sched_must(spt_told(owner).contains("changed meanwhile"), "told why")
+  // the same policy at a later epoch is another one standing too
+  let (b, bn) = spt_propose(db, owner, SCHED_T_POLICY, now)
+  sched_must(sched_policy_merge(db, "ws-1", SchedPolicy::{ ..sched_kept(SCHED_T_SHADOW), epoch: 7L }) is Ok(_), "written again")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), bn, "confirm"), 409, "station.refused.scheduling.changed", "a later epoch")
+  sched_must(spt_status(db, b) == "void", "void")
+  // a day over
+  let (c, cn) = spt_propose(db, owner, SCHED_T_POLICY, now - SCHED_PROPOSAL_TTL_MS)
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), cn, "confirm"), 409, "station.refused.scheduling.expired", "expired")
+  sched_must(spt_status(db, c) == "void" && spt_stood(db).epoch == 7L, "nothing written")
+  // proposing anew takes the earlier one's place
+  let (d, dn) = spt_propose(db, owner, SCHED_T_POLICY, now)
+  let (e, en) = spt_propose(db, owner, SCHED_T_OFF, now)
+  sched_must(spt_status(db, d) == "withdrawn" && spt_closed(db, dn) && spt_status(db, e) == "pending", "one at a time")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), dn, "confirm"), 409, "station.refused.scheduling.gone", "the earlier one")
+  // its chat archived
+  sched_must(db.exec("UPDATE sessions SET archived_at=1 WHERE key='CHAT/2000.1'").is_ok(), "archived")
+  sched_proposals_withdraw_session(db, owner.box, SPT_SESSION, now)
+  sched_must(spt_status(db, e) == "withdrawn" && spt_closed(db, en), "withdrawn with its chat")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), en, "confirm"), 409, "station.refused.scheduling.gone", "an archived chat's")
+  sched_must(spt_stood(db).epoch == 7L, "nothing written")
+  db.close()
+}
+
+test "scheduling policy card: a write that fails leaves the card to press again, never closed with no policy written" (w : World) {
+  let (db, owner) = spt_station(w)
+  let set = SptPressed::{ told: [] }
+  let (id, n) = spt_propose(db, owner, SCHED_T_POLICY, clock_now_ms(w))
+  sched_must(db.exec("CREATE TRIGGER spt_full BEFORE INSERT ON scheduling_policy BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;").is_ok(), "the disk full")
+  let failed = spt_press(w, db, owner, spt_viewer("admin"), n, "confirm", set=Some(set))
+  spt_refused(failed, 500, "station.refused.scheduling.notSaved", "not saved")
+  sched_must(!spt_closed(db, n) && spt_status(db, id) == "pending" && spt_stood(db).epoch == 0L && set.told.length() == 0, "nothing of it stays")
+  match db.first("SELECT 1 FROM card_choices WHERE thread=20 AND n=?1", [base_codec::json_int64(n)]) { Ok(None) => (); _ => panic("no choice kept") }
+  sched_must(!spt_told(owner).contains("confirmed"), "its agent told nothing")
+  sched_must(db.exec("DROP TRIGGER spt_full").is_ok(), "room again")
+  let done = spt_press(w, db, owner, spt_viewer("admin"), n, "confirm", set=Some(set))
+  sched_must(done.status == 200 && spt_closed(db, n) && spt_stood(db).epoch == 1L && set.told.length() == 1, "pressed again: " + done.body)
+  db.close()
+}
+
+test "scheduling policy card: it stands through a restart; a copy of it, or one whose chat came from another station, confirms nothing" (w : World) {
+  let (db, owner) = spt_station(w)
+  let (id, n) = spt_propose(db, owner, SCHED_T_POLICY, clock_now_ms(w))
+  // the same card in another message
+  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) SELECT thread, n+100, kind, ts||'1', author_kind, author, text, card, at FROM entries WHERE thread=20 AND n=" + n.to_string()).is_ok(), "copied")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), n + 100L, "confirm"), 409, "station.refused.scheduling.gone", "a copy")
+  sched_must(db.exec("DELETE FROM entries WHERE thread=20 AND n=" + (n + 100L).to_string()).is_ok(), "gone")
+  // the process begun again: the tables made as they are, the row still there
+  sched_must(sched_proposals_ensure(db) is Ok(_) && sched_policy_ensure(db) is Ok(_) && spt_status(db, id) == "pending", "after a restart")
+  // moved here with its entries alone: the row stayed where it was asked
+  sched_must(db.exec("DELETE FROM scheduling_proposals").is_ok(), "no row")
+  spt_refused(spt_press(w, db, owner, spt_viewer("admin"), n, "confirm"), 409, "station.refused.scheduling.gone", "a moved chat's")
+  sched_must(!spt_closed(db, n) && spt_stood(db).epoch == 0L, "nothing written")
+  sched_must(spt_press(w, db, owner, spt_viewer("admin"), n, "decline").status == 200 && spt_closed(db, n), "and can be put away")
+  db.close()
+}
+
+test "scheduling policy: the one before is kept however it changes, and going back proposes it, or the one that stands turned off" (w : World) {
+  let (db, owner) = spt_station(w)
+  sched_must(sched_reverted(sched_policy_before(db, "ws-1"), spt_stood(db)) is Err(_), "nothing to go back to")
+  // none, then one by a press
+  let (_, n) = spt_propose(db, owner, SCHED_T_POLICY, clock_now_ms(w))
+  sched_must(spt_press(w, db, owner, spt_viewer("owner"), n, "confirm").status == 200, "confirmed")
+  match sched_policy_before(db, "ws-1") { Ok(Some(p)) => sched_must(p.epoch == 0L, "none before it"); _ => panic("before") }
+  match sched_reverted(sched_policy_before(db, "ws-1"), spt_stood(db)) {
+    Ok((_, hash)) => sched_must(hash == sched_kept(SCHED_T_OFF).hash, "back to none: the one that stands, off")
+    Err(e) => panic(e)
+  }
+  // another station's word
+  sched_must(sched_policy_merge(db, "ws-1", SchedPolicy::{ ..sched_kept(SCHED_T_SHADOW), epoch: 5L }) is Ok((_, true)), "synced")
+  match sched_reverted(sched_policy_before(db, "ws-1"), spt_stood(db)) { Ok((_, hash)) => sched_must(hash == sched_kept(SCHED_T_POLICY).hash, "back to the one it took the place of"); Err(e) => panic(e) }
+  // (the same policy at a later epoch takes no other's place)
+  sched_must(sched_policy_merge(db, "ws-1", SchedPolicy::{ ..sched_kept(SCHED_T_SHADOW), epoch: 6L }) is Ok(_), "the same again")
+  match sched_policy_before(db, "ws-1") { Ok(Some(p)) => sched_must(p.hash == sched_kept(SCHED_T_POLICY).hash, "still the one before"); _ => panic("before") }
+  sched_must(sched_policy_before(db, "ws-2") is Ok(None), "each workspace its own")
+  db.close()
+}
+
+test "scheduling policy: what an agent gives is held to the hash it read, the core's own rules and a change to make" {
+  let stood = SchedPolicy::{ ..sched_kept(SCHED_T_POLICY), epoch: 3L }
+  let args = fn(policy : String, hash : String) -> base_codec::Json { sched_j("{\"action\":\"propose\",\"policy\":" + policy + ",\"hash\":" + hash + "}") }
+  let read = "\"" + stood.hash + "\""
+  sched_must(sched_proposed(stood, args(SCHED_T_SHADOW, read)) is Ok((_, _)), "over what it read")
+  for bad in [args(SCHED_T_SHADOW, "\"stale\""), args(SCHED_T_SHADOW, "null"), args("{\"version\":9}", read), args("[]", read), args(SCHED_T_POLICY, read)] {
+    sched_must(sched_proposed(stood, bad) is Err(_), "refused: " + base_codec::json_stringify(bad).slice(0, 80))
+  }
+  // (as text too: some runtimes hand an object so)
+  sched_must(sched_proposed(stood, args(base_codec::json_stringify(base_codec::json_str(SCHED_T_SHADOW)), read)) is Ok((_, _)), "as text")
+  sched_must(sched_proposed(SchedPolicy::none(), args(SCHED_T_OFF, "\"\"")) is Err(_), "none kept: nothing to turn off")
+}

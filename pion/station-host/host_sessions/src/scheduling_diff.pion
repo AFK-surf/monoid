@@ -1,0 +1,283 @@
+import "base_codec"
+import "host_upkeep"
+import "js_json"
+
+// What a proposed scheduling policy changes of the one that stands, in words the station makes itself: every rule,
+// pool, account policy and setting added, changed or taken out, each with its value as it is kept, so nothing an agent
+// changed goes unsaid on the card however it describes it.
+
+let SCHED_SAID_VALUE_MOST : Int = 400
+let SCHED_SAID_CHANGES_MOST : Int = 60
+
+// Text of an agent's or a station's own choosing on one line, with nothing in it that could pass for the card's words:
+// no line break, control or direction mark, no backtick; at most `most` characters.
+fn sched_plain(text : String, most : Int) -> String {
+  let units = js_json::utf16_units(text.trim().to_string())
+  let out : Array[Int] = []
+  for i in 0..<units.length() {
+    let u = units[i]
+    // (a pair is cut whole or not at all; U+E0000 to U+E007F, characters no screen shows, begin 0xDB40)
+    let second = u >= 0xDC00 && u <= 0xDFFF
+    if out.length() >= most && !second { out.push(0x2026); break }
+    let hidden = (u >= 0x200B && u <= 0x200F) || (u >= 0x202A && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF || u == 0x061C || u == 0x180E || u == 0xDB40 || (second && i > 0 && units[i - 1] == 0xDB40)
+    if hidden { continue }
+    if u < 0x20 || (u >= 0x7F && u < 0xA0) || u == 0x2028 || u == 0x2029 { out.push(0x20) } else if u == 0x60 { out.push(0x27) } else { out.push(u) }
+  }
+  js_json::sanitize_str(out)
+}
+
+fn sched_code(text : String) -> String { "`" + sched_plain(text,SCHED_SAID_VALUE_MOST) + "`" }
+
+// A normalized value without what it says by default (an empty list, object or text, false; `allowMeteredAccounts` true),
+// so a rule reads as it was written.
+fn sched_brief(j : base_codec::Json) -> base_codec::Json {
+  match j {
+    Obj(fields) => {
+      let out : Array[(String,base_codec::Json)] = []
+      for kv in fields {
+        let v = sched_brief(kv.1)
+        let plain = match v { Null | Bool(false) | Str("") => kv.0 != "allowMeteredAccounts"; Bool(true) => kv.0 == "allowMeteredAccounts"; Arr(xs) => xs.length() == 0 && kv.0 != "members"; Obj(fs) => fs.length() == 0; _ => false }
+        if !plain { out.push((kv.0,v)) }
+      }
+      base_codec::json_obj(out)
+    }
+    Arr(xs) => { let out : Array[base_codec::Json] = []; for x in xs { out.push(sched_brief(x)) }; base_codec::json_arr(out) }
+    _ => j
+  }
+}
+
+fn sched_text(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+
+// One thing changed: what kind (`rule`, `pool`, `account`, `setting`, `order`), its name, and its values before and
+// after (null: none).
+struct SchedChange {
+  what : String
+  name : String
+  was : base_codec::Json
+  now : base_codec::Json
+}
+
+fn sched_named(policy : base_codec::Json, list : String, key : String) -> Array[(String,base_codec::Json)] {
+  let out : Array[(String,base_codec::Json)] = []
+  for x in values(prop(policy,list)) { out.push((field(x,key),x)) }
+  out
+}
+
+fn sched_in(list : Array[(String,base_codec::Json)], name : String) -> base_codec::Json {
+  for kv in list { if kv.0 == name { return kv.1 } }
+  base_codec::json_null()
+}
+
+// Every change from `was` to `now`, both as pion/sched normalizes them.
+fn sched_changes(was : base_codec::Json, now : base_codec::Json) -> Array[SchedChange] {
+  let out : Array[SchedChange] = []
+  let differs = fn(a : base_codec::Json, b : base_codec::Json) -> Bool { sched_text(a) != sched_text(b) }
+  for part in [("rules","id","rule"),("pools","name","pool"),("accountPolicies","profileId","account")] {
+    let (list,key,what) = part
+    let old = sched_named(was,list,key)
+    let new = sched_named(now,list,key)
+    for kv in new { let before = sched_in(old,kv.0); if differs(before,kv.1) { out.push(SchedChange::{what:what,name:kv.0,was:before,now:kv.1}) } }
+    for kv in old { if sched_in(new,kv.0) is Null { out.push(SchedChange::{what:what,name:kv.0,was:kv.1,now:base_codec::json_null()}) } }
+    if what == "rule" {
+      // (the first rule that matches decides, so their order is a change of its own)
+      let order = fn(xs : Array[(String,base_codec::Json)], others : Array[(String,base_codec::Json)]) -> base_codec::Json {
+        let ids : Array[base_codec::Json] = []
+        for kv in xs { if !(sched_in(others,kv.0) is Null) { ids.push(base_codec::json_str(kv.0)) } }
+        base_codec::json_arr(ids)
+      }
+      let (a,b) = (order(old,new),order(new,old))
+      if differs(a,b) { out.push(SchedChange::{what:"order",name:"",was:a,now:b}) }
+    }
+  }
+  let keys : Array[String] = []
+  for p in [was,now] { match p { Obj(fs) => { for kv in fs { if !["version","rules","pools","accountPolicies"].contains(kv.0) && !keys.contains(kv.0) { keys.push(kv.0) } } }; _ => () } }
+  for k in keys {
+    let (a,b) = (prop(was,k),prop(now,k))
+    match (a,b) {
+      (Obj(x),Obj(y)) => {
+        let subs : Array[String] = []
+        for fs in [x,y] { for kv in fs { if !subs.contains(kv.0) { subs.push(kv.0) } } }
+        for s in subs { if differs(prop(a,s),prop(b,s)) { out.push(SchedChange::{what:"setting",name:k + "." + s,was:prop(a,s),now:prop(b,s)}) } }
+      }
+      _ => if differs(a,b) { out.push(SchedChange::{what:"setting",name:k,was:a,now:b}) }
+    }
+  }
+  out
+}
+
+// The pools a rule's tiers send to.
+fn sched_rule_pools(rule : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for t in values(prop(rule,"tiers")) {
+    if field(t,"pool") != "" { out.push(field(t,"pool")) }
+    for s in values(prop(t,"split")) { out.push(field(s,"pool")) }
+  }
+  out
+}
+
+// Whether the comparison above shows what `c` does: a rule one of its lines was decided by, a pool such a rule sends to.
+// The rest is said not to be shown.
+fn SchedChange::shown(self : SchedChange, policies : Array[base_codec::Json], decided : Array[String]) -> Bool {
+  match self.what {
+    "rule" => decided.contains(self.name)
+    "pool" => {
+      for p in policies { for r in values(prop(p,"rules")) { if decided.contains(field(r,"id")) && sched_rule_pools(r).contains(self.name) { return true } } }
+      false
+    }
+    "setting" => self.name == "mode"
+    _ => false
+  }
+}
+
+// A value in words a person can read, never as JSON: a list's items, an object's fields by name.
+fn sched_flat(j : base_codec::Json, inner~ : Bool = false) -> String {
+  match j {
+    Null => "-"
+    Str(s) => s
+    Arr(xs) => { let out : Array[String] = []; for x in xs { out.push(sched_flat(x,inner=true)) }; if out.length() == 0 { "-" } else { out.join(", ") } }
+    Obj(fs) => {
+      let out : Array[String] = []
+      for kv in fs { out.push(kv.0 + "=" + sched_flat(kv.1,inner=true)) }
+      if inner { "(" + out.join(", ") + ")" } else { out.join(", ") }
+    }
+    _ => sched_text(j)
+  }
+}
+
+fn sched_said_flat(j : base_codec::Json) -> String { sched_code(sched_flat(sched_brief(j))) }
+
+// The fields of `j` that `known` does not name, each with its value: what no sentence below says.
+fn sched_rest(j : base_codec::Json, known : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  match sched_brief(j) { Obj(fs) => { for kv in fs { if !known.contains(kv.0) { out.push(sched_code(kv.0 + ": " + sched_flat(kv.1))) } } }; _ => () }
+  out
+}
+
+fn sched_kind_said(w : host_upkeep::Words, kind : String) -> String {
+  match kind {
+    "chat_placement" => w.tr("station.scheduling.card.kindChat",[])
+    "compute_task" => w.tr("station.scheduling.card.task",[])
+    "turn_account_route" => w.tr("station.scheduling.card.kindRoute",[])
+    "session_handoff" => w.tr("station.scheduling.card.kindHandoff",[])
+    _ => sched_code(kind)
+  }
+}
+
+fn sched_cond_said(w : host_upkeep::Words, field : String, value : String) -> String {
+  let v = [("v",value)]
+  match field {
+    "source" => w.tr("station.scheduling.card.condSource",v)
+    "connectId" => w.tr("station.scheduling.card.condConnect",v)
+    "runtime" => w.tr("station.scheduling.card.condRuntime",v)
+    "model" => w.tr("station.scheduling.card.condModel",v)
+    "project" => w.tr("station.scheduling.card.condProject",v)
+    "channel" => w.tr("station.scheduling.card.condChannel",v)
+    "requester" => w.tr("station.scheduling.card.condRequester",v)
+    "presetId" => w.tr("station.scheduling.card.condPreset",v)
+    _ => sched_code(field) + " " + value
+  }
+}
+
+fn sched_spill_said(w : host_upkeep::Words, why : String) -> String {
+  match why {
+    "any" => w.tr("station.scheduling.card.spillAny",[])
+    "offline" => w.tr("station.scheduling.card.spillOffline",[])
+    "capacity" => w.tr("station.scheduling.card.spillCapacity",[])
+    "circuit_open" => w.tr("station.scheduling.card.spillCircuit",[])
+    "no_candidate" => w.tr("station.scheduling.card.spillNone",[])
+    _ => sched_code(why)
+  }
+}
+
+fn sched_aside(w : host_upkeep::Words, parts : Array[String]) -> String {
+  if parts.length() == 0 { "" } else { w.tr("station.scheduling.card.aside",[("text",parts.join(w.tr("station.scheduling.card.comma",[])))]) }
+}
+
+// Where a tier sends: its pool, or its pools by weight, and what it asks of them.
+fn sched_tier_said(w : host_upkeep::Words, tier : base_codec::Json) -> String {
+  let pool = fn(name : String) -> String { if name == "" { w.tr("station.scheduling.card.anywhere",[]) } else { sched_code(name) } }
+  let split : Array[String] = []
+  for s in values(prop(tier,"split")) { split.push(pool(field(s,"pool")) + " \u{00d7}" + sched_flat(prop(s,"weight"))) }
+  let more : Array[String] = []
+  if prop(tier,"allowSleeping") is Bool(true) { more.push(w.tr("station.scheduling.card.wakes",[])) }
+  if prop(tier,"allowMeteredAccounts") is Bool(false) { more.push(w.tr("station.scheduling.card.noMetered",[])) }
+  for c in string_items(prop(tier,"constraints")) { more.push(w.tr("station.scheduling.card.needs",[("v",sched_code(c))])) }
+  for r in sched_rest(tier,["name","pool","split","allowSleeping","allowMeteredAccounts","constraints"]) { more.push(r) }
+  (if split.length() > 0 { split.join(" / ") } else { pool(field(tier,"pool")) }) + sched_aside(w,more)
+}
+
+// A rule as a sentence: what it takes, where that goes, and where next.
+fn sched_rule_said(w : host_upkeep::Words, rule : base_codec::Json) -> String {
+  let kinds : Array[String] = []
+  let conds : Array[String] = []
+  match prop(rule,"match") {
+    Obj(fs) => { for kv in fs {
+      let given = match kv.1 { Str(v) if v != "" => [v]; v => string_items(v) }
+      if kv.0 == "kind" { for k in given { kinds.push(sched_kind_said(w,k)) }; continue }
+      if given.length() == 0 { match sched_brief(kv.1) { Null | Bool(false) | Str("") | Arr(_) => (); v => conds.push(sched_cond_said(w,kv.0,sched_said_flat(v))) }; continue }
+      let each : Array[String] = []
+      for g in given { each.push(sched_code(g)) }
+      conds.push(sched_cond_said(w,kv.0,each.join(" / ")))
+    } }
+    _ => ()
+  }
+  let mut line = (if kinds.length() > 0 { kinds.join(" / ") } else { w.tr("station.scheduling.card.kindAll",[]) }) + sched_aside(w,conds) + " \u{2192} "
+  let whys : Array[String] = []
+  for s in string_items(prop(rule,"spilloverOn")) { whys.push(sched_spill_said(w,s)) }
+  let mut first = true
+  for t in values(prop(rule,"tiers")) {
+    let place = sched_tier_said(w,t)
+    if first { line = line + place; first = false; continue }
+    line = line + (if whys.length() > 0 { w.tr("station.scheduling.card.then",[("when",whys.join(w.tr("station.scheduling.card.or",[]))),("place",place)]) } else { w.tr("station.scheduling.card.thenNever",[("place",place)]) })
+  }
+  if first { line = line + w.tr("station.scheduling.card.nowhere",[]) }
+  line + sched_aside(w,sched_rest(rule,["id","match","tiers","spilloverOn"]))
+}
+
+// The stations a pool holds, in words.
+fn sched_pool_said(w : host_upkeep::Words, pool : base_codec::Json, name : (String) -> String) -> String {
+  let parts : Array[String] = []
+  match prop(pool,"members") {
+    Arr(xs) if xs.length() == 0 => parts.push(w.tr("station.scheduling.card.poolEmpty",[]))
+    Arr(_) => { let who : Array[String] = []; for id in string_items(prop(pool,"members")) { who.push(sched_code(name(id))) }; parts.push(w.tr("station.scheduling.card.poolMembers",[("v",who.join(" / "))])) }
+    _ => ()
+  }
+  match prop(pool,"labels") { Obj(fs) if fs.length() > 0 => parts.push(w.tr("station.scheduling.card.poolLabels",[("v",sched_said_flat(prop(pool,"labels")))])); _ => () }
+  if field(pool,"expr") != "" { parts.push(w.tr("station.scheduling.card.poolExpr",[("v",sched_code(field(pool,"expr")))])) }
+  if parts.length() == 0 { parts.push(w.tr("station.scheduling.card.anywhere",[])) }
+  for r in sched_rest(pool,["name","members","labels","expr"]) { parts.push(r) }
+  parts.join(w.tr("station.scheduling.card.comma",[]))
+}
+
+// The change on one line, in words: a rule or pool as a sentence (before and after where it changed), an account policy
+// or a setting by each field that changed.
+fn SchedChange::line(self : SchedChange, words : host_upkeep::Words, shown : Bool, name : (String) -> String) -> String {
+  let what = words.tr(match self.what { "rule" => "station.scheduling.card.rule"; "pool" => "station.scheduling.card.pool"; "account" => "station.scheduling.card.account"; "order" => "station.scheduling.card.order"; _ => "station.scheduling.card.setting" },[])
+  let named = what + (if self.name == "" { "" } else { " " + sched_code(self.name) })
+  let value = fn(j : base_codec::Json) -> String {
+    match self.what { "rule" => sched_rule_said(words,j); "pool" => sched_pool_said(words,j,name); _ => sched_said_flat(j) }
+  }
+  let fields = fn(x : base_codec::Json, y : base_codec::Json) -> String {
+    match (x,y) {
+      (Obj(a),Obj(b)) => {
+        let keys : Array[String] = []
+        for fs in [a,b] { for kv in fs { if !keys.contains(kv.0) { keys.push(kv.0) } } }
+        let parts : Array[String] = []
+        for k in keys { let (p,q) = (prop(x,k),prop(y,k)); if sched_text(p) != sched_text(q) { parts.push(sched_code(k) + " " + sched_said_flat(p) + " \u{2192} " + sched_said_flat(q)) } }
+        parts.join("; ")
+      }
+      _ => sched_said_flat(x) + " \u{2192} " + sched_said_flat(y)
+    }
+  }
+  let said = match (self.was,self.now) {
+    (Null,_) if self.what != "setting" => words.tr("station.scheduling.card.added",[("what",named),("value",value(self.now))])
+    (_,Null) if self.what != "setting" => words.tr("station.scheduling.card.removed",[("what",named),("value",value(self.was))])
+    _ => {
+      // (a change no sentence tells apart, a tier's own name: its fields)
+      let (before,after) = if self.what == "rule" || self.what == "pool" { (value(self.was),value(self.now)) } else { ("","") }
+      if before != after { words.tr("station.scheduling.card.changedFrom",[("what",named),("before",before),("after",after)]) }
+      else { words.tr("station.scheduling.card.changed",[("what",named),("value",fields(self.was,self.now))]) }
+    }
+  }
+  if shown { said } else { said + words.tr(if self.what == "account" { "station.scheduling.card.accountUnshown" } else { "station.scheduling.card.unshown" },[]) }
+}

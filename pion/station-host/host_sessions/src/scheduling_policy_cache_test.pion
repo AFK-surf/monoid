@@ -221,7 +221,7 @@ test "scheduling_policy cache: a transaction reads its own writes, keeps nothing
   sched_must(said == one.mark() + "|" + one.mark() + "|true|rules=2|2", "no dirty read after the rollback: " + said)
   sched_must(spc_count(db, fn() { said = spc_say(db, "w1") }) == 0, "kept again after it")
   // A merge reads inside its own transaction, never what was kept.
-  sched_must(spc_count(db, fn() { sched_must(sched_policy_merge(db, "w1", two) is Ok((_, true)), "merged") }) == 2, "a merge: its read and its write")
+  sched_must(spc_count(db, fn() { sched_must(sched_policy_merge(db, "w1", two) is Ok((_, true)), "merged") }) == 3, "a merge: its read, the one before put by and its write")
   sched_must(spc_say(db, "w1") == two.mark() + "|" + two.mark() + "|false|none|0", "merged seen")
   db.close()
 }

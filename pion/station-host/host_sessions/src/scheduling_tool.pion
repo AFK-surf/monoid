@@ -1,0 +1,161 @@
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+import "sql_db"
+
+// The `scheduling_policy` tool: an agent reads its workspace's scheduling policy and proposes another in the chat; an
+// owner or admin confirms it on a card (scheduling_proposals.pion). The agent itself writes nothing. The policy given
+// is judged on the wait pool against the stations as they are (scheduling_compare.pion) before any card is posted, and
+// the workspace is always the session's own, never an argument. The Node station keeps no scheduling policy, so it has
+// no such tool.
+
+let SCHED_PROPOSE_HINT : String = "The card is posted: an owner or admin of the workspace confirms it in the app, and you are told what they chose. Say in the chat in a sentence what it changes, and end your turn with need_human. It is void after a day, or once the policy is changed another way."
+
+fn Remoting::sched_policy_tool(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, workspace : Option[String], args : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
+  let ws = match workspace { Some(v) if v != "" => v; _ => home_workspace(w,owner.data).unwrap_or("") }
+  if ws == "" { answer(rid,Err("this chat is in no workspace: there is no scheduling policy"),done); return }
+  if is_external_plugin_session(self.db,session) { answer(rid,Err("not available in this chat"),done); return }
+  let stood = match sched_policy_read(self.db,ws) { Ok(p) => p; Err(e) => { answer(rid,Err(e),done); return } }
+  match field(args,"action").trim() {
+    "read" => self.sched_policy_said(w,owner,session,ws,stood,rid,done)
+    "cancel" => match sched_proposal_pending(self.db,session) {
+      Some(p) if sched_proposal_ended(self.db,owner.box,p,"withdrawn",owner.wall_ms(w)) => answer(rid,Ok("{\"status\":\"withdrawn\"}"),done)
+      _ => answer(rid,Err("this chat has no scheduling policy waiting to be confirmed"),done)
+    }
+    "propose" => match sched_proposed(stood,args) {
+      Err(e) => answer(rid,Err(e),done)
+      Ok((text,hash)) => self.sched_policy_try(w,owner,pool,session,ws,stood,text,hash,field(args,"note"),false,rid,done)
+    }
+    "revert" => match sched_reverted(sched_policy_before(self.db,ws),stood) {
+      Err(e) => answer(rid,Err(e),done)
+      Ok((text,hash)) => self.sched_policy_try(w,owner,pool,session,ws,stood,text,hash,field(args,"note"),true,rid,done)
+    }
+    _ => answer(rid,Err("action is read, propose, revert or cancel"),done)
+  }
+}
+
+// The policy given, canonical with its hash, where it was written over the one that stands.
+fn sched_proposed(stood : SchedPolicy, args : base_codec::Json) -> Result[(String,String),String] {
+  let given = match prop(args,"policy") {
+    Obj(f) => base_codec::json_obj(f)
+    Str(s) => match base_codec::json_parse(s) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return Err("policy is the whole policy, an object") }
+    _ => return Err("policy is the whole policy, an object (action read says the one that stands)")
+  }
+  match prop(args,"hash") {
+    Str(h) if h.trim() == stood.hash => ()
+    Str(_) => return Err("the policy was changed since you read it: read it again and make the change on it")
+    _ => return Err("hash is the hash read said (\"\" where none is kept)")
+  }
+  sched_proposable(stood,given)
+}
+
+fn sched_proposable(stood : SchedPolicy, given : base_codec::Json) -> Result[(String,String),String] {
+  if sched_text(given).to_bytes().length() > SCHED_POLICY_BODY_MOST { return Err("the policy is too large") }
+  let (text,hash) = match canonical_policy(given) { Ok(c) => c; Err(errors) => return Err("the policy is not valid, nothing was proposed: " + sched_text(errors)) }
+  if text.to_bytes().length() > SCHED_POLICY_CANONICAL_MOST { return Err("the policy is larger than " + SCHED_POLICY_CANONICAL_MOST.to_string() + " bytes once normalized") }
+  if hash == stood.hash { return Err("this is the policy that stands already: nothing to change") }
+  if stood.epoch <= 0L && field(given,"mode") == "off" { return Err("the workspace keeps no policy of its own: there is nothing to turn off") }
+  Ok((text,hash))
+}
+
+// The policy the one that stands took the place of; where none was kept then, the one that stands turned off, which is
+// as with none (a policy kept is never taken away again: the stations would each bring it back).
+fn sched_reverted(before : Result[Option[SchedPolicy],String], stood : SchedPolicy) -> Result[(String,String),String] {
+  let p = match before? { Some(p) => p; None => return Err("this station knows of no policy before the one that stands") }
+  if p.epoch > 0L { return sched_proposable(stood,p.policy()) }
+  match stood.policy() {
+    Obj(fs) => { let off = fs.copy(); base_codec::json_obj_set(off,"mode",base_codec::json_str("off")); sched_proposable(stood,base_codec::json_obj(off)) }
+    _ => Err("the workspace keeps no policy of its own: there is nothing to go back from")
+  }
+}
+
+fn Remoting::sched_default_now(self : Remoting, w : World, owner : TurnOwner, ws : String, rows : Array[base_codec::Json]) -> base_codec::Json {
+  let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
+  sched_default_policy_of(rows,cfg,sched_default_connects(w,owner.data,cfg,ws,sched_here(owner.data).0))
+}
+
+// `read`: the policy that stands with what `propose` needs of it, the default where it places the chats, and the
+// stations with what a rule can name them by.
+fn Remoting::sched_policy_said(self : Remoting, w : World, owner : TurnOwner, session : String, ws : String, stood : SchedPolicy, rid : String, done : host_http::Pending) -> Unit {
+  self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
+    let rs = match rows { Ok(rs) => rs; Err(e) => { answer(rid,Err("the workspace's stations could not be listed: " + e),done); return } }
+    let out : Array[(String,base_codec::Json)] = [
+      ("epoch",base_codec::json_int64(stood.epoch)),("hash",base_codec::json_str(stood.hash)),("policy",stood.policy()),
+      ("inForce",base_codec::json_bool(stood.enforced() is Some(_))),
+    ]
+    if stood.by_default() { out.push(("defaultPolicy",self.sched_default_now(w,owner,ws,rs))) }
+    out.push(("previous",match sched_policy_before(self.db,ws) {
+      Ok(Some(p)) => base_codec::json_obj([("epoch",base_codec::json_int64(p.epoch)),("mode",base_codec::json_str(if p.epoch > 0L { field(p.policy(),"mode") } else { "none" }))])
+      _ => base_codec::json_null()
+    }))
+    match sched_proposal_pending(self.db,session) { Some(p) => out.push(("waiting",base_codec::json_str(p.id))); None => () }
+    out.push(("stations",base_codec::json_arr(sched_stations_said(sched_live_input(w,self.db,owner,ws,rs)))))
+    answer(rid,Ok(base_codec::json_stringify(base_codec::json_obj(out))),done)
+  })
+}
+
+// Each station as a policy sees it: what a pool or a rule can tell it by, and the runtimes it has an account for.
+fn sched_stations_said(input : base_codec::Json) -> Array[base_codec::Json] {
+  let world = sched_projected(input)
+  let names : Map[String,String] = Map::new()
+  for row in values(prop(input,"stations")) { names.set(field(row,"id"),field(row,"name")) }
+  let runs : Map[String,Array[String]] = Map::new()
+  for a in values(prop(world,"accounts")) {
+    let host = field(a,"hostStationId")
+    let list = runs.get(host).unwrap_or([])
+    if !list.contains(field(a,"runtime")) { list.push(field(a,"runtime")) }
+    runs.set(host,list)
+  }
+  let out : Array[base_codec::Json] = []
+  for t in values(prop(world,"targets")) {
+    let id = field(t,"id")
+    let row : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
+    match names.get(id) { Some(n) if n != "" && n != id => row.push(("name",base_codec::json_str(n))); _ => () }
+    for k in ["wakeState","labels","taints","egressGroup","os","arch"] {
+      match prop(t,k) { Null | Str("") => (); Arr(xs) if xs.length() == 0 => (); Obj(fs) if fs.length() == 0 => (); v => row.push((k,v)) }
+    }
+    row.push(("accounts",strs_json(runs.get(id).unwrap_or([]))))
+    out.push(base_codec::json_obj(row))
+  }
+  out
+}
+
+// A policy tried over the stations as they are, on the pool: its card is posted once that says it locks nobody out.
+fn Remoting::sched_policy_try(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, ws : String, stood : SchedPolicy, text : String, hash : String, note : String, revert : Bool, rid : String, done : host_http::Pending) -> Unit {
+  match sched_unposted(self.db,session) { Some(why) => { answer(rid,Err(why),done); return }; None => () }
+  self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
+    let rs = match rows { Ok(rs) => rs; Err(e) => { answer(rid,Err("the workspace's stations could not be listed: " + e + ". Nothing was proposed: try again"),done); return } }
+    if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
+    let old : Array[String] = []
+    for row in rs { if self.sched.unsupported.contains(sched_key(ws,field(row,"id"))) { old.push(field(row,"id")) } }
+    let job = SchedCompareJob::{
+      box:self.box,plugins:self.plugins,words:host_upkeep::config_lang(w,owner.data),ws:ws,session:session,rid:rid,done:done,now_ms:owner.wall_ms(w),
+      input:base_codec::json_stringify(sched_live_input(w,self.db,owner,ws,rs)),stood:stood,hash:hash,policy:text,
+      default:base_codec::json_stringify(self.sched_default_now(w,owner,ws,rs)),revert:revert,note:note,old:ImmArray::from_array(old),
+    }
+    if !pool.submit(SchedCompare(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
+  })
+}
+
+// Why no card of this session's would reach people.
+fn sched_unposted(db : sql_db::Db, session : String) -> Option[String] {
+  if is_session_led_by_opener(db,session) { return Some("this chat is led by another chat, so people do not see its cards: ask your leader chat to propose the policy") }
+  if fp_session_archived(db,session) { return Some("this chat is archived") }
+  None
+}
+
+// Compared (on the actor again): refused with why, or its card posted over the policy it was compared with.
+fn sched_compared(w : World, db : sql_db::Db, owner : TurnOwner, c : SchedCompared) -> Unit {
+  let text = match c.made { Ok(t) => t; Err(e) => { answer(c.rid,Err(e),c.done); return } }
+  match sched_unposted(db,c.session) { Some(why) => { answer(c.rid,Err(why),c.done); return }; None => () }
+  match sched_policy_read(db,c.ws) {
+    Ok(p) if p.same(c.stood) => ()
+    Ok(_) => { answer(c.rid,Err("the policy was changed meanwhile, nothing was proposed: read it again"),c.done); return }
+    Err(e) => { answer(c.rid,Err(e),c.done); return }
+  }
+  let words = host_upkeep::config_lang(w,owner.data)
+  match sched_proposal_post(db,words,owner.box,c.session,c.ws,c.stood,c.hash,c.policy,text,owner.wall_ms(w)) {
+    Err(e) => answer(c.rid,Err(e),c.done)
+    Ok(id) => answer(c.rid,Ok(base_codec::json_stringify(base_codec::json_obj([("proposal",base_codec::json_str(id)),("status",base_codec::json_str("waiting")),("card",base_codec::json_str(text)),("next",base_codec::json_str(SCHED_PROPOSE_HINT))]))),c.done)
+  }
+}

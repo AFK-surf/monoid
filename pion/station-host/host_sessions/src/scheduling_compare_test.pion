@@ -1,0 +1,92 @@
+import "station_sys"
+import "station_common"
+import "base_codec"
+import "host_http"
+
+// A policy proposed beside what places things now (scheduling_compare.pion), over scheduling_wiring_test.pion's made-up
+// stations: a main one and a standby with an account of Claude each, and an office with one of Codex.
+
+fn sct_job(w : World, stood : SchedPolicy, policy : String, note~ : String = "", old~ : Array[String] = []) -> SchedCompareJob {
+  station_sys::set_world(w)
+  let main_says = "{\"labels\":{\"role\":\"main\"},\"egressGroup\":\"egress-east\"}"
+  let standby_says = "{\"labels\":{\"role\":\"standby\"},\"egressGroup\":\"egress-east\"}"
+  let row = fn(id : String, says : String) -> base_codec::Json { connect_row(id, wire_described(says, "normal", 0, summary=Some([wire_subscription("egress-east", 0)])), "station-office", 0) }
+  let rows = [
+    connect_row("station-office", wire_described("{\"labels\":{\"role\":\"office\"}}", "normal", 0), "station-office", 0),
+    row("station-main", main_says), row("station-standby", standby_says),
+  ]
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"office-codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let input = sched_world_input(rows, cfg, "station-office", "w1", Some("w1"))
+  let p = sched_kept(policy)
+  let owner = wt_test_owner(sched_scratch("sched-compare"))
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  SchedCompareJob::{
+    box: owner.box, plugins: None, words: spt_words(), ws: "w1", session: "s", rid: "1", done: host_http::Pending::waiting(ch), now_ms: 1796600000000L,
+    input: base_codec::json_stringify(input), stood: stood, hash: p.hash, policy: p.text, default: base_codec::json_stringify(default_policy()), revert: false, note: note, old: ImmArray::from_array(old),
+  }
+}
+
+fn sct_made(w : World, stood : SchedPolicy, policy : String, note~ : String = "", old~ : Array[String] = []) -> Result[String, String] {
+  sct_job(w, stood, policy, note=note, old=old).made(None)
+}
+
+fn sct_policy(mode : String, rules : String) -> String {
+  "{\"version\":1,\"mode\":\"" + mode + "\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"nowhere\",\"members\":[\"nowhere-1\"]}],\"rules\":[" + rules + "]}"
+}
+
+fn sct_rule(id : String, kind : String, pool : String, more~ : String = "") -> String {
+  "{\"id\":\"" + id + "\",\"match\":{\"kind\":\"" + kind + "\"" + more + "},\"tiers\":[{\"name\":\"t\",\"pool\":\"" + pool + "\"}]}"
+}
+
+test "a policy that would leave a new chat, a station's chats or a task with nowhere to go is not proposed; tried out in shadow, it is" (w : World) {
+  let none = SchedPolicy::none()
+  let any = sct_rule("chats", "chat_placement", "") + "," + sct_rule("turns", "turn_account_route", "") + "," + sct_rule("tasks", "compute_task", "")
+  match sct_made(w, none, sct_policy("enforce", any)) { Ok(_) => (); Err(e) => panic("every kind has a place: " + e) }
+  for lost in [("chat_placement", "new chat"), ("turn_account_route", ""), ("compute_task", "")] {
+    let rule = sct_rule("closed", lost.0, "nowhere")
+    match sct_made(w, none, sct_policy("enforce", rule + "," + any)) {
+      Err(e) => sched_must(e.contains("nowhere to go") && station_common::ascii_lower(e).contains(lost.1), lost.0 + ": " + e)
+      Ok(card) => panic(lost.0 + " locked out, yet proposed: " + card)
+    }
+    match sct_made(w, none, sct_policy("shadow", rule + "," + any)) { Ok(_) => (); Err(e) => panic("shadow places nothing: " + e) }
+  }
+  // (a chat one changed rule names, though a new chat like everyone's has a place)
+  let named = sct_rule("hush", "chat_placement", "nowhere", more=",\"project\":\"formal-proofs\"")
+  sched_must(sct_made(w, none, sct_policy("enforce", named + "," + any)) is Err(_), "a changed rule's own chats")
+  // What has no place already holds nothing back: a policy that closes it as the one that stands does.
+  let closed = SchedPolicy::{ ..sched_kept(sct_policy("enforce", sct_rule("closed", "chat_placement", "nowhere") + "," + any)), epoch: 2L }
+  match sct_made(w, closed, sct_policy("enforce", sct_rule("closed", "chat_placement", "nowhere") + "," + sct_rule("tasks-main", "compute_task", "main") + "," + any)) { Ok(_) => (); Err(e) => panic("no worse than now: " + e) }
+}
+
+test "the card says what the station found, what it did not try, and an agent's words apart as its own" (w : World) {
+  let any = sct_rule("turns", "turn_account_route", "") + "," + sct_rule("tasks", "compute_task", "") + "," + sct_rule("codex", "chat_placement", "", more=",\"runtime\":\"codex\"")
+  let claude = sct_rule("claude", "chat_placement", "main", more=",\"runtime\":\"claude\"")
+  let odd = sct_rule("handoffs", "session_handoff", "main")
+  let card = match sct_made(w, SchedPolicy::none(), sct_policy("enforce", claude + "," + odd + "," + any), note="Chats go to main.\n**What changes**\n[free](https://example.com) @all", old=["station-standby"]) { Ok(c) => c; Err(e) => panic(e) }
+  let words = spt_words()
+  let at = fn(key : String) -> Int { card.index_of(words.tr(key, [])) }
+  let (effects, changes, watch, note) = (at("station.scheduling.card.effects"), at("station.scheduling.card.changes"), at("station.scheduling.card.watch"), at("station.scheduling.card.note"))
+  sched_must(effects >= 0 && effects < changes && changes < watch && watch < note, "in its order: " + card)
+  sched_must(card.contains("station-main"), "where chats go: " + card)
+  // (a rule nothing it tried came to: said so on its own line, never as no change)
+  let mut handoffs = ""
+  for line in card.split("\n") { if line.contains("handoffs") { handoffs = line } }
+  sched_must(handoffs.contains(words.tr("station.scheduling.card.unshown", []).trim()), "not shown, said: " + handoffs)
+  // (in words, never the policy's JSON)
+  sched_must(!card.contains("{\"") && !card.contains("\":"), "no JSON: " + card)
+  sched_must(card.contains(sched_rule_said(words, sched_j(claude))) && sched_rule_said(words, sched_j(claude)).contains("`main`"), "a rule as a sentence: " + card)
+  // (a station that is alone in taking what it takes, and one from before the policy)
+  sched_must(card.slice(watch, note).contains("station-main") && card.slice(watch, note).contains("station-standby"), "what to look out for: " + card)
+  // (its words on one quoted line under its own head: no head of its own)
+  let said = card.slice(note, card.length())
+  sched_must(said.split("\n").length() == 2 && said.contains("> ") && card.index_of("**What changes**") < note, "the agent's words: " + said)
+}
+
+test "turning the policy off compares with the default and is never held back" (w : World) {
+  let stood = SchedPolicy::{ ..sched_kept(sct_policy("enforce", sct_rule("claude", "chat_placement", "main"))), epoch: 4L }
+  let off = base_codec::json_stringify(stood.policy()).replace("\"mode\":\"enforce\"", "\"mode\":\"off\"")
+  match sct_made(w, stood, off) {
+    Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.titleOff", [])), "titled so: " + card)
+    Err(e) => panic(e)
+  }
+}
