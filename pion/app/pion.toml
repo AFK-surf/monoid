@@ -138,12 +138,12 @@ wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_v
 # Public sanitized skydive_client v0.1.0 (commit 59c3b647c928c8a60010617bf7409bed0c80b39b, zero token)
 skydive_client = { git = "https://monoid.garden/afk-ai/skydive-client.git", tag = "v0.1.0" }
 
-# AFK-surf/monoid-link built-in native plugin (main@2693aee903d84bcc7b4a022223d4a71ee116bc32, invar@19e581fba3)
-link_core = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "core/packages/link_core" }
-link_transport = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "core/packages/link_transport" }
-link_keystore = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_keystore" }
-link_ui = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_ui" }
-link_runtime = { git = "https://github.com/AFK-surf/monoid-link.git", rev = "2693aee903d84bcc7b4a022223d4a71ee116bc32", subdir = "ui/packages/link_runtime" }
+# The built-in monoid.link plugin (AFK-surf/monoid-link-client, one rev for all of it, on the app's own invar)
+link_core = { git = "https://github.com/AFK-surf/monoid-link-client.git", rev = "4a360bcee8b1d94a9316e00bca8e9d10e2f5ff38", subdir = "packages/link_core" }
+link_transport = { git = "https://github.com/AFK-surf/monoid-link-client.git", rev = "4a360bcee8b1d94a9316e00bca8e9d10e2f5ff38", subdir = "packages/link_transport" }
+link_keystore = { git = "https://github.com/AFK-surf/monoid-link-client.git", rev = "4a360bcee8b1d94a9316e00bca8e9d10e2f5ff38", subdir = "packages/link_keystore" }
+link_ui = { git = "https://github.com/AFK-surf/monoid-link-client.git", rev = "4a360bcee8b1d94a9316e00bca8e9d10e2f5ff38", subdir = "packages/link_ui" }
+link_runtime = { git = "https://github.com/AFK-surf/monoid-link-client.git", rev = "4a360bcee8b1d94a9316e00bca8e9d10e2f5ff38", subdir = "packages/link_runtime" }
 
 [native]
 allow_deps = ["film", "gpu", "halt", "host", "host_web", "hostapi", "link_keystore"]
