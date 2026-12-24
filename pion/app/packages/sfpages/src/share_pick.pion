@@ -187,12 +187,11 @@ struct ShareAdjust {
 /// 指定 station (`own` ticked, not to be unticked, 此 station; `own_note` said over them) and of 增减 (追加 / 移除, then
 /// the stations other than the accounts' own, `adjust_note` over them) each opening under its way while it is chosen.
 /// A way chosen begins from nothing of another's: 指定 from the accounts' own list, 增减 from none ticked.
-fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], follow_old? : String, own_note? : String, adjust? : (ShareAdjust, Array[codec::Json])) -> Unit {
+fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], follow_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[codec::Json])) -> Unit {
   let core = match core { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
   let protected_ids = match protected_ids { Some(v2) => v2, None => Option::None }
-  let follow_old = match follow_old { Some(v2) => v2, None => sf::t("web-pages.profiles.share.followAutoOld") }
-  let own_note = match own_note { Some(v2) => v2, None => "" }
+  let follow_old = match follow_old { Some(v2) => v2, None => fn() { sf::t("web-pages.profiles.share.followAutoOld") } }
 
   let choose = fn(way : ShareMode) {
     if signals::untracked(fn() { pick.mode.get() }) == way {
@@ -217,7 +216,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     share_way_node(g, pick, ShareMode::All, choose, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { sf::t("web-pages.profiles.share.futureIn") })
     share_way_node(g, pick, ShareMode::Follow, choose, fn() { sf::t("web-pages.profiles.share.followAuto") }, fn() {
       if !pick.auto_ok {
-        follow_old
+        follow_old()
       } else if pick.listed() == 0 {
         sf::t("web-pages.profiles.share.followAutoEmpty")
       } else {
@@ -226,8 +225,9 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }, disabled=fn() { !pick.auto_ok })
     share_way_node(g, pick, ShareMode::Picked, choose, fn() { sf::t("web-pages.profiles.share.pickedStations") }, fn() { sf::t("web-pages.profiles.share.pickedNote") })
     share_way_part_node(g, fn() { pick.mode.get() == Picked }, fn(b) {
-      if own_note != "" {
-        sf::page_note_node(b, fn() { own_note }, loc="src/sfpages/share_pick.pion@stillfail")
+      match own_note {
+        Some(f) => sf::page_note_node(b, f, loc="src/sfpages/share_pick.pion@stillfail")
+        Option::None => ()
       }
       share_station_rows(b, pick, core, ws, protected_ids)
     })
@@ -240,7 +240,8 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
             sf::seg_node(line, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { if a.add.get() { 0 } else { 1 } }, fn(i) {
               a.add.set(i == 0)
               a.ids.clear()
-            }, each_own=true, said=sf::t("web-pages.profiles.bulk.adjust"), loc="src/sfpages/share_pick.pion@stillfail")
+              // seg_node takes a static creation-time accessibility label
+            }, each_own=true, said=signals::untracked(fn() { sf::t("web-pages.profiles.bulk.adjust") }), loc="src/sfpages/share_pick.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/share_pick.pion@stillfail")
           |> ignore
@@ -522,7 +523,7 @@ fn share_stop_foot_node(v : view::View, press : () -> Unit) -> Unit {
   if sf::look_node(v) is .Narrow {
     return
   }
-  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, pad_x=sf::button_padx, loc="src/sfpages/share_pick.pion@stillfail").margin(.Is((-sf::button_padx, 0.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, pad_x=sf::button_padx, loc="src/sfpages/share_pick.pion@stillfail").margin(.By(fn() { (sf::panel_words - sf::dialog_foot_inset() - sf::button_padx, 0.0, 0.0, 0.0) }), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
   sf::foot_spacer_node(v, loc="src/sfpages/share_pick.pion@stillfail")
 }
 
@@ -769,7 +770,8 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
     if claude {
       sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
     }
-    share_pick_node(v, pick, follow_old=sf::t("web-pages.profiles.batch.autoOld"), own_note=if own == "" { sf::t("web-pages.profiles.batch.ownKept") } else { "" }, adjust?=adjust)
+    let own_note : Option[() -> String] = if own == "" { Some(fn() { sf::t("web-pages.profiles.batch.ownKept") }) } else { Option::None }
+    share_pick_node(v, pick, follow_old=fn() { sf::t("web-pages.profiles.batch.autoOld") }, own_note?=own_note, adjust?=adjust)
     if !all_unshared {
       share_stop_row_node(v, fn() {
         shut()
