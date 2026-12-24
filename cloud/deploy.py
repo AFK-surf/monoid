@@ -236,9 +236,15 @@ def static_build_commands(parts) -> list[tuple[str, list[str]]]:
     return commands
 
 
+# The link previews' picture, a site's file and the official site's card another cloud has in its place (the picture says
+# the product's name; website/og.mjs draws the cards).
+LINK_CARDS = {"og-image.png": "zh-CN.png", "og-image-en.png": "en.png"}
+LINK_CARD_ALT = ("still.fail · One devices.", "still.fail · 所有设备，合为一体")
+
+
 def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
     """The static sites' pages and manifests built in dist/ as `cloud` has them: its hosts, and its name for still.fail's
-    (the title, the description, the link previews'). Their scripts are left as they are: the app says its cloud's name
+    (the title, the description, the link previews' and their picture). Their scripts are left as they are: the app says its cloud's name
     itself (its core's, client/i18n/brand.ts). The status page too (status_site). Only `sites`, those just built: one
     left in dist/ from before is not this deploy's."""
     if not cloud:
@@ -246,6 +252,8 @@ def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
     status_site(cloud)
     for site in sites:
         for path in (REPO / "dist" / site).rglob("*"):
+            if path.name in LINK_CARDS and path.is_file():
+                shutil.copyfile(ROOT.parent / "website" / "assets" / "og" / LINK_CARDS[path.name], path)
             if path.suffix in (".html", ".webmanifest") and path.is_file():
                 text = path.read_text()
                 # (who runs it, on the legal pages: their language's)
@@ -256,6 +264,7 @@ def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
                     # (where its terms differ from still.fail's: still.fail's element left out, its own in its place)
                     text = re.sub(r'<(p|li|h2)\b[^>]*\sdata-product="still\.fail"[^>]*>.*?</\1>', "", text, flags=re.S)
                     text = re.sub(r'<template data-product="monoid">(.*?)</template>', r"\1", text, flags=re.S)
+                text = text.replace(*LINK_CARD_ALT)
                 # (the name first: rehost would take a bare still.fail for the domain it also is)
                 path.write_text(rehost(STILLFAIL_NAME.sub(CLOUDS[cloud]["name"], text), cloud))
 

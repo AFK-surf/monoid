@@ -49,7 +49,7 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
     kept.clear()
     kept.push(h)
   })
-  spawn(owners, fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview) })
+  spawn(owners, fn() -> Unit { host_mesh::owner_thread("copies_s3", fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview) }) })
   h
 }
 

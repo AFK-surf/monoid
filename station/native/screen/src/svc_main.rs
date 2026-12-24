@@ -261,7 +261,7 @@ fn main() {
         Some("install") => {
             let sid = arg_value(&args, "--user-sid");
             let dir = arg_value(&args, "--dir");
-            let out = svc_install::install(sid.as_deref(), dir.as_deref());
+            let out = svc_install::install(sid.as_deref(), dir.as_deref(), arg_value(&args, "--product").as_deref());
             println!("{out}");
             if out["ok"].as_bool() != Some(true) {
                 std::process::exit(1);
@@ -279,7 +279,7 @@ fn main() {
             println!("{}", svc_install::status());
         }
         _ => {
-            eprintln!("usage: stillfail-screen-svc install [--user-sid SID] [--dir PATH] | uninstall [--dir PATH] | status");
+            eprintln!("usage: stillfail-screen-svc install [--user-sid SID] [--dir PATH] [--product NAME] | uninstall [--dir PATH] | status");
             std::process::exit(2);
         }
     }

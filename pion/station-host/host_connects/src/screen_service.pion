@@ -136,8 +136,9 @@ fn screen_service_probe(w : World, stop : host_runtime::CancelToken, app : Strin
 
 fn ps_quoted(value : String) -> String { "'"+value.replace("'","''")+"'" }
 
-fn screen_service_script(binary : String, on : Bool, sid : String, elevate : Bool) -> String {
-  let args = if !on { "@('uninstall')" } else if sid == "" { "@('install')" } else { "@('install', '--user-sid', "+ps_quoted(sid)+")" }
+// `product`: whose name Windows' list of services shows it under.
+fn screen_service_script(binary : String, on : Bool, sid : String, product : String, elevate : Bool) -> String {
+  let args = if !on { "@('uninstall')" } else { "@('install'"+(if sid == "" { "" } else { ", '--user-sid', "+ps_quoted(sid) })+", '--product', "+ps_quoted(product)+")" }
   let run = "  $p = Start-Process -FilePath "+ps_quoted(binary)+" -ArgumentList "+args+" -WindowStyle Hidden -PassThru -Wait"+(if elevate { " -Verb RunAs" } else { "" })+" -ErrorAction Stop"
   ["try {",run,"  Write-Output $p.ExitCode","} catch {",
     "  $e = $_.Exception; while ($e -and -not ($e -is [ComponentModel.Win32Exception])) { $e = $e.InnerException }",
@@ -148,6 +149,7 @@ fn screen_service_script(binary : String, on : Bool, sid : String, elevate : Boo
 fn ScreenService::step_command(
   self : ScreenService,
   on : Bool,
+  product : String,
   answer : Channel[Result[String,String]],
   run_ps : (String) -> (Result[String,String], Bool),
   reprobe : () -> ScreenServiceProbe,
@@ -168,17 +170,18 @@ fn ScreenService::step_command(
   self.state.unlock()
   let _ = answer.send(Ok(base_codec::json_stringify(screen_service_view(active,true))))
   self.changed()
-  let (result, timed_out) = run_ps(screen_service_script(p.binary,on,p.sid,!p.elevated))
+  let (result, timed_out) = run_ps(screen_service_script(p.binary,on,p.sid,product,!p.elevated))
   if cancelled() { return }
   let after = reprobe()
   self.set_probe(after,screen_service_failure(result,timed_out,after.installed == on),done=true)
 }
 
-pub fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::CancelToken, app : String, timeout_ms : Int = SCREEN_SERVICE_TIMEOUT) -> Unit {
+pub fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::CancelToken, app : String, product : () -> String, timeout_ms : Int = SCREEN_SERVICE_TIMEOUT) -> Unit {
   self.set_probe(screen_service_probe(w,stop,app),"")
   while let Some((on,answer)) = self.commands.recv() {
     self.step_command(
       on,
+      product(),
       answer,
       fn(script : String) -> (Result[String,String], Bool) {
         let started = clock_monotonic_us()

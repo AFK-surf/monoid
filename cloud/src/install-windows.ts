@@ -18,19 +18,26 @@
 //   again. One already on this release is left as it is.
 // The script uses no backtick and no "${" (it is a template here): PowerShell's escapes are not needed in it.
 
-import { tr, type Lang } from "./i18n.ts";
+import { type Lang } from "./i18n.ts";
+import { installWords } from "./install.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 
-/** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`. */
+/** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`, the
+ * product's name and command those of the station it runs for (install.ts `installWords`). */
 function say(lang: Lang, key: string, args: Record<string, string> = {}): string {
   const names = Object.keys(args);
-  const marks = Object.fromEntries(names.map((n, i) => [n, `\u0000${i}\u0000`]));
-  const text = tr(lang, key, marks)
+  const values = [...names.map((n) => args[n]!), "$cloudName", "$product"];
+  const mark = (i: number) => `\u0000${i}\u0000`;
+  const used: number[] = [];
+  const text = installWords(lang, key, Object.fromEntries(names.map((n, i) => [n, mark(i)])), mark(names.length), mark(names.length + 1))
     .replaceAll("'", "''")
     .replaceAll("{", "{{")
     .replaceAll("}", "}}")
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => `{${i}}`);
-  return names.length === 0 ? `'${text}'` : `('${text}' -f ${names.map((n) => args[n]).join(", ")})`;
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => {
+      if (!used.includes(Number(i))) used.push(Number(i));
+      return `{${used.indexOf(Number(i))}}`;
+    });
+  return used.length === 0 ? `'${text.replaceAll("{{", "{").replaceAll("}}", "}")}'` : `('${text}' -f ${used.map((i) => values[i]).join(", ")})`;
 }
 
 /** The installer for a still.fail cloud at `origin`, getting `channel`'s release unless STILLFAIL_CHANNEL says. */
@@ -68,7 +75,7 @@ function productCases(): string {
 }
 
 // __SAY(key, name=$variable; …) is a message (say above).
-const SCRIPT = `# still.fail station installer for Windows (cloud/src/install-windows.ts).
+const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
 param([string]$Token = '', [string]$Lock = '', [string]$Rig = '', [switch]$Admin)
 if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
@@ -78,6 +85,8 @@ $origin = '__ORIGIN__'
 # of its own beside still.fail's on the same machine (monoid's: ~\\.monoid, monoid.cmd, 「monoid station」).
 $product = 'stillfail'; $productName = 'still.fail'
 __PRODUCTS__
+# (its cloud's name, as it is said: $productName becomes that of the product whose station this is, below)
+$cloudName = $productName
 if (-not $Token -and $env:STILLFAIL_TOKEN) { $Token = $env:STILLFAIL_TOKEN }
 function Say([string]$text) { Write-Host $text }
 function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }

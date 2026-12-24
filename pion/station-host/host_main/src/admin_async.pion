@@ -264,10 +264,10 @@ fn AdminPool::start(
           io_held: ui_ctx.io_held,
           next_proxy_id: ui_ctx.next_proxy_id,
         }
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_mesh::owner_thread("admin_pool", fn() -> Unit {
           let local_ctx = move w_ctx
           pool.run_worker(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, false, idle_exit_ms)
-        })
+        }) })
       }
     }
   }

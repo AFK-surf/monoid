@@ -284,11 +284,11 @@ fn claude_refresh(w : Option[World], input : RunnerInput, credential : ActiveCre
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
-  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind)
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], tasks : Option[ClaudeTasks] = None) -> Result[Unit,String] {
+  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks)
 }
 
-fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None) -> Result[Unit,String] {
+fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -369,6 +369,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         let raw = line.to_string()
         let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => { scanner.ack_line(consumed); continue } }
         let kind = field(frame,"type")
+        match tasks { Some(t) => t.heard(raw,frame); None => () }
         if kind == "assistant" || kind == "stream_event" {
           let _ = slide_mid_turn_wait_by_data(input.data, input.key)
         }

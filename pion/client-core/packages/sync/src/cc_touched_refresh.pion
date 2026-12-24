@@ -7,8 +7,8 @@
 
 import "protocol"
 
-/// What a frame's events touched that `touched_refresh` reads again: the threads whose entries came (their pages), and
-/// whether a station's jobs moved.
+/// What a frame's events touched that `touched_refresh` reads again: the threads whose entries came (their pages), whether
+/// a station's jobs moved, and the stations whose accounts or link did, for the stuck chats made of them.
 pub struct FrameTouched {
   mut threads : Map[String, Bool]
   mut jobs : Bool
@@ -16,16 +16,18 @@ pub struct FrameTouched {
   mut overlay_moved : Int64
   mut overlay_auth : Int
   mut archive_changed : Bool
+  accounts : Map[String, Bool]
 }
 
 pub fn FrameTouched::new() -> FrameTouched {
-  FrameTouched::{ threads: Map::new(), jobs: false, owners: JobOwners::new(), overlay_moved: -1L, overlay_auth: -1, archive_changed: false }
+  FrameTouched::{ threads: Map::new(), jobs: false, owners: JobOwners::new(), overlay_moved: -1L, overlay_auth: -1, archive_changed: false, accounts: Map::new() }
 }
 
 /// What the frame's events touched let go of (the core stopped, the account gone): nothing of it is read again.
 fn FrameTouched::let_go(self : FrameTouched) -> Unit {
   self.threads = Map::new()
   self.jobs = false
+  self.accounts.clear()
   self.owners = JobOwners::new()
   self.overlay_moved = -1L
   self.overlay_auth = -1
@@ -36,6 +38,9 @@ fn FrameTouched::let_go(self : FrameTouched) -> Unit {
 fn ClientCore::frame_touched_forget(self : ClientCore, gone : (String) -> Bool) -> Unit {
   for tk in self.frame_touched.threads.keys() {
     if gone(made_station_of(tk)) { self.frame_touched.threads.remove(tk) }
+  }
+  for st in self.frame_touched.accounts.keys() {
+    if gone(st) { self.frame_touched.accounts.remove(st) }
   }
 }
 
@@ -73,7 +78,10 @@ fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
     CoreEvent::EntryAdded(st, th, _, _) => self.frame_touched.threads.set(frame_thread_key(self.page_station(st), th), true)
     CoreEvent::OutboxQueued(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => self.page_thread_changed(st, th)
     CoreEvent::OverlayApplied(st, target, kind) | CoreEvent::OverlayRolledBack(st, target, kind, _, _) => self.page_overlay(st, target, kind)
-    CoreEvent::ConnectionChanged(st, _) => self.chat_page_reads.deps.changed("station:" + self.page_station(st))
+    CoreEvent::ConnectionChanged(st, _) => {
+      self.chat_page_reads.deps.changed("station:" + self.page_station(st))
+      self.chat_accounts_touched(st)
+    }
     CoreEvent::JobChanged(st, id, _) => {
       self.frame_touched.jobs = true
       match self.station_events(st) {
@@ -99,9 +107,14 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   let (slack, slack_names) = self.take_slack_touched()
   // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
   let vault_cards = self.take_vault_touched()
-  if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 {
+  // (a stuck chat's: the accounts it may go on with)
+  let accounts : Map[String, Bool] = Map::new()
+  for st in self.frame_touched.accounts.keys() { accounts.set(st, true) }
+  self.frame_touched.accounts.clear()
+  let chat_accounts = self.transcripts.chat_accounts
+  if vault_cards || slack.length() > 0 || chat_sessions.length() > 0 || chat_accounts.reads_any(accounts) {
     out.push(("chat", fn(topic : protocol::Topic) -> Bool {
-      vault_cards || self.chat_reads_touched(topic, chat_sessions, slack, slack_names)
+      vault_cards || chat_accounts.reads_any(accounts, ident=Some(chat_ident(topic))) || self.chat_reads_touched(topic, chat_sessions, slack, slack_names)
     }))
   }
   if slack_names.length() > 0 || sessions_touched.length() > 0 {

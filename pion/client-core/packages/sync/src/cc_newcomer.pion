@@ -1,0 +1,78 @@
+// Whether whoever uses this device is new here (`prefs.newcomer`), by when the cloud says each signed-in account was
+// made (`/v1/me` `user.created_at`, seconds, kept in `account_doc("me")`).
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+/// An account is a newcomer's up to and including this age.
+let NEWCOMER_SECONDS : Int64 = 1296000L
+
+/// When this core's account was made, held for `sub` once read (the kept `/v1/me` is large, the prefs said often).
+pub struct NewcomerState {
+  mut sub : String
+  mut created_at : Option[Int64]
+}
+
+pub fn NewcomerState::new() -> NewcomerState {
+  NewcomerState::{ sub: "", created_at: None }
+}
+
+pub fn NewcomerState::reset(self : NewcomerState) -> Unit {
+  self.sub = ""
+  self.created_at = None
+}
+
+fn me_created_at(me : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(present::cj_at(me, "user"), "created_at") {
+    Some(v) => json_non_neg_int64(v)
+    None => None
+  }
+}
+
+fn ClientCore::account_created_at(self : ClientCore) -> Option[Int64] {
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 { return None }
+  if self.newcomer.sub != sub {
+    self.newcomer.created_at = match store::get_account_doc(self.db, "me") {
+      sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(me) => me_created_at(me)
+        base_codec::JsonParseResult::Err(_) => None
+      }
+      _ => None
+    }
+    self.newcomer.sub = sub
+  }
+  self.newcomer.created_at
+}
+
+/// True until a signed-in account is known to be older than `NEWCOMER_SECONDS`: with several, the oldest counts, and
+/// one whose age has not been told yet is taken as new.
+fn ClientCore::is_newcomer(self : ClientCore) -> Bool {
+  let cores = match self.slot_peers {
+    Some(p) if (p.answers_all)() => {
+      let cs = (p.cores)()
+      if cs.length() > 0 { cs } else { [self] }
+    }
+    _ => [self]
+  }
+  let now = self.rt.now() / 1000L
+  for c in cores {
+    match c.account_created_at() {
+      Some(at) if now - at > NEWCOMER_SECONDS => return false
+      _ => ()
+    }
+  }
+  true
+}
+
+/// Takes the account's age from a network `/v1/me` answer.
+fn ClientCore::apply_created_at_from_me(self : ClientCore, sub : String, me_raw : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() { return }
+  let created_at = me_created_at(me_raw)
+  let moved = self.newcomer.sub != sub || self.newcomer.created_at != created_at
+  self.newcomer.sub = sub
+  self.newcomer.created_at = created_at
+  if moved { self.refresh_prefs_topic() }
+}

@@ -7407,8 +7407,13 @@ let recent_most : Int = 30
 // Initial and incremental tile window for lazy horizontal strip mounting.
 let recent_window_step : Int = 8
 
-// Number of leading floating-strip thumbnails decoded ahead while the composer is idle.
+// Number of the strip's leading photos decoded ahead while the composer is idle.
 let recent_prewarm_thumb_count : Int = 4
+
+// How many tiles from the strip a photo is decoded, and its tile made.
+let recent_decoded_ahead : Double = 2.0
+
+let recent_made_ahead : Double = 3.5
 
 // origin: recent.mbt:21:1:28:28
 let recent_step : Double = 116.0
@@ -7419,7 +7424,6 @@ let recent : Recent = Recent::{
   access: signals::signal(.NoGallery),
   reading: Option::None,
   reading_said: signals::signal(0),
-  reading_active: signals::signal(false),
   read_once: signals::signal(false),
   sheet_reads: 0,
   again: false,
@@ -7429,38 +7433,6 @@ let recent : Recent = Recent::{
 
 // origin: recent.mbt:75:1:28:28
 let recent_ahead : Int64 = 60L
-
-// origin: recent.mbt:456:1:39:39
-fn recent_floating_row() -> ui::Style {
-  css_kept("row pt=S3 pb=S3 gap=S2")
-}
-
-// origin: recent.mbt:460:1:56:56
-let recent_floating_shadow : (Double, Double, Int64) = (3.5, 1.0, 0x00000024L)
-
-// origin: recent.mbt:463:1:34:34
-let recent_floating_w : Double = 104.0
-
-// origin: recent.mbt:466:1:34:34
-let recent_floating_h : Double = 128.0
-
-// origin: recent.mbt:471:1:39:39
-fn recent_floating_box() -> ui::Style {
-  style_kept("recent_floating_box", fn() { ui::style(w=.Fixed(recent_floating_w), h=.Fixed(recent_floating_h), bg=.Neutral, clip=true, align=.ACenter, justify=.JCenter) })
-}
-
-// origin: recent.mbt:483:1:40:40
-fn recent_floating_edge() -> ui::Style {
-  css_kept("w=Full h=Full border=B0_5 border_color=A(Fg,O10) dark{border_color=Clear}")
-}
-
-// origin: recent.mbt:488:1:35:35
-fn recent_more_box() -> ui::Style {
-  style_kept("recent_more_box", fn() { ui::style(w=.Fixed(recent_floating_w), h=.Fixed(recent_floating_h), px=.S2, gap=.S2, align=.ACenter, justify=.JCenter) })
-}
-
-// origin: recent.mbt:499:1:41:41
-let recent_more_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L4, center=true, balance=true)
 
 // origin: recent.mbt:505:1:36:36
 fn recent_strip_row() -> ui::Style {

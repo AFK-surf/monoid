@@ -523,6 +523,14 @@ fn RoomUses::release_gen(self : RoomUses) -> Int {
   self.release_seq.load()
 }
 
+fn RoomUses::is_exclusive(self : RoomUses,key : String) -> Bool {
+  let excl = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    excl
+  })
+  excl
+}
+
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   let excl = self.counts.with_lock(fn(counts) {
     let excl = counts.get(key) == Some(-1)
@@ -682,12 +690,20 @@ fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
 // an idle room is, so no turn starts until it is let go. Archived chats may be held for move too.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return MoveHoldResult::Busy }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) || owner.failover.handoff_in_flight.contains(key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
   if owner.warm.contains(key) { return MoveHoldResult::Busy }
-  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace, COALESCE(ws,'') AS ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return MoveHoldResult::Missing
+    Err(e) => return MoveHoldResult::Failed(e.message)
+  }
+  if handoff_ws_is_inactive(text_column(row, "ws")) {
+    return MoveHoldResult::Missing
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return MoveHoldResult::Missing
+    Ok(None) => ()
     Err(e) => return MoveHoldResult::Failed(e.message)
   }
   let running = match sql_db::row_val(row, "running") { Num(d, _) => d.to_int64() != 0L; _ => false }
@@ -785,12 +801,12 @@ fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner :
   }
 }
 
-fn with_room(db : sql_db::Db,cache : SessionPathsCache,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,work : () -> Result[Unit,String]) -> Result[Bool,String] {
+fn with_room(db : sql_db::Db,cache : SessionPathsCache,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,stop : host_runtime::CancelToken,work : () -> Result[Unit,String]) -> Result[Bool,String] {
   let reply : Channel[Bool] = Channel::new(1)
   if !box.send(Request::Lease(key,at,archived,reply)) { return Err("station stopping") }
   wake()
   if reply.recv() != Some(true) { return Ok(false) }
-  let result = if exclusive_paths_cached(db, key, cache=Some(cache)) {
+  let result = if exclusive_paths_cached(db, key, stop=Some(stop), cache=Some(cache)) && !host_runtime::cancelled(stop) {
     match work() { Ok(_) => Ok(true); Err(e) => Err(e) }
   } else { Ok(false) }
   if box.send(Request::Release(key)) { wake() } else { rooms.end(key) }
@@ -821,8 +837,8 @@ pub fn session_maintenance_for_box(w : World, data : String, box : host_runtime:
 fn patrol_rooms(w : World,data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses,limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken) -> Unit {
   let cache = SessionPathsCache::new()
   let owner = host_upkeep::SessionMaintenance::{
-    with_idle:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,false,action) },
-    with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,action) },
+    with_idle:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,false,stop,action) },
+    with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,stop,action) },
     pack_history:fn(k : String,t : host_runtime::CancelToken) -> Result[Unit,String] { pack_session_history(w,data,k,t=t) }
   }
   match host_upkeep::patrol_sessions(Some(w),stop,data,owner,0L,fn(db : sql_db::Db,now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,now,stop) }) { Err(e) => io_eprintln(w,e); _ => () }

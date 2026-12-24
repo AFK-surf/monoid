@@ -457,7 +457,7 @@ fn execute_connect_call(
           Err(host_connects::FeishuBeginUnknown(e)) => Err(e)
           Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
         }
-        (Some(w), "group") => group_call_begin(w, groups, local, workspace, target, text, title, kept, card_opt)
+        (Some(w), "group") => group_call_begin(w, data, groups, local, workspace, target, text, title, kept, card_opt)
         (None, "slack") | (None, "feishu") | (None, "group") => Err("world unavailable")
         _ => Err("that connect has no such call")
       }

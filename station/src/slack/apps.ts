@@ -3,7 +3,7 @@
 // The token lasts 12 hours; its refresh token (single use) yields the next pair, so the station keeps both and rotates
 // as needed. Permission changes still need a person to approve them in Slack; the station hands them the link. Also the
 // manifest a new app starts from, and the link that opens Slack's "create app" page with it filled in.
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, productName, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type SlackIdentity, verifySlackTokens } from "./surface.ts";
 import { type Params, SlackApiError, SlackClient } from "./web.ts";
@@ -110,8 +110,6 @@ export type SlackAppEdit = {
   groups?: Record<string, boolean>;
 };
 
-/// What a Slack app the station makes is called when nobody named it.
-export const DEFAULT_APP_NAME = "still.fail";
 
 const at = (value: Json, path: string[]): Json => path.reduce((v, key) => (v !== null && typeof v === "object" && !Array.isArray(v) ? v[key] : undefined), value);
 const strings = (value: Json): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
@@ -157,7 +155,7 @@ export function applySettings(manifest: Json, edit: SlackAppEdit): Json {
   object(next, "display_information");
   const features = object(next, "features");
   if (features.bot_user === undefined || features.bot_user === null) {
-    features.bot_user = { display_name: edit.displayName ?? edit.name ?? DEFAULT_APP_NAME, always_online: true };
+    features.bot_user = { display_name: edit.displayName ?? edit.name ?? productName(), always_online: true };
   }
   // People can always message the bot directly (an app made before this is fixed by any change to it).
   const home = object(features, "app_home");
@@ -190,7 +188,7 @@ const eventsOn = (groups: Record<string, boolean>) => SLACK_GROUPS.filter((g) =>
 
 const agentDescription = (manifest: Json) => {
   const description = text(at(manifest, ["display_information", "description"])).trim();
-  return (description || "A coding agent in your threads (still.fail)").slice(0, 300);
+  return (description || `A coding agent in your threads (${productName()})`).slice(0, 300);
 };
 
 /// Enable the agent and its native stop event on an existing Socket Mode app. Keep an existing assistant view: moving
@@ -263,12 +261,12 @@ export function slackManifest(name: string, description: string | null = null, r
   const oauth: Json = { scopes: { bot: botScopes() } };
   if (redirectUrl !== null) oauth.redirect_urls = [redirectUrl];
   return withCommand({
-    display_information: { name, description: description ?? "Coding agent in your threads (still.fail)", background_color: "#7a2e0e" },
+    display_information: { name, description: description ?? `Coding agent in your threads (${productName()})`, background_color: "#7a2e0e" },
     // The Messages tab lets people message the bot directly; without it Slack says messaging the app is turned off.
     features: {
       bot_user: { display_name: name, always_online: true },
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
-      agent_view: { agent_description: (description?.trim() || "A coding agent in your threads (still.fail)").slice(0, 300) },
+      agent_view: { agent_description: (description?.trim() || `A coding agent in your threads (${productName()})`).slice(0, 300) },
     },
     oauth_config: oauth,
     settings: {

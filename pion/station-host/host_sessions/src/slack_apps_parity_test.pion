@@ -323,7 +323,7 @@ test "parity(slack-apps): config-token rotation, owner caching, createApp, valid
 
   // 5) Automatic (with_stop_event) + manual (name: "after") edit_manifest preserve BOTH changes.
   validate_ok = true
-  debug_assert(edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", with_stop_event).is_ok(), "automatic edit ok")
+  debug_assert(edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] { with_stop_event(m) }).is_ok(), "automatic edit ok")
   debug_assert(edit_manifest_core(scope_id, now, load_cfg, save_tok, call_api, "me", "A2", fn(m : base_codec::Json) -> Option[base_codec::Json] {
     Some(apply_slack_settings(m, jp("{\"name\":\"after\"}")))
   }).is_ok(), "manual edit ok")

@@ -1,8 +1,10 @@
 import "base_codec"
 import "station_common"
+import "station_ops"
 
 struct ChromeScreenMic {
   owner : String
+  label : String
   binding : String
   global : String
   mut listening : Bool
@@ -21,8 +23,9 @@ struct ChromeScreenMicPort {
   feed : (String) -> Unit
 }
 
-fn ChromeScreenMic::new(owner : String) -> ChromeScreenMic {
-  ChromeScreenMic::{owner,binding:"__stillfailMic_"+owner,global:"__stillfailMicHook_"+owner,
+/// `product` names it in a web page's list of microphones.
+fn ChromeScreenMic::new(owner : String, product : station_ops::Product) -> ChromeScreenMic {
+  ChromeScreenMic::{owner,label:product.name+" Microphone",binding:"__stillfailMic_"+owner,global:"__stillfailMicHook_"+owner,
     listening:false,shared:false,context:0,heard_context:0,page_epoch:0L,epoch:0L,pending:"",inflight:Map::new()}
 }
 
@@ -95,7 +98,7 @@ fn ChromeScreenMic::command(self : ChromeScreenMic, method : String, args : Stri
 fn chrome_mic_port(state : ChromeScreenMic, request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], send : (String,Array[(String,base_codec::Json)]) -> Int) -> ChromeScreenMicPort {
   let mut script = ""
   let binding = [input_word("name",state.binding)]
-  let hook = CHROME_MIC_HOOK+"('"+state.binding+"','"+state.global+"','"+state.owner+"')"
+  let hook = CHROME_MIC_HOOK+"('"+state.binding+"','"+state.global+"','"+state.owner+"',"+base_codec::json_stringify(base_codec::json_str(state.label))+")"
   let watch = fn(driving : Bool) -> Unit {
     if driving == state.listening { return }
     state.shared = false

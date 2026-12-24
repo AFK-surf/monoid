@@ -491,10 +491,10 @@ export class DirectoryWorkspaces {
   }
 
   me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; classic_rev: number } & ReturnType<typeof relays> {
-    const row = this.#db.one(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, own_picture, beta, classic_rev FROM users WHERE sub = ?`, sub);
+    const row = this.#db.one(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, own_picture, beta, created_at, classic_rev FROM users WHERE sub = ?`, sub);
     // beta and own_picture only when set: clients from before them know no such field, and an account without them says
     // nothing.
-    const user = row ? { sub: row.sub as string, email: row.email as string, name: row.name as string, picture: row.picture as string, ...(row.own_picture ? { own_picture: true as const } : {}), ...(row.beta ? { beta: true as const } : {}) } : undefined;
+    const user = row ? { sub: row.sub as string, email: row.email as string, name: row.name as string, picture: row.picture as string, created_at: row.created_at as number, ...(row.own_picture ? { own_picture: true as const } : {}), ...(row.beta ? { beta: true as const } : {}) } : undefined;
     const rows = this.#db.rows(`
       SELECT w.id, w.name, m.role, w.created_at,
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig IS NULL) AS stations,

@@ -5080,6 +5080,84 @@ test "reassign_k reassignNone enforces refill backoff on past refillsAt and allo
   assert_run_rt_clean(s.actors.host.rt)
 }
 
+test "quotaRead ends a refill wait early, no sooner than its backoff, and never later" {
+  let s = r2_new()
+  let mut asked = 0
+  let mut at = 0.0
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.refillsAt" {
+      asked += 1
+      return Some(Ok(sessions_core::jnum(at)))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  let a = s.actors.actor("s1", "claude")
+  let read = fn(now : Int) -> Unit {
+    s.now = now.to_double()
+    s.actors.heard("{\"call\":" + now.to_string() + ",\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"quotaRead\",\"args\":[],\"now\":" + now.to_string() + "}", s.disp)
+    s.drive(responder)
+  }
+  read(10000)
+  assert_run(asked == 0 && !is_some(a.refill), "a session with no refill wait is left alone")
+  s.actors.current.await_refill_after_failure(a, 7210000.0)
+  assert_run(a.refill_at == 7210000.0, "waits for the refill it was told of")
+  at = 9000000.0
+  read(20000)
+  assert_run(asked == 1 && a.refill_at == 7210000.0, "an answer that is later moves nothing")
+  at = 20000.0
+  read(20001)
+  assert_run(a.refill_at == 70000.0 && a.refill_failures == 1, "ended early, held to the backoff, its failures still counted")
+  read(20002)
+  assert_run(asked == 2, "already due as soon as it may be: not asked again")
+  s.actors.current.await_refill(a, 7210000.0)
+  at = 80000.0
+  read(80000)
+  assert_run(a.refill_at == 80000.0, "past the backoff it ends now")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "a refill wait taken over from another process ends no sooner than the least backoff by a reading" {
+  let s = r2_new()
+  s.now = 5000.0
+  s.actors.heard(
+    "{\"call\":100,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"adopt\",\"args\":[{\"runtime\":\"claude\",\"refillMs\":7200000},{\"handle\":1,\"generation\":1},null,{\"runtime\":\"claude\"}],\"now\":5000}",
+    s.disp,
+  )
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.refillsAt" { return Some(Ok(sessions_core::jnum(6000.0))) }
+    Some(Ok(base_codec::json_null()))
+  }
+  s.drive(responder)
+  let a = s.actors.actor("s1", "claude")
+  assert_run(a.refill_at == 7205000.0, "the wait goes on as it was")
+  s.now = 6000.0
+  s.actors.heard("{\"call\":101,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"quotaRead\",\"args\":[],\"now\":6000}", s.disp)
+  s.drive(responder)
+  assert_run(a.refill_at == 65000.0, "a minute from when it was taken over")
+}
+
+test "a refill wait handed over keeps what is left of its backoff" {
+  let from = r2_new()
+  let a = from.actors.actor("s1", "claude")
+  a.refill_failures = 2
+  from.actors.current.await_refill_after_failure(a, 7200000.0)
+  from.actors.current.gen.counters.now = 10000.0
+  let snap = from.actors.current.snapshot(a)
+  assert_run(sessions_core::num_of(sessions_core::jget(snap, "refillFloorMs")) == Some(230000.0), "240 s after its third failure, 10 s of them gone")
+  let s = r2_new()
+  s.now = 5000.0
+  s.actors.heard("{\"call\":100,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"adopt\",\"args\":[" + base_codec::json_stringify(snap) + ",{\"handle\":1,\"generation\":1},null,{\"runtime\":\"claude\"}],\"now\":5000}", s.disp)
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.refillsAt" { return Some(Ok(sessions_core::jnum(6000.0))) }
+    Some(Ok(base_codec::json_null()))
+  }
+  s.drive(responder)
+  s.now = 6000.0
+  s.actors.heard("{\"call\":101,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"quotaRead\",\"args\":[],\"now\":6000}", s.disp)
+  s.drive(responder)
+  assert_run(s.actors.actor("s1", "claude").refill_at == 235000.0, "a reading ends it no sooner than the backoff would have")
+}
+
 test "cancelRetry cancels a rate_limit refill wait, calls stopWait with refill=true, keeps jobs, and ignores stale notices" {
   let s = r2_new()
   let mut stop_wait_refill : Option[Bool] = None

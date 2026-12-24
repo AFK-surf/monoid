@@ -1263,6 +1263,7 @@ fn group_call_post(
 
 fn group_call_begin(
   w : World,
+  data : String,
   groups : Option[host_connects::GroupBridge],
   local : String,
   workspace : String,
@@ -1274,7 +1275,7 @@ fn group_call_begin(
 ) -> Result[(String, String, String, Bool), String] {
   let bridge = match groups { Some(b) => b; None => return Err("connect_refused: group connect " + local + " is not connected") }
   let topic = "t_" + station_sys::random_hex(8).unwrap_or("topic")
-  let ttitle = if title.trim() != "" { title.trim() } else { "still.fail" }
+  let ttitle = if title.trim() != "" { title.trim() } else { host_upkeep::config_lang(w, data).product.name }
   let treply : Channel[Result[Bool, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::OpenTopic(space, topic, ttitle, treply)) {
     return Err("connect_refused: group connect " + local + " is not connected")

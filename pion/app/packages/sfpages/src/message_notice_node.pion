@@ -25,13 +25,30 @@ import "view"
 /// pressed, open (`opened`, by its ts: all its words, what failed said of it with 复制, its time under it) or closed again.
 /// One about a profile, what to do of it at its end (· 重新登录, · 设置代理), else what went wrong, leads to the profile's
 /// page; one saying the station lacks the chat's runtime ends in · 安装; a failure the station takes reports of in
-/// · 上报 (asked first); one whose agent waits to retry, 取消 after the pill.
+/// · 上报 (asked first); one whose agent waits to retry, 取消 after the pill. One whose turn waits for its account's
+/// quota, or whose chat can go on at another station, is a card with the ways on instead (chat_stuck_node).
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
 fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
   message_row_frame_node(v, key, side, top, fn(r) {
-    notice_body_node(r, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() })
+    let pill = fn(p : view::View) { notice_body_node(p, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() }) }
+    if here.picture is Some(_) {
+      pill(r)
+      return
+    }
+    r.pick(fn() { chat_stuck_notice(m(), (here.view)()) }, fn(p, stuck) {
+      if stuck {
+        chat_stuck_node(p, src, here, fn() { Some(m()) }, fn() {
+          match (here.view)().switch_station {
+            Some(sw) if sfbase::notice_carries_switch(m(), sw) => Some(sw)
+            _ => Option::None
+          }
+        }, opened, copied)
+      } else {
+        pill(p)
+      }
+    }, loc="src/sfpages/message_notice_node.pion@stillfail")
   })
 }
 

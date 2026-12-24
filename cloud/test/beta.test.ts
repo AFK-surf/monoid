@@ -313,7 +313,7 @@ test("a station added by someone who reads English, Japanese or Korean gets an i
     assert.ok(!zh.installDocker.includes("STILLFAIL_LANG"));
     // And what that command fetches speaks it.
     const script = await (await h.fetch("/install.sh?lang=en")).text();
-    assert.match(script, /Downloading still\.fail station/);
+    assert.match(script, /Downloading \$\{product_name\} station/);
   } finally {
     await h.close();
   }

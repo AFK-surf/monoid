@@ -281,3 +281,55 @@ test "Android rounds: asked and the follower's end decide in one step with `on`"
   debug_assert(!idle.on && idle.settled,"idle, settled")
   android_follow_close(screens)
 }
+
+test "Android following: a device listed by the process before keeps this one following, long after the screens were asked for" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir()+"/android-seen-"+getpid().to_string()+"-"+station_sys::random_hex(4).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let seen = dir+"/android-seen"
+  let open = fn() -> AndroidScreens {
+    match AndroidScreens::new(ScreenViews::new(),seen_file=seen) { Ok(s) => s; Err(e) => panic(e) }
+  }
+  let long_after = fn(s : AndroidScreens) -> Unit {
+    s.asked()
+    let _ = s.until.lock()
+    s.until.set(clock_monotonic_us()-1L)
+    s.until.unlock()
+  }
+  // none was ever listed: let go of
+  let first = open()
+  long_after(first)
+  debug_assert(!first.interested() && !first.end_or_again(),"nobody asks any more, and none was ever listed")
+  // one is listed, once
+  first.asked()
+  let look = android_follow_claimed(first,["USB"])[0]
+  let _ = first.take(android_test_screen("android:SER","USB"),look.id)
+  debug_assert(host_devices::path_is_file(seen),"kept for the process after")
+  android_follow_close(first)
+  // the process after, its phone unplugged over the update: one plugged in later is heard of
+  let next = open()
+  debug_assert(next.shown().length() == 0,"none is listed by it yet")
+  long_after(next)
+  debug_assert(next.interested() && next.end_or_again(),"it goes on following")
+  android_follow_close(next)
+}
+
+test "Android following: adb installed after the station began is found as the screens are next asked for; only a device that lets this machine in is listed" (w : World) {
+  station_sys::set_world(w)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),"/nonexistent/adb".as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit { screens.run(w,stop) })
+    screens.first_look(w,stop)
+    debug_assert(screens.shown().length() == 0,"no adb: none")
+    // (it says one list and stays, as adb does; its end is the station's stop)
+    let adb = android_follow_script(w,"adb","case \"$*\" in\n  *track-devices*)\n    list=$(printf 'R1 device usb:1\\nR2 unauthorized usb:2\\nR3 offline usb:3\\nadb-R4-x._adb-tls-connect._tcp device\\n127.0.0.1:5555 device')\n    printf '%04x%s' ${#list} \"$list\"\n    exec tail -f /dev/null ;;\n  *getprop*) printf '1\\nR1\\nPixel\\n16\\nnull\\nPhysical size: 1080x2400\\n' ;;\nesac\n")
+    let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.as_cstr(),1)
+    screens.first_look(w,stop)
+    let shown = screens.shown()
+    debug_assert(shown.length() == 1 && shown[0].id == "android:R1","the authorized one alone: "+shown.length().to_string())
+    host_runtime::cancel(stop)
+  })
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+}

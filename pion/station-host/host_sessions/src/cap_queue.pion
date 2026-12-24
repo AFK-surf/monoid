@@ -741,7 +741,7 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
     let blocked : Array[String] = []
     let at = session_refills_at_with_config(db, cfg, collect_active_profile_counts(owner, exclude_key=key), profile, rt, model, now, now,
       fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now) },
-      on_capped=Some(fn(id : String) -> Unit { blocked.push(id) }), owner=Some(owner), listed=parse_session_profiles(row), ws=optional(text_column(row, "ws")), home~, w_opt=Some(w))
+      on_capped=Some(fn(id : String) -> Unit { blocked.push(id) }), owner=Some(owner), listed=parse_session_profiles(row), ws=optional(text_column(row, "ws")), home~, w_opt=Some(w), speed=text_column(row, "speed"))
     if at > now && blocked.length() > 0 {
       pause_for_alternative(Some(w), db, owner, cfg, row, key, blocked[0], now, intent)
       return false

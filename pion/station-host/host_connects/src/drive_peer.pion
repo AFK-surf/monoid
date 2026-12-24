@@ -81,7 +81,7 @@ pub fn DriveService::start(w : World, s : Scope, state : DriveHttpState, plane :
   let data = state.data
   let peers = svc.peers
   for _ in 0..<2 {
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("drive_peers", fn() -> Unit {
       while true {
         match peers.recv() {
           Some(req) => {
@@ -101,10 +101,10 @@ pub fn DriveService::start(w : World, s : Scope, state : DriveHttpState, plane :
           None => break
         }
       }
-    })
+    }) })
   }
   let transfers = svc.transfers
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("drive_transfers", fn() -> Unit {
     let at = TransferPlace::{
       data: data,
       list: fn(viewer : DriveViewer, anywhere : Bool) -> DriveLister { drive_lister(w, data, viewer, anywhere) },
@@ -119,7 +119,7 @@ pub fn DriveService::start(w : World, s : Scope, state : DriveHttpState, plane :
       now: fn() -> Int64 { clock_now_ms(w) },
     }
     transfers.serve(w, at)
-  })
+  }) })
   let _ = plane.serve(["drive."], base_codec::json_obj([("drive", base_codec::json_int(1))]), svc.peers, 0L)
   svc
 }

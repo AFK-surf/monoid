@@ -274,13 +274,13 @@ fn chrome_drain_cdp_events(conn : Int64, wake : Int, heard : (base_codec::Json) 
   Ok(saw)
 }
 
-fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, views : Option[ScreenViews] = None, controls : Bool = false, meta : Option[() -> (String,String)] = None) -> Result[Unit,String] {
+fn chrome_capture(w : World, product : station_ops::Product, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, views : Option[ScreenViews] = None, controls : Bool = false, meta : Option[() -> (String,String)] = None) -> Result[Unit,String] {
   with_chrome_tab(w,source.ws,source.stop,source.target,fn(conn : Int64,wake : Int,sid : String) -> Result[Unit,String] {
     let mut call = 1
     let clipboard = BrowserClipboard::new()
     let login = ChromeScreenLogin::new()
     let passkeys = ChromeScreenPasskeys::new(station_sys::random_hex(16)?)
-    let mic = ChromeScreenMic::new(station_sys::random_hex(16)?)
+    let mic = ChromeScreenMic::new(station_sys::random_hex(16)?,product)
     let screencast = ChromeScreencast::new()
     let mouse = ChromeMouseCoalescer::new()
     let enqueue = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
@@ -765,7 +765,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     })
   } else { None }
   let capture_source = BrowserViewOpen::{..source,stop:host_runtime::CancelToken::any(source.stop,link.stop)}
-  let result = if capture_source.frame_port == 0 { chrome_capture(w,capture_source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,capture_source,id,doc,fit,use,h264=h264) }
+  let result = if capture_source.frame_port == 0 { chrome_capture(w,words.product,capture_source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,capture_source,id,doc,fit,use,h264=h264) }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }

@@ -1320,7 +1320,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     _snwprintf(v, MAX_PATH * 3, L"%ls %ls", app_name, version);
     reg_str(k, L"DisplayName", v);
     reg_str(k, L"DisplayVersion", version);
-    reg_str(k, L"Publisher", L"still.fail");
+    reg_str(k, L"Publisher", wcsncmp(app_name, L"monoid", 6) == 0 ? L"monoid" : L"still.fail"); // brand: this installer's own
     reg_str(k, L"InstallLocation", install_dir);
     _snwprintf(v, MAX_PATH * 3, L"%ls,0", exe);
     reg_str(k, L"DisplayIcon", v);

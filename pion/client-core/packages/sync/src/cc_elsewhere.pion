@@ -273,6 +273,7 @@ pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic)
   // (another subscription of the same chat still shown keeps what it reads: a split view, a compact one beside)
   if self.holders.reads.contains(ident) || self.extra_held(fn(t) { t.name == "chat" && chat_ident(t) == ident }) { return }
   self.transcripts.chat_agents.remove(ident)
+  self.transcripts.chat_accounts.shown.remove(ident)
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => return }
   self.transcripts.chat_reads.remove(ident)
   let stations : Array[String] = []
