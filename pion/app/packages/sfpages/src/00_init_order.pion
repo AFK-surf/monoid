@@ -8416,9 +8416,22 @@ fn full_tools_box() -> ui::Style {
   css_kept("p=S1 gap=S1 align=ACenter radius=Xl4")
 }
 
+// origin: screen_bars_node.pion
+fn full_tools_box_row() -> ui::Style {
+  css_kept("row p=S1 gap=S1 align=ACenter radius=Xl4")
+}
+
+// origin: screen_bars_node.pion
+let full_tools_top_clear : Double = 72.0
+
 // origin: screen_styles.mbt:149:1:28:28
 fn rail_box() -> ui::Style {
-  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full, py=.S2, gap=.S1, align=.ACenter) })
+  style_kept("rail_box", fn() { ui::style(w=sf::rail_w, h=ui::Len::Full) })
+}
+
+// origin: screen_bars_node.pion
+fn rail_col_box() -> ui::Style {
+  css_kept("w=Full py=S2 gap=S1 align=ACenter")
 }
 
 // origin: screen_styles.mbt:154:1:36:36
@@ -8484,7 +8497,7 @@ fn keys_capsule_line() -> ui::Style {
 
 // origin: screen_bars_node.pion
 fn keys_capsule_box() -> ui::Style {
-  css_kept("px=S1 radius=Full")
+  css_kept("row px=S1 gap=S1 align=ACenter radius=Full")
 }
 
 ///|
