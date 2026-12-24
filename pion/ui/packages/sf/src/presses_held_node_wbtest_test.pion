@@ -46,6 +46,27 @@ test "a finger's press ends once: let go, called off, held, or as it drags" {
   }
 }
 
+test "a finger that has held it long keeps it pressed as it drags, till it is let go or called off" {
+  for end in [2, 3] {
+    let (t, told) = held_press_rig(true)
+    t.press_at(50.0, 50.0)
+    t.run_for(ui::long_press_ms + 10.0)
+    // (what the hold asked for may not be there yet: its drag tells nothing)
+    t.touch(1, 80.0, 50.0)
+    t.run_for(200.0)
+    t.touch(1, 50.0, 90.0)
+    held_press_told(told, "down held ", "dragged once held")
+    t.touch(end, 50.0, 90.0)
+    held_press_told(told, "down held up ", "let go or called off, once")
+    // (the next press, not held, ends as it drags)
+    t.run_for(400.0)
+    t.press_at(50.0, 50.0)
+    t.touch(1, 80.0, 50.0)
+    held_press_told(told, "down held up down up ", "the next one dragged")
+    t.touch(2, 80.0, 50.0)
+  }
+}
+
 test "a mouse's press moved on it is a press still as it is let go" {
   let (t, told) = held_press_rig(false)
   t.press_at(20.0, 50.0)
