@@ -79,12 +79,15 @@ fn Updates::old_codex_read(self : Updates, w : World, s : Scope, gen : Int, seen
   let words = config_lang(w, self.data)
   let item = self.items.get("codex").unwrap_or(empty_item())
   if !item.installed { self.old_codex_tell_all(old_codex_failed(words.tr("station.updates.notHere", [("name", "Codex")]))); return }
-  match item.note { Some(n) => { self.old_codex_tell_all(old_codex_failed(n.say(words))); return }; None => () }
+  // (told apart first, as Node asks `runtimeUpdateMatchesStation` before its updates part: why the page's own Codex
+  // cannot be updated is nothing of another's)
   let left : Array[host_upkeep::OldCodexAsk] = []
   for ask in self.old_codex.asks {
     if old_codex_elsewhere(ask, item) {
       let key = "station.notice.codexDifferentPath"
       old_codex_tell(ask, old_codex_failed(words.tr(key, []), key~))
+    } else if item.note is Some(n) {
+      old_codex_tell(ask, old_codex_failed(n.say(words)))
     } else {
       match item.version {
         Some(v) if ask.running != "" && version_newer(ask.running, v) => old_codex_tell(ask, base_codec::json_obj([]))

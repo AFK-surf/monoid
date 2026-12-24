@@ -4,7 +4,7 @@ import "station_sys"
 // starts and answers, but none of its tools work, the station's among them. The updates page says so of the one on the
 // PATH, and no app-server is started on one (host_sessions `codex_recover.pion`).
 
-let CODEX_CODE_MODE_HOST : String = "codex-code-mode-host"
+pub let CODEX_CODE_MODE_HOST : String = "codex-code-mode-host"
 
 // ELF, Mach-O (32, 64, universal; both endiannesses).
 fn codex_is_native(path : String) -> Bool {

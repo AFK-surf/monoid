@@ -17,13 +17,35 @@ let CODEX_LET_GO_MS : Int64 = 10000L
 let CODEX_FEATURES_MS : Int64 = 20000L
 let CODEX_NOT_LET_GO : String = "the codex app-server being replaced did not let go of its thread"
 
-// The threads an app-server being replaced still has loaded: not known until its own thread says them.
+// The threads an app-server being replaced still has loaded: not known until its own thread says them. One taken up from
+// the process before (`left`) may have others that no turn here names: each asked of it (`others`) counts as had until it
+// answered letting go of it (codex.ts `releasedElsewhere` asks every one of them so).
 struct CodexHolds {
   said : AtomicInt
   threads : Mutex[Array[String]]
+  left : AtomicInt
+  others : Mutex[Map[String, CodexLetGo]]
 }
 
-fn CodexHolds::new() -> CodexHolds { CodexHolds::{ said: AtomicInt::new(0), threads: Mutex::new([]) } }
+enum CodexLetGo { Asked; Sent; Gone }
+
+fn CodexHolds::new() -> CodexHolds { CodexHolds::{ said: AtomicInt::new(0), threads: Mutex::new([]), left: AtomicInt::new(0), others: Mutex::new(Map::new()) } }
+
+// Its process gone, nothing is held.
+fn CodexHolds::gone(self : CodexHolds) -> Unit {
+  self.left.store(0)
+  self.say([])
+}
+
+fn CodexHolds::note(self : CodexHolds, thread : String, at : CodexLetGo) -> Unit {
+  self.others.with_lock(fn(kept) { kept.set(thread, at) })
+}
+
+fn CodexHolds::others_at(self : CodexHolds) -> Array[(String, CodexLetGo)] {
+  let out : Array[(String, CodexLetGo)] = []
+  self.others.with_lock(fn(kept) { for t in kept.keys() { out.push((t, kept[t])) } })
+  out
+}
 
 fn CodexHolds::say(self : CodexHolds, threads : Array[String]) -> Unit {
   self.threads.with_lock(fn(kept) {
@@ -37,6 +59,14 @@ fn CodexHolds::has(self : CodexHolds, thread : String) -> Bool {
   if self.said.load() == 0 { return true }
   let mut found = false
   self.threads.with_lock(fn(kept) { for t in kept { if t == thread { found = true } } })
+  if found || self.left.load() == 0 { return found }
+  self.others.with_lock(fn(kept) {
+    match kept.get(thread) {
+      Some(Gone) => ()
+      Some(_) => found = true
+      None => { kept.set(thread, CodexLetGo::Asked); found = true }
+    }
+  })
   found
 }
 
@@ -64,11 +94,31 @@ fn AccountRunner::follows_drained(self : AccountRunner, accounts : Map[String, A
 
 // One being replaced lets go of its threads with no turn on them, and says what it still has.
 fn codex_let_go(write : (String) -> Result[Unit,String], state : CodexState, account : AccountRunner) -> Result[Unit,String] {
+  let release = fn(tid : String) -> Result[Unit,String] {
+    codex_send(write, state, "thread/unsubscribe", base_codec::json_obj([("threadId", base_codec::json_str(tid))]), Answer::Let(tid))?
+    account.holds.note(tid, CodexLetGo::Sent)
+    Ok(())
+  }
   for key in state.loaded.keys() {
     if state.turns.contains(key) { continue }
     let (tid, _) = state.loaded[key]
     let _ = state.loaded.remove(key)
-    codex_send(write, state, "thread/unsubscribe", base_codec::json_obj([("threadId", base_codec::json_str(tid))]), Answer::Let(tid))?
+    release(tid)?
+  }
+  for other in account.holds.others_at() {
+    let (tid, at) = other
+    let mut on = false
+    for key in state.turns.keys() { if state.turns[key].thread_id == tid { on = true } }
+    if on { continue }
+    match at {
+      Asked => release(tid)?
+      Sent => {
+        let mut waits = false
+        for id in state.pending.keys() { match state.pending[id] { Let(t) if t == tid => waits = true; _ => () } }
+        if !waits { account.holds.note(tid, CodexLetGo::Gone) }
+      }
+      Gone => ()
+    }
   }
   let held : Array[String] = []
   for id in state.pending.keys() { match state.pending[id] { Let(tid) => held.push(tid); _ => () } }
@@ -182,6 +232,17 @@ fn trim_codex_accounts(owner : TurnOwner, now : Int64, all~ : Bool = false) -> (
     }
   }
   (soonest, ended)
+}
+
+// An app-server the process before left on runner `id`, as this one takes it up: its version is in the first line of its
+// output, its answer to `initialize` there (codex.ts `versionInOutput`), and it may have threads loaded none here names.
+fn AccountRunner::taken_up(self : AccountRunner, runners : String, id : String) -> AccountRunner {
+  self.holds.left.store(1)
+  match station_sys::read_range(runners + "/" + id + ".out", 0L, 4096L) {
+    Some(head) => match base_codec::json_parse(head.to_string().split("\n")[0]) { Ok(frame) => codex_note_version(self, frame); Err(_) => () }
+    None => ()
+  }
+  self
 }
 
 // The version an app-server says it runs, in its answer to `initialize` (codex.ts `userAgentVersion`).

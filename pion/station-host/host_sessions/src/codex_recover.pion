@@ -83,7 +83,7 @@ fn codex_check_tools(write : (String) -> Result[Unit,String], state : CodexState
 
 // Codex's answer to opening a thread (`again`: one its tools were out of reach on, loaded again): its tools looked at
 // before anything is said on it. One that cannot be resumed for what it is (its rollout gone or unreadable) is begun
-// anew, the agent told; one that fails for the account's, the network's or a time limit's reasons is kept.
+// anew, the agent told; one that fails for the account's, its model's, the network's or a time limit's reasons is kept.
 fn codex_open_answered(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, frame : base_codec::Json, again : Bool, on_log : (String) -> Unit) -> Result[Unit,String] {
   if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(()) }
   let error = prop(frame, "error")
@@ -91,7 +91,7 @@ fn codex_open_answered(write : (String) -> Result[Unit,String], state : CodexSta
   let tid = field(thread, "id")
   if matches_null(error) && tid != "" { return codex_check_tools(write, state, turn, tid, field(thread, "path"), again~) }
   let (why, kind) = codex_failure(error, "Codex could not open its thread")
-  if turn.thread_id != "" && !turn.request.input.compact && codex_thread_at_fault(kind) && !station_drivers::is_non_session_open_error(why) {
+  if turn.thread_id != "" && !turn.request.input.compact && codex_thread_at_fault(kind, why) && !station_drivers::is_non_session_open_error(why) {
     on_log("WARN agents::codex: a thread could not be resumed; starting a new one profile=" + state.profile + " thread=" + turn.thread_id + " error=" + why)
     let _ = state.loaded.remove(turn.request.input.key)
     turn.fresh = true
@@ -101,7 +101,9 @@ fn codex_open_answered(write : (String) -> Result[Unit,String], state : CodexSta
   Ok(())
 }
 
-fn codex_thread_at_fault(kind : TurnFailKind) -> Bool {
+// (a model this Codex is too old for, or its account does not serve: another Codex or account resumes the thread)
+fn codex_thread_at_fault(kind : TurnFailKind, why : String) -> Bool {
+  if codex_too_old(why) || why.starts_with("model_unsupported") { return false }
   match kind { Other | Model | Context | Exited => true; _ => false }
 }
 
@@ -118,6 +120,23 @@ fn codex_tools_answered(write : (String) -> Result[Unit,String], state : CodexSt
   }
   on_log("WARN agents::codex: a thread's station tools had failed; loading it again profile=" + state.profile + " thread=" + tid)
   codex_send(write, state, "thread/unsubscribe", base_codec::json_obj([("threadId", base_codec::json_str(tid))]), Answer::ReleaseForTools(turn))
+}
+
+// A turn's words are given once Codex took them: its answer to `turn/start`, the turn's end heard before that, or its
+// app-server left running with it. Refused, they stay the station's to give again (actor_run_turn.pion marks them
+// delivered only after the prompt went).
+fn codex_given(state : CodexState, turn : ThreadTurn) -> Unit {
+  let input = turn.request.input
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Started(t) if t.request.input.turn == input.turn => {
+        let _ = state.pending.remove(id)
+        let _ = input.report(Request::Written(input.key,input.turn))
+        return
+      }
+      _ => ()
+    }
+  }
 }
 
 // Codex refused a turn: a thread it no longer has loaded is resumed once and the turn given again there, never left

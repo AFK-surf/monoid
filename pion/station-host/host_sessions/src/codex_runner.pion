@@ -112,6 +112,7 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
     if codex_prompted(state, run, t) {
       // account.stop can end the loop before it consumes this turn's cancellation. Try the last write
       // before detaching. Never wait for a reply or lose another thread over one failed interrupt.
+      codex_given(state, t)
       let turn = t.request.input.turn
       let inherited = run.interrupts.get(turn)
       let stopping = host_runtime::cancelled(t.request.stop) || inherited is Some(WaitingForId)
@@ -374,7 +375,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     adopted.push((key, turn, field(remote_ids, key)))
   }
   let slot = next_codex_account_slot()
-  let account = AccountRunner::new(box, host_runtime::CancelToken::child(owner.runners_stop), Channel::new(4), id=id, assigned=adopted, digest=digest, slot=slot, program=program)
+  let account = AccountRunner::new(box, host_runtime::CancelToken::child(owner.runners_stop), Channel::new(4), id=id, assigned=adopted, digest=digest, slot=slot, program=program).taken_up(runners, id)
   let link = match runner_linked(w, socket, pid, account.stop) {
     Ok(l) => l
     Err(why) => { box.release(w); return Err(why) }

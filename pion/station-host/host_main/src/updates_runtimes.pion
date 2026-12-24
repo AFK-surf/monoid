@@ -699,7 +699,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
         works.put(door, Work::RuntimeEnded("codex", gen, None, Some(read_runtime(w, actor_stop, logins, data, app, "codex")), false, true))
         return
       }
-      if ver_ok && host_upkeep::version_in(ver_out) is Some(_) {
+      if ver_ok && host_upkeep::version_in(ver_out) is Some(_) && codex_host_runs(w, task_stop, launcher, plan.node, path) {
         let suffix = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
         let backup = found.on_path + ".stillfail-backup-" + suffix
         match switch_codex_checked(found, captured_lstat, captured_stat, launcher, home, os, backup) {

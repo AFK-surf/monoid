@@ -1,3 +1,4 @@
+import "host_runtime"
 import "host_upkeep"
 import "station_sys"
 
@@ -28,4 +29,13 @@ fn undo_codex_switch(on_path : String, launcher : String, backup : String) -> Re
   }
   let _ = station_sys::unlink(moved)
   Ok(())
+}
+
+/// Whether the Codex installed at `launcher` has the program its code mode runs its tools in, and that program runs.
+fn codex_host_runs(w : World, stop : host_runtime::CancelToken, launcher : String, node : Option[OwnNode], path : String) -> Bool {
+  let binary = match host_upkeep::codex_binary_path(station_sys::realpath(launcher).unwrap_or(launcher)) { Some(b) => b; None => return false }
+  let host = dirname_of(binary) + "/" + host_upkeep::CODEX_CODE_MODE_HOST
+  if !station_sys::is_executable(host) { return false }
+  let (ok, _, _) = run_lines(w, stop, How::{ program: host, args: ["--help"].to_imm(), node, no_update: None }, path, [], 20000L, fn(_line : String) -> Unit { () })
+  ok && !host_runtime::cancelled(stop)
 }
