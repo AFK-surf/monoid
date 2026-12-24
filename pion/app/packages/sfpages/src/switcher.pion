@@ -1239,6 +1239,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   finder.enter_ready = fn() {
     if finder.released.untracked() { return false }
     match batch_pending.v {
+      // The rows still shown are those the filter was changed over: Enter means the new filter's, not found yet.
+      None if previous.v is Some(shown) && shown != signals::untracked(filter) => false
       None if last_ready.v => true
       None if collections::arr_get(finder.picks.untracked(),finder.chosen.untracked()) is Some(i) && finder.lines.untracked()[i] is FindLine::Operator(_,_,_) => true
       // The deadline can pass while only the old chats are available.
