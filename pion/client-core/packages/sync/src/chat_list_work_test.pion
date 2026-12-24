@@ -53,7 +53,7 @@ test "a slow refresh of chat lists says its parts and counts, and nothing a chat
   let band = fn(n : Int) -> String { base_codec::json_stringify(chat_count_band(n)) }
   for want in [
     "\"stillfail.chats.why\":\"event\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + band(made),
-    "\"stillfail.n.chats.records\":" + band(core.rows_memo.json_reads), "\"stillfail.n.chats.kept\":\"0-20\"",
+    "\"stillfail.n.chats.records\":" + band(core.rows_memo.json_reads), "\"stillfail.n.chats.kept\":\"0\"",
     "\"stillfail.n.chats.filed\":" + band(filed), "\"stillfail.n.chats.window\":\"", "\"stillfail.n.chats.reused\":\"", "\"stillfail.n.chats.sql\":",
     "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":1", "\"stillfail.ms.chats.read\":1", "\"stillfail.ms.chats.build\":1",
     "\"stillfail.ms.chats.group\":1",
@@ -83,7 +83,10 @@ test "a device that reports nothing times no chat list" {
 }
 
 test "a number of chats is told by its band" {
-  for want in [(0, "0-20"), (20, "0-20"), (21, "21-100"), (100, "21-100"), (101, "101-500"), (500, "101-500"), (501, "500+")] {
+  for want in [
+    (0, "0"), (1, "1-20"), (20, "1-20"), (21, "21-50"), (50, "21-50"), (51, "51-100"), (100, "51-100"), (101, "101-200"),
+    (200, "101-200"), (201, "201-500"), (500, "201-500"), (501, "500+"),
+  ] {
     let said = base_codec::json_stringify(chat_count_band(want.0))
     gp_must(said == "\"" + want.1 + "\"", want.0.to_string() + " said " + said)
   }

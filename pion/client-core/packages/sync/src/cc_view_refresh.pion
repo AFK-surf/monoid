@@ -271,10 +271,9 @@ pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatLi
   }
 }
 
-/// A number of chats or their rows as it is told: in the bands a hang's summary says a workspace's chats in, never the
-/// number itself.
+/// A number of chats or their rows as it is told: in a band, never the number itself.
 fn chat_count_band(n : Int) -> base_codec::Json {
-  base_codec::json_str(if n <= 20 { "0-20" } else if n <= 100 { "21-100" } else if n <= 500 { "101-500" } else { "500+" })
+  base_codec::json_str(if n <= 0 { "0" } else if n <= 20 { "1-20" } else if n <= 50 { "21-50" } else if n <= 100 { "51-100" } else if n <= 200 { "101-200" } else if n <= 500 { "201-500" } else { "500+" })
 }
 
 /// What a refresh of lists says besides its times: its parts (ms; `chats.sql` is within the others) and its counts
