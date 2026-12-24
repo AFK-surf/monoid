@@ -348,6 +348,7 @@ fn emit_topic_refresh_sliced(
     sub.unseen_change = false
     let began = sess.sh.rt.now()
     let mark = turn_mark(sess)
+    mark.sample_opening(sub.opening)
     // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
     let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
     let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)

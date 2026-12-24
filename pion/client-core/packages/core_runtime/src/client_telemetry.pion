@@ -329,9 +329,11 @@ struct ChatOpeningTrace {
   mut cpu_known : Bool
   mut sql_n : Int64
   mut sql_us : Int64
-  /// The pages SQLite read in from the files in its turns (`sql::total_cache_misses`), while each turn's ends said them.
+  /// Process-wide SQLite misses during its turns, including unrelated registered connections (`sql::total_cache_misses`), while each turn's ends said them.
   mut cache_miss : Int64
   mut cache_known : Bool
+  offcpu : Array[Int64]
+  mut last_inblock : Int64
   /// The core it is made by: where its time went is read of it as it ends (`spent`, `md_fresh_chars`).
   core : sync::ClientCore
   /// What the core had spent on each part (µs) and read afresh of Markdown as it began (`store.ts` `spentFrom`, `mdFrom`).
@@ -392,6 +394,12 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
       (t.span.own_fn)("n.sql", mesh::SpanValue::Int(t.sql_n))
       (t.span.own_fn)("ms.sql", mesh::SpanValue::Int((t.sql_us + 500L) / 1000L))
       if t.cache_known && t.computes > 0L { (t.span.own_fn)("sql.cache_miss", mesh::SpanValue::Int(t.cache_miss)) }
+      if t.computes > 0L {
+        for i in 0..<OPEN_COUNTERS.length() {
+          let n = t.offcpu[i + 1]
+          if n >= 0L && (i != 4 || t.last_inblock > 0L) { (t.span.own_fn)("offcpu." + OPEN_COUNTERS[i], mesh::SpanValue::Int(if i == 0 { (n + 500L) / 1000L } else { n })) }
+        }
+      }
       chat_open_trace_spent(t)
       if failed { (t.span.fail_fn)() }
       if cancelled { (t.span.own_fn)("cancelled", mesh::SpanValue::Flag(true)) }
@@ -401,19 +409,55 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
   }
 }
 
+extern "C" fn pion_core_open_sample(out : Ptr) -> Int64
+
+// Slot zero holds the thread token. The remaining slots follow the native sample in order.
+let OPEN_COUNTERS : ImmArray[String] = ["sched_wait_ms", "nvcsw", "nivcsw", "majflt", "inblock"]
+
+fn open_sample() -> Array[Int64] {
+  let buf = ptr_alloc(OPEN_COUNTERS.length().to_int64() * 8L)
+  if ptr_is_null(buf) { return [] }
+  let thread = pion_core_open_sample(buf)
+  let sample = [thread]
+  if thread != 0L {
+    for i in 0..<OPEN_COUNTERS.length() { sample.push(ptr_read_i64(buf, i.to_int64() * 8L)) }
+  }
+  ptr_free(buf)
+  sample
+}
+
+fn add_open_sample(total : Array[Int64], start : Array[Int64], end : Array[Int64]) -> Unit {
+  if total[0] == 0L && start.length() > 0 { total[0] = start[0] }
+  let same = start.length() == total.length() && end.length() == total.length() && total[0] == start[0] && start[0] == end[0]
+  for i in 1..<total.length() {
+    if !same || start[i] < 0L || end[i] < start[i] {
+      total[i] = -1L
+    } else if total[i] >= 0L {
+      total[i] = total[i] + (end[i] - start[i])
+    }
+  }
+}
+
 /// Where a turn of the core's thread began, beside its clock: the thread's CPU time, the statements asked so far and
 /// the pages SQLite read in from the files so far (none where unsaid, or the core reports nothing).
 struct TurnMark {
+  mut offcpu : Option[Array[Int64]]
   cpu_us : Int64
   sql_n : Int64
   sql_us : Int64
   cache_miss : Option[Int64]
 }
 
+fn TurnMark::sample_opening(self : TurnMark, opening : Option[ChatOpeningTrace]) -> Unit {
+  if opening is Some(t) && t.generation == t.core.client_trace_generation() && t.core.client_tracing() {
+    self.offcpu = Some(open_sample())
+  }
+}
+
 fn turn_mark(sess : RuntimeSession) -> TurnMark {
   let t = sql::statements(sess.sh)
   let cache_miss = if sess.core.client_reporting() == Some(false) { None } else { sql::total_cache_misses(sess.sh) }
-  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us, cache_miss }
+  TurnMark::{ offcpu: None, cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us, cache_miss }
 }
 
 /// A turn of a chat's opening, begun at `began` (`mark`), ended at `now`: counted in `t`.
@@ -422,6 +466,15 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   self.computes += 1L
   self.work_ms += now - began
   let cpu = pion_core_thread_cpu_us()
+  match mark.offcpu {
+    Some(start) if self.generation == self.core.client_trace_generation() && self.core.client_tracing() => {
+      let end = open_sample()
+      add_open_sample(self.offcpu, start, end)
+      // A lifetime count still at zero at the last turn cannot confirm kernel I/O accounting.
+      if end.length() == self.offcpu.length() { self.last_inblock = end[5] }
+    }
+    _ => add_open_sample(self.offcpu, [], [])
+  }
   if cpu < 0L || mark.cpu_us < 0L { self.cpu_known = false } else { self.cpu_us += ge0(cpu - mark.cpu_us) }
   let t = sql::statements(sess.sh)
   self.sql_n += ge0(t.calls - mark.sql_n)

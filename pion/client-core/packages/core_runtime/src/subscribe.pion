@@ -108,6 +108,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
       sub.last_err = None
       let began = sess.sh.rt.now()
       let mark = turn_mark(sess)
+      mark.sample_opening(sub.opening)
       match evaluate_runtime_topic(sess, sub.id, sub.topic) {
         Some(sev) => {
           if !runtime_current(sess, sub) { continue }
@@ -205,6 +206,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
     sql_us: 0L,
     cache_miss: 0L,
     cache_known: true,
+    offcpu: [0L, 0L, 0L, 0L, 0L, 0L],
+    last_inblock: 0L,
     core: sess.core,
     spent_from: sess.core.spent_now(),
     sql_from: sess.core.spent_sql_now(),
@@ -259,6 +262,7 @@ fn runtime_subscribe(
   let began = sess.sh.rt.now()
   let mark = turn_mark(sess)
   let opening = runtime_chat_opening(sess, id, topic, began)
+  mark.sample_opening(opening)
   sess.core.note_fresh_chat_subscribe(topic)
   match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {
