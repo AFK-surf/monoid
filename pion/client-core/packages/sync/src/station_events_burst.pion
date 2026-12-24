@@ -908,6 +908,14 @@ fn thread_made_cols(view : base_codec::Json) -> (Int64, Int64, Option[String], O
   (sort_at, j_int64(view, "createdAt"), j_opt_str(view, "surface"), if members.length() > 0 { Some(members[0]) } else { None })
 }
 
+// Archiving can change the total without moving the tail. A late larger tail
+// after a failed handover rollback can still win until the next refresh.
+fn letters_need_read(local : base_codec::Json, incoming : base_codec::Json) -> Bool {
+  let (total, last) = letter_counts(local)
+  let (next_total, next_last) = letter_counts(incoming)
+  next_last < last || (next_last == last && next_total != total)
+}
+
 /// Write a thread row 1:1 with `SessionsThreadsStore.#putThreadRow`: nothing where the row held is the same, else the
 /// columns that moved alone (`sql_thread_put`), its members only where they moved, each of those that did alone
 /// (`put_thread_members_moved`). The thread list's batches (`row_batch`) write rows whole, as they did.
@@ -918,6 +926,7 @@ fn put_thread_in_burst(
   listed_override : Option[Int],
   member_batch : Option[ThreadMemberBatch] = None,
   row_batch : Option[ThreadRowBatch] = None,
+  reply : Option[Array[Int]] = None,
 ) -> sql::SqlResult[Unit] {
   let id = match j_opt_u64(view, "id") {
     Some(v) => v.to_int()
@@ -930,6 +939,11 @@ fn put_thread_in_burst(
       sql::SqlResult::Ok(found) => found
     }
   }
+  let view = if reply is Some(r) && prior is Some(row) &&
+  base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(held) && letters_need_read(held, view) {
+    r.push(id)
+    with_letter_counts(view, held)
+  } else { view }
   let is_listed = match listed_override {
     Some(l) => l
     None => match prior {
