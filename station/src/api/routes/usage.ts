@@ -2,7 +2,7 @@
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { agyMachineRoot } from "../../read/machine.ts";
 import { catalog } from "../../accounts/catalog.ts";
@@ -160,10 +160,21 @@ function keepRecent<V>(cache: Map<string, V>, key: string, value: V, cap: number
   cache.set(key, value);
 }
 
+const FILE_SIG_HASH_CAP = 256 * 1024;
+const FILE_SIG_RACY_WINDOW_NS = 50_000_000n;
+
 async function fileSig(path: string): Promise<string> {
   try {
-    const s = await stat(path);
-    return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
+    const nowNs = BigInt(wall.now()) * 1_000_000n;
+    const s = await stat(path, { bigint: true });
+    const secondGranular = s.ctimeNs === 0n || (s.mtimeNs % 1_000_000_000n === 0n && s.ctimeNs % 1_000_000_000n === 0n);
+    const fresh = secondGranular || s.mtimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS || s.ctimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS;
+    if (!fresh) return `m:${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
+    if (s.isFile() && s.size <= BigInt(FILE_SIG_HASH_CAP)) {
+      const digest = createHash("sha256").update(await readFile(path)).digest("hex").slice(0, 16); // cap: 64-bit hex prefix of the SHA-256 content digest
+      return `h:${s.ino}:${s.size}:${digest}`;
+    }
+    return "?";
   } catch (e) {
     return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "-" : "?";
   }
