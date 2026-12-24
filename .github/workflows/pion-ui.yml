@@ -425,7 +425,7 @@ jobs:
             echo "py_sharded=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Classify whether test_ci_mq_artifact and test_ci_mac_reuse need to run
+      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach and test_ci_mac_reuse need to run
         id: py-git-mq
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
@@ -443,6 +443,8 @@ jobs:
           EXACT = {
               "pion/app/scripts/ci_mq_artifact.py",
               "pion/app/scripts/test_ci_mq_artifact.py",
+              "pion/app/scripts/ci_core_reach.py",
+              "pion/app/scripts/test_ci_core_reach.py",
               "pion/app/scripts/ci_mac_reuse.py",
               "pion/app/scripts/test_ci_mac_reuse.py",
               "pion/app/scripts/ci_plan_pion_ui.py",
@@ -1185,7 +1187,7 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
-                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
                   echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
                 ) &
                 PID_PY=$!
@@ -6683,6 +6685,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    # (main takes the snapshot that this job left in the merge queue)
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
       PION_CAS_TRACE: "1"
@@ -6996,6 +7002,15 @@ jobs:
           restore-keys: |
             ${{ steps.cas-key.outputs.reach_prefix }}-
 
+      # The merge queue tested this very commit. With its snapshot, main builds what it must save and tests nothing twice.
+      - name: Take the merge queue's client-core reach snapshot (main push)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take "$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
+
       # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
       # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
       # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
@@ -7156,6 +7171,10 @@ jobs:
               else
                 echo "No client-core reach baseline restored; running full suite"
               fi
+              if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+                rm -f "$reach_out"
+                test_args+=(--write-reach "$reach_out")
+              fi
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
               if [ -s "$reach_in" ]; then
                 echo "Using client-core reach baseline on main push: $reach_in"
@@ -7272,6 +7291,17 @@ jobs:
           path: ~/.cache/pion/cas
           key: ${{ steps.save-budget.outputs.key }}
 
+      - name: Keep the client-core reach snapshot for main (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: client-core-reach-${{ github.sha }}
+          path: ${{ runner.temp }}/client-core-reach.json
+          retention-days: 1
+          overwrite: true
+
       - name: Check client-core reach save budget (main / workflow_dispatch / schedule)
         id: reach-budget
         if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
@@ -7288,15 +7318,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 - "$reach_out" <<'PY' || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          import json, sys
-          d = json.load(open(sys.argv[1]))
-          assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
-          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
-          pkgs = d.get("packages")
-          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
-          PY
+          python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
           reach_dir="$HOME/.cache/pion-reach/client-core-linux-x64"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"

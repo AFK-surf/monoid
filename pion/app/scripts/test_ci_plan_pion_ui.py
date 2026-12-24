@@ -5328,7 +5328,8 @@ class PlanLaneGatesTest(unittest.TestCase):
             reach_file = os.path.join(reach_dir, "reach.json")
             cases = [
                 ("pull_request", "refs/pull/1/merge", True, True, False, False),
-                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, False, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, True, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False, False, True, False),
                 ("push", "refs/heads/main", True, True, True, True),
                 ("push", "refs/heads/main", False, False, True, False),
                 ("workflow_dispatch", "refs/heads/main", True, False, True, False),
