@@ -1,4 +1,4 @@
-// What macOS lets this app do, for the app's 权限 page (settings' device_grants.pion): `permissions` says each grant's
+// What macOS lets this app do, for the app's 客户端权限 page (settings' device_grants.pion): `permissions` says each grant's
 // state, `permissions.ask {owner, grant}` asks the person for one, and a `permissions` message is posted as one may
 // have changed: the app come to the front again (back from System Settings), or a prompt answered. macOS says no more
 // of the screen's two than given or not (`default`), and a running process keeps the Screen Recording it began with:
