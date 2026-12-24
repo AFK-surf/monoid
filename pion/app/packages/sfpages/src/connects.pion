@@ -910,11 +910,11 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
     let av = a()
     if av.installed {
       let team = match av.installed_team {
-        Some(t) if t != "" => t
-        _ =>
+        Some(t) => t
+        Option::None =>
         match av.team {
-          Some(t) if t != "" => t
-          _ => sf::t("android-settings.flow.team")
+          Some(t) => t
+          Option::None => sf::t("android-settings.flow.team")
         }
       }
       sf::t("web-pages.connects.installedNeedsToken", args=[("team", team)])

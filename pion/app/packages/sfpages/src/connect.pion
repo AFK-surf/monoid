@@ -1537,8 +1537,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
 }
 
 ///|
-/// A key of words that differ for a Feishu or a Comma connect: its `.feishu` or `.comma` twin for one (the web's
-/// kindKey).
+/// A count the core gives as a number.
 fn text_number(v : Option[codec::Json], key : String) -> Int {
   match settings::field(v, key) {
     Some(codec::Json::Number(n, _)) => n.to_int()
@@ -1546,6 +1545,9 @@ fn text_number(v : Option[codec::Json], key : String) -> Int {
   }
 }
 
+///|
+/// A key of words that differ for a Feishu or a Comma connect: its `.feishu` or `.comma` twin for one (the web's
+/// kindKey).
 fn cd_kind_key(key : String, cv : Option[core_bus::TypedConnect]) -> String {
   match cd_cv_str(cv, fn(c) { c.kind }) {
     "feishu" => key + ".feishu"
