@@ -1,7 +1,8 @@
 // What `sql_native` needs of the system beside SQLite (`station_sqlite.c`): the databases' directory made, a database's
-// files removed, how long an account's database is waited for as it opens, and
-// whether a column's text is valid UTF-8 (its fast path past a lossy decode). Paths are UTF-8; on Windows each is
-// taken as UTF-16 (`_wmkdir`, `_wunlink`), so a directory under a name in any script is the one SQLite opens.
+// files removed, how long an account's database is waited for as it opens, Windows' exclusive cross-process `<path>-lock`
+// handle beside `win32` VFS, and whether a column's text is valid UTF-8 (its fast path past a lossy decode). Paths are
+// UTF-8; on Windows each is taken as UTF-16 (`_wmkdir`, `_wunlink`, `CreateFileW`), so a directory under a name in any
+// script is the one SQLite opens.
 
 #include <errno.h>
 #include <stdint.h>
@@ -177,6 +178,69 @@ int32_t sqn_open_wait_ms(void) {
 #else
     const char *w = getenv("INVAR_WINDOW");
     return w != NULL && w[0] != '\0' ? 0 : 5000;
+#endif
+}
+
+// Exclusive cross-process lock beside a Windows database (`<path>-lock`): keeps another process (such as an
+// `INVAR_WINDOW` child) out while the core and WAL worker connections inside this process share the `win32` VFS under
+// `locking_mode = NORMAL`. Returns a handle (> 0) when held, 0 when busy past `wait_ms`, or -1 on other OS errors
+// (caller falls back to SQLite `EXCLUSIVE`). On Unix, `unix-excl` enforces this inside SQLite, so this returns 1.
+int64_t sqn_win_lock_open(const char *path, int32_t wait_ms) {
+#ifdef _WIN32
+    if (path == NULL || path[0] == '\0') {
+        return -1;
+    }
+    size_t n = strlen(path);
+    char *lock_path = (char *)malloc(n + 6);
+    if (lock_path == NULL) {
+        return -1;
+    }
+    memcpy(lock_path, path, n);
+    memcpy(lock_path + n, "-lock", 6);
+    wchar_t *wlock = wide_of(lock_path);
+    free(lock_path);
+    if (wlock == NULL) {
+        return -1;
+    }
+    uint64_t t0 = GetTickCount64();
+    for (;;) {
+        HANDLE h = CreateFileW(
+            wlock,
+            GENERIC_WRITE,
+            0, // dwShareMode = 0: exclusive across processes; released by the kernel on exit or crash
+            NULL,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_HIDDEN,
+            NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            free(wlock);
+            return (int64_t)(uintptr_t)h;
+        }
+        DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION) {
+            free(wlock);
+            return -1;
+        }
+        if (wait_ms <= 0 || GetTickCount64() - t0 >= (uint64_t)wait_ms) {
+            free(wlock);
+            return 0;
+        }
+        Sleep(10);
+    }
+#else
+    (void)path;
+    (void)wait_ms;
+    return 1;
+#endif
+}
+
+void sqn_win_lock_close(int64_t h) {
+#ifdef _WIN32
+    if (h > 0) {
+        CloseHandle((HANDLE)(uintptr_t)h);
+    }
+#else
+    (void)h;
 #endif
 }
 

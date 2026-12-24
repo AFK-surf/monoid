@@ -6333,6 +6333,16 @@ jobs:
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
+            # sql_native WAL worker compiles cleanly on Windows MSVC-ABI clang with win_pthread.h
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              -c pion/client-core/packages/sql_native/native/sql_native_wal_worker.c -o "$RUNNER_TEMP/sql_native_wal_worker.obj"
+            # sql_native_os.c on Windows (INVAR_WINDOW wait, mkdir_p, unlink, and real child-process exclusive -lock)
+            clang -O2 -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o "$RUNNER_TEMP/sql_native_os_test.exe"
+            "$RUNNER_TEMP/sql_native_os_test.exe"
+            # sql_native WAL worker thread lifecycle and URI-flag state machine on real Windows threads (win_pthread.h)
+            clang -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -Ipion/base/packages/shell/native \
+              pion/client-core/packages/sql_native/native/sql_native_wal_worker_win_test.c -o "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
+            "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
           ) > "$RUNNER_TEMP/win_native_tests_3.log" 2>&1 &
           PID_NATIVE_3=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
