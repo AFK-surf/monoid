@@ -207,8 +207,8 @@ struct DirScope {
 
 enum DirAsked {
   AskedRosters
-  Configure(String, String)
-  Remove(String)
+  Configure(String, String, Int64)
+  Remove(String, Int64)
   Exchange(String, Int)
   Revoke(String, String, Int64, String, Channel[Result[String, String]])
 }
@@ -245,6 +245,9 @@ struct MeshDir {
   mut old_front : Bool
   // The endpoint answered one of the directory's operations: it is on the mesh, its peers may be asked.
   mut on_mesh : Bool
+  // The plane's bound endpoint generation last seen in `mesh_rosters`: a new generation clears `applied`
+  // so every workspace scope is configured on the fresh endpoint/front.
+  mut endpoint_gen : Int64
 }
 
 let MESH_SCOPES_TOKEN : Int64 = -2L
@@ -319,7 +322,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
       asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), records_gen: 1L, records_verifies: 0, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
-      last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
+      last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false, endpoint_gen: 0L,
     }
     dir.run(w, h)
     db.close()
@@ -446,9 +449,13 @@ fn MeshDir::heard(self : MeshDir, a : DirAsked, r : PeerReply, now : Int64) -> U
       }
       if self.rosters_again { self.rosters_again = false; self.ask_rosters() }
     }
-    Configure(sid, word) => self.configured(sid, word, r.result, now)
-    Remove(sid) => {
+    Configure(sid, word, gen) => self.configured(sid, word, gen, r.result, now)
+    Remove(sid, gen) => {
       self.configuring = false
+      if gen != self.endpoint_gen {
+        self.reconcile()
+        return
+      }
       match r.result {
         Ok(_) => {
           self.on_mesh = true
@@ -513,7 +520,23 @@ fn global_relays(raw : base_codec::Json, off : Array[String]) -> Result[base_cod
 /// scope-sync.ts `#roster`: each workspace's scope, its roster and the relay records of issuers still on it.
 fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   let r = self.last_rosters
-  if !(base_codec::json_get(r, "current") is Some(Bool(true))) { return Ok(()) }
+  let ep_gen = station_common::json_int64_field(r, "endpointGen").unwrap_or(self.endpoint_gen)
+  let ep_changed = ep_gen != self.endpoint_gen
+  if ep_changed {
+    self.endpoint_gen = ep_gen
+    self.applied.clear()
+    self.old_front = false
+    self.roster_wait = 0L
+    self.roster_due = -1L
+    if self.configuring { self.reconcile_again = true }
+  }
+  if !(base_codec::json_get(r, "current") is Some(Bool(true))) {
+    if ep_changed && !self.scopes.is_empty() {
+      self.reconcile()
+      for sid in self.scopes.keys() { self.push_leaf_scope(sid) }
+    }
+    return Ok(())
+  }
   let next : Map[String, DirScope] = Map::new()
   let items = match base_codec::json_get(r, "scopes") { Some(Arr(xs)) if xs.length() <= 32 => xs; _ => return Err("too many or duplicate mesh scopes") }
   for item in items {
