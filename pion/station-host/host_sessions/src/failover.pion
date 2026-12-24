@@ -1157,6 +1157,14 @@ fn handle_turn_ended_failover_with(
     if handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, prompt, error_msg, run.relaunch_pending(), run.thread_id, run.trigger_ts, now_ms, on_start~, prior_tried=run.tried, fail_kind~) { return true }
     return borrow_open_failed(w_opt, engine, db, owner, key, run.turn, run.relaunch_pending(), error_msg, now_ms, now_mono_ms)
   }
+  match fail_kind {
+    TurnFailKind::OpenTimeout => return open_timed_out(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
+    // (left for a person: codex_patience.pion)
+    TurnFailKind::Unanswered | TurnFailKind::Silent => { net_forget(owner, key); return false }
+    _ => ()
+  }
+  // (what it said or did is in its conversation: it goes on from there, never from its message again)
+  let run = if owner.failover.worked.get(key) == Some(run.turn) { Running::{ ..run, prompt: "" } } else { run }
   // (this machine's own failure: another account would fail alike, local_failure.pion)
   if fail_kind is TurnFailKind::Other && local_failure(error_msg) { return false }
   if (fail_kind is TurnFailKind::ModelUnsupported) || error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {

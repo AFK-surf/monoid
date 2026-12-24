@@ -128,7 +128,7 @@ test "tool-asks: a search, every station's chats, a letter and a new chat leave 
     debug_assert(made.try_recv().is_err(), "nothing said before the first message went")
     give(first_to, "{}")
     let opened = said(made)
-    debug_assert(opened.contains("Opened far-1; its agent is far-1."), "opened: " + opened)
+    debug_assert(opened.contains("Opened far-1 (far-1 on station st-b); its agent is far-1."), "opened: " + opened)
     let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(db.first("SELECT child FROM opened_chats WHERE child_station='st-b' AND child='far-1' AND parent='s1'", []) is Ok(Some(_)), "kept as opened from here")
     db.close()

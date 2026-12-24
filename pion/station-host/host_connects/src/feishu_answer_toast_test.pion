@@ -1,0 +1,34 @@
+// What Feishu shows who pressed a question's card (station/src/feishu/surface.ts `#cardAction`), in the station's language.
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+fn fat_press(data : String, cfg : LiveConnectConfig, words : host_upkeep::Words, event : String, msg : String, answer : String, inbound : Channel[ConnectInboundEvent]) -> String {
+  let hdr = base_codec::json_obj([("event_id", base_codec::json_str(event)), ("tenant_key", base_codec::json_str("tk1"))])
+  let env = match base_codec::json_parse("{\"event\":{\"operator\":{\"open_id\":\"ou_lin\"},\"context\":{\"open_chat_id\":\"oc_t\",\"open_message_id\":\"" + msg + "\"},\"action\":{\"value\":{\"sf\":\"answer\",\"t\":\"om_root\"},\"form_value\":{\"answer\":\"" + answer + "\"}}}}") { Ok(j) => j; Err(_) => panic("event") }
+  match feishu_run_card_action(data, cfg, hdr, env, inbound, words=Some(words)) {
+    Some(said) => match base_codec::json_parse(said) {
+      Ok(j) => j_str(base_codec::json_get(j, "toast").unwrap_or(base_codec::json_null()), "content")
+      Err(_) => panic(said)
+    }
+    None => panic("no answer to the press")
+  }
+}
+
+test "feishu: pressing a question's card with no answer, or one answered already, is told so in the station's language" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("fs-toast")
+  let cfg = LiveConnectConfig::{ ..nh_test_cfg("fs-toast"), kind: "feishu", workspace: "ws1", mode: "multi-session", bind_runtime: "claude", feishu_app_id: "cli_1", feishu_app_secret: "sec_1", feishu_domain: "feishu" }
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(4)
+  let zh = host_upkeep::words_for("zh")
+  let en = host_upkeep::words_for("en")
+  feishu_remember_asked_card("om_toast", "Which one?", "om_root")
+  debug_assert(fat_press(data, cfg, zh, "e1", "om_toast", "", inbound) == zh.tr("station.feishu.answerEmpty", []), "nothing written, in Chinese")
+  debug_assert(fat_press(data, cfg, en, "e2", "om_toast", " ", inbound) == "Write an answer first", "and in English")
+  FEISHU_ASKED_CARDS.with_lock(fn(m) { m.set("om_toast", FeishuAskedCard::{ text: "Which one?", thread_ts: "om_root", answered: true }) })
+  debug_assert(fat_press(data, cfg, zh, "e3", "om_toast", "blue", inbound) == zh.tr("station.feishu.answeredBefore", []), "answered already, in Chinese")
+  debug_assert(fat_press(data, cfg, en, "e4", "om_toast", "blue", inbound) == "This question was already answered", "and in English")
+  debug_assert(inbound.try_recv() is Ok(None) || inbound.try_recv() is Err(_), "none of them is an answer")
+  debug_assert(remove_path_tree_strict(data, []).is_ok(), "cleanup")
+}

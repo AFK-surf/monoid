@@ -346,7 +346,7 @@ export const GO_ON_AFTER_OVERLOADED = `Your last turn was cut off: the model was
 
 export const GO_ON_AFTER_NETWORK = `Your last turn was cut off: the station could not reach the model service (the connection, not your account), and it tried again by itself once it could. Check where you were, then continue the work. First check the transcript, files and any operations already started; do not repeat completed actions. Post only if people need to know.`;
 
-export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work. Post only if people need to know.`;
+export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work: what people last said may never have reached you, so if it is not in front of you, read the chat first; do not repeat completed actions. Post only if people need to know.`;
 
 export const GO_ON_AFTER_FAILOVER = `Your last turn stopped on an account or model error, so the station switched accounts and resumed automatically. Check where you were (the transcript, files and any operations already started), then continue the work; do not repeat completed actions. Do not announce the switch itself. Post only if people need to know.`;
 

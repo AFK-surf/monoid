@@ -123,6 +123,7 @@ def matches(pid, mark, sysctl):
         code = ctypes.get_errno()
         if code == errno.ENOMEM: continue
         if code in (errno.ESRCH, errno.EACCES, errno.EPERM, errno.EINVAL): return False
+        if code == errno.EIO: return None  # not readable now: macMatches looks again
         raise OSError(code, "cannot verify test process")
     return False
 
@@ -133,23 +134,48 @@ def declare(sysctl):
     return sysctl
 `;
 
-function macMatches(mark: string, pids: number[]) {
-  if (!mark || !pids.length) return new Set<number>();
-  const script = macEnvironment + `
+export type MacLook = {
+  /** Of these processes, those that carry the mark, and those that gave no answer (EIO). */
+  look: (mark: string, pids: number[]) => { found: number[]; unread: number[] };
+  there: (pid: number) => boolean;
+};
+
+const macLook: MacLook = {
+  look: (mark, pids) => {
+    const script = macEnvironment + `
 pids, mark = json.load(sys.stdin)
 sysctl = declare(ctypes.CDLL(None, use_errno=True).sysctl)
-print(json.dumps([pid for pid in pids if matches(pid, mark, sysctl)]))
+seen = [(pid, matches(pid, mark, sysctl)) for pid in pids]
+print(json.dumps({"found": [pid for pid, m in seen if m], "unread": [pid for pid, m in seen if m is None]}))
 `;
-  const result = spawnSync("/usr/bin/python3", ["-I", "-c", script], {
-    input: JSON.stringify([pids, mark]), encoding: "utf8", env: {},
-  });
-  if (result.status !== 0) throw new Error("could not verify test processes on macOS");
-  const matches: unknown = JSON.parse(result.stdout);
-  const requested = new Set(pids);
-  if (!Array.isArray(matches) || !matches.every((pid) => validPid(pid) && requested.has(pid))) {
-    throw new Error("invalid process list on macOS");
-  }
-  return new Set<number>(matches);
+    const result = spawnSync("/usr/bin/python3", ["-I", "-c", script], {
+      input: JSON.stringify([pids, mark]), encoding: "utf8", env: {},
+    });
+    if (result.status !== 0) {
+      const why = result.error?.message ?? (result.stderr.trim() || "python3 ended with " + (result.signal ?? result.status));
+      throw new Error("could not verify test processes on macOS: " + why);
+    }
+    const seen = JSON.parse(result.stdout) as { found: unknown; unread: unknown };
+    const requested = new Set(pids);
+    const listed = (list: unknown): list is number[] => Array.isArray(list) && list.every((pid) => validPid(pid) && requested.has(pid));
+    if (!listed(seen.found) || !listed(seen.unread)) throw new Error("invalid process list on macOS");
+    return { found: seen.found, unread: seen.unread };
+  },
+  there: (pid) => macRows(pid).length > 0,
+};
+
+// macOS answers EIO for a process that is starting another program (exec), about half a millisecond long. One that is
+// gone by then left nothing to report; one still there is read once more, which `there` and a new python3 put well after
+// it. No answer again fails the check: it may be a process the file left.
+export function macMatches(mark: string, pids: number[], { look, there }: MacLook = macLook) {
+  if (!mark || !pids.length) return new Set<number>();
+  const first = look(mark, pids);
+  const still = first.unread.filter(there);
+  if (!still.length) return new Set(first.found);
+  const again = look(mark, still);
+  const unread = again.unread.filter(there);
+  if (unread.length) throw new Error("could not verify test processes on macOS: no answer (EIO) for pid " + unread.join(", "));
+  return new Set([...first.found, ...again.found]);
 }
 
 export function unix(mark = requireTestFile(), proc = "/proc", linux = process.platform === "linux"): Processes {

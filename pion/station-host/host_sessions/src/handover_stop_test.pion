@@ -737,7 +737,7 @@ test "handover stop: a cancelled prompted turn is interrupted before detach, or 
     let b = RunnerInput::{ ..warm_input("thread-b"), key: "chat:b", turn: "t-2" }
     let state = arh_codex_state(a)
     let run = CodexRun::none()
-    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new() }
+    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: if mode == "pending" { "" } else { "rt-a" }, cancel_at: -1L, interrupt_sent: mode == "sent", thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
     state.turns.set(a.key, turn)
     state.pending.set(3, Answer::Started(turn))
     codex_follow(state, run, handover_codex_request(b), "")

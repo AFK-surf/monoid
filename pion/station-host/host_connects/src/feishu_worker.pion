@@ -212,6 +212,7 @@ fn feishu_heard(
   parsed : station_connects::FeishuInbound,
 ) -> Bool {
   let stop = link.stop
+  feishu_note_heard(cfg.id, parsed.message_id, called=parsed.addressed)
   let hold = link.seen.taking(parsed.chat_id, parsed.message_id, parsed.create_time_ms)
   let msg_thread_id = parsed.topic.unwrap_or("")
   let root_id = parsed.root_id.unwrap_or("")

@@ -244,6 +244,7 @@ fn MoveHandle::set_moving_waits(self : MoveHandle, waits : Option[String]) -> Un
 }
 
 fn MoveHandle::cancel_turn_wait(self : MoveHandle) -> Unit {
+  repo_made_stopped()
   let ch = self.turn_wait_ch.with_lock(fn(m) {
     let ch = m.get("ch")
     let _ = m.remove("ch")

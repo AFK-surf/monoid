@@ -594,7 +594,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const parentThread = row(alpha, "SELECT id FROM threads WHERE home=?", parent).id;
     const parentRoom = row(alpha, "SELECT workspace FROM sessions WHERE key=?", parent).workspace;
     const visibleCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=?", parentThread).n;
-    const visibleBeforeNotices = visibleCount();
+    const visibleAtFirst = visibleCount();
     const prompts = () => readFixturePrompts(parentRoom);
     const localClassified = JSON.parse(await call("chat_configure", { chat: "self", tags: ["local"] }));
     assert.ok(localClassified.updated);
@@ -610,6 +610,10 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await utimes(expired, new Date(Date.now() - 25 * 3600000), new Date(Date.now() - 25 * 3600000));
     const options = { for: "me", key: "lead-on-beta", title: "Remote child", text: "Check the attachment.", station: "beta", files: [file] };
     await call("chat_create", options);
+    // (the people of the chat that opened it are told once; its agent's notices after that are none of theirs)
+    const visibleBeforeNotices = visibleCount();
+    assert.equal(visibleBeforeNotices, visibleAtFirst + 1);
+    assert.match(row(alpha, "SELECT text FROM entries WHERE thread=? ORDER BY n DESC LIMIT 1", parentThread).text, /^Opened a chat: .*Remote child/);
     const child = row(beta, "SELECT key,token FROM sessions WHERE title='Remote child'");
     const childLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(child.key)}`;
     const childThread = row(beta, "SELECT id FROM threads WHERE home=?", child.key).id;
@@ -635,7 +639,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await call("chat_create", options);
     assert.equal(row(beta, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE 'Led by %'", childThread).n, 1);
     const read = await call("chat_read", { chat: childLink });
-    const local = /^- (.+) \(19 bytes\)$/m.exec(read)?.[1];
+    const local = /^- (.+) \(reference\.txt, 19 bytes\)$/m.exec(read)?.[1];
     assert.ok(local?.startsWith(alpha.dir), read);
     assert.equal(await readFile(local, "utf8"), "Peer Search Marker\n");
     const large = join(attachment.path, "..", "large-fixture.txt");
@@ -649,7 +653,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     } finally { writes.close(); }
     assert.match(await call("chat_read", { chat: childLink }), /Attachments left on station/);
     const requested = await call("chat_read", { chat: childLink, fetch: [large] });
-    const downloaded = /^- (.+) \(16777217 bytes\)$/m.exec(requested)?.[1];
+    const downloaded = /^- (.+) \(large-fixture\.txt, 16777217 bytes\)$/m.exec(requested)?.[1];
     assert.ok(downloaded?.startsWith(alpha.dir), requested);
     assert.equal((await stat(downloaded)).size, largeSize);
     await call("session_send", { to: parentLink, text: "A peer letter back", files: [attachment.path] }, child.token, beta);
@@ -726,7 +730,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       await call("chat_create", { station: "beta", key, for: "me", title: `Queued notice ${n}`, text: "Finish while the parent is busy." });
       await until(() => assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE parent=? AND key=?", parent, key).state, "all_done"));
     }));
-    assert.equal(visibleCount(), beforeBatchNotices);
+    // (each opened chat is told to the people once, and nothing of its agent's notices)
+    const openedTold = beforeBatchNotices + 3;
+    assert.equal(visibleCount(), openedTold);
     await writeFile(hold, "");
     await until(async () => {
       const batches = (await prompts()).filter((prompt) => /The chat you lead, "Queued notice [123]"/.test(prompt));
@@ -736,9 +742,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       for (const text of ["Batch visible message one", "Batch visible message two", "Batch letter"]) assert.ok(batches[0].includes(text), batches[0]);
       assert.equal(row(alpha, "SELECT count(*) n FROM deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
       assert.equal(row(alpha, "SELECT count(*) n FROM letter_deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
-      assert.equal(visibleCount(), beforeBatchNotices + 1);
+      assert.equal(visibleCount(), openedTold + 1);
       assert.equal(compactedCount(), beforeCompaction + 1);
-      assert.equal(row(alpha, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE '%Queued notice%'", parentThread).n, 0);
+      assert.equal(row(alpha, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE '%Queued notice%' AND text NOT LIKE 'Opened a chat: %'", parentThread).n, 0);
     });
 
     const fifo = join(beta.dir, "normal-task");

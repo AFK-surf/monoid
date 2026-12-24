@@ -108,6 +108,12 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.runtimeMissing", args=[("name", base_codec::json_str(label))], failed=true)
     return (text, station_store::EntryNotice::{ profile: None, runtime: Some(rt), change: None, notice: Some(base_codec::json_stringify(code)) })
   }
+  match kind {
+    TurnFailKind::OpenTimeout => return failed_notice(w, "station.notice.openTimedOut", [], "")
+    TurnFailKind::Unanswered => return failed_notice(w, "station.notice.startUnanswered", [], "")
+    TurnFailKind::Silent => return failed_notice(w, "station.notice.network", [], msg.trim())
+    _ => ()
+  }
   let trimmed = msg.trim()
   let as_is = trimmed.starts_with("⚠️")
   let after = fn(prefix : String) -> String { if trimmed.starts_with(prefix) { trimmed.slice(prefix.length(), trimmed.length()).trim() } else { trimmed } }

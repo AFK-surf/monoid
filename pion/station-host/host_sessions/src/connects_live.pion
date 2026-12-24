@@ -1324,11 +1324,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob, forwards~ : Option[Peer
     Ok(staged) => staged
     Err(e) => { refused(e); return }
   }
-  let sent = ConnectPostSent::{ job, saw_card, cleanup: cleanup.to_imm() }
-  match connect_post_open(job, staged_files) {
-    Some(step) => PostedChat(sent).go_on(w, step, forwards)
-    None => sent.posted(w, post_to_own_connect(w, job, staged_files))
+  let kept = match keep_connect_files(w, job, staged_files) {
+    Ok(kept) => kept
+    Err(e) => { cleanup_connect_staged(cleanup); refused(e); return }
   }
+  ConnectPostSent::{ job, saw_card, cleanup: cleanup.to_imm(), kept, words_alone: false }.send(w, job, staged_files, forwards)
 }
 
 // A chat's post on its way out: what is still to be done once it was made.
@@ -1336,11 +1336,28 @@ struct ConnectPostSent {
   job : ConnectPostJob
   saw_card : Bool
   cleanup : ImmArray[(String, String)]
+  // The copies kept of its files, let go where no entry comes to name them.
+  kept : Option[String]
+  // It went once with its files, which the app may not upload, and goes again without them.
+  words_alone : Bool
+}
+
+// Sends `out`, the post or its words alone, from here or through the station that runs its connect.
+fn ConnectPostSent::send(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
+  match connect_post_open(out, staged_files) {
+    Some(step) => PostedChat(self).go_on(w, step, forwards)
+    None => self.posted(w, post_to_own_connect(w, out, staged_files), forwards)
+  }
 }
 
 // Kept in the store and told to its agent.
-fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPosted) -> Unit {
+fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPosted, forwards : Option[PeerForwards]) -> Unit {
   let job = self.job
+  let res = match (if self.words_alone { None } else { slack_words_alone(w, job, posted.res) }) {
+    Some(Ok(words)) => { ConnectPostSent::{ ..self, words_alone: true }.send(w, words, [], forwards); return }
+    Some(Err(e)) => Err(e)
+    None => posted.res
+  }
   match posted.weixin_partial {
     Some(outcome) => {
       let pseq = persist_weixin_partial_outbound(w, job, outcome)
@@ -1349,7 +1366,17 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
     None => ()
   }
   cleanup_connect_staged(self.cleanup.to_array())
-  let posted_ts = match posted.res { Ok(ts) => ts; Err(e) => { connect_post_answer(job, text_result(e, true), None); return } }
+  let posted_ts = match res {
+    Ok(ts) => ts
+    Err(e) => {
+      let_copies_go(self.kept.unwrap_or(""), data=job.data)
+      connect_post_answer(job, text_result(e, true), None)
+      return
+    }
+  }
+  let attachments = if self.kept.is_some() { self.kept } else { posted.attachments }
+  // (its figures drawn in the words kept, as the agent would place them in a still.fail chat)
+  let kept_job = ConnectPostJob::{ ..job, text: place_figures(job.text, attachment_names(attachments)) }
   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let now = clock_now_ms(w)
   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
@@ -1358,7 +1385,7 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
       let letter_rows : Array[base_codec::Json] = []
       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         letter_rows.clear()
-        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted.attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)
+        connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)
       })
       wdb.close()
       match tx_out {
@@ -1372,7 +1399,11 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
   }
   match db_res {
     Ok(committed) => connect_post_answer(job, text_result(committed.text, false), Some(committed))
-    Err(e) => connect_post_answer(job, text_result(e, true), None)
+    Err(e) => {
+      // (no entry names the copies kept of its files)
+      let_copies_go(attachments.unwrap_or(""), data=job.data)
+      connect_post_answer(job, text_result(e, true), None)
+    }
   }
 }
 
@@ -1494,9 +1525,11 @@ fn try_post_connect_async(
   let why = field(args, match kind { "need_human" => "need"; "waiting" => "for"; _ => "done" })
   if kind != "" && why.trim() == "" { return Some(Some(text_result("give a reason for this state", true))) }
   if kind == "waiting" {
-    match prop(args, "seconds") {
-      Num(n, _) if n > 0.0 && n <= 43200.0 => ()
-      _ => return Some(Some(text_result("give a wait in seconds", true)))
+    match post_wait_seconds(args) { Ok(_) => (); Err(e) => return Some(Some(text_result(e, true))) }
+    match post_wait_refusal(db, session, args) {
+      Ok(None) => ()
+      Ok(Some(e)) => return Some(Some(text_result(e, true)))
+      Err(e) => return Some(Some(text_result(e.message, true)))
     }
   }
   let about = match prop(args, "about") {
@@ -1514,7 +1547,7 @@ fn try_post_connect_async(
     Err(e) => return Some(Some(text_result(e, true)))
   }
   // (a card goes with the words that ask it: conversations.ts)
-  if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
+  match post_text_refusal(args) { Some(e) => return Some(Some(text_result(e, true))); None => () }
   let db_turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [sender]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => ""
@@ -1569,6 +1602,11 @@ fn try_post_connect_async(
   }
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
+  }
+  match runner_assignee_refusal(db, owner.data, if existing_tid > 0L { Some(sql_db::int64_to_json(existing_tid)) } else { None }, prop(args, "card")) {
+    Ok(None) => ()
+    Ok(Some(e)) => return Some(Some(text_result(e, true)))
+    Err(e) => return Some(Some(text_result(e.message, true)))
   }
   let files_arr = if is_weixin {
     match letter_paths(args) {

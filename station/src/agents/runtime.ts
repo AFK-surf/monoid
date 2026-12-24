@@ -33,8 +33,9 @@ export class ModelUnsupportedError extends Error {
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-/// `silent` marks a timeout. Do not retry it as a network failure.
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean };
+/// `silent` marks a timeout. Do not retry it as a network failure. `unanswered`: its runtime never said whether it began, so
+/// what it was given is not given again by the station.
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean; unanswered?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =

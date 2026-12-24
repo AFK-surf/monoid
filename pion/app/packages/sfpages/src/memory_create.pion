@@ -74,28 +74,29 @@ fn memory_create_open(core : settings::Core, address : String, names : Array[Str
     failed.set("")
     let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("name", settings::str(n)), ("text", settings::str(text))]
     (core.call)("memory.create", codec::Json::Object(collections::ordered_map_from_array(params)), fn(res) {
-      guard alive.v else { return }
       busy.set(false)
       match res {
         Ok(_) => {
-          close()
           (core.say)(sf::t("web-main.memory.create.done"))
+          // (left meanwhile: said, its page not opened over what the person went on to)
+          guard alive.v else { return }
+          close()
           opened(n)
         }
         Err(e) => {
-          failed.set(sf::t("web-main.memory.create.failed", args=[("error", settings::text(Some(e), "message"))]))
-          ui::haptic(.Reject)
+          if alive.v { ui::haptic(.Reject) }
+          settings::dialog_refused(core, alive, failed, sf::t("web-main.memory.create.title"), e, words=sf::t("web-main.memory.create.failed", args=[("error", settings::error_text(e))]))
         }
       }
     })
   }
   let foot = fn(f : view::View, close : () -> Unit) {
     sf::foot_place_node(f, fn() { true }, fn(p) {
-      sf::button_node(p, fn() { sf::t("common.cancel") }, fn() {
+      settings::dialog_leave_node(p, fn() {
         p.focus_let_go()
+        alive.v = false
         close()
-      }, disabled=fn() { busy.get() }, loc="src/sfpages/memory_create.pion@stillfail")
-      |> ignore
+      }, fn() { busy.get() }, tone=.Plain, loc="src/sfpages/memory_create.pion@stillfail")
     }, loc="src/sfpages/memory_create.pion@stillfail")
     sf::foot_place_node(f, fn() { true }, fn(p) {
       sf::button_node(p, fn() { sf::t("web-main.memory.create.submit") }, fn() {
