@@ -1545,6 +1545,75 @@ test "made as nodes, keyboard and mouse: come to another chat with the composer 
 }
 
 ///|
+test "made as nodes, keyboard and mouse: come to another chat as the composer opens or lets go, the machine busy till then: the next one's goes on from what was last seen of it" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let r1 = side_parent()
+  let r2 = sfbase::chat_ref("ws1/st1", "s-c2")
+  // (what goes to the next chat as a frame begins, ahead of what the composer's own ways hear of that frame)
+  let goes : signals::Ref[Option[sfbase::ChatRef]] = signals::ref_new(Option::None)
+  let hook = ui::on_before_frame(fn() {
+    match goes.v {
+      Some(to) => {
+        goes.v = Option::None
+        sfbase::open_chat(to)
+      }
+      Option::None => ()
+    }
+  })
+  sfbase::open_chat(r1)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  for hz in [60.0, 120.0] {
+    let period = 1000.0 / hz
+    t.set_window_hz(0, hz)
+    t.set_frame_period(period)
+    t.run_for(settle)
+    let open = cn_box_solid_tall(t)
+    t.ctx().blur()
+    t.run_for(settle)
+    let shut = cn_box_solid_tall(t)
+    if !(open - shut > 30.0) { panic("not let go") }
+    for opens in [true, false] {
+      for stall in [50.0, 200.0, 700.0] {
+        for in_frame in [false, true] {
+          let (from, to) = if in_frame { (r2, r1) } else { (r1, r2) }
+          sfbase::open_chat(from)
+          t.run_for(settle)
+          t.ctx().blur()
+          t.run_for(if opens { settle } else { sfpages::let_go_ms })
+          if opens {
+            let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+            t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
+          }
+          let mut was = cn_box_solid_tall(t)
+          let on_way = t.time() + 100.0
+          while t.time() < on_way {
+            t.frame()
+            was = cn_box_solid_tall(t)
+          }
+          if !(was > shut + 5.0 && was < open - 2.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
+          if in_frame {
+            goes.v = Some(to)
+          } else {
+            collections::opt_unwrap(ui::view_tree()).event(t.time() + stall, fn() { sfbase::open_chat(to) })
+          }
+          t.frame_at(t.time() + stall)
+          let now = cn_box_solid_tall(t)
+          if (now - was).abs() > (open - shut) * 0.2 {
+            panic("\{hz.to_string()} Hz, opens \{opens.to_string()}, \{stall.to_string()} ms, in its frame \{in_frame.to_string()}: \{dmath::format_double_shortest(now)} tall, last seen \{dmath::format_double_shortest(was)}")
+          }
+          t.run_for(settle)
+          if (cn_box_solid_tall(t) - open).abs() > 0.5 { panic("not open at rest") }
+        }
+      }
+    }
+  }
+  ui::remove_before_frame(hook)
+}
+
+///|
 test "made as nodes, keyboard and mouse: another chat put in a window of its own with its composer let go: its box opens from the capsule there, the first window's left as it is" {
   new_run()
   let base = notice_window_on(sffixture::fixture("chat"))

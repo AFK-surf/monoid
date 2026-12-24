@@ -61,6 +61,8 @@ enum ComposerShapeIntent {
 struct ComposerShapeState {
   held : signals::Signal[Bool]
   morph : motion::NodeWay
+  /// How far `morph` was last seen (its box, once made, says it by the frames that drew it).
+  mut seen : () -> Double
   mut quiet_depth : Int
   mut quiet_focus_pending : Bool
   mut field_mounted : Bool
@@ -75,9 +77,11 @@ struct ComposerShapeState {
 
 ///|
 fn ComposerShapeState::new(morph_init : Double) -> ComposerShapeState {
+  let morph = motion::NodeWay::new(morph_init)
   ComposerShapeState::{
     held: signals::signal(false, same=fn(a, b) { a == b }),
-    morph: motion::NodeWay::new(morph_init),
+    morph,
+    seen: fn() { morph.value_at(ui::clock_now()) },
     quiet_depth: 0,
     quiet_focus_pending: false,
     field_mounted: false,
@@ -429,9 +433,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // (the shape of the one shown before it, this one's told from here on, shut or not)
     let was_drawn = if in_side { Option::None } else { cn.drawn }
     if on && !in_side {
-      let morph = shape_state.morph
       cn.drawn = if made is Option::None {
-        Some(fn() { if signals::untracked(locked) { Option::None } else { Some(morph.value_at(ui::clock_now())) } })
+        Some(fn() { if signals::untracked(locked) { Option::None } else { Some((shape_state.seen)()) } })
       } else {
         Option::None
       }
@@ -2204,6 +2207,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let quiet_was = signals::ref_new(signals::untracked(fn() { shape_state.quiet_n.get() }))
   let first = signals::ref_new(true)
   let shape_ways = FirstFrameWays::new(foot, [morph])
+  shape_state.seen = fn() { shape_ways.seen() }
   stop_shape_ways.v = fn() { shape_ways.stop() }
   // (whether anything is in it: what is written, what waits to go)
   let held_in = fn() { w.text.get() != "" || w.field.composing() || w.files.get().length() > 0 || w.quotes.get().length() > 0 }

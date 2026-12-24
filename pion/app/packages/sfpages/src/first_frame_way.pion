@@ -30,7 +30,8 @@ struct FirstFrameWays {
   mut start : Double
   /// Set off and drawn by no frame yet.
   mut undrawn : Bool
-  /// When the last frame that drew it was.
+  /// Going, or gone, by the frames that draw it, and when the last of them was.
+  mut by_frames : Bool
   mut drawn_at : Double
   /// What waits for them to be over, told the moment they are now over at as a frame has them start later.
   mut moved : (Double) -> Unit
@@ -40,7 +41,7 @@ struct FirstFrameWays {
 
 ///|
 fn FirstFrameWays::new(node : view::View, ways : Array[motion::NodeWay]) -> FirstFrameWays {
-  let self = FirstFrameWays::{ node, ways, from: [], to: 0.0, ms: 0.0, start: 0.0, undrawn: false, drawn_at: 0.0, moved: fn(_) { }, hook: -1 }
+  let self = FirstFrameWays::{ node, ways, from: [], to: 0.0, ms: 0.0, start: 0.0, undrawn: false, by_frames: false, drawn_at: 0.0, moved: fn(_) { }, hook: -1 }
   node.owns(fn() { self.unhook() }) |> ignore
   self
 }
@@ -51,7 +52,6 @@ fn FirstFrameWays::unhook(self : FirstFrameWays) -> Unit {
     ui::remove_before_frame(self.hook)
     self.hook = -1
   }
-  self.undrawn = false
 }
 
 ///|
@@ -63,18 +63,32 @@ fn FirstFrameWays::stop(self : FirstFrameWays) -> Unit {
     }
   }
   self.unhook()
+  self.undrawn = false
+  self.by_frames = false
   self.start = 0.0
   self.ms = 0.0
 }
 
 ///|
+/// The moment of its clock that was last seen as of `at`: a frame after the last that drew it at most, as what a late
+/// frame would have taken since was not seen.
+fn FirstFrameWays::seen_at(self : FirstFrameWays, at : Double) -> Double {
+  if self.by_frames { sf::dmin(at, self.drawn_at + display_frame_ms()) } else { at }
+}
+
+///|
+/// Where its first way was last seen as of now, its node let go since or not.
+fn FirstFrameWays::seen(self : FirstFrameWays) -> Double {
+  if self.undrawn { self.from[0] } else { self.ways[0].value_at(self.seen_at(ui::clock_now())) }
+}
+
+///|
 /// Off to `to` over `ms` on a Move from its node's cause's moment; `waits`: by the frames that draw it. Turned back on its
-/// way it goes from where it was last seen, a frame on at most: what a late frame would have taken since was not seen.
+/// way it goes from where it was last seen (`seen_at`).
 fn FirstFrameWays::go(self : FirstFrameWays, to : Double, ms : Double, waits~ : Bool) -> Unit {
   let at = self.node.cause_at()
-  let by_frames = self.hook >= 0 && !self.undrawn
+  let seen = if self.undrawn { at } else { self.seen_at(at) }
   self.stop()
-  let seen = if by_frames { sf::dmin(at, self.drawn_at + display_frame_ms()) } else { at }
   self.from = []
   for way in self.ways {
     let from = way.value_at(seen)
@@ -88,6 +102,7 @@ fn FirstFrameWays::go(self : FirstFrameWays, to : Double, ms : Double, waits~ : 
   self.ms = ms
   self.start = at
   guard waits && hostapi::display_hz() > 0.0 && !signals::untracked(ui::reduced_motion) else { return }
+  self.by_frames = true
   // (set off in a frame, a moment come due: that frame draws it)
   if self.node.tree.in_frame() {
     self.drawn_at = ui::clock_now()
