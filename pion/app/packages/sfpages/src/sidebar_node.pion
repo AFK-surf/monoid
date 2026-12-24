@@ -495,6 +495,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     if !pending.is_empty() && (acted || flip_armed() || !at.3 || at.4 || motion.syncing || motion.stint != at.2 || !signals::untracked(current) || !signals::untracked(frame.watched) || view::answering_now()) {
       pending.clear()
     }
+    let prev_days = ordered.untracked()
+    let prev_names = rows.peek_keys()
+    let prev_lines = day_lines.untracked()
+    let prev_motion_lines = motion.last
     motion.said(v, lines, by_name, signals::untracked(current), signals::untracked(current) && signals::untracked(frame.watched) && !quiet, at.2, sfbase::chats_window_asked_query(id, signals::untracked(query)), at.3, at.4, pins)
     if !pending.is_empty() {
       let arrived : Array[sfbase::ChatDay] = []
@@ -524,7 +528,14 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       sidebar_publish(rows, names, by_name, day_lines, lines)
       revision.set(revision.untracked() + 1)
     }
-    if motion.watched || curtain_plan.v is Some(_) {
+    let needs_transition = if curtain_plan.v is Some(_) {
+      true
+    } else if !motion.watched {
+      false
+    } else {
+      sidebar_update_needs_transition(prev_days, shown, prev_names, names, prev_lines, lines, prev_motion_lines, rows, by_name)
+    }
+    if needs_transition {
       view::transition(within=v, apply)
       if curtain_plan.v is Some(_) { disarm_curtain_later() }
     } else {
@@ -706,7 +717,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   })
   |> ignore
   // Count the rows as we apply collapse to the held order. Include the active chat and undo rows.
-  let column = signals::computed_ref(fn(_) {
+  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String)]) {
     let (lead, has_days) = lead_lines.get()
     let out = lead.copy()
     let mut row_count = 0
@@ -797,14 +808,15 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }
     out.push("foot")
-    (out, row_count, detached)
-  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+    sidebar_column_keep(was, out, row_count, detached)
+  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && (physical_equal(a.0, b.0) || a.0 == b.0) }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let keys = fn() { column.get().0 }
   // (grouped by folder: the lines shown under a folder's heading, each with whether it is its last shown (an open chat
   // kept in a closed folder its last): folder_tree's; read only where the list is so grouped)
   let folder_kids : signals::KeyedList[String, Bool] = signals::keyed_list(same=fn(a, b) { a == b })
   v.reacts(fn() { (column.get().0, pin_rows.get()) }, fn(at) {
     let kids = folder_kids_of(at.0, is_pin=fn(k) { collections::ordered_map_contains_mapkey(at.1, k) })
+    sidebar_folder_kids_resets.v += 1
     folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
   })
   let kid_of = fn(k : String) -> Option[Bool] {
@@ -2450,6 +2462,122 @@ fn sidebar_same_days(days : Array[sfbase::ChatDay], old : Array[sfbase::ChatDay]
     }
   }
   true
+}
+
+///|
+// monoid-process-global: monotonic counter for sidebar folder_kids resets observed by whitebox tests
+let sidebar_folder_kids_resets : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+fn sidebar_column_keep(was : Option[(Array[String], Int, String)], out : Array[String], row_count : Int, detached : String) -> (Array[String], Int, String) {
+  match was {
+    Some(prev) if prev.1 == row_count && prev.2 == detached && (physical_equal(prev.0, out) || prev.0 == out) => prev
+    _ => (out, row_count, detached)
+  }
+}
+
+///|
+fn sidebar_station_mark_kind(emoji : String, icon : String) -> String {
+  if !sf::has_station_mark(emoji, icon) {
+    ""
+  } else if kind_mark_of(icon) == kind_glyph {
+    "glyph"
+  } else {
+    "station"
+  }
+}
+
+///|
+fn sidebar_people_same_motion(a : Array[sfbase::Person], b : Array[sfbase::Person]) -> Bool {
+  if physical_equal(a, b) { return true }
+  guard a.length() == b.length() else { return false }
+  for i in 0..<a.length() {
+    if a[i].id != b[i].id || a[i].mine != b[i].mine { return false }
+  }
+  true
+}
+
+///|
+fn sidebar_agents_same_motion(a : Array[sfbase::RowAgent], b : Array[sfbase::RowAgent]) -> Bool {
+  if physical_equal(a, b) { return true }
+  if a.is_empty() && b.is_empty() { return true }
+  if a.length() == 1 && b.length() == 1 {
+    return a[0].maker == b[0].maker && a[0].runtime == b[0].runtime
+  }
+  let ga = sfbase::agent_groups(a)
+  let gb = sfbase::agent_groups(b)
+  guard ga.length() == gb.length() else { return false }
+  for i in 0..<ga.length() {
+    if ga[i].maker != gb[i].maker || ga[i].runtime != gb[i].runtime { return false }
+  }
+  true
+}
+
+///|
+/// Whether two versions of the same chat row keep every field that drives `show`, `pick`, `each`, or `switch_by`
+/// structural motion in `chat_row_node`, `chat_mark_node`, `row_picture`, and `chat_row`.
+fn sidebar_row_same_motion_shape(a : sfbase::ChatItem, b : sfbase::ChatItem) -> Bool {
+  if physical_equal(a, b) { return true }
+  a.id == b.id &&
+  a.session == b.session &&
+  a.station == b.station &&
+  a.client_key == b.client_key &&
+  a.tone == b.tone &&
+  a.state_lead == b.state_lead &&
+  a.settled == b.settled &&
+  (a.offline is Some(_)) == (b.offline is Some(_)) &&
+  (a.reconnecting is Some(_)) == (b.reconnecting is Some(_)) &&
+  a.updating == b.updating &&
+  (a.mentioned_seq.unwrap_or(0L) > 0L) == (b.mentioned_seq.unwrap_or(0L) > 0L) &&
+  a.connect == b.connect &&
+  a.origin_kind == b.origin_kind &&
+  (a.muted == Some(true)) == (b.muted == Some(true)) &&
+  (a.opener is Some(_)) == (b.opener is Some(_)) &&
+  sidebar_station_mark_kind(a.station_emoji, a.station_icon) == sidebar_station_mark_kind(b.station_emoji, b.station_icon) &&
+  (a.moving is Some(_)) == (b.moving is Some(_)) &&
+  (a.state_text is Some(_)) == (b.state_text is Some(_)) &&
+  (a.decision_text is Some(_)) == (b.decision_text is Some(_)) &&
+  row_line_kind(a) == row_line_kind(b) &&
+  (a.state_rest != "") == (b.state_rest != "") &&
+  a.pending == b.pending &&
+  (a.pending && a.unsent) == (b.pending && b.unsent) &&
+  a.creator == b.creator &&
+  sidebar_people_same_motion(a.people, b.people) &&
+  sidebar_agents_same_motion(a.agents, b.agents)
+}
+
+///|
+fn sidebar_day_same_motion(a : sfbase::ChatDay, b : sfbase::ChatDay) -> Bool {
+  if physical_equal(a, b) { return true }
+  a.key == b.key &&
+  a.label == b.label &&
+  a.group_kind == b.group_kind &&
+  a.group_icon == b.group_icon &&
+  a.collapsed == b.collapsed &&
+  a.chat_count == b.chat_count &&
+  a.day_breaks == b.day_breaks &&
+  (a.running_count > 0) == (b.running_count > 0) &&
+  sfbase::day_waits(a) == sfbase::day_waits(b) &&
+  (a.alert_count > 0) == (b.alert_count > 0) &&
+  (a.asking_count > 0 || a.unread_count > 0) == (b.asking_count > 0 || b.unread_count > 0)
+}
+
+///|
+/// Whether a watched sidebar update needs `view::transition`. Returns `false` only when row keys, order, `day_lines`,
+/// prior motion lines, heading motion state, and every changed `ChatItem`'s structural motion fields are unchanged.
+fn sidebar_update_needs_transition(prev_days : Array[sfbase::ChatDay], shown : Array[sfbase::ChatDay], prev_names : Array[String], names : Array[String], prev_lines : Array[String], lines : Array[String], prev_motion_lines : Array[String], rows : signals::KeyedList[String, sfbase::ChatItem], by_name : collections::OrderedMap[String, sfbase::ChatItem]) -> Bool {
+  if names != prev_names || lines != prev_lines || prev_motion_lines != lines { return true }
+  if prev_days.length() != shown.length() { return true }
+  for i in 0..<shown.length() {
+    if !sidebar_day_same_motion(prev_days[i], shown[i]) { return true }
+  }
+  for name in names {
+    guard rows.peek(name) is Some(prev) else { return true }
+    guard collections::ordered_map_get_mapkey(by_name, name) is Some(item) else { return true }
+    if physical_equal(prev, item) { continue }
+    if !sidebar_row_same_motion_shape(prev, item) { return true }
+  }
+  false
 }
 
 ///|
