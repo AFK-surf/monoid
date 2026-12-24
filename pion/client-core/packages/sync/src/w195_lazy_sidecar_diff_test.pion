@@ -124,7 +124,7 @@ test "w195 A2a: 5-tuple shared_sidecar cache skips duplicates, writes on any fie
   // Transaction rollback invalidates cache.
   let rb_ev = w195_shared_ev("c0", "d_rb", "rb")
   let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match core.events.upsert_chat_shared_in_burst(b, cue_json(rb_ev.data), hot=true) {
+    match core.events.upsert_chat_shared_in_burst(b, cue_json(rb_ev.data), ChatWriteSource::Live, hot=true) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "abort" })
     }
@@ -151,7 +151,7 @@ test "w195 A2a: 5-tuple shared_sidecar cache skips duplicates, writes on any fie
   sh.dispose()
 }
 
-test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap with rest, survives clear, multi-station drain" {
+test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 128-bucket cap with rest, survives clear, multi-station drain" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = csb_core(rt, sh, "w195-diff")
@@ -183,17 +183,17 @@ test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap 
   w195_must(!out.contains("secretToken") && !out.contains("secretFoo") && !out.contains("tok-123"), "no raw key leak: " + out)
   w195_must(out.contains("summary=1/") && out.contains("last:multi=1/") && out.contains("last:seq+text=1/") && out.contains("last:text=1/") && out.contains("other=1/"), "expected diff buckets: " + out)
   w195_must(take_chat_json_diffs_all([core]) == "", "drained empty")
-  // 32-bucket cap and multi-station merge.
+  // The cap and the merge of stations.
   let hot = core.events.rd.hot_chats
-  for i in 0..<40 {
+  for i in 0..<140 {
     bump_diff_bucket(hot.json_diffs, "b" + i.to_string(), 1, 10L)
   }
-  w195_must(hot.json_diffs.length() == 32 && hot.json_diffs.get("rest") == Some((9, 90L)) && !hot.json_diffs.contains("other"), "capped at 32 with rest")
+  w195_must(hot.json_diffs.length() == 128 && hot.json_diffs.get("rest") == Some((13, 130L)) && !hot.json_diffs.contains("other"), "capped at 128 with rest")
   let ev2 = StationEvents::new(CO_WS, ch_st("st2"), core.db, core.outbox, core.events.transport)
   bump_diff_bucket(ev2.rd.hot_chats.json_diffs, "other", 2, 50L)
   core.extra_events.set(ch_st("st2"), ev2)
   let merged = take_chat_json_diffs_all([core, core])
-  w195_must(merged.starts_with("b0=1/10,") && merged.ends_with(",rest=30/330") && w195_diff_sum(merged) == (13, 42, 450L), "dedup core + merge extra_events: " + merged)
+  w195_must(merged.starts_with("b0=1/10,") && merged.ends_with(",rest=130/1330") && w195_diff_sum(merged) == (13, 142, 1450L), "dedup core + merge extra_events: " + merged)
   w195_must(ev2.rd.hot_chats.json_diffs.length() == 0 && hot.json_diffs.length() == 0, "all stations cleared")
   sh.dispose()
 }
@@ -233,12 +233,12 @@ test "chat.json_diff leaves nothing out: what is past its 12 labels is said as r
   bump_diff_bucket(one, "other", 3, 5000L)
   let thirteen = take_chat_json_diffs_all([core, core2])
   w195_must(thirteen.starts_with("other=3/5000,") && thirteen.ends_with(",rest=1/100") && w195_diff_sum(thirteen) == (13, 81, 12800L), "thirteen: " + thirteen)
-  // Two stations and another core, each past the 32 kept: `rest` is the largest and still last, and all of it is counted.
-  put(one, 0, 60)
-  put(other_station, 20, 80)
-  put(other_core, 40, 100)
+  // Two stations and another core, each past the 128 kept once merged: `rest` is the largest and still last, and all of it is counted.
+  put(one, 0, 160)
+  put(other_station, 20, 180)
+  put(other_core, 40, 200)
   let mut rows = 0
-  for from in [0, 20, 40] { for i in from..<(from + 60) { rows += i + 1 } }
+  for from in [0, 20, 40] { for i in from..<(from + 160) { rows += i + 1 } }
   let all = take_chat_json_diffs_all([core, core2, core])
   w195_must(all.split(",")[12].starts_with("rest=") && w195_diff_sum(all) == (13, rows, rows.to_int64() * 100L), "all: " + all)
   w195_must(take_chat_json_diffs_all([core, core2]) == "", "each drained")

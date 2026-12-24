@@ -237,20 +237,28 @@ fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json
     _ => "last"
   }
 }
-// What is past the labels said one by one, or past the 32 kept: apart from `other`, a field the program does not name.
+// What is past the labels said one by one, or past the `CHAT_DIFF_KEPT` counted apart: apart from `other`, a field the program does not name.
 let CHAT_DIFF_REST : String = "rest"
+// Labels counted apart, a station and all merged alike. They are the program's own names, so few: a label first seen late
+// is still counted apart, and may be the largest.
+let CHAT_DIFF_KEPT : Int = 128
 
 fn bump_diff_bucket(m : Map[String, (Int, Int64)], raw : String, rows : Int, bytes : Int64) -> Unit {
-  let k = if m.contains(raw) || m.length() < (if m.contains(CHAT_DIFF_REST) { 32 } else { 31 }) { raw } else { CHAT_DIFF_REST }
+  let k = if m.contains(raw) || m.length() < (if m.contains(CHAT_DIFF_REST) { CHAT_DIFF_KEPT } else { CHAT_DIFF_KEPT - 1 }) { raw } else { CHAT_DIFF_REST }
   let c = m.get(k).unwrap_or((0, 0L))
   m.set(k, (c.0 + rows, c.1 + bytes))
 }
-/// `live`: written of a station's event, else of its list read (`snapshot:` before its label).
-fn HotChatRows::note_json_diff(self : HotChatRows, db : sql::Sql, prev : Option[base_codec::Json], next : base_codec::Json, bytes : Int64, live~ : Bool = true) -> Unit {
-  if !db.is_read_only() && !db.is_closed() {
-    let label = chat_json_diff_label(prev, next)
-    bump_diff_bucket(self.json_diffs, if live { label } else { "snapshot:" + label }, 1, bytes)
+/// A `chat` row's JSON alone written over (the statement changed a row), its bytes as they are bound: said by `source`,
+/// `snapshot:` or `archived:` before the label where it is no event's.
+fn HotChatRows::note_json_diff(self : HotChatRows, db : sql::Sql, prev : Option[base_codec::Json], next : base_codec::Json, bytes : Int64, source : ChatWriteSource) -> Unit {
+  if !db.write_stats || db.is_read_only() || db.is_closed() { return }
+  let before = match source {
+    ChatWriteSource::Unsaid => return
+    ChatWriteSource::Live => ""
+    ChatWriteSource::Listed => "snapshot:"
+    ChatWriteSource::Archived => "archived:"
   }
+  bump_diff_bucket(self.json_diffs, before + chat_json_diff_label(prev, next), 1, bytes)
 }
 /// Drain and merge allowlisted `f542a758` (`sql_chat_update_json`) diff buckets across cores and stations (top 12, what is
 /// past them summed as `rest`).

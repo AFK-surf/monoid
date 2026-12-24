@@ -482,7 +482,8 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
   let named_guard = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
   let _ = named_guard.settle(self.db)
   let cached = self.rows_memo.archive_filters.get(r.station).is_some() || self.rows_memo.archive_search.contains(r.station)
-  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches, cached~) })
+  // (the archive is read with no stream of the station's: counted with the core's own)
+  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches, cached~, diffs=Some(self.events.rd.hot_chats)) })
   let mut unchanged : Option[String] = None
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }

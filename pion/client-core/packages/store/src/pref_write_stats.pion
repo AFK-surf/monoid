@@ -45,9 +45,9 @@ fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : Stri
 }
 
 /// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
-pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) }
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { if db.write_stats { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) } }
 /// Record one successful `session` summary-only write diff bucket against `db`.
-pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) }
+pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
 
 fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int, rest~ : String = "") -> String {
   if m.length() == 0 { return "" }
