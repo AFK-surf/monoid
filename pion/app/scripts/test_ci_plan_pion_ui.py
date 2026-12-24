@@ -1193,10 +1193,8 @@ class JobInputsTest(unittest.TestCase):
     def test_main_inputs_of_node_and_windows(self) -> None:
         for p in (".node-version", ".github/actions/node/action.yml", "scripts/native.ts"):
             res = plan_paths([p], main=True)
-            for k in ("web_build", "host", "client_core_test", "client_core_contract"):
+            for k in ("web_build", "host", "host_win", "client_core_test", "client_core_contract"):
                 self.assertTrue(res[k], msg=f"{p} {k}")
-            # (neither Windows host job sets Node up or reads native.ts)
-            self.assertFalse(res["host_win"], msg=p)
         res = plan_paths([".github/ensure-win-unzip.sh"], main=True)
         self.assertTrue(res["host_win"])
         self.assertFalse(res["ui_suites"])
@@ -2508,7 +2506,7 @@ class MainPlanTest(unittest.TestCase):
         paths = ["scripts/windows-checks.ts", "scripts/native.ts"]
         out, _ = plan_main(paths, self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v},
-                         {"ui_check", "host", "client_core_test", "client_core_contract", "web_build"})
+                         {"ui_check", "host", "host_win", "client_core_test", "client_core_contract", "web_build"})
         for event, expected in (("pull_request", {"client_core_contract"}),
                                 ("merge_group", {"client_core_contract", "web_build"})):
             out = plan_paths(paths, event=event)

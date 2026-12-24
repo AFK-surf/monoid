@@ -14,9 +14,9 @@ extern "C" fn ww_pause(h : Int64) -> Int = "sqn_wal_pause"
 extern "C" fn ww_resume(h : Int64, whole : Int) -> Int = "sqn_wal_resume"
 extern "C" fn ww_supported() -> Int = "sqn_wal_supported"
 
-/// Whether this system has the worker at all (Unix, `unix-excl`): elsewhere a test checks the fallback instead.
+/// Whether this system has the worker at all (`unix-excl` on Unix, `win32` on Windows): elsewhere a test checks the fallback instead.
 fn ww_can() -> Bool {
-  ww_supported() != 0 && sqlite_ffi::has_vfs("unix-excl")
+  ww_supported() != 0 && (sqlite_ffi::has_vfs("unix-excl") || sqlite_ffi::has_vfs("win32"))
 }
 
 /// The quiet checkpoint asked till it gives every frame back (what is owed then cleared): where the worker is at it,

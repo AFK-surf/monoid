@@ -571,8 +571,8 @@ test "an account's database made new keeps its free pages at its end from its fi
   must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
   must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
   must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
-  // (held from other processes either way: `EXCLUSIVE`, or `unix-excl` where the worker gives the WAL back, which
-  // wal_worker_test.pion holds to its contract)
+  // (held from other processes either way: `EXCLUSIVE`, `unix-excl` on Unix, or `<path>-lock` on Windows where the
+  // worker gives the WAL back, which wal_worker_test.pion holds to its contract)
   let locking = sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0)
   must(locking == (if wal_worker_of(fresh.id) > 0L { "normal" } else { "exclusive" }), "locking mode " + locking)
   must((wal_worker_of(fresh.id) > 0L) == wal_worker_usable(), "the worker where the SQLite linked can")

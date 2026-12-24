@@ -7,12 +7,13 @@
 // (`all`). Every connection is the core thread's own (SQLITE_OPEN_NO_MUTEX), as the shell's are its own.
 //
 // An account's database gives its WAL back on a thread of its own (native/sql_native_wal_worker.c) where the SQLite
-// linked can (`wal_worker_usable`: Unix, 3.51.3 or later, `unix-excl`): opened on `unix-excl` (its WAL index in this
-// process's memory, other processes kept out as `EXCLUSIVE` kept them) with `locking_mode = NORMAL`, so the worker's
-// connection reads it beside this one, and SQLite's own checkpoint after commits off. Anywhere else (Windows, an older
-// SQLite, the worker not attached, a database in memory or attached) it stays `EXCLUSIVE` with SQLite's own after
-// 4000 frames. The core's checkpoints go through the worker (`statement`): its quiet PASSIVE is answered busy while
-// the worker is at it, and a TRUNCATE, FULL or RESTART runs with the worker paused.
+// linked can (`wal_worker_usable`: 3.51.3 or later, `unix-excl` on Unix or `win32` on Windows): on Unix opened on
+// `unix-excl` (its WAL index in this process's memory, other processes kept out as `EXCLUSIVE` kept them), on Windows
+// opened by raw UTF-8 path on `win32` behind an exclusive `<path>-lock` handle (`sqn_win_lock_open`), with
+// `locking_mode = NORMAL`, so the worker's connection reads it beside this one, and SQLite's own checkpoint after
+// commits off. Anywhere else (an older SQLite, the worker not attached, a database in memory or attached) it stays
+// `EXCLUSIVE` with SQLite's own after 4000 frames. The core's checkpoints go through the worker (`statement`): its quiet
+// PASSIVE is answered busy while the worker is at it, and a TRUNCATE, FULL or RESTART runs with the worker paused.
 
 import "base_codec"
 import "shell_native"
@@ -25,9 +26,11 @@ extern "C" fn sqn_file_size(path : Ptr) -> Int64
 extern "C" fn sqn_mkdir_p(path : Ptr) -> Int
 extern "C" fn sqn_unlink_if_exists(path : Ptr) -> Int
 extern "C" fn sqn_open_wait_ms() -> Int
+extern "C" fn sqn_win_lock_open(path : Ptr, wait_ms : Int) -> Int64
+extern "C" fn sqn_win_lock_close(h : Int64) -> Unit
 extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
 extern "C" fn sqn_wal_supported() -> Int
-extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr) -> Int64
+extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr, is_uri : Int) -> Int64
 extern "C" fn sqn_wal_detach(h : Int64) -> Int
 extern "C" fn sqn_wal_pause(h : Int64) -> Int
 extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
@@ -98,6 +101,8 @@ struct Conn {
   mut peak_commit_db_growth : Int64
   // (its slot with the WAL's worker: 0 none, SQLite's own checkpoint after commits)
   wal_worker : Int64
+  // (Windows exclusive cross-process `<path>-lock` handle held past worker detach and `db.close()`: 0 none)
+  win_lock : Int64
 }
 
 let WRITE_METER_MOST : Int = 256
@@ -134,7 +139,7 @@ fn conn_of(id : Int) -> Result[Conn, shell::ShellError] {
   }
 }
 
-fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> Int {
+fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64, win_lock : Int64) -> Int {
   let st = state()
   let id = st.next
   st.next += 1
@@ -149,6 +154,7 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> 
     last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
     peak_commit_ended: 0L, peak_commit_us: 0L, peak_commit_written: 0L, peak_commit_wal_bytes: -1L, peak_commit_has_db_growth: false, peak_commit_db_growth: 0L,
     wal_worker,
+    win_lock,
   })
   id
 }
@@ -176,6 +182,8 @@ fn Conn::close(self : Conn) -> Unit {
   self.drop_tx_kept()
   self.prints.clear()
   let _ = self.db.close()
+  // (released strictly after worker detach and `db.close()` so another process never sees an open handle)
+  if self.win_lock > 0L { sqn_win_lock_close(self.win_lock) }
 }
 
 // ── opening and closing ──
@@ -263,7 +271,7 @@ fn own_checkpoint(db : sqlite_ffi::Db) -> Result[Int64, sqlite_ffi::SqliteError]
 
 /// Whether an account's database here gives its WAL back on the worker's thread (the file's head).
 pub fn wal_worker_usable() -> Bool {
-  sqn_wal_supported() != 0 && (sqlite_ffi::libversion_number() >= WAL_WORKER_MIN_VERSION || WAL_WORKER_FORCED.length() > 0) && sqlite_ffi::has_vfs("unix-excl")
+  sqn_wal_supported() != 0 && (sqlite_ffi::libversion_number() >= WAL_WORKER_MIN_VERSION || WAL_WORKER_FORCED.length() > 0) && (sqlite_ffi::has_vfs("unix-excl") || sqlite_ffi::has_vfs("win32"))
 }
 
 /// (a test's) The worker used with the SQLite the test links, whatever its version.
@@ -289,8 +297,8 @@ pub fn excl_uri(path : String) -> String {
 
 /// `db` (configured for the worker) handed to it: its slot, or 0 where it could not be, the database then as it is
 /// anywhere else (`EXCLUSIVE`, SQLite's own checkpoint).
-fn attach_worker(db : sqlite_ffi::Db, uri : String) -> Result[Int64, sqlite_ffi::SqliteError] {
-  let h = sqn_wal_attach(db.handle, uri.as_cstr())
+fn attach_worker(db : sqlite_ffi::Db, uri : String, is_uri : Bool) -> Result[Int64, sqlite_ffi::SqliteError] {
+  let h = sqn_wal_attach(db.handle, uri.as_cstr(), if is_uri { 1 } else { 0 })
   let _ = uri.length()
   if h > 0L { return Ok(h) }
   own_checkpoint(db)
@@ -298,7 +306,6 @@ fn attach_worker(db : sqlite_ffi::Db, uri : String) -> Result[Int64, sqlite_ffi:
 
 /// `sql.open`: `:memory:`, or `<dir>/databases/<name>.db`, waited for as it opens, its PRAGMAs set.
 fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
-  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   let path = if name == ":memory:" {
     None
   } else {
@@ -313,21 +320,48 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     }
     Some(databases + "/" + name + ".db")
   }
-  let worker = path.is_some() && wal_worker_usable()
-  let uri = match path { Some(p) if worker => excl_uri(p); _ => "" }
-  let db = match sqlite_ffi::Db::open(if worker { uri } else { path.unwrap_or(":memory:") }, flags, busy_timeout_ms=sqn_open_wait_ms()) {
+  let open_wait_ms = sqn_open_wait_ms()
+  let open_t0 = clock_monotonic_us()
+  let has_excl = sqlite_ffi::has_vfs("unix-excl")
+  let mut worker = path.is_some() && wal_worker_usable()
+  let mut win_lock = 0L
+  if worker && !has_excl {
+    match path {
+      Some(p) => {
+        let lk = sqn_win_lock_open(p.as_cstr(), open_wait_ms)
+        let _ = p.length()
+        if lk == 0L { return fail("database is locked") }
+        if lk < 0L { worker = false } else { win_lock = lk }
+      }
+      None => ()
+    }
+  }
+  let mut remaining_wait_ms = open_wait_ms
+  if open_wait_ms > 0 {
+    let elapsed_ms = ((clock_monotonic_us() - open_t0) / 1000L).to_int()
+    remaining_wait_ms = if elapsed_ms <= 0 { open_wait_ms } else if elapsed_ms >= open_wait_ms { 0 } else { open_wait_ms - elapsed_ms }
+  }
+  // On Windows `win32`, pass the raw UTF-8 path without `OPEN_URI` so drive letters, UNC paths, `#`, `?` and `%` are untouched.
+  let open_uri = has_excl || path.is_none()
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX | (if open_uri { sqlite_ffi::OPEN_URI } else { 0 })
+  let target = match path { Some(p) if worker && has_excl => excl_uri(p); Some(p) => p; None => ":memory:" }
+  let db = match sqlite_ffi::Db::open(target, flags, busy_timeout_ms=remaining_wait_ms) {
     Ok(db) => db
-    Err(e) => return fail(e.message)
+    Err(e) => {
+      if win_lock > 0L { sqn_win_lock_close(win_lock) }
+      return fail(e.message)
+    }
   }
   let made = match configure_db(db, worker) {
-    Ok(true) => attach_worker(db, uri)
+    Ok(true) => attach_worker(db, target, open_uri)
     Ok(false) => if worker { own_checkpoint(db) } else { Ok(0L) }
     Err(e) => Err(e)
   }
   match made {
-    Ok(h) => Ok(keep_conn(db, path, h))
+    Ok(h) => Ok(keep_conn(db, path, h, win_lock))
     Err(e) => {
       let _ = db.close()
+      if win_lock > 0L { sqn_win_lock_close(win_lock) }
       fail(e.message)
     }
   }
@@ -342,7 +376,7 @@ fn attach_db(path : String, create : Bool, wait_ms : Int) -> Result[Int, shell::
     Err(e) => return fail(e.message)
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
-    Ok(_) => Ok(keep_conn(db, None, 0L))
+    Ok(_) => Ok(keep_conn(db, None, 0L, 0L))
     Err(e) => {
       let _ = db.close()
       fail(e.message)
@@ -389,7 +423,7 @@ fn delete_db(dir : String, name : String) -> Result[Unit, shell::ShellError] {
   for id in gone {
     close_db(id)
   }
-  for end in ["", "-wal", "-shm", "-journal"] {
+  for end in ["", "-wal", "-shm", "-journal", "-lock"] {
     let file = path + end
     let rc = sqn_unlink_if_exists(file.as_cstr())
     let _ = file.length()
