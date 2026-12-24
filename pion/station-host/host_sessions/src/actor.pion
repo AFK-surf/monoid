@@ -396,6 +396,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let mut seen_bindings_fail_gen = bindings_fail_gen()
     let mut last_rig_reconcile = 0L
     let idle_release = IdleRelease::new(owner.mono_ms())
+    let trim_pace = host_runtime::TrimPace::new(owner.mono_ms())
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
     if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_dirty) } }
@@ -1083,7 +1084,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
-        pion_rt_trim_thread()
+        trim_pace.waited(owner.mono_ms())
         // (the store connection's clean pages let go once a quiet spell, on this thread: actor_idle_release.pion)
         match ev { None => if idle_release.due(owner.mono_ms()) { db.release_memory() }; Some(_) => idle_release.worked(owner.mono_ms()) }
         // A sweep may complete many small reads together. Take only ready
@@ -1954,10 +1955,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(MemoryPressure(p)) => {
                 remoting.set_memory_pressure(p)
-                if pressure_releases(p) { db.release_memory(); idle_release.now(owner.mono_ms()) }
+                if pressure_releases(p) { db.release_memory(); idle_release.now(owner.mono_ms()); trim_pace.waited(owner.mono_ms(), idle=true) }
               }
               Some(RunningSessions(ch)) => send_running_sessions(owner, ch)
-              Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)); db.release_memory(); idle_release.now(owner.mono_ms()) }
+              Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)); db.release_memory(); idle_release.now(owner.mono_ms()); trim_pace.waited(owner.mono_ms(), idle=true) }
               Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
               Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
               Some(WorkspaceLeft(ws)) => handle_workspace_left(w, db, owner, ws)

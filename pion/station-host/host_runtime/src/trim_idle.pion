@@ -15,6 +15,38 @@ pub fn trim_thread_if_due() -> Unit {
   pion_rt_trim_thread()
 }
 
+// A thread that wakes for every message hands its caches back at most this often (`TrimPace`). Each time gives every
+// free slot back one by one under the one lock every thread's allocator takes for its pages, so a busy thread doing it
+// at each wake spent much of its time there and held the others up; and nothing is unmapped sooner than the next
+// memory sample (host_upkeep SELF_MEM_SAMPLE_MS), so more often gains nothing.
+pub let TRIM_EVERY_MS : Int64 = 30000L
+
+// When a thread last handed its caches back, on its own monotonic clock. No timer: asked only as a wait of the
+// thread's ends, so one whose waits end within TRIM_EVERY_MS hands back what a burst left soon after it.
+pub struct TrimPace {
+  priv mut last : Int64
+  // (how often it was due, for the tests)
+  priv mut trims : Int
+}
+
+pub fn TrimPace::new(now : Int64) -> TrimPace { TrimPace::{ last: now, trims: 0 } }
+
+// Whether to hand the caches back now, and they are counted handed back. `idle`: whatever the clock says (the thread's
+// one idle wait after work ended, IDLE_TRIM_WAIT_MS; or the host's memory is under pressure).
+pub fn TrimPace::due(self : TrimPace, now : Int64, idle~ : Bool = false) -> Bool {
+  if !idle && now - self.last < TRIM_EVERY_MS { return false }
+  self.last = now
+  self.trims = self.trims + 1
+  true
+}
+
+// After a wait: this thread's caches handed back where that is due.
+pub fn TrimPace::waited(self : TrimPace, now : Int64, idle~ : Bool = false) -> Unit {
+  if self.due(now, idle~) { pion_rt_trim_thread() }
+}
+
+pub fn trim_clock_ms() -> Int64 { clock_monotonic_us() / 1000L }
+
 // One receive of a resident worker. `trimmed_idle` says its caches were handed back since its last work: then it
 // blocks with no deadline. Otherwise it waits `wait_ms`, hands its caches back as that wait ends either way, and on
 // a timeout blocks with none. Returns what came (None once the channel is closed) and the next `trimmed_idle`.

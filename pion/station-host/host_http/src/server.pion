@@ -364,8 +364,6 @@ fn Server::answered(self : Server, w : World) -> Unit {
   }
 }
 
-extern "C" fn pion_rt_trim_thread() -> Unit
-
 fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
@@ -417,7 +415,6 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         }
       }
     }
-    pion_rt_trim_thread()
   }
   Ok(())
 }
