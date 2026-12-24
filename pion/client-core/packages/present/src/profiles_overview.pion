@@ -3,7 +3,9 @@
 // calls only spares work), `poolOf` and `#9994`'s `neededFor` / `planForWeight` (`neededPlan`): each pool's
 // allowance left hour by hour from two days back to a week on, its pace, the hours it goes without and how many more
 // accounts of its usual plan would keep it from going without. Its accounts and their hours are
-// `profiles_pools.pion`'s; the exponential weights are the TypeScript core's doubles, bit for bit.
+// `profiles_pools.pion`'s; the exponential weights are the TypeScript core's doubles, bit for bit. Unlike the TypeScript
+// core, the pace is read of the hours on record alone (`known`): never made up of the cycle's average where few are
+// known, and none said (no hour it runs out) where less than one is.
 
 import "base_codec"
 
@@ -690,26 +692,31 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     }
     past_burn.push(b)
   }
+  // Hours before the first one on record are not known: they weigh nothing (`ov_past_of`), the hour it fell in only
+  // for its part after it, and a pool known less than an hour has no pace said.
+  let mut known_most = 0.0 - 1.0 / 0.0
+  for p in pasts {
+    known_most = ov_max(known_most, p.known)
+  }
+  let known_f = ov_clamp(known_most, 0.0, OV_HISTORY_HOURS.to_double())
+  let hour_known = known_f >= 1.0
+  let part = fn(j : Int) -> Double { ov_clamp(known_f - j.to_double(), 0.0, 1.0) }
   let recent_w = ov_recent_weights()
   let mut recent_sum = 0.0
-  for w in recent_w {
-    recent_sum = recent_sum + w
+  for j, w in recent_w {
+    recent_sum = recent_sum + w * part(j)
   }
   let mut recent = 0.0
   for j in 0..<OV_RECENT_HOURS {
     recent += recent_w[j] * past_burn[j]
   }
-  recent = recent / recent_sum
-  let mut known_most = 0.0 - 1.0 / 0.0
-  for p in pasts {
-    known_most = ov_max(known_most, p.known)
-  }
-  let known = ov_max(1.0, ov_math_round(known_most)).to_int()
+  recent = if hour_known { recent / recent_sum } else { 0.0 }
+  let known = known_f.ceil().to_int()
   let mut known_sum = 0.0
   for j in 0..<known {
     known_sum = known_sum + past_burn[j]
   }
-  let mean_known = known_sum / known.to_double()
+  let mean_known = if hour_known { known_sum / known_f } else { 0.0 }
   let mut cycle_avg = 0.0
   for i, s in active {
     match s.long {
@@ -729,15 +736,15 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
       }
     }
   }
-  let base = if known >= 24 { mean_known } else { (known.to_double() * mean_known + (24 - known).to_double() * cycle_avg) / 24.0 }
+  let base = mean_known
   let sums : Array[Double] = Array::make(24, 0.0)
   let counts : Array[Double] = Array::make(24, 0.0)
   for j in 0..<known {
     let lh = ov_local_hour(now - (j.to_double() + 0.5) * OV_HOUR_MS, offset_min)
     sums[lh] = sums[lh] + past_burn[j]
-    counts[lh] = counts[lh] + 1.0
+    counts[lh] = counts[lh] + part(j)
   }
-  let mean = if known > 0 { known_sum / known.to_double() } else { 0.0 }
+  let mean = mean_known
   let diurnal : Array[Double] = []
   for lh in 0..<24 {
     diurnal.push(if mean > 0.0 { ov_clamp((sums[lh] + OV_DIURNAL_PRIOR * mean) / (counts[lh] + OV_DIURNAL_PRIOR) / mean, OV_DIURNAL_MIN, OV_DIURNAL_MAX) } else { 1.0 })
@@ -772,7 +779,7 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
   }
   let exhaust : Option[Int] = if now_avail <= 0.3 || (now_starved && (recent > 0.05 || base > 0.05)) {
     Some(0)
-  } else if first >= 0 {
+  } else if hour_known && first >= 0 {
     Some(first + 1)
   } else {
     None
