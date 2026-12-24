@@ -79,8 +79,8 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
 /// Exact allowlist of methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
 /// Default-deny: no prefix wildcards. Hard-denies sync/lock/memory/share/ways/marks/replica/records/person/handoff/notice,
 /// connect cluster mutations (`connect.take`, `connect.moved`, `connect.holds`, etc.), rig lifecycle/delegation
-/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), reverse callbacks (`task.changed`, `vault.used`, `vault.done`),
-/// and all unknown methods.
+/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), vault RPCs (`vault.*`),
+/// reverse callbacks (`task.changed`), and all unknown methods.
 pub fn inbound_controller_method(method : String) -> Bool {
   match method {
     // Describe, session reads/writes (non-led enforced in peer_sessions/peer_chat_writes), search, skills, projects
@@ -129,12 +129,7 @@ pub fn inbound_controller_method(method : String) -> Bool {
     | "sync.manifest"
     // Read-only rig/connect inspection
     | "rig.describe"
-    | "connect.list"
-    // Forward vault RPCs (reverse callbacks vault.used/vault.done denied)
-    | "vault.capabilities"
-    | "vault.run"
-    | "vault.capture"
-    | "vault.revoke" => true
+    | "connect.list" => true
     _ => false
   }
 }

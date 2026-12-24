@@ -569,7 +569,14 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           ("opened", base_codec::json_bool(true)),
           ("files", base_codec::json_arr([])),
         ])
-        let _ = org_control_ask(plane, cw, pid, pname, msg_req, None)?
+        match plane.ask_controlled(cw.workspace, pid, msg_req, None, timeout_ms=75000L) {
+          Ok(_) => ()
+          Err(e) => {
+            let key_note = if key != "" { ", key=" + key } else { "" }
+            let detail = "chat already created (" + optional(link).unwrap_or(child) + ", session=" + child + key_note + "), but failed to send initial message: " + e
+            return Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, detail))
+          }
+        }
       }
       let summary = "Opened " + optional(link).unwrap_or(child) + "; its agent is " + child + "."
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, summary))
@@ -755,7 +762,11 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         _ => ()
       }
       let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(fs), None)?
-      Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
+      let out = match ans.bytes() {
+        Some(b) => org_control_format_file_bytes(b)
+        None => org_control_answer_text(ans)
+      }
+      Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, out))
     }
     _ => Err("unknown org_control action: " + action)
   }

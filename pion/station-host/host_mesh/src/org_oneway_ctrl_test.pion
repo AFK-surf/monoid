@@ -34,7 +34,6 @@ test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, direct
     "file.get", "file.put",
     "sync.begin", "sync.put", "sync.commit", "sync.abort", "sync.changes", "sync.base", "sync.have", "sync.manifest",
     "rig.describe", "connect.list",
-    "vault.capabilities", "vault.run", "vault.capture", "vault.revoke",
   ] {
     debug_assert(inbound_controller_method(ok_m), "expected allowed: " + ok_m)
   }
@@ -44,7 +43,9 @@ test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, direct
     "move.open", "handover.put", "retire.now", "unknown.method",
     "connect.take", "connect.moved", "connect.holds", "connect.claim", "connect.directory", "connect.threadsOwned", "connect.foo",
     "rig.hello", "rig.changed", "rig.add", "rig.added", "rig.join", "rig.delegate.grant", "rig.delegate.release", "rig.child.info", "rig.bar",
-    "task.run", "task.changed", "task.unknown", "file.unknown", "sync.unknown", "vault.used", "vault.done", "device.list", "job.list",
+    "task.run", "task.changed", "task.unknown", "file.unknown", "sync.unknown",
+    "vault.capabilities", "vault.run", "vault.capture", "vault.revoke", "vault.used", "vault.done",
+    "device.list", "job.list",
   ] {
     debug_assert(!inbound_controller_method(bad_m), "expected denied: " + bad_m)
   }

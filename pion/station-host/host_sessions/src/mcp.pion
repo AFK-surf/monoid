@@ -495,6 +495,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           }
         }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
+        if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
         // (an external user's chat posts and reads in its own threads alone: plugin_external.pion)
         if external && (call_name == "chat_post" || call_name == "chat_history") && !plugin_external_thread(db,session,field(call_args,"to")) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(PLUGIN_EXTERNAL_REFUSAL,true)}.to_json())) }
         if mcp_scope != "core" {
