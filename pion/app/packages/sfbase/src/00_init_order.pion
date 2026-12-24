@@ -2989,6 +2989,8 @@ let init_app_frame : Unit = {
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // another of the browser's tabs changed whether reports are sent (web/src/app/reports.ts)
+  ui::on_message("reporting", fn(_, _) { reporting_host_moved() })
   // what the system lets the app do may have changed (the app back in front, a prompt answered)
   ui::on_message("permissions", fn(_, _) { settings::grants_posted() })
   // a folder of this machine picked in the system's panel, for this device's own new chat (local_space.pion)
