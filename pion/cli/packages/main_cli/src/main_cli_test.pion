@@ -130,6 +130,7 @@ test "Windows: the launcher's commands, their words in any case" {
   expect(win(["station", "id"], [], []), ": " + station + "|id|" + data)
   expect(win(["station", "enroll", "https://x", "t"], [], []), ": " + station + "|enroll|https://x|t|" + data)
   expect(win(["lock", "reset", "--workspace", "w"], [], []), ": " + station + "|lock|reset|--workspace|w|" + data)
+  expect(win(["engine"], [], []), ": " + station + "|engine|" + data)
   expect(win(["heap"], [("STILLFAIL_STATION_BIN", "D:\\s.exe"), ("STILLFAIL_DATA", "D:\\d")], []), ": D:\\s.exe|heap|--data|D:\\d")
 }
 

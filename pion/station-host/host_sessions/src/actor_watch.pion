@@ -100,10 +100,12 @@ let PHASE_BORROW_REPLAY : Int = 17
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
-// station (and counting it a failure, `is_abnormal_exit_how`) as it does a Node silent for its heartbeat's 90 s
-// (station/native/launcher/src/lifecycle.rs): every chat waits on the actor, so a station whose actor stalled is up for
-// nothing.
+// station as it does for a Node silent for its heartbeat's 90 s: every chat waits on the actor, so a station whose
+// actor stalled is up for nothing.
 let STALL_END_MS : Int64 = 90000L
+// What it exits with then (EX_TEMPFAIL), for that alone: the launcher counts it apart from crashes
+// (pion/launcher/launcher/src/stall.pion). A stop that ran out of time still exits 1: it was asked for.
+let STALL_EXIT : Int = 75
 let WATCH_LOOK_MS : Int64 = 1000L
 // A look that came back with the wall clock this far ahead of the monotonic one, or this far past what it asked to
 // wait, slept or was frozen (the machine asleep, a VM paused, the process stopped): the launcher's `WAKE_JUMP`
@@ -373,10 +375,15 @@ fn woke(before_wall : Int64, before_mono : Int64, asked_ms : Int64, after_wall :
 }
 
 // Where a stall is counted from after a look (`since`, and whether a wake renewed it since the actor last went round):
-// a wake counts it from now, once until the actor goes round again, as the launcher's `note_wake` renews a Node's
-// heartbeat window once until its next heartbeat; so a stall the sleep made is not ended, and a real one still is.
-fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64) -> (Int64, Bool) {
-  if woke && !renewed { (now, true) } else { (since, renewed) }
+// a wake counts it from now, once until the actor goes round again; a later one only leaves out the time asleep
+// (`slept`: what the wait overshot by, none where the clock stands still in sleep, as Linux's does). So no sleep ends a
+// station, however often the lid is closed on one step, and a real stall still does after 90 s awake.
+fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64, slept : Int64) -> (Int64, Bool) {
+  if !woke { (since, renewed) } else if renewed { (since + slept, true) } else { (now, true) }
+}
+
+fn overshot(before_mono : Int64, asked_ms : Int64, after_mono : Int64) -> Int64 {
+  if after_mono - before_mono > asked_ms { after_mono - before_mono - asked_ms } else { 0L }
 }
 
 // Whether Linux PSI shows extreme host IO starvation across `elapsed_ms`: at least 75% `io_some` wait and 50% `io_full`
@@ -526,12 +533,12 @@ fn watch_failure_message(reason : String, label : String, takeover : String, pre
   "sessions actor: " + reason + ", on " + label + "; the process ends without it, " + takeover + pressure
 }
 
-fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = []) -> Unit {
+fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = [], step : String = "") -> Unit {
   io_eprintln(w, msg)
   host_upkeep::station_log_error(w, "sessions", msg, fields)
   // The exporter may not flush before exit. The next station reads this file once.
   host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
-    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still,
+    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still, step: step,
   })
 }
 
@@ -559,7 +566,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       _ => ()
     }
     let now = clock_monotonic_us() / 1000L
-    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now)
+    let (from, renewing) = after_look(since, renewed, woke(before_wall, before_mono, WATCH_LOOK_MS, clock_now_ms(w), now), now, overshot(before_mono, WATCH_LOOK_MS, now))
     since = from
     renewed = renewing
     match sampling {
@@ -638,9 +645,9 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
         continue
       }
       let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step, phase=phase), "the launcher starting the next station", pressure_suffix)
-      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
+      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase), step=step_label(step, req_kind, sub_step=sub_step, phase=phase))
       end_sample(w, sampling)
-      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
+      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(STALL_EXIT) })
     }
     if said || !stalled(step, now - since) { continue }
     said = true
