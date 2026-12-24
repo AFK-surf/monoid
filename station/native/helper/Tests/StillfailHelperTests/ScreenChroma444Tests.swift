@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Testing
 import VideoToolbox
@@ -390,4 +391,116 @@ func hevc444FallbackLatchesAcrossMakeSession() throws {
   let hvcc = Data(configPayload.dropFirst(8))
   try #require(hvcc.count > 16)
   #expect((hvcc[16] & 0x03) == 1)
+}
+
+private func makeTestPixelBuffer(width: Int, height: Int, format: OSType) throws -> CVPixelBuffer {
+  let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]]
+  var made: CVPixelBuffer?
+  let status = CVPixelBufferCreate(nil, width, height, format, attrs as CFDictionary, &made)
+  try #require(status == kCVReturnSuccess)
+  return try #require(made)
+}
+
+private func withSimulatorView(
+  options: [String: Any],
+  udid: String = "00000000-0000-0000-0000-000000000000",
+  body: (SimulatorView) throws -> Void
+) throws {
+  let sink = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+  defer { try? sink.close() }
+  let view = SimulatorView(
+    channel: Channel(fd: sink.fileDescriptor),
+    options: options,
+    udid: udid
+  )
+  defer {
+    view.queue.sync {
+      view.ended = true
+      if let session = view.session {
+        VTCompressionSessionInvalidate(session)
+        view.session = nil
+      }
+    }
+    view.transferring.withLock {
+      if let rotation = view.rotation {
+        VTPixelRotationSessionInvalidate(rotation)
+        view.rotation = nil
+      }
+      if let transfer = view.transfer {
+        VTPixelTransferSessionInvalidate(transfer)
+        view.transfer = nil
+      }
+    }
+  }
+  try body(view)
+}
+
+@Test
+func simulatorScaledPreservesBGRAForChroma444BeforeMakeSessionAndFallsBackToNV12() throws {
+  let bgra = try makeTestPixelBuffer(width: 160, height: 90, format: kCVPixelFormatType_32BGRA)
+  try withSimulatorView(
+    options: ["codec": "h265", "chroma": "444", "maxWidth": 160, "maxHeight": 90]
+  ) { view in
+    let initial = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(initial.0) == kCVPixelFormatType_32BGRA)
+
+    // Simulate makeSession() falling back directly to 4:2:0 (full assigned false from false still fires didSet).
+    view.queue.sync { view.full = false }
+    let fallenBack = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(fallenBack.0) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+
+    view.queue.sync { view.full = true }
+    let enabled = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(enabled.0) == kCVPixelFormatType_32BGRA)
+
+    view.queue.sync { view.full = false }
+    let cleared = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(cleared.0) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+  }
+
+  try withSimulatorView(
+    options: ["codec": "h265", "maxWidth": 160, "maxHeight": 90]
+  ) { view in
+    let initial = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(initial.0) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+  }
+
+  try withSimulatorView(
+    options: ["codec": "h264", "chroma": "444", "maxWidth": 160, "maxHeight": 90]
+  ) { view in
+    let initial = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetPixelFormatType(initial.0) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+  }
+}
+
+@Test
+func simulatorRotatedRebuildsPoolWhenPixelFormatChanges() throws {
+  let bgra = try makeTestPixelBuffer(width: 160, height: 90, format: kCVPixelFormatType_32BGRA)
+  let nv12 = try makeTestPixelBuffer(width: 160, height: 90, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+
+  try withSimulatorView(
+    options: ["codec": "h265", "chroma": "444", "maxWidth": 90, "maxHeight": 160]
+  ) { view in
+    let r1 = try #require(view.rotated(bgra, 1))
+    #expect(CVPixelBufferGetWidth(r1) == 90 && CVPixelBufferGetHeight(r1) == 160)
+    #expect(CVPixelBufferGetPixelFormatType(r1) == kCVPixelFormatType_32BGRA)
+
+    let r2 = try #require(view.rotated(nv12, 1))
+    #expect(CVPixelBufferGetWidth(r2) == 90 && CVPixelBufferGetHeight(r2) == 160)
+    #expect(CVPixelBufferGetPixelFormatType(r2) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+
+    let r3 = try #require(view.rotated(bgra, 1))
+    #expect(CVPixelBufferGetWidth(r3) == 90 && CVPixelBufferGetHeight(r3) == 160)
+    #expect(CVPixelBufferGetPixelFormatType(r3) == kCVPixelFormatType_32BGRA)
+
+    view.scaling.withLock { view.turn = 1 }
+    let s1 = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetWidth(s1.0) == 90 && CVPixelBufferGetHeight(s1.0) == 160)
+    #expect(CVPixelBufferGetPixelFormatType(s1.0) == kCVPixelFormatType_32BGRA)
+
+    view.queue.sync { view.full = false }
+    let s2 = try #require(view.scaled(bgra))
+    #expect(CVPixelBufferGetWidth(s2.0) == 90 && CVPixelBufferGetHeight(s2.0) == 160)
+    #expect(CVPixelBufferGetPixelFormatType(s2.0) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+  }
 }
