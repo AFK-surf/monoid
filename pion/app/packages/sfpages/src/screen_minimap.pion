@@ -151,9 +151,10 @@ fn screen_minimap_corner_node(o : view::View, pg : ScreenPage, sides~ : Bool, be
 ///|
 /// Whether the map has room in the stage's foot corner beside the keys row floating there, centred (`cap` the row's
 /// capsule as it is laid out): the stage wider than high, the map and a gap each side of it within the room the row
-/// leaves on its right; on a stage wider than high, None till the row is laid out (the map nowhere till then, never
-/// put over the row for a frame and then moved). Followed.
-fn minimap_beside_keys(u : ScreenUi, cap : Option[view::View]) -> Option[Bool] {
+/// leaves on its right, `sides` less what the system has at the stage's sides (the row and the map both stand clear of
+/// it: a cutout's room is none of theirs); on a stage wider than high, None till the row is laid out (the map nowhere
+/// till then, never put over the row for a frame and then moved). Followed.
+fn minimap_beside_keys(u : ScreenUi, cap : Option[view::View], sides~ : Bool) -> Option[Bool] {
   let (bw, bh) = (u.box_w.get(), u.box_h.get())
   guard bw > bh else { return Some(false) }
   // (the row's width as its layout tells it, followed)
@@ -161,8 +162,9 @@ fn minimap_beside_keys(u : ScreenUi, cap : Option[view::View]) -> Option[Bool] {
     Some(c) if c.alive() => c.laid_size_told()
     _ => Option::None
   }
+  let (left, right) = if sides { sf::sides_clear_of(0.0) } else { (0.0, 0.0) }
   match cap_w {
-    Some((w, _)) => Some((bw - w) / 2.0 >= minimap_outer(u).0 + 2.0 * ui::Space::S2.px())
+    Some((w, _)) => Some((bw - left - right - w) / 2.0 >= minimap_outer(u).0 + 2.0 * ui::Space::S2.px())
     Option::None => Option::None
   }
 }

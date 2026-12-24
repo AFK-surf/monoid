@@ -2781,7 +2781,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
 ///|
 /// `more` in from either side, and past what the system has at the window's sides while the app has turned the device
 /// sideways (sides_clear's, as numbers).
-fn sides_clear_of(more : Double) -> (Double, Double) {
+pub fn sides_clear_of(more : Double) -> (Double, Double) {
   let b = if hostapi::turned_sideways() {
     ui::system_bars()
   } else {

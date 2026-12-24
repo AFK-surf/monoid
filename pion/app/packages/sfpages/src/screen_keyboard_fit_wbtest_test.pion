@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "halt"
+import "hostapi"
 import "settings"
 import "sf"
 import "ui"
@@ -248,6 +249,41 @@ test "sideways, the keys row floating over the stage's foot: the picture's foot 
       r.keyboard_down(w, 390.0)
       let down = r.shown_now()
       { if !(near(down.w, before.w) && near(down.y, before.y)) { panic("back at \{fps} fps") } }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "全屏 on a phone with a cutout at its sides: the map never over the keys row, beside it only where the room clear of the cutout holds both" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    for c in [(844.0, 390.0, 47.0, false), (956.0, 440.0, 59.0, true)] {
+      let (w, h, side, beside) = c
+      let r = kb_rig(w, h, 1280.0, 720.0, fps)
+      let u = r.ui()
+      u.full.set(true)
+      hostapi::set_sideways(true)
+      ui::set_system_bars(0.0, 0.0, side, side)
+      r.t.run_for(ui::move_most_ms)
+      r.keyboard_up(w, h, 200.0)
+      { if !(u.keys_over.get() && r.map_shown()) { panic("the keys row and the map at \{fps} fps (\{w} wide)") } }
+      let (mx, my, mw, mh) = r.map_rect()
+      let mut last = Option::None
+      for s in r.t.semantics() {
+        if s.label == tr("web-pages.terminal.hideKeyboard") && !s.hidden {
+          last = Some(s.rect)
+        }
+      }
+      let (kx, ky, kw, _) = collections::opt_unwrap(last)
+      { if !(mx >= side - 0.5 && mx + mw <= w - side + 0.5) { panic("the map clear of the cutout at \{fps} fps (\{w} wide): \{mx}") } }
+      if beside {
+        { if !(mx >= kx + kw + ui::Space::S2.px() - 0.5 && my + mh > ky) { panic("the map beside the row at \{fps} fps (\{w} wide): \{mx},\{my}, its last key to \{kx + kw}") } }
+      } else {
+        { if !(my + mh <= ky) { panic("the map over the row at \{fps} fps (\{w} wide): \{mx},\{my}, its last key \{kx},\{ky}") } }
+      }
+      { if !(r.t.squeeze_faults() == []) { panic("nothing over another at \{fps} fps (\{w} wide)") } }
+      ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+      hostapi::set_sideways(false)
       screen_done(r.t)
     }
   }
