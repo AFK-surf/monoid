@@ -30,9 +30,8 @@ pub enum ShareMsg {
   // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
   // not).
   Renewed(String,String)
-  // Where the sessions actor takes renewals of Codex logins it runs, and word of profile homes made here (their
-  // transcripts linked): the queues and the system event that wakes it.
-  Sessions(Channel[String],Channel[Bool],Int64)
+  // Where the sessions actor takes renewals of Codex logins it runs: the queue and the system event that wakes it.
+  Sessions(Channel[String],Int64)
   // A login lent to a station for a move (`share_move.pion`): the profile, the station, the chat's workspace, where
   // what it changed is told.
   LendTo(String,String,String,Channel[Result[LentShare,String]])
@@ -207,7 +206,7 @@ struct Sharing {
   gens : Map[String,Int]
   lending : Lending
   agy : AgyRenewer
-  mut sessions : Option[(Channel[String],Channel[Bool],Int64)]
+  mut sessions : Option[(Channel[String],Int64)]
   // What this station said of itself last (`share.autoChats`), the stations yet to be told it, and those told.
   mut auto_said : String
   auto_untold : Map[String,Bool]
@@ -393,8 +392,8 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
-      Ok(Some(Sessions(queue,homes,wake))) => {
-        self.sessions = Some((queue,homes,wake))
+      Ok(Some(Sessions(queue,wake))) => {
+        self.sessions = Some((queue,wake))
         // (a Claude or Codex login kept ahead waited for the sessions actor to renew it)
         if !self.lending.lent_active.is_empty() { self.pre_renew_keep(w,sh_now(w)) }
       }
@@ -1085,10 +1084,19 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   let next_qrev = match num_or0(jget(got, "quotaRevision")) { Num(n, _) => n.to_int(); _ => 0 }
   let quota_reset = prev_ver >= 0 && next_qrev > prev_qrev
   let homes : Array[String] = []
+  let placed : Array[base_codec::Json] = []
+  let common = self.rosters.of.get(host).unwrap_or([])
+  let pool_had = if jtrue(had_obj,"pool") { Some(had_obj) } else { None }
+  // Its transcripts linked before config.json names it, for a turn may start on it from then on; each time, as another
+  // access runs other runtimes.
+  match copy_into(config_profiles_disk(self.data),id,host,given,got,common,data=self.data,pool_had=pool_had) {
+    Ok((list,_)) => { for p in list { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { self.link_home(w,p) } } }
+    Err(_) => ()
+  }
   let written = AtomicInt::new(0)
   let mut full = false
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
-    let (out,home) = copy_into(list,id,host,given,got,self.rosters.of.get(host).unwrap_or([]),data=self.data,pool_had=if jtrue(had_obj,"pool") { Some(had_obj) } else { None })?
+    let (out,home) = copy_into(list,id,host,given,got,common,data=self.data,pool_had=pool_had)?
     // Reserve a place before the rename. Never wait for sessions with the config lock held.
     match self.statuses {
       Some(queue) => {
@@ -1104,6 +1112,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
       None => ()
     }
     homes.push(home)
+    for p in out { if jstr(jget(p,"share"),"id") == id && borrowed_profile(p) { placed.push(p) } }
     Ok(out)
   })
   match result {
@@ -1117,8 +1126,8 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
     Ok(_) => written.store(1)
   }
   for home in homes { let _ = sh_mkdir_p(w,station_sys::resolve_under(self.data, home)) }
-  // (its home's transcripts linked to the shared place by the sessions actor)
-  if homes.length() > 0 { self.homes_made(w) }
+  // (as it was written, where config.json changed meanwhile: linked already, a few reads)
+  for p in placed { self.link_home(w,p) }
   base_codec::json_obj_set(had,"version",num_or0(jget(got,"version")))
   base_codec::json_obj_set(had,"allow",allow_of(jget(got,"allow")))
   if jtrue(got,"allowAuto") { base_codec::json_obj_set(had,"allowAuto",base_codec::json_bool(true)) } else { remove_key(had,"allowAuto") }

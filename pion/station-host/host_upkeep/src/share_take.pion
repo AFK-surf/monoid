@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_mesh"
+import "host_runtime"
 import "station_common"
 import "station_drivers"
 import "station_tools"
@@ -269,7 +270,7 @@ fn Sharing::took(self : Sharing, w : Option[World], m : HostMove, result : Resul
   match hosts_keep(w,self.data,m.profile,None) { Err(e) => { fail("the other station has the account; its move not noted done: " + e); return }; Ok(_) => () }
   sh_log(w,"share: an account moved to another station: " + m.profile + " to " + short_id(to))
   let _ = m.reply.send(Ok((there,m.share)))
-  self.homes_made(w)
+  self.emit_profiles_changed()
   self.pass(w)
 }
 
@@ -509,13 +510,14 @@ fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : bas
     base_codec::json_obj_set(made,"home",base_codec::json_str("homes/" + local))
     base_codec::json_obj_set(taken,asked,base_codec::json_str(local))
     self.state.save(w,self.data)?
+    self.link_home(w,base_codec::json_obj(made))
     update_profiles(w,self.data,fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
       for x in l { if jstr(x,"id") == local { return Ok(l) } }
       l.push(base_codec::json_obj(made))
       Ok(l)
     })?
     sh_log(w,"share: an account handed over to this station: " + local)
-    self.homes_made(w)
+    self.emit_profiles_changed()
     return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(local))]))
   }
   let id = jstr(request,"id")
@@ -539,6 +541,7 @@ fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : bas
   match jget(request,"selector") { Null => (); selector => share.push(("selector",selector)) }
   base_codec::json_obj_set(made,"share",base_codec::json_obj(share))
   let hash = profile_hash(w,self.data,base_codec::json_obj(made),self.shared_in(base_codec::json_obj(made)))
+  self.link_home(w,base_codec::json_obj(made))
   update_profiles(w,self.data,fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     let out : Array[base_codec::Json] = []
     let mut put = false
@@ -567,7 +570,7 @@ fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : bas
   }
   sh_log(w,"share: a shared account handed over to this station: " + id)
   self.came_home(w,id,peer)
-  self.homes_made(w)
+  self.emit_profiles_changed()
   self.pass(w)
   Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(local))]))
 }
@@ -601,12 +604,13 @@ fn Sharing::came_home(self : Sharing, w : Option[World], share : String, from : 
   match shared_remove(real_w,self.data,share) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }
 }
 
-// The sessions actor told a profile home was made here (its transcripts linked to the shared place).
-fn Sharing::homes_made(self : Sharing, w : Option[World]) -> Unit {
-  let _ = w
-  match self.sessions { Some((_,homes,wake)) => { if homes.send(true) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }; None => () }
+// Profile `p`'s home made and its transcripts linked to the shared place, on this actor's own thread
+// (agent_transcripts.pion). Never within `update_profiles`: the config's lock is not held for a move of files.
+fn Sharing::link_home(self : Sharing, w : Option[World], p : base_codec::Json) -> Unit {
+  if w.is_none() { return }
+  let stopping = self.agy.stopping
+  let _ = link_profile_home(self.data,p,fn(said : String) -> Unit { sh_log(w,said) },stopped=fn() -> Bool { host_runtime::cancelled(stopping) })
 }
-
 // The moves of a profile's host under way from here (`<data>/move/hosts-moving.json`, by profile): kept from before
 // the other is asked until all of it is done here, whatever the profile here is meanwhile, so that one stopped
 // between is asked again the same and its steps here done again (each done once).
