@@ -895,6 +895,7 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     const device = [...toldOther];
     for (const [st, end, since] of [[again, againEnd!, sharedId], [thrice, thriceEnd!, again.headers["stillfail-head"]!]] as const) {
       const head = seqOf(st.headers["stillfail-head"]!);
+      assert.ok(before(st, end).filter(ov).every((e) => /^\d+$/.test(e.id?.slice(since.indexOf(".") + 1) ?? "") && e.id!.startsWith(since.slice(0, since.indexOf(".") + 1))), "every overview numbered, in the log it came back to");
       const numbered = before(st, end).filter((e) => e.id);
       const opening = numbered.filter((e) => seqOf(e.id!) <= head);
       assert.ok(opening.every((e, i) => seqOf(e.id!) > (i === 0 ? seqOf(since) : seqOf(opening[i - 1]!.id!))), `numbered on from ${since}: ${JSON.stringify(opening.map((e) => [e.id, e.event]))}`);
