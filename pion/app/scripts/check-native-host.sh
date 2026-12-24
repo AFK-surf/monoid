@@ -339,20 +339,21 @@ print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
     echo "Phase Windows $WIN_ARCH link start"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol. (Never
     # run, so no identical-code folding: /OPT:NOICF spares lld-link that pass over the whole program.)
-    # When STILLFAIL_EXPORT_PREBUILT_DIR is set (PR / merge_group), export first (hard-linking the ~250 MB archive
-    # when on the same volume) and perform ONE single lld-link strictly through sys-args.txt into $OUT_DIR/stillfail.exe
-    # so we verify both the exported prebuilt directory and link integrity in a single lld-link invocation.
-    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
-      mkdir -p "$STILLFAIL_EXPORT_PREBUILT_DIR"
-      ln -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a" 2>/dev/null ||
-        cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
-      ln -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj" 2>/dev/null ||
-        cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
-      sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$STILLFAIL_EXPORT_PREBUILT_DIR"
-      PREBUILT_DIR_WIN="$STILLFAIL_EXPORT_PREBUILT_DIR"
-      ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
-      PY_BIN="$(command -v python3 || command -v python)"
-      "$PY_BIN" -c '
+    # The system's libraries are what the packages' `[link.windows]` name, as the shipped app's link takes them
+    # (link-stillfail.sh's sys-args.txt), never a list kept here. When STILLFAIL_EXPORT_PREBUILT_DIR is set (PR /
+    # merge_group) the archive and the runtime are exported beside them (hard-linked when on the same volume), and this
+    # one lld-link takes them from there, so it checks the exported directory too.
+    LINK_DIR="${STILLFAIL_EXPORT_PREBUILT_DIR:-$OUT_DIR/link}"
+    mkdir -p "$LINK_DIR"
+    ln -f "$LIB" "$LINK_DIR/libstillfail_win_$WIN_ARCH.a" 2>/dev/null ||
+      cp -f "$LIB" "$LINK_DIR/libstillfail_win_$WIN_ARCH.a"
+    ln -f "$OUT_DIR/pion_rt.obj" "$LINK_DIR/pion_rt.obj" 2>/dev/null ||
+      cp -f "$OUT_DIR/pion_rt.obj" "$LINK_DIR/pion_rt.obj"
+    sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$LINK_DIR"
+    PREBUILT_DIR_WIN="$LINK_DIR"
+    ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
+    PY_BIN="$(command -v python3 || command -v python)"
+    "$PY_BIN" -c '
 import os, subprocess, sys
 cxx, out_exe, prebuilt_dir, lib_name, stub_obj = sys.argv[1:6]
 args = [cxx, "-fuse-ld=lld", "-o", out_exe,
@@ -381,14 +382,6 @@ rc = subprocess.call(args)
 if rc != 0:
     sys.exit(rc)
 ' "$CXX" "$OUT_DIR/stillfail.exe" "$PREBUILT_DIR_WIN" "libstillfail_win_$WIN_ARCH.a" "$OUT_DIR/sf_shell_stub.obj"
-    else
-      "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
-        "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
-        -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
-        -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
-        -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
-        -lncrypt -lsecur32 -Wl,/STACK:16777216 -Wl,/OPT:NOICF
-    fi
     # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
     llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
     grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr '[:lower:]' '[:upper:]')" "$OUT_DIR/machine.txt" ||
