@@ -161,6 +161,7 @@ fn ClientCore::personal_begin_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   still : () -> Bool = fn() -> Bool { true },
   begin_seq : Option[Int64] = None,
+  join_workspaces : Option[PersonalFence] = None,
 ) -> Unit {
   let sub = self.membership.effective_sub()
   let host = match self.lock_writes.personal_host {
@@ -192,8 +193,36 @@ fn ClientCore::personal_begin_k(
   }
   let base = self.device_id
   let epoch = self.account_epoch
+  let begin = fn(id : String) -> Unit {
+    match join_workspaces {
+      Some(fence) => {
+        match self.personal_fence_broken(fence) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        if self.device_kind == "app" && self.personal_standing() == "outside" {
+          let (waiting, _) = self.pair_waiting_in(id)
+          let ordinary : Array[String] = []
+          for ws in waiting {
+            if !self.lock_left_first(ws) && !self.lock_station_waiting(ws) && !self.lock_outside_own(ws) && self.workspace_owner(ws) == Some(sub) && self.can_read_workspace(ws) {
+              ordinary.push(ws)
+            }
+          }
+          if ordinary.length() > 0 && self.pair_personal_scope(self.pair_workspaces_needing_personal(ordinary[0], ordinary)).is_some() {
+            self.pair_begin_as_k(ordinary[0], id, k, begin_seq=Some(seq), after_personal_read=true)
+            return
+          }
+        }
+      }
+      None => ()
+    }
+    self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
+  }
   if base.length() > 0 {
-    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, seq, still)
+    begin(base)
     return
   }
   // A cold start obtains its base identity from the pairing endpoint, as personalBegin does through mesh().
@@ -208,7 +237,7 @@ fn ClientCore::personal_begin_k(
         return
       }
       match r {
-        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, seq, still)
+        Ok(id) if id.length() > 0 => begin(id)
         _ => k(Err(no_key))
       }
     })

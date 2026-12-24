@@ -945,6 +945,18 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
   ]))
 }
 
+fn pair_prompt_interrupted(done_len : Int, failed : Array[(String, protocol::CoreError)]) -> Bool {
+  if done_len != 0 || failed.length() == 0 {
+    return false
+  }
+  for failure in failed {
+    if failure.1.code != "user_cancelled" && failure.1.code != "not_in_front" {
+      return false
+    }
+  }
+  true
+}
+
 /// Nothing signed only because the person here did not get through the system's prompt (`user_cancelled` / `not_in_front`):
 /// the code stays good and that try is not counted, so the same code typed again once they are back signs it in.
 fn ClientCore::pair_serve_retry_or(
@@ -955,19 +967,14 @@ fn ClientCore::pair_serve_retry_or(
   done_len : Int,
   failed : Array[(String, protocol::CoreError)],
 ) -> Bool {
-  let mut retryable = wait_ask && done_len == 0 && failed.length() > 0
+  if !wait_ask || !pair_prompt_interrupted(done_len, failed) {
+    return false
+  }
   let mut away = false
-  for i in 0..<failed.length() {
-    let code = failed[i].1.code
-    if code != "user_cancelled" && code != "not_in_front" {
-      retryable = false
-    }
-    if code == "not_in_front" {
+  for failure in failed {
+    if failure.1.code == "not_in_front" {
       away = true
     }
-  }
-  if !retryable {
-    return false
   }
   s.beat += 1
   s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }

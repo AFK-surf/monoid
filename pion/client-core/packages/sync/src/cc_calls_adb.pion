@@ -985,7 +985,8 @@ fn ClientCore::adb_personal_join_k(
         return
       }
     }
-    self.personal_begin_k(None, k, begin_seq=Some(seq))
+    let join = if self.device_kind == "app" && self.personal_standing() == "outside" { Some(fence) } else { None }
+    self.personal_begin_k(None, k, begin_seq=Some(seq), join_workspaces=join)
   }
   self.personal_refresh_with_pin_k(fence, None, start)
 }

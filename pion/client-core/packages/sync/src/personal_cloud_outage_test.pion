@@ -50,6 +50,11 @@ test "personal call: face-to-face approval fails closed on Cloud transport failu
     let bound = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 1.0, "person", form::Json::Obj([
       ("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(g))),
     ]))
+    // Both devices know that the workspace already uses this personal root.
+    match w.fresh.apply_lock_chain([genesis, bound], lw_hash(genesis)) {
+      Ok(_) => ()
+      Err(reason) => panic(reason)
+    }
     match w.trusted.apply_lock_chain([genesis, bound], lw_hash(genesis)) {
       Ok(_) => ()
       Err(reason) => panic(reason)

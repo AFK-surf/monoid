@@ -1,0 +1,207 @@
+import "base_codec"
+
+test "b6b2b unbound: one code admits a phone from either entry, including cold reads" {
+  for entry in ["workspace", "adb", "station", "page", "hint", "unverified", "unheld", "offline", "timeout", "workspace-only"] {
+    let keys = pt_keys()
+    let seed = lw_seed(781)
+    let only = entry == "workspace-only"
+    let person = if only { pp_genesis(seed, keys.a2_base, keys.a2_sign) } else { pp_genesis(seed, keys.a1_base, keys.a1_sign) }
+    let (w, host, _) = pp_world("b6b2b-unbound-" + entry, [person], seed, lw_seed(782))
+    let st = w.fresh.lock_writes.personal
+    let adb = entry == "adb"
+    let timeout = entry == "timeout"
+    let offline = entry == "offline" || timeout
+    let ws = pt_ws_param(PT_WS)
+    let station_view = "{\"id\":\"" + PT_WS + "\",\"name\":\"Workspace\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"name\":\"Station\",\"last_seen\":0}]}"
+    if entry == "station" {
+      let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(station_view), base_codec::json_int64(1000L)])
+    }
+    if adb {
+      pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+      pp_cloud_says(w, [person])
+      let people = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))
+      let pair = pt_or_null(base_codec::json_get(people[0], "pair"))
+      lw_must(pair_jstr(pair, "state") == Some("code") && w.fresh.personal_pair_state().is_some(), "the shared try appears in adbShare")
+      lw_must(w.fresh.holds_call_id("adb.personalCode", base_codec::json_obj([])) == Some(true), "the code routes to this core")
+    } else {
+      if only || entry == "workspace" {
+        pl_pin(w.fresh, [person])
+      } else {
+        st.page_reading = entry == "page" || offline
+        st.cloud_hinted = entry == "hint"
+        st.cloud_unverified = entry == "unverified"
+        st.unheld = entry == "unheld"
+        lw_must(w.fresh.personal_standing() == (if st.unheld { "outside" } else { "none" }), "cold standing")
+      }
+      pt_call(w.fresh, 1, "lock.pair", ws)
+      pt_settle(w.rt)
+      if entry == "station" {
+        lw_must(w.dials.is_empty(), "wait for the station before dialing")
+        let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([[person]]))
+        pp_cloud_says(w, [person])
+      } else if !only && entry != "workspace" {
+        lw_must(w.dials.length() == 0 && w.n_cloud.waiting() == 1, "read before dial: " + entry)
+        if timeout {
+          w.rt.advance(LOCK_ASKED_MS)
+          pt_settle(w.rt)
+        } else if offline {
+          w.n_cloud.reply(503, base_codec::json_obj([]))
+        } else {
+          pp_cloud_says(w, [person])
+        }
+      }
+    }
+    pt_settle(w.rt)
+    lw_must(pt_ok(pt_answer(w.fresh, 1)) && w.ends.length() > 0, "begun: " + entry)
+    if timeout {
+      lw_must(pt_pair_state(w.fresh, PT_WS) == "code", "deadline releases workspace pairing")
+      let runs = w.fresh.pair.runs
+      pp_cloud_says(w, [person])
+      lw_must(pt_answer(w.fresh, 1).is_none() && w.fresh.pair.runs == runs && w.ends.length() == 1, "late read neither answers nor starts pairing twice")
+    }
+    let hello = b6b1_json_line(w.ends[0].0.sent[0])
+    let both = !only && !offline
+    lw_must(pair_hello_workspace_ids(hello) == [PT_WS] && base_codec::json_get(hello, "personal").is_some() == both, "peer scope: " + entry)
+    if !both {
+      lw_must(!pair_json_has_obj_key(hello, "boxCerts", "person:u-alice"), "no unrelated certificate")
+    }
+    let code = pt_code(w.trusted)
+    if adb {
+      pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
+    } else {
+      pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+    }
+    pt_settle(w.rt)
+    let deadline = w.rt.now() + 10000L
+    let mut answer = pt_answer(w.fresh, 2)
+    while answer.is_none() && w.rt.now() < deadline {
+      if w.t_cloud.waiting() > 0 {
+        let ask = w.t_cloud.asked[w.t_cloud.next]
+        if ask.1 == "POST" && ask.2 == workspace_lock_path(PT_WS) {
+          pt_commit(w)
+        } else {
+          w.t_cloud.reply(200, base_codec::json_obj([]))
+        }
+      }
+      if w.n_cloud.waiting() > 0 {
+        let path = w.n_cloud.asked[w.n_cloud.next].2
+        let chain = if path == PERSONAL_LOCK_PATH { w.trusted.personal_pinned() } else { w.trusted.lock_kept_entries() }
+        w.n_cloud.reply(200, lw_chain_json(chain))
+      }
+      pt_settle(w.rt)
+      answer = pt_answer(w.fresh, 2)
+    }
+    lw_must(pt_ok(answer) && pt_signed_in(w).is_some(), "workspace admitted: " + entry + " " + pt_err(answer))
+    if entry == "workspace" {
+      let mode = "{\"workspace\":\"" + PT_WS + "\",\"station\":\"" + PT_ST + "\",\"mode\":\"tasks\"}"
+      let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(station_view), base_codec::json_int64(1000L)])
+      let rig_cloud = ro_cloud(w.fresh)
+      pt_call(w.fresh, 916, "rig.setMode", mode)
+      pt_settle(w.rt)
+      let _ = rg_person_reads(w.fresh_station, w.trusted.personal_pinned())
+      let sent = rg_answer(w.fresh_station, "POST /mode", 200, "{}")
+      lw_must(proto_str(rg_body(sent, "/mode"), "person") == Some(lw_hash(person)), "the station gets the approved personal root")
+      lw_must(rig_cloud.held.length() == 1, "the cloud is notified after the station")
+      rig_cloud.answer(w.rt, 0, Ok(b6b1_json_line("{\"mode\":\"tasks\"}")))
+      lw_must(pt_ok(pt_answer(w.fresh, 916)), "mode change goes through after approval")
+    }
+    if only {
+      lw_must(w.fresh.pair_confirmed_outside(PT_WS), "workspace peer cannot approve the person")
+    }
+    if both {
+      let me = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+      lw_must(host.asked.length() == 1 && w.fresh.personal_standing() == "member" && base_codec::json_get(me, "ownLock").is_none(), "one prompt and no further approval: " + entry)
+    }
+  }
+}
+
+test "b6b2b unbound: web never requests personal approval and cancellation ends a combined try" {
+  for web in [true, false] {
+    let keys = pt_keys()
+    let seed = lw_seed(781)
+    let person = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+    let (w, _, _) = pp_world("b6b2b-cancel-" + web.to_string(), [person], seed, lw_seed(782))
+    if web {
+      w.fresh.device_kind = "web"
+      pl_pin(w.fresh, [person])
+      pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+      pt_settle(w.rt)
+      lw_must(w.ends.length() == 1 && base_codec::json_get(b6b1_json_line(w.ends[0].0.sent[0]), "personal").is_none(), "web asks for workspace only")
+    } else {
+      pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+      pp_cloud_says(w, [person])
+      lw_must(pt_pair_state(w.fresh, PT_WS) == "code", "combined try started")
+      pt_call(w.fresh, 2, "adb.personalCancel", "{}")
+      pt_settle(w.rt)
+      lw_must(pt_ok(pt_answer(w.fresh, 2)) && w.fresh.personal_pair_state().is_none() && pt_pairing(w.trusted).is_empty(), "cancel closes both scopes")
+    }
+  }
+}
+
+test "b6b2b unbound: an existing membership or no waiting workspace needs no workspace credential" {
+  for mode in ["none", "elsewhere", "cloud"] {
+    let keys = pt_keys()
+    let seed = lw_seed(781)
+    let phone = lw_seed(782)
+    let person = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+    let (w, _, h) = pp_world("b6b2b-isolated-" + mode, [person], seed, phone, safe=mode != "none")
+    let host = match w.fresh.pair.host { Some(x) => x; None => panic("missing host") }
+    w.fresh.set_pair_host(PairHost::new(fn(_, _) -> Unit { panic("unexpected workspace credential") }, host.dial_k))
+    let own = pp_genesis(phone, keys.n_base, keys.n_sign)
+    if mode != "none" {
+      h.id = Some(ed25519_key_id(phone))
+      pl_pin(w.fresh, [own])
+    }
+    if mode == "elsewhere" {
+      let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+      let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+      pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+      pt_settle(w.rt)
+      let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([[person], [own]]))
+      pp_cloud_says(w, [own])
+    } else {
+      pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+      pp_cloud_says(w, [person])
+    }
+    lw_must(pt_ok(pt_answer(w.fresh, 1)) && w.ends.length() == 1 && pair_hello_workspace_ids(b6b1_json_line(w.ends[0].0.sent[0])).is_empty(), "personal only: " + mode)
+  }
+}
+
+test "b6b2b unbound: cancelling a pending approval keeps both scopes for one retry" {
+  let keys = pt_keys()
+  let seed = lw_seed(781)
+  let person = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+  let (w, host, _) = pp_world("b6b2b-pending-both", [person], seed, lw_seed(782))
+  pl_pin(w.fresh, [person])
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  host.refuse = Some("user_cancelled")
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_settle(w.rt)
+  let pending = fn() -> String {
+    let items = match w.trusted.pair_pending_read() { Ok(xs) => xs; Err(e) => panic(e) }
+    lw_must(items.length() == 1, "one stored request")
+    let places = vj_arr(base_codec::json_get(items[0], "places"))
+    let personal = pt_or_null(base_codec::json_get(items[0], "personal"))
+    lw_must(places.length() == 1 && pair_jstr(places[0], "ws") == Some(PT_WS), "workspace retained")
+    lw_must(pair_jstrs(base_codec::json_get(personal, "subs")) == ["u-alice"], "personal scope retained")
+    pair_jstr(items[0], "id").unwrap_or("")
+  }
+  let id = pending()
+  let args = "{\"id\":\"" + id + "\"}"
+  pt_call(w.trusted, 3, "lockPrompt.approvePending", args)
+  pt_settle(w.rt)
+  lw_must(pt_err(pt_answer(w.trusted, 3)) == "user_cancelled", "pending approval reports cancellation")
+  lw_must(w.t_cloud.asked.is_empty() && w.t_station.posts() == 0 && w.trusted.personal_pinned().length() == 1 && pt_signed_in(w).is_none(), "neither scope written")
+  lw_must(pending() == id, "same request after cancellation")
+  host.refuse = None
+  let prompts = host.asked.length()
+  pt_call(w.trusted, 4, "lockPrompt.approvePending", args)
+  pt_settle(w.rt)
+  lw_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[w.t_cloud.next].2 == PERSONAL_LOCK_PATH, "personal approval first")
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_commit(w)
+  pt_new_reads(w)
+  lw_must(pt_ok(pt_answer(w.trusted, 4)) && host.asked.length() == prompts + 1, "one confirmation approves the retry")
+  lw_must(w.fresh.personal_standing() == "member" && pt_signed_in(w).is_some() && pt_pending_approvals(w.trusted).is_empty(), "both scopes approved and cleared")
+}
