@@ -140,6 +140,7 @@ enum DeviceCommand {
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigDescribeDone(String, String, Result[String, String])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
+  RigAccess(String, String, String, Channel[Result[String, String]])
 }
 
 pub fn DevicesService::share_phone(
@@ -623,6 +624,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
     DeviceCommand::RigDescribeDone(_, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigAccess(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
 

@@ -395,6 +395,11 @@ fn call_devices_or_connects_tool(
                   _ => base_codec::json_null()
                 }
                 let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
+                // (whether it takes every chat is known before it is asked)
+                match resolve_station_use_from_roster(roster_j, target) {
+                  Ok(Some((rig_id, _, _, _))) if org_reply.is_none() && !is_done && dev_opt.is_none() => { let _ = rig_access_now(p, svc_async, ws, session, [rig_id]) }
+                  _ => ()
+                }
                 if org_reply is Some(out) { out } else { match move delegated_child {
                   Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
                   None => if is_done {

@@ -1,0 +1,37 @@
+// station_list says of each task-only station whether this chat may use it now, or how it asks.
+import "base_codec"
+
+fn rat_j(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic("bad json: " + text) }
+}
+
+test "station_list says open and thisChat of task-only stations alone" {
+  let listed = rat_j(
+    "{\"stations\":[{\"id\":\"s1\",\"name\":\"Laptop\"}," +
+    "{\"id\":\"r1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r2\",\"name\":\"gpu\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r3\",\"name\":\"mini\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r4\",\"name\":\"new\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"waiting\":true}," +
+    "{\"id\":\"r5\",\"name\":\"pool\",\"mode\":\"tasks\",\"owner\":\"u1\",\"managed\":\"org\"}," +
+    "{\"id\":\"r6\",\"name\":\"away\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}]}",
+  )
+  debug_assert(has_rig_row(listed) && access_rig_ids(listed).join(",") == "r1,r2,r3,r6", "asked of the rigs a grant is for")
+  say_rig_access(listed, rat_j("{\"r1\":{\"open\":true},\"r2\":{\"open\":false,\"grant\":\"granted to this chat (for 2 h)\"},\"r3\":{\"open\":false}}"))
+  let rows = access_rows(listed)
+  let this_chat = fn(i : Int) -> String { field(rows[i], "thisChat") }
+  debug_assert(this_chat(0) == "" && prop(rows[0], "open") is Null, "a whole station says nothing of it")
+  debug_assert(this_chat(1).starts_with("open to every chat") && prop(rows[1], "open") is Bool(true), this_chat(1))
+  debug_assert(this_chat(2) == "granted to this chat (for 2 h)" && prop(rows[2], "open") is Bool(false), this_chat(2))
+  debug_assert(this_chat(3) == "no grant: ask with station_use {station: \"mini\", reason}; its card goes to lin@example.com", this_chat(3))
+  debug_assert(this_chat(4).contains("security code") && prop(rows[4], "open") is Null, this_chat(4))
+  debug_assert(this_chat(5).starts_with("open to every chat") && prop(rows[5], "open") is Bool(true), this_chat(5))
+  debug_assert(this_chat(6).contains("has not said") && prop(rows[6], "open") is Null, this_chat(6))
+}
+
+test "station_list of one named station says it too" {
+  let one = rat_j("{\"id\":\"r1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\"}")
+  debug_assert(has_rig_row(one) && access_rig_ids(one).join(",") == "r1", "one")
+  say_rig_access(one, rat_j("{\"r1\":{\"open\":true}}"))
+  debug_assert(field(one, "thisChat").contains("use it as a station, by its name"), field(one, "thisChat"))
+  debug_assert(!has_rig_row(rat_j("{\"id\":\"s1\",\"name\":\"Laptop\"}")), "a whole station")
+}
