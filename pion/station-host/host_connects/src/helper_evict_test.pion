@@ -363,6 +363,26 @@ test "helper_evict: strict comm/command match, 2500ms SIGTERM wait, and re-verif
   )
   debug_assert(warns1 == 1 && sigs1.length() == 1 && sigs1[0] == station_sys::SIG_TERM && t1 == 100L, "stopped early on lock release")
 
+  // A dying process is no longer live before the system drops its lock: wait for the lock, send no SIGKILL.
+  let mut t_dying = 0L
+  let mut dying = false
+  let mut st_dying : HelperLockState = LockBusy
+  let sigs_dying : Array[Int] = []
+  helper_evict_orphan_with(
+    999,
+    fn() -> HelperLockState { st_dying },
+    fn() -> Bool { false },
+    fn() -> Option[String] { Some("303\n") },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Bool { !dying },
+    fn(_ : Int) -> Unit { () },
+    fn(_ : Int, sig : Int) -> Int { sigs_dying.push(sig); dying = true; 0 },
+    fn() -> Int64 { t_dying },
+    fn(ms : Int) -> Unit { t_dying = t_dying + ms.to_int64(); if t_dying >= 100L { st_dying = LockFree } },
+  )
+  debug_assert(st_dying is LockFree && t_dying == 100L, "waits until a dying process drops its lock")
+  debug_assert(sigs_dying.length() == 1 && sigs_dying[0] == station_sys::SIG_TERM, "a dying process gets no SIGKILL")
+
   // Ignored SIGTERM waits 2500 ms, re-checks identity, and escalates to SIGKILL.
   let mut t2 = 0L
   let mut owned_checks = 0
