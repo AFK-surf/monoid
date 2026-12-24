@@ -33,10 +33,10 @@ test "Grok billing answers with request 2's object result or its error" {
   debug_assert(grok_billing_answer_in("{\"id\":2}").is_none(), "missing result")
 }
 
-test "a Grok billing refusal for want of a grok.com sign-in says the login is over" {
+test "a Grok billing refusal for want of a grok.com sign-in says the login is over, asking no check" {
   let words = host_upkeep::words_for("en")
   let out = grok_quota_answer(Err("Authentication required to fetch billing data"), words, 1000L)
-  debug_assert(field(out, "state") == "unavailable" && prop(out, "signedOut") is Bool(true), "signed out")
+  debug_assert(field(out, "state") == "unavailable" && !(prop(out, "signedOut") is Bool(true)), "no recheck loop")
   debug_assert(field(out, "detail") == words.tr("station.quota.signInExpired", []), "login words")
   let other = grok_quota_answer(Err("billing: upstream error"), words, 1000L)
   debug_assert(field(other, "detail") == "billing: upstream error" && !(prop(other, "signedOut") is Bool(true)), "its own words")

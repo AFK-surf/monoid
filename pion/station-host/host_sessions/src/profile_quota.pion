@@ -863,15 +863,12 @@ fn grok_billing_answer_in(out : String) -> Option[Result[base_codec::Json, Strin
 }
 
 /// The allowance said by Grok Build's billing answer, or why there is none. It refuses one not signed in to grok.com
-/// ("Authentication required"): the profile is checked again, as a Claude login that is over is.
+/// ("Authentication required"), said as a login that is over but never marked `signedOut`: that asks a check, whose
+/// `grok models` may well pass and read the allowance again, refused again, with no end.
 fn grok_quota_answer(answer : Result[base_codec::Json, String], words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   match answer {
     Ok(result) => grok_quota_of(result, words, now)
-    Err(said) if said.contains("Authentication required") || said.contains("authentication required") => {
-      let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
-      fs.push(("signedOut", base_codec::json_bool(true)))
-      base_codec::json_obj(fs)
-    }
+    Err(said) if said.contains("Authentication required") || said.contains("authentication required") => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now))
     Err(said) => base_codec::json_obj(make_quota("unavailable", [], Some(if said != "" { said } else { words.tr("station.quota.planUnavailable", []) }), now))
   }
 }
