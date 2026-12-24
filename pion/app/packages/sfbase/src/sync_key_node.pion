@@ -124,12 +124,9 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
         if gone >= 1.0 {
           []
         } else if gone > 0.0 {
-          sf::icon_shapes(sf::icon_traced_data("refresh", fn(i, pts) { sync_drawn_back(i, pts, 1.0 - gone) }), mark / 24.0, 0x000000FFL)
+          sf::icon_traced("refresh", mark, 0x000000FFL, fn(i, pts) { sync_drawn_back(i, pts, 1.0 - gone) })
         } else {
-          match sf::icon_numbers("refresh") {
-            Some(d) => sf::icon_shapes(d, mark / 24.0, 0x000000FFL)
-            Option::None => []
-          }
+          sf::icon_drawn("refresh", mark, 0x000000FFL)
         }
       }), loc="src/sfbase/sync_key_node.pion@stillfail")
       .tint(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/sync_key_node.pion@stillfail")
@@ -168,12 +165,9 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
         if drawn <= 0.0 {
           []
         } else if drawn < 1.0 {
-          sf::icon_shapes(sf::icon_traced_data("check", fn(_, pts) { [sf::stroke_from_start(pts, drawn)] }), mark / 24.0, 0x000000FFL)
+          sf::icon_traced("check", mark, 0x000000FFL, fn(_, pts) { [sf::stroke_from_start(pts, drawn)] })
         } else {
-          match sf::icon_numbers("check") {
-            Some(d) => sf::icon_shapes(d, mark / 24.0, 0x000000FFL)
-            Option::None => []
-          }
+          sf::icon_drawn("check", mark, 0x000000FFL)
         }
       }), loc="src/sfbase/sync_key_node.pion@stillfail")
       .tint(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/sync_key_node.pion@stillfail")
@@ -303,12 +297,19 @@ fn SyncRest::ease(self : SyncRest, s : Double) -> Double {
 }
 
 ///|
+/// The refresh mark's lines with `left` of each: its two arcs from their tails, then its two heads towards their corners.
 fn sync_drawn_back(part : Int, pts : Array[Double], left : Double) -> Array[Array[Double]] {
-  if part % 2 == 0 {
-    [sf::stroke_from_start(pts, left)]
-  } else {
-    [sf::stroke_from_start([pts[2], pts[3], pts[0], pts[1]], left), sf::stroke_from_start([pts[2], pts[3], pts[4], pts[5]], left)]
+  if part < 2 {
+    return [sf::stroke_from_start(pts, left)]
   }
+  let mid = pts.length() / 2 / 2
+  let back : Array[Double] = []
+  for i in 0..=mid {
+    back.push(pts[2 * (mid - i)])
+    back.push(pts[2 * (mid - i) + 1])
+  }
+  let on = collections::array_slice_clamp(pts, 2 * mid, pts.length())
+  [sf::stroke_from_start(back, left), sf::stroke_from_start(on, left)]
 }
 
 ///|
