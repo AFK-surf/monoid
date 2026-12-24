@@ -628,7 +628,7 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
 
   // Test 8, 9, 10: simulators, terminals, views, queued excluded, long_next exact wake
   let mk_view = fn(id : String, extra : String) -> base_codec::Json {
-    b6e3_pm_parse("{\"id\":\"" + id + "\",\"name\":\"Peng\",\"device\":\"MacBook\",\"at\":" + (now - 2L * hr).to_string() + ",\"may\":true" + extra + "}")
+    b6e3_pm_parse("{\"id\":\"" + id + "\",\"name\":\"Penn\",\"device\":\"MacBook\",\"at\":" + (now - 2L * hr).to_string() + ",\"may\":true" + extra + "}")
   }
   let screens_arr : Array[base_codec::Json] = [
     base_codec::json_obj([
@@ -640,7 +640,7 @@ test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, Long
         mk_view("v1", ""),
         mk_view("v2", ",\"here\":true"),
         mk_view("v3", ",\"agent\":true,\"may\":false"),
-        b6e3_pm_parse("{\"id\":\"v4\",\"name\":\"Peng\",\"device\":\"MacBook\",\"at\":" + (now - 60000L).to_string() + ",\"may\":true}"),
+        b6e3_pm_parse("{\"id\":\"v4\",\"name\":\"Penn\",\"device\":\"MacBook\",\"at\":" + (now - 60000L).to_string() + ",\"may\":true}"),
       ])),
     ]),
     b6e3_pm_parse("{\"id\":\"android:emulator-5580\",\"title\":\"fold · Android 16\",\"since\":" + (now - 2L * hr).to_string() + ",\"closable\":true}"),

@@ -299,5 +299,5 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
     has_buffered: fn() -> Bool { farview_has_buffered(link.eof, link.received, pending_seq, sent_seq) },
   }
   let gone_stop = match gone { Some(g) => g; None => source.stop }
-  use(ScreenCapture::{access:None,next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:Some(gone_stop),wake:Some(source_wake)})
+  use(ScreenCapture::{access:None,made:Some(ScreenMade::new("Farview")),next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:Some(gone_stop),wake:Some(source_wake)})
 }

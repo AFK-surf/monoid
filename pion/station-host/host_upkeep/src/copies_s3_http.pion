@@ -159,9 +159,10 @@ pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url
   s3_send_with_timeout(w, stop, s3_request_timeout_ms(method, body.length()), method, url, headers, body)
 }
 
-/// Uncancelled short-timeout transport for `AbortMultipartUpload` cleanup (aligned with Node `s3.ts:408-411`).
-pub fn s3_send_abort(w : World, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-  s3_send_with_timeout(w, host_runtime::CancelToken::new(), S3_ABORT_TIMEOUT_MS, method, url, headers, body)
+/// Uncancelled short-timeout transport for `AbortMultipartUpload` cleanup (aligned with Node `s3.ts:408-411`): only `late`,
+/// what ends a stop's own cleanup, cuts it.
+pub fn s3_send_abort(w : World, method : String, url : String, headers : Map[String, String], body : Bytes, late : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[station_replica::S3HttpResponse, String] {
+  s3_send_with_timeout(w, late, S3_ABORT_TIMEOUT_MS, method, url, headers, body)
 }
 
 fn s3_request(client : station_replica::S3Client, method : String, key : String, query : Map[String, String], body : Bytes) -> Result[Bytes, S3Failure] {

@@ -103,7 +103,7 @@ test("devices and stations asking on a guest's origin are handed this cloud's ow
     const tokens = await h.login("alice");
     await h.as(tokens, "admin")("POST", `/v1/admin/users/${tokens.subject}/beta`, { on: true });
     const auth = { authorization: `Bearer ${tokens.access_token}` };
-    const created = (await (await h.fetch("/v1/workspaces", { method: "POST", headers: { "content-type": "application/json", ...auth, ...forwarded() }, body: JSON.stringify({ name: "Hypershell" }) })).json()) as { id: string };
+    const created = (await (await h.fetch("/v1/workspaces", { method: "POST", headers: { "content-type": "application/json", ...auth, ...forwarded() }, body: JSON.stringify({ name: "Exampleorg" }) })).json()) as { id: string };
 
     // Both the guest's stable and beta origins hand devices this cloud's Cloudflare relay (not the guest's unforwarded one).
     for (const guestOrigin of [GUEST, GUEST_BETA]) {

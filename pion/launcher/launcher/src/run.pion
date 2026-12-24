@@ -62,8 +62,11 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if !next { route_current(s) }
   if s.stopping { return }
   if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
-  let stood = !next && stalled_exit(a, status)
-  let tripped_stall = stood && stall(w, s, a, t, stall_step(w, s, a))
+  let slow = slow_start(a)
+  // (a trial that never served is no crash of the engine, nor a stall: what served before goes on)
+  let tried = a.trial && !a.taken
+  let stood = slow || !next && stalled_exit(a, status)
+  let tripped_stall = stood && !tried && stall(w, s, a, t, stall_step(w, s, a))
   if !next && !stood && a.reason != "hung" {
     event(w, s, "node_crashed", crash_fields(a, t, status, s.failures))
   }
@@ -72,8 +75,6 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     fail_heal_retry(w, s, t, a.engine.version, why)
     return
   }
-  // (a trial that never served is no crash of the engine: what served before goes on)
-  let tried = a.trial && !a.taken
   if tried { postpone(w, s) }
   let tripped = if stood || tried { tripped_stall } else { crash(w, s, a, t, status) }
   if s.next.id > 1 || s.current.id > 1 { return }
@@ -85,7 +86,8 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     return
   }
   if a.taken && t >= a.ready + s.times.stable { s.delay = s.times.backoff }
-  delay_restart(s, t, !a.taken)
+  // (late starts end by their own count, `stall`, never the launcher)
+  delay_restart(s, t, !a.taken && !slow)
 }
 
 fn check_heartbeat_timeout(

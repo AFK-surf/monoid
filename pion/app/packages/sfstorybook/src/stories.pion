@@ -631,7 +631,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     about: "人的头像（没有图时是名字的首字）、station 和 workspace 的标记。",
     cases: [("头像：圆、方", fn(card) {
       side_by_side(card, fn(r) {
-        for p in [("u1", "左子健"), ("u2", "Ada"), ("u3", "Bob")] {
+        for p in [("u1", "周知远"), ("u2", "Ada"), ("u3", "Bob")] {
           let (id, name) = p
           sf::avatar_node(r, fn() { id }, fn() { name }, fn() { "" }, 32.0, loc="src/sfstorybook/stories.mbt:894:17-894:82@stillfail")
         }

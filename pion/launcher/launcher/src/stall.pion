@@ -16,8 +16,14 @@ fn stalled_exit(a : Child, status : Int) -> Bool {
   status == stall_exit && a.taken && !a.ending && !a.killed && a.engine.kind.starts_with("pion")
 }
 
+// Not ready by its deadline: a machine too busy more often than a broken release too, so counted with the stalls.
+fn slow_start(a : Child) -> Bool {
+  a.killed && a.ready == never && a.reason.starts_with("ready_timeout") && a.engine.kind.starts_with("pion")
+}
+
 // The step a station said it stood still on, as it ended (`node-crash.json`, which the next one takes away).
 fn stall_step(w : World, s : State, a : Child) -> String {
+  if slow_start(a) { return "starting" + (if a.start_phase != "" { " (" + a.start_phase + ")" } else { "" }) }
   let v = parse(read(w, s.c.run + "node-crash.json"))
   if str(v, "origin") == "actorWatch" && num(v, "pid") == a.id { shorten(str(v, "step"), 240) } else { "" }
 }
@@ -50,6 +56,13 @@ fn stall_wait(s : State) -> Int64 { doubled(s.times.stall_retry, s.stall_trips, 
 
 fn stall_record(v : json::JsonValue) -> Bool { str(v, "cause") == "stall" }
 
+// What a fallback for stalls says of itself, for the record written as what it fell back to crashes: the release's Pion
+// is still tried again at the same time.
+fn held_for_stalls(v : json::JsonValue) -> String {
+  if !stall_record(v) { return "" }
+  ",\"cause\":\"stall\",\"stalls\":" + num(v, "stalls").to_string() + ",\"step\":" + quote(str(v, "step")) + ",\"delayMs\":" + wide(v, "delayMs").to_string() + ",\"retryAtMs\":" + wide(v, "retryAtMs").to_string()
+}
+
 fn wide(v : json::JsonValue, k : String) -> Int64 { json::as_int(get(v, k)).unwrap_or(-1L) }
 
 // Whether what stalls fell back to was held long enough. A clock set back past the wait is due too, never later.
@@ -77,6 +90,7 @@ fn stall(w : World, s : State, a : Child, t : Int64, step : String) -> Bool {
   }
   let mut fields = "\"pid\":" + a.id.to_string() + ",\"version\":" + quote(a.version) + engine_field(a) + ",\"stalls\":" + kept.length().to_string()
   if a.ready <= t { fields = fields + ",\"uptimeMs\":" + (t - a.ready).to_string() }
+  if slow_start(a) { fields = fields + ",\"startMs\":" + (t - a.started).to_string() + ",\"reason\":" + quote(a.reason) }
   if step != "" { fields = fields + ",\"step\":" + quote(step) }
   event(w, s, "engine_stalled", fields)
   // (one on its way takes over by itself; the next stall counts on)

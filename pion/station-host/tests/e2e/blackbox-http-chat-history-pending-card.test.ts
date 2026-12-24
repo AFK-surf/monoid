@@ -117,7 +117,7 @@ test("blackbox HTTP: GET /threads/:id/entries projects pending options card & wo
     // 2. MCP chat_history strictly annotates pending card status (NOT "no longer pending") and supports `before` pagination.
     const histPending = await callHistory({ to: threadAddr, limit: 10 });
     assert.ok(histPending.includes("Deploy to staging?"), histPending);
-    assert.match(histPending, /Answer card: pending \(Ship it, Skip deploy\)/, `expected exact pending card annotation: ${histPending}`);
+    assert.match(histPending, /Answer card: pending; \{"type":"options","options":\[\{[^\n]*"label":"Ship it"[^\n]*"label":"Skip deploy"[^\n]*\]\}\]/, `expected exact pending card annotation: ${histPending}`);
     assert.doesNotMatch(histPending, /no longer pending/, `pending card must not be marked no longer pending: ${histPending}`);
     const histBefore = await callHistory({ to: threadAddr, before: "5.1", limit: 10 });
     assert.ok(histBefore.includes("Earlier prompt before card"), histBefore);
@@ -130,14 +130,14 @@ test("blackbox HTTP: GET /threads/:id/entries projects pending options card & wo
     ac.abort();
     await assert.rejects(p1, (err: any) => err?.name === "AbortError", "aborted concurrent chat_history call must reject with AbortError");
     const survivingRes = await p2;
-    assert.match(survivingRes, /Answer card: pending \(Ship it, Skip deploy\)/, survivingRes);
+    assert.match(survivingRes, /Answer card: pending; \{"type":"options","options":\[\{[^\n]*"label":"Ship it"[^\n]*"label":"Skip deploy"[^\n]*\]\}\]/, survivingRes);
 
     // 4. Person answering closes the card so chat_history strictly transitions from pending -> no longer pending.
     const reply = await ask(w1, "POST", `/threads/${tid}/messages`, { text: "Ship it" });
     assert.equal(reply.status, 200, reply.text);
     const histClosed = await callHistory({ to: threadAddr, limit: 10 });
     assert.ok(histClosed.includes("Ship it"), histClosed);
-    assert.match(histClosed, /Answer card: no longer pending \(Ship it, Skip deploy\)/, `answered card must be annotated no longer pending: ${histClosed}`);
+    assert.match(histClosed, /Answer card: no longer pending; \{"type":"options","options":\[\{[^\n]*"label":"Ship it"[^\n]*"label":"Skip deploy"[^\n]*\]\}\]/, `answered card must be annotated no longer pending: ${histClosed}`);
     assert.doesNotMatch(histClosed, /Answer card: pending\b/, `answered card must no longer say pending: ${histClosed}`);
 
     // 5. Cross-workspace w2 cannot read w1's thread entries (404).

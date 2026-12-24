@@ -1,0 +1,201 @@
+// A Codex turn that never really starts ends, with a reason a person can act on: an app-server that answers nothing to
+// one of the requests before a turn's first output, or that retries without end. The app-server is a function in memory
+// and the clock moves only as it is read, a second a read, so an hour of silence takes no time.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+let CNS_READS : Int = 3600
+
+struct CnsRun {
+  // each `Ended` told while the app-server still ran, not what letting go of it ends
+  ended : Array[(String, Option[String], TurnFailKind)]
+  result : Result[Unit, String]
+  methods : Array[String]
+  ready : Bool
+}
+
+fn cns_mailbox() -> host_runtime::Mailbox[Request] {
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(256)
+  match made { Ok(m) => m; Err(e) => panic(e) }
+}
+
+fn cns_frame(s : String) -> Bytes { (s + "\n").to_bytes() }
+
+// An app-server's words to `method` (request `id`), none where it stays silent.
+fn cns_said(method : String, id : String) -> String {
+  match method {
+    "initialize" => "{\"id\":" + id + ",\"result\":{}}"
+    "thread/start" | "thread/resume" => "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr\",\"path\":\"\"}}}"
+    "mcpServerStatus/list" => "{\"id\":" + id + ",\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}],\"nextCursor\":null}}"
+    "turn/start" => "{\"id\":" + id + ",\"result\":{\"turn\":{\"id\":\"t1\"}}}"
+    "turn/interrupt" | "thread/unsubscribe" => "{\"id\":" + id + ",\"result\":{}}"
+    _ => ""
+  }
+}
+
+// One turn (and `second`'s, sent once the first request is unanswered) on an app-server answering by `answer`
+// (method, id) and saying `each(n)` unasked at the n-th second after `turn/start` was answered, for an hour of its clock or until it ends.
+fn cns_run(answer : (String, String) -> String, each : (Int) -> String, resume~ : String = "", second~ : Bool = false) -> CnsRun {
+  let sessions = cns_mailbox()
+  let (t, _, _) = cx_make_turn("", "chat:a", "turn-a", resume, "{}", user_line("hi"), false, sessions)
+  let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  if second {
+    let (b, _, _) = cx_make_turn("", "chat:b", "turn-b", "", "{}", user_line("again"), false, sessions)
+    debug_assert(box.send(b), "the second chat's turn is queued")
+  }
+  let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4))
+  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
+  let out : Array[Bytes] = []
+  let methods : Array[String] = []
+  let ended : Array[(String, Option[String], TurnFailKind)] = []
+  let mut at_ms = 1000L
+  let mut reads = 0
+  let mut began = false
+  let mut heard = 0
+  let hear = fn() -> Unit {
+    for r in rdl_drain_requests(sessions) {
+      match r { Ended(_, turn, why, kind) => ended.push((turn, why, kind)); _ => () }
+    }
+  }
+  let io = AgentIo::{
+    write: fn(s : String) -> Result[Unit, String] {
+      for line in s.split("\n") {
+        let f = match base_codec::json_parse(line.to_string()) { Ok(j) => j; Err(_) => continue }
+        let method = field(f, "method")
+        if method == "" { continue }
+        methods.push(method)
+        if method == "turn/start" { began = true }
+        let said = answer(method, base_codec::json_stringify(prop(f, "id")))
+        if said != "" { out.push(cns_frame(said)) }
+      }
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput, String] {
+      hear()
+      reads = reads + 1
+      if ended.length() > 0 || reads > CNS_READS { host_runtime::cancel(account.stop); return Ok(Idle) }
+      if out.length() > 0 { return Ok(Out(out.remove(0))) }
+      at_ms = at_ms + 1000L
+      if began {
+        heard = heard + 1
+        let said = each(heard)
+        if said != "" { return Ok(Out(cns_frame(said))) }
+      }
+      Ok(Idle)
+    },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let result = codex_actor_loop_on(io, account, state, Some(t), CodexRun::none(), now_ms=fn() -> Int64 { at_ms }, now_us=fn() -> Int64 { at_ms * 1000L })
+  hear()
+  CnsRun::{ ended, result, methods, ready: state.ready }
+}
+
+fn cns_silent(_ : Int) -> String { "" }
+
+fn cns_all_but(quiet : String) -> (String, String) -> String {
+  fn(method : String, id : String) -> String { if method == quiet { "" } else { cns_said(method, id) } }
+}
+
+fn cns_ended(r : CnsRun, what : String) -> (Option[String], TurnFailKind) {
+  if r.ended.length() == 0 { panic(what + ": the turn still runs after an hour; asked " + r.methods.join(",")) }
+  (r.ended[0].1, r.ended[0].2)
+}
+
+test "never started: initialize unanswered lets go of the app-server" (w : World) {
+  station_sys::set_world(w)
+  let r = cns_run(cns_all_but("initialize"), cns_silent)
+  // (an error out of the loop is what ends its turns and has the next message start another app-server)
+  debug_assert(r.result.is_err(), "initialize unanswered for an hour: the app-server is still kept, ready=" + r.ready.to_string())
+}
+
+test "never started: initialize unanswered does not hold another chat's message" (w : World) {
+  station_sys::set_world(w)
+  let r = cns_run(cns_all_but("initialize"), cns_silent, second=true)
+  debug_assert(r.result.is_err(), "the second chat's message waits on the same unanswered initialize for an hour")
+}
+
+test "never started: thread/start unanswered ends the turn" (w : World) {
+  station_sys::set_world(w)
+  let (why, _) = cns_ended(cns_run(cns_all_but("thread/start"), cns_silent), "thread/start unanswered")
+  debug_assert(why.is_some(), "it says why")
+}
+
+test "never started: thread/resume unanswered ends the turn" (w : World) {
+  station_sys::set_world(w)
+  let _ = cns_ended(cns_run(cns_all_but("thread/resume"), cns_silent, resume="thr"), "thread/resume unanswered")
+}
+
+test "never started: mcpServerStatus/list unanswered ends the turn" (w : World) {
+  station_sys::set_world(w)
+  let _ = cns_ended(cns_run(cns_all_but("mcpServerStatus/list"), cns_silent, resume="thr"), "mcpServerStatus/list unanswered")
+}
+
+test "never started: turn/start unanswered ends the turn" (w : World) {
+  station_sys::set_world(w)
+  let _ = cns_ended(cns_run(cns_all_but("turn/start"), cns_silent), "turn/start unanswered")
+}
+
+test "never started: turn/start answered and then nothing at all ends the turn" (w : World) {
+  station_sys::set_world(w)
+  let _ = cns_ended(cns_run(cns_said, cns_silent), "nothing after turn/start")
+}
+
+fn cns_error(info : String, message : String) -> String {
+  "{\"method\":\"error\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"t1\",\"willRetry\":true,\"error\":{\"message\":\"" + message + "\",\"codexErrorInfo\":" + info + "}}}"
+}
+
+test "never started: no quota retried without end ends as a limit" (w : World) {
+  station_sys::set_world(w)
+  let each = fn(n : Int) -> String { if n % 10 == 0 { cns_error("\"usageLimitExceeded\"", "You've hit your usage limit.") } else { "" } }
+  let (_, kind) = cns_ended(cns_run(cns_said, each), "usage limit retried every 10 s")
+  debug_assert(kind is RateLimit, "told as a limit, so the account is switched")
+}
+
+test "never started: a connection retried without end ends as the network" (w : World) {
+  station_sys::set_world(w)
+  let each = fn(n : Int) -> String { if n % 10 == 0 { cns_error("{\"responseStreamDisconnected\":{\"httpStatusCode\":null}}", "stream disconnected before completion") } else { "" } }
+  let (_, kind) = cns_ended(cns_run(cns_said, each), "a lost connection retried every 10 s")
+  debug_assert(kind is Network, "told as the network")
+}
+
+test "never started: no quota said by turn/completed ends as a limit" (w : World) {
+  station_sys::set_world(w)
+  let each = fn(n : Int) -> String {
+    if n == 1 { "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr\",\"turn\":{\"id\":\"t1\",\"status\":\"failed\",\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}}" } else { "" }
+  }
+  let (_, kind) = cns_ended(cns_run(cns_said, each), "usage limit by turn/completed")
+  debug_assert(kind is RateLimit, "told as a limit")
+}
+
+test "never started: no quota refused at turn/start ends as a limit" (w : World) {
+  station_sys::set_world(w)
+  let answer = fn(method : String, id : String) -> String {
+    if method == "turn/start" { "{\"id\":" + id + ",\"error\":{\"code\":-32000,\"message\":\"You've hit your usage limit.\",\"data\":{\"codexErrorInfo\":\"usageLimitExceeded\"}}}" } else { cns_said(method, id) }
+  }
+  let (why, kind) = cns_ended(cns_run(answer, cns_silent), "usage limit at turn/start")
+  debug_assert(kind is RateLimit, "told as a limit, not: " + why.unwrap_or(""))
+}
+
+test "never started: thread/start refused says what Codex said" (w : World) {
+  station_sys::set_world(w)
+  let answer = fn(method : String, id : String) -> String {
+    if method == "thread/start" { "{\"id\":" + id + ",\"error\":{\"code\":-32000,\"message\":\"config profile broken\"}}" } else { cns_said(method, id) }
+  }
+  let (why, _) = cns_ended(cns_run(answer, cns_silent), "thread/start refused")
+  debug_assert(why.unwrap_or("").contains("config profile broken"), "its words are dropped: " + why.unwrap_or(""))
+}
+
+test "never started: a command that says nothing for an hour is left running" (w : World) {
+  station_sys::set_world(w)
+  let each = fn(n : Int) -> String {
+    if n == 1 { "{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"t1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"make\",\"status\":\"inProgress\"}}}" } else { "" }
+  }
+  let mut began = false
+  let r = cns_run(cns_said, fn(n : Int) -> String { let said = each(n); if said != "" { began = true }; said })
+  debug_assert(began, "the command was said to begin")
+  debug_assert(r.ended.length() == 0 && r.result.is_ok(), "a long command must not be ended")
+}

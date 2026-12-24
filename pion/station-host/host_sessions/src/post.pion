@@ -96,12 +96,13 @@ pub struct StateWriteRetryJob {
   unposted_text : Bool
 }
 
-fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World) -> Unit {
-  self.run_with_clock(fn() -> Int64 { clock_now_ms(w) })
+// (what it writes is stamped by the clock the actor writes the turns by, `hooks`'; its own deadline runs on the wall)
+fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World, hooks : Option[ActorHooks]) -> Unit {
+  self.run_with_clock(fn() -> Int64 { clock_now_ms(w) }, said_at=Some(fn() -> Int64 { hooks_wall_ms(w, hooks) }))
 }
 
 // (`on_busy`: tests, told of each attempt the store was busy for)
-fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }) -> Unit {
+fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }, said_at~ : Option[() -> Int64] = None) -> Unit {
   if host_runtime::cancelled(self.stop) {
     answer(self.rid, Err("station stopping"), self.done)
     return
@@ -143,7 +144,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       self.session,
       args,
       self.post,
-      now_fn(),
+      match said_at { Some(at) => at(); None => now_fn() },
       now_mono_ms=-1L,
       try_now=false,
       expected_turn=self.turn_id,
@@ -315,7 +316,7 @@ fn post_state_async(
         deadline_ms: 30000L,
         unposted_text: unposted_text,
       }
-      if waits.submit(Job::StateWriteRetry(job)) {
+      if waits.submit(Job::StateWriteRetry(job, owner.hooks)) {
         return None
       }
       Some(text_result("the station is busy; ask again shortly", true))
@@ -365,12 +366,7 @@ fn post_state_core(
   let why = field(args,match kind { "need_human" => "need"; "waiting" => "for"; _ => "done" })
   if kind != "" && why.trim() == "" { return Ok(text_result("give a reason for this state",true)) }
   let wait_seconds = if kind == "waiting" {
-    let watch = prop(args,"watch") is Bool(true)
-    match prop(args,"seconds") {
-      Num(n,_) if n > 0.0 && n <= 43200.0 => base_codec::json_int64(clamp_wait_seconds(n))
-      Null if watch => base_codec::json_int64(WATCH_WAIT_SECONDS)
-      _ => return Ok(text_result("give a wait in seconds",true))
-    }
+    match post_wait_seconds(args) { Ok(n) => base_codec::json_int64(n); Err(e) => return Ok(text_result(e,true)) }
   } else { prop(args,"seconds") }
   let about = match prop(args,"about") {
     Null => None
@@ -406,9 +402,7 @@ fn post_state_core(
         if kind != "" && turn.is_none() {
           return Err(reject(if expected_turn != "" { "the turn ended while checking the question" } else { "no active turn" }))
         }
-        if kind=="waiting" && prop(args,"watch") is Bool(true) {
-          if !station_store::has_session_active_watch(t,key)? { return Err(reject("start a watch job before waiting with watch: true")) }
-        }
+        match post_wait_refusal(t,key,args)? { Some(e) => return Err(reject(e)); None => () }
         let mut thread = base_codec::json_null()
         let mut number = base_codec::json_null()
         let mut stamp = base_codec::json_null()
@@ -433,6 +427,7 @@ fn post_state_core(
           let num = match tid { Num(d,repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => return Err(reject("invalid thread id")) }
           let withdraw = field(args,"withdraw")
           if withdraw != "" {
+            match vault_card_withdraw_refusal(t,tid,withdraw)? { Some(e) => return Err(reject(e)); None => () }
             let changed = t.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)], tid)?
             if changed == 0 { return Err(reject("no open card at that message")) }
             // (the closed card told to the thread's devices as committed: store.ts `closeCard`)
@@ -440,7 +435,7 @@ fn post_state_core(
             return Ok("Card withdrawn.")
           }
           // (a card goes with the words that ask it: conversations.ts)
-          if text.trim() == "" { return Err(reject(if prop(args,"card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" })) }
+          match post_text_refusal(args) { Some(e) => return Err(reject(e)); None => () }
           let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
           let card = match prop(args,"card") {
             Null => None
@@ -449,6 +444,7 @@ fn post_state_core(
               Err(e) => return Err(reject(e))
             }
           }
+          match runner_assignee_refusal(t,owner_data,Some(tid),prop(args,"card"))? { Some(e) => return Err(reject(e)); None => () }
           let ws_dir = text_column(th, "workspace")
           let (final_text, final_paths) = match pre_staged {
             Some(ps) => (ps.text, [])

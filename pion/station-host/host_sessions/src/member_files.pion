@@ -5,6 +5,7 @@ import "host_mesh"
 import "host_native"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "http"
 import "sql_db"
 import "station_sys"
@@ -413,8 +414,14 @@ fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
   self.ask.answer_headers(status, hdrs, body)
 }
 
+// An upload refused by a catalog key (api/routes/hub.ts `saidRefusal`), in the words of whoever sent it.
+fn upload_worded(data : String, ask : host_mesh::MemberAsk, r : host_http::Reply) -> host_http::Reply {
+  if r.status == 200 || !r.body.starts_with("station.") { return r }
+  host_http::Reply::{ status: r.status, body: host_upkeep::words_at(data).in_lang(ask_lang(ask)).tr(r.body, []) }
+}
+
 fn MemberUpload::run(self : MemberUpload) -> Unit {
-  let r = save_upload(self.data, self.name, self.ask.body, host_shim::wall_ms())
+  let r = upload_worded(self.data, self.ask, save_upload(self.data, self.name, self.ask.body, host_shim::wall_ms()))
   if r.status == 200 {
     self.ask.answer(200, "application/json", r.body)
   } else {
@@ -424,7 +431,7 @@ fn MemberUpload::run(self : MemberUpload) -> Unit {
 }
 
 fn MemberUploadPart::run(self : MemberUploadPart) -> Unit {
-  let r = self.book.save_part(self.data, self.q, self.ask.body, host_shim::wall_ms())
+  let r = upload_worded(self.data, self.ask, self.book.save_part(self.data, self.q, self.ask.body, host_shim::wall_ms()))
   if r.status == 200 {
     self.ask.answer(200, "application/json", r.body)
   } else {

@@ -4,10 +4,10 @@ import "host_runtime"
 import "host_upkeep"
 import "station_sys"
 
-pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle, drop_folder : String = "") -> base_codec::Json {
+pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle, words : host_upkeep::Words, drop_folder : String = "") -> base_codec::Json {
   // (read for a person, at once: the first devices of a tracking that begins now come with the list's change)
   if let Some(android) = self.android_screens { android.asked() }
-  self.screen_listing([], drop_folder=drop_folder)
+  self.screen_listing(words,[], drop_folder=drop_folder)
 }
 
 fn screen_with_drop(item : base_codec::Json, folder : String, reveal : Bool) -> base_codec::Json {
@@ -23,42 +23,11 @@ fn screen_with_drop(item : base_codec::Json, folder : String, reveal : Bool) -> 
   }
 }
 
-pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = [], drop_folder : String = "") -> base_codec::Json {
+pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, words : host_upkeep::Words, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = [], drop_folder : String = "") -> base_codec::Json {
   let desktop_clip = if self.desktop_clipboard { ["text","png"] } else { [] }
   let desktop_reveal = station_sys::os_name() == "darwin" || station_sys::os_name() == "win32"
   let base_desktop = self.screen_views.screen("desktop","desktop",station_sys::hostname(),clipboard=desktop_clip,drop_folder=drop_folder,drop_reveal=desktop_reveal)
-  let desktop_item = if station_sys::os_name() == "linux" {
-    let (asking, failed, pw, ph) = linux_portal_desktop_state(self.data_dir)
-    if asking || failed || (pw > 0 && ph > 0) {
-      match base_desktop {
-        Obj(fields) => {
-          let out : Array[(String, base_codec::Json)] = []
-          for pair in fields { out.push(pair) }
-          if pw > 0 && ph > 0 {
-            out.push(("width", base_codec::json_int(pw)))
-            out.push(("height", base_codec::json_int(ph)))
-          }
-          if asking {
-            out.push(("access", base_codec::json_obj([
-              ("capture", base_codec::json_bool(false)),
-              ("control", base_codec::json_bool(false)),
-              ("reason", base_codec::json_str("linuxPortalConsent")),
-              ("asking", base_codec::json_bool(true)),
-            ])))
-          } else if failed {
-            out.push(("access", base_codec::json_obj([
-              ("capture", base_codec::json_bool(false)),
-              ("control", base_codec::json_bool(false)),
-              ("reason", base_codec::json_str("linuxPortalUnavailable")),
-            ])))
-          }
-          base_codec::json_obj(out)
-        }
-        _ => base_desktop
-      }
-    } else { base_desktop }
-  } else { base_desktop }
-  let screens = [desktop_item]
+  let screens = [self.desktop_screen(words,base_desktop)]
   for screen in self.user_screens.listed(self.screen_views) { screens.push(screen_with_drop(screen,drop_folder,false)) }
   for screen in agents { screens.push(screen_with_drop(screen.shape(self.screen_views),drop_folder,false)) }
   for screen in simulators { screens.push(screen_with_drop(screen.shape(self.screen_views),drop_folder,false)) }
@@ -77,7 +46,7 @@ fn screen_admin_error(status : Int, error : String) -> host_http::Reply {
 
 pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_upkeep::Words, method : String, path : String, read_only : Bool, by : String, agent_screen : String = "") -> Option[host_http::Reply] {
   if method == "GET" && path == "/screens" {
-    return Some(host_http::Reply::{status:200,body:base_codec::json_stringify(self.desktop_screens())})
+    return Some(host_http::Reply::{status:200,body:base_codec::json_stringify(self.desktop_screens(words))})
   }
   if !path.starts_with("/screens/") { return None }
   let bits = path.split("/")

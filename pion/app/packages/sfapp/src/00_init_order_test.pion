@@ -1332,23 +1332,10 @@ let still_anims : Array[String] = ["composer/hint", "layout composer/box", "chat
 
 // origin: switches_known_wbtest.mbt:8:1:41:60
 let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([
-  // (大屏's sidebar's 筛选会话 to 我参与的: the menu gone, the pointer left still over the list's first row comes to rest
-  // there as the lists' slide ends, and the row says its time once its whole row (chatRow) is answered)
-  ("大屏 home-bars: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 home-jobs: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 home-news: opener 「筛选会话：全部」 › 「我参与的」", 2),
+  // (大屏's sidebar's 筛选会话 to 我参与的: its rows go with what else these screens still count, mended apart)
   ("大屏 home-sheet: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 home-station-updates-app: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 home-station-updates: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 home: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 newchat-files: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 newchat-lend: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 newchat-profiles: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 newchat-reading: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 newchat: opener 「筛选会话：全部」 › 「我参与的」", 2),
   ("大屏 search-jobs: opener 「筛选会话：全部」 › 「我参与的」", 2),
   ("大屏 search-results: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 search: opener 「筛选会话：全部」 › 「我参与的」", 2),
   // (小屏 webdemo's 筛选会话 to 我参与的: the menu gone, the pointer left still where its choice was comes to rest over
   // Home's search key beside the filter, which lights as pointed at)
   ("小屏 webdemo: opener 「筛选会话：全部」 › 「我参与的」", 2),

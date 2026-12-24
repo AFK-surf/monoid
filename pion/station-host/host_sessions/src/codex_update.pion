@@ -103,7 +103,7 @@ fn codex_updates_taken(
 }
 
 fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, why : String, code : base_codec::Json, now_ms : Int64) -> Unit {
-  match wt.run.pending { Some(p) => fail_input(owner, wt.key, p.newest); None => () }
+  fail_unread(w_opt, db, owner, wt.key, wt.run)
   let word = "station.notice.codexUpdateFailed"
   let text = "⚠️ " + failover_words(w_opt, owner.data).tr(word, [("why", why)])
   let coded = station_ops::notice_code(word, args=[("why", if code is Obj(_) { code } else { base_codec::json_str(why) })], failed=true)

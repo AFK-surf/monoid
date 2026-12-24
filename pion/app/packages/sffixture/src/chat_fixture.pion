@@ -3126,7 +3126,7 @@ pub fn fixture_link_card(name : String, params : collections::OrderedMap[String,
     } else {
       "still.fail"
     }
-    return Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("cwd", codec::Json::String(cwd)), ("line", codec::Json::String(if tid == "term-1" { "左子健 正在输入 · " + cwd } else { "运行中 · " + cwd })), ("link", codec::Json::String("/w/ws1/s/st1/terminal/" + tid)), ("gone", (if (tid == "term-gone") { codec::Json::True } else { codec::Json::False })), ("ended", (if (tid == "term-ended") { codec::Json::True } else { codec::Json::False }))])))
+    return Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("cwd", codec::Json::String(cwd)), ("line", codec::Json::String(if tid == "term-1" { "周知远 正在输入 · " + cwd } else { "运行中 · " + cwd })), ("link", codec::Json::String("/w/ws1/s/st1/terminal/" + tid)), ("gone", (if (tid == "term-gone") { codec::Json::True } else { codec::Json::False })), ("ended", (if (tid == "term-ended") { codec::Json::True } else { codec::Json::False }))])))
   }
   let screen = match params.get("screen") {
     Some(codec::Json::String(s)) => s

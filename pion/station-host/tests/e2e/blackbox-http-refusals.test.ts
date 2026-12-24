@@ -311,7 +311,7 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     same(await s.ask(s.member, "PUT", "/diagnostics/settings", { logs: false }), row("diagnostics.managersOnly"));
     // S3: a part of a file gone before its open is 404 here, as a file is (S2).
     same(await s.ask(s.member, "GET", `/sessions/${encKey}/parts?name=gone.txt`), row("parts.vanished"));
-    // S47: a 33rd pinned folder (the limit Node has; Pion's own words and member order).
+    // S47: a 33rd pinned folder (the limit and the words Node has; Pion's own member order).
     same(await s.ask(s.owner, "PUT", "/drive/roots", { roots: Array.from({ length: 33 }, (_, i) => join(s.a.data, `root${i}`)) }), row("drive.tooManyRoots"));
     // (a list of 32 is no refusal of the limit)
     const most = await s.ask(s.owner, "PUT", "/drive/roots", { roots: Array.from({ length: 32 }, (_, i) => join(s.a.data, `root${i}`)) });

@@ -25,11 +25,13 @@ struct CodexHolds {
   threads : Mutex[Array[String]]
   left : AtomicInt
   others : Mutex[Map[String, CodexLetGo]]
+  // Those of `threads` whose last turn was not heard to end (codex_patience.pion): never let go of while it runs.
+  strays : Mutex[Array[String]]
 }
 
 enum CodexLetGo { Asked; Sent; Gone }
 
-fn CodexHolds::new() -> CodexHolds { CodexHolds::{ said: AtomicInt::new(0), threads: Mutex::new([]), left: AtomicInt::new(0), others: Mutex::new(Map::new()) } }
+fn CodexHolds::new() -> CodexHolds { CodexHolds::{ said: AtomicInt::new(0), threads: Mutex::new([]), left: AtomicInt::new(0), others: Mutex::new(Map::new()), strays: Mutex::new([]) } }
 
 // Its process gone, nothing is held.
 fn CodexHolds::gone(self : CodexHolds) -> Unit {
@@ -47,7 +49,11 @@ fn CodexHolds::others_at(self : CodexHolds) -> Array[(String, CodexLetGo)] {
   out
 }
 
-fn CodexHolds::say(self : CodexHolds, threads : Array[String]) -> Unit {
+fn CodexHolds::say(self : CodexHolds, threads : Array[String], strays~ : Array[String] = []) -> Unit {
+  self.strays.with_lock(fn(kept) {
+    kept.clear()
+    for t in strays { kept.push(t) }
+  })
   self.threads.with_lock(fn(kept) {
     kept.clear()
     for t in threads { kept.push(t) }
@@ -80,6 +86,13 @@ fn AccountRunner::held_before(self : AccountRunner, thread : String) -> Bool {
   held
 }
 
+fn AccountRunner::strayed_before(self : AccountRunner, thread : String) -> Bool {
+  if thread == "" { return false }
+  let mut strayed = false
+  self.before.with_lock(fn(xs) { for h in xs { h.strays.with_lock(fn(kept) { for t in kept { if t == thread { strayed = true } } }) } })
+  strayed
+}
+
 fn AccountRunner::follows(self : AccountRunner, other : AccountRunner) -> Unit {
   let holds = other.holds
   self.before.with_lock(fn(xs) { xs.push(holds) })
@@ -105,6 +118,13 @@ fn codex_let_go(write : (String) -> Result[Unit,String], state : CodexState, acc
     let _ = state.loaded.remove(key)
     release(tid)?
   }
+  for tid in state.waits.left.keys() {
+    let mut on = state.waits.strays.contains(tid)
+    for key in state.turns.keys() { if state.turns[key].thread_id == tid { on = true } }
+    if on { continue }
+    let _ = state.waits.left.remove(tid)
+    release(tid)?
+  }
   for other in account.holds.others_at() {
     let (tid, at) = other
     let mut on = false
@@ -123,13 +143,24 @@ fn codex_let_go(write : (String) -> Result[Unit,String], state : CodexState, acc
   let held : Array[String] = []
   for id in state.pending.keys() { match state.pending[id] { Let(tid) => held.push(tid); _ => () } }
   for key in state.turns.keys() { held.push(state.turns[key].thread_id) }
-  account.holds.say(held)
+  let strays = state.waits.strays.keys()
+  for tid in strays { held.push(tid) }
+  account.holds.say(held, strays~)
   Ok(())
+}
+
+// A turn whose thread's last turn was not heard to end goes on in a new one; a compaction has nothing to compact there.
+fn codex_open_strayed(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+  if turn.request.input.compact { codex_finish(state, turn, Some(CODEX_THREAD_LEFT)); return Ok(()) }
+  turn.wait.strayed = true
+  turn.fresh = true
+  codex_open(write, state, turn)
 }
 
 // A turn's thread resumed now, or once the app-server before let go of it (`held`).
 fn codex_open_when_free(write : (String) -> Result[Unit,String], state : CodexState, account : AccountRunner, held : Map[String, CodexHeldTurn], turn : ThreadTurn, now_us : Int64) -> Result[Unit,String] {
   if turn.fresh || !account.held_before(turn.thread_id) { return codex_open(write, state, turn) }
+  if account.strayed_before(turn.thread_id) { return codex_open_strayed(write, state, turn) }
   held.set(turn.request.input.key, CodexHeldTurn::{ turn: turn, until: now_us + CODEX_LET_GO_MS * 1000L })
   Ok(())
 }
@@ -137,12 +168,19 @@ fn codex_open_when_free(write : (String) -> Result[Unit,String], state : CodexSt
 fn codex_open_held(write : (String) -> Result[Unit,String], state : CodexState, account : AccountRunner, held : Map[String, CodexHeldTurn], now_us : Int64) -> Result[Unit,String] {
   for key in held.keys() {
     let h = held[key]
-    if host_runtime::cancelled(h.turn.request.stop) {
+    // (ended meanwhile, or another given since: nothing is opened for it)
+    let waits = match state.turns.get(key) { Some(t) => t.request.input.turn == h.turn.request.input.turn; None => false }
+    if !waits {
+      let _ = held.remove(key)
+    } else if host_runtime::cancelled(h.turn.request.stop) {
       let _ = held.remove(key)
       codex_finish(state, h.turn, Some("agent stopped"))
     } else if !account.held_before(h.turn.thread_id) {
       let _ = held.remove(key)
       codex_open(write, state, h.turn)?
+    } else if account.strayed_before(h.turn.thread_id) {
+      let _ = held.remove(key)
+      codex_open_strayed(write, state, h.turn)?
     } else if now_us >= h.until {
       let _ = held.remove(key)
       codex_finish(state, h.turn, Some(CODEX_NOT_LET_GO))

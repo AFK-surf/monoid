@@ -337,6 +337,15 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
   self.drained.close()
 }
 
+// The request to retire a target's old generations noted done: one statement, whole or not at all, its wait for another
+// writer ended by the stop. Not noted, the next sync finds the request still there and none left to retire.
+fn s3_retired_old_gens(real : String, ws : String, target_id : String, at : Int64, store : Option[CloudStoreStop]) -> Unit {
+  let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return }
+  let told = match store { Some(s) => db.stop_on(gc_stop_word_at(s.word)); None => true }
+  if told { let _ = station_store::clear_retire_old_gens(db, ws, target_id, at) }
+  db.close()
+}
+
 fn S3Backup::sync(
   self : S3Backup, w : Option[World], real : String, exports : host_runtime::BoundedChan[ExportAsk], stop : host_runtime::CancelToken,
   head : station_replica::Head, target : station_replica::NormalizedS3Target, state : S3Keeping,
@@ -480,12 +489,9 @@ fn S3Backup::sync(
         if g != head.gen { has_other_gen = true; break }
       }
       if !has_other_gen {
-        match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) {
-          Ok(db) => {
-            let _ = station_store::clear_retire_old_gens(db, head.workspace, target.id, retire_wm)
-            db.close()
-          }
-          Err(_) => ()
+        match w {
+          Some(ww) => with_store_stop(ww, stop, fn(store) { s3_retired_old_gens(real, head.workspace, target.id, retire_wm, Some(store)) })
+          None => s3_retired_old_gens(real, head.workspace, target.id, retire_wm, None)
         }
       }
     }
