@@ -394,7 +394,7 @@ fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerReque
   }
 }
 
-enum Step { Connect; Open; Path; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
+enum Step { Connect; Open; Path; Write; WriteBody; Finish; Read; Shares; AcceptStream; Handle; Reply; ReplyBody; End }
 
 // Bytes read on a stream: the head line, then what follows it.
 struct Frame {
@@ -702,7 +702,7 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
           Err(why) => self.bind_failed(why,now)
           Ok(_) => {
             self.bind_anew(secs)
-            net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing()))
+            net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing(),dht=self.effective_dht(env.dht)))
             net.bind_asked=now
           }
         }

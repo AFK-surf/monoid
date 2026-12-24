@@ -319,7 +319,7 @@ fn PeerPutForwardPool::start(
     None => {
       for _ in 0..<self.workers {
         let pool = self
-        spawn(s, fn() -> Unit { pool.run_worker(false, idle_exit_ms) })
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("put_fwd", fn() -> Unit { pool.run_worker(false, idle_exit_ms) }) })
       }
     }
   }

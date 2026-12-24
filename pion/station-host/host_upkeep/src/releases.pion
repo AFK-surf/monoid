@@ -259,7 +259,6 @@ fn launch_back_windows_with(
   if !fs_mkdir_p(w, dir) { return Err("cannot create station run directory") }
   let current = "0.1." + plan.current.to_string()
   let held = hold_auto(w, data, current)?
-  for name in ["update.exit", "update.step"] { let _ = fs_remove(w, nodepath::join(sep, [dir, name])) }
   if !start_windows_installer(w, data, plan.app, plan.script, rollback_env(data, plan, archive), Some(current), clock_now_ms(w), runner=runner, boot_id=boot_id) {
     if held { undo_hold(w, data, current)? }
     return Err("could not start the bundled installer")
@@ -277,16 +276,18 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   opts.env_unset.push("STILLFAIL_RELEASE_BUILD")
   if host_runtime::cancelled(token) { return Err("rollback cancelled") }
   let current = "0.1." + plan.current.to_string()
-  let started = upkeep_routes_wire::UpdateStarted::{at:clock_now_ms(w),from:current}.to_json()
+  let at = clock_now_ms(w)
+  let started = upkeep_routes_wire::UpdateStarted::{at:at,from:current,run:at.to_string()}.to_json()
+  opts.env_set.set("STILLFAIL_UPDATE_RUN", at.to_string())
   let held = hold_auto(w,data,current)?
   // The background supervisor owns fd 9 through the last status write.
   // Close it for the installer, which can spawn the next long-lived station.
   let shell = "set -eu\numask 077\nexec 9>\"$2/update.lock\"\nif command -v flock >/dev/null 2>&1; then flock -n 9 || exit 75; else perl -MFcntl=:flock -e 'my $f; open($f, q(>&=), 9) && flock($f, LOCK_EX|LOCK_NB) or exit 75'; fi\n" +
   "test ! -e \"$3/OVERRIDE\" && test \"$(cat \"$3/BUILD\")\" = \"$4\" || exit 76\n" +
   "cp -- \"$1\" \"$2/install.sh.writing\" && mv -f -- \"$2/install.sh.writing\" \"$2/install.sh\"\n" +
-  "rm -f -- \"$2/update.exit\" \"$2/update.step\"\nprintf '%s' \"$5\" > \"$2/update.started.writing\" && mv -- \"$2/update.started.writing\" \"$2/update.started\"\n" +
-  "( set +e; sh \"$2/install.sh\" 9>&-; rc=$?; printf '%s\\n' \"$rc\" > \"$2/update.exit.writing\" && mv -- \"$2/update.exit.writing\" \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
-  let child = match proc::child_spawn(w,["/bin/sh","-c",shell,"sh",plan.script,dir,plan.app,plan.current.to_string(),started],opts) {
+  "printf '%s' \"$5\" > \"$2/update.started.writing\" && mv -- \"$2/update.started.writing\" \"$2/update.started\"\nrm -f -- \"$2/update.exit\" \"$2/update.step\"\n" + installer_leftovers_shell() +
+  "( set +e; sh \"$2/install.sh\" 9>&-; s=$?; " + installer_end_shell("$6") + " ) > \"$2/update.log\" 2>&1 < /dev/null &"
+  let child = match proc::child_spawn(w,["/bin/sh","-c",shell,"sh",plan.script,dir,plan.app,plan.current.to_string(),started,at.to_string()],opts) {
     Ok(child) => child
     Err(e) => { if held { undo_hold(w,data,current)? }; return Err(e.to_string()) }
   }

@@ -162,8 +162,8 @@ fn mib_rounded(bytes : Int64) -> String {
 }
 
 /// linux-cgroup.ts killedNote: at the job's own ceiling, or (`total`) at all the jobs' together.
-pub fn job_killed_note(limits : JobMemoryLimits, total : Option[Int64] = None) -> String {
-  let own = "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
+pub fn job_killed_note(limits : JobMemoryLimits, total : Option[Int64] = None, said_as : String = "still.fail") -> String {
+  let own = "[" + said_as + "] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib_rounded(limits.max) + " MiB"
   match total {
     Some(t) => own + " or at all jobs' together of " + mib_rounded(t) + " MiB"
     None => own
@@ -242,10 +242,10 @@ pub fn job_fence_for(fence : JobFence, own : JobResourceLimits) -> JobFence {
 
 /// A lasting job's shell arguments (`lasting_job_args`) under `fence` where there is one, its marker beside its exit
 /// file (jobs.ts `scopeFile`).
-pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
+pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String, windows : Bool = false, said_as : String = "still.fail") -> Array[String] {
   let base = lasting_job_args(command, exit_path, log_path, windows)
   match fence {
-    Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total))
+    Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total, said_as=said_as))
     None => base
   }
 }
@@ -885,6 +885,10 @@ test "a job's own fence stays within the station's" {
   let args = lasting_job_args_under(Some(own), "make", "/jobs/exit/j1", "/l")
   if args[8] != job_killed_note(own.limits, total=Some(gib * 14L)) || !args.contains("MemoryMax=4294967296") {
     panic("the job's shell under its own fence")
+  }
+  let named = lasting_job_args_under(Some(own), "make", "/jobs/exit/j1", "/l", said_as="monoid")
+  if !named[8].starts_with("[monoid] killed (SIGKILL)") {
+    panic("the note under the product's name: " + named[8])
   }
 }
 

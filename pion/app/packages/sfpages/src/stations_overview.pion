@@ -2223,7 +2223,7 @@ fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBo
         sf::action_box_node(slot, fn() { m().name + " " + so_board_work(m()) + " " + so_board_said(m()) }, fn(_) { open(signals::untracked(m).address) }, fn(row) {
           row.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
           sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
-          sf::hover_ground_node(row)
+          sf::hover_ground_node(row, lit=Some(fn() { sf::lit_in_node(row) }))
           if wide {
             so_board_line(row)
             so_board_name_node(row, m, rig, tips)

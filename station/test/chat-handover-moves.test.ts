@@ -1452,3 +1452,76 @@ test("handed_over.vault_owners preserves moved chat vault needs after source vau
   assert.equal(back.failed, null);
   assert.equal(a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key), undefined, "handed_over cleared on return");
 });
+
+test("Store.goneTo refuses overwriting an existing handed_over row for a different station while staying idempotent for the same station", async () => {
+  const w = world();
+  const a = w.get(A);
+  const { key } = await stillfailChat(a);
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Same-station recovery replay remains idempotent.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Different target station must throw instead of overwriting B.
+  assert.throws(() => a.rig.store.goneTo([key], "station-c", { [key]: { thread: 1, there: 20 } }), /already handed over/);
+  assert.equal(a.rig.store.handedTo(key)?.station, B, "original target B preserved");
+});
+
+test("restart on source A while a moved chat is returning from B (ws=coming:) skips stale goneTo without rejecting start()", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  const other = await stillfailChat(a);
+  // 1. Move chat A -> B so A has an outgoing `done` record.
+  await a.moves.handover.handOver(key, B);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  assert.equal(a.moves.handover.outs().find((o) => o.keys.includes(key))?.step, "done");
+
+  // 2. Move chat B -> A, failing handover.show so B's rows arrive on A (ws="coming:...") before it is shown.
+  let holdShow = true;
+  w.tamper((to, r) => {
+    if (to === A && r.method === "handover.show" && holdShow) throw new Error("station unreachable");
+    return r;
+  });
+  await b.moves.handover.handOver(key, A);
+  await w.quiet();
+  assert.ok(a.rig.store.sessionWs(key)?.startsWith("coming:"), `expected coming: ws on A, got ${a.rig.store.sessionWs(key)}`);
+
+  // 3. Restart A before handover.show completes: start() must NOT throw and must preserve coming: ws.
+  await a.moves.close();
+  const next = nextProcess(a, Promise.resolve());
+  await next.started;
+  a.moves = next.next;
+  assert.ok(a.rig.store.sessionWs(key)?.startsWith("coming:"), "restart preserved returning chat's coming: ws");
+
+  // Unblock show and confirm both returning chat and other moves continue working cleanly.
+  holdShow = false;
+  b.moves.handover.reached(A);
+  await w.quiet();
+  assert.equal(a.rig.store.handedTo(key), null, "chat finished returning to A");
+  assert.equal(a.rig.store.liveOf([key]).length, 1, "returning chat is live on A");
+  const movedOther = await a.moves.scheduler.move(WS, B, { module: "chats", item: other.key });
+  await w.quiet();
+  assert.equal(movedOther.failed, null, `other move after restart succeeded: ${JSON.stringify(movedOther.failed)}`);
+  assert.equal(a.rig.store.handedTo(other.key)?.station, B);
+});
+
+test("conflict detected before decided() fails the handover cleanly and drops the target copy without overwriting handed_over", async () => {
+  const w = world([A, B, C]);
+  const a = w.get(A);
+  const c = w.get(C);
+  const { key } = await stillfailChat(a);
+  // Simulate another move committing handed_over -> B right before A -> C decides.
+  a.onFail = (step) => {
+    if (step === "decide") a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  };
+  await assert.rejects(a.moves.handover.handOver(key, C), /没有迁到|stayed|not moved|already handed over/i);
+  a.onFail = null;
+  await w.quiet();
+  const recToC = a.moves.handover.outs().find((o) => o.to === C && o.keys.includes(key));
+  assert.equal(recToC?.step, "failed", `handover to C must be marked failed, got ${recToC?.step}`);
+  assert.equal(a.rig.store.handedTo(key)?.station, B, "handed_over must remain B");
+  assert.equal(c.rig.store.getSession(key), null, "target copy on C must be dropped");
+});

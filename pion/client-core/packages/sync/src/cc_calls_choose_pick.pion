@@ -33,7 +33,7 @@ fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
 /// `set` (`pick.set`): picks in a control's panel. `open` starts from what it runs on now again (`open: false`
 /// discards the unsaved draft); `clear` starts over too; `otherStations` lists the models still to borrow;
 /// `showUnrunnable` lists those none of whose runtimes the station has installed; `elsewhere`: the station to go to for
-/// the model picked, one of its `borrow.at`, how hard it thinks kept.
+/// the model picked, one of its `borrow.at` or `stay.at` (this one: it stays), how hard it thinks kept.
 fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let o = match present::choose_of(of_name, self.lang) {
     Ok(x) => x
@@ -42,7 +42,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   let key = choose_pick_key(station, of_name)
   let runtime_only = cj_string(params, "runtime").is_some() && !ch_given(params, "model")
   let clear = present::cj_true(params, "clear")
-  if ch_given(params, "model") || ch_given(params, "open") || clear { self.choose.elsewhere.remove(key) }
+  if ch_given(params, "model") || ch_given(params, "open") || clear || runtime_only { self.choose.elsewhere.remove(key) }
   if ch_given(params, "model") || clear {
     self.choose_borrow_let_go(station, of_name)
   } else if present::cj_false(params, "open") {
@@ -70,6 +70,8 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
     if clear { self.choose.other_stations.remove(key) } else { self.choose.other_stations.set(key, false) }
     self.choose.show_unrunnable.remove(key)
   } else if present::cj_false(params, "open") {
+    // (closed: what other stations have is not read for it any more)
+    self.choose.other_stations.remove(key)
     if self.choose.saving.get(key).unwrap_or(0) == 0 {
       self.choose.drafts.remove(key)
       self.choose.drop_after_save.remove(key)
@@ -124,13 +126,16 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   match cj_string(params, "elsewhere") {
     Some(at) => {
-      self.choose.elsewhere.set(key, at)
-      // (what else it was set to run with is the other station's account's)
-      if self.choose.drafts.get(key) is Some(d0) {
-        let mut d = d0
-        for f in ["runtime", "fast", "speed", "tui", "context"] { d = present::cj_without(d, f) }
-        self.choose.drafts.set(key, d)
+      // (chosen for the model shown as it runs, which is then the one picked, whatever led to it)
+      let mut d = self.choose.drafts.get(key).unwrap_or(base_codec::json_obj([]))
+      let shown = match self.choose_pick_now(station, of_name, full=false) { Ok(v) => present::cj_at(v, "draft"); Err(_) => base_codec::Json::Null }
+      for f in ["model", "runtime"] {
+        if present::cj_text(shown, f) is Some(x) { d = present::cj_with(d, f, base_codec::json_str(x)) }
       }
+      // (what else it was set to run with is the other station's account's)
+      for f in ["fast", "speed", "tui", "context"] { d = present::cj_without(d, f) }
+      self.choose.drafts.set(key, d)
+      if at == station { self.choose.elsewhere.remove(key) } else { self.choose.elsewhere.set(key, at) }
     }
     None => ()
   }

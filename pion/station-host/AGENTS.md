@@ -1,10 +1,10 @@
 # Station host
 
-Each subsystem owns its typed mailbox, OS thread and mutable state. The main package starts the actors in a scope,
-closes their inputs and joins them before releasing shared resources. Keep packages and files small (600–800 lines a
-file at most). Pass cancellation through blocking operations.
+Each subsystem owns its typed mailbox, OS thread and mutable state. The main package starts the actors in a scope
+(`owners`: name each thread, `host_mesh::owner_thread`), closes their inputs and joins them before releasing
+shared resources. Keep files small (600–800 lines at most). Pass cancellation through blocking operations.
 
-Build on the standard network poller and write queue. Bounded buffering, read deadlines and write half-close are
+Use the standard network poller and write queue. Bounded buffering, read deadlines and write half-close are
 host_runtime's; HTTP wire parsing and event replay host_http's. Business packages register typed routes and call
 station libraries in process. No role-number tables, Port/Effect/Whole/Daemon wrappers or sessions subprocess protocol.
 

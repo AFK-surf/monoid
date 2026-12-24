@@ -26,10 +26,10 @@ fn TvRemoteLink::key(self : TvRemoteLink, wake : Int, code : Int, direction : In
   self.send(wake,tv_envelope(10,packet))
 }
 
-fn tv_configure() -> protobuf::WireWriter {
+fn tv_configure(name : String) -> protobuf::WireWriter {
   let info = protobuf::WireWriter::new()
-  info.write_string_field(1,"still.fail")
-  info.write_string_field(2,"still.fail")
+  info.write_string_field(1,name)
+  info.write_string_field(2,name)
   info.write_int32_field(3,1)
   info.write_string_field(4,"1")
   info.write_string_field(5,"fail.still.remote")
@@ -67,7 +67,7 @@ fn AndroidRemoteState::receive(self : AndroidRemoteState, link : TvRemoteLink, w
 fn tv_ready(link : TvRemoteLink, wake : Int) -> Result[AndroidRemoteState,station_devices::AndroidTvError] {
   let state = AndroidRemoteState::{model:"",vendor:"",powered:None,volume:None,field:0}
   state.receive(link,wake,link.recv(wake,3000)?)?
-  link.send(wake,tv_configure())?
+  link.send(wake,tv_configure(link.name))?
   for _ in 0..<6 {
     let packet = link.recv(wake,3000)?
     state.receive(link,wake,packet)?
@@ -204,13 +204,13 @@ fn AndroidRemoteState::set_volume(self : AndroidRemoteState, link : TvRemoteLink
   Ok(base_codec::json_obj(fields))
 }
 
-fn android_remote_control(w : World, stop : host_runtime::CancelToken, credential : base_codec::Json, target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json,station_devices::AndroidTvError] {
+fn android_remote_control(w : World, stop : host_runtime::CancelToken, name : String, credential : base_codec::Json, target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json,station_devices::AndroidTvError] {
   let host = match adb_target(target,6466) { Ok(address) => address.host; Err(_) => tv_string(credential,"host") }
   let port = station_common::json_int_field(credential,"remotePort").unwrap_or(6466)
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err(android_error("connection_error","cannot watch Android TV cancellation")) }
   let call = fn() -> Result[base_codec::Json,station_devices::AndroidTvError] {
-    let (link,_) = tv_connect(credential,host,port,wake,false)?
+    let (link,_) = tv_connect(name,credential,host,port,wake,false)?
     let invoke = fn() -> Result[base_codec::Json,station_devices::AndroidTvError] {
       let state = tv_ready(link,wake)?
       if action == "status" || action == "volume" {

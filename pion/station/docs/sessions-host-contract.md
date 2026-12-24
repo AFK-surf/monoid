@@ -34,11 +34,11 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 9 agent frames = **193** total outbound message kinds). `node.words` has 31 keys. |
 | Host → Worker | Actors-routed top-level `post` | **9** | Matched by `sessions_core::actors_line(line)` |
 | Host → Worker | Agents-routed top-level `post` | **24** | 6 global/control + 18 per-session ops in `Agents::told` |
-| Host → Worker | Session Actor `call` methods | **38** | Dispatched in `actor_run_lifecycle.pion` |
+| Host → Worker | Session Actor `call` methods | **39** | Dispatched in `actor_run_lifecycle.pion` |
 | Host → Worker | `#jobs` `call` methods | **12** | Dispatched in `sessions_jobs_live/src/jobs.pion` |
 | Host → Worker | `#live` `call` methods | **13** | Dispatched in `sessions_jobs_live/src/live.pion` |
 | Host → Worker | `#remote` `call` methods | **18** | Dispatched in `sessions_remote/src/remote.pion` |
-| **Subtotal** | **Host → Worker message kinds** | **114** | **33 top-level `post` + 81 `call` methods** |
+| **Subtotal** | **Host → Worker message kinds** | **115** | **33 top-level `post` + 82 `call` methods** |
 
 ---
 
@@ -154,8 +154,8 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
   - Global/control (6): `attach`, `codexReplay`, `codexReplayed`, `freeze`, `ownReplay`, `wall`
   - Per-session (18): `aborting`, `ack`, `acpInject`, `acpOpened`, `acpPrompt`, `acpSession`, `begin`, `codexDrop`, `codexThread`, `detach`, `done`, `keep`, `orphans`, `renewed`, `route`, `signal`, `thaw`, `write`
 
-### 4.2 `call` Methods (81 total)
-- **Session Actor (38)**: `about`, `adopt`, `allowanceReset`, `cancelRetry`, `changed`, `cleanArchive`, `clear`, `close`, `compact`, `compactToCap`, `cutOffByRestart`, `declare`, `dispose`, `evict`, `flushed`, `goOn`, `goesOn`, `kick`, `need`, `notify`, `postedForTurn`, `postedNow`, `putAway`, `reassign`, `recover`, `release`, `retryFailed`, `runChanged`, `snapshot`, `stateForTurn`, `stop`, `stopFromSlack`, `suspend`, `takeRefill`, `takeWait`, `toolsAt`, `waitFor`, `warm`
+### 4.2 `call` Methods (82 total)
+- **Session Actor (39)**: `about`, `adopt`, `allowanceReset`, `cancelRetry`, `changed`, `cleanArchive`, `clear`, `close`, `compact`, `compactToCap`, `cutOffByRestart`, `declare`, `dispose`, `evict`, `flushed`, `goOn`, `goesOn`, `kick`, `need`, `notify`, `postedForTurn`, `postedNow`, `putAway`, `quotaRead`, `reassign`, `recover`, `release`, `retryFailed`, `runChanged`, `snapshot`, `stateForTurn`, `stop`, `stopFromSlack`, `suspend`, `takeRefill`, `takeWait`, `toolsAt`, `waitFor`, `warm`
 - **`#jobs` (12)**: `claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`, `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`
   - `relaunch` with `[{ "processesAdopted": true }]` resumes the admission queue after the in-process host adopts recorded processes. Calls with no arguments still recover the processes and resume the queue.
 - **`#live` (13)**: `carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`, `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`
@@ -260,7 +260,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 ### Host Subsystems Scope
 1. `WorkerTransport` + `InProcessSessionsTransport` (direct `SaidFrame` delivery via `on_direct_frame`, typed `InMsg::Actor` / `InMsg::Agent` ingress, re-entrancy-safe `drain` with 512-round cap and `host.flags.failed` -> `exit(70)` fail-stop).
 2. `ActorsHost` (`ActorsProgram` + `ActorShell` equivalent):
-   - 9 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
+   - 9 Actors-routed `post`s, 39 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
    - Dispatch tables for all 26 `store.*`, 21 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 31 `node.words`, and 7 Actor `tell`s.
    - `{"changes":[...]}` SSE bridge + `{"after":id,"ms":ms[,"on":key]}` / `{"cancel":id}` timer bridge.
 3. `AgentsHost` + `HostedProcess`:

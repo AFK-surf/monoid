@@ -18,11 +18,13 @@ fn hold_delete_fence(w : World, listener : Int, base : String) -> Int {
       panic("missing S3 fence request for " + base)
     }
   }
-  debug_assert(net::poller_add(w, poll, listener, net::EV_READ), "watch the S3 listener")
+  let listening = net::poller_add(w, poll, listener, net::EV_READ)
+  debug_assert(listening, "watch the S3 listener")
   wait()
   let fd = tcp_accept_nb(w, listener)
   debug_assert(fd >= 0 && tcp_set_nonblock(w, fd, true), "accept the S3 request")
-  debug_assert(net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ), "watch the request")
+  let reading = net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ)
+  debug_assert(reading, "watch the request")
   let mut request = ""
   while !request.contains("\r\n\r\n") {
     wait()

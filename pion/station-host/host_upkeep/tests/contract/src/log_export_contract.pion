@@ -2,7 +2,8 @@
 // 1. Disabled -> emit -> re-enable -> flush sends 0 requests to loopback collector (privacy no-leak).
 // 2. Real loopback HTTP/1.1 POST /v1/telemetry/logs retries 503, delivers scrubbed 200 with Ed25519 headers,
 //    drops 400 refused batch, and delivers subsequent 200 batch.
-// 3. Slow 8-second collector with in-flight HTTP request is cancelled within the 5-second shutdown budget.
+// 3. Slow 8-second collector with in-flight HTTP request is cancelled within the 5-second shutdown budget, its batch
+//    kept for the next process.
 import "host_upkeep"
 import "station_sys"
 
@@ -165,6 +166,11 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
   if shutdown_elapsed_ms >= 5500L {
     return Err("shutdown exceeded 5s budget: elapsed " + shutdown_elapsed_ms.to_string() + " ms")
   }
+  let dir = root + "/run/log-unsent"
+  let kept = station_sys::read_dir(dir).unwrap_or([])
+  if kept.length() != 1 { return Err("expected the cancelled batch kept in one file, got " + kept.length().to_string()) }
+  let batch = match station_sys::read_file_strict(dir + "/" + kept[0]) { Ok(b) => b.to_string(); Err(_) => "" }
+  if !batch.contains("slow-inflight-line") || !batch.contains("0.1.99") { return Err("the cancelled batch is not kept whole") }
   io_println(w, "log-export-shutdown ok elapsed_ms=" + shutdown_elapsed_ms.to_string())
   Ok(())
 }

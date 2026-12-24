@@ -94,7 +94,7 @@ test("send completions share a wake and each reordered send reports its own queu
 
 test("each window and chat pair passes the same background work at most four times", async () => {
   const { core, log } = await fixture();
-  const background = [stations, jobs, '{"id":3,"call":"inbox.keep"}', prefs({ fill: false, barsBy: {}, screenGamepadMouse: true })];
+  const background = [stations, jobs, '{"id":3,"call":"inbox.keep"}', prefs({ fill: false, barsBy: {}, screenGamepadMouse: "on" })];
   const pairs = [10, 20, 30, 40, 50].flatMap(id => [win(id), sub(id + 1)]);
   await Promise.all([...background, ...pairs].map(m => core.send(m)));
   assert.deepEqual(log, [...pairs.slice(0, 8), ...background, ...pairs.slice(8)]);

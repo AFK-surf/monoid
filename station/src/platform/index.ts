@@ -252,7 +252,8 @@ export type Platform = {
   /// The kind of the installer a release carries for this machine: bin/install.<lang>.<this> (scripts/installers.ts).
   installerExt: "sh" | "ps1";
   /// Starts `script` (the installer the running release carries, scripts/release-sign.ts) apart from the station, run
-  /// from a copy in `runDir`, its exit to run/update.exit and what it said to run/update.log. Whether it was started.
+  /// from a copy in `runDir`, its exit to run/update.exit (named by `env`'s STILLFAIL_UPDATE_RUN, to
+  /// run/update.exit.<name> too) and what it said to run/update.log. Whether it was started.
   startInstaller(script: string, runDir: string, env: Record<string, string>, app: string): Promise<boolean>;
   /// How a runtime found as a package manager's of this machine's kind is updated (Windows: winget's package, Vite+'s
   /// shim beside vp.exe, npm's .cmd in its prefix), none for the shared rules.

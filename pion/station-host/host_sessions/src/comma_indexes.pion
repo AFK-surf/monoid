@@ -1157,12 +1157,12 @@ fn CommaLazyPools::spawn_reader(self : CommaLazyPools, s : Scope, idx : Int) -> 
   if self.readers.length() == 0 { return }
   debug_assert(self.readers.length() <= 1, "single reader pool per slot")
   let worker = self.readers[0]
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_readers", fn() -> Unit {
     worker.run_lazy_worker(idx, fn(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Unit {
       let result = index_peer_rows(item, stop)
       let _ = item.done.send((item.idx, result))
     })
-  })
+  }) })
 }
 
 fn CommaLazyPools::spawn_build(
@@ -1180,13 +1180,13 @@ fn CommaLazyPools::spawn_build(
   let stop = self.stop
   let read_cache = self.read_cache
   let prune_state = self.prune_state
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_builds", fn() -> Unit {
     let conns = BuilderConns::new(stop=Some(stop))
     worker.run_lazy_worker(idx, fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
       index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
     }, on_idle=fn() -> Unit { conns.release_memory() })
     conns.close()
-  })
+  }) })
 }
 
 // The builder and the keeper told the station stops (`IndexStop`), as soon as it begins to: the keeper, which a long
@@ -1204,12 +1204,12 @@ fn CommaLazyPools::spawn_notice(
     (Some(p), Some(worker)) => {
       let current = self.current
       let mailbox = self.mailbox
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_notices", fn() -> Unit {
         let tracker = PeerNotifyTracker::new()
         worker.run_lazy_worker(idx, fn(job : IndexNotice, stop : host_runtime::CancelToken) -> Unit {
           index_notice(w, p, job, current, mailbox, tracker, stop)
         })
-      })
+      }) })
     }
     _ => ()
   }
@@ -1233,26 +1233,26 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
       let builds : host_runtime::WorkerPool[IndexBuild] = host_runtime::WorkerPool::start(s, COMMA_BUILDERS, 2 * COMMA_BUILDERS,
         fn(scope_ : Scope, i : Int, worker : host_runtime::WorkerPool[IndexBuild]) -> Unit {
           let pool = if plane.is_some() { Some(readers[i]) } else { None }
-          spawn(scope_, fn() -> Unit {
+          spawn(scope_, fn() -> Unit { host_upkeep::sessions_thread("comma_builds", fn() -> Unit {
             // (this worker's own connections, kept from build to build: comma_builder_conns.pion)
             let conns = BuilderConns::new(stop=Some(stop))
             worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
               index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
             }, on_idle=fn() -> Unit { conns.release_memory() })
             conns.close()
-          })
+          }) })
         },
       )
       let notices = match plane {
         Some(p) => Some(host_runtime::WorkerPool::start(s, 1, 1,
           fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[IndexNotice]) -> Unit {
-            spawn(scope_, fn() -> Unit {
+            spawn(scope_, fn() -> Unit { host_upkeep::sessions_thread("comma_notices", fn() -> Unit {
               // (the one worker's own: what each station did not take)
               let tracker = PeerNotifyTracker::new()
               worker.run_worker(fn(job : IndexNotice, stop : host_runtime::CancelToken) -> Unit {
                 index_notice(w, p, job, current, mailbox, tracker, stop)
               })
-            })
+            }) })
           },
         ))
         None => None

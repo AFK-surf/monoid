@@ -706,6 +706,10 @@ fn Launcher::handle_control_line(
     }
     "hup" => on_hup()
     "handover" => {
+      // Mark handover before exporting carried CMFT tokens so cmft_dispatch stops accepting
+      // new frames once the carry snapshot is taken (at most one in-flight dispatch can finish,
+      // and its token stays in session_mcp_json).
+      self.handover.store(1)
       // (the presence socket first, before the carry and the drains: the next process connects meanwhile)
       on_retire(true)
       if self.carries {
@@ -754,7 +758,6 @@ fn Launcher::handle_control_line(
         })
         on_say(out)?
       }
-      self.handover.store(1)
       return Ok(false)
     }
     "drain" => on_say("{\"drained\":\"idle\"}")?

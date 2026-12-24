@@ -41,7 +41,7 @@ struct WarmRunner {
   // What is said of its process as it is left running for the next station (Node's agent snapshot), before `joined`.
   told : Channel[String]
   mut idle_at : Int64
-  // Whether this warm runner has background work still running (`agy` Stop hook `fullyIdle: false`), keeping it from idle eviction.
+  // Whether this warm runner has background work still running (`agy` Stop hook `fullyIdle: false`, Claude Code's `ClaudeTasks`), keeping it from idle eviction.
   mut holding_background : Bool
   // Started with no shell or file tool (plugin_external.pion); one taken up from the process before is not known to be.
   no_local_tools : Bool
@@ -339,7 +339,10 @@ fn warm_session_run(
     if stamp != "" && error.is_none() {
       match agent.bg {
         Some(bg) => { let _ = t.input.report(Request::WarmBackground(t.input.key,stamp,(bg.holding)())) }
-        None => ()
+        None => match agent.idle {
+          Some(i) => match i.tasks.turned() { Some(h) => { let _ = t.input.report(Request::WarmBackground(t.input.key,stamp,h)) }; None => () }
+          None => ()
+        }
       }
     }
     let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error,kind))
@@ -463,7 +466,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
           admitted = Some(WarmTurn::{ ..t, input: RunnerInput::{ ..t.input, profile_home: input.profile_home } })
           return true
         }
-        Ok(None) => ()
+        Ok(None) => match idle.tasks.turned() { Some(h) => { let _ = input.report(Request::WarmBackground(input.key,stamp,h)) }; None => () }
       }
     }
     false
@@ -1039,7 +1042,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let joined = slot.joined
   let told = slot.told
   let before = match previous { Some(old) => Some(old.joined); None => None }
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("warm_agent", fn() -> Unit {
     let spec = move spec
     let prev_ok = match before {
       Some(ch) => match ch.recv() { Some(true) => true; _ => false }
@@ -1205,6 +1208,6 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     let retry_left = !exited && !host_runtime::cancelled(leave)
     let _ = joined.send(exited)
     let _ = active_turn.input.report(Request::WarmClosed(key,stamp,retry_left))
-  })
+  }) })
   Ok(())
 }

@@ -446,6 +446,10 @@ test("only the selected signed older archive reaches the installer", async (t) =
   assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
   assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");
+  const own = "update.exit." + JSON.parse(await readFile(join(runDir,"update.started"))).run;
+  const ended = waitFile(runDir, own);
+  try { await ended.result; } finally { ended.stop(); }
+  assert.equal((await readFile(join(runDir,own),"utf8")).trim(),"0");
   assert.deepEqual(JSON.parse(await readFile(join(root,"config.json"))),{autoUpdate:false,autoUpdateAfter:"0.1.3",other:"kept"});
 });
 

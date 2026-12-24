@@ -32,6 +32,8 @@ struct ModelPool {
   total : Int
   now_pct : Int
   exhaust_hours : Option[Int]
+  short_full_hours : Option[Int]
+  short_back_hours : Option[Int]
   net_now : Double
   over_pace : Bool
   traj : Array[Double]
@@ -67,6 +69,14 @@ fn ov_pool_of(j : codec::Json) -> ModelPool {
     total: sfbase::count(v, "total"),
     now_pct: sfbase::count(v, "nowPct"),
     exhaust_hours: match settings::field(v, "exhaustHours") {
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
+      _ => Option::None
+    },
+    short_full_hours: match settings::field(v, "shortFullHours") {
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
+      _ => Option::None
+    },
+    short_back_hours: match settings::field(v, "shortBackHours") {
       Some(codec::Json::Number(n, _)) => Some(n.to_int())
       _ => Option::None
     },
@@ -376,6 +386,27 @@ fn ov_hours_short(h : Int) -> String {
   } else {
     let d = ((h + 12) / 24).to_string()
     sf::t("web-pages.profiles.overview.daysShort", args=[("d", d)])
+  }
+}
+
+///|
+/// When the pool's five hours' windows pause it before its weeks run out, and when they let it go again (none: they do
+/// not); a pause, never said as the pool run out.
+fn ov_short_words(p : ModelPool) -> String {
+  match (p.short_full_hours, p.short_back_hours) {
+    (Some(full), Some(back)) =>
+    if full <= 0 {
+      sf::t("web-pages.profiles.overview.shortNow", args=[("back", ov_hours_short(back))])
+    } else {
+      sf::t("web-pages.profiles.overview.shortIn", args=[("full", ov_hours_short(full)), ("back", ov_hours_short(back))])
+    }
+    (Some(full), Option::None) =>
+    if full <= 0 {
+      sf::t("web-pages.profiles.overview.shortNowOnly")
+    } else {
+      sf::t("web-pages.profiles.overview.shortInOnly", args=[("full", ov_hours_short(full))])
+    }
+    _ => ""
   }
 }
 
@@ -1026,6 +1057,16 @@ fn ov_charts_body_node(body : view::View, active_pool : () -> Option[ModelPool],
           }
         })
 
+        // (a five hours' window filling: a pause, said under the title in plain ink, never in the badge's red)
+        col.show(fn() { collections::opt_map(active_pool(), fn(p) { p.short_full_hours is Some(_) }).unwrap_or(false) }, at_once=true, fn(note) {
+          sf::words_node(note, fn() {
+            match active_pool() {
+              Some(p) => ov_short_words(p)
+              Option::None => ""
+            }
+          }, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_overview.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/profiles_overview.pion@stillfail")
         let traj_plot = signals::computed(fn(_) {
           match active_pool() {
             Some(ap) => ov_trajectory_plot(ap, cv1_w(), ov_chart_h)

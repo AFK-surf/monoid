@@ -489,11 +489,23 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
       for k in o.keys {
+        let srow = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? {
+          Some(r) => r
+          None => return Err(sql_db::sql_error(-1,"session " + k + " no longer exists"))
+        }
+        let ws = sql_db::row_val(srow,"ws")
+        match ws {
+          Str(w_s) if w_s.starts_with("handed:") || w_s.starts_with("coming:") || w_s.starts_with("retired:") => return Err(sql_db::sql_error(-1,"session " + k + " is no longer live here"))
+          _ => ()
+        }
+        match t.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1",[base_codec::json_str(k)])? {
+          Some(_) => return Err(sql_db::sql_error(-1,"session " + k + " was already handed over"))
+          None => ()
+        }
         let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
-        let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"ws"); None => base_codec::json_null() }
         let vault_owners = match station_store::session_vault_owners_json(t, k)? { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
-        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT (session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6, vault_owners=COALESCE(?7, handed_over.vault_owners)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners])?
+        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1,?2,?3,?4,?5,?6,?7)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners])?
       }
       Ok(())
     })

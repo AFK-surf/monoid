@@ -271,26 +271,26 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),exchanging_waiter:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),size_wake:host_mesh::RosterLatch::new(),usage_wake:host_mesh::RosterLatch::new(),usage_stop:AtomicInt::new(0),usage_pending:Mutex::new([]),held_plan:host_upkeep::HeldMovePlans::new(),stop_token:host_runtime::CancelToken::new(),once:host_mesh::OnceBook::new(data=data),move_off:AtomicInt::new(0),turn_wait_ch:Mutex::new(Map::new()),shown:MovingOut::new(actor=Some(box))}
   match h.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; h.state.with_lock(fn(m) { m.set("last:" + ws,base_codec::json_stringify(l)) }) }
-  spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
-  spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_front", fn() -> Unit { h.front(w,s,data,plane,box) }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_turns", fn() -> Unit { h.turn_loop(w,data,plane,box) }) })
   h.start_usage_sync(w,s,data,plane)
   // Dedicated background sizing worker (sizes.ts `#start`): wakes non-blockingly from plan reads and settle_all,
   // yields immediately when `sizes.set_quiet(true)` marks a move turn active, and exits when `sizes_wake` closes.
-  spawn(s,fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes", fn() -> Unit {
     let warn = Some(fn(msg : String) -> Unit { io_eprintln(w,msg) })
     while h.sizes_wake.wait() {
       h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn)
     }
-  })
-  spawn(s,fn() -> Unit { h.measure_sizes_asked(w,data,box) })
+  }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes_asked", fn() -> Unit { h.measure_sizes_asked(w,data,box) }) })
   // (a station come into a roster or its addresses known after this one fenced: told this one's connect directory on
   // the turns' thread, not only once heard from, which two that both started at once may never be)
-  spawn(s,fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_rosters", fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } }) })
   let _ = plane.watch_rosters_latch(h.rosters)
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
   // any other has nothing of it written, as handover.ts reads none of its bytes)
   let gate = host_mesh::SpoolGate::new()
-  spawn(s,fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_peers", fn() -> Unit {
     let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
     // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread;
     // arrived-stopped chats are already held by HandIns::show before leaving `coming:`)
@@ -349,10 +349,10 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         } else if method.starts_with("retire.") {
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
           let retire_hold = host_runtime::UpdateHold::acquire()
-          spawn(s,fn() -> Unit {
+          spawn(s, fn() -> Unit { host_mesh::owner_thread("move_retire", fn() -> Unit {
             match retire_asked(w,data,plane,req,lang) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
             retire_hold.release()
-          })
+          }) })
         } else if method == "move.open" {
           let open_fields : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(h.move_is_on())),("moveFilesWithout",base_codec::json_bool(true))]
           match host_upkeep::disk_space(data) {
@@ -404,7 +404,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
     }
     fwd_pool.close()
     ins.release_all_update_holds()
-  })
+  }) })
   // (a hand-over's files written as they come, never held in memory whole: host_mesh peer_stream.pion)
   let _ = plane.serve(MOVE_SERVED.to_array(),base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L,spooled=["handover.put"],spool_dir=host_upkeep::HANDOVER_SPOOL,gate=Some(gate))
   h

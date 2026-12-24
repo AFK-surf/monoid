@@ -1,0 +1,199 @@
+// What a stop could not send of the station's log (log_export_worker.pion), kept in `<data>/run/log-unsent` for the next
+// process to send. The stop's budget stays as it is: once it is over, the lines still waiting and the batch still on its
+// way are written here, and the process ends.
+//
+// A file is one batch, the request's body as it would have gone (`build_otlp_logs_body`): scrubbed, with the lines' own
+// times and the version of the process that said them. The next process sends the body as it is, so nothing is put down
+// to its own version.
+//
+// The stopping process lets go of run/ before its last lines (host_main run_stop.pion), so the next one may run before
+// a file is written: its worker looks here after each round of its own lines, not only as it starts. Each file has a
+// name of its own and appears whole (a rename), so two processes never write over each other.
+//
+// A file goes only once the cloud took it or refused it for good. A batch the cloud took without the station hearing so
+// (its answer lost, or later than the stop's budget), and one two processes send at once, is sent twice: twice is fine,
+// lost is not.
+//
+// A disk that is full, read-only or broken, or a damaged file: the lines are given up, and neither start nor stop fails.
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+
+// The most files kept, beside `LOG_MAX_WAITING` lines in all: many stops with little to say each, the cloud away.
+let UNSENT_FILES_MOST : Int = 100
+// The most of a file read: past what the cloud takes in one request (512 KiB, cloud/src/tracing.ts `MAX_BYTES`).
+let UNSENT_READ_MOST : Int64 = 4194304L
+// A write a killed process left half done is removed once this old.
+let UNSENT_PART_MS : Int64 = 600000L
+// How long a process ending without its parts waits for its last lines to be written.
+let UNSENT_EXIT_MS : Int64 = 1000L
+
+fn unsent_dir(data : String) -> String { data + "/run/log-unsent" }
+
+// `<ms, 13 digits>-<process's own hex>-<n>-<lines>.json`: names sort as they were written (a process writes 10 at most).
+fn unsent_name(ms : Int64, own : String, n : Int, lines : Int) -> String {
+  let mut at = ms.to_string()
+  while at.length() < 13 { at = "0" + at }
+  at + "-" + own + "-" + n.to_string() + "-" + lines.to_string() + ".json"
+}
+
+// The lines a file holds by its name; None for a name not given here.
+fn unsent_lines_of(name : String) -> Option[Int] {
+  if !name.ends_with(".json") { return None }
+  let parts = name.slice(0, name.length() - 5).split("-")
+  if parts.length() != 4 { return None }
+  match sql_db::parse_int64_strict(parts[3]) {
+    Some(n) if n > 0L && n <= LOG_MAX_BATCH.to_int64() => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn unsent_names(data : String) -> Array[String] {
+  let out : Array[String] = []
+  for name in station_sys::read_dir(unsent_dir(data)).unwrap_or([]) {
+    if unsent_lines_of(name).is_some() { out.push(name) }
+  }
+  out.sort()
+  out
+}
+
+/// Logs turned off: what earlier processes left is neither sent nor kept.
+fn forget_unsent(data : String) -> Unit {
+  let dir = unsent_dir(data)
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if name != "." && name != ".." { let _ = station_sys::unlink(dir + "/" + name) }
+  }
+}
+
+// The oldest files go until `coming` more lines fit; how many lines went with them.
+fn unsent_make_room(data : String, coming : Int, files : Int) -> Int {
+  let names = unsent_names(data)
+  let mut lines = coming
+  for name in names { lines = lines + unsent_lines_of(name).unwrap_or(0) }
+  let mut left = names.length() + files
+  let mut gone = 0
+  for name in names {
+    if lines <= LOG_MAX_WAITING && left <= UNSENT_FILES_MOST { break }
+    let n = unsent_lines_of(name).unwrap_or(0)
+    lines = lines - n
+    left = left - 1
+    // (one the next process just sent and removed is not lost)
+    if station_sys::unlink(unsent_dir(data) + "/" + name) { gone = gone + n }
+  }
+  gone
+}
+
+fn unsent_clear_parts(data : String, now : Int64) -> Unit {
+  let dir = unsent_dir(data)
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if !name.ends_with(".part") { continue }
+    match runner_file_mtime_ms(dir + "/" + name) {
+      Some(at) if now - at > UNSENT_PART_MS => { let _ = station_sys::unlink(dir + "/" + name) }
+      _ => ()
+    }
+  }
+}
+
+// The enrolled station whose control plane takes logs; None where the lines would never have left.
+fn unsent_station(data : String) -> Option[String] {
+  let station = enrolled_station_id(data)?
+  let snap = match host_native::cloud_snapshot(data) { Ok(b) => b; Err(_) => return None }
+  let doc = match base_codec::json_parse(snap.raw) { Ok(d) => d; Err(_) => return None }
+  let named = match base_codec::json_get(doc, "provider") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let takes = match station_cloud::spec_of(station_cloud::provider_of(named)).telemetry {
+    Some(t) => t.logs.unwrap_or("") != ""
+    None => false
+  }
+  if takes { Some(station) } else { None }
+}
+
+/// Writes what is not sent (the batch on its way and the lines waiting), taking it from the worker, which then has
+/// nothing of it left to send. Asks no lock held over a send or a config write.
+fn LogExportHandle::save_unsent(self : LogExportHandle, now : Int64) -> Unit {
+  let (lines, dropped) = self.take_unsent()
+  if self.logs_enabled.load() == 0 || !config_logs_enabled(self.data) {
+    forget_unsent(self.data)
+    return
+  }
+  if lines.length() == 0 { return }
+  let station = match unsent_station(self.data) { Some(id) => id; None => return }
+  let own = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => return }
+  let dir = unsent_dir(self.data)
+  if !station_sys::mkdir_p(self.data + "/run") { return }
+  let _ = station_sys::mkdir_mode(dir)
+  let files = (lines.length() + LOG_MAX_BATCH - 1) / LOG_MAX_BATCH
+  let mut lost = dropped + unsent_make_room(self.data, lines.length(), files)
+  for n in 0..<files {
+    let batch : Array[LogLine] = []
+    let from = n * LOG_MAX_BATCH
+    let mut i = from
+    while i < lines.length() && i < from + LOG_MAX_BATCH {
+      batch.push(lines[i])
+      i = i + 1
+    }
+    let path = dir + "/" + unsent_name(now, own, n, batch.length())
+    // (no fsync: it is for the next process, not for a power cut, and a slow disk must not hold the stop)
+    if !station_sys::write_file_atomic(path, self.body_of(batch, station, lost, now).to_bytes(), sync=false) { return }
+    lost = 0
+  }
+}
+
+/// Sends what earlier processes kept, the oldest first. False once the cloud did not take one.
+fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, send : (String, Int64, Int) -> LogSendResult) -> Bool {
+  let names = unsent_names(self.data)
+  unsent_clear_parts(self.data, now_ms())
+  for name in names {
+    // (a stop's own lines go first; what is left here waits for the next process)
+    if self.closed.load() != 0 { return true }
+    if !self.refresh_enabled_locked() { return true }
+    // (a read-only disk keeps a file already sent: once a process is enough)
+    if self.resent.with_lock(fn(xs) { xs.contains(name) }) { continue }
+    let path = unsent_dir(self.data) + "/" + name
+    let body = match station_sys::read_file_strict_capped(path, UNSENT_READ_MOST) {
+      Ok(b) => b.to_string()
+      Err(_) => ""
+    }
+    let whole = match base_codec::json_parse(body) {
+      Ok(doc) => base_codec::json_get(doc, "resourceLogs") is Some(base_codec::Json::Arr(_))
+      Err(_) => false
+    }
+    let mut failed = false
+    if whole {
+      match send(body, now_ms(), 30000) {
+        LogSendResult::Sent => ()
+        LogSendResult::Refused(_, err) => {
+          say_not_sent(self, now_ms(), err)
+          failed = true
+        }
+        LogSendResult::Retryable(err) => {
+          say_not_sent(self, now_ms(), err)
+          return false
+        }
+      }
+    }
+    if !station_sys::unlink(path) { self.resent.with_lock(fn(xs) { xs.push(name) }) }
+    if failed { return false }
+  }
+  true
+}
+
+/// Ends a process that cannot wait for its parts (`end`, which does not return), its last lines written first. Any part
+/// may hang holding a lock or on the disk, so they are written on a thread of their own, waited for `most_ms` at most.
+pub fn end_with_log_kept(w : World, end : () -> Unit, most_ms : Int64 = UNSENT_EXIT_MS) -> Unit {
+  let kept : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let h = g_station_log.with_lock(fn(current) { current })
+      match h {
+        Some(exporter) => exporter.save_unsent(host_shim::wall_ms())
+        None => ()
+      }
+      kept.close()
+    })
+    let _ = kept.recv_timeout(most_ms)
+    end()
+  })
+}

@@ -19,7 +19,10 @@ import "station_sys"
 let EVERY_MS : Int64 = 21600000L
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
+// How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
+// slow its download goes on. It is never ended for either: one given up on may still install.
 let STATION_LIMIT_MS : Int64 = 1200000L
+let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
 // run/ and looks every 5 s besides; here the look is the watch).
@@ -202,6 +205,8 @@ struct Updates {
   mut next_look : Int64
   // An update followed (`follow`): when it started and from what, and when it is next looked at.
   mut following : Option[StartedUpdate]
+  // The name update.started gives the update followed (none by a station from before).
+  mut following_run : Option[String]
   mut follow_at : Int64
   mut done_until : Int64
   // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).

@@ -443,6 +443,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["pinFolderAt", opt("i64"), { client: opt("I54") }],
     ["folders", opt("bool"), { doc: "This chat’s station supports personal pin folders." }],
     ["openedSummary", opt("OpenedSummary"), { doc: "When requested, counts and the leading active sub-chat mark. Read the list through chatSubchats." }],
+    // (last: the room a page is shaped in ends at its last field there)
+    ["refillsAt", opt("i64"), { client: opt("I54"), doc: "When the quota its one agent is stuck on is given again (ms since epoch), as its station last read it: its own account's, or, left to the station, the first of those it may go on on. Absent when not stuck on a quota, or when no time is known." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
@@ -482,12 +484,14 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["id", "String", { doc: "Target station id." }],
     ["name", "String", { said: true, doc: "Target station display name." }],
     ["fit", "String", { doc: "Suitability ranking: ready | compatible | unknown | other." }],
+    ["profile", opt("String"), { doc: "Its account that takes the chat best, whose quota is read again as the station is offered (`profile.quota`). Absent when its accounts are not known." }],
+    ["left", opt("i64"), { client: opt("I54"), doc: "How much of that account's quota is left for the chat's model, in whole percent. Absent when not known." }],
   ], { doc: "Candidate peer station for switching a stuck native chat." }),
   ChatSwitchStation: struct([
     ["session", "String", { doc: "Session key to hand off or unlock." }],
     ["reason", "String", { doc: "Short stuck reason code: rate_limit | limit | auth | profile_disabled | profile_unknown | no_usable_profile." }],
     ["at", "i64", { client: "I54", doc: "Timestamp of the failing turn (ms since epoch), used for local dismissal." }],
-    ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations ordered with best-fit first." }],
+    ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations that can take it: best-fit first, then the most quota left." }],
   ], { doc: "Prompt offering one-click station switch and auto-handoff unlock for a stuck single-station native chat." }),
   ChatCacheCold: struct([
     ["session", "String", { doc: "The agent's session: `session.settings` with `afresh` switches whether it goes on afresh." }],

@@ -155,6 +155,7 @@ test "software: verify_software enforces owner, freshness, and persisted monoton
         seen_actions.push(body.action)
         Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
       },
+      on_network: default_on_network,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
       stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -196,4 +197,83 @@ test "software: verify_software enforces owner, freshness, and persisted monoton
     Err(e) => assert_true(e.code is RefusalCode::Frozen, "frozen rig rejects rig.software")
     Ok(_) => panic("frozen rig must reject rig.software")
   }
+}
+
+test "rig.network: parses, verifies, persists networkSeq floor, and dispatches on_network" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin@example.com", 44, rc.lock_crypto)
+  let ws = "01NETWS001"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_s = 1_750_000_000L
+  let now_ms = now_s * 1000L
+  let body = network_body_to_json(NetworkBody::{ v: 1, sub: "lin@example.com", ws: ws, rig: rig_id, dht: false, seq: 7L, at: now_s })
+  let signed = sign_rig_stmt(Kind::Network, body, owner.first)
+  match parse_signed_network(signed) {
+    Some(p) => assert_true(!p.body.dht && p.body.seq == 7L, "parsed network body")
+    None => panic("parse_signed_network failed")
+  }
+  let kept_box : Array[Option[String]] = [None]
+  let rig_ws = RigWs::{ id: rig_id, workspace: ws, owner: "lin@example.com", person: owner.genesis }
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { kept_box[0] },
+    write_text: fn(s : String) -> Result[Unit, String] { kept_box[0] = Some(s); Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] { if w == ws { Some(rig_ws) } else { None } },
+    workspaces: fn() -> Array[RigWs] { [rig_ws] },
+    busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+    stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  let _ = g.take_chain(ws, Some(owner.chain))
+  let seen_dht : Array[Bool] = []
+  let rig = Rig::new(
+    g,
+    CommandLog::new("/tmp/rig-net-test.log", MemLogFs::new().backend()),
+    RigModuleDeps::{
+      boot: "boot-net",
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(w : String) -> Bool { w == ws },
+      owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("unused") },
+      on_software: default_on_software,
+      on_network: fn(_w : String, nb : NetworkBody) -> Result[form::Json, String] {
+        seen_dht.push(nb.dht)
+        Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
+      },
+      reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
+      stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+    },
+  )
+  let req = form::Json::Obj([("method", form::Json::Str("rig.network")), ("signed", signed)])
+  match rig.heard(peer, req, ws) {
+    Ok(_) => assert_true(seen_dht.length() == 1 && !seen_dht[0], "rig.network dispatched on_network")
+    Err(e) => panic("rig.network failed: " + e.message)
+  }
+  // Replay with same seq is rejected.
+  match rig.heard(peer, req, ws) {
+    Err(e) => assert_true(e.code is RefusalCode::StaleSettings, "replay rejected")
+    Ok(_) => panic("replay must fail")
+  }
+  // rig.describe exposes networkSeq=7.
+  let desc = rig.described(ws)
+  let desc_net_seq = match desc {
+    form::Json::Obj(fs) => match form::json_obj_get(fs, "rig") {
+      Some(form::Json::Obj(rfs)) => match form::json_obj_get(rfs, "networkSeq") {
+        Some(form::Json::Num(n)) => n.to_int64()
+        _ => -1L
+      }
+      _ => -1L
+    }
+    _ => -1L
+  }
+  assert_true(desc_net_seq == 7L, "rig.describe exposes networkSeq=7")
 }

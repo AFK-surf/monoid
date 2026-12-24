@@ -11,6 +11,7 @@ test "R3 P1-2: grant revocation marks queued Handle outside request in net.waiti
   let p = h.plane
   let out_q = PeerQueue::new()
   p.net.outside = Some((out_q, 0L))
+  p.inbox.reach.said.store(1)
   let _ = p.inbox.reach.set([("st-revoked", "w9"), ("st-kept", "w8")])
   let _ = p.inbox.reach.set_put_grants([
     ("st-revoked", "w9", "w1", "chat-1", PP_SECS * 1000L + 60000L),

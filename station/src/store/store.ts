@@ -3914,12 +3914,32 @@ export class Store {
     return this.handedTo(key) === null;
   }
 
+  /// Returns a conflict message if any key in `keys` is no longer live (`coming:`/`retired:`) or already recorded in
+  /// `handed_over` for a different target station; null when `goneTo(keys, station, ...)` is safe to commit.
+  goneToConflict(keys: readonly string[], station: string): string | null {
+    for (const key of keys) {
+      const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
+      if (row === undefined) continue;
+      const ws = (row.ws as string | null) ?? null;
+      if (ws?.startsWith("coming:") === true || ws?.startsWith("retired:") === true) {
+        return `session ${key} is no longer live (${ws})`;
+      }
+      const existing = this.#one("SELECT station FROM handed_over WHERE session = ?", key);
+      if (existing !== undefined && existing.station !== station) {
+        return `session ${key} is already handed over to ${existing.station as string}`;
+      }
+    }
+    return null;
+  }
+
   /// Sessions `keys` went to `station` (the hand-over's `gone`): where each went kept, with its chat's thread here and
   /// there, so what its platforms say goes there (hub `movedTo`); still in sight here, as it went, until that station
   /// shows it (`shownThere`): a device is pointed there only once it is there to be read.
   goneTo(keys: readonly string[], station: string, threads: Record<string, { thread: number | null; there: number | null }>): void {
     this.#with(() => {
       this.#tx(() => {
+        const conflict = this.goneToConflict(keys, station);
+        if (conflict !== null) throw new Error(conflict);
         for (const key of keys) {
           const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
           if (row === undefined) continue;

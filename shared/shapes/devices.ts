@@ -72,7 +72,13 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["requests", vec("RigRequestRow")],
     ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
     ["software", opt("SoftwareVersion"), { doc: "Its own station software as it last said it (version, latest, auto-update); absent from a rig before software reporting." }],
+    ["network", opt("RigNetwork"), { doc: "Its network settings (Mainline DHT) as it last said them; absent from a rig before network reporting." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
+  RigNetwork: struct([
+    ["dht", "bool", { doc: "Whether Mainline DHT relay discovery is enabled on this rig." }],
+    ["dhtDefault", opt("bool"), { doc: "The automatic default for DHT based on connected workspace station count." }],
+    ["dhtEnvOff", opt("bool"), { doc: "True when STILLFAIL_NO_DHT=1 is set in the rig's environment." }],
+  ], { doc: "A rig's network settings as it last said them." }),
   DeviceGrant: struct([
     ["request", "String"],
     ["station", "String", { doc: "The station (its id) whose chat holds it." }],

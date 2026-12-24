@@ -14,6 +14,7 @@ export function pionCapabilities(mem: PionMemory) {
       if (ptr && len > 0n) console.warn("[pion-core] " + decode.decode(mem.view(ptr, len)));
     },
     pion_core_thread_cpu_us: () => -1n,
+    pion_core_open_sample: () => 0n,
     pion_core_thread_csw: () => -1n,
     pion_core_thread_faults: () => -1n,
     pion_core_thread_sched_wait_us: () => -1n,

@@ -167,16 +167,20 @@ fn AccountDbPool::purge_once(self : AccountDbPool, sh : shell::Shell, sub : Stri
       Err(e.to_string())
     }
     sql::SqlResult::Ok(_) => {
-      match delete_storage_key(sh, "db-damaged/" + name) {
-        Err(e) => log_runtime_warn("could not clear damage marker for " + name + ": " + e)
-        Ok(_) => ()
-      }
       if former_file_exists(self.dir) {
         if self.publishing_import.contains("former-imported/" + name) { return Err("former import marker write pending") }
         write_storage_json(sh, "former-imported/" + name, former_mark("signed_out"))?
         if sync_accounts_dir(self.dir) != 0 { return Err("could not sync former account marker") }
       }
       if self.dir != "" && sync_accounts_dir(self.dir + "/databases") != 0 { return Err("could not sync deleted database") }
+      match delete_storage_key(sh, "db-damaged/" + name) {
+        Err(e) => {
+          log_runtime_warn("could not clear damage marker for " + name + ": " + e)
+          return Err("could not clear damage marker: " + e)
+        }
+        Ok(_) => ()
+      }
+      if sync_accounts_dir(self.dir) != 0 { return Err("could not sync damage marker removal") }
       self.pending_delete.remove(sub)
       Ok(())
     }

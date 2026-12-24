@@ -122,17 +122,23 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   // Read-only fast path: when all tables/indexes already exist (e.g. handover or another
   // process holding a write lock on stillfail.db), skip journal_mode change and BEGIN IMMEDIATE
   // so opening DevicesStore never blocks on another writer's lock.
-  let schema_ready = match self.db.prepare(
-    "SELECT COUNT(*) FROM sqlite_master WHERE name IN (" +
+  let (schema_ready, card_outbox_sql) = match self.db.prepare(
+    "SELECT SUM(CASE WHEN name != 'card_outbox' THEN 1 ELSE 0 END), " +
+    "MAX(CASE WHEN type = 'table' AND name = 'card_outbox' THEN sql END) FROM sqlite_master WHERE name IN (" +
     "'adb_requests','adb_requests_by_owner','adb_requests_by_session'," +
     "'devices','devices_by_ws','adb_revokes','adb_revokes_by_owner'," +
     "'rig_requests','rig_requests_by_session','rig_requests_by_rig'," +
-    "'closed_cards','sessions','jobs','rig_person_chains','rig_grant_usage')",
+    "'closed_cards','sessions','jobs','rig_person_chains','rig_grant_usage','card_outbox')",
   ) {
     Ok(s) => {
-      let ok = s.step() == sqlite_ffi::SQLITE_ROW && s.column_int64(0) == 15L
+      let mut ok = false
+      let mut outbox_ddl = ""
+      if s.step() == sqlite_ffi::SQLITE_ROW {
+        ok = s.column_int64(0) == 15L
+        if s.column_type(1) != 5 { outbox_ddl = s.column_text(1) }
+      }
       let _ = s.finalize()
-      ok
+      (ok, outbox_ddl)
     }
     Err(e) => return Err(sql_err(e))
   }
@@ -156,6 +162,9 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
     self.with_immediate_tx(fn() -> Result[Unit, String] {
       self.exec_raw(ddl)
     })?
+  }
+  if card_outbox_needs_widening_ddl(card_outbox_sql) {
+    self.with_immediate_tx(fn() -> Result[Unit, String] { widen_card_outbox_in_tx(self.db) })?
   }
   self.migrate_legacy_rig_grant_usage()
 }

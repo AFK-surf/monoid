@@ -99,6 +99,7 @@ pub enum Request {
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)

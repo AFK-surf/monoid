@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -708,11 +709,11 @@ test "profiles row menu: 打开 opens the account it was opened on after its row
       _ => pushed.push("other")
     }
   }
-  let row_of = fn(id : String, name : String) -> Option[codec::Json] {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("group", codec::Json::String("key"))])))
+  let row_of = fn(id : String, name : String) -> Option[core_bus::TypedProfile] {
+    Some(typed_profile_from(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("group", codec::Json::String("key"))]))))
   }
   // (a station's row showing A as its menu opens, then taken by B)
-  let pv : signals::Signal[Option[codec::Json]] = signals::signal(row_of("a", "A"))
+  let pv : signals::Signal[Option[core_bus::TypedProfile]] = signals::signal(row_of("a", "A"))
   let (named, open, target) = pl_station_menu_of(push, "ws/st", signals::untracked(fn() { pv.get() }))
   pv.set(row_of("b", "B"))
   open()

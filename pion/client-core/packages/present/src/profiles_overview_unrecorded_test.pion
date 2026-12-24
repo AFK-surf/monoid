@@ -1,0 +1,168 @@
+import "base_codec"
+
+// A pool's pace counts only the hours on record: what an account used of its week before monoid first read it is
+// never put on the hours around that first reading (`ov_past_of`'s `first_seen`). One Ultra account, 51% of its week
+// used and 72 hours to its reset, 10% of it used in the last three hours.
+
+let UR_H : Double = 3600000.0
+let UR_NOW : Double = 1800000000000.0
+
+fn ur_week(used : Double, reset_in_h : Double) -> OvWin {
+  OvWin::{ label: "Weekly · Gemini", sco: "gemini", used, resets_at: Some(UR_NOW + reset_in_h * UR_H), minutes: Some(10080.0), mark: "", raw_kind: "weekly", long: true }
+}
+
+fn ur_short(used : Double, reset_in_h : Double) -> OvWin {
+  OvWin::{ label: "5h · Gemini", sco: "gemini", used, resets_at: Some(UR_NOW + reset_in_h * UR_H), minutes: Some(300.0), mark: "", raw_kind: "rolling", long: false }
+}
+
+/// `snaps`: (hours ago, percent of the week used); `spend`: (whole hours ago, dollars).
+fn ur_slot(week : OvWin, short : Option[OvWin], snaps : Array[(Double, Double)], spend : Array[(Int, Double)]) -> OvSlot {
+  let ss : Array[OvSnap] = []
+  for p in snaps {
+    ss.push(OvSnap::{ at: UR_NOW - p.0 * UR_H, windows: [OvWin::{ ..week, used: p.1 }] })
+  }
+  let m : Map[String, OvSpend] = Map::new()
+  let now_h = (UR_NOW / UR_H).floor()
+  for s in spend {
+    ov_spend_add(m, "gemini", now_h - s.0.to_double(), s.1)
+  }
+  OvSlot::{ weight: 5.0, plan: "Google AI Ultra", broken: false, ready: true, long: Some(week), short, locked_hours: 0.0, gate: None, sco: "gemini", hours: OvHours::{ snaps: ss, spend: m } }
+}
+
+fn ur_pool(slot : OvSlot) -> base_codec::Json {
+  ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, UR_NOW, 480)
+}
+
+fn ur_field(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) { Some(v) => base_codec::json_stringify(v); None => "-" }
+}
+
+fn ur_num(j : base_codec::Json, k : String) -> Double {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Num(v, _)) => v; _ => 0.0 - 1.0 }
+}
+
+fn ur_spend(hours : Int, from : Int, each : Double) -> Array[(Int, Double)] {
+  let out : Array[(Int, Double)] = []
+  for j in from..<(from + hours) {
+    out.push((j, each))
+  }
+  out
+}
+
+/// Readings every hour of the 96 hours of the cycle so far: 41% over 93 hours, then 10% in the last 3.
+fn ur_old_snaps() -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  let mut k = 96
+  while k >= 1 {
+    let t = 96 - k
+    let u = if t <= 93 { 41.0 * t.to_double() / 93.0 } else { 41.0 + 10.0 * (t - 93).to_double() / 3.0 }
+    out.push((k.to_double(), u))
+    k -= 1
+  }
+  out
+}
+
+fn ur_old(short : Option[OvWin]) -> OvSlot {
+  let spend = ur_spend(3, 1, 3.0)
+  for x in ur_spend(90, 4, 0.4) {
+    spend.push(x)
+  }
+  ur_slot(ur_week(51.0, 72.0), short, ur_old_snaps(), spend)
+}
+
+/// Joined three hours ago, `before` percent of the week used by then: readings at 2.5, 1.5 and 0.5 hours back (the
+/// first read half an hour after its first run), spend in each of the last three hours.
+fn ur_joined(before : Double) -> OvSlot {
+  ur_slot(ur_week(before + 10.0, 72.0), None, [(2.5, before), (1.5, before + 3.3), (0.5, before + 6.7)], ur_spend(3, 1, 3.0))
+}
+
+fn ur_near(name : String, got : Double, want : Double, slack : Double) -> Unit {
+  if (got - want).abs() > slack {
+    panic(name + ": " + got.to_string() + ", want " + want.to_string())
+  }
+}
+
+test "an account's use before its first reading adds nothing to its pace" {
+  let a = ur_pool(ur_joined(41.0))
+  let b = ur_pool(ur_joined(21.0))
+  for k in ["currentBurnPerHour"] {
+    if ur_field(a, k) != ur_field(b, k) {
+      panic(k + " moved with the use before joining: " + ur_field(a, k) + " vs " + ur_field(b, k))
+    }
+  }
+  // What the last three hours used (10% between readings, 2% of the half hour before the first by its spend), the
+  // hours nearest weighing most: never lowered by the unknown hours as nothing, nor raised by the 41% before.
+  ur_near("burn", ur_num(a, "currentBurnPerHour"), 4.08, 0.05)
+  let (pasts, _) = ov_pasts([ur_joined(41.0)], UR_NOW)
+  ur_near("known", pasts[0].known, 3.0, 0.0)
+  let mut seen = 0.0
+  for j, x in pasts[0].burn {
+    if j >= 3 && x != 0.0 {
+      panic("hour " + j.to_string() + " before the first on record burned " + x.to_string())
+    }
+    seen += x
+  }
+  ur_near("burned on record", seen, 12.0, 0.001)
+  // 49% left at about 4% an hour.
+  let ex = ur_num(a, "exhaustHours")
+  if ex < 10.0 || ex > 14.0 {
+    panic("exhaustHours " + ur_field(a, "exhaustHours"))
+  }
+}
+
+test "a first reading on the hour and one after the first runs read the same hours" {
+  let edge = ur_slot(ur_week(51.0, 72.0), None, [(3.0, 41.0), (2.0, 44.3), (1.0, 47.7)], ur_spend(3, 1, 3.0))
+  let late = ur_slot(ur_week(51.0, 72.0), None, [(0.5, 49.0)], ur_spend(3, 1, 3.0))
+  for p in [("edge", edge), ("late", late)] {
+    let (name, slot) = p
+    let (pasts, _) = ov_pasts([slot], UR_NOW)
+    ur_near(name + " known", pasts[0].known, 3.0, 0.0)
+    let j = ur_pool(slot)
+    let ex = ur_num(j, "exhaustHours")
+    if ex < 10.0 || ex > 16.0 {
+      panic(name + " exhaustHours " + ur_field(j, "exhaustHours"))
+    }
+  }
+}
+
+test "spend with no reading before now, or nothing kept, says no pace" {
+  for p in [("spend alone", ur_slot(ur_week(51.0, 72.0), None, [], ur_spend(3, 0, 3.0))), ("bare", ur_slot(ur_week(51.0, 72.0), None, [], []))] {
+    let (name, slot) = p
+    let j = ur_pool(slot)
+    if ur_field(j, "exhaustHours") != "null" || ur_num(j, "currentBurnPerHour") != 0.0 {
+      panic(name + ": " + base_codec::json_stringify(j))
+    }
+    if ur_num(j, "nowPct") != 49.0 {
+      panic(name + " nowPct " + ur_field(j, "nowPct"))
+    }
+  }
+  // Spent out, it is said spent out however little is known.
+  let gone = ur_pool(ur_slot(ur_week(99.8, 72.0), None, [], []))
+  if ur_field(gone, "exhaustHours") != "0" {
+    panic("spent out: " + base_codec::json_stringify(gone))
+  }
+}
+
+test "an account read all its cycle keeps its pace" {
+  let old = ur_pool(ur_old(None))
+  if ur_field(old, "exhaustHours") != "67" || ur_field(old, "currentBurnPerHour") != "1.76" {
+    panic("old: " + base_codec::json_stringify(old))
+  }
+  let full = ur_pool(ur_old(Some(ur_short(90.0, 3.0))))
+  // (its five hours filling is a pause said apart; the week runs out when it would with no such window)
+  if ur_field(full, "exhaustHours") != "67" || ur_field(full, "shortFullHours") != "1" || ur_field(full, "shortBackHours") != "3" || ur_field(full, "starveSpans") != "[0,2,69,71]" {
+    panic("old, five hours nearly full: " + base_codec::json_stringify(full))
+  }
+}
+
+test "a reset in the hour of the first reading counts only what came after both" {
+  // its week renewed half an hour ago, first read at 20% of the new week 24 minutes ago, 21% now: 1% in that hour
+  let after = ur_slot(ur_week(21.0, 167.5), None, [(0.4, 20.0)], [])
+  let (pa, _) = ov_pasts([after], UR_NOW)
+  ur_near("read after the reset: burn", pa[0].burn[0], 1.0, 0.001)
+  ur_near("read after the reset: known", pa[0].known, 0.4, 0.001)
+  // first read at 40% of the old week 36 minutes ago, renewed 18 minutes ago, 3% now: the 3% since the reset alone
+  let before = ur_slot(ur_week(3.0, 167.7), None, [(0.6, 40.0)], [])
+  let (pb, _) = ov_pasts([before], UR_NOW)
+  ur_near("read before the reset: burn", pb[0].burn[0], 3.0, 0.001)
+}

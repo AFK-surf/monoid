@@ -1,6 +1,7 @@
 // The stop watched past the sessions actor (shutdown_watch.pion): the parts named as they run, the slow ones said, the
 // scope's join awaited from the stop's beginning, and the threads' waits summed up.
 import "base_codec"
+import "host_upkeep"
 
 fn sw_done(got : OwnersWatch) -> Bool {
   match got { OwnersWatch::Done => true; OwnersWatch::Overdue(_) => false }
@@ -8,35 +9,6 @@ fn sw_done(got : OwnersWatch) -> Bool {
 
 fn sw_overdue_ms(got : OwnersWatch) -> Int64 {
   match got { OwnersWatch::Done => -1L; OwnersWatch::Overdue(ms) => ms }
-}
-
-test "shutdown watch: parts named while they run, in order, entered and left once however often told" {
-  let t = ShutdownTracker::new()
-  t.enter("sessions")
-  t.enter("host_load")
-  t.enter("sessions")
-  t.enter("browser_grants")
-  debug_assert(t.still_running() == ["browser_grants", "host_load", "sessions"], "named in order, each once")
-  debug_assert(t.left("host_load", 1000L) is None, "left before the stop: not slow")
-  debug_assert(t.left("host_load", 2000L) is None, "left again: nothing")
-  debug_assert(t.left("nobody", 2000L) is None, "never entered: nothing")
-  debug_assert(t.still_running() == ["browser_grants", "sessions"], "the one left is gone")
-}
-
-test "shutdown watch: a part is said slow only once the stop began, and only from half a second on" {
-  let t = ShutdownTracker::new()
-  t.enter("a")
-  debug_assert(t.left("a", 999000000L) is None, "no stop yet: never slow, however late")
-  t.mark_shutdown(10000000L)
-  t.mark_shutdown(20000000L)
-  debug_assert(t.shutdown_at() == 10000000L, "the stop's first beginning kept")
-  t.enter("b")
-  debug_assert(t.left("b", 10000000L + 499999L) is None, "under half a second: not said")
-  t.enter("c")
-  debug_assert(t.left("c", 10000000L + 500000L) == Some(500L), "half a second: said")
-  t.enter("d")
-  debug_assert(t.left("d", 10000000L + 19500000L) == Some(19500L), "19.5 s: said with its time")
-  debug_assert(t.still_running().length() == 0, "none left running")
 }
 
 test "shutdown watch: the scope joined before the stop began ends the watch, nothing overdue" {
@@ -65,7 +37,7 @@ test "shutdown watch: the scope not joined in its time is overdue, said with wha
   let looks = AtomicInt::new(0)
   // (the stop begins on the watch's third look)
   let started = fn() -> Bool { looks.fetch_add(1) >= 2 }
-  let t = ShutdownTracker::new()
+  let t = host_mesh::ShutdownTracker::new()
   t.enter("presence")
   t.enter("cloud_back")
   let said : Array[String] = []
@@ -96,7 +68,7 @@ test "shutdown watch: joined, the watch neither says nor ends anything" {
   watch_shutdown(
     fn() -> Bool { true },
     done,
-    ShutdownTracker::new(),
+    host_mesh::ShutdownTracker::new(),
     fn() -> Array[(String, String)] { [] },
     fn(_fields : Array[(String, base_codec::Json)]) -> Unit { let _ = ended.fetch_add(10) },
     fn() -> Unit { let _ = ended.fetch_add(1) },

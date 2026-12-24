@@ -206,7 +206,7 @@ fn handoff_check_native_chat_eligibility(
   allow_pinned_manual~ : Bool = false,
   move_turn~ : Bool = false,
 ) -> Result[NativeChatEligible, String] {
-  if owner.failover.handoff_in_flight.contains(key) || (!move_turn && station_moving_here(owner, key)) { return Err("session is already moving") }
+  if owner.failover.handoff_in_flight.contains(key) || (!move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key))) { return Err("session is already moving") }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return Err("unknown session " + key)
@@ -349,7 +349,9 @@ fn try_submit_native_chat_handoff(
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token
+  let cancel_tok = host_runtime::CancelToken::child(owner.stop)
   owner.failover.handoff_in_flight.set(key, token)
+  owner.failover.handoff_cancels.set(key, (token, cancel_tok))
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(owner, key, reason, now_ms)
@@ -364,13 +366,14 @@ fn try_submit_native_chat_handoff(
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count, agent_led: elig.agent_led,
     station_scope_json: base_codec::json_stringify(session_stations_wire(wire_scope)),
-    candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
+    candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, resume_unanswered,
     exact_model: reason == "manual" && change.is_some(),
     refused,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
+    let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
     return Err("station connect pool is full; retry shortly")
   }
@@ -771,6 +774,9 @@ fn execute_native_chat_handoff_with(
   let max_attempts = if policy_opt.is_some() { probed.length() + 1 } else { ranked.length() }
 
   for _ in 0..<max_attempts {
+    if host_runtime::cancelled(job.stop) {
+      return fail("station stopping", false)
+    }
     let (to_id, to_name) = match policy_opt {
       Some(pol) => {
         let choice = handoff_choose(pol,job.local,policy_left,place_req,excluded,job.now_ms,plugins)
@@ -852,6 +858,11 @@ fn execute_native_chat_handoff_with(
       Ok(v) => v
       Err(e) => {
         last_err = e
+        // Cancellation can arrive after the target already accepted `prepare`: keep `out_path` so recovery
+        // sends `HANDOFF_ABORT`, and do not try other candidates.
+        if host_runtime::cancelled(job.stop) {
+          return fail("native chat handoff to " + to_id + " cancelled: " + e, true)
+        }
         if may_have_run_handoff_error(e) {
           let abort_ok = ask_fn(to_id, base_codec::json_obj([
             ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
@@ -915,6 +926,9 @@ fn execute_native_chat_handoff_with(
     }
     if rows_err != "" {
       last_err = rows_err
+      if host_runtime::cancelled(job.stop) {
+        return fail("native chat row staging cancelled: " + rows_err, true)
+      }
       let abort_ok = ask_fn(to_id, base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
         ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),

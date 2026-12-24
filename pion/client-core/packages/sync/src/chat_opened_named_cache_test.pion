@@ -449,7 +449,7 @@ fn onc_seed_station(core : ClientCore, rt : effect::Runtime, st : String, prefix
 fn onc_archive_deliver(core : ClientCore, st : String, rows : Array[base_codec::Json]) -> Unit {
   let prev = core.extra_subs_provider
   core.extra_subs_provider = Some(fn() -> Array[protocol::Topic] { [protocol::Topic::{ name: "archive", params: [("station", base_codec::json_str(st))] }] })
-  let slot = ArchiveSlot::{ sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
+  let slot = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
   core.archives.set(st, slot)
   let read = ArchiveRead::{
     station: st, sweep: 1, gen: core.station_gen(st), slot, seen: Map::new(), cursors: Map::new(), ord: None, upper: None,

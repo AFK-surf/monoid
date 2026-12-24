@@ -614,6 +614,32 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
 }
 
 ///|
+/// How far back from a chat's end the notice that says why its agent is stuck is looked for (switch_carried).
+fn switch_carried_within() -> Int { 20 }
+
+///|
+/// Whether notice `m` is the one of the turn `sw` says is stuck (it offers something of that turn's session): it is
+/// drawn as a card, the switch to another station one of its ways on.
+pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
+  m.system && m.notice_failed && sw.session != "" && (m.notice_retry_session == sw.session || m.notice_continue_session == sw.session || m.notice_again_session == sw.session || m.notice_reassign_session == sw.session)
+}
+
+///|
+/// Whether one of a chat's latest messages (`count` of them, the `i`th by `at`) carries the switch `sw`: no card of its
+/// own at the chat's end then.
+pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[Message]) -> Bool {
+  let mut i = count - 1
+  while i >= 0 && i >= count - switch_carried_within() {
+    match at(i) {
+      Some(m) if notice_carries_switch(m, sw) => return true
+      _ => ()
+    }
+    i -= 1
+  }
+  false
+}
+
+///|
 fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   if v.newer {
     out.push(Entry::Newer)
@@ -648,8 +674,8 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   }
   if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
     match v.switch_station {
-      Some(sw) => out.push(Entry::SwitchStation(sw))
-      Option::None => ()
+      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { Some(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
+      _ => ()
     }
   }
   if !v.newer && v.archived {

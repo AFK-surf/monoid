@@ -1,0 +1,154 @@
+import "station_sys"
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_mesh"
+
+// A file of another workspace's station that comes before this station has read its shares (outside.pion
+// `hold_for_reach`): nothing is decided of it until they are said, and it never waits past its deadline.
+
+let HELD_SECS : Int64 = 1800000000L
+let HELD_GUEST : String = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+struct HeldSide {
+  p : Plane
+  queue : PeerQueue
+  root : String
+}
+
+fn held_side(name : String) -> HeldSide {
+  let root = spool_scratch(name)
+  let p = stream_test_plane(root, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", true)
+  let queue = PeerQueue::new()
+  p.serve(["session."], base_codec::json_obj([]), PeerQueue::new(), 0L, ["session.put"], TEST_SPOOL, None)
+  p.net.outside = Some((queue, 0L))
+  HeldSide::{ p: p, queue: queue, root: root }
+}
+
+// The head of a five byte `session.put` for chat `s1` and its first two bytes, come at `now`.
+fn held_came(side : HeldSide, call : Int64, now : Int64) -> Exchange {
+  let q = exchange_for(HELD_GUEST, "", Bytes::new(0), None, None, None, 100L - call, Read, now + ANSWER_MS)
+  q.outsider = true
+  q.stream = 1000L - call
+  q.call_id = call
+  side.p.net.active.set(call, q)
+  let head = "{\"workspace\":\"w1\",\"request\":{\"method\":\"session.put\",\"as\":\"w9\",\"session\":\"c-host\",\"to\":\"s1\",\"toWorkspace\":\"w1\",\"id\":\"f1\",\"name\":\"note.txt\",\"size\":5},\"bytes\":true}\nhe"
+  debug_assert(side.p.peer_completed(host_shim::ShellDone::{ id: call, error: "", json: "{}", bytes: Some(head.to_bytes()) }, now, HELD_SECS), "its head taken")
+  q
+}
+
+fn held_files(side : HeldSide) -> Int { station_sys::read_dir(side.root + "/" + TEST_SPOOL).unwrap_or([]).length() }
+
+fn held_said(side : HeldSide, now : Int64) -> Unit {
+  side.p.inbox.reach_said()
+  let mut told = 0
+  while true {
+    match side.p.inbox.input.try_recv() {
+      Ok(Some(ReachSaid)) => { told += 1; side.p.reach_heard(now, HELD_SECS) }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(told == 1, "the plane told once")
+}
+
+fn held_refused(q : Exchange, why : String) -> Unit {
+  debug_assert(q.stage is Reply && q.c_writing == station_mesh::encode_peer_answer_err(why, true).length(), "refused: " + why)
+}
+
+test "outside: a file that comes before the shares are read waits for them, then goes on where they allow it" (w : World) {
+  station_sys::set_world(w)
+  let side = held_side("held-allowed")
+  let p = side.p
+  let q = held_came(side, -101L, 1000L)
+  debug_assert(q.stage is Shares && !q.frame.decided, "nothing decided of it")
+  debug_assert(p.net.active.length() == 1 && q.read_call_id == 0L, "held among the exchanges, no more of it read")
+  debug_assert(held_files(side) == 0, "none of it written")
+  // (what the station hears of its roster meanwhile cuts none that waits)
+  p.peer_exchanges_check(HELD_SECS)
+  p.active_tick(1000L + REACH_SAID_MS - 1L, HELD_SECS)
+  debug_assert(q.stage is Shares, "it waits still")
+
+  // (each list alone is not the word)
+  p.inbox.reach([(HELD_GUEST, "w9")])
+  p.inbox.reach_read([])
+  p.inbox.reach_put([(HELD_GUEST, "w9", "w1", "s1", 0L)])
+  debug_assert(p.inbox.input.try_recv() is Err(_) && q.stage is Shares, "the lists said, their part not done saying them")
+
+  held_said(side, 2000L)
+  debug_assert(q.stage is Read && q.outside && q.outside_put_to == "s1" && q.deadline == 2000L + ANSWER_MS, "let in, its deadline a read's again")
+  debug_assert(held_files(side) == 1, "what came of it written")
+  debug_assert(p.peer_completed(host_shim::ShellDone::{ id: q.call_id, error: "", json: "{}", bytes: Some("llo".to_bytes()) }, 2010L, HELD_SECS), "the rest")
+  debug_assert(p.peer_completed(host_shim::ShellDone::{ id: q.call_id, error: "", json: "{}", bytes: None }, 2020L, HELD_SECS), "its end")
+  match side.queue.try_take() {
+    Some(r) => {
+      debug_assert(r.outside && r.peer == HELD_GUEST && r.workspace == "w1", "handed to the shares' part")
+      match r.spool {
+        Some(s) => debug_assert(s.error == "" && station_sys::read_file_strict(s.path).unwrap_or(Bytes::new(0)).to_string() == "hello", "whole: " + s.error)
+        None => panic("no file")
+      }
+      r.discard_spool()
+    }
+    None => panic("not handed on")
+  }
+  // (once said, nothing waits)
+  let next = held_came(side, -201L, 3000L)
+  debug_assert(next.stage is Read && next.outside, "the next is decided as it comes")
+}
+
+test "outside: a file held for the shares is refused as not shared only once they are read" (w : World) {
+  station_sys::set_world(w)
+  let side = held_side("held-refused")
+  let q = held_came(side, -101L, 1000L)
+  debug_assert(q.stage is Shares, "it waits")
+  held_said(side, 1500L)
+  held_refused(q, "this station shares no chat with your workspace")
+  debug_assert(held_files(side) == 0 && side.queue.try_take().is_none(), "nothing of it kept or handed on")
+}
+
+test "outside: shares that are never read end a held file at its deadline, saying the station is starting" (w : World) {
+  station_sys::set_world(w)
+  let side = held_side("held-never")
+  let q = held_came(side, -101L, 1000L)
+  side.p.active_tick(1000L + REACH_SAID_MS, HELD_SECS)
+  held_refused(q, REACH_UNSAID)
+  debug_assert(REACH_SAID_MS < ANSWER_MS, "said while its sender still waits for an answer")
+  debug_assert(held_files(side) == 0 && side.queue.try_take().is_none(), "nothing of it kept or handed on")
+  // (and the word come late finds nothing of it)
+  held_said(side, 20000L)
+  held_refused(q, REACH_UNSAID)
+}
+
+test "outside: a held file is let go as its exchange is cancelled or this station leaves its workspaces" (w : World) {
+  station_sys::set_world(w)
+  let side = held_side("held-cut")
+  let q = held_came(side, -101L, 1000L)
+  host_runtime::cancel(q.cancel)
+  held_said(side, 1100L)
+  debug_assert(q.stage is Shares, "a cancelled one is not taken up")
+  side.p.active_tick(1200L, HELD_SECS)
+  debug_assert(q.stage is Reply, "answered as cancelled")
+  let other = held_side("held-left")
+  let gone = held_came(other, -101L, 1000L)
+  match other.p.client.store.state { Some(st) => { st.removed_at = Some(1L) }; None => panic("state") }
+  other.p.peer_exchanges_check(HELD_SECS)
+  debug_assert(!other.p.net.active.contains(gone.call_id), "cut")
+}
+
+test "outside: a request without bytes that waits for the shares' part is not cut for shares not read yet" (w : World) {
+  station_sys::set_world(w)
+  let side = held_side("held-asked")
+  let q = exchange_for(HELD_GUEST, "", Bytes::new(0), None, None, None, 11L, Read, 90000L)
+  q.outsider = true
+  q.stream = 12L
+  q.call_id = -101L
+  side.p.net.active.set(-101L, q)
+  let head = "{\"workspace\":\"w1\",\"request\":{\"method\":\"session.read\",\"as\":\"w9\",\"session\":\"c-host\",\"tool\":\"chat_read\"}}\n"
+  debug_assert(side.p.peer_completed(host_shim::ShellDone::{ id: -101L, error: "", json: "{}", bytes: Some(head.to_bytes()) }, 1000L, HELD_SECS), "taken")
+  side.p.peer_exchanges_check(HELD_SECS)
+  match side.queue.try_take() { Some(r) => debug_assert(r.cancelled.load() == 0, "left to its part"); None => panic("not handed on") }
+  // (read, and it is in none of them: cut as ever)
+  side.p.inbox.reach.said.store(1)
+  side.p.peer_exchanges_check(HELD_SECS)
+  debug_assert(match q.req_cancelled { Some(c) => c.load() == 1; None => false }, "cut once they are read")
+}

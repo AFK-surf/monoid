@@ -87,6 +87,8 @@ let STOP_BEGIN_MS : Int64 = 8000L
 let STOP_MOST_MS : Int64 = 20000L
 // How many stacks sampled of stalls are kept in `<data>/run/` (the newest).
 let SAMPLES_KEPT : Int = 5
+// What the workers' join waits for with none of the named threads left: one started with no name (`sessions_thread`).
+let SESSIONS_UNNAMED : String = "unnamed_thread"
 
 fn step_name(step : Int) -> String {
   if step == STEP_STARTING { "starting (taking up runners, linking transcripts)" }
@@ -412,7 +414,7 @@ fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   }
 }
 
-fn watch_fields(step : Int, req_kind : Int, elapsed_ms : Int64, pressure : String, sub_step : Int = 0) -> Array[(String, base_codec::Json)] {
+fn watch_fields(step : Int, req_kind : Int, elapsed_ms : Int64, pressure : String, sub_step : Int = 0, still : Array[String] = []) -> Array[(String, base_codec::Json)] {
   let fields = [
     ("elapsedSec", base_codec::json_int64(elapsed_ms / 1000L)),
     ("step", base_codec::json_str(step_label(step, req_kind, sub_step=sub_step))),
@@ -421,8 +423,21 @@ fn watch_fields(step : Int, req_kind : Int, elapsed_ms : Int64, pressure : Strin
   ]
   let sub_name = sub_step_name(step, sub_step)
   if sub_name != "" { fields.push(("subStep", base_codec::json_str(sub_name))) }
+  if still.length() > 0 { fields.push(("stillRunning", host_upkeep::names_json(still))) }
   if pressure != "" { fields.push(("pressure", base_codec::json_str(pressure))) }
   fields
+}
+
+// What the actor waits for as it joins its workers: the threads `running` still, by name; one no name is known of said so.
+// None on any other step, where those threads run as they should.
+fn joining(step : Int, sub_step : Int, running : Array[String]) -> Array[String] {
+  if step != STEP_STOPPING || sub_step != SUB_STOP_SCOPE_JOIN { return [] }
+  if running.length() == 0 { [SESSIONS_UNNAMED] } else { running }
+}
+
+// `label` with the threads waited for, in the words the next process says again (`node-crash.json`'s `error`).
+fn joining_label(label : String, still : Array[String]) -> String {
+  if still.length() == 0 { label } else { label + ", stillRunning=[" + still.join(", ") + "]" }
 }
 
 fn watch_pressure(before : Option[station_ops::Pressure]) -> String {
@@ -436,12 +451,12 @@ fn watch_failure_message(reason : String, label : String, takeover : String, pre
   "sessions actor: " + reason + ", on " + label + "; the process ends without it, " + takeover + pressure
 }
 
-fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = []) -> Unit {
   io_eprintln(w, msg)
   host_upkeep::station_log_error(w, "sessions", msg, fields)
   // The exporter may not flush before exit. The next station reads this file once.
   host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
-    origin: "actorWatch", error: msg, version: version, pid: None, at: None,
+    origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still,
   })
 }
 
@@ -507,10 +522,11 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
         Some(why) => {
           let sub_step = self.sub_step.load()
           let pressure_suffix = watch_pressure(since_pressure)
-          let msg = watch_failure_message(why, step_label(step, req_kind, sub_step=sub_step), "the next station taking over", pressure_suffix)
-          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step))
+          let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
+          let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step), still), "the next station taking over", pressure_suffix)
+          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, still=still), still=still)
           end_sample(w, sampling)
-          host_shim::exit_process(1)
+          host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
         }
         None => ()
       }
@@ -547,15 +563,16 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step), "the launcher starting the next station", pressure_suffix)
       report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
       end_sample(w, sampling)
-      host_shim::exit_process(1)
+      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
     }
     if said || !stalled(step, now - since) { continue }
     said = true
     let sub_step = self.sub_step.load()
     let pressure_suffix = watch_pressure(since_pressure)
+    let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
     // (said first: a sample takes seconds, and may not be had at all)
-    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_label(step, req_kind, sub_step=sub_step) + pressure_suffix)
-    host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step))
+    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step), still) + pressure_suffix)
+    host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, still=still))
     if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
   }
   end_sample(w, sampling)

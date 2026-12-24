@@ -187,6 +187,7 @@ fn ClientCore::with_chat_station(
   host : TopicHost,
   overview : base_codec::Json,
 ) -> base_codec::Json {
+  self.transcripts.chat_accounts.reading.clear()
   let lang = host.lang
   let name = self.chat_station_name(station)
   let ws = choose_scope_of(station)
@@ -322,6 +323,14 @@ fn ClientCore::with_chat_station(
     }
   } else {
     out = without_station_auto(out)
+  }
+  // (stuck on its quota: when it is given again, made again then)
+  match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
+    Some(at) => {
+      out = present::cj_with(out, "refillsAt", base_codec::json_num(at))
+      self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)
+    }
+    None => ()
   }
   // (its agent's prompt cache over: said over the composer, made again as the next one's is over)
   if !present::cj_true(out, "archived") {

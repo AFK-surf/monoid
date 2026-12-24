@@ -529,7 +529,7 @@ fn PeerForwardPool::start(
   let queued = AtomicInt::new(0)
   let pool = PeerForwardPool::{ queue: queue, queued: queued, capacity: capacity }
   for _ in 0..<workers {
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("move_peer_forward", fn() -> Unit {
       while true {
         match queue.recv() {
           None => break
@@ -548,7 +548,7 @@ fn PeerForwardPool::start(
           }
         }
       }
-    })
+    }) })
   }
   pool
 }

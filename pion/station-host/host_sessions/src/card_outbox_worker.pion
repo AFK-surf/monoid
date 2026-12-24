@@ -441,7 +441,7 @@ pub fn CardOutcomeWorker::step_host(
     active_map.set(key, scan)
     let legacy_ready = station_store::legacy_merged_read_ready(db).unwrap_or(true)
     match on {
-      Some(s) => spawn(s, fn() -> Unit { card_scan_run(db_path, key, item, scan, legacy_ready, stop, finished_ch, box) })
+      Some(s) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("card_scan", fn() -> Unit { card_scan_run(db_path, key, item, scan, legacy_ready, stop, finished_ch, box) }) })
       None => card_scan_run(db_path, key, item, scan, legacy_ready, stop, finished_ch, box)
     }
     true

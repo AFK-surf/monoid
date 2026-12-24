@@ -925,7 +925,7 @@ fn screen_decodes_444() -> Bool {
 ///|
 /// Whether gamepad mouse/keyboard emulation is enabled on this device (prefs `screenGamepadMouse`, default false).
 fn screen_gamepad_mouse(src : sfbase::Source) -> Bool {
-  settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse")
+  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse") == "on"
 }
 
 ///|

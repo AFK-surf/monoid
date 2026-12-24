@@ -1,0 +1,374 @@
+# The `monoid-link` command line programs (macOS and Linux, x64 and arm64): built, signed, and released by hand.
+#
+# The source is private and these logs are public (`cloud/monoid-link/cli_release.py` says how that is kept):
+# - `build` holds the read-only source key and no signing key. What the compiler says never reaches the log, nothing is
+#   cached, and only ciphertext is uploaded.
+# - `sign` enters `environment: production` for AFK's Developer ID. It never sees the source or runs anything of it, and
+#   does not run the programs either. It names no other secret of that environment.
+# - A trial (the default) ends in `trial`: the result, encrypted to the one-time public key it was started with. It
+#   releases and deploys nothing. Only `release` may write releases, and only when the run is not a trial.
+#
+# The downloads people use are served by the monoid.link Worker (deploy-link.yml), not from the GitHub release.
+name: release-link-cli
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "40-char lowercase hex commit SHA already on AFK-surf/monoid-link origin/main"
+        required: true
+        type: string
+      version:
+        description: "Version the source at that commit says, major.minor.patch"
+        required: true
+        type: string
+      trial:
+        description: "Trial: build, sign and notarize, release nothing"
+        required: false
+        type: boolean
+        default: true
+      trial_key:
+        description: "Trial only: base64 of a one-time binary OpenPGP public key the result is encrypted to"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-link-cli
+  cancel-in-progress: false
+
+env:
+  PION_REV: 7702e90c45db1f9ebaa4c71828a92eeac98d0a4e
+
+jobs:
+  build:
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - { platform: linux, runner: ubuntu-24.04 }
+          - { platform: darwin, runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          TRIAL: ${{ inputs.trial }}
+          TRIAL_KEY: ${{ inputs.trial_key }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha must be a 40-character lowercase hex SHA" >&2
+            exit 1
+          fi
+          if [[ "$TRIAL" == true && -z "$TRIAL_KEY" ]] || [[ "$TRIAL" != true && -n "$TRIAL_KEY" ]]; then
+            echo "::error::trial_key goes with a trial, and a trial needs one" >&2
+            exit 1
+          fi
+
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        if: runner.os == 'macOS'
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run the release script's tests
+        run: python3 -m unittest cloud/monoid-link/cli_release_test.py
+
+      - name: Fetch the pinned pionc
+        id: pionc
+        uses: AFK-surf/pion/.github/actions/setup-pion@7702e90c45db1f9ebaa4c71828a92eeac98d0a4e
+        with:
+          mode: fetch
+          pion-rev: ${{ env.PION_REV }}
+          toolchain-sha256: |
+            linux-x86_64 8d6d671ad4a5f328a8cf80023c3672f93deaaadad0e3399427e494c2111271f5
+            darwin-arm64 d413aacf188f29b384a2e76a5c6d700b85a01dc723fd6ffc0eccf5fc41c89abf
+
+      - name: Require the pinned pionc
+        shell: bash
+        env:
+          HIT: ${{ steps.pionc.outputs.toolchain-hit }}
+          MISS: ${{ steps.pionc.outputs.miss-reason }}
+        run: |
+          if [[ "$HIT" != true ]]; then
+            echo "::error title=pionc unavailable::$MISS"
+            exit 1
+          fi
+
+      - name: Fetch zig, the linker for older glibc and for arm64
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$archive" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $archive" | sha256sum -c --quiet
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
+
+      - name: Checkout AFK-surf/monoid-link (read-only deploy key)
+        uses: actions/checkout@v7
+        with:
+          repository: AFK-surf/monoid-link
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.MONOID_LINK_DEPLOY_KEY }}
+          persist-credentials: false
+          path: monoid-link
+
+      - name: Require commit_sha on origin/main and detach HEAD
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if ! git -C monoid-link merge-base --is-ancestor "$COMMIT_SHA" origin/main 2>/dev/null; then
+            echo "::error::commit_sha is not on AFK-surf/monoid-link origin/main" >&2
+            exit 1
+          fi
+          # (it would say the commit's subject)
+          git -C monoid-link checkout --quiet --detach "$COMMIT_SHA"
+          [ "$(git -C monoid-link rev-parse HEAD)" = "$COMMIT_SHA" ]
+
+      - name: Build and scan
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/cli_release.py check-source --source monoid-link --version "$VERSION"
+          python3 cloud/monoid-link/cli_release.py build --source monoid-link --platform "${{ matrix.platform }}" \
+            --out "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Encrypt the programs
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py pack --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report" \
+            --out "$RUNNER_TEMP/cli-${{ matrix.platform }}.tar.gpg"
+
+      - name: Upload the encrypted programs
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-cli-${{ matrix.platform }}-encrypted
+          path: ${{ runner.temp }}/cli-${{ matrix.platform }}.tar.gpg
+          retention-days: 1
+          if-no-files-found: error
+
+  # The one program neither builder can start.
+  linux-arm64:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted Linux programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-linux-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-linux.tar.gpg" \
+            --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Start the program
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py run --dir "$RUNNER_TEMP/cli" --version "$VERSION" --report "$RUNNER_TEMP/run"
+
+  sign:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    environment: production
+    # scripts/ci-timeouts.py LONGER: waits for the verdict of Apple's notary.
+    timeout-minutes: 10
+    steps:
+      - name: Set the deadline for Apple's verdict
+        run: echo "STILLFAIL_NOTARY_UNTIL=$(( $(date +%s) + 480 ))" >> "$GITHUB_ENV"
+
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted macOS programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-darwin-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-darwin.tar.gpg" \
+            --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Sign and notarize
+        env:
+          # AFK's Developer ID and notary profile (.github/mac_signing.py).
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
+          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+        run: |
+          python3 .github/mac_signing.py run -- python3 cloud/monoid-link/cli_release.py sign \
+            --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Encrypt the signed programs
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py pack --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report" \
+            --out "$RUNNER_TEMP/cli-darwin-signed.tar.gpg"
+
+      - name: Upload the encrypted signed programs
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-cli-darwin-signed-encrypted
+          path: ${{ runner.temp }}/cli-darwin-signed.tar.gpg
+          retention-days: 1
+          if-no-files-found: error
+
+  trial:
+    needs: [build, linux-arm64, sign]
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && inputs.trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted Linux programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-linux-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Download the encrypted signed macOS programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-darwin-signed-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt, check again as they go out, and write the checksums
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          for part in linux darwin-signed; do
+            python3 cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-$part.tar.gpg" \
+              --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report-$part"
+          done
+          mkdir "$RUNNER_TEMP/cli-report"
+          for part in linux darwin-signed; do
+            for f in "$RUNNER_TEMP/cli-report-$part"/*; do mv "$f" "$RUNNER_TEMP/cli-report/$part-$(basename "$f")"; done
+          done
+          python3 cloud/monoid-link/cli_release.py finish --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      - name: Encrypt the result to the trial's key
+        env:
+          TRIAL_KEY: ${{ inputs.trial_key }}
+        run: |
+          python3 cloud/monoid-link/cli_release.py seal --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report" \
+            --out "$RUNNER_TEMP/monoid-link-cli-trial.tar.gpg"
+
+      - name: Upload the encrypted result
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-cli-trial-encrypted
+          path: ${{ runner.temp }}/monoid-link-cli-trial.tar.gpg
+          retention-days: 1
+          if-no-files-found: error
+
+  release:
+    needs: [build, linux-arm64, sign]
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && !inputs.trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the encrypted Linux programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-linux-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Download the encrypted signed macOS programs
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-cli-darwin-signed-encrypted
+          path: ${{ runner.temp }}/in
+
+      - name: Decrypt, check again as they go out, and write the checksums
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          for part in linux darwin-signed; do
+            python3 cloud/monoid-link/cli_release.py unpack --archive "$RUNNER_TEMP/in/cli-$part.tar.gpg" \
+              --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report-$part"
+          done
+          mkdir "$RUNNER_TEMP/cli-report"
+          for part in linux darwin-signed; do
+            for f in "$RUNNER_TEMP/cli-report-$part"/*; do mv "$f" "$RUNNER_TEMP/cli-report/$part-$(basename "$f")"; done
+          done
+          python3 cloud/monoid-link/cli_release.py finish --dir "$RUNNER_TEMP/cli" --report "$RUNNER_TEMP/cli-report"
+
+      # (a prerelease and never the latest: the latest release of this repository is Monoid's)
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="monoid-link-cli-v$VERSION"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$tag is released already; raise the version" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/cli"
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "monoid-link command line $VERSION" \
+            --notes "The monoid-link command line for macOS 14 or later and Linux (glibc 2.28 or later), MIT License. SHA256SUMS lists the checksums." \
+            monoid-link-* SHA256SUMS THIRD_PARTY_NOTICES.txt

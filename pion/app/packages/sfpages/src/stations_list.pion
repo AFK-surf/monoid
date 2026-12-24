@@ -667,6 +667,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           4
         }
       }, at_once=true, fn(sub, mode) {
+        // (words start under the name, the meters' first icon under the mark: sl_signals_line_node)
+        if mode != 2 { sl_under_name(sub) }
         match mode {
           0 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_muted_cut }) |> ignore
           1 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_amber_cut }) |> ignore
@@ -700,6 +702,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Cross-workspace origin (joined station)
       row.show(fn() { sl_joined(s()) != "" }, at_once=true, fn(j) {
+        sl_under_name(j)
         sf::styled_words(j, fn() { sl_joined(s()) }, fn() { sl_meta_muted_cut }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Offline block reason (e.g. safe mode) when distinct from line 2 summary
@@ -710,6 +713,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         let blk = settings::text(s(), "blocked")
         blk != "" && blk != settings::text(s(), "summary") && settings::text(s(), "summary") != ""
       }, at_once=true, fn(bl) {
+        sl_under_name(bl)
         sf::styled_words(bl, fn() { settings::text(s(), "blocked") }, fn() { sl_blocked_words }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
     }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -754,6 +758,13 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, fills=true, loc="src/sfpages/stations_list.pion@stillfail")
     }, loc="src/sfpages/stations_list.pion@stillfail")
   }, loc="src/sfpages/stations_list.pion@stillfail")
+}
+
+///|
+/// A row's line of words under its first: as wide as the row, begun where the name is (past the mark and the gap after it,
+/// `sl_mark_box` and `sl_head`).
+fn sl_under_name(b : view::View) -> Unit {
+  b.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.Is((ui::Space::S5.px() + ui::Space::S2.px(), 0.0, 0.0, 0.0)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
 }
 
 ///|
@@ -1117,7 +1128,11 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
         }, size=station_dot_side, loc="src/sfpages/stations_list.pion@stillfail")
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
-      sf::words_node(row, fn() { settings::rig_said(r()) }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.box(fn(sub) {
+        sl_under_name(sub)
+        sf::styled_words(sub, fn() { settings::rig_said(r()) }, fn() { sl_meta_muted_cut }) |> ignore
+      }, loc="src/sfpages/stations_list.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -1161,7 +1176,11 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
         |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
-      sf::words_node(row, fn() { settings::device_said(d()) }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.box(fn(sub) {
+        sl_under_name(sub)
+        sf::styled_words(sub, fn() { settings::device_said(d()) }, fn() { sl_meta_muted_cut }) |> ignore
+      }, loc="src/sfpages/stations_list.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/stations_list.pion@stillfail")

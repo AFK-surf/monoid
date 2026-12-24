@@ -129,6 +129,7 @@ pub struct TranscriptState {
   // agents; and whether what was said in Slack changed since last asked
   chat_reads : ChatReadSources
   chat_agents : Map[String, Array[(String, String)]]
+  chat_accounts : ChatAccounts
   slack_touched : Map[String, (String, String)]
   watch_sources : WatchSources
   slack_names_read : Map[String, Array[(String, String)]]
@@ -187,6 +188,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     room: TranscriptRoom::new(),
     chat_reads: ChatReadSources::new(),
     chat_agents: Map::new(),
+    chat_accounts: ChatAccounts::new(),
     slack_touched: Map::new(),
     watch_sources: WatchSources::new(),
     slack_names_read: Map::new(),
@@ -244,6 +246,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.room.clear()
   self.chat_reads.clear()
   self.chat_agents.clear()
+  self.chat_accounts.clear()
   self.slack_touched.clear()
   self.watch_sources.clear()
   self.slack_names_read.clear()
@@ -301,6 +304,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
     }
     self.chat_reads.set(k, kept)
   }
+  self.chat_accounts.drop_stations(stations)
   for k in self.chat_agents.keys() {
     let kept : Array[(String, String)] = []
     for p in self.chat_agents.get(k).unwrap_or([]) {

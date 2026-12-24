@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "speech_calls_utf8.h"
 #include "speech_pcm.h"
@@ -88,11 +89,17 @@ static void sf_speech_reader_failed(sf_speech_run *run, const char *code) {
   if (mine) sf_speech_post_error(code);
 }
 
+// (whose app the system's sound settings say records: the product this app is, as stillfail_station_linux.c reads it)
+static const char *sf_speech_product(void) {
+  const char *id = getenv("STILLFAIL_STATION_ID");
+  return id && strcmp(id, "monoid") == 0 ? "monoid" : "still.fail";
+}
+
 static void *sf_speech_reader(void *arg) {
   sf_speech_run *run = (sf_speech_run *)arg;
   sf_pa_sample_spec spec = {SF_PA_SAMPLE_S16LE, SF_SPEECH_RATE, 1};
   int err = 0;
-  pa_simple *pa = g_pa.open(NULL, "still.fail", SF_PA_STREAM_RECORD, NULL, "voice input", &spec, NULL, NULL, &err);
+  pa_simple *pa = g_pa.open(NULL, sf_speech_product(), SF_PA_STREAM_RECORD, NULL, "voice input", &spec, NULL, NULL, &err);
   if (!pa) {
     sf_speech_reader_failed(run, "unavailable");
     free(run);

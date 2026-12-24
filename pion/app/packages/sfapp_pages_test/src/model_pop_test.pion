@@ -2895,3 +2895,69 @@ test "a model several stations have is had from the one chosen under the list, a
     cl_must(t.find("新对话将在 Cedar 上运行").is_some(), "\{win.0}: begun there")
   }
 }
+
+test "a model used up here offers the stations with some left: it stays until one is chosen, and can be put back" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    for instant in [false, true] {
+      let (t, src, calls) = cl_at("newchat-model", win.1, win.2)
+      cl_set(t, src, ["modelInstant"], instant)
+      let said = "该模型在此 station 的额度已用完，可选择其他 station 继续使用。"
+      cl_must(t.find(said) is None, "\{win.0}: nothing said with some left")
+      sffixture::new_fix.route = "start"
+      sffixture::new_fix.used_up = true
+      t.click(.Button, label="Sonnet 5")
+      t.run_for(ui::move_most_ms)
+      // (on a phone its row is scrolled under the list's head by then)
+      t.act(.Button, .Activate, label="Opus 5.5")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find(said).is_some() && t.query(.Button, label="使用") is None, "\{win.0}: stays, said why")
+      let choose = fn(now : String, to : String) {
+        t.click(.Button, label="选择 station: " + now)
+        t.run_for(ui::move_most_ms)
+        t.click(if win.0 == "phone" { .Button } else { .MenuItemRadio }, label=to)
+        t.run_for(ui::move_most_ms)
+      }
+      choose("Willow", "Maple")
+      cl_must(t.find(said) is None && t.query(.Button, label="使用").is_some(), "\{win.0}: goes there")
+      choose("Maple", "Willow")
+      cl_must(t.find(said).is_some() && t.query(.Button, label="使用") is None, "\{win.0}: put back")
+      choose("Willow", "Cedar")
+      t.click(.Button, label="使用")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find("新对话将在 Cedar 上运行").is_some() && model_calls(calls, "pick.borrow").length() == 1, "\{win.0}: begun there")
+    }
+  }
+}
+
+test "another station's ACP agent is picked as an agent's, its default by its account" {
+  let (t, src, calls) = cl_at("newchat-station-models", sfapptest::corner_windows[0].1, sfapptest::corner_windows[0].2)
+  sffixture::new_fix.route = "start"
+  sffixture::new_fix.agents_there = true
+  t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+  t.run_for(ui::move_most_ms)
+  match (t.find("Maple"), t.find_last("Maple")) {
+    (Some(model), Some(agent)) => cl_must(agent.1 > model.1 && (agent.0 - model.0).abs() < 0.5, "the stations named at the rows' ends in one column, a row with no star too: \{model.0}, \{agent.0}")
+    _ => cl_must(false, "their station named")
+  }
+  let last = fn() -> Option[codec::Json] {
+    let cs = model_calls(calls, "pick.set")
+    Some(cs[cs.length() - 1])
+  }
+  t.click(.Button, label="Qoder Max · Qoder")
+  t.run_for(ui::move_most_ms)
+  cl_must(settings::text(last(), "model") == "qoder-max" && settings::text(last(), "runtime") == "acp", "an agent's model")
+  t.click(.Button, has="Internal ACP")
+  t.run_for(ui::move_most_ms)
+  cl_must(settings::text(last(), "runtime") == "acp" && settings::text(last(), "profile") == "a1" && settings::text(last(), "model") == "", "its default")
+  // (drawn picked, as a model whose one row runs on an agent too is)
+  let weight = fn(l : String) { collections::opt_map(words_in(t, t.get(.Button, has=l).rect, l), fn(b) { b.weight }).unwrap_or(0) }
+  cl_must(weight("Internal ACP") > weight("Sonnet 5"), "its row drawn picked")
+  let p = pick_params_of("claude-sonnet-5")
+  (src.call)("pick.set", p, fn(_) { () })
+  t.run_for(ui::move_most_ms)
+  cl_must(weight("Sonnet 5") > weight("Internal ACP"), "the row shared drawn picked")
+}
+
+fn pick_params_of(model : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("of", codec::Json::String("new")), ("model", codec::Json::String(model)), ("runtime", codec::Json::String("acp"))]))
+}

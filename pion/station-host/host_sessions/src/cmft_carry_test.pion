@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // The frame tokens of a Router's turn given over at a handover (cmft_carry.pion), between two owners on one store: what
@@ -168,5 +170,49 @@ test "cmft carry: what was not taken up goes on, what is too large or archived d
   debug_assert(mid.cmft.carry.export_text() == "", "an archived session's let go")
   let stored = match rig.db.all("SELECT session_mcp_json || meta_json AS t FROM cloud_channel_sessions UNION ALL SELECT metadata_json FROM cloud_channel_inbound", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   for r in stored { debug_assert(!text_column(r, "t").contains("tok-1"), "an earlier message's token is in no row") }
+  rig.db.close()
+}
+
+test "cmft carry: cmft_dispatch refuses new messages once handover starts so in-flight and carried tokens stay intact" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("handover-gate")
+  let flag = AtomicInt::new(0)
+  rig.old.cmft.handover_flag = Some(flag)
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let m1 = cc_frame(rig, rig.old, 1)
+  cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
+  // Simulate handover starting: flag is set before carry export, and one already-running dispatch (m2) finishes
+  // updating session_mcp_json, while subsequent dispatches during shutdown are refused without touching SQLite.
+  flag.store(1)
+  let gave = rig.old.cmft.carry.export_text()
+  let m2 = cc_frame(rig, rig.old, 2)
+  cc_take(rig, rig.old, "turn-1", [m2], CC_NOW + 200L)
+  let late_params = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("f-3")),
+    ("thread_key", base_codec::json_str(CC_TK)),
+    ("text", base_codec::json_str("late message")),
+    ("metadata", base_codec::json_obj([("role", base_codec::json_str("router")), ("source_message_id", base_codec::json_str("src-3"))])),
+    ("session_mcp", base_codec::json_obj([("cft", base_codec::json_obj([("type", base_codec::json_str("http")), ("url", base_codec::json_str(CC_URL)), ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer tok-3"))]))]))])),
+  ]))
+  let mut late_err = ""
+  match station_store::Store::open(rig.dir + "/stillfail.db") { Ok(st) => st.db.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let eng = r2_test_engine(rig.dir, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    match cmft_dispatch(w, s, eng, rig.db, rig.old, "comma-tt", "", "https://comma.example", late_params) {
+      Err(e) => late_err = e
+      Ok(v) => panic("cmft_dispatch must refuse once handover starts, got: " + v)
+    }
+  })
+  debug_assert(late_err.contains("handing over"), "refusal names handover: " + late_err)
+  let inbound_f3 = match rig.db.first("SELECT 1 FROM cloud_channel_inbound WHERE id='f-3' LIMIT 1", []) { Ok(Some(_)) => true; _ => false }
+  debug_assert(!inbound_f3, "refused message must not be persisted into cloud_channel_inbound")
+  // New process adopts both carried tok-1 and the single in-flight tok-2 from session_mcp_json.
+  let next = cc_owner(rig.dir)
+  match base_codec::json_parse(gave) { Ok(v) => next.cmft.carry.import_json(v); Err(_) => panic("carry json") }
+  let conn = cc_adopt(rig, next, "turn-1")
+  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "carried token preserved")
+  debug_assert(cc_token(rig, next, conn, "src-2") == "Bearer tok-2", "single in-flight token preserved in session_mcp_json")
   rig.db.close()
 }

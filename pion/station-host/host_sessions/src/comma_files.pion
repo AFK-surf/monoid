@@ -343,7 +343,7 @@ fn read_archived_member_async(
   })
   let stop = owner.stop
   let box = owner.box
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_tar_lock", fn() -> Unit {
     let deadline = clock_now_ms(w) + 30000L
     let mut result : Result[station_sys::FlockHandle, String] = Err("station stopping")
     while !host_runtime::cancelled(stop) {
@@ -363,7 +363,7 @@ fn read_archived_member_async(
     } else {
       wake()
     }
-  })
+  }) })
 }
 
 // Local `task.read_file` handler (station/src/comma/chats.ts:120-208):

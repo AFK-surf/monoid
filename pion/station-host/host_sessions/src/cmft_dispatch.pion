@@ -207,6 +207,7 @@ fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : S
 
 /// `cmft.dispatch` (cmft.ts `dispatch`), answered `{ok, chat_key}` or why not.
 fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, connect_id : String, connect_ws : String, server : String, params_json : String) -> Result[String, String] {
+  if owner.cmft.handing_over() { return Err("station is handing over") }
   let cid = connect_id.trim()
   if cid == "" { return Err("cmft.dispatch: missing connect_id") }
   let params = match base_codec::json_parse(params_json) { Ok(p) => p; Err(_) => base_codec::json_null() }

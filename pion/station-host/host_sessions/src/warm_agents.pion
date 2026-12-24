@@ -178,7 +178,8 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   let pending_resume_lost : Array[Bool] = [resume_lost]
-  WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, credential, io }),
+  let tasks = ClaudeTasks::new()
+  WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, tasks, credential, io }),
     bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
       if pending_resume_lost[0] && t.input.compact {
@@ -203,7 +204,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       } else {
         io.write
       }
-      stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk)
+      stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks))
     },
     leavable: fn() -> Bool { !pending_resume_lost[0] },
     close: fn(_ : Bool) -> String { "" },
