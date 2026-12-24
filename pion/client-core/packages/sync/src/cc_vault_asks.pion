@@ -555,7 +555,11 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
   let person_entries = self.person_lock_entries
   let person_entries_len = person_entries.length()
   let person_last_entry = if person_entries_len > 0 { Some(person_entries[person_entries_len - 1]) } else { None }
-  let signer = if self.device_sign_key.is_some() { self.device_sign_key } else { self.vault.shown_signer }
+  // (each of the keys a lock may name this device with: one coming or going may change who this device is there)
+  let signer = match (self.device_sign_key, self.device_next_sign_key, self.device_prev_sign_key) {
+    (None, None, None) => self.vault.shown_signer
+    (present, next, prev) => Some(present.unwrap_or("") + "\n" + next.unwrap_or("") + "\n" + prev.unwrap_or(""))
+  }
   let box_val = self.vault.box
   let shown_box = self.vault.shown_box
   let known_ws_buf = StringBuilder::new()

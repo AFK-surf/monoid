@@ -1,0 +1,633 @@
+// One reading of this device's keys against what happens meanwhile (`device_identity_publish.pion`): the app's real start
+// with a shared key's replacement staged and nothing to come after it, a bootstrap run again, the session closed, one key
+// damaged; and the next key put in a lock only once its slot is known to keep it (`ensure_next_signer_k`).
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "sync"
+
+extern "C" fn pion_rt_test_secure_store(on : Int) -> Unit
+extern "C" fn pion_rt_test_secure_stored(key : Ptr, key_len : Int64, value : Ptr, len : Int64) -> Int
+
+fn rd_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("device_identity_round_test: " + msg)
+  }
+}
+
+/// Whether the app's store (`pion_rt_test_secure_store`) keeps exactly `value` under `key`.
+fn rd_stored(key : String, value : Bytes) -> Bool {
+  let kb = key.to_bytes()
+  let r = pion_rt_test_secure_stored(bytes_data_ptr(kb), kb.length().to_int64(), bytes_data_ptr(value), value.length().to_int64())
+  let _ = kb.length()
+  let _ = value.length()
+  r != 0
+}
+
+/// Everything under way in `sessions` run on: the keyring's answers taken, each kept value asked (but
+/// `held`'s) said none, the device's one base key itself whoever asks (each wipes what it is given), each write and
+/// delete done.
+fn rd_settle(sessions : Array[(Harness, RuntimeSession)], held : Array[String] = []) -> Unit {
+  for _ in 0..<24 {
+    for at in sessions {
+      let (h, s) = at
+      let _ = drain_and_emit(s)
+      let _ = h.rt.run_ready()
+      let n = h.held.length()
+      for i in 0..<n {
+        let c = h.held[i]
+        if c.taken || !c.op.starts_with("storage.") {
+          continue
+        }
+        let key = match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        if held.contains(key) {
+          continue
+        }
+        c.taken = true
+        if c.op == "storage.get" && key == DEVICE_BASE_KEY {
+          h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(seed_of_hex(RFC_SEED)))
+        } else {
+          h.sh.answer(c.id, if c.op == "storage.get" { base_codec::json_obj([("none", base_codec::json_bool(true))]) } else { base_codec::json_obj([]) })
+        }
+        let _ = h.rt.run_ready()
+      }
+    }
+  }
+}
+
+fn rd_lock_url(ws : String) -> String {
+  IT_ORIGIN + "/v1/workspaces/" + ws + "/lock"
+}
+
+/// The one entry of a held POST of `ws`'s lock, answered as taken: what it says.
+fn rd_commit(h : Harness, ws : String) -> String {
+  match h.take_fetch(rd_lock_url(ws)) {
+    Some(c) => {
+      let said = lrm_body(c)
+      h.reply(c, 200, "{}")
+      said
+    }
+    None => panic("no POST of the lock of " + ws)
+  }
+}
+
+test "device keys: a start with K2 staged and the lock already read replaces K1 whole with nothing else to wake it, a slot mounted meanwhile too" {
+  let was = pub_save()
+  pion_rt_test_secure_store(1)
+  let k1 = fb246_seed(191)
+  let k2 = fb246_seed(192)
+  keep_sealed(SIGNER_KEY, k1)
+  keep_sealed(SIGNER_NEXT_KEY, k2)
+  let ha = Harness::new()
+  let a = signed_in_session(ha)
+  let hb = Harness::new()
+  let b = signed_in_session(hb)
+  // (the locks read before any key)
+  pub_lock(ha, a, IT_WS1, k1)
+  pub_lock(hb, b, IT_WS2, k1)
+  let pair = [(ha, a), (hb, b)]
+  start_device_identity(a)
+  let id = match a.identity { Some(i) => i; None => panic("no identity") }
+  // (what is kept beside the person's own lock, as the app's start and a slot's mounting ask it)
+  let kept = [0]
+  a.core.client_personal_loaded(fn() { kept[0] += 1 })
+  // K1, K2 and the person's key answered, and what is kept beside their lock; the base key not.
+  rd_settle(pair, held=[DEVICE_BASE_KEY])
+  rd_must(kept[0] == 1, "the person's own record read before the keys are told")
+  rd_must(id.reading && id.signer_id() == Some(pub_id(k1)) && id.next_signer_id() == Some(pub_id(k2)), "both keys read, the base key not")
+  rd_must(a.core.device_id == "" && a.core.device_sign_key.is_none() && a.core.pair.keys_loading, "nothing told, still loading")
+  // A second account's slot mounted now is told no part of it.
+  b.identity = Some(id)
+  b.slots.primary = Some(a)
+  a.slots.others.push(b)
+  wire_slot_identity(b)
+  b.core.client_personal_loaded(fn() { kept[0] += 1 })
+  rd_settle(pair, held=[DEVICE_BASE_KEY])
+  rd_must(kept[0] == 2, "the slot's read too")
+  rd_must(b.core.device_sign_key.is_none() && b.core.device_next_sign_key.is_none() && b.core.pair.keys_loading, "the slot told nothing but that they are read")
+  rd_must(ha.fetches_of(rd_lock_url(IT_WS1)) == 0 && hb.fetches_of(rd_lock_url(IT_WS2)) == 0, "nothing signed meanwhile")
+  // From here nothing but answers: no event, no press.
+  rd_settle(pair)
+  rd_must(!id.reading && !a.core.pair.keys_loading && !b.core.pair.keys_loading, "read, both told so")
+  rd_must(b.core.device_id == RFC_PUB, "the slot told the device")
+  rd_must(rd_commit(ha, IT_WS1).contains(pub_id(k2)), "the first lock says K2")
+  rd_settle(pair)
+  rd_must(rd_stored(SIGNER_KEY, k1), "K1 kept while the second account's lock is on it")
+  rd_must(rd_commit(hb, IT_WS2).contains(pub_id(k2)), "the second lock says K2")
+  rd_settle(pair)
+  rd_must(id.signer_id() == Some(pub_id(k2)) && id.next_signer_id().is_none() && rd_stored(SIGNER_KEY, k2), "K2 took K1's place, on disk too")
+  rd_must(rd_stored(SIGNER_PREV_KEY, k1), "K1 kept as the retired one")
+  for s in [a, b] {
+    rd_must(s.core.device_sign_key == Some(pub_id(k2)) && s.core.device_next_sign_key.is_none(), "every core told")
+    rd_must(s.core.device_prev_sign_key == Some(pub_id(k1)), "the retired one too")
+  }
+  rd_must(a.core.safe_mode_view_for(IT_WS1).signs && b.core.safe_mode_view_for(IT_WS2).signs, "both still sign")
+  pion_rt_test_secure_store(0)
+  was.restore()
+}
+
+test "device keys: a start of one account alone, its lock read first, replaces K1 with nothing else to wake it" {
+  let was = pub_save()
+  pion_rt_test_secure_store(1)
+  let k1 = fb246_seed(193)
+  let k2 = fb246_seed(194)
+  keep_sealed(SIGNER_KEY, k1)
+  keep_sealed(SIGNER_NEXT_KEY, k2)
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  pub_lock(h, sess, IT_WS1, k1)
+  start_device_identity(sess)
+  sess.core.client_personal_loaded(fn() {})
+  let one = [(h, sess)]
+  rd_settle(one)
+  rd_must(!sess.core.pair.keys_loading, "read")
+  rd_must(rd_commit(h, IT_WS1).contains(pub_id(k2)), "its lock says K2")
+  rd_settle(one)
+  rd_must(sess.core.device_sign_key == Some(pub_id(k2)) && sess.core.device_next_sign_key.is_none(), "told K2")
+  rd_must(rd_stored(SIGNER_KEY, k2), "K2 in K1's place on disk")
+  pion_rt_test_secure_store(0)
+  was.restore()
+}
+
+/// A device on `secure/v2` in memory whose base key's reads may be held.
+struct RdDevice {
+  m : Fb246Mem
+  dir : String
+  id : DeviceIdentity
+  sess : RuntimeSession
+  mut hold : Bool
+  held : Array[() -> Unit]
+  plain : Map[String, Bytes]
+}
+
+fn rd_device(dir : String, k1 : Bytes) -> RdDevice {
+  let sv = ensure_worker_root().secure_v2
+  let m = Fb246Mem::new("keychain")
+  let _ = bootstrap_secure_v2(sv, dir, fb246_host(m))
+  v2_set_k(sv, SIGNER_KEY, false, k1, fn(r) { rd_must(r.is_ok(), "K1 kept") })
+  let holder : Array[RdDevice] = []
+  let plain : Map[String, Bytes] = Map::new()
+  let id = DeviceIdentity::new(IdentityKeep::{
+    get_sealed: fn(k, cb) { v2_get_k(sv, k, false, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sv, k, false, v, cb) },
+    get_plain: fn(k, cb) {
+      if k != DEVICE_BASE_KEY {
+        cb(Ok(None))
+        return
+      }
+      let answer = fn() -> Unit { cb(Ok(pub_copy(m.fs.get(dir + "/device")))) }
+      if holder[0].hold { holder[0].held.push(answer) } else { answer() }
+    },
+    delete_plain: fn(_k, cb) { cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+    verified_id: fn() -> String { sv.run_device_id },
+  })
+  id.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(k, _r, cb) { v2_get_k(sv, k, true, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sv, k, true, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(pub_copy(plain.get(k)))) },
+    set_plain: fn(k, v, cb) { plain.set(k, v); cb(Ok(())) },
+    delete_plain: fn(k, cb) { plain.remove(k); cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sv, ks, true, "", cb) },
+    delete_sealed: fn(k, cb) { v2_delete_k(sv, k, cb) },
+  })
+  let sess = signed_in_session(Harness::new())
+  sess.identity = Some(id)
+  // (as `startup.pion` wires the two)
+  sv.on_fault_change = Some(fn(f : Option[String]) -> Unit {
+    if !retry_suppress_auto_reload[0] {
+      bootstrap_ended(sess, f, fn(_ : Result[Unit, String]) -> Unit { () })
+    }
+  })
+  sv.on_signer_damage = Some(fn() -> Unit { signer_damaged(sess) })
+  let d = RdDevice::{ m, dir, id, sess, hold: false, held: [], plain }
+  holder.push(d)
+  d
+}
+
+/// The device's wiring let go of: it holds itself through its keep.
+fn RdDevice::done(self : RdDevice) -> Unit {
+  ensure_worker_root().secure_v2.reset()
+}
+
+test "device keys: a bootstrap run again voids the reading before it: failed, every waiter is told at once and its late answers tell nothing" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  for by_itself in [false, true] {
+    let d = rd_device("/round/restart", fb246_seed(193))
+    let press = make_retry_secure_hook(d.sess)
+    d.sess.core.set_device_identity_loading(true)
+    d.hold = true
+    let first = pub_read(d.sess, d.id)
+    rd_must(first.length() == 0 && d.held.length() == 1 && d.id.reading, "the base key alone not answered")
+    // The keyring locked: the bootstrap run again fails.
+    d.m.kek_locked = true
+    sv.set_fault(None)
+    sv.fault = Some(SECURE_FAULT_KEK_LOCKED)
+    let told : Array[String] = []
+    if by_itself {
+      v2_get_k(sv, SIGNER_KEY, false, "", fn(r) { match r { Err(e) => told.push(e); Ok(_) => told.push("ok") } })
+    } else {
+      press(fn(r) { match r { Err(e) => told.push(e); Ok(_) => told.push("ok") } })
+    }
+    rd_must(told.length() == 1 && told[0].starts_with(SECURE_FAULT_KEK_LOCKED), "answered: " + told.join("|"))
+    rd_must(first.length() == 1 && first[0] == Err(SECURE_FAULT_KEK_LOCKED), "who waited is told at once")
+    rd_must(!d.id.reading && !d.sess.core.pair.keys_loading, "no reading left, nothing loading")
+    // What the voided reading asked answers now.
+    for f in d.held { f() }
+    d.held.clear()
+    rd_must(d.sess.core.secure_fault() == Some(SECURE_FAULT_KEK_LOCKED) && sv.fault == Some(SECURE_FAULT_KEK_LOCKED), "the fault stays")
+    rd_must(d.sess.core.device_id == "" && d.sess.core.device_sign_key.is_none(), "no key told")
+    rd_must(first.length() == 1, "answered once")
+    // Still to be tried again: the keyring unlocked, a press reads whole.
+    d.m.kek_locked = false
+    d.hold = false
+    let again : Array[Result[Unit, String]] = []
+    press(fn(r) { again.push(r) })
+    rd_must(again.length() == 1 && again[0].is_ok() && d.sess.core.secure_fault().is_none(), "tried again")
+    rd_must(d.sess.core.device_id == sv.run_device_id && d.sess.core.device_sign_key == Some(pub_id(fb246_seed(193))), "the keys told")
+    d.done()
+  }
+  was.restore()
+}
+
+test "device keys: a bootstrap that comes up while a reading runs hands who waited to a new one; a session closed ends its reading" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  let d = rd_device("/round/again", fb246_seed(194))
+  let press = make_retry_secure_hook(d.sess)
+  d.sess.core.set_device_identity_loading(true)
+  d.hold = true
+  let first = pub_read(d.sess, d.id)
+  let pressed : Array[Result[Unit, String]] = []
+  press(fn(r) { pressed.push(r) })
+  rd_must(d.held.length() == 2 && first.length() == 0 && pressed.length() == 0 && d.id.reading, "a new reading in its place")
+  d.held[0]()
+  rd_must(first.length() == 0 && d.sess.core.device_id == "" && d.sess.core.pair.keys_loading, "the older one's end tells nothing")
+  d.held[1]()
+  rd_must(first.length() == 1 && first[0].is_ok() && pressed.length() == 1 && pressed[0].is_ok(), "both answered by the newer")
+  rd_must(d.sess.core.device_id == sv.run_device_id && !d.sess.core.pair.keys_loading, "told whole")
+  d.held.clear()
+  d.sess.core.set_device_identity_loading(true)
+  let last = pub_read(d.sess, d.id)
+  close_device_identity(d.sess)
+  rd_must(last.length() == 1 && last[0] == Err("closed") && !d.id.reading && !d.sess.core.pair.keys_loading, "closed: ended, nothing left loading")
+  d.held[0]()
+  rd_must(last.length() == 1, "answered once")
+  d.done()
+  was.restore()
+}
+
+/// A new device's connection to `sess`: what was said on it, whether it was closed, and the way in for what it says.
+struct RdLine {
+  said : Array[String]
+  closed : Array[Bool]
+  /// How many times it was closed.
+  closes : Array[Int]
+  hear : Array[(Option[base_codec::Json]) -> Unit]
+}
+
+fn rd_line(sess : RuntimeSession) -> RdLine {
+  let l = RdLine::{ said: [], closed: [false], closes: [0], hear: [] }
+  sess.core.pair_serve("peer-new", sync::PairDuplex::new(
+    fn(m : base_codec::Json) -> Unit { l.said.push(base_codec::json_stringify(m)) },
+    fn(on : (Option[base_codec::Json]) -> Unit) -> Unit { l.hear.push(on) },
+    fn() -> Unit { l.closed[0] = true; l.closes[0] += 1 },
+  ))
+  rd_must(l.hear.length() == 1 && !l.closed[0], "the connection is served")
+  l
+}
+
+fn RdLine::hello(self : RdLine) -> Unit {
+  (self.hear[0])(Some(base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("workspaces", base_codec::json_arr([base_codec::json_str(IT_WS1)])),
+  ])))
+}
+
+test "device keys: a session stopped while its keys are read lets a waiting pairing go: no code, no prompt, no word on it, no database asked" {
+  // Its hello come before the stop, or while the stop waits on the last writes, after the pairings were let go of.
+  for late in [false, true] {
+    let was = pub_save()
+    let d = rd_device("/round/stopped-" + late.to_string(), fb246_seed(196))
+    let sess = d.sess
+    let _ = sess.core.set_device_identity(RFC_PUB, None)
+    sess.core.set_device_identity_loading(true)
+    d.hold = true
+    let read = pub_read(sess, d.id)
+    let line = rd_line(sess)
+    let heard = [false]
+    if late {
+      let _ = sess.sh.rt.fork_quiet_named("late hello", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // (let go of already, its databases still open, its keys still being read)
+        heard[0] = sess.stopped && !sess.db.is_closed() && d.id.reading
+        line.hello()
+        rd_must(!line.closed[0] && sess.core.pair.waiting_for_signer.length() == 1, "the late hello waits for the keys")
+        fk(effect::Exit::Succeeded(()))
+      })
+    } else {
+      line.hello()
+      rd_must(!line.closed[0] && line.said.length() == 0 && sess.core.pair.waiting_for_signer.length() == 1, "the hello waits for the keys")
+    }
+    let asked : Array[String] = []
+    sess.db.with_read_trace(
+      fn(q : String) -> Unit { if sess.db.is_closed() { asked.push(q) } },
+      fn() -> Unit { stop_runtime_session(sess) },
+    )
+    rd_must(heard[0] == late, "the late hello came as the last writes were waited on")
+    rd_must(sess.db.is_closed() && read.length() == 1 && read[0] == Err("closed") && !d.id.reading, "stopped, its reading ended")
+    rd_must(line.closed[0] && line.said.length() == 0, "the connection closed with no word: " + line.said.join("|"))
+    rd_must(sess.core.pair.askings.length() == 0 && sess.core.pair.waiting_for_signer.length() == 0 && !sess.core.pair.keys_loading, "no code, no prompt, nothing left waiting")
+    rd_must(asked.length() == 0, "no database asked once closed: " + asked.join("|"))
+    d.done()
+    was.restore()
+  }
+}
+
+test "device keys: an account beside the primary signed out while its keys are read lets a waiting pairing go: closed once, no word" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  let slot = sl_open(h, sess, c.sub)
+  let _ = slot.core.set_device_identity(RFC_PUB, None)
+  slot.core.set_device_identity_loading(true)
+  let line = rd_line(slot)
+  line.hello()
+  rd_must(!line.closed[0] && slot.core.pair.waiting_for_signer.length() == 1, "the hello waits for the keys")
+  rd_must(sign_out_slot(sess, c.sub), "signed out")
+  rd_must(slot.stopped && slot.core.pair.waiting_for_signer.length() == 0, "nothing left waiting")
+  rd_must(line.closes[0] == 1 && line.said.length() == 0, "closed once with no word: " + line.closes[0].to_string() + " " + line.said.join("|"))
+  // The reading ends after: nothing of the account let go of is served or closed again.
+  identity_loaded(all_slots(sess))
+  slot.core.set_device_identity_loading(false)
+  rd_must(line.closes[0] == 1 && line.said.length() == 0 && slot.core.pair.askings.length() == 0, "nor after the reading's end")
+}
+
+test "device keys: a reading voided while K1 is read starts no K2 read over the newer reading's" {
+  let was = pub_save()
+  let keep = PubKeep::new()
+  let k1 = fb246_seed(197)
+  let k2 = fb246_seed(198)
+  keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+  keep.sealed.set(SIGNER_NEXT_KEY, k2.slice(0, 32))
+  let sess = signed_in_session(Harness::new())
+  let id = keep.identity()
+  sess.identity = Some(id)
+  sess.core.set_device_identity_loading(true)
+  keep.hold = "sealed:" + SIGNER_KEY
+  let first = pub_read(sess, id)
+  rd_must(keep.held.length() == 1, "the first reading waits for K1")
+  // A newer one takes its place, its K1 behind the first's in the queue.
+  let second = pub_read(sess, id)
+  rd_must(keep.held.length() == 1 && id.reading, "the second's K1 queued")
+  keep.hold = "sealed:" + SIGNER_NEXT_KEY
+  (keep.held[0])()
+  rd_must(keep.held.length() >= 2 && first.length() == 0 && second.length() == 0, "the second's K2 is read")
+  // Every K2 read answers, in the order asked.
+  for i in 1..<keep.held.length() {
+    (keep.held[i])()
+  }
+  rd_must(first.length() == 1 && first[0].is_ok() && second.length() == 1 && second[0].is_ok() && !id.reading, "both answered by the second")
+  rd_must(sess.core.device_sign_key == Some(pub_id(k1)) && sess.core.device_next_sign_key == Some(pub_id(k2)), "K2 told with K1")
+  rd_must(keep.held.length() == 2, "K2 read once")
+  was.restore()
+}
+
+test "device keys: a retry whose fault is gone says so though the person's key cannot be read" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  let d = rd_device("/round/person", fb246_seed(195))
+  d.plain.set(PERSONAL_KEY_ID, "nonsense".to_bytes())
+  let _ = pub_read(d.sess, d.id)
+  sv.fault = Some(SECURE_FAULT_IO_RETRY)
+  d.id.set_secure_fault(sv.fault)
+  let _ = d.sess.core.set_secure_fault(sv.fault, heal=false)
+  let pressed : Array[Result[Unit, String]] = []
+  (make_retry_secure_hook(d.sess))(fn(r) { pressed.push(r) })
+  rd_must(d.id.personal_id().is_err(), "the person's key is not read")
+  rd_must(pressed.length() == 1 && pressed[0].is_ok() && d.sess.core.secure_fault().is_none(), "the press answered as done")
+  d.done()
+  was.restore()
+}
+
+test "device keys: K1 damaged stops K1 alone: the person's and the vault's keys still read, K1 not written over, its fault still shown" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  let d = rd_device("/round/damage", fb246_seed(196))
+  let person = fb246_seed(197)
+  let box = fb246_seed(198)
+  v2_set_k(sv, "personal-signer", true, person, fn(r) { rd_must(r.is_ok(), "person's key kept") })
+  v2_set_k(sv, "vault-box", true, box, fn(r) { rd_must(r.is_ok(), "box key kept") })
+  let at = v2_slot_path(d.dir, SIGNER_KEY, false, ".v2")
+  let raw = match d.m.fs.get(at) { Some(b) => b.slice(0, b.length()); None => panic("no K1 slot") }
+  raw[raw.length() - 1] = ((raw[raw.length() - 1].to_int() ^ 1) & 255).to_byte()
+  d.m.fs.set(at, raw.slice(0, raw.length()))
+  let read = pub_read(d.sess, d.id)
+  rd_must(read.length() == 1 && read[0] == Err(SECURE_FAULT_SLOT_CORRUPT), "at fault")
+  rd_must(d.sess.core.secure_fault() == Some(SECURE_FAULT_SLOT_CORRUPT) && d.id.secure_fault == Some(SECURE_FAULT_SLOT_CORRUPT), "its card still shown")
+  rd_must(sv.fault.is_none(), "the store itself is not at fault")
+  for want in [("personal-signer", person), ("vault-box", box)] {
+    let got : Array[Result[Option[Bytes], String]] = []
+    v2_get_k(sv, want.0, true, "", fn(r) { got.push(r) })
+    rd_must(match got[0] { Ok(Some(b)) => b == want.1; _ => false }, want.0 + " still read")
+  }
+  // Nothing made in its place, by any way there is.
+  let made : Array[Bool] = []
+  d.id.make_k(fn(r) { made.push(r is SignerRead::Kept(_)) })
+  d.id.promote_next_signer_k(pub_id(fb246_seed(199)), fn(_key) { true }, fn(_k, cb) { cb(Ok(())) }, fn(r) { made.push(r is SignerRead::Kept(_)) })
+  d.id.ensure_next_signer_k(fn(_k, cb) { cb(Ok(())) }, fn(r) { made.push(r.is_ok()) })
+  rd_must(made.length() == 3 && !made.contains(true), "no key made")
+  rd_must(match d.m.fs.get(at) { Some(b) => b == raw; None => false }, "K1's slot as it was")
+  // Found damaged by a read outside any reading: the same card, the rest as it was.
+  let _ = d.sess.core.set_secure_fault(None, heal=false)
+  v2_get_k(sv, SIGNER_KEY, false, "", fn(r) { rd_must(r.is_err(), "unread") })
+  rd_must(d.sess.core.secure_fault() == Some(SECURE_FAULT_SLOT_CORRUPT) && sv.fault.is_none(), "told as it is found")
+  d.done()
+  was.restore()
+}
+
+/// A lock of `ws` by `seed`, this device in it with `mine`, the person's phone with `phone`.
+fn rd_genesis(ws : String, seed : Bytes, mine : String, phone : String) -> form::Json {
+  let dev = fn(id : String, label : String, key : String) -> form::Json {
+    form::Json::Obj([("id", form::Json::Str(id)), ("sub", form::Json::Str("u-a")), ("kind", form::Json::Str("app")), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(key))])
+  }
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null),
+    ("at", form::Json::Num(0.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("u-a")),
+      ("origins", form::Json::Arr([form::Json::Str("https://cloud.example")])),
+      ("rp_id", form::Json::Str("cloud.example")),
+      ("cloud_keys", form::Json::Obj([])),
+      ("members", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str("u-a")), ("email", form::Json::Str("alice@example.com")), ("role", form::Json::Str("owner"))])])),
+      ("devices", form::Json::Arr([dev(RFC_PUB, "Alice Mac", mine), dev(LRM_PHONE, "Alice Phone", phone)])),
+      ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([])),
+      ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  match sync::sign_lock_entry(seed, unsigned) { Ok(e) => e; Err(e) => panic("sign: " + e) }
+}
+
+fn rd_hold(core : sync::ClientCore, ws : String, g : form::Json) -> Unit {
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) { Ok(r) => r; Err(_) => panic("root") }
+  match core.apply_lock_chain([g], root, workspace=ws) { Ok(_) => (); Err(e) => panic("genesis: " + e) }
+  core.membership.set_role(ws, "owner")
+}
+
+/// `keep`'s identity, its next key drawn as `drawn`.
+fn rd_identity(keep : PubKeep, drawn : Bytes) -> DeviceIdentity {
+  let of = keep.identity()
+  let id = DeviceIdentity::new(IdentityKeep::{ ..of.keep, draw: fn(_n : Int) -> Bytes { drawn.slice(0, 32) } })
+  match of.personal_keep { Some(p) => id.set_personal_keep(p); None => () }
+  id
+}
+
+test "next key: read once and then gone, unread or another on disk with a lock still on K1: sealed again the same, else no lock says it" {
+  let was = pub_save()
+  let k1 = fb246_seed(201)
+  let k2 = fb246_seed(202)
+  let other = fb246_seed(203)
+  for case in ["gone", "unread", "another"] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    keep.sealed.set(SIGNER_NEXT_KEY, k2.slice(0, 32))
+    let h = Harness::new()
+    let sess = signed_in_session(h)
+    pub_lock(h, sess, IT_WS1, k1)
+    let _ = sess.core.load_person_lock_json(base_codec::json_null(), "u-a")
+    let id = rd_identity(keep, fb246_seed(204))
+    sess.identity = Some(id)
+    sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { id.sign(bytes) }))
+    wire_self_heal_and_dual_key(sess, id)
+    // K2 read; what its slot holds moves on before the reading ends and the lock is looked at.
+    keep.hold = "plain:" + DEVICE_BASE_KEY
+    let read = pub_read(sess, id)
+    rd_must(id.next_signer_id() == Some(pub_id(k2)), "K2 read once")
+    match case {
+      "gone" => keep.sealed.remove(SIGNER_NEXT_KEY)
+      "unread" => keep.fails.set("sealed:" + SIGNER_NEXT_KEY, "storage.get: EIO")
+      _ => keep.sealed.set(SIGNER_NEXT_KEY, other.slice(0, 32))
+    }
+    keep.held[0]()
+    rd_settle([(h, sess)])
+    rd_must(read.length() == 1 && read[0].is_ok(), case + ": read whole")
+    rd_must(id.next_signer_id() == Some(pub_id(k2)) && id.signer_id() == Some(pub_id(k1)), case + ": K2 in hand stays, to know and sign what names it")
+    let posts = h.fetches_of(rd_lock_url(IT_WS1))
+    if case == "gone" {
+      rd_must(match keep.sealed.get(SIGNER_NEXT_KEY) { Some(b) => b == k2; None => false }, "the same key sealed again")
+      rd_must(posts == 1 && rd_commit(h, IT_WS1).contains(pub_id(k2)), "then the lock says it")
+    } else {
+      rd_must(posts == 0, case + ": no entry signed")
+      rd_must(match keep.sealed.get(SIGNER_NEXT_KEY) { Some(b) => b == (if case == "another" { other } else { k2 }); None => false }, case + ": the slot not written")
+    }
+    if case == "gone" {
+      rd_must(id.signer_id() == Some(pub_id(k2)) && keep.signer_sets.length() == 1, "and it takes K1's place")
+    } else {
+      rd_must(id.signer_id() == Some(pub_id(k1)) && keep.signer_sets.length() == 0, case + ": K1 as it was")
+    }
+  }
+  was.restore()
+}
+
+test "next key: lost with one lock on it and another on a shared K1: a third takes over the second, the first unchanged; unread, nothing is made" {
+  let was = pub_save()
+  let k1 = fb246_seed(205)
+  let k2 = fb246_seed(206)
+  let k3 = fb246_seed(207)
+  for lost in [true, false] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    if !lost {
+      keep.fails.set("sealed:" + SIGNER_NEXT_KEY, "storage.get: EIO")
+    }
+    let h = Harness::new()
+    let sess = signed_in_session(h)
+    read_me(h, sess)
+    answer_me(h, [IT_WS1, IT_WS2])
+    answer_workspace(h, IT_WS1, [])
+    answer_workspace(h, IT_WS2, [])
+    send(h, sess, "{\"id\":40,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+    // The first says K2, the second K1, which the phone has too.
+    rd_hold(sess.core, IT_WS1, rd_genesis(IT_WS1, k2, pub_id(k2), pub_id(k1)))
+    rd_hold(sess.core, IT_WS2, rd_genesis(IT_WS2, k1, pub_id(k1), pub_id(k1)))
+    let _ = sess.core.load_person_lock_json(base_codec::json_null(), "u-a")
+    let id = rd_identity(keep, k3)
+    sess.identity = Some(id)
+    sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { id.sign(bytes) }))
+    wire_self_heal_and_dual_key(sess, id)
+    let _ = pub_read(sess, id)
+    rd_settle([(h, sess)])
+    rd_must(h.fetches_of(rd_lock_url(IT_WS1)) == 0, "the first lock not written")
+    if lost {
+      rd_must(match keep.sealed.get(SIGNER_NEXT_KEY) { Some(b) => b == k3; None => false }, "a third key made and kept")
+      rd_must(rd_commit(h, IT_WS2).contains(pub_id(k3)), "the second lock says it")
+      rd_settle([(h, sess)])
+      rd_must(id.signer_id() == Some(pub_id(k3)), "it took K1's place, no lock being on that")
+      rd_must(sess.core.safe_mode_view_for(IT_WS2).signs, "the second signs")
+    } else {
+      rd_must(keep.sealed.get(SIGNER_NEXT_KEY).is_none() && h.fetches_of(rd_lock_url(IT_WS2)) == 0, "unread: none made, nothing written")
+      rd_must(id.signer_id() == Some(pub_id(k1)), "K1 as it was")
+    }
+    let view = sess.core.safe_mode_view_for(IT_WS1)
+    let me = base_codec::json_stringify(view.to_json())
+    rd_must(!view.signs && h.fetches_of(rd_lock_url(IT_WS1)) == 0, "the first signs nothing with it")
+    rd_must(view.me.unsigned && !view.me.waiting, "the first says this device is to be approved again: " + me)
+  }
+  was.restore()
+}
+
+test "next key: made only by a device sure of itself" {
+  let was = pub_save()
+  let make = fn(set : (PubKeep, DeviceIdentity) -> Unit) -> (Bool, Bool) {
+    let keep = PubKeep::new()
+    let id = rd_identity(keep, fb246_seed(208))
+    id.read_base_k(fn(_) { () })
+    set(keep, id)
+    let out : Array[Bool] = []
+    id.ensure_next_signer_k(fn(_k, cb) { cb(Ok(())) }, fn(r) { out.push(r.is_ok()) })
+    (out[0], keep.sealed.contains(SIGNER_NEXT_KEY))
+  }
+  rd_must(make(fn(_k, _id) { () }) == (true, true), "none anywhere: made and kept")
+  rd_must(make(fn(k, _id) { k.verified = "another" }) == (false, false), "an id not the one verified")
+  rd_must(make(fn(_k, id) { id.set_secure_fault(Some(SECURE_FAULT_KEK_LOCKED)) }) == (false, false), "at fault")
+  rd_must(make(fn(_k, id) { id.base_id = "" }) == (false, false), "its own id not read")
+  was.restore()
+}
+
+test "secure.past: what secure/v2 deleted here is none, whatever an older store still keeps; its mark unread is an error" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  pion_rt_test_secure_store(1)
+  let m = Fb246Mem::new("keychain")
+  let dir = "/round/past"
+  let _ = bootstrap_secure_v2(sv, dir, fb246_host(m))
+  let old = fb246_seed(209)
+  keep_sealed("past:" + SIGNER_KEY, old)
+  let sess = signed_in_session(Harness::new())
+  let past = fn() -> Array[Result[Array[Bytes], String]] {
+    let out : Array[Result[Array[Bytes], String]] = []
+    secure_past_k(SIGNER_KEY, fn(r) { out.push(r) })
+    let _ = drain_and_emit(sess)
+    out
+  }
+  let found = past()
+  rd_must(found.length() == 1 && match found[0] { Ok(vs) => vs.length() == 1 && vs[0] == old; Err(_) => false }, "none deleted: the older one found")
+  v2_set_k(sv, SIGNER_KEY, false, fb246_seed(210), fn(r) { rd_must(r.is_ok(), "set") })
+  v2_delete_k(sv, SIGNER_KEY, fn(r) { rd_must(r.is_ok(), "deleted") })
+  let mark = v2_slot_path(dir, SIGNER_KEY, false, ".deleted")
+  rd_must(m.fs.contains(mark) && !m.fs.keys().contains(v2_slot_path(dir, SIGNER_KEY, false, ".v2")), "its mark alone")
+  let gone = past()
+  rd_must(gone.length() == 1 && match gone[0] { Ok(vs) => vs.length() == 0; Err(_) => false }, "deleted: none")
+  m.read_errors.set(mark, "EIO")
+  let unread = past()
+  rd_must(unread.length() == 1 && unread[0].is_err(), "its mark unread: an error, never none or the old one")
+  pion_rt_test_secure_store(0)
+  sv.reset()
+  was.restore()
+}

@@ -1,0 +1,620 @@
+// The retired signing key against the locks (`cc_lock_self_heal_retired.pion`): one that names it again is signed with
+// it and put on the present key, a few times a run and no more; the person's own lock by the press; the storage from
+// before never asked for it. And a workspace's lock kept level with its person's (`keep_to_person`) is given a key only
+// where the device has none there.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "vault_core"
+
+fn rsk_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("lock_retired_key_test: " + msg)
+  }
+}
+
+/// `core`'s keys: `k2` in use, `k1` retired, none staged. How often another was asked to be made.
+fn rsk_keys(core : ClientCore, id : String, k1 : Bytes, k2 : Bytes) -> Array[Int] {
+  let made = [0]
+  core.device_kind = "app"
+  core.set_lock_signer(Some(sh_sign_with(k2)))
+  core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+    if key == ed25519_key_id(k2) { (sh_sign_with(k2))(bytes) } else if key == ed25519_key_id(k1) { (sh_sign_with(k1))(bytes) } else { None }
+  }))
+  core.set_all_slots_for_heal(Some(fn() { [core] }))
+  core.set_self_heal_hooks(
+    fn(cb : (Result[String, String]) -> Unit) -> Unit { made[0] += 1; cb(Err("none to be made")) },
+    fn(_ : String, cb : (Result[String, String]) -> Unit) -> Unit { made[0] += 1; cb(Err("none to promote")) },
+  )
+  core.set_prev_signer_status("loaded")
+  let _ = core.set_device_identity(id, Some(ed25519_key_id(k2)), next_sign_key=Some(None), prev_sign_key=Some(Some(ed25519_key_id(k1))))
+  made
+}
+
+/// Every request of the stations answered: how many box certificates were put, each checked to be `key`'s.
+fn rsk_stations(rt : effect::Runtime, st : LwStation, key : String) -> Int {
+  let mut boxes = 0
+  let _ = rt.run_ready()
+  while st.next < st.seen.length() {
+    let req = st.seen[st.next]
+    if req.starts_with("PUT /vault/boxes ") {
+      rsk_must(req.contains(key), "the certificate is the present key's: " + req)
+      boxes += 1
+      st.reply_any(200, "{\"box\":" + req.slice(17, req.length()) + "}")
+    } else {
+      st.reply_any(200, "{}")
+    }
+    let _ = rt.run_ready()
+  }
+  boxes
+}
+
+test "retired key: a lock back on it is signed with it, put on the present one and its certificate sent anew; a few times, then left as it is, still signing; no key made" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(151))
+  let (id1, id2) = (ed25519_key_id(k1), ed25519_key_id(k2))
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "rk-back", k, Some(k2), st)
+  let _ = store::upsert_workspace(core.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(95)) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  core.set_vault_host(vh.host())
+  core.vault.box = Some(Some(box_pub))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let me = lw_pub_hex(k.a1_base)
+  let made = rsk_keys(core, me, k1, k2)
+  let named = fn() -> String { b6b2b_bound_device_signer(core, LW_WS, me).unwrap_or("") }
+  for turn in 1..=RETIRED_PUT_MOST {
+    rsk_must(named() == id1 && core.safe_mode_view_for(LW_WS).signs, "on K1, it signs")
+    rsk_must(cloud.waiting() == 1 && cloud.asked.length() == turn && cloud.asked[turn - 1].1 == "POST", "one entry, turn " + turn.to_string() + ": " + cloud.asked.length().to_string())
+    let posted = lw_posted_entries(cloud.asked[turn - 1].3)
+    let text = base_codec::json_stringify(form_to_codec(posted[0]))
+    rsk_must(posted.length() == 1 && text.contains("\"key\":\"" + id1 + "\"") && text.contains("\"sign_key\":\"" + id2 + "\""), "K2, said with K1: " + text)
+    cloud.reply(200, base_codec::json_obj([]))
+    rsk_must(rsk_stations(rt, st, id2) == 1, "its certificate sent anew once")
+    rsk_must(named() == id2 && core.read_box_reissue_pref(LW_WS).is_none(), "on K2, nothing left to send")
+    // An approval of its old request lands late, by the person's phone.
+    let es = core.lock_kept_entries()
+    let back = lw_entry(k.a2_sign, LW_WS, es.length(), Some(lw_hash(es[es.length() - 1])), 1.0, "device", b6b2b_ws_device(me, "u-alice", k1, "Alice Mac", None))
+    match core.apply_lock_chain([back], lw_hash(es[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+    core.self_heal_check_soon()
+  }
+  let _ = rt.run_ready()
+  core.self_heal_check_soon()
+  rsk_must(cloud.asked.length() == RETIRED_PUT_MOST && named() == id1, "left on K1 after that")
+  rsk_must(core.safe_mode_view_for(LW_WS).signs && !core.safe_mode_view_for(LW_WS).me.unsigned, "still signing there")
+  rsk_must(made[0] == 0, "no key made or promoted")
+}
+
+test "retired key: a certificate that could not be sent stays marked, sent at a later look" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(152))
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "rk-mark", k, Some(k2), st)
+  let _ = store::upsert_workspace(core.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(95)) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  vh.fail_get = Some("not read now")
+  core.set_vault_host(vh.host())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k1, k2)
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_must(rsk_stations(rt, st, ed25519_key_id(k2)) == 0 && core.read_box_reissue_pref(LW_WS).is_some(), "marked, not sent")
+  vh.fail_get = None
+  core.self_heal_check_soon()
+  rsk_must(rsk_stations(rt, st, ed25519_key_id(k2)) == 1 && core.read_box_reissue_pref(LW_WS).is_none(), "sent at the next look")
+}
+
+/// `LW_WS` naming K1, kept in `sim`, a vault's box key in hand; its keys not told yet (`rsk_keys` begins the look).
+fn rsk_marked_world(rt : effect::Runtime, name : String, k2 : Bytes, sim : SimAccountDb) -> (ClientCore, LwCloud, LwStation, VtHost) {
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, name, lw_keys(), Some(k2), st, kept=Some(sim))
+  let _ = store::upsert_workspace(core.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(95)) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  core.set_vault_host(vh.host())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  (core, cloud, st, vh)
+}
+
+/// The mark of a certificate to send anew, as it is written.
+fn rsk_mark(core : ClientCore) -> Option[String] {
+  match store::get_workspace_pref(core.db, LW_WS, BOX_REISSUE_PREF) {
+    sql::SqlResult::Ok(raw) => raw
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+test "retired key: the run gone once the cloud took the entry, before its answer: the next one sends the certificate by the present key" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(173))
+  let (id1, id2) = (ed25519_key_id(k1), ed25519_key_id(k2))
+  let me = lw_pub_hex(k.a1_base)
+  let sim = SimAccountDb::new(rt)
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-cut", k2, sim)
+  let _ = rsk_keys(core, me, k1, k2)
+  rsk_must(cloud.waiting() == 1 && core.read_box_reissue_pref(LW_WS) == Some(("", id2)), "marked before the entry goes")
+  rsk_must(rsk_stations(rt, st, id2) == 0 && b6b2b_bound_device_signer(core, LW_WS, me) == Some(id1), "no certificate by a key the lock does not name")
+  core.self_heal_reissue_pending_boxes_k(fn() { () })
+  rsk_must(rsk_stations(rt, st, id2) == 0 && core.read_box_reissue_pref(LW_WS).is_some(), "nor as what is marked is looked at")
+  let entry = lw_posted_entries(cloud.asked[0].3)[0]
+  core.stop()
+  let (again, asked, st2, _) = rsk_marked_world(rt, "rk-cut", k2, sim)
+  let es = again.lock_kept_entries()
+  match again.apply_lock_chain([entry], lw_hash(es[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = rsk_keys(again, me, k1, k2)
+  rsk_must(b6b2b_bound_device_signer(again, LW_WS, me) == Some(id2) && asked.asked.length() == 0, "on K2, nothing to write")
+  rsk_must(rsk_stations(rt, st2, id2) == 1 && again.read_box_reissue_pref(LW_WS).is_none(), "its certificate sent, by K2")
+}
+
+test "retired key: no mark written, no lock written: not counted, done at the next look" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let k2 = lw_seed(174)
+  let me = lw_pub_hex(k.a1_base)
+  let sim = SimAccountDb::new(rt)
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-nomark", k2, sim)
+  sim.fail_sql_contains = store::sql_pref_put()
+  let _ = rsk_keys(core, me, k.a1_sign, k2)
+  for _ in 0..<RETIRED_PUT_MOST {
+    core.self_heal_check_soon()
+    let _ = rt.run_ready()
+  }
+  rsk_must(cloud.asked.length() == 0 && b6b2b_bound_device_signer(core, LW_WS, me) == Some(ed25519_key_id(k.a1_sign)), "the lock as it was")
+  sim.fail_sql_contains = ""
+  rsk_must(core.retired_put_count(LW_WS) == 0 && rsk_mark(core).is_none(), "not counted, nothing marked")
+  core.self_heal_check_soon()
+  rsk_must(cloud.waiting() == 1, "written at the next look")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_must(rsk_stations(rt, st, ed25519_key_id(k2)) == 1 && core.read_box_reissue_pref(LW_WS).is_none(), "its certificate too")
+}
+
+/// `LW_WS` back on K1 with an earlier mark of a shared key (`shared`, the person's phone on it still): K2's entry asked of
+/// the cloud and its certificate marked, nothing answered yet.
+fn rsk_put_asked(name : String, k2 : Bytes, sim : SimAccountDb, rt : effect::Runtime) -> (ClientCore, LwCloud, LwStation, String) {
+  let k = lw_keys()
+  let shared = ed25519_key_id(k.a2_sign)
+  let (core, cloud, st, _) = rsk_marked_world(rt, name, k2, sim)
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, ed25519_key_id(k.a1_sign)), "one of an earlier replacement")
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k.a1_sign, k2)
+  rsk_must(cloud.waiting() == 1 && core.read_box_reissue_pref(LW_WS) == Some((shared, ed25519_key_id(k2))), "marked, whose notice it is kept")
+  (core, cloud, st, shared)
+}
+
+/// The lock not known to be on K2: the mark there still, nothing counted, no certificate sent, looked at again or not.
+fn rsk_waits(rt : effect::Runtime, core : ClientCore, st : LwStation, shared : String, k2 : Bytes, msg : String) -> Unit {
+  let k = lw_keys()
+  let id2 = ed25519_key_id(k2)
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), msg + ": the mark stays")
+  rsk_must(core.retired_put_count(LW_WS) == 0 && b6b2b_bound_device_signer(core, LW_WS, lw_pub_hex(k.a1_base)) == Some(ed25519_key_id(k.a1_sign)), msg + ": not counted")
+  core.self_heal_reissue_pending_boxes_k(fn() { () })
+  rsk_must(rsk_stations(rt, st, id2) == 0 && core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), msg + ": no certificate by a key the lock does not name")
+}
+
+/// The lock on K2: its certificate sent, then the mark let go of and the notice of the shared key told.
+fn rsk_sent(rt : effect::Runtime, core : ClientCore, st : LwStation, shared : String, k2 : Bytes, msg : String) -> Unit {
+  rsk_must(rsk_stations(rt, st, ed25519_key_id(k2)) == 1 && rsk_mark(core).is_none(), msg + ": its certificate sent")
+  rsk_must(core.read_rotated_shared_pref(LW_WS) == Some((shared, false)), msg + ": and the notice of the shared key")
+}
+
+test "retired key: the cloud took the entry, its answer lost or the sign-in gone by then: the mark stays, the certificate sent as the lock is read" {
+  let k2 = lw_seed(175)
+  // (`session_invalidated`: what a request sent is answered where its sign-in no longer stands, whatever the cloud did)
+  for code in ["network", "session_invalidated"] {
+    let rt = effect::Runtime::new()
+    let (core, cloud, st, shared) = rsk_put_asked("rk-lost-" + code, k2, SimAccountDb::new(rt), rt)
+    let entry = lw_posted_entries(cloud.asked[0].3)[0]
+    while cloud.waiting() > 0 { cloud.fail(code) }
+    rsk_waits(rt, core, st, shared, k2, code)
+    match core.apply_lock_chain([entry], lw_hash(core.lock_kept_entries()[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+    rsk_sent(rt, core, st, shared, k2, code)
+  }
+}
+
+test "retired key: the cloud says it has the entry already, not written down here: the mark stays, the certificate sent once it is" {
+  let k2 = lw_seed(178)
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let (core, cloud, st, shared) = rsk_put_asked("rk-unkept", k2, sim, rt)
+  let es = core.lock_kept_entries()
+  let entry = lw_posted_entries(cloud.asked[0].3)[0]
+  let all : Array[form::Json] = []
+  for e in es { all.push(e) }
+  all.push(entry)
+  sim.fail_sql_contains = store::sql_pref_put()
+  cloud.reply(409, lw_conflict("lock_fork", all))
+  rsk_must(cloud.waiting() == 0 && core.lock_kept_entries().length() == es.length(), "the lock as it was here")
+  sim.fail_sql_contains = ""
+  rsk_waits(rt, core, st, shared, k2, "not written down")
+  match core.apply_lock_chain([entry], lw_hash(es[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+  rsk_sent(rt, core, st, shared, k2, "read again")
+}
+
+test "retired key: a verification marks the very same meanwhile, the lock then refused: the mark stays" {
+  let k2 = lw_seed(179)
+  let rt = effect::Runtime::new()
+  let (core, cloud, st, shared) = rsk_put_asked("rk-same", k2, SimAccountDb::new(rt), rt)
+  let marked : Array[Bool] = []
+  self_heal_reissue_for_list_k([(core, LW_WS)], 0, shared, ed25519_key_id(k2), true, fn(ok : Bool) -> Unit { marked.push(ok) })
+  let _ = rt.run_ready()
+  rsk_must(marked.length() == 1 && marked[0], "the verification's own mark written")
+  cloud.reply(403, base_codec::json_obj([("error", base_codec::json_str("no"))]))
+  rsk_must(cloud.waiting() == 0, "refused")
+  rsk_waits(rt, core, st, shared, k2, "its mark")
+}
+
+test "retired key: the lock refused: the mark stays and nothing is signed or sent by it; put on the present key at a later look, the certificate goes out" {
+  let k = lw_keys()
+  let k2 = lw_seed(180)
+  let id2 = ed25519_key_id(k2)
+  let rt = effect::Runtime::new()
+  let (core, cloud, st, shared) = rsk_put_asked("rk-refused", k2, SimAccountDb::new(rt), rt)
+  let signed = [0]
+  core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+    signed[0] += 1
+    (sh_sign_with(if key == id2 { k2 } else { k.a1_sign }))(bytes)
+  }))
+  cloud.reply(403, base_codec::json_obj([("error", base_codec::json_str("no"))]))
+  rsk_must(cloud.waiting() == 0, "refused")
+  rsk_waits(rt, core, st, shared, k2, "refused")
+  rsk_must(signed[0] == 0, "nothing signed")
+  core.self_heal_check_soon()
+  rsk_must(cloud.waiting() == 1, "asked again at the next look")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_sent(rt, core, st, shared, k2, "taken")
+}
+
+test "retired key: put on the present one, the notice of a shared key an earlier mark was for still comes; found on it already, the mark stays" {
+  let k = lw_keys()
+  let k2 = lw_seed(177)
+  let id2 = ed25519_key_id(k2)
+  let me = lw_pub_hex(k.a1_base)
+  // (the person's phone on it still)
+  let shared = ed25519_key_id(k.a2_sign)
+  for already in [false, true] {
+    let rt = effect::Runtime::new()
+    let (core, cloud, st, vh) = rsk_marked_world(rt, "rk-notice-" + already.to_string(), k2, SimAccountDb::new(rt))
+    rsk_must(core.put_box_reissue_pref(LW_WS, shared, ed25519_key_id(k.a1_sign)), "one of an earlier replacement")
+    let turn : Array[() -> Unit] = []
+    if already {
+      vh.fail_get = Some("not read now")
+      core.in_lock_turn(LW_WS, fn(done : () -> Unit) -> Unit { turn.push(done) })
+    }
+    let _ = rsk_keys(core, me, k.a1_sign, k2)
+    if already {
+      let es = core.lock_kept_entries()
+      let put = lw_entry(k.a2_sign, LW_WS, es.length(), Some(lw_hash(es[es.length() - 1])), 1.0, "device", b6b2b_ws_device(me, "u-alice", k2, "Alice Mac", None))
+      match core.apply_lock_chain([put], lw_hash(es[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(e) => panic(e) }
+      turn[0]()
+      let _ = rt.run_ready()
+      rsk_must(cloud.asked.length() == 0 && core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "on K2 already: still to send")
+      rsk_must(core.read_rotated_shared_pref(LW_WS).is_none(), "no notice before it")
+      vh.fail_get = None
+      core.self_heal_check_soon()
+    } else {
+      cloud.reply(200, base_codec::json_obj([]))
+    }
+    rsk_must(rsk_stations(rt, st, id2) == 1 && rsk_mark(core).is_none(), "its certificate sent")
+    rsk_must(core.read_rotated_shared_pref(LW_WS) == Some((shared, false)), "the notice kept")
+  }
+}
+
+/// The stations' requests answered up to the next box certificate put, that one left waiting.
+fn rsk_to_box(rt : effect::Runtime, st : LwStation) -> Unit {
+  let _ = rt.run_ready()
+  while st.next < st.seen.length() && !st.seen[st.next].starts_with("PUT /vault/boxes ") {
+    st.reply_any(200, "{}")
+    let _ = rt.run_ready()
+  }
+}
+
+test "retired key: put on the present one while the one before's certificate is on its way: that one taken leaves the present key's mark, its certificate sent at the next look" {
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(182))
+  let (id1, id2) = (ed25519_key_id(k1), ed25519_key_id(k2))
+  let shared = ed25519_key_id(k.a2_sign)
+  let rt = effect::Runtime::new()
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-onway", k2, SimAccountDb::new(rt))
+  core.device_kind = "app"
+  core.set_lock_signer(Some(sh_sign_with(k1)))
+  core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+    if key == id1 { (sh_sign_with(k1))(bytes) } else { None }
+  }))
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id1), "K1's marked")
+  core.self_heal_reissue_pending_boxes_k(fn() { () })
+  rsk_to_box(rt, st)
+  rsk_must(st.next < st.seen.length() && st.seen[st.next].contains(id1), "K1's certificate on its way: " + st.seen.length().to_string())
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k1, k2)
+  rsk_must(cloud.waiting() == 1 && core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "marked for K2")
+  let req = st.seen[st.next]
+  st.reply_any(200, "{\"box\":" + req.slice(17, req.length()) + "}")
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "K1's taken: K2's mark stays")
+  rsk_must(core.read_rotated_shared_pref(LW_WS).is_none(), "no notice before K2's is out")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_must(b6b2b_bound_device_signer(core, LW_WS, lw_pub_hex(k.a1_base)) == Some(id2), "on K2")
+  rsk_to_box(rt, st)
+  rsk_must(st.next < st.seen.length() && st.seen[st.next].contains(id2), "K2's sent once its lock is written")
+  st.reply_any(503, "{}")
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "not taken: K2's mark stays")
+  core.self_heal_check_soon()
+  rsk_sent(rt, core, st, shared, k2, "at the next look")
+}
+
+test "retired key: no box key here, a mark for the present key is not let go of for the one before" {
+  let k = lw_keys()
+  let k2 = lw_seed(184)
+  let (id1, id2) = (ed25519_key_id(k.a1_sign), ed25519_key_id(k2))
+  let shared = ed25519_key_id(k.a2_sign)
+  let rt = effect::Runtime::new()
+  let (core, _, _, vh) = rsk_marked_world(rt, "rk-nobox", k2, SimAccountDb::new(rt))
+  let _ = vh.storage.remove(VAULT_BOX_PUB)
+  core.vault.box = None
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id2), "K2's marked")
+  for key in [id1, id2] {
+    let got : Array[Bool] = []
+    core.self_heal_reissue_box_k(LW_WS, shared, key, fn(r : Result[Unit, String]) -> Unit { got.push(r.is_ok()) })
+    let _ = rt.run_ready()
+    rsk_must(got.length() == 1 && got[0], "nothing to send")
+    rsk_must(core.read_box_reissue_pref(LW_WS).is_some() == (key == id1) && core.read_rotated_shared_pref(LW_WS).is_some() == (key == id2), "K2's mark let go of, its notice told, for K2 alone")
+  }
+}
+
+test "retired key: the mark kept cannot be read: not written over, the lock left as it is" {
+  let k = lw_keys()
+  let k2 = lw_seed(183)
+  let shared = ed25519_key_id(k.a2_sign)
+  let id1 = ed25519_key_id(k.a1_sign)
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-unread", k2, sim)
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id1), "one of an earlier replacement")
+  sim.fail_sql_contains = store::sql_pref_get()
+  rsk_must(!core.put_box_reissue_pref(LW_WS, "", ed25519_key_id(k2)), "not written over")
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k.a1_sign, k2)
+  rsk_must(cloud.asked.length() == 0, "the lock as it was")
+  sim.fail_sql_contains = ""
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id1)), "the mark as it was")
+  core.self_heal_check_soon()
+  rsk_must(cloud.waiting() == 1, "written at the next look")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_sent(rt, core, st, shared, k2, "read again")
+}
+
+test "retired key: two locks back on it: the first's certificate goes out before the second is written" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(155))
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "rk-two", k, Some(k2), st)
+  for ws in [LW_WS, PT_WS2] {
+    let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  }
+  core.membership.set_role(PT_WS2, "owner")
+  let g = lw_genesis(k, PT_WS2)
+  match core.apply_lock_chain_for_workspace(PT_WS2, [g], lw_hash(g)) { Ok(_) => (); Err(e) => panic(e) }
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(95)) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  core.set_vault_host(vh.host())
+  core.vault.box = Some(Some(box_pub))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k1, k2)
+  rsk_must(cloud.asked.length() == 1, "one lock at a time")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_must(cloud.asked.length() == 1, "the second not written yet")
+  rsk_must(rsk_stations(rt, st, ed25519_key_id(k2)) == 1, "the first's certificate out")
+  rsk_must(cloud.asked.length() == 2 && cloud.asked[1].2 != cloud.asked[0].2, "then the second")
+}
+
+test "retired key: the person's own lock names it: the verification is offered, and pressed it says the present one" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(153))
+  let (id1, id2) = (ed25519_key_id(k1), ed25519_key_id(k2))
+  let pseed = lw_seed(154)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "rk-own", h, st, [])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  pl_pin(core, [pl_genesis(pseed, Some(id1))])
+  core.lock_writes.personal.loaded = true
+  let made = rsk_keys(core, lw_pub_hex(k.a1_base), k1, k2)
+  // (the workspace's lock goes over by itself; nothing else is asked of the cloud)
+  rsk_must(cloud.asked.length() == 1 && cloud.asked[0].2 == workspace_lock_path(LW_WS), "the workspace's by itself")
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rsk_stations(rt, st, id2)
+  rsk_must(cloud.asked.length() == 1 && h.asked.length() == 0, "her own lock only by her press")
+  let me = core.safe_mode_view_for(LW_WS).me
+  rsk_must(me.confirm_text.is_some() && me.state_text == Some(i18n::tr(core.lang, "core-misc.lock.sharedSignerUnsaid")), "offered with its words")
+  rsk_must(core.personal_effective_sign_key() == Some(id2), "what is said there next is the present one")
+  let _ = lw_call(core, 1, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rsk_must(h.asked.length() == 1 && cloud.asked.length() == 2 && cloud.asked[1].2 == PERSONAL_LOCK_PATH, "one press, one entry")
+  rsk_must(cloud.asked[1].3.contains(id2) && !cloud.asked[1].3.contains("\"sign_key\":\"" + id1), "K2 said: " + cloud.asked[1].3)
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rsk_stations(rt, st, id2)
+  rsk_must(lw_ok(lw_frame(lw_frames(core), 1)), "answered")
+  rsk_must(core.personal_has_device_key(id2) && !core.personal_has_device_key(id1), "her own lock on K2")
+  rsk_must(core.safe_mode_view_for(LW_WS).me.confirm_text.is_none() && made[0] == 0, "nothing left to verify, no key made")
+}
+
+/// How often `core` looked for a key in the storage from before, shown the lock.
+fn rsk_looks(rt : effect::Runtime, core : ClientCore) -> Array[String] {
+  let looked : Array[String] = []
+  core.set_lock_signer_recovery(fn(id : String, _may : () -> Bool, replied : (Bool) -> Unit) -> Unit {
+    looked.push(id)
+    replied(true)
+  })
+  let _ = core.safe_mode_view_for(LW_WS)
+  let _ = rt.run_ready()
+  looked
+}
+
+test "retired key: named by a moved workspace through the person's own lock, the verification is offered and it is not looked for in the storage from before; nor while its slot is not read" {
+  let w = mw_world("rk-moved", [mv_st()], [mv_st()])
+  let core = w.core
+  let personal = lw_keys().a1_sign
+  let (k1, k2) = (lw_seed(155), lw_seed(156))
+  let id1 = ed25519_key_id(k1)
+  let log = core.personal_pinned().copy()
+  log.push(lw_entry(personal, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 3.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(personal))), ("id", lw_s(core.device_id)), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(id1)),
+  ])))
+  rsk_must(core.load_person_lock_json(lw_codec(log), "u-alice"), "her log names K1")
+  let _ = rsk_keys(core, core.device_id, k1, k2)
+  let view = core.safe_mode_view_for(LW_WS)
+  // (as with a shared key said there: nothing signed in a moved workspace till the press)
+  rsk_must(view.locked && !view.signs && !view.me.unsigned && view.me.confirm_text.is_some(), "the verification offered")
+  rsk_must(core.lock_effective_sign_key_for_ws(LW_WS) == Some(id1), "known as this device's there")
+  rsk_must(rsk_looks(w.rt, core).length() == 0 && core.device_sign_key == Some(ed25519_key_id(k2)), "not looked for, K2 in use")
+  for status in ["failed", "unloaded"] {
+    core.set_prev_signer_status(status)
+    let _ = core.set_device_identity(core.device_id, Some(ed25519_key_id(k2)), prev_sign_key=Some(None))
+    rsk_must(rsk_looks(w.rt, core).length() == 0, status + ": not looked for")
+  }
+  // Read, and none kept: one lost by an update of the system is looked for as before.
+  core.set_prev_signer_status("absent")
+  rsk_must(rsk_looks(w.rt, core) == [id1], "looked for")
+}
+
+test "retired key: an unmoved lock's is not looked for in the storage from before; nor while its slot is not read" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "rk-look", k, Some(lw_seed(157)), LwStation::new(rt))
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k.a1_sign, lw_seed(157))
+  rsk_must(rsk_looks(rt, core).length() == 0, "not looked for")
+  let _ = core.set_device_identity(core.device_id, core.device_sign_key, prev_sign_key=Some(None))
+  core.set_prev_signer_status("failed")
+  rsk_must(rsk_looks(rt, core).length() == 0, "not read: not looked for")
+  core.set_prev_signer_status("absent")
+  rsk_must(rsk_looks(rt, core) == [ed25519_key_id(k.a1_sign)], "none kept: looked for")
+}
+
+/// `keep_to_person` on `LW_WS`, bound to the person's own lock with a laptop on it: the target lock names it with
+/// `there` (or no key), the source workspace and that own lock with `elsewhere`. `meanwhile`: put there as the write
+/// waits its turn.
+fn rsk_keep(name : String, there : Option[Bytes], elsewhere : Bytes, meanwhile : Option[Bytes] = None) -> (PrWorld, String, Array[form::Json]) {
+  let w = ol_world(name, false)
+  let keys = lw_keys()
+  let laptop = lw_pub_hex(lw_seed(161))
+  let laptop_key = lw_seed(162)
+  let personal = lw_seed(401)
+  let first = pp_genesis(personal, keys.a1_base, keys.a1_sign)
+  let root = lw_hash(first)
+  let log = [first, lw_entry(personal, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(laptop)), ("key", lw_s(ed25519_key_id(laptop_key))), ("label", lw_s("Laptop")), ("sign_key", lw_s(ed25519_key_id(elsewhere))),
+  ]))]
+  let _ = w.core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Target", "owner"), (PT_WS2, "Source", "owner")]), req_seq=3L)
+  let chain = fn(ws : String, key : Option[Bytes], named : Bool) -> Array[form::Json] {
+    let g = lw_genesis(keys, ws, named_station=named)
+    let out = [g, r3_rm_genesis_phone(keys, ws, g)]
+    let put = fn(by : Bytes, kind : String, body : form::Json) -> Unit {
+      out.push(lw_entry(by, ws, out.length(), Some(lw_hash(out[out.length() - 1])), 1.0, kind, body))
+    }
+    put(keys.a1_sign, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(root))]))
+    match key {
+      Some(sk) => {
+        let body = b6b2b_ws_device(laptop, "u-alice", sk, "Laptop", None)
+        put(keys.a1_sign, "device", body)
+        put(sk, "device", body)
+      }
+      None => put(keys.a1_sign, "device", form::Json::Obj([("id", lw_s(laptop)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Laptop"))]))
+    }
+    out
+  }
+  let source = chain(PT_WS2, Some(elsewhere), false)
+  match w.core.apply_lock_chain_for_workspace(PT_WS2, source, lw_hash(source[0])) { Ok(_) => (); Err(e) => panic(e) }
+  let target = chain(LW_WS, there, true)
+  match w.core.apply_lock_chain(target, lw_hash(target[0])) { Ok(_) => (); Err(e) => panic(e) }
+  w.h.id = Some(ed25519_key_id(personal))
+  pl_pin(w.core, log)
+  let routes = fn(entries : Array[form::Json]) -> Unit {
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock/person", (200, pr_chains([log])))
+      station.routes.set("GET /lock?after=" + (target.length() - 1).to_string(), (200, rd_chain_answer(entries)))
+      station.routes.set("POST /lock", (200, "{}"))
+    }
+  }
+  routes(target)
+  let turn : Array[() -> Unit] = []
+  match meanwhile {
+    Some(_) => w.core.in_lock_turn(LW_WS, fn(done : () -> Unit) -> Unit { turn.push(done) })
+    None => ()
+  }
+  w.core.keep_to_person(LW_WS)
+  pt_settle(w.rt)
+  match meanwhile {
+    Some(sk) => {
+      let e = lw_entry(keys.a1_sign, LW_WS, target.length(), Some(lw_hash(target[target.length() - 1])), 1.0, "device", b6b2b_ws_device(laptop, "u-alice", sk, "Laptop", None))
+      match w.core.apply_lock_chain([e], lw_hash(target[0]), now=Some(1.0), workspace=LW_WS) { Ok(_) => (); Err(m) => panic(m) }
+      turn[0]()
+      pt_settle(w.rt)
+    }
+    None => ()
+  }
+  (w, laptop, target)
+}
+
+test "keep to person: a device with a key in the target lock is left as it is, whatever another lock says; one with none is given it" {
+  let (k1, k2) = (lw_seed(163), lw_seed(164))
+  // The target on K2, everything else still on K1.
+  let (w, laptop, _) = rsk_keep("rk-keep-has", Some(k2), k1)
+  rsk_must(w.cloud.asked.length() == 0, "nothing written to the lock that has one")
+  rsk_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(ed25519_key_id(k2)), "on K2")
+  // None there, and the laptop puts its own first: the write displaced is not signed again over it.
+  let (w, laptop, target) = rsk_keep("rk-keep-late", None, k1)
+  rsk_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].2 == workspace_lock_path(LW_WS) && w.cloud.asked[0].3.contains(ed25519_key_id(k1)), "none there: put")
+  let since = target.copy()
+  since.push(lw_entry(lw_keys().a1_sign, LW_WS, target.length(), Some(lw_hash(target[target.length() - 1])), 1.0, "device", b6b2b_ws_device(laptop, "u-alice", k2, "Laptop", None)))
+  w.cloud.reply(409, lw_conflict("lock_does_not_follow", since))
+  pt_settle(w.rt)
+  rsk_must(w.cloud.asked.length() == 1, "not signed again")
+  rsk_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(ed25519_key_id(k2)), "left on K2")
+  // None there as it was looked at, one put as the write waited its turn: the write is let go of.
+  let (w, laptop, _) = rsk_keep("rk-keep-turn", None, k1, meanwhile=Some(k2))
+  rsk_must(w.cloud.asked.length() == 0, "nothing written over the one put meanwhile")
+  rsk_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(ed25519_key_id(k2)), "still on K2")
+}
+
+test "retired key: read later alone, who this device is to a vault is made again; the present one coming beside a next one too" {
+  let rt = effect::Runtime::new()
+  let core = vjm_open(rt, sqlite_shell::SqliteShell::new(rt), VtStation::new())
+  let k1 = ed25519_key_id(lw_keys().a1_sign)
+  let (k2, k3) = (ed25519_key_id(lw_seed(171)), ed25519_key_id(lw_seed(172)))
+  let id = core.device_id
+  let me = fn() -> Bool { core.vault_ask_memo_for(LW_WS).me == Some((id, "u-alice")) }
+  let keys = fn(present : String, next : Option[String], prev : Option[String]) -> Unit {
+    let _ = core.set_device_identity(id, Some(present), next_sign_key=Some(next), prev_sign_key=Some(prev), heal=false)
+  }
+  // The person's own lock names K1. The retired slot not read at first: K2 alone in hand, then K3 staged beside it.
+  for next in [None, Some(k3)] {
+    keys(k2, next, None)
+    rsk_must(!me(), "K1 not in hand")
+    keys(k2, next, Some(k1))
+    rsk_must(me(), "its slot read: this device, by K1")
+    keys(k2, next, None)
+    rsk_must(!me(), "let go of")
+  }
+  keys(k1, Some(k3), None)
+  rsk_must(me(), "the present one read, the next one as it was")
+  core.stop()
+}

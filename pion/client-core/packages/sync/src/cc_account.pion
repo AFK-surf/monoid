@@ -1095,8 +1095,16 @@ pub fn ClientCore::set_on_auth_key_confirmed(self : ClientCore, cb : (String, St
 /// `views/lock.ts` `bases` and `signerKnown`): `device_id`, its base key (the mesh's endpoint id, hex) where known, and
 /// `sign_key`, its lock signing key (`ed25519:<hex>`), None where there is none or it could not be read this run.
 /// Device-level, kept across account and workspace switches. True when either changed (the `lock` topic then reads
-/// them anew through `current_safe_mode_view`).
-pub fn ClientCore::set_device_identity(self : ClientCore, device_id : String, sign_key : Option[String]) -> Bool {
+/// them anew through `current_safe_mode_view`). `heal` false: the caller tells more first, then calls
+/// `self_heal_after_publish` itself.
+pub fn ClientCore::set_device_identity(
+  self : ClientCore,
+  device_id : String,
+  sign_key : Option[String],
+  next_sign_key : Option[Option[String]] = None,
+  prev_sign_key : Option[Option[String]] = None,
+  heal : Bool = true,
+) -> Bool {
   let mut changed = false
   if device_id.length() > 0 && device_id != self.device_id {
     self.device_id = device_id
@@ -1106,5 +1114,48 @@ pub fn ClientCore::set_device_identity(self : ClientCore, device_id : String, si
     self.device_sign_key = sign_key
     changed = true
   }
+  match next_sign_key {
+    Some(next) => if next != self.device_next_sign_key {
+      self.device_next_sign_key = next
+      changed = true
+    }
+    None => ()
+  }
+  match prev_sign_key {
+    Some(prev) => if prev != self.device_prev_sign_key {
+      self.device_prev_sign_key = prev
+      changed = true
+    }
+    None => ()
+  }
+  if heal && changed && (sign_key.is_some() || self.device_next_sign_key.is_some()) {
+    self.self_heal_check_soon()
+  }
   changed
+}
+
+/// Device-level `secure/v2` bootstrap or KEK fault code (None when healthy), kept across account switches. `heal` as
+/// `set_device_identity`'s.
+pub fn ClientCore::set_secure_fault(self : ClientCore, fault : Option[String], heal : Bool = true) -> Bool {
+  if fault == self.secure_fault {
+    return false
+  }
+  self.secure_fault = fault
+  if heal && fault.is_none() {
+    // (what waited while the keys could not be trusted, `self_heal_check_soon`)
+    self.self_heal_check_soon()
+  }
+  true
+}
+
+pub fn ClientCore::set_secure_data_dir(self : ClientCore, dir : String) -> Unit {
+  self.secure_data_dir = dir
+}
+
+pub fn ClientCore::secure_data_dir(self : ClientCore) -> String {
+  self.secure_data_dir
+}
+
+pub fn ClientCore::secure_fault(self : ClientCore) -> Option[String] {
+  self.secure_fault
 }
