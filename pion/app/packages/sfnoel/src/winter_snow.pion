@@ -771,6 +771,13 @@ struct WsWorld {
   touch_events : Array[(String, Int, Double, Double)]
   mut touch_down : Bool
   touch_seq : signals::Signal[Int]
+  // (the press on the snow of a control, told as it comes; what is said of the ball it rolls, the biggest one, and what
+  // keeps that: winter_snow_ball.pion)
+  hold : WsHold
+  hold_seq : signals::Signal[Int]
+  score : signals::Signal[WsScore]
+  best : signals::Signal[Int]
+  mut keep_best : (Int) -> Unit
 }
 
 ///|
@@ -785,6 +792,11 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     touch_events: [],
     touch_down: false,
     touch_seq: signals::signal(0, same=fn(a, b) { a == b }),
+    hold: WsHold::new(),
+    hold_seq: signals::signal(0, same=fn(a, b) { a == b }),
+    score: signals::signal(ws_score_none, same=fn(a, b) { a == b }),
+    best: signals::signal(0, same=fn(a, b) { a == b }),
+    keep_best: fn(_) { },
   }
 })
 
@@ -1075,7 +1087,9 @@ fn ws_crest_strip_node(
 ///|
 /// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius` or
 /// reactive `radius_by`, following `ground` (default `ground_as_laid`); while `hat` says so a Santa hat hangs on its
-/// top left corner, the snow lying up against it, and a snowman stands among pines at its right end. Off
+/// top left corner, the snow lying up against it, and a snowman stands among pines at its right end. The snow takes the
+/// presses on that edge to roll a ball of it: one that does not move is `tapped`'s; while `under` says so something with
+/// presses of its own stands close over `v`, and the upper part of the snow is held under it (`snow_ledge_under`). Off
 /// (`winter_snow_on`), nothing.
 pub fn snow_ledge(
   v : view::View,
@@ -1085,6 +1099,8 @@ pub fn snow_ledge(
   ground? : () -> view::GroundShape,
   hat? : () -> Bool,
   shown? : () -> Bool,
+  tapped? : () -> Unit,
+  under? : () -> Bool,
 ) -> Unit {
   let r_fn = match radius_by {
     Some(f) => f
@@ -1106,6 +1122,25 @@ pub fn snow_ledge(
     guard on && !made.v else { return }
     made.v = true
     let (crest, _) = ws_register_site(v, ws_lane_main, key, r_fn, g_fn, false, hat?=hat_tracked, shown=is_shown)
+    // (under the hat and the pines: a press on one is its own)
+    let hatted = hat_tracked.unwrap_or(fn() { false })
+    let crowded = under.unwrap_or(fn() { false })
+    let up = fn() { if crowded() { ws_grab_up_least } else { ws_grab_up } }
+    ws_grab_node(
+      v,
+      key,
+      fn() {
+        let r = r_fn() - 8.0
+        (Some(if hatted() { ws_hat_covers.max(r) } else { r }), Some(-up()), Some(r - g_fn().dw), None)
+      },
+      fn() { up() + ws_grab_down },
+      fn() {
+        let g = g_fn()
+        (g.dx, g.dy)
+      },
+      strip_shown,
+      tapped.unwrap_or(fn() { }),
+    )
     // Mount the hat and right-end decor before the crest strip so the snow covers the hat's right cuff edge and buries the trees' feet.
     match hat_tracked {
       Some(hat_shown) => {
@@ -1792,6 +1827,7 @@ struct WsEngine {
   mut stroke_pending : Bool
   mut stroke_allowed : Bool
   budget : WsBudget
+  balls : WsBalls
 }
 
 ///|
@@ -1958,6 +1994,7 @@ fn WsEngine::new(
     stroke_pending: false,
     stroke_allowed: true,
     budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
+    balls: WsBalls::new(ws_world.untracked().hold.id),
   })
 }
 
@@ -1989,6 +2026,7 @@ fn WsEngine::dispose(self : WsEngine) -> Unit {
   self.atlas_sh.destroy()
   self.bokeh_sh.destroy()
   self.pointer_sh.destroy()
+  self.balls.dispose(ws_world.untracked())
   match self.blur_sh { Some(b) => b.destroy(), None => () }
   match self.frost_sh { Some(f) => f.destroy(), None => () }
   for t in [self.atlas_tgt, self.bokeh_tgt, self.pointer_tgt, self.out_tgt] {
@@ -2469,6 +2507,9 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   // motion reduced: still, a thin frost and the crests at rest, drawn once, nothing falling
   if reduced {
     self.bits.clear()
+    if self.crests_on {
+      self.balls.clear(world)
+    }
     world.touch_events.clear()
     self.touch_prev = None
     self.ptr_prev = self.ptr
@@ -2562,13 +2603,16 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     }
   }
   self.ptr_prev = self.ptr
+  if self.crests_on {
+    self.roll(world, places, dt, is_blocked)
+  }
   let seg = if self.held && !is_blocked { seg } else { None }
   match seg {
     Some((ax, ay, bx, by)) => {
       if self.frost_on && !world.touch_down && !had_touch {
         self.wipe(places, ax, ay, bx, by, ptr_speed)
       }
-      if self.crests_on && self.stroke_allowed {
+      if self.crests_on && self.stroke_allowed && !self.balls.in_hand() {
         self.sweep(places, ax, ay, bx, by, ptr_speed)
       }
     }
@@ -2647,7 +2691,9 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
       if !p.top_seen {
         continue
       }
-      p.crest.settle(dt)
+      if !self.balls.rolls(p.crest.key) {
+        p.crest.settle(dt)
+      }
       moving = moving || p.crest.moving()
     }
     self.refill(places, dt)
@@ -2674,7 +2720,7 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   }
 
   // (still: no frames kept coming till the pointer, a finger or the settings stir it again)
-  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down
+  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down && !self.balls.alive()
   if still == self.busy.untracked() {
     self.busy.set(!still)
   }
@@ -2734,7 +2780,7 @@ fn ws_touch_drain(
 fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Unit {
   guard !self.held else { return }
   for p in places {
-    if !p.top_seen {
+    if !p.top_seen || self.balls.rolls(p.crest.key) {
       continue
     }
     let rest = p.crest.cap * ws_crest_rest
@@ -2987,7 +3033,12 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
     }
   }
 
-  // 4. what was knocked loose, from the atlas (fluffy flakes, ragged bits):
+  // 4. the snowball rolled, those let go of falling
+  if self.crests_on {
+    self.draw_balls(places, dark)
+  }
+
+  // 5. what was knocked loose, from the atlas (fluffy flakes, ragged bits):
   // turning, tumbling (drawn narrower as it turns edge on), clear all the way down, fading only at the end of its life
   // or melting away at the foot of the layer; on light grounds the nearer ones
   // over a faint cold shadow
@@ -3039,7 +3090,7 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
     }
   }
 
-  // 5. the pointer (a demo film's: STILLFAIL_SNOW_POINTER=1)
+  // 6. the pointer (a demo film's: STILLFAIL_SNOW_POINTER=1)
   if self.show_pointer {
     match self.ptr {
       Some((px, py)) => {
@@ -3203,6 +3254,9 @@ fn ws_layer_mount(
     n.reacts(fn() { world.touch_seq.get() }, fn(_) { eng.busy.set(true) })
     n.reacts(fn() { opacity() }, fn(_) { eng.busy.set(true) })
   }
+  if crests_on {
+    n.reacts(fn() { world.hold_seq.get() }, fn(_) { eng.busy.set(true) }, at_start=false)
+  }
   n.reacts(fn() { dark() }, fn(_) { eng.busy.set(true) })
   n.reacts(fn() { ui::reduced_motion() }, fn(_) { eng.busy.set(true) })
   n.box(fn(img) {
@@ -3355,7 +3409,8 @@ fn ws_layer_mount(
 /// controls registered with `snow_ledge` (the composer's), brushed off by the pointer into a puff of snow that drifts
 /// away, filling back in slowly. Hidden while the recap is open (it stands over the recap otherwise). Off
 /// (`winter_snow_on`), or with no such control yet in the window, nothing at all: no node, no GPU object, no frame.
-pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
+/// `src`: where the biggest snowball rolled is kept (the prefs' `snowballBest`).
+pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double), src? : sfbase::Source) -> Unit {
   ignore(sides)
   let world = ws_world.untracked()
   let mount = fn() {
@@ -3365,6 +3420,7 @@ pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Doubl
     }, fn(n) {
       n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
       ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark }, blocked=fn() { ws_modal_or_menu_open(n.tree, None) || ws_fullscreen_layer_open() })
+      ws_score_node(n, world)
     }, loc=ws_loc)
   }
   let made = signals::ref_new(false)
@@ -3372,6 +3428,10 @@ pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Doubl
   root.reacts(fn() { ws_on_tracked() && world.main_seen.get() }, fn(on) {
     guard on && !made.v else { return }
     made.v = true
+    match src {
+      Some(s) => ws_keeps_best(root, world, s)
+      None => ()
+    }
     mount()
   })
 }
