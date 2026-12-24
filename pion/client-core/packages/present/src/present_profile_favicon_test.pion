@@ -10,21 +10,21 @@ fn pfi_json(source : String) -> base_codec::Json {
 test "present_profile exposes check.icon data URL as providerMark for custom and featherless providers" {
   let icon = "data:image/png;base64,iVBORw0KGgo="
   let raw = pfi_json("{\"id\":\"p1\",\"name\":\"Custom\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"https://api.example.com/v1\"},\"check\":{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"m1\"],\"icon\":\"" + icon + "\"}}")
-  let shown = present_profile(raw, "en", "s1", false, false, false)
+  let shown = present_profile(raw, "en")
   let mark = cj_string(shown, "providerMark").unwrap_or("")
   if mark != icon {
     panic("expected custom providerMark to use check.icon, got " + mark)
   }
 
   let fl = pfi_json("{\"id\":\"p2\",\"name\":\"Featherless\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"featherless\"},\"check\":{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"m1\"],\"icon\":\"" + icon + "\"}}")
-  let fl_shown = present_profile(fl, "en", "s1", false, false, false)
+  let fl_shown = present_profile(fl, "en")
   let fl_mark = cj_string(fl_shown, "providerMark").unwrap_or("")
   if fl_mark != icon {
     panic("expected featherless providerMark to use check.icon, got " + fl_mark)
   }
 
   let non_data = pfi_json("{\"id\":\"p3\",\"name\":\"Custom\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\"},\"check\":{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[],\"icon\":\"https://example.com/favicon.ico\"}}")
-  let non_data_shown = present_profile(non_data, "en", "s1", false, false, false)
+  let non_data_shown = present_profile(non_data, "en")
   let non_data_mark = cj_string(non_data_shown, "providerMark").unwrap_or("")
   if non_data_mark != "" {
     panic("expected non-data URL icon to be ignored, got " + non_data_mark)

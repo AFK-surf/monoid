@@ -69,10 +69,10 @@ test "shortlex_compare matches MoonBit String::compare (length first, then UTF-1
 
 test "provider_sources table completeness and endpoints_of/first_runtime" {
   let srcs = provider_sources()
-  assert(srcs.length() == 43)
+  assert(srcs.length() == 44)
   assert(srcs[0].id == "openai" && srcs[0].responses && !srcs[0].chat && !srcs[0].anthropic)
   assert(srcs[1].id == "anthropic" && srcs[1].anthropic)
-  assert(srcs[37].id == "custom" && srcs[37].at_address && srcs[37].protocols.length() == 3)
+  assert(srcs[38].id == "custom" && srcs[38].at_address && srcs[38].protocols.length() == 3)
   assert(srcs[38].id == "portato" && srcs[38].anthropic && !srcs[38].at_address && !srcs[38].chat && !srcs[38].responses)
   assert(srcs[39].id == "ollama-local" && srcs[40].id == "llama-cpp" && srcs[41].id == "lmstudio" && srcs[42].id == "splash")
   assert(srcs[41].anthropic && !srcs[41].at_address && !srcs[41].chat && !srcs[41].responses)
