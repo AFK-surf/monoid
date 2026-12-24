@@ -673,7 +673,15 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     if has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
     // (an open turn nothing runs would hide the turn that waits)
-    match close_orphan_turns(db, owner, key) { Err(err) => io_eprintln(w, "waiting: a turn left open not closed: " + err.message); Ok(_) => () }
+    match close_orphan_turns(db, owner, key) {
+      Err(err) => {
+        io_eprintln(w, "waiting: a turn left open not closed: " + err.message)
+        // timer: backoff. The store could not be written: the same wait, tried again.
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: timer.seconds })
+        continue
+      }
+      Ok(_) => ()
+    }
     let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
       Ok(Some(r)) => r
       _ => continue
