@@ -403,11 +403,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let trim_pace = host_runtime::TrimPace::new(owner.mono_ms())
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     // What the station did by itself, and what a person switched or allowed at the machine (the screens' service, the
-    // Helper's grants). One mark each, put with `try_send` alone: a mark not taken yet stands for every change since, and
+    // Helper's grants) or must see to (a connect that stopped for good). One mark each, put with `try_send` alone: a mark not taken yet stands for every change since, and
     // the forwarder takes it before it tells the actor, so nobody waits and the last change is always told.
     let overview_dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
     let overview_person : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
-    if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_person) } }
+    if let Some(h) = connects {
+      if let Some(service) = h.screen_service { service.notify_overview(overview_person) }
+      h.tell_stops(overview_person)
+    }
     // (queued without ever waiting: the actor tells the connects before they start, and while they wait on a worker)
     let connects_reload = host_connects::ConnectsCtlQueue::new()
     // The pauses of connects asked and not told done yet, by the token their end comes back with.
