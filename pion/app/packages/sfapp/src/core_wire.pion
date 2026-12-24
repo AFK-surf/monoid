@@ -69,6 +69,8 @@ pub fn core_base_source() -> sfbase::Source {
   sfbase::shell_answers(sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let s = core::follow_topic(name, params=sfbase::core_topic_params(name, params))
     sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
+  }, topic_view: fn(name, params) {
+    core::follow_topic(name, params=sfbase::core_topic_params(name, params)).typed_view()
   }, topic_key: fn(name, params) {
     sfbase::wire_topic_key(name, sfbase::core_topic_params(name, params))
   }, topic_keyed: fn(name, params, field, keys) {

@@ -43,7 +43,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
       let topic = src.topic(name, params)
       let read = fn() -> settings::Read {
         let t = topic.get()
-        settings::Read::{ value: t.value, error: t.error, version: t.version }
+        settings::Read::{ view: t.view, value: t.value, error: t.error, version: t.version }
       }
       signals::computed_scoped(fn(_) { read() }, untracked_read=Some(fn() {
         if held_building.v { Some(read()) } else { Option::None }

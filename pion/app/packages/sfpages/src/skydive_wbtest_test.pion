@@ -446,7 +446,7 @@ fn skydive_profiles_core(base : settings::Core, payload : String) -> settings::C
     ..base,
     topic: fn(name, params) {
       if name == "profiles" {
-        signals::computed(fn(_) { settings::Read::{ value: parsed, error: Option::None, version: 1 } })
+        signals::computed(fn(_) { settings::Read::{ view: Option::None, value: parsed, error: Option::None, version: 1 } })
       } else {
         (base.topic)(name, params)
       }
@@ -1513,10 +1513,10 @@ fn skydive_two_spaces_core(base : settings::Core, up : signals::Signal[Bool], al
             ("stations", "ws2") => "[{\"station\":\"ws2/mac2\",\"name\":\"Studio-Mac\",\"online\":" + on.to_string() + "}]"
             _ => "[{\"station\":\"" + rig_workspace.id + "/mac1\",\"name\":\"Home-Mac\",\"online\":true}]"
           }
-          settings::Read::{ value: json(raw), error: Option::None, version: 1 }
+          settings::Read::{ view: Option::None, value: json(raw), error: Option::None, version: 1 }
         })
         "prefs" if alone => signals::computed(fn(_) {
-          settings::Read::{ value: json("{\"otherWorkspaces\":\"off\"}"), error: Option::None, version: 1 }
+          settings::Read::{ view: Option::None, value: json("{\"otherWorkspaces\":\"off\"}"), error: Option::None, version: 1 }
         })
         _ => (base.topic)(name, params)
       }

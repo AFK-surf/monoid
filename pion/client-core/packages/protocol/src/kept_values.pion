@@ -1,6 +1,7 @@
 // Kept subscription values for one protocol connection.
 
 import "base_codec"
+import "core_bus"
 import "shell"
 
 let KEPT_VALUE_MOST : Int = 96
@@ -9,6 +10,7 @@ struct KeptValue {
   topic : Topic
   token : String
   value : base_codec::Json
+  view : Option[core_bus::ViewSaid]
   auth_gen : Int64
   vault_gen : Int64
 }
@@ -78,11 +80,35 @@ pub fn KeptValues::remember(
       _ => self.token(kept)
     }
   }
+  self.put(key, KeptValue::{ topic, token, value: kept, view: None, auth_gen: ag, vault_gen: vg })
+  token
+}
+
+fn KeptValues::put(self : KeptValues, key : String, entry : KeptValue) -> Unit {
   if self.values.contains(key) { self.remove(key) }
-  self.values.set(key, KeptValue::{ topic, token, value: kept, auth_gen: ag, vault_gen: vg })
+  self.values.set(key, entry)
   self.order.push(key)
   if self.order.length() > KEPT_VALUE_MOST { self.remove(self.order[0]) }
+}
+
+/// `remember`, of a view as it was said last.
+pub fn KeptValues::remember_view(self : KeptValues, topic : Topic, said : core_bus::ViewSaid, ag : Int64, vg : Int64) -> String {
+  let value = base_codec::json_arr([])
+  let token = self.token(value)
+  self.put(topic_key(topic), KeptValue::{ topic, token, value, view: Some(said), auth_gen: ag, vault_gen: vg })
   token
+}
+
+/// The view kept of `topic` where it is the one `token` names, under the generations now; released either way.
+pub fn KeptValues::take_view(self : KeptValues, topic : Topic, token : Option[String], ag : Int64, vg : Int64) -> Option[core_bus::ViewSaid] {
+  let key = topic_key(topic)
+  match self.values.get(key) {
+    Some(entry) => {
+      self.remove(key)
+      if token == Some(entry.token) && ag == entry.auth_gen && vg == entry.vault_gen { entry.view } else { None }
+    }
+    None => None
+  }
 }
 
 /// Release the snapshot on the first answer. An unchanged active value can carry its token.

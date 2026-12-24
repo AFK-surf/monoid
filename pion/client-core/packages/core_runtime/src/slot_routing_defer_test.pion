@@ -7,6 +7,7 @@
 // others' slots are doing.
 
 import "base_codec"
+import "core_bus"
 import "sync"
 import "views"
 
@@ -146,4 +147,35 @@ test "slot routing defer: a waiting call cancelled and a slot that fails to moun
   let _ = drain_and_emit(sess)
   sdf_must(sess.slots.failed.contains("u-c") && sess.slots.waiting_calls.length() == 0, "u-c failed to mount: what waited let go of")
   sdf_must(emitted("\"id\":82,\"ok\"") == 1 && emitted("\"id\":81,\"ok\"") == 0, "82 answered by the primary, 81 never: " + emitted_text())
+}
+
+test "slot routing defer: a view of a deferred account's workspace waits, and its own slot answers it whole, as text and as the struct" {
+  for typed in [false, true] {
+    let h = Harness::new()
+    let sess = sdf_session(h, ["u-a", "u-c"], [("u-c", [SL_WC])], [(IT_WS1, "u-a"), (SL_WC, "u-c")])
+    let _ = core_bus::enable(typed~)
+    pion_rt_test_emitted_clear()
+    let ask = fn(id : Int, ws : String) {
+      sdf_turn(sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"usageWorkload\",\"scope\":\"" + ws + "\",\"days\":7},\"keyed\":true}")
+    }
+    ask(91, IT_WS1)
+    ask(92, SL_WC)
+    sdf_must(sess.slots.waiting.length() == 1 && sl_held_by(sess, 92) == "?", "the deferred account's waits for its slot, never the primary's")
+    let _ = h.rt.run_ready()
+    sl_stage(h, "u-c")
+    let _ = drain_and_emit(sess)
+    sdf_must(sl_held_by(sess, 91) == "u-a" && sl_held_by(sess, 92) == "u-c", "each by its owner's slot: " + sl_held_by(sess, 91) + " " + sl_held_by(sess, 92))
+    // (the last said of each: whole, numbered)
+    let mut whole = 0
+    for f in rtc_frames() {
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => whole += 1
+        _ => ()
+      }
+    }
+    let text = emitted_text()
+    let said = fn(id : Int) -> Bool { text.contains("\"id\":" + id.to_string() + ",\"value\":{\"title\":") }
+    sdf_must(if typed { whole == 2 && !said(91) && !said(92) } else { whole == 0 && said(91) && said(92) && text.contains("\"ver\":") }, "each told whole: " + whole.to_string() + " " + text)
+    core_bus::disable()
+  }
 }

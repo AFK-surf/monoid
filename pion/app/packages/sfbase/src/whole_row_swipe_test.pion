@@ -14,7 +14,7 @@ test "whole row: the list's row never gives back a swipe its whole row took away
   }
   let listed = chat_item(row([("swipeArchive", codec::Json::True)]))
   if !listed.swipe_archive { panic("the list's row takes a swipe") }
-  let state = fn(v : codec::Json) -> TopicState { TopicState::{ value: Some(v), error: Option::None, version: 1, waiting: false } }
+  let state = fn(v : codec::Json) -> TopicState { TopicState::{ view: Option::None, value: Some(v), error: Option::None, version: 1, waiting: false } }
   match whole_of_state(listed, state(row([]))) {
     Some(w) => {
       if w.swipe_archive { panic("its whole row took the swipe away: none") }

@@ -1225,43 +1225,26 @@ test "用量: auto-to-owner toggle hides when no automated owners exist, switche
 
 ///|
 test "用量: workload scrub over Today future unobserved bucket shows em-dash instead of whole-day totals" {
-  let sv : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String("ws/willow")),
-    ("name", codec::Json::String("Willow")),
-    ("reported", codec::Json::True),
-    ("peakText", codec::Json::String("平均 4.2")),
-    ("cpuText", codec::Json::String("8.5 / 16 核")),
-    ("cpuWarn", codec::Json::True),
-    ("memText", codec::Json::String("32 GB / 64 GB")),
-    ("memWarn", codec::Json::True),
-    ("cpus", codec::Json::Number(16.0, Option::None)),
-    ("memTotalKib", codec::Json::Number(67108864.0, Option::None)),
-  ])))
+  let sv = core_bus::TypedWorkloadStation::{
+    id: "ws/willow", name: "Willow", online: false, reported: true, peak_text: "平均 4.2", cpu_text: "8.5 / 16 核", cpu_warn: true,
+    mem_text: "32 GB / 64 GB", mem_warn: true, cpus: Some(16L), mem_total_kib: Some(67108864L),
+  }
   // Future bucket emitted by core when `started == false`: no `st`, no `peak`, no `cpu`, no `mem`, zero activity.
-  let future_bucket : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
-    ("at", codec::Json::Number(1796800000000.0, Option::None)),
-    ("label", codec::Json::String("今天 22:00–24:00")),
-    ("agent", codec::Json::Number(0.0, Option::None)),
-    ("job", codec::Json::Number(0.0, Option::None)),
-    ("task", codec::Json::Number(0.0, Option::None)),
-  ]))
-  let multi = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, false)
+  let future_bucket = core_bus::TypedWorkloadBucket::{
+    at: 1796800000000L, label: "今天 22:00–24:00", tick: "", agent: 0L, job: 0L, task: 0L, peak: Option::None,
+    cpu: Option::None, cpu_peak: Option::None, mem: Option::None, mem_peak: Option::None, st: "",
+  }
+  let multi = wl_station_scrub_display(future_bucket, 0, sv, false)
   if !(multi == ("—", "—", false, "—", false)) {
     panic("multi-station future bucket must display em-dash, got " + multi.0 + " / " + multi.1)
   }
-  let single = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, true)
+  let single = wl_station_scrub_display(future_bucket, 0, sv, true)
   if !(single == ("—", "—", false, "—", false)) {
     panic("single-station future bucket must display em-dash, got " + single.0 + " / " + single.1)
   }
   // An observed quiet bucket (started == true -> has `peak: 0`) still renders average 0 rather than em-dash.
-  let observed_quiet : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
-    ("at", codec::Json::Number(1796700000000.0, Option::None)),
-    ("agent", codec::Json::Number(0.0, Option::None)),
-    ("job", codec::Json::Number(0.0, Option::None)),
-    ("task", codec::Json::Number(0.0, Option::None)),
-    ("peak", codec::Json::Number(0.0, Option::None)),
-  ]))
-  let quiet_single = wl_station_scrub_display(sfbase::workload_bucket_of_json(observed_quiet), 0, sv, true)
+  let observed_quiet = core_bus::TypedWorkloadBucket::{ ..future_bucket, at: 1796700000000L, label: "", peak: Some(0L) }
+  let quiet_single = wl_station_scrub_display(observed_quiet, 0, sv, true)
   if !(quiet_single.0 == sf::t("core-views.usage.workload.avg") + " 0") {
     panic("observed quiet single-station bucket must keep avg 0, got " + quiet_single.0)
   }
@@ -1518,4 +1501,63 @@ test "usage: 390x844 @ 1.3x and 1.0x keep non-overlapping date ticks, full peak 
     }
   }
   sf::set_comma_look(false)
+}
+
+///|
+/// The fixture's load as the struct a page is told.
+fn uw_load() -> core_bus::TypedWorkloadView {
+  let src = sffixture::fixture("settings")
+  match src.topic("usageWorkload", collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("days", codec::Json::Number(7.0, Option::None))])).get().view {
+    Some(core_bus::TypedView::UsageWorkload(v)) => v
+    _ => panic("the fixture says no load")
+  }
+}
+
+///|
+test "usage: the load a page holds is the struct it showed, let go of at once as its workspace's auth epoch moves" {
+  let load = uw_load()
+  let kept : LoadShown[(String, Int)] = LoadShown::new()
+  if kept.show(("ws1", 0), Option::None) is Some(_) { panic("shown before any was said") }
+  let _ = kept.show(("ws1", 0), Some(load))
+  // (asked anew, its topic saying none: the very struct, whole)
+  let on = kept.show(("ws1", 0), Option::None)
+  if !(on is Some(v) && physical_equal(v, load) && v.buckets.items.length() > 0) { panic("not shown on while asked anew") }
+  if kept.show(("ws1", 1), Option::None) is Some(_) { panic("shown past the boundary") }
+  if !(kept.held.v is Option::None) { panic("held past the boundary") }
+  if kept.show(("ws1", 0), Option::None) is Some(_) { panic("shown again") }
+}
+
+///|
+test "usage and stations overview: the load drawn stays while it is asked anew, and is gone at its workspace's auth boundary" {
+  for page in [settings::Route::Usage, settings::Route::StationsOverview] {
+    usage_reset()
+    let said : signals::Signal[Bool] = signals::signal(true)
+    let base_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = setting_tester(page, 1280.0, platform=0, mode="settings-stations-overview-fleet", h=4200.0, over=fn(base) {
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let snap = base.topic(name, params).get().snapshot()
+        if name == "usageWorkload" && !said.get() { sfbase::Topic::{ ..snap, value: Option::None } } else { snap }
+      } }
+      base_src.v = Some(src)
+      src
+    })
+    t.run_for(ui::move_most_ms)
+    let at = if page is settings::Route::Usage { "usage" } else { "overview" }
+    if t.find("整机内存") is Option::None { panic(at + ": the load not drawn") }
+    let peak = match collections::opt_unwrap(base_src.v).topic("usageWorkload", collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("days", codec::Json::Number(7.0, Option::None))])).get().view {
+      Some(core_bus::TypedView::UsageWorkload(v)) => v.memory.peak_value
+      _ => panic(at + ": no load said")
+    }
+    let figures = fn(t : ui::Tester) { collections::arr_any(t.drawn_words_found(), fn(d) { d.3.contains(peak) }) }
+    if !figures(t) { panic(at + ": its figures not drawn: " + peak) }
+    said.set(false)
+    t.run_for(ui::move_most_ms)
+    if !figures(t) || t.find("整机内存") is Option::None { panic(at + ": gone while asked anew") }
+    sfbase::invalidate_auth_scope(collections::opt_unwrap(base_src.v), fn(_, _) { true })
+    t.run_for(ui::move_most_ms)
+    if figures(t) || t.find("整机内存") is Some(_) { panic(at + ": still drawn past the boundary") }
+    said.set(true)
+    t.run_for(ui::move_most_ms)
+    if !figures(t) { panic(at + ": not drawn as it is said again") }
+  }
 }

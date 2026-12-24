@@ -3,6 +3,7 @@
 // `client/core-ts/src/views/usage-workload.ts` and `client/core-ts/src/shapes/usage.ts` (`UsageWorkloadView`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -514,7 +515,7 @@ pub fn project_usage_workload(
   mem_lookup : Option[(String, Int64, Int64, Int) -> Option[base_codec::Json]] = None,
   allow_station : Option[(String) -> Bool] = None,
   nearest : Option[Map[String, base_codec::Json]] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedWorkloadView] {
   let win = workload_window(days_asked, day_opt, now_ms, utc_offset_min, offset_at=offset_at)
   let off = fn(ms : Int64) -> Int { uw_offset(offset_at, utc_offset_min, ms) }
   let parsed : Array[UwStationParsed] = []
@@ -800,7 +801,7 @@ pub fn project_usage_workload(
     }
   }
 
-  let buckets_out : Array[base_codec::Json] = []
+  let buckets_out : Array[core_bus::TypedWorkloadBucket] = []
   let mut max_conc_milli : Int64 = 0L
   let mut max_single_conc_peak : Int64 = 0L
   let mut conc_weighted_sum : Double = 0.0
@@ -1049,26 +1050,20 @@ pub fn project_usage_workload(
       }
     }
 
-    let bf : Array[(String, base_codec::Json)] = [
-      ("at", base_codec::json_int64(g_at)),
-      ("label", base_codec::json_str(label)),
-    ]
-    if tick.length() > 0 {
-      bf.push(("tick", base_codec::json_str(tick)))
-    }
-    bf.push(("agent", base_codec::json_int64(agent_milli)))
-    bf.push(("job", base_codec::json_int64(job_milli)))
-    bf.push(("task", base_codec::json_int64(task_milli)))
-    push_opt_int64(bf, "peak", single_peak_opt)
-    push_opt_int64(bf, "cpu", cpu_opt)
-    push_opt_int64(bf, "cpuPeak", cpu_peak_opt)
-    push_opt_int64(bf, "mem", mem_opt)
-    push_opt_int64(bf, "memPeak", mem_peak_opt)
-    match st_opt {
-      Some(sv) => bf.push(("st", base_codec::json_str(sv)))
-      None => ()
-    }
-    buckets_out.push(base_codec::json_obj(bf))
+    buckets_out.push(core_bus::TypedWorkloadBucket::{
+      at: g_at,
+      label,
+      tick,
+      agent: agent_milli,
+      job: job_milli,
+      task: task_milli,
+      peak: single_peak_opt,
+      cpu: cpu_opt,
+      cpu_peak: cpu_peak_opt,
+      mem: mem_opt,
+      mem_peak: mem_peak_opt,
+      st: st_opt.unwrap_or(""),
+    })
   }
 
   // Row 1 summary: Concurrent work
@@ -1083,26 +1078,25 @@ pub fn project_usage_workload(
   let conc_top = uw_scale_top(conc_units) * 1000.0
   let conc_avg = if conc_weight_ms > 0.0 { conc_weighted_sum / conc_weight_ms } else { 0.0 }
   let conc_title = i18n::tr(lang, "core-views.usage.workload.concurrent")
-  let conc_summary = base_codec::json_obj([
-    ("title", base_codec::json_str(conc_title)),
-    ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
-    ("peakValue", base_codec::json_str(
-      if conc_empty {
-        "—"
-      } else if is_single {
-        max_single_conc_peak.to_string()
-      } else {
-        uw_format_conc(max_conc_milli.to_double())
-      }
-    )),
-    ("avgLabel", base_codec::json_str(avg_word)),
-    ("avgValue", base_codec::json_str(if conc_empty { "—" } else { uw_format_conc(conc_avg) })),
-    ("top", base_codec::json_num(conc_top)),
-    ("topLabel", base_codec::json_str(uw_format_conc(conc_top))),
-    ("midLabel", base_codec::json_str(uw_format_conc(conc_top / 2.0))),
-    ("zeroLabel", base_codec::json_str("0")),
-    ("empty", base_codec::json_bool(conc_empty)),
-  ])
+  let conc_summary = core_bus::TypedWorkloadSummary::{
+    title: conc_title,
+    peak_label: if is_single { peak_word } else { busiest_word },
+    peak_value: if conc_empty {
+      "—"
+    } else if is_single {
+      max_single_conc_peak.to_string()
+    } else {
+      uw_format_conc(max_conc_milli.to_double())
+    },
+    avg_label: avg_word,
+    avg_value: if conc_empty { "—" } else { uw_format_conc(conc_avg) },
+    top: conc_top,
+    top_label: uw_format_conc(conc_top),
+    zero_label: "0",
+    empty: conc_empty,
+    cap_value: None,
+    cap: None,
+  }
 
   // Row 2 summary: Machine CPU
   let single_cap_milli : Option[Double] = if is_single {
@@ -1131,34 +1125,25 @@ pub fn project_usage_workload(
   let cpu_top = uw_scale_top(cpu_cores_in) * 1000.0
   let cpu_avg = if cpu_weight_ms > 0.0 { cpu_weighted_sum / cpu_weight_ms } else { 0.0 }
   let cpu_title = i18n::tr(lang, "core-views.usage.workload.cpu")
-  let cpu_fields : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(cpu_title)),
-    ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
-    ("peakValue", base_codec::json_str(
-      if !any_cpu {
-        "—"
-      } else if is_single {
-        uw_format_cores(max_single_cpu_peak.to_double(), false, lang)
-      } else {
-        uw_format_cores(max_cpu_milli.to_double(), false, lang)
-      }
-    )),
-    ("avgLabel", base_codec::json_str(avg_word)),
-    ("avgValue", base_codec::json_str(if !any_cpu { "—" } else { uw_format_cores(cpu_avg, false, lang) })),
-    ("top", base_codec::json_num(cpu_top)),
-    ("topLabel", base_codec::json_str(uw_format_cores(cpu_top, true, lang))),
-    ("midLabel", base_codec::json_str(uw_format_cores(cpu_top / 2.0, false, lang))),
-    ("zeroLabel", base_codec::json_str("0")),
-    ("empty", base_codec::json_bool(!any_cpu)),
-  ]
-  match single_cap_milli {
-    Some(cap_m) => {
-      cpu_fields.push(("capValue", base_codec::json_str(uw_format_cores(cap_m, true, lang))))
-      cpu_fields.push(("cap", base_codec::json_num(cap_m)))
-    }
-    None => ()
+  let cpu_summary = core_bus::TypedWorkloadSummary::{
+    title: cpu_title,
+    peak_label: if is_single { peak_word } else { busiest_word },
+    peak_value: if !any_cpu {
+      "—"
+    } else if is_single {
+      uw_format_cores(max_single_cpu_peak.to_double(), false, lang)
+    } else {
+      uw_format_cores(max_cpu_milli.to_double(), false, lang)
+    },
+    avg_label: avg_word,
+    avg_value: if !any_cpu { "—" } else { uw_format_cores(cpu_avg, false, lang) },
+    top: cpu_top,
+    top_label: uw_format_cores(cpu_top, true, lang),
+    zero_label: "0",
+    empty: !any_cpu,
+    cap_value: match single_cap_milli { Some(c) => Some(uw_format_cores(c, true, lang)); None => None },
+    cap: single_cap_milli,
   }
-  let cpu_summary = base_codec::json_obj(cpu_fields)
 
   // Row 3 summary: Machine memory
   let single_mem_cap : Option[Double] = if is_single {
@@ -1187,36 +1172,27 @@ pub fn project_usage_workload(
   let mem_top = uw_scale_top(mem_gib_in) * 1024.0 * 1024.0
   let mem_avg = if mem_weight_ms > 0.0 { mem_weighted_sum / mem_weight_ms } else { 0.0 }
   let mem_title = i18n::tr(lang, "core-views.usage.workload.memory")
-  let mem_fields : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(mem_title)),
-    ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
-    ("peakValue", base_codec::json_str(
-      if !any_mem {
-        "—"
-      } else if is_single {
-        uw_format_mem_kib(max_single_mem_peak.to_double())
-      } else {
-        uw_format_mem_kib(max_mem_kib.to_double())
-      }
-    )),
-    ("avgLabel", base_codec::json_str(avg_word)),
-    ("avgValue", base_codec::json_str(if !any_mem { "—" } else { uw_format_mem_kib(mem_avg) })),
-    ("top", base_codec::json_num(mem_top)),
-    ("topLabel", base_codec::json_str(uw_format_mem_kib(mem_top))),
-    ("midLabel", base_codec::json_str(uw_format_mem_kib(mem_top / 2.0))),
-    ("zeroLabel", base_codec::json_str("0")),
-    ("empty", base_codec::json_bool(!any_mem)),
-  ]
-  match single_mem_cap {
-    Some(cap_k) => {
-      mem_fields.push(("capValue", base_codec::json_str(uw_format_mem_kib(cap_k))))
-      mem_fields.push(("cap", base_codec::json_num(cap_k)))
-    }
-    None => ()
+  let mem_summary = core_bus::TypedWorkloadSummary::{
+    title: mem_title,
+    peak_label: if is_single { peak_word } else { busiest_word },
+    peak_value: if !any_mem {
+      "—"
+    } else if is_single {
+      uw_format_mem_kib(max_single_mem_peak.to_double())
+    } else {
+      uw_format_mem_kib(max_mem_kib.to_double())
+    },
+    avg_label: avg_word,
+    avg_value: if !any_mem { "—" } else { uw_format_mem_kib(mem_avg) },
+    top: mem_top,
+    top_label: uw_format_mem_kib(mem_top),
+    zero_label: "0",
+    empty: !any_mem,
+    cap_value: match single_mem_cap { Some(c) => Some(uw_format_mem_kib(c)); None => None },
+    cap: single_mem_cap,
   }
-  let mem_summary = base_codec::json_obj(mem_fields)
 
-  let stations_out : Array[base_codec::Json] = []
+  let stations_out : Array[core_bus::TypedWorkloadStation] = []
   for i in 0..<shown_stations.length() {
     let entry = shown_stations[i]
     let p = entry.station
@@ -1263,26 +1239,23 @@ pub fn project_usage_workload(
     } else {
       false
     }
-    let st_fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(p.address)),
-      ("name", base_codec::json_str(p.name)),
-      ("online", base_codec::json_bool(p.online)),
-      ("reported", base_codec::json_bool(p.reported)),
-      ("peakText", base_codec::json_str(peak_text)),
-      ("cpuText", base_codec::json_str(cpu_text)),
-      ("cpuWarn", base_codec::json_bool(cpu_warn)),
-      ("memText", base_codec::json_str(mem_text)),
-      ("memWarn", base_codec::json_bool(mem_warn)),
-    ]
-    if p.reported {
-      push_opt_int64(st_fields, "cpus", p.cpus)
-      push_opt_int64(st_fields, "memTotalKib", p.mem_total_kib)
-    }
-    stations_out.push(base_codec::json_obj(st_fields))
+    stations_out.push(core_bus::TypedWorkloadStation::{
+      id: p.address,
+      name: p.name,
+      online: p.online,
+      reported: p.reported,
+      peak_text,
+      cpu_text,
+      cpu_warn,
+      mem_text,
+      mem_warn,
+      cpus: if p.reported { p.cpus } else { None },
+      mem_total_kib: if p.reported { p.mem_total_kib } else { None },
+    })
   }
 
   // Standalone methodology notes (zero `·` middle-dot concatenation)
-  let notes_out : Array[base_codec::Json] = []
+  let notes_out : Array[String] = []
   let eff_win_end = if win.to_ms < now_ms { win.to_ms } else { now_ms }
   let mut total_reported = 0
   for i in 0..<parsed.length() {
@@ -1298,7 +1271,7 @@ pub fn project_usage_workload(
     let n_s = total_reported.to_string()
     let m_s = parsed.length().to_string()
     let rep_s = i18n::tr(lang, "core-views.usage.workload.reported", [("n", n_s), ("m", m_s)])
-    notes_out.push(base_codec::json_str(rep_s))
+    notes_out.push(rep_s)
   }
   let mut standing_total : Int64 = 0L
   let mut host_since_min : Option[Int64] = None
@@ -1316,39 +1289,34 @@ pub fn project_usage_workload(
   if standing_total > 0L {
     let st_n = standing_total.to_string()
     let st_s = i18n::tr(lang, "core-views.usage.workload.standing", [("n", st_n)])
-    notes_out.push(base_codec::json_str(st_s))
+    notes_out.push(st_s)
   }
   match host_since_min {
     Some(hs) => if hs > win.from_ms {
       let (_, m, d, _, _, _) = local_parts(hs, off(hs))
       let md_s = format_month_day(m, d, lang)
       let hs_s = i18n::tr(lang, "core-views.usage.workload.host_since", [("date", md_s)])
-      notes_out.push(base_codec::json_str(hs_s))
+      notes_out.push(hs_s)
     }
     None => ()
   }
-  notes_out.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.workload.basis")))
+  notes_out.push(i18n::tr(lang, "core-views.usage.workload.basis"))
 
   let card_title = i18n::tr(lang, "core-views.usage.workload.title")
   let jobs_label = i18n::tr(lang, "core-views.usage.workload.jobs")
   let tasks_label = i18n::tr(lang, "core-views.usage.workload.tasks")
   let station_name = if is_single { parsed[single_idx].name } else { "" }
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("title", base_codec::json_str(card_title)),
-    ("station", base_codec::json_str(selected_station)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("empty", base_codec::json_bool(!is_single && !any_activity && !reading)),
-    ("reading", base_codec::json_bool(reading)),
-    ("concurrent", conc_summary),
-    ("cpu", cpu_summary),
-    ("memory", mem_summary),
-    ("series", base_codec::json_arr([
-      base_codec::json_str(i18n::tr(lang, "core-views.usage.workload.agents")),
-      base_codec::json_str(jobs_label),
-      base_codec::json_str(tasks_label),
-    ])),
-    ("buckets", base_codec::json_arr(buckets_out)),
-    ("stations", base_codec::json_arr(stations_out)),
-    ("notes", base_codec::json_arr(notes_out)),
-  ]))
+  sql::SqlResult::Ok(core_bus::TypedWorkloadView::{
+    title: card_title,
+    station: selected_station,
+    station_name,
+    empty: !is_single && !any_activity && !reading,
+    concurrent: conc_summary,
+    cpu: cpu_summary,
+    memory: mem_summary,
+    series: core_bus::Rows::of([i18n::tr(lang, "core-views.usage.workload.agents"), jobs_label, tasks_label]),
+    buckets: core_bus::Rows::of(buckets_out),
+    stations: core_bus::Rows::of(stations_out),
+    notes: core_bus::Rows::of(notes_out),
+  })
 }

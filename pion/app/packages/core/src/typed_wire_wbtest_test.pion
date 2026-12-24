@@ -314,27 +314,6 @@ test "a drive folder's entries are found by its typed head" {
   client.reset()
 }
 
-test "a kept workload shows its buckets when the subscription reopens" {
-  let c = Client::new(fn(_) { })
-  c.keep(fn(name, _) { if name == "usageWorkload" { 8 } else { 0 } })
-  c.show_kept(fn(name) { name == "usageWorkload" })
-  tw_on()
-  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
-  let s = c.subscribe("usageWorkload")
-  let j = base_codec::json_obj([("reading", base_codec::json_bool(true)), ("buckets", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("noon"))])]))])
-  let snap = core_bus::typed_workload_from_base(j)
-  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::UsageWorkload(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(mark) { panic("first") }
-  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::UsageWorkload(v)) else { panic("first workload") }
-  if !physical_equal(v, snap) || head.stringify() != "{\"reading\":true}" { panic("partial workload") }
-  c.unsubscribe(s)
-  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
-  let again = c.subscribe("usageWorkload")
-  guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::UsageWorkload(w)) else { panic("kept workload") }
-  if again.version != -2 || w.buckets[0].label != "noon" { panic("kept buckets") }
-  tw_off()
-}
-
 test "a kept usageRecap shows its typed arrays when the subscription reopens" {
   let c = Client::new(fn(_) { })
   c.keep(fn(name, _) { if name == "usageRecap" { 8 } else { 0 } })

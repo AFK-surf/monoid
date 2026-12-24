@@ -194,9 +194,9 @@ fn tbt_draw(run : TbtRun, body : ChatBodyList, shown : Int) -> (Array[String], I
   let r = sfbase::ChatRef::{ station: "ws/st1", session: "k9", title: "", station_name: "" }
   sfbase::chat_opens(r, fn(name, _) {
     if name == "chat" {
-      sfbase::TopicState::{ value: run.sub.value, error: None, version: run.sub.version, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: run.sub.value, error: None, version: run.sub.version, waiting: false }
     } else {
-      sfbase::TopicState::{ value: Some(codec::Json::Null), error: None, version: 1, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Null), error: None, version: 1, waiting: false }
     }
   }) |> ignore
   (ids, n)

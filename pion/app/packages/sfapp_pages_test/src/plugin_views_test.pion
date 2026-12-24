@@ -124,7 +124,7 @@ test "plugin views: the plugin turned off, quarantined, needing approval or gone
       ("views", codec::Json::Array([codec::Json::String("counter")])),
       ("wasmSha256", codec::Json::String(v.sha_now())),
     ])
-    sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 2, waiting: false }
+    sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Object(o)), error: Option::None, version: 2, waiting: false }
   }
   for c in [(false, "disabled", "disabled"), (true, "quarantined", "quarantined"), (true, "needs_reapproval", "needs_reapproval")] {
     if v.state.untracked() != sfbase::PluginViewState::Live || sfbase::plugin_view_memory(v) == 0L { panic("live before " + c.1) }
@@ -137,7 +137,7 @@ test "plugin views: the plugin turned off, quarantined, needing approval or gone
     sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ ..o, value: Some(pvw_with_sha(o.value, sha)) })
   }
   // (uninstalled: the core's null)
-  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ value: Some(codec::Json::Null), error: Option::None, version: 3, waiting: false })
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Null), error: Option::None, version: 3, waiting: false })
   if v.state.untracked() != sfbase::PluginViewState::Stopped("removed") || sfbase::plugin_view_memory(v) != 0L { panic("removed") }
 }
 
@@ -164,7 +164,7 @@ test "plugin views: another module named, or the core refusing it as stale, stop
     ("views", codec::Json::Array([codec::Json::String("counter")])),
     ("wasmSha256", codec::Json::String("1111111111111111111111111111111111111111111111111111111111111111")),
   ])
-  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 4, waiting: false })
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Object(o)), error: Option::None, version: 4, waiting: false })
   match v.state.untracked() {
     sfbase::PluginViewState::Stopped(why) => if !why.starts_with("refused:") { panic("refused: " + why) }
     _ => panic("not stopped")
@@ -204,7 +204,7 @@ test "plugin views: plugins turned off with a view's page open stops it for good
 ///|
 /// What the core says of the counter's plugin as `o` changes it.
 fn pvw_read(value : Option[codec::Json], error : Option[codec::Json]) -> sfbase::TopicState {
-  sfbase::TopicState::{ value, error, version: 9, waiting: false }
+  sfbase::TopicState::{ view: Option::None, value, error, version: 9, waiting: false }
 }
 
 ///|
@@ -351,7 +351,7 @@ test "plugin views: a module of an API this app does not speak stops the view wi
     ("wasmSha256", codec::Json::String(sha)),
     ("installedEpoch", codec::Json::Number(3.0, Option::None)),
   ])
-  let read = sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 5, waiting: false }
+  let read = sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Object(o)), error: Option::None, version: 5, waiting: false }
   sfbase::plugin_view_follow(src, v, "ws1", "st1", read)
   if !(v.state.untracked() == sfbase::PluginViewState::Stopped("api_host_too_old")) || sfbase::plugin_view_memory(v) != 0L { panic("stopped for its API") }
   if calls.length() != 1 { panic("asked once: " + calls.join(",")) }
@@ -360,7 +360,7 @@ test "plugin views: a module of an API this app does not speak stops the view wi
   if calls.length() != 1 || !(v.state.untracked() == sfbase::PluginViewState::Stopped("api_host_too_old")) { panic("not asked again: " + calls.join(",")) }
   // (installed again with the same module, its manifest changed: asked again)
   o.set("installedEpoch", codec::Json::Number(4.0, Option::None))
-  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 7, waiting: false })
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Object(o)), error: Option::None, version: 7, waiting: false })
   if calls.length() != 2 { panic("asked again for another entry: " + calls.join(",")) }
 }
 

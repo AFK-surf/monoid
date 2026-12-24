@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/views.ts` (`#usage`, `#usageWorkload`, `#agentRates`, `#fleet`, `#chatJobs`, `#longJobs`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -890,7 +891,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     nearest=nearest,
   ) {
-    sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(v) => Some(protocol::CoreEvent::View(id, protocol::view_of(core_bus::TypedView::UsageWorkload(v))))
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

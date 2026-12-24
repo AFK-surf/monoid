@@ -267,7 +267,7 @@ pub fn workspace_plugins(core : settings::Core, here : () -> settings::Here) -> 
   let page = fn(i : Int) {
     let st = station()
     if st == "" {
-      return settings::Read::{ value: Option::None, error: Option::None, version: 0 }
+      return settings::Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 }
     }
     let (name, params) = sfbase::plugins_ask(here().workspace, st, i)
     (core.topic)(name, params).get()
@@ -381,7 +381,7 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
   let read = fn() {
     // (实验性功能's `plugins` off: nothing of it read, as a plugin gone)
     if !sfbase::plugins_feature.get() {
-      return settings::Read::{ value: Some(codec::Json::Null), error: Option::None, version: 0 }
+      return settings::Read::{ view: Option::None, value: Some(codec::Json::Null), error: Option::None, version: 0 }
     }
     let (name, params) = sfbase::plugin_ask(ws(), station, id)
     (core.topic)(name, params).get()

@@ -563,10 +563,10 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
   let ok = sfbase::list_opens(src, "ws1", fn(name, params) {
     asked.push(name + ":" + codec::Json::Object(params).stringify())
     if name == "prefs" {
-      sfbase::TopicState::{ value: Some(prefs_json), error: Option::None, version: 1, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: Some(prefs_json), error: Option::None, version: 1, waiting: false }
     } else {
       // Base "all" list has NOT answered yet!
-      sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: 0, waiting: false }
     }
   })
   if ok { panic("assertion failed at first_page_moment_wbtest.mbt:594: list_opens stays false while chats unanswered") }
@@ -649,10 +649,10 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
   let ok_cold = home_cold_opens(base, "ws1", fn(name, params) {
     asked_cold.push(name)
     if name == "longJobs" {
-      sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: 0, waiting: false }
     } else {
       let s = base.topic(name, params).get().snapshot()
-      sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: s.value, error: s.error, version: s.version, waiting: false }
     }
   })
   if !(ok_cold) { panic("assertion failed at first_page_moment_wbtest.mbt:700: home_cold_opens must not block on longJobs") }
@@ -661,10 +661,10 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
   // Workspace switch uses `home_opens`, which MUST wait for longJobs so the previous workspace holds until ready.
   let ok_switch = home_opens(base, "ws1", fn(name, params) {
     if name == "longJobs" {
-      sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: Option::None, error: Option::None, version: 0, waiting: false }
     } else {
       let s = base.topic(name, params).get().snapshot()
-      sfbase::TopicState::{ value: s.value, error: s.error, version: s.version, waiting: false }
+      sfbase::TopicState::{ view: Option::None, value: s.value, error: s.error, version: s.version, waiting: false }
     }
   })
   if ok_switch { panic("assertion failed at first_page_moment_wbtest.mbt:712: home_opens for workspace switch must still gate on longJobs") }

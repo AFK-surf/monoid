@@ -3077,6 +3077,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
   }
   sfbase::Source::{
     topic_read: fn(name, params) { fixture_topic(f, name, params) },
+    topic_view: fn(_, _) { Option::None },
     topic_key: sfbase::exact_topic_key,
     topic_keyed: fn(_, _, _, _) { Option::None },
     topic_scope: Option::None,

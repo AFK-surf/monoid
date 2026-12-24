@@ -1,0 +1,87 @@
+// How a view the core makes as a struct goes from its projection to the app, with no JSON tree on either side: in one
+// process the struct itself (`CoreFrameKind::Typed`), else its JSON text written and read straight from and to the
+// struct. What went before is named by its number (`ViewSaid::ver`), so what changed since goes alone and is put to
+// that very value or to none. A view joins by an arm in each function here, its lists and keys beside its struct.
+
+import "json"
+
+/// A view as the router says it: the value whole, its number, and what changed of which.
+pub struct ViewSaid {
+  pub view : TypedView
+  pub ver : Int64
+  pub change : Option[(Int64, TypedViewChange)]
+}
+
+pub enum TypedViewChange {
+  UsageWorkload(TypedWorkloadChange)
+}
+
+/// A change longer than this goes as the whole value.
+pub let VIEW_CHANGE_MOST : Int = 4096
+
+let G_VIEW_VER : AtomicInt = AtomicInt::new(0)
+
+/// A number no value had before, whichever account's core says it: a change names the value it is of by it.
+pub fn view_ver_next() -> Int64 {
+  (G_VIEW_VER.fetch_add(1) + 1).to_int64()
+}
+
+/// Whether topic `name`'s value is a view made as a struct.
+pub fn is_view_topic(name : String) -> Bool {
+  name == "usageWorkload"
+}
+
+/// What changed from `was` to `now`, none where they show the same. Two kinds of view are never one topic's.
+pub fn view_change(was : TypedView, now : TypedView) -> Option[TypedViewChange] {
+  match (was, now) {
+    (TypedView::UsageWorkload(a), TypedView::UsageWorkload(b)) => match workload_change(a, b) { Some(c) => Some(TypedViewChange::UsageWorkload(c)); None => None }
+    _ => None
+  }
+}
+
+/// `was` with `change` put to it, what did not change the very objects `was` holds.
+pub fn view_apply(was : TypedView, change : TypedViewChange) -> TypedView {
+  match (was, change) {
+    (TypedView::UsageWorkload(a), TypedViewChange::UsageWorkload(c)) => TypedView::UsageWorkload(workload_apply(a, c))
+    _ => was
+  }
+}
+
+/// `view`'s JSON text; "" for one that has none (its topic's value is JSON already).
+pub fn view_text(view : TypedView) -> String {
+  match view {
+    TypedView::UsageWorkload(v) => json::to_string(v)
+    _ => ""
+  }
+}
+
+pub fn view_change_text(change : TypedViewChange) -> String {
+  match change {
+    TypedViewChange::UsageWorkload(c) => json::to_string(c)
+  }
+}
+
+/// The one reader of a view's JSON text, whoever wrote it (the core now, a recording from before, made-up values): none
+/// where it is not topic `name`'s.
+pub fn view_read(name : String, text : String) -> Option[TypedView] {
+  if name != "usageWorkload" { return None }
+  let got : Result[TypedWorkloadView, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(TypedView::UsageWorkload(v))
+    Err(_) => None
+  }
+}
+
+/// `was` with the change `text` says put to it; none where `text` is no change of such a view.
+pub fn view_read_change(was : TypedView, text : String) -> Option[TypedView] {
+  match was {
+    TypedView::UsageWorkload(_) => {
+      let got : Result[TypedWorkloadChange, json::DecodeError] = json::from_str(text)
+      match got {
+        Ok(c) => Some(view_apply(was, TypedViewChange::UsageWorkload(c)))
+        Err(_) => None
+      }
+    }
+    _ => None
+  }
+}

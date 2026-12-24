@@ -2637,6 +2637,7 @@ test "remote_row_close re-verifies live target existence and capability at invoc
 ///|
 test "preset_others_content reactively updates as otherPresets topic changes" {
   let state : signals::Signal[Option[sfbase::TopicState]] = signals::signal(Some(sfbase::TopicState::{
+    view: Option::None,
     value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))]))]))]))),
     error: Option::None,
     version: 1,
@@ -2651,6 +2652,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Late station answer arrives: Beta Preset appears reactively without reopening the panel.
   state.set(Some(sfbase::TopicState::{
+    view: Option::None,
     value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 2,
@@ -2662,6 +2664,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Same-ID rename & summary clear updates row reactively in place.
   state.set(Some(sfbase::TopicState::{
+    view: Option::None,
     value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Renamed")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 3,
@@ -2672,7 +2675,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
   if !(t.find("Alpha Preset") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2386: expected true") }
 
   // Auth invalidation / removal clears list reactively.
-  state.set(Some(sfbase::TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([]))]))), error: Option::None, version: 4, waiting: false }))
+  state.set(Some(sfbase::TopicState::{ view: Option::None, value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([]))]))), error: Option::None, version: 4, waiting: false }))
   t.draw()
   if !(t.find("Alpha Renamed") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2391: expected true") }
   if !(t.find("Beta Preset") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2392: expected true") }
@@ -3377,12 +3380,12 @@ test "MCP: what the page knows of the stations, told apart: hosted, away with no
   wholes.set("b", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([]))]))]))
   wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
   let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
-  let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
+  let t = mcp_tally(rows, fn(a) { settings::Read::{ view: Option::None, value: wholes.get(a), error: Option::None, version: 0 } })
   if collections::arr_map(t.served, fn(x) { x.key }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
   if t.offline != 1 || t.reading != 1 || t.online != 3 || t.shared != 1 { panic("counts wrong: \{t.offline} \{t.reading} \{t.online} \{t.shared}") }
   if mcp_default_host(rows, t.served) != "a" { panic("default host not the first hosting one") }
   // (one up that could not be read: with those away, never read without end)
-  let u = mcp_tally([st("c", true)], fn(_) { settings::Read::{ value: Option::None, error: Some(settings::obj([("message", settings::str("timeout"))])), version: 0 } })
+  let u = mcp_tally([st("c", true)], fn(_) { settings::Read::{ view: Option::None, value: Option::None, error: Some(settings::obj([("message", settings::str("timeout"))])), version: 0 } })
   if u.reading != 0 || u.offline != 1 { panic("an unreadable station waited for: \{u.reading} \{u.offline}") }
   if mcp_default_host([st("b", true), st("d", false)], t.served) != "b" { panic("default host not the first up") }
   if mcp_default_host([st("d", false)], t.served) != "" { panic("a host offered while none is up") }

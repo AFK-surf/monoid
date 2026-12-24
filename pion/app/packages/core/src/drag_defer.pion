@@ -167,7 +167,7 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
   let l = match s.drag_later {
     Some(l) => l
     Option::None => {
-      let l = Later::{ base: s.value, items: [], whole: false }
+      let l = Later::{ base: s.held_now(), items: [], whole: false }
       s.drag_later = Some(l)
       if !self.drag_deferred_ids.contains(id) {
         self.drag_deferred_ids.push(id)

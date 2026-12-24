@@ -1,0 +1,135 @@
+// The lists of a typed view (`TypedView`), and what changed of one between two values of it: the rows new or changed,
+// the keys gone, the order only where it is not the one implied. A view says its lists and their keys alone; how a
+// change is found, written, read and put together is here, once for every view.
+
+import "json"
+
+/// A view's list: immutable, so a view crosses the bus as it is, written and read as a JSON array.
+#derive(Eq)
+pub struct Rows[T] {
+  pub items : ImmArray[T]
+}
+
+pub fn Rows::of[T](items : Array[T]) -> Rows[T] {
+  Rows::{ items: items.take_imm() }
+}
+
+// (inherent, found by `#derive(Json)` of a view: a trait cannot be implemented for a generic type yet)
+pub fn Rows::write_json[T : json::WriteJson](self : Rows[T], sb : StringBuilder) -> Unit {
+  sb.write_char('[')
+  for i in 0..<self.items.length() {
+    if i > 0 { sb.write_char(',') }
+    self.items[i].write_json(sb)
+  }
+  sb.write_char(']')
+}
+
+pub fn Rows::read_json[T : json::FromJson](r : json::Reader) -> Result[Rows[T], json::DecodeError] {
+  let got : Result[Array[T], json::DecodeError] = json::read_array(r)
+  match got {
+    Ok(xs) => Ok(Rows::of(xs))
+    Err(e) => Err(e)
+  }
+}
+
+/// What changed of a list of `T` keyed by `K`. Without `order` the rows still there keep their order and the new ones
+/// follow in theirs. With `whole`, `rows` is the list (a key said twice names no one row).
+#derive(Json)
+pub struct ListChange[K, T] {
+  pub rows : Array[T]
+  pub gone : Array[K]
+  pub order : Option[Array[K]]
+  pub whole : Bool
+}
+
+/// What changed from `was` to `now`, none where they show the same.
+pub fn rows_change[K : Eq, T : Eq](was : Rows[T], now : Rows[T], key : (T) -> K) -> Option[ListChange[K, T]] {
+  let a = was.items
+  let b = now.items
+  let mut same = a.length() == b.length()
+  let mut i = 0
+  while same && i < a.length() {
+    same = physical_equal(a[i], b[i]) || a[i] == b[i]
+    i += 1
+  }
+  if same { return None }
+  let had : Map[K, Int] = Map::new()
+  for i in 0..<a.length() { had.set(key(a[i]), i) }
+  let kept : Map[K, Bool] = Map::new()
+  let rows : Array[T] = []
+  let order : Array[K] = []
+  let mut last = -1
+  let mut moved = false
+  for i in 0..<b.length() {
+    let k = key(b[i])
+    kept.set(k, true)
+    order.push(k)
+    match had.get(k) {
+      Some(at) => {
+        moved = moved || at < last
+        last = at
+        if !(physical_equal(a[at], b[i]) || a[at] == b[i]) { rows.push(b[i]) }
+      }
+      None => {
+        last = a.length()
+        rows.push(b[i])
+      }
+    }
+  }
+  if had.length() != a.length() || kept.length() != b.length() {
+    let all : Array[T] = []
+    for i in 0..<b.length() { all.push(b[i]) }
+    return Some(ListChange::{ rows: all, gone: [], order: None, whole: true })
+  }
+  let gone : Array[K] = []
+  for i in 0..<a.length() {
+    let k = key(a[i])
+    if !kept.contains(k) { gone.push(k) }
+  }
+  Some(ListChange::{ rows, gone, order: if moved { Some(order) } else { None }, whole: false })
+}
+
+/// `was` with `change` put to it: a row that did not change is the very one `was` holds.
+pub fn rows_apply[K : Eq, T](was : Rows[T], change : Option[ListChange[K, T]], key : (T) -> K) -> Rows[T] {
+  let c = match change {
+    Some(c) => c
+    None => return was
+  }
+  if c.whole { return Rows::of(c.rows.copy()) }
+  let now : Map[K, T] = Map::new()
+  for r in c.rows { now.set(key(r), r) }
+  let out : Array[T] = []
+  match c.order {
+    Some(ks) => {
+      for i in 0..<was.items.length() {
+        let k = key(was.items[i])
+        if !now.contains(k) { now.set(k, was.items[i]) }
+      }
+      for k in ks {
+        match now.get(k) {
+          Some(r) => out.push(r)
+          None => ()
+        }
+      }
+    }
+    None => {
+      let gone : Map[K, Bool] = Map::new()
+      for k in c.gone { gone.set(k, true) }
+      for i in 0..<was.items.length() {
+        let k = key(was.items[i])
+        if gone.contains(k) { continue }
+        match now.get(k) {
+          Some(r) => {
+            out.push(r)
+            now.remove(k)
+          }
+          None => out.push(was.items[i])
+        }
+      }
+      for r in c.rows {
+        if now.contains(key(r)) { out.push(r) }
+      }
+    }
+  }
+  Rows::of(out)
+}

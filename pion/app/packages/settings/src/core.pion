@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -12,7 +13,9 @@ import "utf16"
 
 ///|
 /// A topic as it stands (the app's Topic): its value, why it could not be read, how often it changed.
+/// A topic made as a struct is that struct (`view`), its value saying no more than that there is one.
 pub struct Read {
+  pub view : Option[core_bus::TypedView]
   pub value : Option[codec::Json]
   pub error : Option[codec::Json]
   pub version : Int
@@ -24,6 +27,15 @@ pub struct Read {
 pub impl Eq for Read {
   fn equal(a : Read, b : Read) -> Bool {
     a.version == b.version && a.error == b.error && signals::same_value(a.value, b.value)
+  }
+}
+
+///|
+/// The machines' load by time (`usageWorkload`), once it is told.
+pub fn Read::workload(self : Read) -> Option[core_bus::TypedWorkloadView] {
+  match self.view {
+    Some(core_bus::TypedView::UsageWorkload(v)) => Some(v)
+    _ => Option::None
   }
 }
 
@@ -797,7 +809,7 @@ pub fn int_of(s : String, or_else : Int) -> Int {
 /// `core` as what a page will show is drawn over it in its bones (@sf.waiting's `sample`: made of made-up words): its
 /// topics say nothing and its calls are never answered, so what is only shown asks the real core for nothing.
 pub fn Core::quiet(self : Core) -> Core {
-  Core::{ ..self, topic: fn(_, _) { signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.pion@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, picture: fn(_, _) { "" } }
+  Core::{ ..self, topic: fn(_, _) { signals::computed(fn(_) { Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.pion@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, picture: fn(_, _) { "" } }
 }
 
 ///|

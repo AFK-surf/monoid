@@ -612,7 +612,7 @@ fn bus_billed(t0 : Double) -> Unit {
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
 fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
   let t0 = decode_now_ms()
-  let res = codec::parse_json(text)
+  let res = match view_wire(text) { Some(m) => Ok(codec::Json::Object(m)); Option::None => codec::parse_json(text) }
   let fg = decode_in_front()
   if fg {
     parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None }, topic=topic)

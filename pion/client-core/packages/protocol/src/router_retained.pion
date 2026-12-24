@@ -205,8 +205,11 @@ fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topi
     let (ag, vg) = self.gens(topic)
     let generation = self.db.write_generation()
     let found = self.subs.first_key(key, fn(sub : ActiveSub) -> Bool {
-      sub.id != id && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation && sub.last_source.is_some()
+      sub.id != id && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation && (sub.last_source.is_some() || sub.last_view.is_some())
     })
+    if found is Some(sub) && sub.last_view is Some(said) {
+      return Some((CoreEvent::View(id, said), sub.reads_chats, sub.retained_stamp))
+    }
     if found is Some(sub) && sub.last_source is Some(source) {
       return Some((CoreEvent::Value(id, source, None), sub.reads_chats, sub.retained_stamp))
     }
@@ -232,7 +235,7 @@ fn Slice1Router::completed_reads(self : Slice1Router, names : Array[String], inc
   let stale = fn(sub : ActiveSub) -> Bool {
     if !include(sub.topic) { return false }
     if sub.projected_at < 0L || (generation is Some(g) && sub.projected_at != g) || sub.unseen_change || sub.asked.is_some() ||
-    sub.last_error.is_some() || sub.last_source.is_none() || sub.last_value.is_none() { return true }
+    sub.last_error.is_some() || (sub.last_view.is_none() && (sub.last_source.is_none() || sub.last_value.is_none())) { return true }
     let (ag, vg) = self.gens(sub.topic)
     sub.auth_gen != ag || sub.vault_gen != vg
   }

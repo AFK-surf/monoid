@@ -1,0 +1,214 @@
+// What a subscription to a topic made as a struct is told (`router_views.pion`): the value whole and numbered, then
+// what changed of the very one it was told last, whole again past a refusal, a boundary or a change that
+// weighs too much, and against what it kept, or `same`, as it asks again.
+
+import "base_codec"
+import "core_bus"
+import "sql"
+import "store"
+
+fn rv_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("router views: " + what) }
+}
+
+/// The machines' load of `n` buckets, their labels `long` characters more, bucket `n - 1` at `live`, one station.
+fn rv_view(n : Int, long : Int, live : Int) -> core_bus::TypedView {
+  let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
+  let more = StringBuilder::new()
+  for _i in 0..<long { more.write_char('x') }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[\"Agent\"],\"buckets\":[")
+  for i in 0..<n {
+    if i > 0 { sb.write_char(',') }
+    sb.write_string("{\"at\":" + (1000 + i).to_string() + ",\"label\":\"" + live.to_string() + more.to_string() + "\",\"agent\":" + (if i == n - 1 { live } else { i }).to_string() + ",\"job\":0,\"task\":0}")
+  }
+  sb.write_string("],\"stations\":[],\"notes\":[]}")
+  match core_bus::view_read("usageWorkload", sb.to_string()) {
+    Some(v) => v
+    None => panic("made-up load")
+  }
+}
+
+fn rv_topic() -> Topic {
+  Topic::{ name: "usageWorkload", params: [("scope", base_codec::json_str("ws1")), ("days", base_codec::json_int(7))] }
+}
+
+/// A router whose `usageWorkload` reads `state[0]` (0: `value[0]`, 1: waiting, 2: refused) under `gens[0]`.
+fn rv_router(state : Array[Int], value : Array[core_bus::TypedView], gens : Array[(Int64, Int64)]) -> Slice1Router {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_topic_evaluator(fn(id : Int64, _topic : Topic) -> Option[CoreEvent] {
+    match state[0] {
+      0 => Some(CoreEvent::View(id, view_of(value[0])))
+      1 => Some(CoreEvent::Waiting(id))
+      _ => Some(CoreEvent::Err(id, CoreError::{ code: "storage", message: "no" }))
+    }
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { gens[0] })
+  r
+}
+
+fn rv_ask(r : Slice1Router, id : Int64, have : Option[String]) -> Option[CoreEvent] {
+  r.handle(CoreRequest::Subscribe(id, rv_topic(), true, None, have, SubGen::none()))
+}
+
+fn rv_int(j : base_codec::Json, key : String, n : Int64) -> Bool {
+  match base_codec::json_get(j, key) {
+    Some(v) => base_codec::json_eq(v, base_codec::json_int64(n))
+    None => false
+  }
+}
+
+/// What the app holds: the value and its number, as it puts each frame's text to it.
+struct RvApp {
+  mut view : Option[core_bus::TypedView]
+  mut ver : Int64
+}
+
+/// Takes `ev` as its text and says how it came.
+fn RvApp::take(self : RvApp, ev : Option[CoreEvent]) -> String {
+  let e = match ev { Some(e) => e; None => return "none" }
+  let said = match e {
+    CoreEvent::View(_, s) => s
+    CoreEvent::Same(_) => return "same"
+    CoreEvent::Waiting(_) => {
+      self.view = None
+      return "waiting"
+    }
+    CoreEvent::Err(_, _) => {
+      self.view = None
+      return "error"
+    }
+    _ => return "other"
+  }
+  let (text, bytes) = encode_core_event(e)
+  rv_must(bytes.is_none(), "no bytes beside a view")
+  let j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + text)
+  }
+  let ver = said.ver
+  rv_must(ver > 0L && rv_int(j, "ver", ver), "its number")
+  match (base_codec::json_get(j, "value"), base_codec::json_get(j, "change")) {
+    (Some(v), None) => {
+      self.view = core_bus::view_read("usageWorkload", base_codec::json_stringify(v))
+      self.ver = ver
+      rv_must(self.view is Some(_), "read whole")
+      "whole"
+    }
+    (None, Some(c)) => {
+      rv_must(rv_int(j, "base", self.ver), "what changed of the value the app holds")
+      rv_must(base_codec::json_stringify(c).length() <= core_bus::VIEW_CHANGE_MOST, "a change past its most")
+      let was = match self.view { Some(v) => v; None => panic("a change of nothing") }
+      self.view = core_bus::view_read_change(was, base_codec::json_stringify(c))
+      self.ver = ver
+      rv_must(self.view is Some(_), "read as a change")
+      "change"
+    }
+    _ => "other"
+  }
+}
+
+fn RvApp::shows(self : RvApp, want : core_bus::TypedView, at : String) -> Unit {
+  let has = match self.view { Some(v) => core_bus::view_text(v); None => "" }
+  rv_must(has == core_bus::view_text(want), at + ": what the app shows")
+}
+
+fn rv_kept(r : Slice1Router, id : Int64) -> String {
+  match r.handle(CoreRequest::Unsubscribe(id, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, Some(t))) => t
+    _ => panic("router views: kept")
+  }
+}
+
+test "router views: whole, then what changed of it alone, nothing where nothing did" {
+  let state = [0]
+  let value = [rv_view(84, 0, 1)]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let r = rv_router(state, value, gens)
+  let app = RvApp::{ view: None, ver: 0L }
+  rv_must(app.take(rv_ask(r, 1L, None)) == "whole", "first")
+  value[0] = rv_view(84, 0, 1)
+  rv_must(app.take(r.refresh_sub(1L)) == "none", "made again alike: nothing")
+  // (reading, then read: empty before, its buckets after)
+  for now in [rv_view(12, 0, 3), rv_view(13, 0, 3), rv_view(13, 0, 4), rv_view(0, 0, 4), rv_view(5, 0, 4)] {
+    value[0] = now
+    rv_must(app.take(r.refresh_sub(1L)) == "change", "a change")
+    app.shows(now, "changed")
+  }
+  // (every bucket's words long: past a change's most, whole)
+  value[0] = rv_view(84, 60, 9)
+  rv_must(app.take(r.refresh_sub(1L)) == "whole", "a change of 84 long buckets goes whole")
+  app.shows(value[0], "whole again")
+  value[0] = rv_view(84, 60, 9)
+  rv_must(app.take(r.refresh_sub(1L)) == "none", "the same after")
+}
+
+test "router views: a refusal and a boundary let go of what was told, a wait read again does not" {
+  let state = [0]
+  let value = [rv_view(6, 0, 1)]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let r = rv_router(state, value, gens)
+  let app = RvApp::{ view: None, ver: 0L }
+  rv_must(app.take(rv_ask(r, 1L, None)) == "whole", "first")
+  // (one read again that cannot be answered yet says nothing: what was told stands, and a change is of it)
+  state[0] = 1
+  rv_must(app.take(r.refresh_sub(1L)) == "none", "read again, waiting: nothing said")
+  state[0] = 0
+  value[0] = rv_view(6, 0, 2)
+  rv_must(app.take(r.refresh_sub(1L)) == "change", "after a wait nothing was said of")
+  app.shows(value[0], "after a wait")
+  state[0] = 2
+  rv_must(app.take(r.refresh_sub(1L)) == "error", "refused")
+  state[0] = 0
+  rv_must(app.take(r.refresh_sub(1L)) == "whole", "after a refusal: whole, the value the same as before it")
+  app.shows(value[0], "after a refusal")
+  for gen in [(2L, 0L), (2L, 1L)] {
+    gens[0] = gen
+    value[0] = rv_view(6, 0, gen.1.to_int() + 5)
+    rv_must(app.take(r.refresh_sub(1L)) == "whole", "under other generations: whole")
+    value[0] = rv_view(6, 0, gen.1.to_int() + 7)
+    rv_must(app.take(r.refresh_sub(1L)) == "change", "then what changed")
+    app.shows(value[0], "under them")
+  }
+  // (a first answer that waits, then its value)
+  state[0] = 1
+  let r = rv_router(state, value, gens)
+  let late = RvApp::{ view: None, ver: 0L }
+  rv_must(late.take(rv_ask(r, 2L, None)) == "waiting", "a first answer waiting")
+  state[0] = 0
+  rv_must(late.take(r.refresh_sub(2L)) == "whole", "then whole")
+  late.shows(value[0], "a first answer late")
+}
+
+test "router views: asked again with what was kept: the same, what changed of it, and whole past a boundary or with another token" {
+  let state = [0]
+  let value = [rv_view(6, 0, 1)]
+  let gens : Array[(Int64, Int64)] = [(1L, 0L)]
+  let r = rv_router(state, value, gens)
+  let app = RvApp::{ view: None, ver: 0L }
+  rv_must(app.take(rv_ask(r, 1L, None)) == "whole", "first")
+  let tok = rv_kept(r, 1L)
+  rv_must(app.take(rv_ask(r, 2L, Some(tok))) == "same", "the same")
+  value[0] = rv_view(7, 0, 2)
+  rv_must(app.take(r.refresh_sub(2L)) == "change", "after the same: a change of what the app kept")
+  app.shows(value[0], "after the same")
+  let tok2 = rv_kept(r, 2L)
+  value[0] = rv_view(8, 0, 3)
+  rv_must(app.take(rv_ask(r, 3L, Some(tok2))) == "change", "a first answer against what was kept")
+  app.shows(value[0], "against what was kept")
+  // (asked again under its own id, as an app that lost one does: whole, then what changed of that)
+  rv_must(app.take(rv_ask(r, 3L, None)) == "whole", "asked again whole")
+  value[0] = rv_view(8, 0, 4)
+  rv_must(app.take(r.refresh_sub(3L)) == "change", "then a change")
+  app.shows(value[0], "after it asked again")
+  let tok3 = rv_kept(r, 3L)
+  gens[0] = (2L, 0L)
+  rv_must(app.take(rv_ask(r, 4L, Some(tok3))) == "whole", "kept before a boundary: whole")
+  let _ = rv_kept(r, 4L)
+  rv_must(app.take(rv_ask(r, 5L, Some("another"))) == "whole", "a token none was given: whole")
+  let _ = rv_kept(r, 5L)
+  r.invalidate_kept_where(fn(_) { true })
+  rv_must(r.kept_count() == 0, "nothing kept once all is let go of")
+}

@@ -1,17 +1,102 @@
-import "base_codec"
+import "prop"
 
-test "workload buckets use the last field and preserve optional measurements" {
-  let value = "{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":9},false,{\"mem\":0}]}"
-  let snap = typed_workload_from_base(td_base(value))
-  if snap.buckets.length() != 3 { panic("bucket count") }
-  let b = snap.buckets[0]
-  if b.at != 1.0 || b.label != "now" || b.tick != "12" || b.agent != 2.0 || b.job != 3.0 || b.task != 4.0 ||
-  b.peak != Some(0.0) || b.cpu != Some(1.5) || b.cpu_peak != Some(2.0) || b.mem != None || b.mem_peak != Some(3.0) || b.st != "Ag,BA" { panic("bucket fields") }
-  let empty = snap.buckets[1]
-  if empty.at != 0.0 || empty.st != "" || empty.cpu != None || empty.peak != None || snap.buckets[2].mem != Some(0.0) { panic("empty measurements") }
-  if !bus_json_equal(snap.head, from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[]}"))) { panic("head") }
-  if !typed_workload_same(snap, typed_workload_from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":1},false,{\"mem\":0}]}"))) { panic("hidden field changed") }
-  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
-  let with_nan = typed_workload_from_base(base_codec::Json::Obj([("buckets", base_codec::Json::Arr([base_codec::Json::Obj([("at", nan), ("cpu", nan)])]))]))
-  if !typed_workload_same(with_nan, with_nan) { panic("NaN fields") }
+// What a change of a view and of its lists says (`view_change`, `rows_change`): put to the value it was made of it
+// gives the new one, with every row that did not change the very one held; and the workload's text, as
+// `shared/shapes/schema.ts` names its fields.
+
+fn tw_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("workload: " + what) }
+}
+
+fn tw_bucket(at : Int, n : Int) -> TypedWorkloadBucket {
+  TypedWorkloadBucket::{
+    at: at.to_int64(), label: "b" + at.to_string(), tick: if at % 7 == 0 { "12" } else { "" }, agent: n.to_int64(), job: 0L, task: 4L,
+    peak: if n % 2 == 0 { Some(n.to_int64()) } else { None }, cpu: Some(0L), cpu_peak: None, mem: Some(9007199254740993L), mem_peak: None, st: "Ag,BA",
+  }
+}
+
+fn tw_station(id : String, n : Int) -> TypedWorkloadStation {
+  TypedWorkloadStation::{ id, name: id + " \"站\"", online: n > 0, reported: true, peak_text: n.to_string(), cpu_text: "", cpu_warn: false, mem_text: "—", mem_warn: false, cpus: Some(8L), mem_total_kib: None }
+}
+
+fn tw_summary(top : Double) -> TypedWorkloadSummary {
+  TypedWorkloadSummary::{ title: "t", peak_label: "p", peak_value: "1", avg_label: "a", avg_value: "2", cap_value: None, top, cap: Some(14000.0), top_label: "3", zero_label: "0", empty: false }
+}
+
+fn tw_view(title : String, buckets : Array[TypedWorkloadBucket], stations : Array[TypedWorkloadStation]) -> TypedView {
+  TypedView::UsageWorkload(TypedWorkloadView::{
+    title, station: "", station_name: "", empty: false, concurrent: tw_summary(3000.5), cpu: tw_summary(0.0), memory: tw_summary(1.0),
+    series: Rows::of(["a", "j", "t"]), buckets: Rows::of(buckets), stations: Rows::of(stations), notes: Rows::of([]),
+  })
+}
+
+fn tw_of(v : TypedView) -> TypedWorkloadView {
+  match v { TypedView::UsageWorkload(w) => w; _ => panic("another view") }
+}
+
+/// Rows drawn with keys that may repeat, `was`'s own objects among them.
+fn tw_rows(t : prop::Tape, was : Array[TypedWorkloadBucket]) -> Array[TypedWorkloadBucket] {
+  prop::array(t, 9, fn(t : prop::Tape) -> TypedWorkloadBucket {
+    if was.length() > 0 && prop::bool(t) { prop::pick(t, was) } else { tw_bucket(prop::int_range(t, 0, 12), prop::int_range(t, 0, 2)) }
+  })
+}
+
+test "a view's change put to what it was made of gives the new one, the rows it does not name the very ones held" {
+  prop::check_tape("workload/change", prop::config(1500), fn(t : prop::Tape) -> (Array[TypedWorkloadBucket], Array[TypedWorkloadBucket], Int) {
+    let was = tw_rows(t, [])
+    (was, tw_rows(t, was), prop::int_range(t, 0, 3))
+  }, fn(c : (Array[TypedWorkloadBucket], Array[TypedWorkloadBucket], Int)) -> Option[prop::PropFailure] {
+    let (xs, ys, n) = c
+    let was = tw_view("w", xs.copy(), [tw_station("s1", 0), tw_station("s2", 1)])
+    let now = tw_view(if n == 1 { "w2" } else { "w" }, ys.copy(), if n == 2 { [tw_station("s2", 1)] } else { [tw_station("s1", 0), tw_station("s2", 1)] })
+    let change = match view_change(was, now) {
+      Some(c) => c
+      None => return if typed_view_same(was, now) { None } else { Some(prop::failure("said none", "a change not said")) }
+    }
+    if typed_view_same(was, now) { return Some(prop::failure("said some", "a change said of the same")) }
+    let read = match view_read_change(was, view_change_text(change)) {
+      Some(v) => v
+      None => return Some(prop::failure("unread", view_change_text(change)))
+    }
+    for got in [view_apply(was, change), read] {
+      if !typed_view_same(got, now) { return Some(prop::failure("put", view_text(got) + " for " + view_text(now))) }
+      let held = tw_of(was).buckets.items
+      let rows = tw_of(got).buckets.items
+      let mut repeats = false
+      for i in 0..<held.length() { for j in 0..<i { repeats = repeats || held[i].at == held[j].at } }
+      for i in 0..<rows.length() { for j in 0..<i { repeats = repeats || rows[i].at == rows[j].at } }
+      if repeats { continue }
+      for i in 0..<rows.length() {
+        for j in 0..<held.length() {
+          if held[j] == rows[i] && !physical_equal(held[j], rows[i]) { return Some(prop::failure("identity", "row " + rows[i].at.to_string() + " made again")) }
+        }
+      }
+    }
+    None
+  }, fn(c : (Array[TypedWorkloadBucket], Array[TypedWorkloadBucket], Int)) -> String { c.0.length().to_string() + " -> " + c.1.length().to_string() })
+}
+
+test "a workload's text: the contract's names, whole numbers past 2^53, what is none or left out, and what is refused" {
+  let v = tw_view("w", [tw_bucket(1, 1)], [tw_station("s", 1)])
+  let text = view_text(v)
+  tw_must(text.contains("\"stationName\":\"\"") && text.contains("\"cpuPeak\":null") && text.contains("\"mem\":9007199254740993,") && text.contains("\"memTotalKib\":null") && text.contains("\"notes\":[]"), text)
+  tw_must(view_read("usageWorkload", text) is Some(back) && typed_view_same(back, v), "read back")
+  tw_must(view_read("usage", text) is None, "another topic's")
+  let sum = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"2\",\"top\":3,\"midLabel\":\"1.5\",\"topLabel\":\"3\",\"zeroLabel\":\"0\",\"empty\":false}"
+  let old = fn(bucket : String) -> String {
+    "{\"title\":\"w\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"reading\":true,\"concurrent\":" + sum + ",\"cpu\":" + sum + ",\"memory\":" + sum +
+    ",\"series\":[],\"buckets\":[" + bucket + "],\"stations\":[],\"notes\":[]}"
+  }
+  // (as a recording from before says it: no field for none, two more nobody reads)
+  match view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"agent\":2,\"job\":0,\"task\":0,\"hidden\":[1]}")) {
+    Some(TypedView::UsageWorkload(w)) => {
+      let b = w.buckets.items[0]
+      tw_must(b.at == 1L && b.tick == "" && b.st == "" && b.peak is None && b.cpu is None && w.cpu.cap is None && w.cpu.cap_value is None && w.cpu.top == 3.0, "left out")
+    }
+    _ => panic("workload: a recording from before")
+  }
+  tw_must(view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"agent\":2.5,\"job\":0,\"task\":0}")) is None, "a fraction read as a count")
+  tw_must(view_read("usageWorkload", old("{\"at\":1,\"label\":\"b\",\"job\":0,\"task\":0}")) is None, "a count left out read as another")
+  tw_must(view_read("usageWorkload", "null") is None && view_read("usageWorkload", "{}") is None && view_read("usageWorkload", "") is None, "no view")
+  tw_must(view_read_change(v, "{\"rest\":null,\"buckets\":[]}") is None && view_read_change(v, "") is None, "no change")
 }

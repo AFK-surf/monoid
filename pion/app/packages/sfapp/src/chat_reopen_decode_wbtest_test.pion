@@ -107,7 +107,7 @@ test "what opens waits on a chat, asked again and again with the chat's value th
       "machineLogin" => codec::Json::Object(collections::ordered_map_from_array([("active", (if rd_login_active(settings::text(Some(codec::Json::Object(params)), "id")) { codec::Json::True } else { codec::Json::False }))]))
       _ => codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("card"))]))
     }
-    sfbase::TopicState::{ value: Some(value), error: Option::None, version: 1, waiting: false }
+    sfbase::TopicState::{ view: Option::None, value: Some(value), error: Option::None, version: 1, waiting: false }
   }
   // (the faces waited for as a page's read_now says: its source's)
   sfbase::read_now(src) |> ignore

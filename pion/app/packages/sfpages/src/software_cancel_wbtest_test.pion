@@ -49,6 +49,7 @@ fn cancel_rig(rows : Array[codec::Json], manager? : Bool, online? : Bool, busy? 
           ]))]
         } else { [] }
         settings::Read::{
+          view: Option::None,
           value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array(arr))]))),
           error: Option::None,
           version: if cid != "" { 2 } else { 1 },

@@ -9,7 +9,7 @@ fn island_value(raw : String) -> codec::Json {
 test "Live Activity: waiting and retained values are neither completion nor permission to show a title" {
   let target = Some(island_value("{\"id\":\"row\",\"titles\":true}"))
   let raw = island_value("{\"station\":\"ws/new\",\"session\":\"k\",\"exists\":true,\"authorized\":true,\"preview\":true,\"state\":\"run\",\"title\":\"Build\",\"since\":12,\"stateText\":\"secret\",\"activity\":\"secret\",\"lastText\":\"secret\"}")
-  let watch = TopicState::{ value: Some(raw), waiting: false, error: None, version: 0 }
+  let watch = TopicState::{ view: Option::None, value: Some(raw), waiting: false, error: None, version: 0 }
   for stale in [TopicState::{ ..watch, waiting: true }, TopicState::{ ..watch, version: -2 }] {
     if activity_reading(target, stale).is_some() { panic("unconfirmed") }
   }

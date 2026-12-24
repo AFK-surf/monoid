@@ -139,7 +139,7 @@ test "folder_organize_card_node renders settled outcome even before workspace to
   let unloaded_core = Core::{
     ..base,
     topic: fn(_, _) {
-      signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+      signals::computed(fn(_) { Read::{ view: Option::None, value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
     },
   }
   let settled = fo_sample_card(status="approved", by="alice@example.com")

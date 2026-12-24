@@ -113,6 +113,30 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 }
 
 ///|
+/// The machines' load a page showed last, shown on while it is asked anew: the page's own hold of it, the struct itself.
+/// `key` names what it is of, the workspace's `sfbase::workspace_auth_epoch` in it, so none of it is shown or held past
+/// a boundary of the workspace's.
+struct LoadShown[K] {
+  held : signals::Ref[Option[(K, core_bus::TypedWorkloadView)]]
+}
+
+///|
+fn LoadShown::new[K]() -> LoadShown[K] {
+  LoadShown::{ held: signals::ref_new(Option::None) }
+}
+
+///|
+/// What is shown of `key`: `now`, or what it said last; one of another key is let go of.
+fn LoadShown::show[K : Eq](self : LoadShown[K], key : K, now : Option[core_bus::TypedWorkloadView]) -> Option[core_bus::TypedWorkloadView] {
+  match (now, self.held.v) {
+    (Some(cur), _) => self.held.v = Some((key, cur))
+    (Option::None, Some((of, _))) if of != key => self.held.v = Option::None
+    _ => ()
+  }
+  collections::opt_map(self.held.v, fn(h) { h.1 })
+}
+
+///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
 fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool, auto_to_owner? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let out = [usage_ask(here, days, split, only=only, day=day, all?=all, auto_to_owner?=auto_to_owner), usage_ask(here, days, split, auto_to_owner?=auto_to_owner)]
@@ -494,20 +518,20 @@ fn wl_nth_csv(s : String, target : Int) -> String {
 
 ///|
 /// Formats `(peak_text, cpu_text, cpu_warn, mem_text, mem_warn)` for station `st_idx` while scrubbing `bucket`.
-fn wl_station_scrub_display(bucket : core_bus::TypedWorkloadBucket, st_idx : Int, sv : Option[codec::Json], selected_single : Bool) -> (String, String, Bool, String, Bool) {
-  if !settings::flag(sv, "reported") {
+fn wl_station_scrub_display(bucket : core_bus::TypedWorkloadBucket, st_idx : Int, sv : core_bus::TypedWorkloadStation, selected_single : Bool) -> (String, String, Bool, String, Bool) {
+  if !sv.reported {
     return ("—", "—", false, "—", false)
   }
-  let cpus_opt = wl_opt_number(sv, "cpus")
-  let mem_tot_opt = wl_opt_number(sv, "memTotalKib")
+  let cpus_opt = wl_number(sv.cpus)
+  let mem_tot_opt = wl_number(sv.mem_total_kib)
   let avg_lbl = sf::t("core-views.usage.workload.avg")
   if selected_single {
-    let conc_m = collections::cmp_maximum(0.0, bucket.agent) +
-    collections::cmp_maximum(0.0, bucket.job) +
-    collections::cmp_maximum(0.0, bucket.task)
+    let conc_m = collections::cmp_maximum(0.0, bucket.agent.to_double()) +
+    collections::cmp_maximum(0.0, bucket.job.to_double()) +
+    collections::cmp_maximum(0.0, bucket.task.to_double())
     let peak_opt = bucket.peak
-    let cpu_opt = bucket.cpu
-    let mem_opt = bucket.mem
+    let cpu_opt = wl_number(bucket.cpu)
+    let mem_opt = wl_number(bucket.mem)
     if conc_m == 0.0 && peak_opt is Option::None && cpu_opt is Option::None && mem_opt is Option::None {
       return ("—", "—", false, "—", false)
     }
@@ -604,10 +628,20 @@ fn wl_fmt_mem(kib : Double) -> String {
 }
 
 ///|
-fn wl_opt_number(v : Option[codec::Json], key : String) -> Option[Double] {
-  match settings::field(v, key) {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
+fn wl_number(v : Option[Int64]) -> Option[Double] {
+  collections::opt_map(v, fn(n) { n.to_double() })
+}
+
+///|
+/// What the workload's card says while there is none to say (one on its way out).
+fn wl_blank() -> core_bus::TypedWorkloadView {
+  let none = core_bus::TypedWorkloadSummary::{
+    title: "", peak_label: "", peak_value: "", avg_label: "", avg_value: "", cap_value: Option::None,
+    top: 0.0, cap: Option::None, top_label: "", zero_label: "", empty: false,
+  }
+  core_bus::TypedWorkloadView::{
+    title: "", station: "", station_name: "", empty: true, concurrent: none, cpu: none, memory: none,
+    series: core_bus::Rows::of([]), buckets: core_bus::Rows::of([]), stations: core_bus::Rows::of([]), notes: core_bus::Rows::of([]),
   }
 }
 
@@ -662,7 +696,7 @@ fn wl_conc_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], top : Doubl
   let slot = w / n.to_double()
   let gap = if slot >= 6.0 { 1.5 } else if slot >= 3.0 { 0.75 } else { 0.0 }
   let bw = collections::cmp_maximum(1.0, slot - gap)
-  let series = fn(b : core_bus::TypedWorkloadBucket, k : Int) { match k { 0 => b.agent; 1 => b.job; _ => b.task } }
+  let series = fn(b : core_bus::TypedWorkloadBucket, k : Int) { (match k { 0 => b.agent; 1 => b.job; _ => b.task }).to_double() }
   let has_active = active >= 0 && active < n
   for k in 0..<3 {
     let base_ink = sf::usage_series(k)
@@ -702,8 +736,8 @@ fn wl_conc_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], top : Doubl
   let peak_segs : Array[(Array[Double], Bool)] = []
   for i, b in buckets {
     match b.peak {
-      Some(pk) if pk > 0.0 => {
-        let y_pk = h - collections::cmp_minimum(1.0, pk * 1000.0 / top) * usable_h
+      Some(pk) if pk > 0L => {
+        let y_pk = h - collections::cmp_minimum(1.0, pk.to_double() * 1000.0 / top) * usable_h
         let x0 = i.to_double() * slot + gap / 2.0
         let x1 = x0 + bw
         peak_segs.push(([x0, y_pk, x1, y_pk], false))

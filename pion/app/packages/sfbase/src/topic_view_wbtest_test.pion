@@ -1,0 +1,80 @@
+// A topic made as a struct as a page reads it (`source.pion`'s topic_view_of): the struct beside a value that stands for
+// it, or neither, whatever source said it, and what a page keeps of it the page's own.
+
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+fn tvw_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("a topic made as a struct: " + what) }
+}
+
+fn tvw_json(agent : Int) -> codec::Json {
+  let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
+  let text = "{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[],\"buckets\":[{\"at\":1,\"label\":\"x\",\"agent\":" + agent.to_string() + ",\"job\":0,\"task\":0}],\"stations\":[],\"notes\":[]}"
+  match codec::parse_json(text) { Ok(j) => j; Err(_) => panic("made-up load") }
+}
+
+/// The agents of the one bucket `s` holds; -1, none held.
+fn tvw_agents(s : TopicState) -> Int64 {
+  match s.view {
+    Some(core_bus::TypedView::UsageWorkload(v)) => v.buckets.items[0].agent
+    _ => -1L
+  }
+}
+
+fn tvw_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("days", codec::Json::Number(7.0, Option::None))])
+}
+
+test "a topic made as a struct: read of its JSON once, the page's value no tree of it, and one that is not of its shape as none" {
+  let now : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(tvw_json(3)))
+  let src : Source = made_source(topic=fn(_, _) { now.v })
+  let p = tvw_params("wsA")
+  let a = read_topic_state(src, "usageWorkload", p)
+  tvw_must(tvw_agents(a) == 3L, "the struct of its JSON")
+  tvw_must(a.value is Some(codec::Json::String(_)), "its value no tree a page could read a field of")
+  // (a source over this one: what it says is the JSON again, read as the first was)
+  let over : Source = Source::{ ..made_source(), topic_read: fn(name, params) { read_topic_state(src, name, params).snapshot() } }
+  let b = read_topic_state(over, "usageWorkload", p)
+  tvw_must(tvw_agents(b) == 3L && b.value == a.value, "through a source over it")
+  now.v = Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("load"))])))
+  let bad = read_topic_state(src, "usageWorkload", p)
+  tvw_must(bad.view is Option::None && bad.value is Option::None, "neither where it is not of its shape")
+  now.v = Option::None
+  let none = read_topic_state(src, "usageWorkload", p)
+  tvw_must(none.view is Option::None && none.value is Option::None, "neither where there is none")
+  // (any other topic as it is said)
+  now.v = Some(tvw_json(3))
+  let other = read_topic_state(src, "status", p)
+  tvw_must(other.view is Option::None && other.value == now.v, "another topic's value left as it is")
+}
+
+test "a topic made as a struct: the core's own struct read where it stands, and a mark with none beside it as no value" {
+  let view = match core_bus::view_read("usageWorkload", tvw_json(5).stringify()) { Some(v) => v; None => panic("made-up load") }
+  let held : signals::Ref[Option[core_bus::TypedView]] = signals::ref_new(Some(view))
+  let src : Source = Source::{ ..made_source(topic=fn(_, _) { Some(codec::Json::String("view 1")) }), topic_view: fn(_, _) { held.v } }
+  let p = tvw_params("wsA")
+  let a = read_topic_state(src, "usageWorkload", p)
+  tvw_must(match (a.view, view) {
+    (Some(core_bus::TypedView::UsageWorkload(x)), core_bus::TypedView::UsageWorkload(y)) => physical_equal(x, y)
+    _ => false
+  }, "the very struct the core has")
+  held.v = Option::None
+  let b = read_topic_state(src, "usageWorkload", p)
+  tvw_must(b.view is Option::None && b.value is Option::None, "a mark alone is no value")
+}
+
+test "a topic made as a struct: a page's own of it reads whole once the topic holds none, and nothing of it is in what was last said" {
+  let now : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(tvw_json(7)))
+  let src : Source = Source::{ ..made_source(topic=fn(_, _) { now.v }), reads_ahead: fn() { true } }
+  let p = tvw_params("wsA")
+  let shown = read_topic_state(src, "usageWorkload", p)
+  tvw_must(tvw_agents(shown) == 7L, "shown")
+  now.v = Option::None
+  let gone = read_topic_state(src, "usageWorkload", p)
+  tvw_must(gone.view is Option::None && gone.value is Option::None, "neither, its value let go of")
+  tvw_must(!collections::arr_any(last_said.v, fn(l) { l.name == "usageWorkload" }), "none kept beside the core's own")
+  tvw_must(tvw_agents(shown) == 7L, "what a page kept read whole still")
+}

@@ -691,6 +691,7 @@ fn json_reads_prune() -> Unit {
 /// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns, and what was
 /// read of a JSON value nothing holds.
 fn typed_prune_sensitive() -> Unit {
+  view_in_hand.v = Option::None
   json_reads_prune()
   if !collections::arr_iter(typed_heads).any(typed_sensitive_loose) {
     return
@@ -727,6 +728,7 @@ fn typed_forget() -> Unit {
   }
   typed_heads.clear()
   json_reads.clear()
+  view_in_hand.v = Option::None
 }
 
 ///|
@@ -807,7 +809,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::VaultUses(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::VaultItems(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Drive(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::UsageWorkload(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::UsageWorkload(_) => (view_mark(), None)
         core_bus::TypedView::UsageRecap(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Usage(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Connects(snap) => (bus_json_sized(snap.head, n), None)
@@ -835,7 +837,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
           h
         }
       }
-      typed_came(head, view, sizes)
+      if view is core_bus::TypedView::UsageWorkload(_) { view_came(head, view) } else { typed_came(head, view, sizes) }
       m.set("value", head)
     }
   }

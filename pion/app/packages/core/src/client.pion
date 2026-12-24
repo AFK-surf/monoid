@@ -23,6 +23,8 @@ pub struct Sub {
   mut id : Int
   topic : codec::Json
   mut value : Option[codec::Json]
+  // (the struct the value is, with its number, for a topic made as one: put and let go of with it, Sub::hold)
+  priv mut view : Option[(Int64, core_bus::TypedView)]
   mut error : Option[codec::Json]
   mut version : Int
   mut waiting : Bool
@@ -36,7 +38,7 @@ pub struct Sub {
   priv mut from : Option[Int]
   priv mut ending : Bool
   priv mut keeping : Bool
-  priv mut held : Option[codec::Json]
+  priv mut held : Option[Held]
   priv lists : collections::OrderedMap[String, KeyedField]
   // (a chat's messages as they came typed, made as first asked: Sub::typed_messages)
   priv mut typed_msgs : Option[TypedMessages]
@@ -232,7 +234,7 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
 /// but those for one asked from it again or kept are never read, and one of a chat's or a list's is read in 15 to 45
 /// ms on a phone: read as they came, they were read in the frames a page or a sheet goes in (2026-11-15).
 struct Later {
-  mut base : Option[codec::Json]
+  mut base : Option[Held]
   items : Array[LaterItem]
   mut whole : Bool
 }
@@ -243,7 +245,7 @@ struct Later {
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
 /// `topic` is the name of the topic it is of (a chat's read as one: preview_frame): what its frames read are counted
 /// as where the subscription they came for is let go of (bus_counted's `topic`).
-fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
+fn Later::now(self : Later, topic : String = "") -> Option[Held] {
   let chat = topic == "chat"
   let mut v = self.base
   for i, item in self.items {
@@ -259,11 +261,16 @@ fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
       self.whole = false
       return Option::None
     }
+    let came = view_taken()
     let m = if chat { preview_frame(m, None) } else { m }
-    match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), v) {
-      (Some(whole), _, _) if i == 0 && self.whole => v = Some(whole)
-      (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
-      _ => {
+    let next = if collections::ordered_map_contains_mapkey(m, "value") {
+      if i == 0 && self.whole { Held::whole(topic, m, came) } else { None }
+    } else {
+      collections::opt_bind(v, fn(had) { had.changed(topic, m) })
+    }
+    match next {
+      Some(_) => v = next
+      None => {
         self.base = Option::None
         later_items_clear(self.items, from=i + 1)
         self.whole = false
@@ -291,11 +298,11 @@ fn Sub::holds(self : Sub) -> Bool {
 /// typed view that came with it is kept while one does (typed_prune).
 fn Client::holds_value(self : Client, v : codec::Json) -> Bool {
   collections::ordered_map_values_iter(self.subs).any(fn(s) {
-    s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h, v) ||
-    s.later is Some(l) && l.base is Some(b) && physical_equal(b, v) ||
-    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b, v)
+    s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h.value, v) ||
+    s.later is Some(l) && l.base is Some(b) && physical_equal(b.value, v) ||
+    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b.value, v)
   }) ||
-  collections::ordered_map_values_iter(self.kept).any(fn(k) { k.0.base is Some(b) && physical_equal(b, v) })
+  collections::ordered_map_values_iter(self.kept).any(fn(k) { k.0.base is Some(b) && physical_equal(b.value, v) })
 }
 
 ///|
@@ -304,7 +311,7 @@ fn Sub::catch_up(self : Sub) -> Unit {
   match self.later {
     Some(l) => {
       self.later = Option::None
-      self.value = l.now(topic=topic_name(self.topic))
+      self.hold(l.now(topic=topic_name(self.topic)))
     }
     Option::None => ()
   }
@@ -1088,7 +1095,7 @@ fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -
       // Seal in-flight `o.keeping` / `ending` subscriptions so late messages can never write back.
       self.set_keeping(s, false)
       s.gen_expired = true
-      s.value = Option::None
+      s.hold(Option::None)
       s.held = Option::None
       later_clear_opt(s.later)
       s.later = Option::None
@@ -1100,7 +1107,7 @@ fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -
         prune_workspace_from_workspaces_json(s.value, ws)
         _ => Option::None
       }
-      s.value = preserved
+      s.hold(collections::opt_map(preserved, Held::json))
       s.held = Option::None
       s.error = Option::None
       later_clear_opt(s.later)
@@ -1511,6 +1518,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         id: id,
         topic: t,
         value: Option::None,
+        view: Option::None,
         error: Option::None,
         version: 0,
         waiting: false,
@@ -1563,6 +1571,12 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
 }
 
 ///|
+/// `held`, topic `name`'s, as it may be kept: its sensitive fields taken out (a topic made as a struct has none).
+fn Client::kept_clean(self : Client, name : String, held : Held) -> Held {
+  if held.view is Some(_) { held } else { Held::json(sanitize_kept_typed(name, (self.kept_sanitizer)(name, held.value))) }
+}
+
+///|
 /// A subscription just made shown at once as what is kept of it (Client::show_kept): the value kept, else one of its
 /// let go of whose version the core has not said yet; nothing where neither is, or its topic is not shown so.
 fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
@@ -1572,7 +1586,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
   let cur_vault = self.current_vault_gen(s.topic)
   let shown = match self.kept_of(s.look) {
     Some((value, _, _)) => {
-      let clean = sanitize_kept_typed(name, (self.kept_sanitizer)(name, value))
+      let clean = self.kept_clean(name, value)
       s.held = Some(clean)
       Some(clean)
     }
@@ -1593,13 +1607,13 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       collections::opt_bind(last, fn(o) {
         o.catch_up()
         self.sensitive_let_go()
-        collections::opt_map(o.value, fn(v) { sanitize_kept_typed(name, (self.kept_sanitizer)(name, v)) })
+        collections::opt_map(o.held_now(), fn(v) { self.kept_clean(name, v) })
       })
     }
   }
   match shown {
-    Some(v) => {
-      s.value = Some(v)
+    Some(_) => {
+      s.hold(shown)
       s.version = -2
     }
     Option::None => ()
@@ -2306,7 +2320,7 @@ pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, cod
     !collections::ordered_map_values_iter(self.echo_waits).any(fn(w) { w.0 == id }) &&
     (
       collections::ordered_map_contains_mapkey(m, "value") ||
-      collections::ordered_map_contains_mapkey(m, "delta") ||
+      wire_changes(m) ||
       collections::ordered_map_contains_mapkey(m, "error") ||
       collections::ordered_map_contains_mapkey(m, "waiting") ||
       collections::ordered_map_contains_mapkey(m, "same") ||
@@ -2416,7 +2430,7 @@ fn head_of(text : String) -> Option[(Int, Bool)] {
   guard i > from else { return Option::None }
   if string_matches_at(text, i, ",\"value\":") {
     Some((id, true))
-  } else if string_matches_at(text, i, ",\"delta\":") {
+  } else if string_matches_at(text, i, ",\"delta\":") || string_matches_at(text, i, ",\"change\":") {
     Some((id, false))
   } else {
     Option::None
@@ -2685,7 +2699,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
         return true
       }
       .Corrupt => {
-        s.value = Option::None
+        s.hold(Option::None)
         later_clear_opt(s.later)
         s.later = Option::None
         s.held = Option::None
@@ -2698,7 +2712,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
   let l = match s.later {
     Some(l) => l
     Option::None => {
-      let l = Later::{ base: s.value, items: [], whole: false }
+      let l = Later::{ base: s.held_now(), items: [], whole: false }
       s.later = Some(l)
       l
     }
@@ -2716,7 +2730,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
 ///|
 /// What is kept of the subscription looked up by `look` (Client::keep), its value read: None where none is, or what is
 /// kept read as nothing (forgotten then).
-fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String, String)] {
+fn Client::kept_of(self : Client, look : String) -> Option[(Held, String, String)] {
   guard collections::ordered_map_get_mapkey(self.kept, look) is Some((l, v, name, _)) else { return Option::None }
   match l.now(topic=name) {
     Some(value) => Some((value, v, name))
@@ -3188,7 +3202,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
       s.sub_vault_gen = self.current_vault_gen(s.topic)
       let name = topic_name(s.topic)
       if !(self.device_global_policy)(name) && s.value is Some(_) && !(name == "draft" && s.version == -2) {
-        s.value = Option::None
+        s.hold(Option::None)
         s.held = Option::None
         s.told = Option::None
         later_clear_opt(s.later)
@@ -3322,6 +3336,7 @@ fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, code
 
 ///|
 fn Client::take(self : Client, msg : codec::Json) -> Unit {
+  let came = view_taken()
   guard msg is codec::Json::Object(m) else { return }
   match collections::ordered_map_get_mapkey(m, "auth") {
     Some(codec::Json::Object(auth)) => {
@@ -3383,7 +3398,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         // (one shown as kept and let go of before the core's first answer holds no value of the core's: none kept)
         match said {
           codec::Json::String(v) if s.version > 0 && s.holds() =>
-          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, items: [], whole: false }), v)
+          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.held_now(), items: [], whole: false }), v)
           _ => ()
         }
         self.keep_settled(id)
@@ -3395,15 +3410,26 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let m = if topic_name(s.topic) == "chat" { preview_frame(m, self.beside) } else { m }
       // (let go of, kept as what one asked from it reads, or as what is kept: its value as the core has it)
       // (one shown as kept: the core's `same` says what it holds is the core's, what changed applies to it)
-      match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), collections::ordered_map_get_mapkey(m, "error"), s.value) {
+      match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "error")) {
         // (an error for one let go of keeping its value: nothing of it will be kept, so those asked of it meanwhile are
         // asked now, whole, not after its version)
-        (_, _, Some(_), _) => {
-          s.value = Option::None
+        (_, Some(_)) => {
+          s.hold(Option::None)
           self.keep_settled(id)
         }
-        (Some(v), _, _, _) => s.value = Some(v)
-        (_, Some(Array(ops)), _, Some(v)) => s.value = Some(apply_delta(v, ops))
+        (Some(_), _) =>
+        match Held::whole(topic_name(s.topic), m, came) {
+          Some(v) => s.hold(Some(v))
+          Option::None => {
+            s.hold(Option::None)
+            self.keep_settled(id)
+          }
+        }
+        // (what changed of another value than it holds: nothing of it is kept)
+        _ if wire_changes(m) => {
+          s.hold(collections::opt_bind(s.held_now(), fn(v) { v.changed(topic_name(s.topic), m) }))
+          if s.value is Option::None { self.keep_settled(id) }
+        }
         _ => if !(collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True)) { return }
       }
       s.held = Option::None
@@ -3433,7 +3459,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       ((s.value is Option::None && s.error is Option::None) || s.value_generation != self.generation) {
         // A new core cannot vouch for the previous core's retained rows while it waits.
         if s.value_generation != self.generation {
-          s.value = Option::None
+          s.hold(Option::None)
           s.held = Option::None
           s.error = Option::None
           later_clear_opt(s.later)
@@ -3462,7 +3488,8 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         None
       }
       let held = if first { s.held } else { None }
-      let kept = fn() -> Option[codec::Json] {
+      let name = topic_name(s.topic)
+      let kept = fn() -> Option[Held] {
         match held {
           Some(h) => Some(h)
           Option::None => collections::opt_bind(entry, fn(e) { e.0.now(topic=e.2) })
@@ -3472,7 +3499,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       if collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True) {
         match kept() {
           Some(v) => {
-            s.value = Some(v)
+            s.hold(Some(v))
             s.error = Option::None
           }
           Option::None => {
@@ -3488,24 +3515,49 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), collections::ordered_map_get_mapkey(m, "error")) {
           (_, _, Some(e)) => {
             // The topic could not be read: the next message is a whole value, not a delta.
-            s.value = Option::None
+            s.hold(Option::None)
             s.error = Some(e)
           }
-          (Some(v), _, _) => {
-            s.value = Some(v)
-            s.error = Option::None
+          (Some(_), _, _) =>
+          match Held::whole(name, m, came) {
+            Some(v) => {
+              s.hold(Some(v))
+              s.error = Option::None
+            }
+            // (one its topic's reader cannot read: let be, what is shown stays)
+            Option::None => return
+          }
+          // (what changed of a topic made as a struct: put to the very value it is of, the one held or the one kept
+          // it was asked with, else let be and the whole asked for, once)
+          _ if collections::ordered_map_contains_mapkey(m, "change") =>
+          match (match collections::opt_bind(s.held_now(), fn(v) { v.changed(name, m) }) {
+            Some(v) => Some(v)
+            Option::None => collections::opt_bind(kept(), fn(v) { v.changed(name, m) })
+          }) {
+            Some(v) => {
+              s.hold(Some(v))
+              s.error = Option::None
+            }
+            Option::None => {
+              if !collections::ordered_map_contains_mapkey(self.sub_waits, s.id) || first {
+                self.kept.remove(s.look)
+                s.from = Option::None
+                self.ask(s)
+              }
+              return
+            }
           }
           (_, Some(Array(ops)), _) =>
           match (s.value, collections::ordered_map_get_mapkey(m, "from")) {
             (Some(v), _) if s.version >= 0 => {
-              s.value = Some(apply_delta(v, ops))
+              s.hold(Held::{ value: v, view: s.view }.changed(name, m))
               s.told = Some(ops)
             }
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
             (Some(_), _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
-              Some(v) => s.value = Some(apply_delta(v, ops))
+              Some(v) => s.hold(v.changed(name, m))
               Option::None => {
                 self.ask(s)
                 return
@@ -3516,7 +3568,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             // its first value, as what changed from the value kept as it was let go of (asked with its version)
             (None, _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
-              Some(v) => s.value = Some(apply_delta(v, ops))
+              Some(v) => s.hold(v.changed(name, m))
               Option::None => {
                 // (none kept by now, forgotten for more of its name let go of since: asked again, whole)
                 self.ask(s)
@@ -3528,9 +3580,9 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             (None, Some(.Number(f, _))) =>
             match collections::opt_bind(collections::ordered_map_get_mapkey(self.subs, f.to_int()), fn(o) {
               o.catch_up()
-              o.value
+              o.held_now()
             }) {
-              Some(v) => s.value = Some(apply_delta(v, ops))
+              Some(v) => s.hold(v.changed(name, m))
               None => {
                 // (that one not had: asked again, whole)
                 s.from = Option::None
@@ -3872,7 +3924,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
   for s in collections::ordered_map_values_iter(self.subs).filter(fn(s) { s.ending }).to_array() {
     self.set_keeping(s, false)
     s.gen_expired = true
-    s.value = Option::None
+    s.hold(Option::None)
     s.held = Option::None
     later_clear_opt(s.later)
     s.later = Option::None
@@ -3905,7 +3957,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
     if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
-      s.value = Option::None
+      s.hold(Option::None)
       s.error = Option::None
       s.version = 0
       s.changed()
@@ -3948,7 +4000,7 @@ pub fn Client::forget_kept(self : Client) -> Unit {
     if s.keeping {
       self.set_keeping(s, false)
       s.gen_expired = true
-      s.value = Option::None
+      s.hold(Option::None)
       s.held = Option::None
       later_clear_opt(s.later)
       s.later = Option::None
@@ -4079,7 +4131,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
     match value.now(topic=name) {
-      Some(j) => Later::{ base: Some(sanitize_kept_typed(name, (self.kept_sanitizer)(name, j))), items: [], whole: false }
+      Some(j) => Later::{ base: Some(self.kept_clean(name, j)), items: [], whole: false }
       Option::None => return
     }
   } else {
