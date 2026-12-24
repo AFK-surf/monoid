@@ -4911,3 +4911,64 @@ test("darwin-arm64 desktop-mac symmap and UUID capture are best-effort under set
   assert.equal(stableOk.dwarfdumpArgs, "--uuid stillfail", "stable dwarfdump receives basename without path separator");
   assert.equal(readFileSync(stableOk.uuidPath, "utf8"), sampleUuid);
 });
+
+test("pion-station-main delegates the 7 non-mesh tail suites to zero-pnpm station-host-linux-bin", () => {
+  const repoRoot = join(import.meta.dirname, "..");
+  const wf = readFileSync(join(repoRoot, ".github/workflows/pion-station-main.yml"), "utf8");
+  const doc = docs[".github/workflows/pion-station-main.yml"]!;
+  const jobs = doc.jobs!;
+
+  const portableEnv = (jobs["station-host-portable"] as { env?: Record<string, string> }).env ?? {};
+  const hostBuildPaths = portableEnv.HOST_BUILD_PATHS ?? "";
+  assert.match(hostBuildPaths, /^\/station\/test\/child-processes\.ts$/m);
+  assert.doesNotMatch(hostBuildPaths, /station\/package\.json/);
+  assert.doesNotMatch(hostBuildPaths, /station\/pnpm-lock\.yaml/);
+
+  const linuxBin = jobs["station-host-linux-bin"]!;
+  const linuxBinSteps = linuxBin.steps!;
+  assert.equal(
+    linuxBinSteps.some((s) => s.uses === "./.github/actions/setup" || /\bpnpm\b/.test(s.run ?? "")),
+    false,
+    "station-host-linux-bin must stay zero-setup and zero-pnpm",
+  );
+  const buildIdx = linuxBinSteps.findIndex((s) => s.id === "build-linux-bin");
+  const tailIdx = linuxBinSteps.findIndex((s) => s.id === "tail-suites");
+  const uploadIdx = linuxBinSteps.findIndex((s) => s.name === "Upload shared Linux station-host binary");
+  assert.ok(buildIdx >= 0 && tailIdx > buildIdx && uploadIdx > tailIdx, "tail-suites must run after build and before upload");
+  const tailStep = linuxBinSteps[tailIdx]!;
+  assert.equal(tailStep.if, undefined, "tail-suites must also run when only host_linux_bin_cache is true");
+  const tailRun = tailStep.run ?? "";
+  for (const suite of ["peers.mjs", "uploads", "slack_cards", "plugin_mcp", "cards.mjs", "events.mjs", "lifecycle.mjs"]) {
+    assert.ok(tailRun.includes(suite), `tail-suites missing ${suite}`);
+  }
+  const cardsPos = tailRun.indexOf("node pion/station-host/tests/cards.mjs");
+  const eventsPos = tailRun.indexOf("node pion/station-host/tests/events.mjs");
+  assert.ok(cardsPos >= 0 && eventsPos > cardsPos, "cards.mjs must finish before events.mjs starts");
+  assert.doesNotMatch(tailRun.slice(cardsPos, eventsPos), /&\s*(?:$|\n)/, "cards.mjs must not run in background");
+  const waitPeersPos = tailRun.indexOf('wait "$p_peers"');
+  const lifePos = tailRun.indexOf("node pion/station-host/tests/lifecycle.mjs");
+  assert.ok(waitPeersPos >= 0 && lifePos > waitPeersPos, "lifecycle.mjs must run after peers.mjs exits");
+
+  const triggerMatch = /needs\.pion-main-unit\.result == 'success' && \(needs\.pion-main-unit\.outputs\.host_e2e == 'true'[^)]+\)/.exec(
+    linuxBin.if ?? "",
+  );
+  assert.ok(triggerMatch, "station-host-linux-bin if must include the shared trigger predicate");
+  const expectedExpr = `\${{ ${triggerMatch[0]} }}`;
+  const hostSteps = jobs["station-host"]!.steps!;
+  const hostStep = hostSteps.find((s) => s.id === "host")!;
+  const dumpStep = hostSteps.find((s) => s.name === "Dump unprinted station-host suite log tails on failure or cancellation")!;
+  assert.equal(hostStep.env?.HAS_LINUX_BIN, expectedExpr);
+  assert.equal(dumpStep.env?.HAS_LINUX_BIN, expectedExpr);
+
+  const gate = jobs["pion-station-main-gate"]!;
+  const gateNeeds = (gate as { needs?: string | string[] }).needs;
+  assert.ok(Array.isArray(gateNeeds) && gateNeeds.includes("station-host-linux-bin"));
+  const gateCheck = gate.steps!.find((s) => s.name === "Check pion-station-main job results")!;
+  assert.equal(gateCheck.env?.RES_STATION_HOST_LINUX_BIN, "${{ needs.station-host-linux-bin.result }}");
+  assert.match(gateCheck.run ?? "", /station-host-linux-bin:\$RES_STATION_HOST_LINUX_BIN/);
+  assert.match(gateCheck.run ?? "", /\[ "\$res" != "success" \] && \[ "\$res" != "skipped" \]/);
+
+  const peersSrc = readFileSync(join(repoRoot, "pion/station-host/tests/peers.mjs"), "utf8");
+  assert.doesNotMatch(peersSrc, /createRequire|station\/package\.json|from\s+["']ws["']|\(["']ws["']\)/);
+  assert.match(wf, /station-host-linux-bin:/);
+});

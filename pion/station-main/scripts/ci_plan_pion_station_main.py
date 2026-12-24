@@ -177,6 +177,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/lifecycle.mjs",
     "pion/station-host/tests/slack_cards.mjs",
     "pion/station-host/tests/peers.mjs",
+    "pion/station-host/tests/plugin_mcp.mjs",
     "pion/station-host/tests/rig_tunnel.mjs",
     "pion/station-host/tests/r2-regressions.test.ts",
     "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
@@ -538,6 +539,7 @@ HOST_ENGINES_DIRECT_PREFIXES = (
 def _is_host_engines_pr_direct(path: str) -> bool:
     return (
         path in HOST_ENGINES_TESTS_EXACT
+        or path == "station/test/child-processes.ts"
         or _is_launcher_runtime(path)
         or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
     )
@@ -707,6 +709,12 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
         if p == CI_NODE_TMP:
             out["host_unit"] = True
             out["host_upkeep"] = True
+            continue
+
+        if p == "station/test/child-processes.ts":
+            # Shared helper imported by lifecycle.mjs, runner_cleanup.mjs (peers/rig_tunnel), and cross-engine-harness.ts.
+            out["host_unit"] = True
+            out["host_engines"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":
@@ -987,6 +995,16 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
             out[g] = _job_problem(by_name.get(run, []), run, gated)
             if out[g]:
                 break
+    # Fail closed when station-host delegated the 7 tail suites to station-host-linux-bin and that job did not pass.
+    if out["host_unit"] is None and out["host_linux_bin"] is not None:
+        lb = by_name.get("station-host-linux-bin", [])
+        if lb and not (
+            len(lb) == 1
+            and lb[0].get("status") == "completed"
+            and lb[0].get("conclusion") == "skipped"
+            and lb[0].get("steps") == []
+        ):
+            out["host_unit"] = f"delegated tail suites: {out['host_linux_bin']}"
     return out
 
 
