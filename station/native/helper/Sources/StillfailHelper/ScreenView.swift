@@ -818,6 +818,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Apple silicon Mac takes it by this name where it encodes it (one that does not refuses it: Main then).
   static let hevcMain444 = "HEVC_Main444_AutoLevel" as CFString
 
+  /// Reports whether an HEVC decoder configuration record (`hvcC`) declares 4:4:4 chroma (`chroma_format_idc == 3`).
+  static func isHevc444Config(_ hvcc: Data) -> Bool {
+    hvcc.count > 16 && (hvcc[hvcc.startIndex + 16] & 0x03) == 3
+  }
+
   /// The profiles a session of `kind` asks for, best first (the first the encoder takes is kept); `full`: 4:4:4 first.
   static func profiles(_ kind: String, full: Bool = false) -> [CFString] {
     if kind == "h265" { return (full ? [hevcMain444] : []) + [kVTProfileLevel_HEVC_Main_AutoLevel] }
@@ -836,8 +841,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     let lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let hardware: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let h265 = hevc && (encoder.isEmpty || codec == "h265")
+    // Once 4:4:4 falls back to 4:2:0, keep 4:2:0 for subsequent resizes of this view, matching the h265 latch above.
+    let try444 = h265 && chroma444 && (encoder.isEmpty || full)
     var tries: [(String, String, [CFString: Any], [CFString: Any]?)] = []
-    if h265 && chroma444 {
+    if try444 {
       // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
       // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
       let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
@@ -963,17 +970,21 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     tell(part)
     if let format = CMSampleBufferGetFormatDescription(sample),
       let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
-      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data, avcC != lastConfig
+      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data
     {
-      lastConfig = avcC
-      if full && codec == "h265" && avcC.count > 16 && (avcC[16] & 0x03) != 3 { full = false }
-      let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-      var config = Data()
-      var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
-      config.append(Data(bytes: &w, count: 4))
-      config.append(Data(bytes: &h, count: 4))
-      config.append(avcC)
-      channel.send(2, config)
+      if full && codec == "h265" && !ScreenView.isHevc444Config(avcC) {
+        full = false
+      }
+      if avcC != lastConfig {
+        lastConfig = avcC
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        var config = Data()
+        var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
+        config.append(Data(bytes: &w, count: 4))
+        config.append(Data(bytes: &h, count: 4))
+        config.append(avcC)
+        channel.send(2, config)
+      }
     }
     var key = true
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]],
