@@ -1,0 +1,51 @@
+/// What passes between who sends to rigs and who keeps what waits for them (`RigUnsent`).
+pub enum RigNote {
+  // Something is to go to this rig (workspace, rig): what waits for it is brought now.
+  Bring(String, String)
+  // A try to bring what waited for this rig ended, whether or not it got there.
+  Tried(String, String)
+}
+
+/// The rigs, by workspace, that a queued revoke or release has not reached yet. The devices actor marks one before it
+/// answers whoever ended the grant and clears it once none is queued, and the plane looks here before it sends the rig
+/// anything that needs a grant: one lock orders the two. A shared handle.
+pub struct RigUnsent {
+  marks : Mutex[Map[String, Bool]]
+  notes : BoundedChan[RigNote]
+}
+
+pub fn RigUnsent::new() -> RigUnsent {
+  RigUnsent::{ marks: Mutex::new(Map::new()), notes: BoundedChan::new(256) }
+}
+
+fn rig_unsent_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
+
+pub fn RigUnsent::mark(self : RigUnsent, ws : String, rig : String) -> Unit {
+  self.marks.with_lock(fn(m) { m.set(rig_unsent_key(ws, rig), true) })
+}
+
+pub fn RigUnsent::clear(self : RigUnsent, ws : String, rig : String) -> Unit {
+  self.marks.with_lock(fn(m) { let _ = m.remove(rig_unsent_key(ws, rig)) })
+}
+
+pub fn RigUnsent::waits(self : RigUnsent, ws : String, rig : String) -> Bool {
+  let mut found = false
+  self.marks.with_lock(fn(m) { found = m.contains(rig_unsent_key(ws, rig)) })
+  found
+}
+
+pub fn RigUnsent::any(self : RigUnsent) -> Bool {
+  let mut found = false
+  self.marks.with_lock(fn(m) { found = m.length() > 0 })
+  found
+}
+
+/// Never waits: a note that finds no room is let go, and who waits on it has a deadline.
+pub fn RigUnsent::tell(self : RigUnsent, note : RigNote) -> Bool { self.notes.try_send(move note) }
+
+/// The next note, waited for; none once closed.
+pub fn RigUnsent::next(self : RigUnsent) -> Option[RigNote] { self.notes.recv() }
+
+pub fn RigUnsent::close(self : RigUnsent) -> Unit { self.notes.close() }
+
+pub fn RigUnsent::try_next(self : RigUnsent) -> Option[RigNote] { self.notes.try_recv().unwrap_or(None) }

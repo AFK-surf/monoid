@@ -1,0 +1,133 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_mesh"
+import "station_sys"
+
+let RIG_GATE_PEER : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let RIG_GATE_SECS : Int64 = 1800000000L
+
+struct RigGateRig {
+  p : Plane
+  unsent : host_runtime::RigUnsent
+  q : ReplyQueue
+}
+
+fn rig_gate_rig(w : World, name : String) -> RigGateRig {
+  station_sys::set_world(w)
+  let p = stream_test_plane(spool_scratch(name), RIG_GATE_PEER, true)
+  p.attach_transport(11L, 1000L, RIG_GATE_SECS)
+  let unsent = host_runtime::RigUnsent::new()
+  p.inbox.set_rig_unsent(unsent)
+  RigGateRig::{ p: p, unsent: unsent, q: ReplyQueue::new(16) }
+}
+
+fn RigGateRig::ask(self : RigGateRig, method : String, now : Int64, file : Option[station_sys::ReadOnlyFile] = None) -> Unit {
+  self.p.ask(Some("w1"), RIG_GATE_PEER, slots_req(method, method), None, None, Reply::{ queue: self.q, token: 1L, wake: 0L }, now, RIG_GATE_SECS, source=file, allow_rig=true)
+}
+
+fn RigGateRig::dials(self : RigGateRig) -> Int { slots_dials(self.p, RIG_GATE_PEER).length() }
+
+fn RigGateRig::notes(self : RigGateRig) -> Int {
+  let mut n = 0
+  while self.unsent.try_next().is_some() { n += 1 }
+  n
+}
+
+fn rig_gate_refused(r : PeerReply) -> Bool {
+  match r.result { Err(e) => e == RIG_NOT_BROUGHT && r.unreached; Ok(_) => false }
+}
+
+test "with no grant's end queued a task goes to a rig at once and nothing more is asked" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-none")
+  r.ask("task.prepare", 1000L)
+  debug_assert(r.dials() == 1 && r.notes() == 0, "one request, nothing brought first")
+  // (one queued for another rig, or for this one in another workspace, holds nothing here)
+  r.unsent.mark("w1", "another")
+  r.unsent.mark("w2", RIG_GATE_PEER)
+  r.ask("task.start", 1000L)
+  debug_assert(r.dials() == 2 && r.notes() == 0, "only the same rig in the same workspace waits")
+}
+
+test "a task waits for a grant's end queued before it, and goes once that got there" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-go")
+  r.unsent.mark("w1", RIG_GATE_PEER)
+  r.ask("task.prepare", 1000L)
+  r.ask("file.put", 1001L)
+  debug_assert(r.dials() == 0 && slots_replies(r.q).length() == 0, "neither sent nor refused yet")
+  debug_assert(r.notes() == 1, "what waits is asked for once")
+  // (what brings it, and what needs no grant, never wait)
+  for m in ["rig.revoke", "rig.release", "task.stop"] { r.ask(m, 1002L) }
+  debug_assert(r.dials() == 3, "three went at once")
+  r.unsent.clear("w1", RIG_GATE_PEER)
+  debug_assert(r.dials() == 3, "not before the try's end is told")
+  r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+  debug_assert(r.p.net.bus.rig_held.length() == 0 && slots_replies(r.q).length() == 0, "both let go, neither refused")
+  debug_assert(r.dials() + r.p.net.bus.slot_waiting.length() == 5, "both sent on")
+}
+
+test "a grant's end that did not get there refuses the task, which is never sent" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-refuse")
+  r.unsent.mark("w1", RIG_GATE_PEER)
+  r.ask("task.prepare", 1000L)
+  r.p.rig_tried("w1", "another", 1100L, RIG_GATE_SECS)
+  debug_assert(slots_replies(r.q).length() == 0, "another rig's try says nothing of this one")
+  r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+  let got = slots_replies(r.q)
+  debug_assert(got.length() == 1 && rig_gate_refused(got[0]), "refused with why and what to do next")
+  debug_assert(r.dials() == 0, "nothing was sent")
+  // (asked again, it is brought again)
+  r.notes()
+  r.ask("task.prepare", 1200L)
+  debug_assert(r.notes() == 1 && r.dials() == 0, "asked for anew")
+}
+
+test "a grant's end slow to get there refuses the task at its deadline, its file closed" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-late")
+  let path = station_sys::tmpdir() + "/rig-gate-late-" + host_shim::pid().to_string()
+  debug_assert(station_sys::write_file_mode(path, "bytes".to_bytes(), 384, false), "a file made")
+  let file = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("open") }
+  r.unsent.mark("w1", RIG_GATE_PEER)
+  r.ask("file.put", 1000L, file=Some(file))
+  r.p.rig_held_tick(1000L + RIG_BRING_MS - 1L, RIG_GATE_SECS)
+  debug_assert(slots_replies(r.q).length() == 0, "waits until its deadline")
+  r.p.rig_held_tick(1000L + RIG_BRING_MS, RIG_GATE_SECS)
+  let got = slots_replies(r.q)
+  debug_assert(got.length() == 1 && rig_gate_refused(got[0]) && r.dials() == 0, "refused, not sent")
+  debug_assert(file.pread(0L, 1L).is_err(), "its file closed")
+  let _ = station_sys::unlink(path)
+  // (told late that it got there: the note was lost, the deadline looks again)
+  r.ask("task.start", 20000L)
+  r.unsent.clear("w1", RIG_GATE_PEER)
+  r.p.rig_held_tick(20000L + RIG_BRING_MS, RIG_GATE_SECS)
+  debug_assert(r.dials() == 1 && slots_replies(r.q).length() == 0, "sent on")
+}
+
+test "what waits for a rig is answered as the station stops" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-stop")
+  r.unsent.mark("w1", RIG_GATE_PEER)
+  r.ask("vault.run", 1000L)
+  r.p.net.bus.fail_all_pending("station mesh stopped")
+  let got = slots_replies(r.q)
+  debug_assert(got.length() == 1 && got[0].unreached && r.p.net.bus.rig_held.length() == 0, "answered, none kept")
+}
+
+test "a device's tunnel and a forwarded port wait for a grant's end as a task does" (w : World) {
+  for device in ["dev-1", ""] {
+    let r = rig_gate_rig(w, "rig-gate-tunnel")
+    let said : Array[(Bool, String)] = []
+    let probe = fn() -> Unit { r.p.probe("w1", RIG_GATE_PEER, 8080, fn(ok : Bool, why : String) -> Unit { said.push((ok, why)) }, 1000L, RIG_GATE_SECS, device=device) }
+    probe()
+    let free = r.p.forwards.calls.length()
+    debug_assert(free == 1 && said.length() == 0, "with none queued it goes at once")
+    r.unsent.mark("w1", RIG_GATE_PEER)
+    probe()
+    debug_assert(r.p.forwards.calls.length() == free && said.length() == 0, "it waits")
+    r.p.rig_tried("w1", RIG_GATE_PEER, 1100L, RIG_GATE_SECS)
+    debug_assert(said.length() == 1 && !said[0].0 && said[0].1 == RIG_NOT_BROUGHT, "refused with why")
+    probe()
+    r.unsent.clear("w1", RIG_GATE_PEER)
+    r.p.rig_tried("w1", RIG_GATE_PEER, 1200L, RIG_GATE_SECS)
+    debug_assert(r.p.forwards.calls.length() == free + 1 && said.length() == 1, "sent on once it got there")
+  }
+}

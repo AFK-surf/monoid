@@ -1,0 +1,104 @@
+// What a rig's person or a chat ended reaches the rig before anything that needs a grant goes there. A revoke or a
+// release still queued for a rig (host_devices `rig_outbox`, marked in `RigUnsent`) holds what this station sends that
+// rig in that workspace until it is brought, and refuses it when it cannot be. With none queued nothing waits and
+// nothing more is sent. The plane is the one way to a rig, so its two entries, `Plane::ask` (tasks, files, syncs, vault
+// runs) and `Plane::tunnel` (devices and forwarded ports), are where it is looked at.
+
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+let RIG_BRING_MS : Int64 = 15000L
+let RIG_HELD_MOST : Int = 256
+let RIG_NOT_BROUGHT : String = "nothing was sent to that station: a grant on it was ended, and the station has not been told yet. It is told again by itself. Check with station_list that it is online, then ask again; if this chat's own grant ended, ask for a new one with station_use"
+
+pub fn is_rig_allowed_method(method : String) -> Bool {
+  method == "describe" || method == "session.close" || method == "session.size" ||
+  method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" ||
+  method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.")
+}
+
+pub fn is_rig_ungated_method(method : String) -> Bool {
+  method == "describe" || method == "task.get" || method == "task.gets" ||
+  method == "task.log" || method == "task.list" || method == "task.stop" ||
+  method == "task.files" || method == "task.collected" || method == "task.mirrors" ||
+  method == "task.clean" || method == "file.get" || method == "sync.abort" || method == "sync.changes" ||
+  method == "session.close" || method == "session.size" || method == "vault.capabilities" ||
+  method == "vault.revoke"
+}
+
+// Whether a rig answers `method` only under a grant.
+fn rig_needs_grant(method : String) -> Bool {
+  is_rig_allowed_method(method) && !is_rig_ungated_method(method) && !method.starts_with("rig.")
+}
+
+struct RigHeld {
+  ws : String
+  rig : String
+  deadline : Int64
+  go : (Int64, Int64) -> Unit
+  refuse : (String) -> Unit
+}
+
+pub fn PlaneInbox::set_rig_unsent(self : PlaneInbox, unsent : host_runtime::RigUnsent) -> Unit {
+  self.rig_unsent.set(Some(unsent))
+}
+
+pub fn PlaneInbox::rig_tried(self : PlaneInbox, ws : String, rig : String) -> Bool {
+  self.input.send(PlaneMessage::RigTried(ws, rig))
+}
+
+fn Plane::rig_unsent(self : Plane) -> Option[host_runtime::RigUnsent] {
+  let mut got : Option[host_runtime::RigUnsent] = None
+  self.inbox.rig_unsent.with_lock(fn(v) { got = v })
+  got
+}
+
+// The workspace whose queued revokes or releases rig `id` has not been told, when what is asked in `wanted` is for it.
+fn Plane::rig_behind(self : Plane, wanted : Option[String], id : String, secs : Int64) -> Option[String] {
+  let unsent = self.rig_unsent()?
+  if !unsent.any() { return None }
+  let ws = shared_workspace(self.client.store, wanted, id, secs, allow_rig=true)?
+  if unsent.waits(ws, id) { Some(ws) } else { None }
+}
+
+// Keeps what is for rig `rig` until what waits for it was brought: `go` then, else `refuse` with why.
+fn Plane::hold_for_rig(self : Plane, ws : String, rig : String, now : Int64, go : (Int64, Int64) -> Unit, refuse : (String) -> Unit) -> Unit {
+  let held = self.net.bus.rig_held
+  if self.inbox.stopping.load() != 0 { refuse("station mesh stopped"); return }
+  if held.length() >= RIG_HELD_MOST { refuse(PEER_TRANSPORT_BUSY); return }
+  let mut asked = false
+  for h in held { if h.ws == ws && h.rig == rig { asked = true } }
+  held.push(RigHeld::{ ws: ws, rig: rig, deadline: now + RIG_BRING_MS, go: go, refuse: refuse })
+  if !asked { if let Some(unsent) = self.rig_unsent() { let _ = unsent.tell(host_runtime::RigNote::Bring(ws, rig)) } }
+}
+
+// Lets go of what `which` names, in the order it came: sent on where nothing waits for its rig any more.
+fn Plane::rig_release(self : Plane, which : (RigHeld) -> Bool, now : Int64, secs : Int64) -> Unit {
+  let held = self.net.bus.rig_held
+  if held.length() == 0 { return }
+  let due : Array[RigHeld] = []
+  let kept : Array[RigHeld] = []
+  for h in held { if which(h) { due.push(h) } else { kept.push(h) } }
+  if due.length() == 0 { return }
+  held.clear()
+  for h in kept { held.push(h) }
+  for h in due {
+    let behind = match self.rig_unsent() { Some(unsent) => unsent.waits(h.ws, h.rig); None => false }
+    if behind { (h.refuse)(RIG_NOT_BROUGHT) } else { (h.go)(now, secs) }
+  }
+}
+
+fn Plane::rig_tried(self : Plane, ws : String, rig : String, now : Int64, secs : Int64) -> Unit {
+  self.rig_release(fn(h : RigHeld) -> Bool { h.ws == ws && h.rig == rig }, now, secs)
+}
+
+fn Plane::rig_held_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  // timer: a deadline (what waited for the rig was not brought in time)
+  self.rig_release(fn(h : RigHeld) -> Bool { h.deadline <= now }, now, secs)
+}
+
+fn PeerBus::refuse_rig_held(self : PeerBus, why : String) -> Unit {
+  for h in self.rig_held { (h.refuse)(why) }
+  self.rig_held.clear()
+}

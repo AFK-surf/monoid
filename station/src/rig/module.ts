@@ -17,29 +17,11 @@ import { BOOTSTRAP_PEER, Refused, type PeerBus } from "../mesh/bus.ts";
 import { personChainsOf } from "../mesh/serve.ts";
 import { activePersonKeys } from "../../../shared/lock.ts";
 import { addRefusal } from "../rigs/adds.ts";
+import { UNGATED, isRigAllowed } from "../mesh/rig-gate.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { CommandLog } from "./log.ts";
 import { type Ended, Refusal, RigGrants, type RigWs, type Self } from "./grants.ts";
-
-/// Methods allowed in a rig workspace (explicit allowlist so mixed-mode stations never expose full-station RPCs to rig workspaces).
-const RIG_ALLOWED_EXACT: ReadonlySet<string> = new Set([
-  "describe", "session.close", "session.size", "vault.run", "vault.capture", "vault.capabilities", "vault.revoke",
-]);
-function isRigAllowed(method: string): boolean {
-  return RIG_ALLOWED_EXACT.has(method)
-    || method.startsWith("rig.")
-    || method.startsWith("task.")
-    || method.startsWith("file.")
-    || method.startsWith("sync.");
-}
-
-/// What a station asks of a rig without a grant: how it is and who may use it, what its person signed, and what reads
-/// back, stops or clears what a chat of that station ran here (keyed by that station and session: jobs/remote.ts).
-const UNGATED: ReadonlySet<string> = new Set([
-  "describe", "task.get", "task.gets", "task.log", "task.list", "task.stop", "task.files", "task.collected", "task.mirrors", "task.clean",
-  "file.get", "sync.abort", "sync.changes", "session.close", "session.size", "vault.capabilities", "vault.revoke",
-]);
 
 /// A station not told is told again after this, then twice as long each time, a minute apart at most, for an hour.
 const AGAIN_MS = 1000;

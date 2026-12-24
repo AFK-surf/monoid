@@ -44,6 +44,17 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
     answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return
   }
+  if rig_needs_grant(method) {
+    if let Some(ws) = self.rig_behind(wanted,id,secs) {
+      self.hold_for_rig(ws,id,now,fn(at : Int64,s : Int64) -> Unit {
+        self.ask(wanted,id,request,body,listed,answer,at,s,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,slot_deadline=slot_deadline,meter=meter)
+      },fn(why : String) -> Unit {
+        match source { Some(f) => { let _=f.close() }; None => () }
+        answer.tell_unreached(why)
+      })
+      return
+    }
+  }
   // (none waits once the station is stopping: `fail_all_pending` answered those waiting already)
   let waits = !closing && (told_in_background(method) || (!background && !background_peer_method(method))) && self.inbox.stopping.load() == 0
   let deadline = if slot_deadline > 0L { slot_deadline } else { now + (if mcp_peer_method(method) { MCP_SLOT_WAIT_MS } else if listed.is_some() { LIST_MS } else { SLOT_WAIT_MS }) }

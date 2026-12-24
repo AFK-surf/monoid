@@ -31,6 +31,8 @@ struct PeerBus {
   slot_waiting : Array[PendingAsk]
   // Stations a direct dial just failed to reach, and why, until the slot tick answers what waits for them.
   dial_failed : Map[String,String]
+  // What waits until a rig was told of a grant ended (rig_gate.pion).
+  rig_held : Array[RigHeld]
 }
 
 fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
@@ -39,6 +41,7 @@ fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
     pending: [],
     slot_waiting: [],
     dial_failed: Map::new(),
+    rig_held: [],
   }
 }
 
@@ -87,6 +90,7 @@ fn PeerBus::expire_pending(self : PeerBus, now_ms : Int64) -> Int {
 
 /// Fail and drain all queued pre-attach asks and those waiting for a slot (used on shutdown).
 fn PeerBus::fail_all_pending(self : PeerBus, why : String) -> Unit {
+  self.refuse_rig_held(why)
   for q in self.slot_waiting {
     match q.source {
       Some(f) => {

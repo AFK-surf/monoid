@@ -771,6 +771,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   self.front_tick(now)
   self.waiting_tick(now)
   self.slot_waits_tick(now,clock_now_ms(w)/1000L)
+  self.rig_held_tick(now,clock_now_ms(w)/1000L)
 }
 
 fn Plane::waiting_tick(self : Plane, now : Int64) -> Unit {

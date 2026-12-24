@@ -44,13 +44,15 @@ struct RigOutboxState {
   order : Map[String, RigSnapshotOrderEntry]
   describe_in_flight : Map[String, Bool]
   flush_waiters : Map[String, Array[Channel[Result[Bool, String]]]]
+  // The rigs something waits to go to until what is queued for them was tried (rig_unsent.pion).
+  bring_asked : Map[String, (String, String)]
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, async_delegate_release: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, async_delegate_release: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -422,7 +424,7 @@ fn handle_rig_outbox_async_done_with(
   let _ = rig_reqs.outbox.in_flight.remove(k)
   let needs_rescan = rig_reqs.outbox.rescan.contains(k)
   let _ = rig_reqs.outbox.rescan.remove(k)
-  for n in deleted { rig_outbox_delete(store.db, n) }
+  for n in deleted { rig_change_done(store, ws, rig_id, n) }
   for outcome in grant_outcomes {
     match outcome {
       RigGrantDeliveryOutcome::GrantDelivered(req_id, until, raw_res) => {
@@ -456,7 +458,7 @@ fn handle_rig_outbox_async_done_with(
   }
   // A rescan can pick up rows queued after this batch took its snapshot.
   if !rig_reqs.outbox.in_flight.contains(k) {
-    finish_rig_flush(rig_reqs.outbox, k, Ok(!had_transient))
+    finish_rig_flush(store, rig_reqs.outbox, k, Ok(!had_transient))
   }
 }
 
@@ -493,7 +495,7 @@ fn rig_outbox_drain_rows_with(
       _ => ()
     }
     match rpc_fn(ws, rig_id, rpc_fields) {
-      Ok(_) => rig_outbox_delete(store.db, n)
+      Ok(_) => rig_change_done(store, ws, rig_id, n)
       Err(msg) => {
         if is_transient_rig_rpc_err(msg) {
           return false
@@ -502,7 +504,7 @@ fn rig_outbox_drain_rows_with(
             Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, msg, df)
             None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, msg)
           }
-          rig_outbox_delete(store.db, n)
+          rig_change_done(store, ws, rig_id, n)
         }
       }
     }

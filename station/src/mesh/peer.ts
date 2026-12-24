@@ -17,6 +17,7 @@ import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
 import { answerMarks, stationMarksOf } from "./station-marks.ts";
 import { answerRecords, wsRecordsOf } from "./ws-records.ts";
 import { answerWays, waysOf } from "./ways.ts";
+import { rigNeedsGrant } from "./rig-gate.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
 import { Reader } from "./serve.ts";
@@ -601,6 +602,14 @@ export function peerCall(
       && (cloud.state?.joined ?? []).some((j) => j.workspace === workspace && j.peers.some((p) => p?.id === target));
     const ws = proof || offered ? workspace : workspaceFor(cloud, target, workspace, outside);
     askedIn.set(target, ws);
+    if (rigNeedsGrant(request?.method)) {
+      const first = cloud.rigFirst?.(ws, target);
+      if (first != null) {
+        await first;
+        // (still this workspace's after the wait)
+        workspaceFor(cloud, target, ws, outside);
+      }
+    }
     // (a background sync to a station whose dial timed out a moment ago: not dialed again until its cooldown is over,
     // nothing sent; one open or being dialed is taken as any request takes it)
     if (!offered && request?.[REUSE_ONLY] !== true && isBackgroundSyncMethod(request?.method) && syncOfflineUntil.has(target)) {

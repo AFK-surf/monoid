@@ -688,6 +688,17 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
     forward_allowed(store, ws, station, secs, false)
   }
   if !admitted { refuse("station has no current admitted peer"); return }
+  if !controlled {
+    if let Some(behind) = self.rig_behind(Some(ws),station,secs) {
+      self.hold_for_rig(behind,station,now,fn(at : Int64,s : Int64) -> Unit {
+        self.tunnel(ws,station,port,local,tcp,told,at,s,greet=greet,name=name,device=device,session=session,controlled=controlled)
+      },fn(why : String) -> Unit {
+        refuse(why)
+        if tcp>=0L { self.forward_ended(local,why) }
+      })
+      return
+    }
+  }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
   let mut ips = match controlled_target_peer(store, Some(ws), station, secs) {
     Some((_, row)) if ws != "" => peer_row_ips(row)

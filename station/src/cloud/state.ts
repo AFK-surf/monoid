@@ -769,6 +769,9 @@ export class Cloud {
   /// Which of a locked workspace's rigs its person signed for (rigs/adds.ts sets it): until then none of them is
   /// taken, the control plane's word counting for nothing there.
   rigVouched: (workspace: string, rig: Rig) => boolean = () => false;
+  /// What a rig of `workspace` must have before anything under a grant goes to it (rigs/module.ts sets it): null when
+  /// nothing waits for it, else resolved once it got there, rejected with why nothing may be sent.
+  rigFirst: (workspace: string, rig: string) => Promise<void> | null = () => null;
   /// The plane's chain of a workspace this station joined and pins no lock of (`leftOut` "unpinned"), where that chain
   /// moved: what this station may come to keep once the state the logs and bodies make names it (mesh/moved-pin.ts),
   /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned.

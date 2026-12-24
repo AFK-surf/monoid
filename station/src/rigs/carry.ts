@@ -4,10 +4,11 @@
 // waited for hours. So a failure is tried again with a backoff, for as long as something waits and at most
 // `CARRY_FOR_MS`; and a sign that the rig is there (it told, it answered station_list, a chat asked again) brings at
 // once. Nothing waiting, no timer runs.
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { NOT_GIVEN } from "../cloud/state.ts";
-import { Refused as PeerRefused } from "../mesh/bus.ts";
-import type { Fibers } from "../ops/fibers.ts";
+import { NoLink, Refused as PeerRefused } from "../mesh/bus.ts";
+import { RIG_BRING_MS, RIG_NOT_BROUGHT } from "../mesh/rig-gate.ts";
+import { type Fibers, within } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Json } from "../store/store.ts";
 import type { RigRequests } from "./requests.ts";
@@ -165,6 +166,7 @@ export class RigOutbox {
   readonly #failed: (ws: string, rig: string) => void;
   readonly #onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void;
   readonly #flushing = new Map<string, Promise<boolean>>();
+  readonly #end: StatementSync;
 
   /// `failed`: a flush that did not get through (brought again later).
   constructor(
@@ -178,6 +180,7 @@ export class RigOutbox {
     this.#failed = failed;
     this.#onRefused = onRefused;
     db.exec(SCHEMA);
+    this.#end = db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind IN ('revoke', 'release') LIMIT 1");
   }
 
   queue(ws: string, rig: string, kind: "revoke" | "release" | "settings" | "added" | "device", body: Json): void {
@@ -188,6 +191,11 @@ export class RigOutbox {
 
   has(ws: string, rig: string): boolean {
     return this.#db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? LIMIT 1").get(ws, rig) !== undefined;
+  }
+
+  /// Whether an end of a grant (a revoke, a release) waits for the rig.
+  hasEnd(ws: string, rig: string): boolean {
+    return this.#end.get(ws, rig) !== undefined;
   }
 
   hasAdded(ws: string, rig: string): boolean {
@@ -240,4 +248,17 @@ export function carrying(outbox: RigOutbox, requests: () => RigRequests, time: F
     after: (ms, f) => time.after(ms, f),
     now: () => time.now(),
   });
+}
+
+/// `Cloud.rigFirst`: a grant's end queued for a rig is brought before anything that needs a grant goes there. A queue
+/// read and what was asked after it are in one step, so nothing asked after an end was queued goes first.
+export function rigFirst(outbox: RigOutbox, carry: RigCarry, time: Fibers): (ws: string, rig: string) => Promise<void> | null {
+  return (ws, rig) => {
+    if (!outbox.hasEnd(ws, rig)) return null;
+    return (async () => {
+      // timer: a deadline (what waits for the rig was not brought in time)
+      await within(time.clock, RIG_BRING_MS, carry.now(ws, rig), () => new NoLink(RIG_NOT_BROUGHT));
+      if (outbox.hasEnd(ws, rig)) throw new NoLink(RIG_NOT_BROUGHT);
+    })();
+  };
 }
