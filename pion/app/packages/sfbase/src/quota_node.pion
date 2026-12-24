@@ -1205,7 +1205,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
 
 pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   let corner = sf::side_item_corner()
-  let side = sf::band_pad_in(at)
+  let side = if sf::comma_look_now() { sf::corner_inset } else { sf::band_pad_in(at) }
   let clear = sf::corner_clear(corner, side)
   let gap = ui::Space::S1.px()
   let chip_h_of = fn(v : view::View) {
@@ -1215,9 +1215,15 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json]
     sf::dmax(sf::fill_chip_small_h, line)
   }
   let inset_of = fn(v : view::View) {
-    if sf::comma_look_now() { side } else { paint::capsule_in(corner, chip_h_of(v)) }
+    if sf::comma_look_now() { sf::corner_inset } else { paint::capsule_in(corner, chip_h_of(v)) }
   }
-  let row_pb = fn() { sf::nav_foot_capsule_pb(sf::fill_chip_small_h, sf::theme().chat_list.meta_h) }
+  let row_pb = fn() {
+    if sf::comma_look_now() {
+      Some(sf::dmax(0.0, sf::corner_inset - (sf::theme().chat_list.meta_h - sf::fill_chip_small_h) / 2.0))
+    } else {
+      sf::nav_foot_capsule_pb(sf::fill_chip_small_h, sf::theme().chat_list.meta_h)
+    }
+  }
   let pad_y_top = fn(v : view::View) { sf::dmax(0.0, (sf::theme().chat_list.meta_h - chip_h_of(v)) / 2.0) }
   let pad_y_bot = fn(v : view::View) {
     match row_pb() {
