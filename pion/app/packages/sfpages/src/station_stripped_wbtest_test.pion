@@ -234,3 +234,22 @@ test "a joined station's home said empty is a name, one not said is another work
   if of([joined]) != sf::t("web-pages.stations.joinedElsewhere") || of([joined, ("home", codec::Json::Null)]) != sf::t("web-pages.stations.joinedElsewhere") { panic("home not said") }
   if of([("home", settings::str("Maple"))]) != "" { panic("its home is here") }
 }
+
+///|
+test "the workspace's backup page reads each station's copies once for its rows and its summary" {
+  let read : Array[(codec::Json, Int)] = []
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if settings::field(Some(v), "backup") is Some(_) {
+      let mut at = -1
+      for i, r in read { if physical_equal(r.0, v) { at = i } }
+      if at < 0 { read.push((v, 1)) } else { read[at] = (v, read[at].1 + 1) }
+    }
+    was(v)
+  }
+  let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=2600.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::chats_typed_lookup.v = was
+  if read.length() < 2 { panic("stations' copies read: " + read.length().to_string()) }
+  for r in read { if r.1 != 1 { panic("one read " + r.1.to_string() + " times: " + r.0.stringify()) } }
+}

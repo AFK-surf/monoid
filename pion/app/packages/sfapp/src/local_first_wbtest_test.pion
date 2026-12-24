@@ -354,3 +354,24 @@ test "on a key set up in the terminal the first page says so, and nothing is ask
   lf_expect(r.t.find("用你在终端里给") is Some(_), "whose key it is not said")
   lf_expect(r.t.find("使用 API key") is None, "a key asked for again")
 }
+
+test "the ways to the machine's agents read its logins once, however many they are" {
+  let reads = fn(mode : String) -> Int {
+    let n = signals::ref_new(0)
+    let was = sfbase::chats_typed_lookup.v
+    sfbase::chats_typed_lookup.v = fn(v) {
+      match v {
+        codec::Json::Array(rows) if rows.length() > 0 && settings::field(Some(rows[0]), "loggedIn") is Some(_) => n.v += 1
+        _ => ()
+      }
+      was(v)
+    }
+    let r = lf_run(lf_door, mode~)
+    r.opened()
+    sfbase::chats_typed_lookup.v = was
+    n.v
+  }
+  let few = reads("newchat-local-login")
+  let many = reads("newchat-local-many")
+  lf_expect(few > 0 && many == few, "read " + few.to_string() + " and " + many.to_string() + " times")
+}

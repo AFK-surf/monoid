@@ -191,7 +191,8 @@ fn local_sign_in_name(rt : String) -> String {
 /// The ways to an agent: those `local_agents_shown` says (`signed_out` first, "" none), or a key.
 fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
   let l = "src/sfpages/local_first.pion@stillfail"
-  let login_rows = fn() { match local_logins(on) { Some(xs) => xs.to_array(); Option::None => [] } }
+  let logins_now = signals::computed(fn(_) { local_logins(on) }, same=sfbase::opt_machine_logins_same, loc=l)
+  let login_rows = fn() { match logins_now.get() { Some(xs) => xs.to_array(); Option::None => [] } }
   let installed = fn(rt : String) {
     collections::arr_iter(login_rows()).any(fn(x) { x.runtime == rt && x.installed == Some(true) })
   }
