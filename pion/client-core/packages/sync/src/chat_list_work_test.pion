@@ -50,10 +50,11 @@ test "a slow refresh of chat lists says its parts and counts, and nothing a chat
   let made = core.rows_memo.rows_made
   let filed = match core.arc_folder_rows([pa_station(0), pa_station(1), pa_station(2)]) { Ok(rows) => rows.length(); Err(e) => panic(e.to_string()) }
   gp_must(made > 0 && filed > 0, "rows made and filed")
+  let band = fn(n : Int) -> String { base_codec::json_stringify(chat_count_band(n)) }
   for want in [
-    "\"stillfail.chats.why\":\"event\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + made.to_string() + ",",
-    "\"stillfail.n.chats.records\":" + core.rows_memo.json_reads.to_string() + ",", "\"stillfail.n.chats.kept\":0",
-    "\"stillfail.n.chats.filed\":" + filed.to_string(), "\"stillfail.n.chats.window\":", "\"stillfail.n.chats.sql\":",
+    "\"stillfail.chats.why\":\"event\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + band(made),
+    "\"stillfail.n.chats.records\":" + band(core.rows_memo.json_reads), "\"stillfail.n.chats.kept\":\"0-20\"",
+    "\"stillfail.n.chats.filed\":" + band(filed), "\"stillfail.n.chats.window\":\"", "\"stillfail.n.chats.reused\":\"", "\"stillfail.n.chats.sql\":",
     "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":1", "\"stillfail.ms.chats.read\":1", "\"stillfail.ms.chats.build\":1",
     "\"stillfail.ms.chats.group\":1",
   ] { gp_must(said.contains(want), want + " in " + said) }
@@ -79,4 +80,11 @@ test "a device that reports nothing times no chat list" {
   core.stop_client_reporting()
   let work = core.start_chat_list_work()
   gp_must(work.is_none() && read(work) == plain, "no work is begun and no clock is read for it")
+}
+
+test "a number of chats is told by its band" {
+  for want in [(0, "0-20"), (20, "0-20"), (21, "21-100"), (100, "21-100"), (101, "101-500"), (500, "101-500"), (501, "500+")] {
+    let said = base_codec::json_stringify(chat_count_band(want.0))
+    gp_must(said == "\"" + want.1 + "\"", want.0.to_string() + " said " + said)
+  }
 }

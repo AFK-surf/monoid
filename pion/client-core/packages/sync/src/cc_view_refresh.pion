@@ -271,14 +271,21 @@ pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatLi
   }
 }
 
-/// What a refresh of lists says besides its times: its parts (ms; `chats.sql` is within the others) and its counts.
+/// A number of chats or their rows as it is told: in the bands a hang's summary says a workspace's chats in, never the
+/// number itself.
+fn chat_count_band(n : Int) -> base_codec::Json {
+  base_codec::json_str(if n <= 20 { "0-20" } else if n <= 100 { "21-100" } else if n <= 500 { "101-500" } else { "500+" })
+}
+
+/// What a refresh of lists says besides its times: its parts (ms; `chats.sql` is within the others) and its counts
+/// (of chats and rows, their bands).
 fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(String, Int64)], Array[(String, base_codec::Json)]) {
   let from = match w.from { Some(f) => f; None => return ([], []) }
   let asked = sql::statements(self.db.shell)
   let memo = self.rows_memo
   let laps = from.laps
   // (counters begun anew meanwhile, the account's rows let go of, say nothing rather than less than none)
-  let grew = fn(now : Int, was : Int) -> base_codec::Json { base_codec::json_int(if now > was { now - was } else { 0 }) }
+  let grew = fn(now : Int, was : Int) -> base_codec::Json { chat_count_band(if now > was { now - was } else { 0 }) }
   let ms = fn(us : Int64) -> Int64 { (us + 500L) / 1000L }
   (
     [
@@ -291,10 +298,10 @@ fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(St
       ("n.chats.makes", base_codec::json_int(w.makes)),
       ("n.chats.made", grew(memo.rows_made, from.made)),
       ("n.chats.reused", grew(memo.rows_reused, from.reused)),
-      ("n.chats.kept", base_codec::json_int(laps.kept)),
+      ("n.chats.kept", chat_count_band(laps.kept)),
       ("n.chats.records", grew(memo.json_reads, from.read)),
-      ("n.chats.window", base_codec::json_int(w.window)),
-      ("n.chats.filed", base_codec::json_int(w.filed)),
+      ("n.chats.window", chat_count_band(w.window)),
+      ("n.chats.filed", chat_count_band(w.filed)),
     ],
   )
 }
