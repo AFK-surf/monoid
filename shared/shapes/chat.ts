@@ -424,7 +424,6 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["moving", opt("ChatMoving"), { doc: "It is going to another station of the workspace now (its station's overview `move.chats`): the composer\nshut, saying so in its place, till it is there (the page follows it) or stayed. Absent otherwise, and from a station\nbefore it." }],
     ["moveFailed", opt("ChatMoveFailed"), { doc: "Its latest move to another station failed or was refused (its station's overview `move.failed`): shown as a\ndismissible card at the bottom of the chat until dismissed locally or retried. Absent while moving or otherwise." }],
     ["switchStation", opt("ChatSwitchStation"), { doc: "A single-station native chat stuck on local account unavailability with at least one other online station in the workspace: offers one-click switch + unlock auto-handoff. Absent when unlocked, omitted by older stations, moving, offline, archived, or dismissed." }],
-    ["refillsAt", opt("i64"), { client: opt("I54"), doc: "When the quota its one agent is stuck on is given again (ms since epoch), as its station last read it: its own account's, or, left to the station, the first of those it may go on on. Absent when not stuck on a quota, or when no time is known." }],
     ["cacheCold", opt("ChatCacheCold"), { doc: "Its agent at rest has a large context whose prompt cache is over: the line over the composer that says what\ngoing on would cost and offers a fresh context instead. Absent otherwise, and from a core before it." }],
     ["archivable", opt("bool"), { doc: "Nothing is left in it (as its row's `settled`), and it is not archived: offer to archive it with one tap\n(`chat.archive`). Absent otherwise." }],
     ["xshare", opt("ChatShare"), { doc: "Its sharing with the viewer's other workspaces; absent while it has no chat or agent, or\nthe viewer is in no other workspace." }],
@@ -444,6 +443,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["pinFolderAt", opt("i64"), { client: opt("I54") }],
     ["folders", opt("bool"), { doc: "This chat’s station supports personal pin folders." }],
     ["openedSummary", opt("OpenedSummary"), { doc: "When requested, counts and the leading active sub-chat mark. Read the list through chatSubchats." }],
+    // (last: the room a page is shaped in ends at its last field there)
+    ["refillsAt", opt("i64"), { client: opt("I54"), doc: "When the quota its one agent is stuck on is given again (ms since epoch), as its station last read it: its own account's, or, left to the station, the first of those it may go on on. Absent when not stuck on a quota, or when no time is known." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
