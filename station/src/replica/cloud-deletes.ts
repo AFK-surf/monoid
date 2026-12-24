@@ -12,6 +12,11 @@ export function compactStatus(view: BackupView, manage: boolean): BackupView {
   return manage && view.s3.length > 0 ? { ...view, canCompact: true } : view;
 }
 
+/// The view as an owner or admin may use it: `compactStatus`, and whether they change the S3 targets.
+export function backupStatus(view: BackupView, compact: boolean, canEditS3: boolean): BackupView {
+  return { ...compactStatus(view, compact), canEditS3 };
+}
+
 // Take both limits in the same SQLite statement. Deletions after the click
 // cannot extend this wait. A second click can raise the limits during a run.
 export function compactRequests(fibers: Pick<Fibers, "spawn">, store: Store, now: () => number,

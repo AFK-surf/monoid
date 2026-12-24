@@ -199,13 +199,13 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
       let changed = 0;
       const route = routes({ config: new ConfigFile(dir), cloud, changed: () => changed++ }).find((r) => String(r.pattern).includes("cloud-origin"))!;
       assert.equal((await route.handle(req("member", { origin: MONOID_ORIGIN }), [])).status, 403);
-      assert.equal((await route.handle(req("admin", { origin: MONOID_ORIGIN }, false), [])).status, 403);
-      assert.equal((await route.handle(req("owner", { origin: MONOID_ORIGIN }, false), [])).status, 403);
+      assert.equal((await route.handle(req("member", { origin: MONOID_ORIGIN }, false), [])).status, 403);
       for (const bad of ["{not-json", {}, { origin: "https://evil.example" }, { origin: "https://app.still.fail" }]) {
         assert.equal((await route.handle(req("owner", bad), [])).status, 400);
       }
       assert.equal(changed, 0);
-      const ok = await route.handle(req("admin", { origin: MONOID_ORIGIN }), []);
+      // (an admin of a joined workspace manages the station as the home one's does)
+      const ok = await route.handle(req("admin", { origin: MONOID_ORIGIN }, false), []);
       assert.equal(ok.status, 200);
       assert.deepEqual(JSON.parse(ok.body.toString()), { origin: MONOID_ORIGIN });
       assert.equal(changed, 1);

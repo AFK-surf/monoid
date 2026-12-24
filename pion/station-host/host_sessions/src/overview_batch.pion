@@ -342,14 +342,15 @@ fn batch_catalog_index(models : base_codec::Json, batch : Option[OverviewBatch])
   }
 }
 
-// The copies depend on the workspace and on whether the viewer manages it, never on who they are.
-fn batch_copies(w : World, data : String, copies : host_upkeep::CopiesHandle, ws : String, manages : Bool, batch : Option[OverviewBatch]) -> base_codec::Json {
-  let key = (if manages { "manager\u{0}" } else { "member\u{0}" }) + ws
+// The copies depend on the workspace, on whether the viewer manages it and on whether it is the station's home one
+// (the station's own view has no viewer, so says it is not), never on who they are.
+fn batch_copies(w : World, data : String, copies : host_upkeep::CopiesHandle, ws : String, manages : Bool, home : Bool, batch : Option[OverviewBatch]) -> base_codec::Json {
+  let key = (if manages { "manager\u{0}" } else { "member\u{0}" }) + (if home { "home\u{0}" } else { "joined\u{0}" }) + ws
   match batch {
     Some(b) => match b.copies.get(key) { Some(c) => return c; None => () }
     None => ()
   }
-  let c = copies.overview_json(w, data, ws, manages)
+  let c = copies.overview_json(w, data, ws, manages, home=home)
   match batch { Some(b) => b.copies.set(key, c); None => () }
   c
 }
