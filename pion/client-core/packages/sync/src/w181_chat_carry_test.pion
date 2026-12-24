@@ -115,8 +115,9 @@ test "w181 unread undo keeps unrelated Arc entries" {
     gp_must(c.chats_windows.arc_folders.length() == 29 - n && c.chats_windows.arc_tops.length() > 0, "only touched folders")
     c.rows_memo.reset_counters()
     let value = w181_read(c)
+    // (of the two put back, the one in the folder folded is listed by its columns, as the folder's 100 rows are)
     gp_must(value == initial && value != cleared, "unread restored")
-    gp_must(c.rows_memo.json_reads == 2 * n && c.rows_memo.rows_reused == 151 - 2 * n, "reads " + c.rows_memo.json_reads.to_string() + " reuse " + c.rows_memo.rows_reused.to_string() + " n " + n.to_string())
+    gp_must(c.rows_memo.json_reads == n && c.rows_memo.rows_reused == 51 - n, "reads " + c.rows_memo.json_reads.to_string() + " reuse " + c.rows_memo.rows_reused.to_string() + " n " + n.to_string())
     w181_cold(c, value)
     s.dispose()
   }

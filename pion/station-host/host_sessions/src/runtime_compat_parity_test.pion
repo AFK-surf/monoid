@@ -310,7 +310,8 @@ test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast fo
   db.close()
 }
 
-test "parity(runtime-compat): POST /changed/sessions digest refresh filters order by client runtimes" {
+test "parity(runtime-compat): POST /changed/sessions digest refresh filters order by client runtimes" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(read_indexes(db).is_ok(), "read_indexes")

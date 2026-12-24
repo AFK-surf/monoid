@@ -31,6 +31,10 @@ fn sched_refused(status : Int, errors : base_codec::Json) -> host_http::Reply {
 
 fn sched_member(v : host_mesh::Viewer) -> Bool { v.workspace != "" && v.sub != "" }
 
+// Who may change their workspace's scheduling policy and config.json's `scheduling`: an owner or admin of any workspace
+// the station is in (`v.workspace`), its home or one it joined, never the machine's own entrance.
+fn sched_manager(v : host_mesh::Viewer) -> Bool { sched_member(v) && v.manages() }
+
 fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
   let a = settings_ask(ask)
   match (ask.method,path) {
@@ -39,7 +43,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
     ("PUT","/scheduling/policy") => {
       let (r,changed) = sched_policy_put(self.db,self.events,a)
       if changed {
-        match sched_policy_read(self.db,a.viewer.workspace) { Ok(p) => self.sched_stands(a.viewer.workspace,p); Err(_) => () }
+        match sched_policy_read(self.db,a.viewer.workspace) { Ok(p) => self.sched_stands(a.viewer.workspace,p,by_person=true); Err(_) => () }
         self.sched_sync(Some(a.viewer.workspace))
       }
       SettingsAnswered(r)
@@ -86,7 +90,7 @@ fn Remoting::sched_policy_route(self : Remoting, w : World, owner : TurnOwner, a
 // `stillfail-sched replay` reads a log: NDJSON (`application/x-ndjson`), one line each, for its owners and admins
 // alone, as they change the policy: what others asked is no member's to read.
 fn sched_replay_samples(db : sql_db::Db, ask : host_mesh::MemberAsk, shadow : SchedShadow) -> SettingsRouted {
-  if !sched_member(ask.viewer) || !ask.viewer.manages() { return SettingsAnswered(said(403,"only workspace owners and admins read the scheduler's replay samples")) }
+  if !sched_manager(ask.viewer) { return SettingsAnswered(said(403,"only workspace owners and admins read the scheduler's replay samples")) }
   match sched_policy_read(db,ask.viewer.workspace) {
     Ok(p) => { ask.answer(200,"application/x-ndjson",shadow.replay_lines(ask.viewer.workspace,p.mark(),p.policy())); SettingsLater }
     Err(e) => SettingsAnswered(said(500,e))
@@ -98,7 +102,7 @@ fn sched_replay_samples(db : sql_db::Db, ask : host_mesh::MemberAsk, shadow : Sc
 // the hash is checked too where given). Whether it changed what is kept (the workspace's stations then told).
 fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> (host_http::Reply,Bool) {
   let v = ask.viewer
-  if !sched_member(v) || !v.manages() { return (said(403,"only workspace owners and admins can change the scheduling policy"),false) }
+  if !sched_manager(v) { return (said(403,"only workspace owners and admins can change the scheduling policy"),false) }
   if ask.body.to_bytes().length() > SCHED_POLICY_BODY_MOST { return (said(413,"request too large"),false) }
   let body = match body_of(ask,false) { Some(Obj(f)) => base_codec::json_obj(f); _ => return (said(400,"expected {policy, expectedEpoch?}"),false) }
   let expected = match base_codec::json_get(body,"expectedEpoch") {
@@ -148,20 +152,16 @@ fn sched_station_changed(owner : TurnOwner) -> Unit {
   match owner.borrow.share { Some(share) => share.config_changed(); None => () }
 }
 
-// Who may change config.json's `scheduling` (member_copies.pion `manages_backup`): the home workspace's managers.
-fn sched_station_editor(v : host_mesh::Viewer) -> Bool { sched_member(v) && v.home && v.manages() }
-
 fn sched_station_get(data : String, viewer : host_mesh::Viewer) -> host_http::Reply {
   if !sched_member(viewer) { return said(403,"the scheduler belongs to a workspace") }
   let cfg = match config_strict(data) { Some(c) => c; None => return said(500,"cannot read the station configuration") }
-  sched_reply(200,[("ok",base_codec::json_bool(true)),("scheduling",host_upkeep::station_scheduling_of(cfg)),("canEdit",base_codec::json_bool(sched_station_editor(viewer)))])
+  sched_reply(200,[("ok",base_codec::json_bool(true)),("scheduling",host_upkeep::station_scheduling_of(cfg)),("canEdit",base_codec::json_bool(sched_manager(viewer)))])
 }
 
-// `{scheduling}` from an owner or admin of the home workspace: config.json's `scheduling` (null: none) changed by `update` (host_upkeep's
+// `{scheduling}` from an owner or admin: config.json's `scheduling` (null: none) changed by `update` (host_upkeep's
 // `update_config`), said at once to the workspace's stations and the hub through the host description, `changed` told.
 fn sched_station_put(update : ((Array[(String,base_codec::Json)]) -> Result[Bool,String]) -> Result[Unit,String], plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk, changed : () -> Unit) -> host_http::Reply {
-  // (config.json is the station's, whichever workspaces it serves: its home workspace's managers change it alone)
-  if !sched_station_editor(ask.viewer) { return said(403,"only the owners and admins of this station's home workspace can change how it is scheduled") }
+  if !sched_manager(ask.viewer) { return said(403,"only the owners and admins of this station's workspaces can change how it is scheduled") }
   if ask.body.to_bytes().length() > SCHED_STATION_BODY_MOST { return said(413,"request too large") }
   let given = match body_of(ask,false) {
     Some(Obj(f)) => match base_codec::json_obj_get(f,"scheduling") { Some(s) => s; None => return said(400,"expected {scheduling}") }

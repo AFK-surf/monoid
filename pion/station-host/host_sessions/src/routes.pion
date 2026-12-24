@@ -125,7 +125,9 @@ pub enum Request {
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
+  // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
+  PersonChangedOverview
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
@@ -149,6 +151,8 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // As `Notice`, one of the station's own words by its key (`station.notice.…`, none of its places filled): (key, turn, word).
+  CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).

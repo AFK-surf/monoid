@@ -140,7 +140,7 @@ class CargoCacheTest(unittest.TestCase):
         self.assertEqual(files(), before)
 
     def test_shell_targets_and_the_client_profile(self):
-        for part, profile in [("shell-station", "release"), ("shell", "release-client"), *((p, "release") for p in APPLE_PARTS), *((p, "release") for p in MAC_EXTRA_PARTS)]:
+        for part, profile in [("shell-station", "release-client"), ("shell", "release-client"), *((p, "release-client") for p in APPLE_PARTS), *((p, "release-client" if p.startswith("shell-") else "release") for p in MAC_EXTRA_PARTS)]:
             with self.subTest(part=part):
                 root = self.base / "native" / part
                 deps = root / f"aarch64-linux-android/{profile}/deps"
@@ -412,34 +412,6 @@ class CargoCacheTest(unittest.TestCase):
                     self.assertIn('[ "$left" -ge 25 ]', body)
                     self.assertIn("steps.build.outcome == 'failure'", body)
                     self.assertNotIn("id: native-mac-cargo", body)
-
-        for filename, job in [("pipeline.yml", "natives-mac-shell-station"),
-                              ("main-natives-linux.yml", "publish-mac-shell-station")]:
-            with self.subTest(job=job):
-                body = workflow_job(filename, job)
-                self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/shell-apple-station\n          key: " + station_key), 2)
-                self.assertNotIn("shell-apple-darwin-arm64", body)
-                self.assertIn(
-                    "restore-keys: |\n            "
-                    + station_prefix
-                    + "\n            "
-                    + older(station_prefix)
-                    + "\n            native-mac-cargo-v1-shell-apple-station-",
-                    body,
-                )
-                self.assertIn('STILLFAIL_CARGO_REPORT: "1"', body)
-                self.assertIn("JOB_END - 45", body)
-                pos = 0
-                for token in ['RUST_TOOLCHAIN="$(rustc --version', "key: " + station_key,
-                              "cargo_cache.py unpack shell-apple-station",
-                              "cargo_mtime.py restore shell-apple-station",
-                              "node scripts/native.ts ensure",
-                              "cargo_mtime.py record shell-apple-station",
-                              "cargo_cache.py shell-apple-station",
-                              "cargo_cache.py pack shell-apple-station",
-                              "key: " + station_key,
-                              "key: native-mac-cargo-v1-shell-apple-station-${{ github.run_id }}-${{ github.run_attempt }}"]:
-                    pos = body.index(token, pos) + len(token)
 
         reader = workflow_job("pipeline.yml", "natives-mac-reader")
         self.assertIn("needs: plan", reader)
@@ -940,23 +912,16 @@ class NativeCargoCachePlanTest(unittest.TestCase):
             kv_c, stderr_c = run_for("push", "client/Cargo.lock")
             self.assertIn("slots=['shell', 'warm_mac']", stderr_c)
             self.assertEqual(kv_c["run_warm_mac"], "true")
-            mac_client = json.loads(kv_c["warm_mac_matrix"])["include"]
-            self.assertEqual(
-                [(e["part"], e["target"], e["cache_part"]) for e in mac_client],
-                [
-                    ("shell-apple", "darwin-arm64", "shell-apple-darwin-arm64"),
-                    ("shell-apple", "ios-arm64", "shell-apple-ios-arm64"),
-                    ("shell-apple", "ios-sim-arm64", "shell-apple-ios-sim-arm64"),
-                    ("shell-apple-station", "darwin-arm64", "shell-apple-station"),
-                ],
-            )
+            # The prebuild workflow alone builds the static shells: only Android's is warmed.
+            self.assertEqual([(e["part"], e["target"]) for e in json.loads(kv_c["warm_matrix"])["include"]], [("shell", "android-arm64")])
+            self.assertEqual(json.loads(kv_c["warm_mac_matrix"])["include"], [])
 
-            # Ensure schedule keeps all 13 Linux entries, launcher-windows, and all 6 macOS entries enabled.
+            # Ensure schedule keeps all 9 Linux entries, launcher-windows, and both macOS entries enabled.
             kv_s, _ = run_for("schedule")
             self.assertEqual(kv_s["run_launcher_windows"], "true")
             self.assertEqual(kv_s["run_warm_mac"], "true")
-            self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 13)
-            self.assertEqual(len(json.loads(kv_s["warm_mac_matrix"])["include"]), 6)
+            self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 9)
+            self.assertEqual(len(json.loads(kv_s["warm_mac_matrix"])["include"]), 2)
 
 
 if __name__ == "__main__":

@@ -298,6 +298,7 @@ fn peek_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
     Some((_, p)) => return Some(p.turn)
     None => ()
   }
+  if let Some(turn) = owner.failover.codex_updates.turn_of(key) { return Some(turn) }
   for pid in owner.failover.auth_recheck_waiters.keys() {
     for wt in owner.failover.auth_recheck_waiters[pid] {
       if wt.key == key {
@@ -1121,7 +1122,7 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
     }
     match resume_turn(w,s,e,db,owner,srow,key,thread,station_drivers::RESUME_AFTER_RESTART) { Ok(_) => n = n + 1; Err(_) => () }
   }
-  if keys.length() > 0 && owner.box.try_send(Request::PublishOverview) { wake() }
+  if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   n
 }
 
@@ -1131,6 +1132,6 @@ fn dismiss_interrupted(w : World, db : sql_db::Db, owner : TurnOwner, body : Str
   for key in keys { let _ = owner.interrupted.remove(key) }
   // (let be for good: a restart after does not offer it again, `seed_cut_off_kept`)
   let_cut_off_be(db,keys,clock_now_ms(w))
-  if keys.length() > 0 && owner.box.try_send(Request::PublishOverview) { wake() }
+  if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   keys.length()
 }

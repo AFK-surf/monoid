@@ -120,6 +120,14 @@ fn s3_close_local_ledger_queue(db : sql_db::Db, limit : Int = 1) -> Array[statio
   live_ok(catalog_sql(station_store::cloud_delete_queue_list(db, limit=limit, ready_only=true)))
 }
 
+// The archive with its target out of reach.
+fn s3_close_offline(rig : CaRig) -> CloudArchive {
+  CloudArchive::new(CloudArchiveConfig::{
+    ..rig.cloud(include_transcripts=false).cfg,
+    send: fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] { Err("offline") },
+  })
+}
+
 fn s3_close_ledger_case(order : String, finish : String) -> Unit {
   let rig = CaRig::new()
   rig.now_ref[0] = 1700000000000L
@@ -234,7 +242,7 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
     }, fn(why) { panic(why) }, stamps=stamp)
     after_export = result.is_some()
     if finish == "retry" {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db, limit=1)) == 0, "a failed attempt was recorded before shutdown checks the queue")
     }
     if finish == "empty" {
@@ -295,12 +303,12 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
     }
     if finish == "failed" || (finish == "batch-failed" && waited == 2) ||
     (finish == "failed-sibling" && waited == 1) {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db, limit=1)) == 0, "failure persists without committing")
       return wake.try_recv()
     }
     if finish == "other-first" {
-      let offline = rig.cloud(include_transcripts=false, is_stopping=fn() -> Bool { true })
+      let offline = s3_close_offline(rig)
       debug_assert(live_ok(offline.drain_delete_queue(db,limit=1)) == 0, "leave the unrelated queue head deferred")
       debug_assert(wake.try_recv() is Err(_), "unrelated physical target completion does not wake close")
     }

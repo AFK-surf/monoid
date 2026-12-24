@@ -23,6 +23,10 @@ test "room_to_move shares what is left over the sessions already there" {
   if room_to_move(move_room_week(92, now + week), 1, now) { panic("room_to_move(move_room_week(92, now + week), 1, now) should be false") }
   if !room_to_move(move_room_week(90, now + week), 1, now) { panic("room_to_move(move_room_week(90, now + week), 1, now) should be true") }
   if !room_to_move(move_room_week(70, now + week), 2, now) { panic("room_to_move(move_room_week(70, now + week), 2, now) should be true") }
+  // (much left has room however many run there; a move for concurrency alone still counts them)
+  if !room_to_move(move_room_week(59, now + week), 10, now) { panic("41% left has room") }
+  if room_to_move(move_room_week(80, now + week), 10, now) { panic("20% left among eleven has none") }
+  if room_for_cap_move(move_room_week(59, now + week), 10, now) { panic("a cap move counts the sessions") }
   // (a window past its refill is empty; an allowance not read says nothing against it)
   if !room_to_move(move_room_week(99, now - 1L), 2, now) { panic("room_to_move(move_room_week(99, now - 1L), 2, now)") }
   if !room_to_move(None, 3, now) { panic("room_to_move(None, 3, now)") }

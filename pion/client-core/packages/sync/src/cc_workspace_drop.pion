@@ -288,6 +288,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.rows_memo = views::RowsMemo::new()
+  self.archive_shown = ArchiveShown::new()
   self.clear_dirty_rows()
   self.downloads_drop_workspace(stations)
   self.plugin_modules_drop_workspace(ws)

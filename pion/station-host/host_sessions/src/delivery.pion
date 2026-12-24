@@ -495,82 +495,16 @@ fn letter_from_peer_local(w : World, data : String, home : String, req : host_me
   }
 }
 
-fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", plane : Option[host_mesh::PlaneInbox] = None, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
-  match letter_from_peer_local(w, data, home, req, only_thread=only_thread, share_as=share_as, has_plane=plane.is_some(), box~) {
+fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", box : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
+  match letter_from_peer_local(w, data, home, req, only_thread=only_thread, share_as=share_as, box~) {
     Answered(res) => res
     AnsweredRejected(e) => Err(e)
     AnsweredCommitted(res, _) => res
-    Forward(dest_station, forward_ws, fwd) => {
-      match plane {
-        Some(p) => match p.ask(Some(forward_ws), dest_station, fwd, None) { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-        None => Err("no session on this station (it may have been deleted)")
-      }
-    }
+    Forward(_, _, _) => Err("no session on this station (it may have been deleted)")
   }
 }
 
-// Fixed bounded worker pool exclusively for remote stale-link handover `session.message` forwards.
-// Local final deliveries run directly on `MoveHandle`'s peer loop without touching this pool, so even
-// when both stations' forward pools are 100% saturated in mutual A <-> B forwarding, local final
-// deliveries on both sides complete immediately with zero deadlock.
-struct PeerForwardPool {
-  queue : Channel[(host_mesh::PeerRequest, String, String, String)]
-  queued : AtomicInt
-  capacity : Int
-}
-
-fn PeerForwardPool::start(
-  s : Scope,
-  plane : host_mesh::PlaneInbox,
-  workers : Int = 4,
-  capacity : Int = 32,
-) -> PeerForwardPool {
-  let queue : Channel[(host_mesh::PeerRequest, String, String, String)] = Channel::new(capacity)
-  let queued = AtomicInt::new(0)
-  let pool = PeerForwardPool::{ queue: queue, queued: queued, capacity: capacity }
-  for _ in 0..<workers {
-    spawn(s, fn() -> Unit { host_mesh::owner_thread("move_peer_forward", fn() -> Unit {
-      while true {
-        match queue.recv() {
-          None => break
-          Some((req, dest_station, forward_ws, fwd_raw)) => {
-            let _ = queued.fetch_add(-1)
-            if req.is_cancelled() { continue }
-            let hold = host_runtime::UpdateHold::acquire()
-            match base_codec::json_parse(fwd_raw) {
-              Ok(fwd) => match plane.ask(Some(forward_ws), dest_station, fwd, None) {
-                Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans.json(), None)))
-                // (any other failure counts: one too large to send on would fail for good)
-                Err(e) => if e == host_mesh::PEER_TRANSPORT_BUSY { req.no_room(e) } else { req.answer(Err(e)) }
-              }
-              Err(e) => req.answer(Err(e))
-            }
-            hold.release()
-          }
-        }
-      }
-    }) })
-  }
-  pool
-}
-
-fn PeerForwardPool::submit(self : PeerForwardPool, req : host_mesh::PeerRequest, dest_station : String, forward_ws : String, fwd : base_codec::Json) -> Unit {
-  if self.queued.fetch_add(1) >= self.capacity {
-    let _ = self.queued.fetch_add(-1)
-    req.no_room("station is busy; retry shortly")
-    return
-  }
-  if !self.queue.send((req, dest_station, forward_ws, base_codec::json_stringify(fwd))) {
-    let _ = self.queued.fetch_add(-1)
-    req.no_room("station stopping")
-  }
-}
-
-fn PeerForwardPool::close(self : PeerForwardPool) -> Unit {
-  self.queue.close()
-}
-
-fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : host_mesh::PeerRequest, box : host_runtime::Mailbox[Request], fwd_pool : PeerForwardPool) -> Unit {
+fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : host_mesh::PeerRequest, box : host_runtime::Mailbox[Request], plane : host_mesh::PlaneInbox, forwards : PeerForwards) -> Unit {
   match letter_from_peer_local(w, data, home, req, has_plane=true, box=Some(box)) {
     Answered(Ok(v)) => {
       req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
@@ -583,7 +517,7 @@ fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : ho
       if !dup && box.send(Request::Moved("")) { wake() }
     }
     AnsweredCommitted(Err(e), _) => req.answer(Err(e))
-    Forward(dest_station, forward_ws, fwd) => fwd_pool.submit(req, dest_station, forward_ws, fwd)
+    Forward(dest_station, forward_ws, fwd) => forwards.letter(plane, req, dest_station, forward_ws, fwd)
   }
 }
 

@@ -66,8 +66,8 @@ fn dscp_of(d : String) -> Result[Int, String] {
 
 // The station's `iroh.bind`, its options in the very shape Node gives them (front.ts `FrontEndpoint.bind`): a field
 // left at its default is left out (`dht` but `false`, `relayOnly`, an empty `bindAddr`). The launcher's front takes
-// the endpoint it keeps for this one by those options (front/mesh.pion `identity_of`: the key, `discovery`, `dht`,
-// `bindAddr`, `relayOnly`, `dscp`, `backupKeepAliveMs`, `backupIdleMs`); bound with a word of them otherwise, it bound
+// the endpoint it keeps for this one by those options (front/mesh.pion `identity_of`: the key, `discovery`,
+// `bindAddr`, `relayOnly`, `dscp`, `backupKeepAliveMs`, `backupIdleMs`; the rest, `dht` too, it changes in place); bound with a word of them otherwise, it bound
 // the station a new endpoint at each handover between the engines, every device's connection cut, and the station off
 // the mesh while the new one bound.
 pub fn station_bind(seed : Bytes, relays : Array[String], env : BindEnv, congestion : String, relay_token : String, backup_slow : Bool = true, dht : Bool = true) -> mesh_door::ShellEnvelope {

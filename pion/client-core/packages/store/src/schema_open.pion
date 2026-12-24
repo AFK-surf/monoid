@@ -69,7 +69,7 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
-"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
 CHAT_COUNTS_REMAKE +
 "') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
 "UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
@@ -498,6 +498,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.indexes_later.set("thread_member_thread", true)
     }
   }
+  db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
   match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

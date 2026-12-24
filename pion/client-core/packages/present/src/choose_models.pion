@@ -429,7 +429,7 @@ fn profile_lines(profiles : Array[base_codec::Json], runtime : String, m : Optio
   for i in 0..<profiles.length() {
     let p = profiles[i]
     let model = match m { Some(x) => Some(x); None => cj_string(p, "model") }
-    let quota = quota_for(cj_at(p, "quota"), model)
+    let quota = quota_for(profile_quota(p), model)
     out.push(profile_line(p, quota, ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang))
   }
   out
@@ -967,12 +967,12 @@ pub fn overage_credits(quota : base_codec::Json) -> Bool {
 }
 
 /// `spentUntil`: when an allowance with a window used up can be run on again; `None` when nothing is used up or
-/// credits cover it (`CH_FOREVER` where no one knows when).
-fn spent_until(quota : base_codec::Json) -> Option[Double] {
+/// credits cover it (`CH_FOREVER` where no one knows when). A window whose time to refill has come (`now`) holds nothing.
+fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
   if cj_string(quota, "state") != Some("ok") || overage_credits(quota) {
     return None
   }
-  let wins = cj_arr(quota, "windows")
+  let wins = cj_arr(quota_known(quota, now), "windows")
   let mut any = false
   let mut max = 0.0
   for i in 0..<wins.length() {
@@ -1104,14 +1104,14 @@ pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : bas
   for i in 0..<options.length() {
     let o = options[i]
     let mut local = false
-    let mut lent : Option[String] = None
+    let mut lent : Option[base_codec::Json] = None
     let accts = cj_fields(cj_at(o, "accounts"))
     for a in 0..<accts.length() {
       let list = cj_arr_of(accts[a].1)
       for b in 0..<list.length() {
         let share = cj_at(by_id.get(cj_string(list[b], "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
         if cj_string(share, "role") != Some("user") { local = true; break }
-        if lent.is_none() { lent = Some(cj_string(share, "host").unwrap_or("")) }
+        if lent.is_none() { lent = Some(share) }
       }
       if local { break }
     }
@@ -1126,8 +1126,7 @@ pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : bas
       }
     }
     used_stations = true
-    let host = lent.unwrap_or("")
-    let mark = station_mark_of(map.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+    let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map)
     let name = cj_string(mark, "name").unwrap_or("")
     let fs = cj_fields(o).copy()
     let patch : Array[(String, base_codec::Json)] = [

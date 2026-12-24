@@ -231,6 +231,7 @@ fn ClientCore::recover_station_link(
   }
   self.drain_confirmed_chats_rerun(station, target_ws, sync, events)
   self.recover_station_reads(station, sync, events, lists=true)
+  self.station_reached_again(station)
 }
 
 /// What a station's stream owes once its permissions stand (`station_confirm_pending` false): its marks, shared list,

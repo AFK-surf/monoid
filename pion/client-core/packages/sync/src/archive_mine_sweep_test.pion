@@ -1,0 +1,261 @@
+// How many times the `archive` page is made: once a cause that moved what it shows, never for one that did not, on a
+// workspace showing each viewer their own chats alone. A sweep of a station's archive makes it once a page that brought
+// something and never for pages as kept, its note of being read shown where the page says one.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+/// The makings of `archive` pages counted from here on.
+fn asw_count(core : ClientCore) -> Array[Int] {
+  let made = [0]
+  core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if topic.name == "archive" { made[0] += 1 }
+    core.evaluate_view_topic(id, topic)
+  })
+  made
+}
+
+fn asw_said(xs : Array[Int]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push(x.to_string()) }
+  out.join(",")
+}
+
+/// Whether a page says a station of it is being read.
+fn asw_reading(page : base_codec::Json) -> Bool {
+  match base_codec::json_get(page, "wait") { Some(w) => base_codec::json_get(w, "reading") is Some(base_codec::Json::Bool(true)); None => false }
+}
+
+/// A page of a station's archive: its own chats `from` till `to` (as `amr_core` puts them), titled `T<n>` and `extra`.
+fn asw_page(from : Int, to : Int, extra : String) -> String {
+  let rows : Array[String] = []
+  for n in from..<to {
+    let c = "a" + n.to_string()
+    rows.push("{\"id\":\"" + c + "\",\"session\":\"" + c + "\",\"thread\":" + (1000 + n).to_string() + ",\"title\":\"T" + n.to_string() + extra + "\",\"project\":\"p" + (n % 5).to_string() +
+      "\",\"tags\":[\"t" + (n % 3).to_string() + "\"],\"mine\":" + (n % 2 == 0).to_string() + ",\"archived\":{\"at\":" + (1700000000000L - n.to_int64() * 1000L).to_string() + ",\"by\":\"auto\"}}")
+  }
+  let next = if to < AMR_ARCHIVED { "\"" + (1700000000000L - to.to_int64() * 1000L).to_string() + ":p" + to.to_string() + "\"" } else { "null" }
+  "{\"rows\":[" + rows.join(",") + "],\"next\":" + next + "}"
+}
+
+/// A sweep of station 0's archive a hundred a page, `extra` said of each row: the makings after each page.
+fn asw_sweep(core : ClientCore, rt : effect::Runtime, st : ChStation, made : Array[Int], extra : (Int) -> String) -> Array[Int] {
+  let out : Array[Int] = []
+  // (one being read already is read on, not begun again)
+  let mut asked = false
+  for i in 0..<st.asked.length() { if !st.answered[i] && st.asked[i].1.starts_with("/chats?archived=1") { asked = true } }
+  if !asked { core.archive_changed(amr_station(0)) }
+  amr_settle(core, rt)
+  out.push(made[0])
+  let mut from = 0
+  while from < AMR_ARCHIVED {
+    made[0] = 0
+    let mut at = -1
+    for i in 0..<st.asked.length() { if !st.answered[i] && st.asked[i].1.starts_with("/chats?archived=1") { at = i } }
+    amr_must(at >= 0, "the page from " + from.to_string() + " asked")
+    st.answer("GET", st.asked[at].1, 200, asw_page(from, from + 100, extra(from)))
+    amr_settle(core, rt)
+    out.push(made[0])
+    from += 100
+  }
+  out
+}
+
+test "archive of one's own: a whole sweep makes the page once a page that brought something, never for one as kept" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-sweep", true)
+  let st = ChStation::new()
+  core.attach_station_transport(amr_station(0), st.transport(), workspace=AMR_WS)
+  let made = asw_count(core)
+  // (as the station says its rows, so the next reads bring nothing)
+  let _ = asw_sweep(core, rt, st, made, fn(_) { "" })
+  made[0] = 0
+  let mut same : Array[Int] = []
+  let asked = amr_asked(shell, fn() { same = asw_sweep(core, rt, st, made, fn(_) { "" }) })
+  amr_must(same == [0, 0, 0, 0, 0, 0], "read again as kept: " + asw_said(same))
+  amr_must(asked.projects + asked.tags + asked.rows == 0, "nothing counted: " + asked.text())
+  made[0] = 0
+  let moved = asw_sweep(core, rt, st, made, fn(from) { if from == 100 || from == 400 { " again" } else { "" } })
+  amr_must(moved == [0, 0, 1, 0, 0, 1], "two of its pages brought something: " + asw_said(moved))
+}
+
+test "archive of every chat: an older row read anew is shown on the page that holds it, the page above it left as made" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-all-older", false)
+  let st = ChStation::new()
+  core.attach_station_transport(amr_station(0), st.transport(), workspace=AMR_WS)
+  // (a project's page, down to rows far below the newest fifty the page beside it shows)
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"project\":\"p1\",\"limit\":300}}")
+  let made = [0]
+  let whose : Array[String] = []
+  core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    let v = core.evaluate_view_topic(id, topic)
+    if topic.name == "archive" {
+      made[0] += 1
+      let reading = match v { Some(protocol::CoreEvent::Value(_, j, _)) => asw_reading(j); _ => panic("no page") }
+      whose.push(id.to_string() + (if reading { " being read" } else { " read" }))
+    }
+    v
+  })
+  let _ = asw_sweep(core, rt, st, made, fn(_) { "" })
+  amr_must(amr_told(core, 2L).contains("T101") && !amr_told(core, 1L).contains("T101"), "the row on the one page alone")
+  whose.clear()
+  let moved = asw_sweep(core, rt, st, made, fn(from) { if from == 100 { " again" } else { "" } })
+  // (a filtered page says a station is being read: made as the row comes, then as the sweep ends)
+  amr_must(whose.join(",") == "2 being read,2 read" && moved == [0, 0, 1, 0, 0, 1], "the page of the row alone: " + whose.join(",") + "; " + asw_said(moved))
+  amr_must(amr_told(core, 2L).contains("T101 again"), "the row as read: " + amr_told(core, 2L).slice(0, 400))
+}
+
+/// The makings of the page as one archived row comes, its cause told whole each time.
+fn asw_told(name : String, mine_only : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, name, mine_only)
+  let made = asw_count(core)
+  let told : Array[Int] = []
+  for i in 0..<5 {
+    made[0] = 0
+    amr_event(core, "chat-shared", "{\"id\":\"new\",\"session\":\"new\",\"thread\":9000,\"title\":\"New " + i.to_string() + "\",\"project\":\"p1\",\"mine\":true,\"archived\":{\"at\":1700000001000,\"by\":\"auto\"}}")
+    amr_settle(core, rt)
+    told.push(made[0])
+  }
+  amr_must(told == [1, 1, 1, 1, 1], "an archived row told: " + asw_said(told))
+}
+
+test "archive of one's own: an archived row told makes the page once" {
+  asw_told("archive-mine-told", true)
+}
+
+/// The makings of the page as a chat is taken out of the archive here, its row off it at once.
+fn asw_taken_out(name : String, mine_only : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, name, mine_only)
+  let made = asw_count(core)
+  let _ = core.handle_wire("{\"id\":52,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + amr_station(0) + "\",\"session\":\"a1\",\"thread\":1001,\"archived\":false}}")
+  amr_must(made[0] == 1, "made at once: " + made[0].to_string())
+  amr_settle(core, rt)
+  amr_must(made[0] == 1, "and not again: " + made[0].to_string())
+}
+
+test "archive of one's own: a chat taken out of it here makes the page once" {
+  asw_taken_out("archive-mine-out", true)
+}
+
+test "archive of every chat: a chat taken out of it here makes the page once" {
+  asw_taken_out("archive-all-out", false)
+}
+
+test "archive of one's own: chats taken out of it here leave its page as full as before" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-going", true)
+  for i in 0..<8 {
+    amr_event(core, "chat-shared", "{\"id\":\"n" + i.to_string() + "\",\"session\":\"n" + i.to_string() + "\",\"thread\":" + (9000 + i).to_string() + ",\"title\":\"New " + i.to_string() + "\",\"mine\":true,\"archived\":{\"at\":" + (1700000001000L + i.to_int64()).to_string() + ",\"by\":\"auto\"}}")
+  }
+  let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"limit\":2}}")
+  amr_settle(core, rt)
+  let shows = fn(titles : Array[String]) -> Bool {
+    let v = match core.router.active_sub_value(5L) { Some(v) => base_codec::json_stringify(v); None => "" }
+    for t in titles { if !v.contains("\"" + t + "\"") { return false } }
+    true
+  }
+  amr_must(shows(["New 7", "New 6"]), "the newest two")
+  for i in 4..<8 {
+    let _ = core.handle_wire("{\"id\":" + (50 + i).to_string() + ",\"call\":\"chat.archive\",\"params\":{\"station\":\"" + amr_station(0) + "\",\"session\":\"n" + i.to_string() + "\",\"thread\":" + (9000 + i).to_string() + ",\"archived\":false}}")
+  }
+  amr_settle(core, rt)
+  amr_must(shows(["New 3", "New 2"]), "the next two in their place")
+}
+
+/// A tag written with no row of `chat` written beside it (as a table made again writes them) is counted.
+fn asw_tag_alone(name : String, mine_only : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, name, mine_only)
+  let before = amr_shown(core, 1)
+  amr_run(core, "UPDATE chat_tag SET tag = 't-alone' WHERE station = ? AND archived = 1", [base_codec::json_str(amr_station(0))])
+  core.archive_look()
+  amr_settle(core, rt)
+  let after = amr_shown(core, 1)
+  amr_must(!before.contains("t-alone") && after.contains("t-alone"), "the tag it was given: " + after)
+}
+
+test "archive of one's own: a tag written alone is counted" {
+  asw_tag_alone("archive-mine-tag-alone", true)
+}
+
+test "archive of every chat: a tag written alone is counted" {
+  asw_tag_alone("archive-all-tag-alone", false)
+}
+
+test "archive of every chat: an archived row told makes the page once" {
+  asw_told("archive-all-told", false)
+}
+
+test "archive of one's own: another account's core holds nothing of the archive of the one before" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-account", true)
+  amr_must(core.archive_shown.kept.rows_held() > 0, "the first account's archive held")
+  // (no page of it shown, which made again would let go of it)
+  ss_unsub(core, 1)
+  seed_empty_account(shell, "archive-mine-next")
+  let next = match store::open_account_db(shell.sh, "archive-mine-next") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("archive of one's own: open: " + e.message)
+  }
+  amr_must(core.switch_account_db(next, "u-lin") is Ok(_), "the next account is mounted")
+  amr_must(core.archive_shown.kept.rows_held() == 0, "nothing of it held after: " + core.archive_shown.kept.rows_held().to_string())
+}
+
+test "archive of one's own: a workspace dropped and a core stopped hold nothing of the archive" {
+  let rt = effect::Runtime::new()
+  let (dropped, _) = amr_core(rt, "archive-mine-dropped", true)
+  amr_must(dropped.archive_shown.kept.rows_held() > 0, "its archive held")
+  dropped.purge_workspace_memory(AMR_WS, [amr_station(0)])
+  amr_must(dropped.archive_shown.kept.rows_held() == 0, "nothing of it held once dropped: " + dropped.archive_shown.kept.rows_held().to_string())
+  let rt = effect::Runtime::new()
+  let (stopped, _) = amr_core(rt, "archive-mine-stopped", true)
+  amr_must(stopped.archive_shown.kept.rows_held() > 0, "its archive held")
+  stopped.stop()
+  amr_must(stopped.archive_shown.kept.rows_held() == 0, "nothing of it held once stopped: " + stopped.archive_shown.kept.rows_held().to_string())
+}
+
+test "archive of one's own: a searched page says its station is being read, then that it was" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-reading", true)
+  let st = ChStation::new()
+  core.attach_station_transport(amr_station(0), st.transport(), workspace=AMR_WS)
+  let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"project\":\"p1\"}}")
+  amr_settle(core, rt)
+  let reading = fn(id : Int64) -> Bool {
+    match core.router.active_sub_value(id) { Some(v) => asw_reading(v); None => false }
+  }
+  let made = asw_count(core)
+  let _ = asw_sweep(core, rt, st, made, fn(_) { "" })
+  amr_must(!reading(5L), "read whole")
+  core.archive_changed(amr_station(0))
+  amr_settle(core, rt)
+  amr_must(reading(5L) && !reading(1L), "said on the page looked through alone")
+}
+
+/// Whether page 1 is made again once by `act`, looked at after as whatever may have moved it looks.
+fn asw_looked(core : ClientCore, rt : effect::Runtime, made : Array[Int], act : () -> Unit) -> Bool {
+  made[0] = 0
+  act()
+  core.archive_look()
+  amr_settle(core, rt)
+  made[0] == 1
+}
+
+test "archive of one's own: whether a station's archive was read, and may be, is of what the page shows" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-may", true)
+  let made = asw_count(core)
+  amr_must(!asw_looked(core, rt, made, fn() { () }), "nothing moved")
+  amr_must(asw_looked(core, rt, made, fn() { core.archives_unconfirmed.set(amr_station(1), AMR_WS) }), "one not confirmed")
+  let total = "\"total\":" + ((AMR_STATIONS - 1) * AMR_ARCHIVED / 2).to_string()
+  amr_must(amr_told(core, 1L).contains(total), "its chats left out: " + amr_told(core, 1L).slice(0, 300))
+  amr_must(asw_looked(core, rt, made, fn() { core.archives_unconfirmed.remove(amr_station(1)) }), "confirmed again")
+  amr_must(asw_looked(core, rt, made, fn() { amr_run(core, "DELETE FROM list WHERE station = ? AND list = 'archived'", [base_codec::json_str(amr_station(2))]) }), "one not read whole")
+  amr_must(amr_told(core, 1L).contains(total), "its chats left out: " + amr_told(core, 1L).slice(0, 300))
+}

@@ -1354,6 +1354,11 @@ pub fn fixture_page(mode : String) -> String {
       let backup = field(Some(copies), "backup").unwrap_or(obj([]))
       fx.copies = Some(set_field(copies, "backup", set_field(backup, "canCompact", codec::Json::True)))
     }
+    // (a joined workspace's admin: all but the R2 / S3 targets is theirs to change, on every station)
+    "settings-backup-joined" | "settings-backup-station-joined" => {
+      fx.copies = Some(fixture_copies_targets_kept(fixture_copies_config()))
+      fx.mba_online = m == "settings-backup-joined"
+    }
     "settings-backup-restore-s3" => fx.copies = Some(fixture_copies_restore_s3())
     "settings-station-copies-config" | "settings-station-copies-s3-form" => {
       fx.copies = Some(fixture_copies_config())
@@ -2041,13 +2046,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
-    "settings-backup" => "backup"
+    "settings-backup" | "settings-backup-joined" => "backup"
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
@@ -3250,7 +3255,9 @@ fn fx_station(address : String) -> codec::Json {
       // (an account moved here from Willow: fixture_profile_move.pion)
       obj(({ let o : Array[(String, codec::Json)] = [("connects", codec::Json::Array([])), ("profiles", codec::Json::Array(profile_move_fixture_maple())), ("logins", codec::Json::Array([])), ("sharing", codec::Json::True), ("shareAllowAuto", codec::Json::True), ("machineLogins", codec::Json::Array([]))]; if fx.copies is Some(_) { o.push(("copies", fixture_copies_maple())) }; o }))
     } else if up && fx.copies is Some(_) {
-      obj([("copies", fixture_copies_maple())])
+      let maple = fixture_copies_maple()
+      let kept = field(field(fx.copies, "backup"), "canEditS3") == Some(codec::Json::False)
+      obj([("copies", if kept { fixture_copies_targets_kept(maple) } else { maple })])
     } else if fx_station_console_tiers.v && (id == "st2" || id == "st3") {
       let o : Array[(String, codec::Json)] = [("consoleManaged", codec::Json::True)]
       if id == "st3" { o.push(("profileMode", str("console_only"))) }
@@ -6590,6 +6597,12 @@ fn fixture_copies_row(alone~ : Bool) -> codec::Json {
 fn fixture_copies_config() -> codec::Json {
   obj([("line", str("已备份到 Cedar、Elm 和 Cloudflare R2（1 分钟前）")), ("level", str("ok")), // (Cedar on LAN, Elm over relay)
     ("keepers", codec::Json::Array([obj([("station", str("st2")), ("name", str("Cedar")), ("tier", str("full")), ("path", str("lan")), ("line", str("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新")), ("level", str("ok"))]), obj([("station", str("st5")), ("name", str("Elm")), ("tier", str("chat")), ("path", str("relay")), ("line", str("中继保底轻量聊天备份，1 分钟前已备份到最新")), ("level", str("ok"))])])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str("manual")), ("stations", codec::Json::Array([str("st2"), str("st5")])), ("acceptOthers", codec::Json::True), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备")), ("peers", codec::Json::Array([obj([("station", str("st5")), ("name", str("Elm")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st2")), ("name", str("Cedar")), ("acceptOthers", codec::Json::True), ("online", codec::Json::True)]), obj([("station", str("st3")), ("name", str("Aspen")), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)]), obj([("station", str("st4")), ("name", str("Birch")), ("acceptOthers", codec::Json::True), ("online", codec::Json::False)])])), ("s3", codec::Json::Array([obj([("id", str("r2-1")), ("name", str("Cloudflare R2")), ("endpoint", str("https://acct.r2.cloudflarestorage.com")), ("region", str("auto")), ("bucket", str("stillfail-backups")), ("prefix", str("stillfail-backup")), ("forcePathStyle", codec::Json::True), ("accessKeyMask", str("AKIA****1234")), ("keyFingerprint", str("ab12cd34")), ("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::True), ("to", codec::Json::Number(7.0, Option::None)), ("at", codec::Json::Number(480000.0, Option::None)), ("error", codec::Json::Null), ("reason", codec::Json::Null), ("statusLine", str("已同步 · 2 分钟前")), ("level", str("ok"))])]))]))])
+}
+
+///|
+/// A station's copies as a joined workspace's admin is given them: its R2 / S3 targets are the home workspace's.
+fn fixture_copies_targets_kept(copies : codec::Json) -> codec::Json {
+  set_field(copies, "backup", set_field(field(Some(copies), "backup").unwrap_or(obj([])), "canEditS3", codec::Json::False))
 }
 
 ///|

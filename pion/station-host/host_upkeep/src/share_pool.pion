@@ -46,6 +46,19 @@ pub fn pool_is_cgroup_path(s : String) -> Bool {
   true
 }
 
+/// Validates a Unix domain socket path for `account_egress.launch_socket` (absolute path, fits `sun_path`, no `..`).
+pub fn pool_is_launch_socket(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 107 { return false }
+  if !s.starts_with("/") || s.contains("..") { return false }
+  for i in 1..<n {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 46 || c == 64 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
 pub fn pool_is_egress_host(s : String) -> Bool {
   let n = s.length()
   if n < 1 || n > 253 { return false }
@@ -477,6 +490,60 @@ pub fn pool_egress_cgroup_for(
   Ok(None)
 }
 
+/// Resolves the optional Linux `launch_socket` configured in `account_egress` for a profile, returning `(matched_key, socket_path)`.
+/// Returns `Ok(None)` while a temporary login egress override is active (or when no `launch_socket` is set),
+/// and `Err(...)` fail-closed if `pool.json` is unreadable/corrupted or `launch_socket` is invalid.
+pub fn pool_egress_launch_socket_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  now_ms~ : Int64 = -1L,
+) -> Result[Option[(String, String)], String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(None) }
+  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    if pool_login_egress_override_get(data, k, now).is_some() {
+      return Ok(None)
+    }
+  }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool = match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        let corrupt = jstr(obj, "corrupt_reason")
+        if corrupt != "" { return Err(corrupt) }
+        obj
+      }
+      _ => return Err("in-memory pool egress snapshot is invalid; refusing outbound request")
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => base_codec::json_obj(f)
+      Ok(_) => return Err("pool.json is invalid (expected JSON object); refusing outbound request")
+      Err(e) => return Err("pool.json is unreadable or corrupted: " + e)
+    }
+  }
+  let egress_map = jget(pool, "account_egress")
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        match base_codec::json_get(entry, "launch_socket") {
+          Some(Null) | None => ()
+          Some(Str(sock)) if pool_is_launch_socket(sock) => return Ok(Some((k, sock)))
+          Some(_) => return Err("account_egress." + k + ": invalid launch_socket")
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(None)
+}
+
 /// Resolves the optional IANA `timezone` configured in `account_egress` for a profile.
 /// Returns `None` while a temporary login egress override is active, or when unset/invalid/unreadable.
 pub fn pool_egress_timezone_for(
@@ -889,7 +956,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
         let (pid, raw) = kv
         if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
         match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
-        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "timezone"], "account_egress")?
+        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "launch_socket", "timezone"], "account_egress")?
         let efields : Array[(String, base_codec::Json)] = []
         let mut has_proxy = false
         match jget(raw, "proxy_url") {
@@ -917,6 +984,11 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
             has_cgroup = true
           }
           _ => return Err("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path")
+        }
+        match jget(raw, "launch_socket") {
+          Null => ()
+          Str(sock) if pool_is_launch_socket(sock) => efields.push(("launch_socket", base_codec::json_str(sock)))
+          _ => return Err("account_egress: launch_socket must be a valid absolute Unix socket path")
         }
         if !has_proxy && src_ip == "" {
           return Err("account_egress: entry must specify proxy_url or source_ip")
@@ -1543,7 +1615,7 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
         match base_codec::json_get(next_map, pid) {
           Some(Obj(_)) => {
             let n_val = jget(next_map, pid)
-            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && jstr(b_val, "timezone") == jstr(n_val, "timezone") && pool_egress_same_hosts(b_val, n_val) {
+            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && jstr(b_val, "launch_socket") == jstr(n_val, "launch_socket") && jstr(b_val, "timezone") == jstr(n_val, "timezone") && pool_egress_same_hosts(b_val, n_val) {
               both.push((pid, pool_clone(b_val)))
             }
           }
@@ -1690,7 +1762,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),

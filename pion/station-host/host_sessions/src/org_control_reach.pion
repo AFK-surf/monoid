@@ -43,9 +43,8 @@ fn org_control_send_files(
   let room = org_control_room(call)?
   for file in given {
     let path = match file { Str(s) if s != "" => s; _ => return Err("give files by path") }
-    out.push(send_peer_file(key, cw.workspace, call.session, room, path, fn(ask : Array[(String, base_codec::Json)], source : station_sys::ReadOnlyFile) -> host_mesh::PeerReply {
-      plane.ask_controlled_file(cw.workspace, pid, base_codec::json_obj(ask), source, timeout_ms=ORG_CONTROL_UPLOAD_MS, stop=call.stop)
-    })?)
+    let (put, ask) = open_peer_file(key, cw.workspace, call.session, room, path)?
+    out.push(put.taken(plane.ask_controlled_file(cw.workspace, pid, base_codec::json_obj(ask), put.file, timeout_ms=ORG_CONTROL_UPLOAD_MS, stop=call.stop).result)?)
   }
   Ok(out)
 }

@@ -6,6 +6,7 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "station_jobs"
+import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -190,6 +191,20 @@ fn suite_upkeep_patrol_low_disk(w : World) -> Unit {
   rig_assert(rig.sample(w, p) == 30000L, "next pressure sample in 30s")
   rig_assert(rig.field("lastFullRelieveAt") == Some(now + 32L * PT_MIN), "again once they passed")
   rig_assert(rig.count("jobs") == 0, "no round was due")
+  // Between the low and resume marks: a paused station is relieved on, one that is not is only soft.
+  rig.disk[0] = (22L * PT_GIB, 1000L * PT_GIB)
+  let (critical, soft) = (rig.count("critical"), rig.count("soft"))
+  rig.clock[0] = now + 70L * PT_MIN
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical && rig.count("soft") == soft + 1, "not paused: soft between the marks")
+  rig_assert(rig.field("lastFullRelieveAt") == Some(now + 32L * PT_MIN), "not paused: no full relief between the marks")
+  rig_assert(host_upkeep::write_disk_low_paused(rig.data, true) == Ok(true), "paused for low disk")
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical + 1, "paused: critical up to the resume mark")
+  rig_assert(rig.field("lastFullRelieveAt") == Some(now + 70L * PT_MIN), "paused: the full relief goes on")
+  rig.disk[0] = (station_ops::disk_low_resume(1000L * PT_GIB), 1000L * PT_GIB)
+  let _ = rig.sample(w, p)
+  rig_assert(rig.count("critical") == critical + 1, "at the resume mark the critical relief ends")
   rig.store.db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(rig.data)
 }

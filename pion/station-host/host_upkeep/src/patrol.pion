@@ -635,7 +635,7 @@ pub fn relieve_if_low(
   let tier = station_ops::disk_tier(free, total)
   let delay = station_ops::disk_every(tier)
   if tier is Ok { return delay }
-  let low = station_ops::disk_low(total)
+  let low = station_ops::disk_relief_mark(total, read_disk_low_paused(data))
   let now = (world.now)()
   let tier_str = match tier {
     Low => "low"

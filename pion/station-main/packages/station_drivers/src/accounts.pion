@@ -258,9 +258,16 @@ pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
 }
 
 /// Whether a session moved off its account has room on one whose allowance reads `quota`, `load` other sessions running
-/// there: what is left of its tightest window over them and it is at least MOVE_LEAST_LEFT_PERCENT. One with usable
-/// overage credits, or no window known (an API key, an allowance not read), has (`pool.ts` `roomToMove`).
+/// there: its tightest window is not crowded (CROWDED_PERCENT), or what is left of it over them and it is at least
+/// MOVE_LEAST_LEFT_PERCENT. One with usable overage credits, or no window known (an API key, an allowance not read), has
+/// (`pool.ts` `roomToMove`, which counts the sessions even where much is left: a chat whose own account is used up for a
+/// month must not stay on it because ten sessions run on one half free).
 pub fn room_to_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) -> Bool {
+  room_shared(quota, load, now_ms) || quota_used_max(quota, now_ms) < CROWDED_PERCENT
+}
+
+// Whether each session there and one more has MOVE_LEAST_LEFT_PERCENT left of the tightest window.
+fn room_shared(quota : Option[ProfileQuota], load : Int, now_ms : Int64) -> Bool {
   if quota_overage_credits(quota) || fresh_windows(quota, now_ms).length() == 0 { return true }
   let sharing = (if load > 0 { load } else { 0 }) + 1
   (100 - quota_used_max(quota, now_ms)).to_double() / sharing.to_double() >= MOVE_LEAST_LEFT_PERCENT.to_double()
@@ -269,7 +276,7 @@ pub fn room_to_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) ->
 // An optional move for concurrency alone must not push work to a crowded short
 // window or a subscription near exhaustion, even if it has overage credits.
 pub fn room_for_cap_move(quota : Option[ProfileQuota], load : Int, now_ms : Int64) -> Bool {
-  quota_has_headroom(quota, now_ms) && room_to_move(quota, load, now_ms) && !urgency(quota, now_ms).crowded
+  quota_has_headroom(quota, now_ms) && room_shared(quota, load, now_ms) && !urgency(quota, now_ms).crowded
 }
 
 pub fn urgency(quota : Option[ProfileQuota], now_ms : Int64) -> Urgency {

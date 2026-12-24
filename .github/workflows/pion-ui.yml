@@ -133,6 +133,9 @@ jobs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
+      # (only a planned push to main says these; anything but 'true' runs the tests)
+      ui_smoke_build_only: ${{ steps.plan.outputs.ui_smoke_build_only }}
+      ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
@@ -196,6 +199,8 @@ jobs:
           validate_plan() {
             local out="$1"
             local n10 n9 n8 uniq total
+            # (main's planner may add these two, each once: a repeated one stays and fails the count below)
+            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
@@ -2345,12 +2350,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages $BUILD_ONLY \
             --shard 1/1 \
             --chunk-size 16 --jobs 4 \
             --motion-fps 60,120 \
@@ -3057,12 +3064,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test (weighted LPT, 1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test $BUILD_ONLY \
             --shard 1/1 \
             --weights-file pion/app/scripts/pages-test-weights.json \
             --chunk-size 8 --jobs 4
@@ -3284,6 +3293,8 @@ jobs:
       # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
       # during sfapp's link phase without starving sfapp's critical path)
       - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_smoke_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3292,6 +3303,7 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
+            # (build only too: `--no-run` compiles c_sources outside the CAS, and this ends before sfapp has linked)
             nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
             echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
           ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
@@ -3299,7 +3311,7 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
-            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook $BUILD_ONLY \
               --shard 1/1 \
               --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
               --chunk-size 16 --jobs 1
@@ -3309,7 +3321,7 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
-            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp $BUILD_ONLY \
               --shard 1/1 \
               --weights-file pion/app/scripts/sfapp-smoke-weights.json \
               --include-name-substr "picture coming pill" \
@@ -3318,6 +3330,7 @@ jobs:
               --include-name-substr "whole window's picture in a window of its own has one" \
               --include-name-substr "opening an image preview in one workspace window" \
               --include-name-substr "a picture's window opened from a workspace's own window" \
+              --include-name-substr "changing one draft slot" \
               --include-name-substr "settings-home" \
               --include-name-substr "video's still over its picture" \
               --include-name-substr "video's ‹ and ›" \
@@ -3332,6 +3345,7 @@ jobs:
               --include-file notice_window_test.pion \
               --include-file window_chat_wbtest_test.pion \
               --include-file-substr menu_node_wbtest \
+              --include-file submenu_row_node_wbtest_test.pion \
               --include-file-substr daily_paths \
               --include-file-substr home_wbtest \
               --include-file-substr chat_bar_node_wbtest \
@@ -3894,13 +3908,18 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
+      # (build only, both shards would link the same two testbins: 2/2 alone does, and 1/2, with no new row, saves nothing.
+      # A prewarmed cold CAS is saved without that check, so 1/2 links then too)
       - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites_build_only != 'true' || matrix.shard == '2/2' || needs.pion-ui-cold-cas.result == 'success'
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp $BUILD_ONLY \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 --judge \
             --weights-file pion/app/scripts/ui-motion-weights.json \
@@ -4159,12 +4178,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test $BUILD_ONLY \
             --shard "1/1" \
             --fps 60,120 --judge \
             --weights-file pion/app/scripts/pages-motion-weights.json \
@@ -4416,6 +4437,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4424,7 +4447,7 @@ jobs:
           # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
           # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
           # real_size_test.pion sweeps at T=0 so all 4 workers stay saturated with zero cross-pass barrier.
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize $BUILD_ONLY \
             --shard 1/1 \
             --weights-file pion/app/scripts/realsize-weights.json \
             --chunk-size 1 --jobs 4 \
@@ -4481,7 +4504,10 @@ jobs:
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
       - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+        # (nothing is saved after it: build only, there is nothing for it to do)
+        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh 2/2'
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4938,10 +4964,12 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run replay tests (1,2,3,4/4) with motion at 60 and 120 fps (1/2)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
-          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2 $BUILD_ONLY
 
       - name: Check CAS save budget
         id: save-budget

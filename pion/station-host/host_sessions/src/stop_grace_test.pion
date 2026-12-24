@@ -41,7 +41,8 @@ test "a stop waits for its group: answered at once where it is gone, as its end 
   db.close()
 }
 
-test "two job managers of one process share no event id, so a child one left is no end of the other's" (_w : World) {
+test "two job managers of one process share no event id, so a child one left is no end of the other's" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-events")
   let make = fn() -> station_jobs::JobManager {
     station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})

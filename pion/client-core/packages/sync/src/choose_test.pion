@@ -1002,6 +1002,114 @@ test "instant save restores the original chat model and runtime after an acknowl
   }
 }
 
+test "picks of a chat go to its station one at a time, the newest alone of those waiting, whole; one let go of leaves what was asked" {
+  for taken in [true, false] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    ch_session(core)
+    let of = "\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\""
+    let path = "/sessions/s-1/settings"
+    let shown = fn(id : Int) { ch_text(ch_pick(core, id, ch_st("st1"), "session:s-1"), ["draft", "model"]) }
+    ch_start(core, 1, "pick.save", "{" + of + ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+    let _ = rt.run_ready()
+    ch_start(core, 2, "pick.save", "{" + of + ",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+    ch_start(core, 3, "pick.save", "{" + of + ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\"}")
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 1, "one on its way")
+    ch_must(ch_text(ch_later(core, 2), ["ok", "saved"]) == "false", "the one between passed over")
+    // (another looked at and let go of: what was asked last is shown again)
+    let _ = ch_ok(core, 4, "pick.set", "{" + of + ",\"model\":\"claude-sonnet-5-5\"}")
+    ch_must(shown(5) == "claude-sonnet-5-5", "looked at")
+    let _ = ch_ok(core, 6, "pick.set", "{" + of + ",\"asked\":true}")
+    ch_must(shown(7) == "gpt-6-astra", "back to what was asked")
+    st.answer("POST", path, if taken { 200 } else { 500 }, if taken { "{}" } else { "{\"error\":\"down\"}" })
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 2, "the newest asked after it")
+    let body = st.body_of("POST", path)
+    ch_must(body.contains("\"model\":\"gpt-6-astra\"") && body.contains("\"runtime\":\"codex\"") && body.contains("\"effort\":\"high\""), "said whole, whatever became of the first: " + body)
+    st.answer("POST", path, 500, "{\"error\":\"down\"}")
+    let _ = rt.run_ready()
+    ch_must(ch_s(ch_later(core, 3), "error") != "absent" && shown(8) == "gpt-6-astra", "refused, it stays picked")
+    ch_must(core.choose.turns.keys().length() == 0 && core.choose.saving.keys().length() == 0, "nothing left waiting")
+  }
+}
+
+test "a pick waiting is refused, never sent, where the account or its workspace went meanwhile; what is asked since waits for nothing and is settled by its own answer" {
+  for workspace in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    ch_session(core)
+    let of = "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\",\"runtime\":\"claude\",\"model\":"
+    let path = "/sessions/s-1/settings"
+    let key = choose_pick_key(ch_st("st1"), "session:s-1")
+    ch_start(core, 1, "pick.save", of + "\"claude-sonnet-5-5\"}")
+    let _ = rt.run_ready()
+    ch_start(core, 2, "pick.save", of + "\"claude-opus-5-5\",\"effort\":\"high\"}")
+    if workspace {
+      // (taken from the account and given back)
+      core.choose.drop_workspace(CH_WS, [])
+      let _ = core.auth.bump_workspace(CH_WS)
+    } else {
+      core.account_epoch += 1L
+      core.choose.clear()
+    }
+    ch_start(core, 3, "pick.save", of + "\"claude-sonnet-5-5\"}")
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 2, "what is asked since sent at once")
+    st.answer("POST", path, 500, "{\"error\":\"down\"}")
+    let _ = rt.run_ready()
+    ch_must(core.choose.saving.get(key) == Some(1) && core.choose.saved_next.contains(key), "an answer from before settles nothing of it")
+    st.answer("POST", path, 200, "{}")
+    let _ = rt.run_ready()
+    ch_must(st.count("POST", path) == 2 && ch_text(ch_later(core, 2), ["error", "code"]) == "auth_stale", "never sent")
+    ch_must(core.choose.turns.keys().length() == 0 && core.choose.saving.keys().length() == 0 && core.choose.asked.keys().length() == 0, "nothing left waiting")
+  }
+}
+
+test "a pick waiting is refused, never sent, where its chat began to go to another station meanwhile" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_session(core)
+  let at = "{\"station\":\"" + ch_st("st1") + "\","
+  let of = at + "\"of\":\"session:s-1\",\"runtime\":\"claude\",\"model\":"
+  let path = "/sessions/s-1/settings"
+  ch_start(core, 1, "pick.save", of + "\"claude-sonnet-5-5\"}")
+  let _ = rt.run_ready()
+  ch_start(core, 2, "pick.save", of + "\"claude-opus-5-5\",\"effort\":\"high\"}")
+  ch_start(core, 3, "move.start", at + "\"to\":\"st2\",\"module\":\"chats\",\"item\":\"s-1\"}")
+  let _ = rt.run_ready()
+  st.answer("POST", "/move", 202, "{\"started\":true}")
+  let _ = rt.run_ready()
+  st.answer("POST", path, 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st.count("POST", path) == 1 && ch_text(ch_later(core, 2), ["error", "code"]) == "chat_moving", "never sent")
+  ch_must(core.choose.turns.keys().length() == 0 && core.choose.saving.keys().length() == 0, "nothing left waiting")
+}
+
+test "a borrowing let go of over a pick on its way is not taken as it is answered" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_session(core)
+  let st2 = ChStation::new()
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let of = "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:s-1\""
+  ch_start(core, 1, "pick.save", of + ",\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 2, "pick.set", of + ",\"otherStations\":true,\"model\":\"gemini-4-neon\"}")
+  ch_start(core, 3, "pick.borrow", of + "}")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 4, "pick.set", of + ",\"asked\":true}")
+  st2.answer("POST", "/profiles/g1/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 3), ["ok", "borrowed"]) == "false" && core.choose.lent_keys.length() == 0, "nothing borrowed for it")
+  ch_must(ch_text(ch_pick(core, 5, ch_st("st1"), "session:s-1"), ["draft", "model"]) == "claude-sonnet-5-5", "what was asked stands")
+}
+
 test "instant save uses its own Hub revision until the list catches up and refuses a newer external revision" {
   let overview = mm_overview(",\"autoChats\":{\"enabled\":true,\"canEdit\":true}").replace("\"claude-opus-5-5\"", "\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-4-5\"")
   for control in ["connect:bot", "connect-tier:bot:high"] {

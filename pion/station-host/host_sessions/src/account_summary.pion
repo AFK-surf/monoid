@@ -479,10 +479,12 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
 // to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
 // was said stands.
-fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Option[String] {
+fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Option[String] {
+  phase(PHASE_SUMMARY_CONFIG)
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
+  phase(PHASE_SUMMARY_ACCOUNTS)
   let (held,queued_total,_) = backlog_by_account(db,owner)
   let snap = ProfileStatusSnapshot::load(db)
   let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
@@ -490,6 +492,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let summaries : Array[(String,base_codec::Json)] = []
   let runtimes_by_ws : Array[(String,base_codec::Json)] = []
   let fair : Array[String] = []
+  phase(PHASE_SUMMARY_WORKSPACES)
   for ws in workspaces {
     let kept = match sched_route_kept(db,ws) { Ok(k) => k; Err(_) => return None }
     let policies = match kept { Some(k) => k.said; None => [] }
@@ -518,10 +521,10 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
 // (circuit_breaker.pion), or the sessions other stations run on a shared account
 // (or its host's cap, or whether its host can be reached) changed: the plane tells the workspaces' stations and the
 // hub only where the bytes changed.
-fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner) -> Unit {
+fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Unit {
   if owner.failover.circuits_turned(owner.wall_ms(w)) || owner.borrow.slots_changed() { ACCOUNT_SUMMARY_DUE.store(1) }
   if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
   ACCOUNT_SUMMARY_DUE.store(0)
   let plane = match self.plane { Some(p) => p; None => return }
-  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w),phase~) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
 }

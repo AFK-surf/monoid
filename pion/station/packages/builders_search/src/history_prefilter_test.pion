@@ -174,6 +174,12 @@ fn pf_warm_fixture_outcome(
       handle_cursor.set(id, cur + 1)
       cs[cur]
     },
+    fn(_hid : base_codec::Json) -> Option[HistFileStamp] {
+      match stamps_by_path.get(path) {
+        Some(seq) if seq.length() > 0 => seq[0]
+        _ => None
+      }
+    },
     fn(hid : base_codec::Json) -> Option[Bool] {
       let id = match hid {
         base_codec::Json::Num(n, _) => n.to_int()
@@ -372,6 +378,7 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
       mt_cursor[0] = c + 1
       if c == 0 { Ok(Some(body)) } else { Ok(None) }
     },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(mt0) },
     fn(_hid : base_codec::Json) -> Option[Bool] {
       mt_events.push("eof_kind")
       Some(false)
@@ -430,6 +437,7 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
       err_cursor[0] = c + 1
       if c == 0 { Ok(Some(body)) } else { Err("EIO") }
     },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st_err_v) },
     fn(_hid : base_codec::Json) -> Option[Bool] {
       err_eof_checked[0] = err_eof_checked[0] + 1
       Some(false)
@@ -446,6 +454,7 @@ test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-c
     fn(_p : String) -> Option[HistFileStamp] { Some(st_err_v) },
     fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Err("EACCES") },
     fn(_hid : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st_err_v) },
     fn(_hid : base_codec::Json) -> Option[Bool] { Some(false) },
     fn(_hid : base_codec::Json) -> Unit { panic("must not close failed open") },
     fn() -> Int64 { clock[0] },
@@ -1009,6 +1018,7 @@ test "R1d stale entry plus failed warm never hides new text" {
     fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
     fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
     fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st1) },
     fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
     fn(_h : base_codec::Json) -> Unit { panic("closed invalid handle") },
     fn() -> Int64 { clock[0] },
@@ -1019,6 +1029,7 @@ test "R1d stale entry plus failed warm never hides new text" {
     fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
     fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
     fn(_h : base_codec::Json) -> Result[Option[String], String] { Err("EIO") },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st1) },
     fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
     fn(_h : base_codec::Json) -> Unit { () },
     fn() -> Int64 { clock[0] },
@@ -1029,6 +1040,7 @@ test "R1d stale entry plus failed warm never hides new text" {
     fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
     fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
     fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st1) },
     fn(_h : base_codec::Json) -> Option[Bool] { None },
     fn(_h : base_codec::Json) -> Unit { () },
     fn() -> Int64 { clock[0] },
@@ -1039,6 +1051,7 @@ test "R1d stale entry plus failed warm never hides new text" {
     fn(_p : String) -> Option[HistFileStamp] { Some(st1) },
     fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(Some(base_codec::json_int(1))) },
     fn(_h : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(st1) },
     fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
     fn(_h : base_codec::Json) -> Unit { () },
     fn() -> Int64 { clock[0] },
@@ -1062,8 +1075,7 @@ fn r1_text(v : Int) -> String {
   sb.to_string()
 }
 
-fn r1_driver(ver : AtomicInt, path : String) -> HistDriver {
-  let held = [""]
+fn r1_driver(ver : AtomicInt, path : String, held : Array[String]) -> HistDriver {
   let given = [false]
   let base = pf_make_driver([20000L], Map::new(), [(path, "claude")], Map::new(), [], [0], 0)
   HistDriver::{
@@ -1092,7 +1104,8 @@ test "R1e concurrent warm, search, append and clear: no false negative, atomic s
   scope(w, fn(s : Scope) -> Unit {
     for _ in 0..<2 {
       spawn(s, fn() -> Unit {
-        let d = r1_driver(ver, "/r1e/f")
+        let held = [""]
+        let d = r1_driver(ver, "/r1e/f", held)
         let sf = r1_stat(d)
         while stop.load() == 0 {
           let o = hist_prefilter_warm_file_with_outcome(
@@ -1100,6 +1113,7 @@ test "R1e concurrent warm, search, append and clear: no false negative, atomic s
             sf,
             d.text_open,
             d.text_next,
+            fn(_h : base_codec::Json) -> Option[HistFileStamp] { Some(pf_stamp(size=held[0].length().to_int64(), ino=5L)) },
             fn(_h : base_codec::Json) -> Option[Bool] { Some(false) },
             d.text_close,
             fn() -> Int64 { 20000L },
@@ -1112,7 +1126,8 @@ test "R1e concurrent warm, search, append and clear: no false negative, atomic s
     let ends : Channel[Int] = Channel::new(4)
     for _ in 0..<2 {
       spawn(s, fn() -> Unit {
-        let d = r1_driver(ver, "/r1e/f")
+        let held = [""]
+        let d = r1_driver(ver, "/r1e/f", held)
         let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
         for k in 0..<3000 {
           let v = ver.load()
@@ -1167,6 +1182,12 @@ test "R1f replacing the sole entry never publishes a transient zero" (w : World)
   io_eprintln(w, "R1F looks=" + looks.load().to_string() + " zeros=" + zeros.load().to_string())
   pf_expect(zeros.load() == 0 && looks.load() > 1000, "R1f transient zero")
   clear_history_prefilter_cache()
+}
+
+fn hist_prefilter_lookup_skip(path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Option[Bool] {
+    c.lookup_skip(path, stamp, matchers)
+  })
 }
 
 test "bounded warm queue deduplicates, preserves FIFO, drops silently at cap, and import copies bits" {

@@ -50,7 +50,7 @@ fn telegram_pairing_start(w : World, data : String, id : String, asker : Asker) 
   // (the connect was looked at before: it may be gone, moving or full by now)
   let c = tg_existing(asker, base_codec::json_obj(read_config_obj(w, data)), id)?
   tg_busy(w, data, id)?
-  if tg_connect_full(c) { return Err(refusal(400, asker.tr("station.telegram.tooManyUsers", []))) }
+  if tg_connect_full(c) { return Err(refusal_coded(400, asker.tr("station.telegram.tooManyUsers", []), "station.telegram.tooManyUsers")) }
   telegram_pairing_keep(data, id, asker, clock_now_ms(w))
 }
 
@@ -59,7 +59,7 @@ fn telegram_pairing_keep(data : String, id : String, asker : Asker, now : Int64)
   let c = match tg_config_of(data, id) { Some(c) => c; None => return Err(refusal(404, "unknown connect " + id)) }
   let code = match tg_new_code() { Ok(c) => c; Err(e) => return Err(refusal(500, e)) }
   let p = host_connects::TgPairing::{ connect: id, workspace: optional(workspace), code: code, by: by, by_name: by_name, expires_at: now + TG_PAIRING_MS }
-  if !host_connects::telegram_add_pairing(data, p, now) { return Err(refusal(503, asker.tr("station.telegram.pairingNotKept", []))) }
+  if !host_connects::telegram_add_pairing(data, p, now) { return Err(refusal_coded(503, asker.tr("station.telegram.pairingNotKept", []), "station.telegram.pairingNotKept")) }
   Ok(tg_pairing_shown(c.telegram_username, p))
 }
 

@@ -453,7 +453,7 @@ fn lock_this_code_node(parent : view::View, code : () -> String, in_card? : Bool
     box
     .words_runs(.By(fn() {
       [text::span(sf::t("web-pages.security.thisDeviceCodeLabel"), color=sf::theme().p.muted), text::span(code(), mono=true, bold=true, color=sf::theme().p.text)]
-    }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.pion@stillfail")
+    }), loc="src/sfpages/lock_wait_node.pion@stillfail").words_look(.By(fn() { ui::style_words(sf::meta.then(sf::full_words)) }), loc="src/sfpages/lock_wait_node.pion@stillfail")
     .words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/lock_wait_node.pion@stillfail")
@@ -645,7 +645,7 @@ pub fn lock_reset_copy_node(parent : view::View, in_card : Bool) -> Unit {
     sf::style_node(row, fn() { if in_card { lock_actions() } else { lock_actions_centred() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::S2_5.px())), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     row.box(fn(c) {
-      c.words_runs(.By(fn() { [text::span(settings::lock_reset_command(), mono=true, color=sf::theme().p.text)] }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+      c.words_runs(.By(fn() { [text::span(settings::lock_reset_command(), mono=true, color=sf::theme().p.text)] }), loc="src/sfpages/lock_wait_node.pion@stillfail").words_look(.By(fn() { ui::style_words(sf::meta.then(sf::full_words)) }), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     |> ignore
     sf::tap_text_node(row, fn() { sf::t("web-pages.security.resetCopy") }, fn() { sfbase::copy_out(settings::lock_reset_command(), said=sf::t("web-pages.security.resetCopied")) }, loc="src/sfpages/lock_wait_node.pion@stillfail")

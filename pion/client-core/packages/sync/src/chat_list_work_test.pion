@@ -113,7 +113,7 @@ test "a slow refresh of chat lists says its parts and counts, and nothing a chat
   gp_must(made > 0 && filed > 0, "rows made and filed")
   let band = fn(n : Int) -> String { base_codec::json_stringify(chat_count_band(n)) }
   for want in [
-    "\"stillfail.chats.why\":\"event\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + band(made),
+    "\"stillfail.chats.why\":\"event\"", "\"stillfail.chats.path\":\"narrow\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + band(made),
     "\"stillfail.n.chats.records\":" + band(core.rows_memo.json_reads), "\"stillfail.n.chats.kept\":\"0\"",
     "\"stillfail.n.chats.filed\":" + band(filed), "\"stillfail.n.chats.window\":\"", "\"stillfail.n.chats.reused\":\"", "\"stillfail.n.chats.sql\":",
     "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":1", "\"stillfail.ms.chats.read\":1", "\"stillfail.ms.chats.build\":1",

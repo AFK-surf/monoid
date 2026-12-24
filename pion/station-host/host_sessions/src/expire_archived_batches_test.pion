@@ -334,6 +334,38 @@ test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bou
   for r in fetched4 { sum4 += r }
   debug_assert(sum4 <= 64, "archive rows read <= 64, got " + sum4.to_string())
 
+  // Case 5: a station paused for low disk is relieved up to the mark that ends the pause, not only to the low mark.
+  let resume_mark = station_ops::disk_low_resume(big_total)
+  let emptied5 : Array[String] = []
+  let n5 = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] {
+      let n = emptied5.length()
+      Some((if n == 0 { low_mark - 1L } else if n < 3 { low_mark + n.to_int64() * gib } else { resume_mark }, big_total))
+    },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(k : String, _r : String, _w : String) -> Unit { emptied5.push(k) },
+    paused=fn() -> Bool { true },
+  )
+  debug_assert(n5 == 3 && emptied5[2] == "old-002", "paused relief goes on to the resume mark, emptied " + n5.to_string())
+  // A new sweep begun between the marks goes on while paused, and frees nothing on a station that is not.
+  let mut between = low_mark + gib
+  let n5b = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] { Some((between, big_total)) },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(_k : String, _r : String, _w : String) -> Unit { between = resume_mark },
+    paused=fn() -> Bool { true },
+  )
+  debug_assert(n5b == 1, "a paused station between the marks is relieved")
+  let n5c = relieve_archived_workspaces_with(
+    db, jobs, owner, data, 7.0,
+    fn() -> Option[(Int64, Int64)] { Some((low_mark + gib, big_total)) },
+    fn(_k : String, _r : String) -> Bool { true },
+    fn(_k : String, _r : String, _w : String) -> Unit { panic("a station that is not paused keeps its archives between the marks") },
+  )
+  debug_assert(n5c == 0, "not paused between the marks")
+
   db.close()
   eab_rm_rf(data)
 }
@@ -412,26 +444,28 @@ test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool 
 fn test_archive_page(
   scan : ArchiveSweep, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner,
   probe : () -> Option[(Int64, Int64)], holds : (String, String) -> Bool, empty : (String, String, String) -> Unit,
+  paused~ : () -> Bool = not_paused,
 ) -> ArchiveStep {
   scan.page(db, owner.stop, probe, fn(key : String, at : Int64, ws : String, low : Bool) -> Bool {
     visit_archive(db, owner.stop, owner.data, key, at, ws, low, probe, holds,
       fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] { lease_archive(db, jobs, owner, k, a, path, room) },
-      fn(k : String, room : String) -> Unit { owner.rooms.end(room); owner.rooms.end(k) }, empty, scan.age)
-  })
+      fn(k : String, room : String) -> Unit { owner.rooms.end(room); owner.rooms.end(k) }, empty, scan.age, paused=paused)
+  }, paused=paused)
 }
 
 // Drive successive worker turns with controlled disk samples.
 fn relieve_archived_workspaces_with(
   db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, data : String, days : Double,
   probe : () -> Option[(Int64, Int64)], holds : (String, String) -> Bool, empty : (String, String, String) -> Unit,
+  paused~ : () -> Bool = not_paused,
 ) -> Int {
   debug_assert(data == owner.data, "same station")
-  if !relieve_disk_is_low(probe) { return 0 }
+  if !relieve_disk_is_low(probe, paused=paused) { return 0 }
   let scan = ArchiveSweep::new(0L, (days * 86400000.0).to_int64())
   let mut count = 0
   for _ in 0..<140 {
     let outcome = test_archive_page(scan, db, jobs, owner, probe, holds,
-      fn(k : String, r : String, ws : String) -> Unit { count += 1; empty(k, r, ws) })
+      fn(k : String, r : String, ws : String) -> Unit { count += 1; empty(k, r, ws) }, paused=paused)
     if outcome is Done(_) { return count }
     debug_assert(outcome is More, "page made progress")
   }

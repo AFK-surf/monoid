@@ -343,6 +343,7 @@ fn ClientCore::opened_over_undo_unread(
     if restored.get(st) is Some(ids) { self.workspace_marks.changed(st, ids.keys()) }
   }
   if first < 0L || writes <= 0L || last - first != writes || opened_chat_gen(self.db) != last { return }
+  self.archive_rows_written("", first, last, touched=false)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, "", first, last, preserve_listed_sessions=true)
   self.rows_memo.advance_over_unread_stations(self.db, restored, first, last)
   self.carry_opened_texts("", true, first, last)

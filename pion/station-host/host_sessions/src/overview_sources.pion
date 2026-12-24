@@ -1,0 +1,59 @@
+import "base_codec"
+import "host_upkeep"
+
+// Who has the overview published and what that costs, said in one line for all of them, never one a publication: the
+// first ten minutes after the station started, then an hour at a time, by a publication (no timer: a quiet station says
+// nothing). A source is what the actor was on (`ActorWatch::source`), one of the fixed names a stall is said with.
+struct OverviewSources {
+  // Since when they are counted (-1: none yet), and whether a line was said.
+  mut since : Int64
+  mut said : Bool
+  by : Map[String, SourceCost]
+}
+
+struct SourceCost {
+  count : Int
+  total_ms : Int64
+  cpu_ms : Int64
+  longest_ms : Int64
+}
+
+let OVERVIEW_SOURCES_FIRST_MS : Int64 = 600000L
+let OVERVIEW_SOURCES_MS : Int64 = 3600000L
+
+fn OverviewSources::new() -> OverviewSources { OverviewSources::{ since: -1L, said: false, by: Map::new() } }
+
+// One published at `now` by `source`, which took `ms` and `cpu_ms` of processor time: what the line says once it is due.
+fn OverviewSources::told(self : OverviewSources, source : String, now : Int64, ms : Int64, cpu_ms : Int64) -> Option[Array[(String, base_codec::Json)]] {
+  if source == "" { return None }
+  if self.since < 0L { self.since = now }
+  let was = self.by.get(source).unwrap_or(SourceCost::{ count: 0, total_ms: 0L, cpu_ms: 0L, longest_ms: 0L })
+  self.by.set(source, SourceCost::{ count: was.count + 1, total_ms: was.total_ms + ms, cpu_ms: was.cpu_ms + cpu_ms, longest_ms: if ms > was.longest_ms { ms } else { was.longest_ms } })
+  if now - self.since < (if self.said { OVERVIEW_SOURCES_MS } else { OVERVIEW_SOURCES_FIRST_MS }) { return None }
+  // (the costliest first)
+  let names : Array[String] = []
+  for name in self.by.keys() {
+    let mut at = 0
+    while at < names.length() && self.by[names[at]].total_ms >= self.by[name].total_ms { at += 1 }
+    names.insert(at, name)
+  }
+  let lines : Array[String] = []
+  let mut count = 0
+  let mut total_ms = 0L
+  for name in names {
+    let c = self.by[name]
+    count += c.count
+    total_ms += c.total_ms
+    lines.push(name + " count=" + c.count.to_string() + " totalMs=" + c.total_ms.to_string() + " cpuMs=" + c.cpu_ms.to_string() + " longestMs=" + c.longest_ms.to_string())
+  }
+  let fields = [
+    ("minutes", base_codec::json_int64((now - self.since) / 60000L)),
+    ("publications", base_codec::json_int(count)),
+    ("totalMs", base_codec::json_int64(total_ms)),
+    ("sources", host_upkeep::names_json(lines)),
+  ]
+  self.by.clear()
+  self.since = now
+  self.said = true
+  Some(fields)
+}

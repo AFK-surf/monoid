@@ -1,9 +1,11 @@
 import "host_runtime"
 import "station_drivers"
+import "station_sys"
 
 // A profile's app-server can have a suffixed runner id and outlive every one of its turns.
 // Use the very id kept by start_codex, including while the server is idle between turns.
-test "steady: the orphan patrol keeps the shared Codex runner past RUNNER_LEFT_MS" {
+test "steady: the orphan patrol keeps the shared Codex runner past RUNNER_LEFT_MS" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner("/steady")
   let sp = StatusProcesses::new()
   let profile = "my-account"

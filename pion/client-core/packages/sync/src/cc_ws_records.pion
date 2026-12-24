@@ -430,25 +430,29 @@ fn ClientCore::ws_records_send_batch(
   }
   let at = next
   let st = stations[at]
-  let sent = self.station_send_k(st, "POST", "/ws-records/batch", batch, "ws-records-batch", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(st, "POST", "/ws-records/batch", batch, "ws-records-batch", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, said) if status >= 200 && status < 300 => {
         self.ws_records_take(ws, present::choose_station_id(st), base_codec::json_obj([("rows", base_codec::json_get(said, "rows").unwrap_or(base_codec::json_arr([])))]))
         settle()
         self.reply_later(protocol::CoreEvent::Ok(id, said, None))
       }
-      StationGot::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
+      StationReply::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
       (count > 200 && j_str(said, "code") == "station.refused.records.tooMany") => {
         match self.ws_records_send_batch(id, ws, stations, at + 1, skipped, batch, count, settle) {
           Some(ev) => self.reply_later(ev)
           None => ()
         }
       }
-      StationGot::Answered(status, said) => {
+      StationReply::Answered(status, said) => {
         settle()
         self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        settle()
+        self.reply_later(protocol::CoreEvent::Err(id, ce))
+      }
+      StationReply::NotAnswered(why) => {
         settle()
         self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station_offline", message: why }))
       }

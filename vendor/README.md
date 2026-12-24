@@ -74,6 +74,10 @@ the same.
   - src/guardian.rs, src/receiver.rs: receivers exit on `NoMoreSenders` so `RemoveInterface` actually stops the
     per-interface task and drops its UDP 5353 socket instead of leaking it; `guardian` holds the main v4/v6 receiver
     handles, ignores duplicate `AddInterface` requests, and keeps running when a dynamic interface receiver exits.
+- **iroh-mainline-address-lookup 0.5.0** (src/lib.rs; client/ only)
+  - The task that publishes holds the DHT, not the lookup, which holds that task: letting the lookup go ends both, and
+    the DHT's actor and UDP socket with them. Upstream's went on for as long as the process, publishing every hour.
+
 - **iroh-mdns-address-lookup 0.4.0** (src/lib.rs)
   - Multicast goes out on, and is received from, every local IPv4 interface (swarm-discovery's `add_interface_v4`),
     not only the default route's. A machine on two networks was only announced on the first.
