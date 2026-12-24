@@ -10,7 +10,7 @@ import "station_store"
 
 fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
   let raw = msg.trim().replace("```", "ʼʼʼ")
-  let whole = said_whole(raw)
+  let whole = if msg == CODEX_THREAD_LEFT { "station.context.empty" } else { said_whole(raw) }
   let why_key = if whole != "" {
     whole
   } else if station_common::ascii_lower(raw).contains("not enough messages") {
@@ -23,9 +23,9 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
       TurnFailKind::Denied => "station.failure.denied"
       TurnFailKind::RateLimit => "station.failure.rateLimit"
       TurnFailKind::Overloaded => "station.failure.overloaded"
-      TurnFailKind::Network => "station.failure.network"
+      TurnFailKind::Network | TurnFailKind::Silent => "station.failure.network"
       TurnFailKind::Context => "station.failure.context"
-      TurnFailKind::Exited => "station.failure.other"
+      TurnFailKind::Exited | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "station.failure.other"
       TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
       TurnFailKind::RuntimeMissing(_) => return failed_turn_notice_payload(msg, words=Some(words), kind=fail_kind)
       TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
@@ -109,7 +109,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(_) => ()
     Err(why) => {
       if owe {
-        e.owed.by.set(key, OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: unsaid, due_mono_ms: 0L, tries: 0 })
+        e.owed.by.set(key, OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: unsaid, opener: None, due_mono_ms: 0L, tries: 0 })
       }
       return Err(why)
     }

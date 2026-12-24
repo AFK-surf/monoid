@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_connects"
+import "host_upkeep"
+import "nodepath"
 
 // Where a post to a connect's thread goes as it is said (`chat.post` of the connect's surface, sessions/chat.ts): the
 // connect another station runs (remote_connects.pion), a plugin's driver, group, Comma, WeChat, Telegram, Slack or Feishu, each by
@@ -48,6 +50,24 @@ fn posted_remotely(got : Result[RemotePostOut, String]) -> ThreadPosted {
   match got {
     Ok(out) => ThreadPosted::{ res: Ok(out.ts), begun: out.begun, attachments: None, weixin_partial: None, open_thread_id: out.open_thread_id, message_position: out.message_position }
     Err(e) => ThreadPosted::{ res: Err(e), begun: None, attachments: None, weixin_partial: None, open_thread_id: "", message_position: "" }
+  }
+}
+
+// What a post with files becomes where the Slack app may not upload (no files:write), which refuses the files before any
+// word went, whichever station posts: the words with a link to the files in the chat. None where `got` is anything else;
+// Err where there is no link to give.
+fn slack_words_alone(w : World, job : ConnectPostJob, got : Result[String, String]) -> Option[Result[ConnectPostJob, String]] {
+  match got {
+    Err(e) if job.is_slack && job.files.length() > 0 && e.contains("missing_scope") => {
+      let cloud = cloud_json_for(Some(w), job.data).unwrap_or(base_codec::json_null())
+      let link = peer_chat_link(cloud, job.want_ws, job.session)
+      if link == "" { return Some(Err("files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead")) } // brand: told to the agent, as conversations.ts says it
+      let names : Array[String] = []
+      for f in job.files { names.push(nodepath::basename(peer_path_sep(), f)) }
+      let text = slack_with_files(host_upkeep::config_lang(w, job.data), job.text, names, link)
+      Some(Ok(ConnectPostJob::{ ..job, text, files: [].to_imm() }))
+    }
+    _ => None
   }
 }
 

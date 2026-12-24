@@ -1,5 +1,6 @@
 import "codec"
 import "settings"
+import "sfbase"
 
 test "station labels preserve other scheduling fields and clear the last field with null" {
   let labels = settings::obj([("pool", settings::str("edge-a"))])
@@ -16,6 +17,7 @@ test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing, gr
     Some(settings::obj([("profile", settings::obj([("labels", labels)]))]))
   }
   let put = fn(labels : codec::Json) { ProfileChange::Put(settings::obj([("labels", labels)])) }
+  let entries = fn(labels : codec::Json) { sfbase::str_entries_of(Some(settings::obj([("labels", labels)])), "labels") }
   let vip = settings::obj([("vip", settings::str("true"))])
   let region = settings::obj([("region", settings::str("us-east"))])
   let both = settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))])
@@ -43,9 +45,9 @@ test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing, gr
   if pb_parse_label_draft("env=a=b") != Some(("env", "a=b")) { panic("eq in val") }
   if pb_parse_label_draft("") != None || pb_parse_label_draft("=foo") != None || pb_parse_label_draft("team=") != None || pb_parse_label_draft(":foo") != None || pb_parse_label_draft("team:") != None { panic("invalid drafts") }
   // Diff formatting avoids leaking `true` and uses colon display
-  if pb_label_diff(Some(both), Some(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))]))) != "− region: us-east, + team: gamma" { panic("diff format") }
-  if pb_label_diff(None, Some(vip)) != "+ vip" { panic("bare add diff") }
-  if pb_label_diff(Some(vip), Some(codec::Json::Null)) != "− vip" { panic("bare rem diff") }
+  if pb_label_diff(entries(both), entries(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))]))) != "− region: us-east, + team: gamma" { panic("diff format") }
+  if pb_label_diff([].take_imm(), entries(vip)) != "+ vip" { panic("bare add diff") }
+  if pb_label_diff(entries(vip), entries(codec::Json::Null)) != "− vip" { panic("bare rem diff") }
   // Grouping separates standalone flags from key-value groups and keeps mixed keys grouped
   let item = fn(k : String, v : String) { LabelPickItem::{ id: pb_label_entry_id(k, v), k, v, text: label_text((k, v)), have: 0, total: 0, init: 0 } }
   let (st, gs) = pb_label_groups([item("team", "beta"), item("vip", "true"), item("team", "alpha"), item("tier", "true"), item("tier", "pro")], ["env"])
@@ -55,8 +57,8 @@ test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing, gr
 
 test "profiles_manage labels group missing keys, filter sections and compose inclusion with exclusion" {
   let profile = settings::obj([("name", settings::str("Lin")), ("labels", settings::obj([("team", settings::str("Alpha")), ("vip", settings::str("true"))]))])
-  let r = settings::obj([("title", settings::str("lin@example.com")), ("profile", profile)])
-  let other = settings::obj([("profile", settings::obj([]))])
+  let r = profile_row_of(settings::obj([("title", settings::str("lin@example.com")), ("profile", profile)]))
+  let other = no_profile_row
   if pm_values(r, "label/vip", [])[0].1 != "vip" || !pm_matches(r, "vip=true", [], []) { panic("flag labels") }
   if !pm_matches(r, "team: alpha", [], []) || !pm_matches(r, "team:alpha", [], []) || !pm_matches(r, "team=alpha", [], []) { panic("search sep") }
   let (f_st, f_gs) = pm_label_sections([r, other])
@@ -69,7 +71,7 @@ test "profiles_manage labels group missing keys, filter sections and compose inc
   if !pm_matches(r, "alpha", [missing, team], []) || pm_matches(other, "", [missing], []) { panic("labels filter") }
   if pm_matches(r, "", [unlabelled], []) || !pm_matches(other, "", [unlabelled], []) { panic("unlabelled filter") }
   if !pm_matches(r, "example.com", [], []) || !pm_matches(r, "vip", [], []) { panic("search") }
-  if pb_label_diff(pm_labels(r), pm_labels(r)) != "" { panic("unchanged") }
+  if pb_label_diff(r.labels, r.labels) != "" { panic("unchanged") }
   // Notion-style filter pill segmentation
   if pm_filter_parts(missing) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.labelled")) { panic("pill labelled") }
   if pm_filter_parts(unlabelled) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.unlabelled")) { panic("pill unlabelled") }

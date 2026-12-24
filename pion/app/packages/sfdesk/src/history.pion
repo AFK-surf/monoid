@@ -80,7 +80,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         k.shrink(.Is(0.0), loc="src/sfdesk/history.mbt:64:9-64:26@stillfail") |> ignore
         // 停止 while the agent works (or waits to): its turn stopped (session.stop, as its card's stop and ⌘.), a chip
         // as 只看收发 and 详情 are, faded while asked; gone as it rests (2026-11-14: 「右侧需要有一个停止按钮」; not the
-        // panel's bar, which is the panel's own, nor the card's round stop, which did not match these chips: 左子健,
+        // panel's bar, which is the panel's own, nor the card's round stop, which did not match these chips:
         // 2026-11-17)
         let working = fn() { sfpages::history_working(a()) && !sfbase::chat_moving(src, r) }
         let stop_key = "stop/" + station + "/" + key

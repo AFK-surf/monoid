@@ -123,7 +123,8 @@ fn close_peer_heads(
       sources(hashes)
     }
     match level_place_with(real,h.workspace,h,None,load,fn(_,_) { () },request,
-      fn(head) { own_transcripts(real,head) },include_attachments=originals,include_transcripts=false,allow_encoding_fallback=false) {
+      fn(head) { own_transcripts(real,head,stopped=fn() { !closing() }) },include_attachments=originals,include_transcripts=false,allow_encoding_fallback=false,
+      stopped=fn() { !closing() }) {
       Err(f) if f.why.contains("not accepting copies") || f.why.contains("disk is low") || f.why == host_mesh::NOT_LAN_WHY => return
       _ => ()
     }

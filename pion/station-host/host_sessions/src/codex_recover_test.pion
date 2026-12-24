@@ -25,7 +25,7 @@ fn fake_codex(profile~ : String = "p") -> FakeCodex {
   FakeCodex::{
     sent: [], out: [], said: [],
     account: AccountRunner::new(match box_r { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(4)),
-    state: CodexState::{ profile: profile, sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false },
+    state: CodexState::{ profile: profile, sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() },
   }
 }
 

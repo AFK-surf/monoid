@@ -164,7 +164,7 @@ fn owe_many(r : OweRig, n : Int, declared : String) -> Unit {
     jno_must_run(r.db, "UPDATE turns SET declared=?1,wait_seconds=60 WHERE id=?2", [base_codec::json_str(declared), base_codec::json_str(turn)])
     handed.push(OwedEnd::{
       key, turn, status: "completed", detail: base_codec::json_null(), declared: base_codec::json_str(declared), wait_seconds: base_codec::json_int(60),
-      at: 61000L, error: None, notice: None, due_mono_ms: 0L, tries: 0,
+      at: 61000L, error: None, notice: None, opener: None, due_mono_ms: 0L, tries: 0,
     }.to_json())
   }
   r.engine.owed.take_up(handed)

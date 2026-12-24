@@ -375,7 +375,7 @@ fn st_profile_states_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Ty
         match (it.next)() {
           Some((k, entry)) =>
           if entry is codec::Json::Object(_) {
-            out.push(core_bus::TypedProfileStateEntry::{ id: k, state: pt_profile_state_of(Some(entry)) })
+            out.push(core_bus::TypedProfileStateEntry::{ id: k, state: profile_state_of(Some(entry)) })
           }
           Option::None => break
         }

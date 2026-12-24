@@ -94,6 +94,7 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
   }
   if deliveries.length() + choices.length() == 0 || !steer.send("seq:1\n") { return Ok(()) }
   run.queue.seq = 1
+  if deliveries.length() > 0 { run.queue.said = true }
   run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
   run.refresh_unread()
   Ok(())

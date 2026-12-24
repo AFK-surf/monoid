@@ -6701,7 +6701,10 @@ fn ActorsGen::on_turn_ended_notices_k(
             hold_next~,
           )
         }
-        let go_on = fn() -> Unit { go_on_with(false) }
+        // (nor one given up on that may be at work still, `unanswered`: what was said meanwhile waits with its notices
+        // for a person to press 重试 (`retryFailed`) or say more, having read that it stopped)
+        let unanswered = kind == "failed" && is_opt_json_true(sessions_core::jget(outcome, "unanswered"))
+        let go_on = fn() -> Unit { go_on_with(unanswered) }
         // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
         // next turn in its old context: `called_k` `clear`)
         let clear = match (a.clear_after, recorded) {

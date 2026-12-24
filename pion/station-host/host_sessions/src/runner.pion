@@ -104,7 +104,7 @@ fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt :
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx | Vibe => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind,profile_id~) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx | Vibe => acp_turn(w,child,spec,prompt,input,stop,profile_id); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind,profile_id~) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })

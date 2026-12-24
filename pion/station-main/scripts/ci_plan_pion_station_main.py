@@ -175,6 +175,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/cards.mjs",
     "pion/station-host/tests/uploads.mjs",
     "pion/station-host/tests/lifecycle.mjs",
+    "pion/station-host/tests/log_stall.mjs",
     "pion/station-host/tests/slack_cards.mjs",
     "pion/station-host/tests/peers.mjs",
     "pion/station-host/tests/plugin_mcp.mjs",

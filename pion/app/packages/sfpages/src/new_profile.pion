@@ -164,7 +164,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   })
   let pending = fn() { if n.login.get() == "" { None } else { settings::pending_login(core, station, n.login.get()) } }
   // the sign-in made its profile: on to its page, in this page's place
-  v.reacts(fn() { settings::opt_text(pending(), "created") }, fn(made) {
+  v.reacts(fn() { collections::opt_bind(pending(), fn(l) { l.created }) }, fn(made) {
     match made {
       Some(id) => {
         n.active_key.set("")
@@ -446,8 +446,8 @@ fn new_profile_methods_node(b : view::View, d : () -> Option[codec::Json], choos
 /// it did not go on and the way to start it again; what it will be usable for under it.
 fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[core_bus::TypedStationView], d : () -> Option[codec::Json], install : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
   let on = fn() { [("station", station), ("id", n.login.get())] }
-  let job = fn() { settings::field(if n.login.get() == "" { Option::None } else { settings::pending_login(core, station, n.login.get()) }, "job") }
-  let state = fn() { settings::text(job(), "state") }
+  let job = fn() { if n.login.get() == "" { Option::None } else { collections::opt_bind(settings::pending_login(core, station, n.login.get()), fn(l) { l.job }) } }
+  let state = fn() { collections::opt_map(job(), fn(j) { j.state }).unwrap_or("") }
   let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
   let copied : signals::Signal[Bool] = signals::signal(false)
   let regions = fn() { settings::items(d(), "regions") }
@@ -486,7 +486,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
             if n.error.get() != "" {
               n.error.get()
             } else {
-              match settings::opt_text(job(), "error") {
+              match collections::opt_bind(job(), fn(j) { j.error }) {
                 Some(e) => e
                 Option::None => sf::t("web-pages.profiles.signInUnfinished")
               }
@@ -823,7 +823,7 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
           |> ignore
           row.show(fn() { online() && !console_only() }, fn(m) {
             // (its logins offered, as the profiles' list the place holds says them)
-            let logins = signals::computed(fn(_) { Some(sfbase::machine_logins_from_json(codec::Json::Array(settings::profiles_offers_of(profiles(), address)))) }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_profile.pion@stillfail")
+            let logins = signals::computed(fn(_) { collections::opt_map(collections::arr_iter(profile_offers(settings::items(profiles(), "machineLogins"))).find_first(fn(o) { o.0 == address }), fn(o) { o.2.take_imm() }) }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_profile.pion@stillfail")
             machine_offers_node(m, core, address, fn() { settings::text(sv(), "name") }, fn() { logins.get() }, fn(rt) {
               // the machine's login signed in again as its vendor's plan, on the add page
               add_profile_start.set(address, [("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))])

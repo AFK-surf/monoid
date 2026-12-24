@@ -651,7 +651,7 @@ describe("the accounts routes", { concurrency: true }, () => {
       // 1. Email read from .claude.json in the profile's home, and browser state file in homes/<id>.
       await t.call("PUT", "/profiles/sub1", { name: "Claude 1", runtime: "claude", access: { kind: "subscription" } });
       mkdirSync(join(dir, "homes/sub1"), { recursive: true });
-      writeFileSync(join(dir, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "cuesurf1@proton.me" } }));
+      writeFileSync(join(dir, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "sub1@example.com" } }));
       await t.call("POST", "/profiles/sub1/login");
       await waitFor(t, "sub1", "needs_code");
       assert.equal(await t.accounts.logins.openPage("sub1", "zh"), "browser:T1");
@@ -660,7 +660,7 @@ describe("the accounts routes", { concurrency: true }, () => {
       assert.equal(b.options.get("T1")?.stateFile?.(), join(dir, "homes/sub1", LOGIN_BROWSER_FILE), "an existing profile keeps its browser state across restarted sign-ins");
 
       // 2. Fallback to email-shaped profile name when .claude.json has none.
-      await t.call("PUT", "/profiles/sub2", { name: "cuesurf2@proton.me", runtime: "claude", access: { kind: "subscription" } });
+      await t.call("PUT", "/profiles/sub2", { name: "sub2@example.com", runtime: "claude", access: { kind: "subscription" } });
       await t.call("POST", "/profiles/sub2/login");
       await waitFor(t, "sub2", "needs_code");
       await t.call("DELETE", "/profiles/sub2/login");
@@ -673,8 +673,8 @@ describe("the accounts routes", { concurrency: true }, () => {
 
       const lines = readFileSync(argsLog, "utf8").trim().split("\n");
       assert.deepEqual(lines, [
-        "auth login --claudeai --email cuesurf1@proton.me",
-        "auth login --claudeai --email cuesurf2@proton.me",
+        "auth login --claudeai --email sub1@example.com",
+        "auth login --claudeai --email sub2@example.com",
         "auth login --claudeai",
       ]);
 

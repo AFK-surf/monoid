@@ -760,6 +760,8 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       if ack_n < 1 { return Err("expected protobuf WS ACK frame, got 0") }
 
       host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_a")?
+      // (the message called the bot, as the connect's reader notes it: a turn for one that did not shows no card at once)
+      host_connects::feishu_note_heard("fs", "om_a", called=true)
       // B) Real 1s trailing-edge status-card flush through `connect.call` -> `remote_connects.pion::feishu_working_dispatch`!
       //    Send "正在运行命令…" ONCE within the first second (NO manual second send!), assert 0 PUTs at 150ms,
       //    then wait for the real 1s trailing-edge timer to auto-flush PUT sequence=1, then mark spoke + Done -> PUT sequence=2!
@@ -808,6 +810,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       }
       // A replacement cuts off old local posts, relayed notices (even with replyTo) and new status cards.
       host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_b")?
+      host_connects::feishu_note_heard("fs", "om_b", called=true)
       let before = deliveries.load()
       let old = call_mcp("{\"to\":\"oc_g/om_a\",\"text\":\"old post\"}")?
       if !old.contains("no longer bound") { return Err("old local post not refused: " + old) }

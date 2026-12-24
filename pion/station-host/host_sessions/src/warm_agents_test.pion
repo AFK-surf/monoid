@@ -198,7 +198,7 @@ test "what the system says of a process of this user's: its environment and its 
 }
 
 test "a turn that ended with no state after its tools were lost goes on once with the TOOLS_LOST words, else is nudged" {
-  let n = Nudging::{ count: 0, answer: "", said_in: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }
+  let n = Nudging::{ ..Nudging::new(), lost: true }
   let (kind, words) = nudge_words(n, false)
   debug_assert(kind == "resume" && words == station_drivers::TOOLS_LOST && n.count == 0 && !n.lost, "tools lost, once, not counted")
   let (again, said) = nudge_words(n, false)
@@ -206,7 +206,7 @@ test "a turn that ended with no state after its tools were lost goes on once wit
 }
 
 test "a turn whose tools were lost after its reply was posted is nudged for its state, never told TOOLS_LOST" {
-  let n = Nudging::{ count: 0, answer: "", said_in: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }
+  let n = Nudging::{ ..Nudging::new(), lost: true }
   let (kind, words) = nudge_words(n, true)
   debug_assert(kind == "nudge" && words == station_drivers::NUDGE && n.count == 1 && !n.lost, "its reply not asked again")
 }

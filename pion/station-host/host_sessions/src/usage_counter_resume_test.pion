@@ -15,8 +15,6 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-let UCQ_CALLS : Int = 300
-
 /// How a transcript is kept: as written, put away in segments a reader seeks in, or in frames nothing lists (as an
 /// older station put it away), read from the start each time.
 enum UcqKept {
@@ -35,6 +33,14 @@ fn UcqKept::put(self : UcqKept, root : String, path : String, segment : Int) -> 
     }
     Frames => ucf_pack_zst(builders_core::ShellClient::new(), path, seg_bytes=segment)
   }
+}
+
+/// The calls of the first session's transcript, 12 KB each: what is read as written, or unpacked at once, comes in
+/// pieces of 1 MB (`builders_usage::CHUNK`), and is three of them; what is read by segments comes 256 KB at a time, and
+/// is three segments of up to three such pieces. Either way the counter writes a position as it reads (once it holds 64
+/// calls or more), by segments one inside a segment, and holds some still at the end.
+fn UcqKept::calls(self : UcqKept) -> Int {
+  match self { Segments => 135; _ => 190 }
 }
 
 /// What a pass did once it was told to stop, and where it was told.
@@ -62,16 +68,16 @@ fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> Unit 
     debug_assert(station_sys::mkdir_p(tdir), "mkdir tdir")
     let text = if i == 0 { body } else { (w6_claude_line("small", "2025-11-24T10:30:01.000Z", 10, 5) + "\n").to_bytes() }
     debug_assert(station_sys::write_file_mode(tdir + "/a.jsonl", text, mode=420, append=false), "write transcript")
-    kept.put(root, tdir + "/a.jsonl", 524288)
+    kept.put(root, tdir + "/a.jsonl", 655360)
   }
   db.close()
 }
 
-fn ucq_body() -> Bytes {
+fn ucq_body(calls : Int) -> Bytes {
   let filler = StringBuilder::new()
   for _k in 0..<700 { filler.write_string("abcdefgh ijklmnop ") }
   let sb = StringBuilder::new()
-  for c in 0..<UCQ_CALLS {
+  for c in 0..<calls {
     sb.write_string(w6_claude_line("big-" + c.to_string(), "2025-11-24T10:30:01.000Z", 10 + c, 1 + c % 7) + "\n")
     sb.write_string("{\"type\":\"user\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"content\":\"" + c.to_string() + filler.to_string() + "\"}}\n")
   }
@@ -128,23 +134,26 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
   host_shim::set_world(w)
   let root = uc_tmp_dir("counter-resume")
   debug_assert(host_native::acquire_shell(root + "/shell"), "acquire_shell")
-  let body = ucq_body()
-  let fresh = fn(name : String) -> String {
-    let dir = root + "/" + name
-    debug_assert(station_sys::mkdir_p(dir), "mkdir")
-    ucq_store(root, dir, body, kept)
-    dir
+  let dir = root + "/data"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  ucq_store(root, dir, ucq_body(kept.calls()), kept)
+  // (a pass only reads the transcripts: each place begins from the store alone as it was before any pass)
+  let db = dir + "/stillfail.db"
+  let before = root + "/before.db"
+  debug_assert(station_sys::lstat_raw(db + "-wal") is None && station_sys::clone_file(db, before, true).is_ok(), "keep the store")
+  let begin_again = fn() -> Unit {
+    for log in ["-wal", "-shm"] { let _ = station_sys::unlink(db + log) }
+    debug_assert(station_sys::clone_file(before, db, false).is_ok(), "the store as it was")
   }
-  let whole = fresh("whole")
-  debug_assert(ucq_process(whole, 0, ucq_new_run()), "a pass nothing stops is whole")
-  let want = ucq_totals(whole)
-  debug_assert(want.contains(ucx_key(0) + " " + UCQ_CALLS.to_string() + " "), "every call counted: " + want)
+  debug_assert(ucq_process(dir, 0, ucq_new_run()), "a pass nothing stops is whole")
+  let want = ucq_totals(dir)
+  debug_assert(want.contains(ucx_key(0) + " " + kept.calls().to_string() + " "), "every call counted: " + want)
   let mut at = 1
   let mut stops = 0
   let late : Array[String] = []
   let lost : Array[String] = []
   while true {
-    let dir = fresh("at-" + at.to_string())
+    begin_again()
     let run = ucq_new_run()
     let said_whole = ucq_process(dir, at, run)
     let told = run.events.load() >= at
@@ -160,7 +169,6 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
     }
     let got = ucq_totals(dir)
     if got != want { lost.push("stopped at " + at.to_string() + (if said_whole { ", said whole" } else { "" }) + ": " + got) }
-    uc_rm_rf(dir)
     if !told { break }
     at += 1
   }

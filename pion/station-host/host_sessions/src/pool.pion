@@ -219,6 +219,8 @@ enum Job {
   BoardCarried(BoardCarry)
   // A title or a selection's intent asked of a model (member_infer.pion).
   Infer(InferJob)
+  // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
+  Suggest(SuggestJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -267,6 +269,7 @@ enum Job {
   LocalFeishuWorking(LocalFeishuWorkingJob)
   LocalSlackLive(LocalSlackLiveJob)
   TelegramShow(TelegramShowJob)
+  WeixinTyping(WeixinTypingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -287,7 +290,7 @@ enum Job {
   DeleteSessionFiles(DeleteSessionFilesJob)
   DeleteCascadeFiles(DeleteCascadeFilesJob)
   CascadeSharedUploads(CascadeSharedJob)
-  StateWriteRetry(StateWriteRetryJob)
+  StateWriteRetry(StateWriteRetryJob, Option[ActorHooks])
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
   RemoteJobsEnds(RemoteJobsEndsJob)
   // Off-actor credential fetch / borrowed slot claim for `<data>/run/account-lease.sock` (account_lease.pion).
@@ -638,6 +641,7 @@ fn WaitPool::run_worker(
       Some(BoardAsked(job)) => job.run()
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
+      Some(Suggest(job)) => job.run(w, stop_tok, reads)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -699,6 +703,7 @@ fn WaitPool::run_worker(
       Some(LocalFeishuWorking(job)) => job.run(w)
       Some(LocalSlackLive(job)) => job.run(w)
       Some(TelegramShow(job)) => job.run(w, stop_tok)
+      Some(WeixinTyping(job)) => job.run()
       Some(ConnectRefused(job)) => job.run(w, stop_tok)
       Some(EmptyWorkspace(j)) => j.run(w)
       Some(JobLogRead(log_path, lines, rid, done)) => {
@@ -726,7 +731,7 @@ fn WaitPool::run_worker(
       Some(DeleteSessionFiles(job)) => job.run()
       Some(DeleteCascadeFiles(job)) => job.run()
       Some(CascadeSharedUploads(job)) => job.run(stop_tok)
-      Some(StateWriteRetry(job)) => job.run(w)
+      Some(StateWriteRetry(job, hooks)) => job.run(w, hooks)
       Some(RemoteJobsEnds(job)) => job.run()
       Some(AccountLeaseFetch(job)) => job.run(w)
     } })
@@ -902,6 +907,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -964,6 +970,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
+    WeixinTyping(j) => j.refuse()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
@@ -980,7 +987,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     DeleteSessionFiles(j) => j.refuse()
     DeleteCascadeFiles(j) => j.refuse()
     CascadeSharedUploads(j) => j.refuse()
-    StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
+    StateWriteRetry(j, _) => answer(j.rid, Err("station stopping"), j.done)
     AccountLeaseFetch(j) => j.refuse()
     DeviceControlResolve(j) => j.refuse()
     DeviceUse(j) => j.refuse()

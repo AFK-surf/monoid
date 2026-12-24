@@ -20,6 +20,8 @@ struct OwedEnd {
   error : Option[String]
   // What its chat was to be told of the failure, where that was not written either.
   mut notice : Option[(String, station_store::EntryNotice)]
+  // Who tells its opener, as it ended (`opener_of_end`); none kept once handed on.
+  mut opener : Option[Option[(String, String, String, String) -> Unit]]
   mut due_mono_ms : Int64
   mut tries : Int
 }
@@ -67,7 +69,7 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
       key, turn, status, at,
       detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"),
       error: match prop(j, "error") { Str(e) => Some(e); _ => None },
-      notice: None, due_mono_ms: 0L, tries: 0,
+      notice: None, opener: None, due_mono_ms: 0L, tries: 0,
     })
   }
 }
@@ -181,7 +183,7 @@ fn owed_end_told(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : 
   }
   // (the state it ended in, whatever a card closed since made of it)
   row.set("declared", o.declared)
-  finish_told(w_opt, db, o.key, o.turn, row, o.error, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, slack_live=slack_live, owner=Some(owner), latest~)
+  finish_told(w_opt, db, o.key, o.turn, row, o.error, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=match o.opener { Some(as_ended) => as_ended; None => owner.opener }, remote_live=owner.remote_live, slack_live=slack_live, owner=Some(owner), latest~)
   if !latest { return }
   surface_asked(db, owner, o.key)
   cloud_notify_turn_ended(w_opt, db, owner.data, owner, o.key, o.at)

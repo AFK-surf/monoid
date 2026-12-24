@@ -90,7 +90,9 @@ test "codex left: of two left on one account, the one that serves waits for the 
     }
     let held : Map[String, CodexHeldTurn] = Map::new()
     let (turn, _, _) = cx_make_turn(dir, "k", "t1", "thr-2", "{}", rdl_prompt_json("hi"), false, codex.state.sessions)
-    match codex_open_when_free(write, codex.state, serving, held, ThreadTurn::{ request: turn, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-2", restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new() }, 0L) { Ok(_) => (); Err(e) => panic(e) }
+    let waiting = ThreadTurn::{ request: turn, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-2", restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
+    codex.state.turns.set("k", waiting)
+    match codex_open_when_free(write, codex.state, serving, held, waiting, 0L) { Ok(_) => (); Err(e) => panic(e) }
     debug_assert(sent.length() == 0 && held.contains("k"), said + ": not resumed while the old one may have it: " + sent.join(","))
     old.holds.note("thr-2", CodexLetGo::Gone)
     match codex_open_held(write, codex.state, serving, held, 1L) { Ok(_) => (); Err(e) => panic(e) }

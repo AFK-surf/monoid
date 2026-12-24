@@ -525,11 +525,14 @@ export class CoreDirectory extends DurableObject<Env> {
 
   /** A device's ask for a credential, in one call (the one object every ask waits its turn on: two calls of it were each
    * ask's, its queue 5 s long when a device's endpoints asked together, 2026-11-23): the asker's role, refusing one who
-   * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told. */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; credential_expires_at?: number } & ReturnType<typeof relays> {
+   * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told.
+   * `account`: the asker's email and name as they are now, which the credential names (its access token may be from
+   * before they changed). */
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; account?: { email: string; name: string }; credential_expires_at?: number } & ReturnType<typeof relays> {
     const role = this.#stations.memberRole(sub, workspace);
     const limit = this.enterprise.checkCredentialAllowed(sub, workspace);
-    return { role: limit?.role ?? role, ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
+    const user = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
+    return { role: limit?.role ?? role, ...(user ? { account: { email: String(user.email), name: String(user.name) } } : {}), ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
   }
 
   devices(sub: string, workspace: string): { devices: DeviceView[] } {
