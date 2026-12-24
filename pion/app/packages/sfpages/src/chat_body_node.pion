@@ -1589,9 +1589,67 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     },
     groups_ver: listed.groups_ver,
   }
+  // (the keys its list has in sight, from the first to the last, as it last told them (ListPlace::on_sight): a row out of
+  // them shows not, though the page does, what it previews stopped then (page_shows_lent); also read untracked by
+  // `chat_live_causes` so offscreen tail changes skip `view::transition` while scrolled up)
+  let sight_ends : signals::Signal[Option[(String, Int, String, Int)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  // (untracked snapshot of visible rows and slice counts captured in `on_sight` and after below-sight fail-open
+  // transitions, keyed by `(ks, view, cur_ver, first, last)` so same-range pixel scrolling returns in O(1) with zero
+  // allocation or `rows.values()` scan; prevents `chat_live_causes` from skipping `view::transition` when the same
+  // batch edits a visible row and appends offscreen)
+  let sight_rows_snap : signals::Ref[Option[(Array[String], sfbase::ChatView, (Int, Int), String, String, Array[(String, ChatBodyRow, Int)])]] = signals::ref_new(Option::None)
+  let refresh_sight_snap = fn(ks_opt : Option[Array[String]], first : String, last : String) {
+    signals::untracked(fn() {
+      let ks = match ks_opt {
+        Some(k) => k
+        Option::None => keys.get()
+      }
+      let cur_view = (here.view)()
+      let cur_ver : (Int, Int) = match by_key() {
+        Some(l) => (keyed_gen.get(), (l.groups_ver)())
+        Option::None => {
+          rows.get() |> ignore
+          (0, made_whole.v)
+        }
+      }
+      match sight_rows_snap.v {
+        Some((prev_ks, prev_view, prev_ver, prev_first, prev_last, _)) if physical_equal(prev_ks, ks) && physical_equal(prev_view, cur_view) && prev_ver == cur_ver && prev_first == first && prev_last == last => return
+        _ => ()
+      }
+      chat_sight_snap_rebuilds.v += 1
+      let (first_idx, dup_last_idx) = (list.keys_index)(ks)
+      let a_opt = collections::ordered_map_get_mapkey(first_idx, first)
+      let b_opt = match collections::ordered_map_get_mapkey(dup_last_idx, last) {
+        Some(i) => Some(i)
+        Option::None => collections::ordered_map_get_mapkey(first_idx, last)
+      }
+      let (a, b) = match (a_opt, b_opt) {
+        (Some(a), Some(b)) if b >= a => (a, b)
+        _ => {
+          sight_rows_snap.v = Option::None
+          return
+        }
+      }
+      let snap : Array[(String, ChatBodyRow, Int)] = []
+      for i in a..<(b + 1) {
+        let k = ks[i]
+        guard (list.row)(k) is Some(row) else {
+          sight_rows_snap.v = Option::None
+          return
+        }
+        snap.push((k, row, (list.slices)(k)))
+      }
+      sight_rows_snap.v = Some((ks, cur_view, cur_ver, first, last, snap))
+    })
+  }
   // (judged as the list reads its keys, in the read that takes them: what the change moves in the list is that
   // cause's from its first frame, no other reader of the keys put before the list's)
-  let live_causes = chat_live_causes(v, here, list, shows, reopening, fn(k) { stage.unalias(k) })
+  let live_causes = chat_live_causes(v, here, list, shows, reopening, fn(k) { stage.unalias(k) }, scroll, sight_ends, sight_rows_snap, fn(ks) {
+    match sight_ends.untracked() {
+      Some(s) => refresh_sight_snap(Some(ks), s.0, s.2)
+      Option::None => ()
+    }
+  })
   // (the keys the core's rows that took over what was sent from here go on by, given the chat's viewer, which names an
   // occurrence of a picture by its row's key here and asks the core by the core's: told again as a row is taken over,
   // which only adds one)
@@ -1739,11 +1797,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // rows holding it as much lower)
   let stick_top = fn() { cover() + (avatar_held_at - bar_foot) }
   // (a row's block in `slot`, of the slice `slice` of the row whose key `key` says, each as it is now: chat_body_row's)
-  // (the keys its list has in sight, from the first to the last, as it last told them (ListPlace::on_sight): a row out of
-  // them shows not, though the page does, what it previews stopped then (page_shows_lent))
-  let sight_ends : signals::Signal[Option[(String, Int, String, Int)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   place.on_sight(fn(s) {
     sight_ends.set(Some((s.first, s.slice, s.last, s.last_slice)))
+    refresh_sight_snap(Option::None, s.first, s.last)
   })
   // (the rows over and under what it has in sight laid out ahead, off the frames' thread: chat_rich_prewarm.pion)
   let prewarm = ChatPrewarm::new(v, prewarmer)
@@ -1784,6 +1840,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
   }, loc="src/sfpages/chat_body_node.pion@stillfail")
   rest_sight.v = fn() {
+    sight_rows_snap.v = Option::None
     if !sight_window.watched() {
       sight_window.dispose()
     }
@@ -2578,7 +2635,47 @@ fn ask_again_ms(fails : Int) -> Double {
 /// list's and what its blocks hold in it (@view.transition within `v`); none of it before the chat is first there
 /// (chat_list_there), nor while it is not shown or the window is not: the older or newer pages read in, what was caught
 /// up, its first value or one come from a cache are there at once.
-fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : signals::Ref[Bool], unalias : (String) -> String) -> (Array[String]) -> Unit {
+/// Whether a key update from `previous` to `keys` leaves the last visible row `sight_last` and every key before it
+/// unchanged while at least one row originally sat below `sight_last`, so an off-foot change lies strictly below the
+/// viewport and can skip `view::transition`.
+/// Fails open (`false`, keep the transition) if `previous` or `sight_last` is absent or missing, if `sight_last` is
+/// already the last key in `previous`, or if any key at or before `sight_last` (using its last occurrence) changed.
+fn chat_live_change_below_sight(previous : Option[Array[String]], keys : Array[String], sight_last : Option[String]) -> Bool {
+  guard previous is Some(prev) else { return false }
+  guard sight_last is Some(last) else { return false }
+  let mut last_idx = -1
+  for i in 0..<prev.length() {
+    if prev[i] == last {
+      last_idx = i
+    }
+  }
+  guard last_idx >= 0 && last_idx + 1 < prev.length() else { return false }
+  let min_len = if prev.length() < keys.length() { prev.length() } else { keys.length() }
+  let mut p = 0
+  while p < min_len && prev[p] == keys[p] {
+    p += 1
+  }
+  last_idx < p
+}
+
+///|
+fn chat_live_visible_rows_unchanged(snap_opt : Option[Array[(String, ChatBodyRow, Int)]], row_of : (String) -> Option[ChatBodyRow], slices_of : (String) -> Int) -> Bool {
+  guard snap_opt is Some(snap) && !snap.is_empty() else { return false }
+  for entry in snap {
+    let (k, old_row, old_slices) = entry
+    guard row_of(k) is Some(cur_row) else { return false }
+    if !chat_body_row_same(old_row, cur_row) || slices_of(k) != old_slices {
+      return false
+    }
+  }
+  true
+}
+
+// monoid-process-global: monotonic counter for chat sight_rows_snap rebuilds observed by whitebox tests
+let chat_sight_snap_rebuilds : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : signals::Ref[Bool], unalias : (String) -> String, scroll : view::Scroll, sight_ends : signals::Signal[Option[(String, Int, String, Int)]], sight_rows_snap : signals::Ref[Option[(Array[String], sfbase::ChatView, (Int, Int), String, String, Array[(String, ChatBodyRow, Int)])]], refresh_snap : (Array[String]) -> Unit) -> (Array[String]) -> Unit {
   let tracker = motion::StageOriginTracker::new(is_anchor=fn(k) { chat_key_hold_as_anchor(unalias(k)) })
   let kinds : collections::OrderedMap[String, motion::StageArrivalKind] = collections::ordered_map_new()
   let kind_of = fn(k : String) -> motion::StageArrivalKind {
@@ -2607,7 +2704,19 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     let origin = tracker.classify(ks, chat_list_there(view.thread, ks), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
     chat_prune_arrivals(kinds, previous, ks)
     guard origin.animates() && signals::untracked(shows) && signals::untracked(ui::this_window_visible) else { return }
+    let below_sight = signals::untracked(fn() {
+      !scroll.follows_now() &&
+      !scroll.at_foot_now() &&
+      !scroll.glides_to_foot() &&
+      chat_live_change_below_sight(previous, ks, collections::opt_map(sight_ends.untracked(), fn(s) { s.2 }))
+    })
+    if below_sight && signals::untracked(fn() { chat_live_visible_rows_unchanged(collections::opt_map(sight_rows_snap.v, fn(s) { s.5 }), list.row, list.slices) }) {
+      return
+    }
     view::transition(within=v, fn() { })
+    if below_sight {
+      refresh_snap(ks)
+    }
   }
 }
 
