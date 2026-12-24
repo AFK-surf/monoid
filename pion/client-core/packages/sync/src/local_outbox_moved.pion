@@ -44,7 +44,7 @@ fn keep_changing_overlay(w : ChangingWrites, ov : ChangingOverlay) -> sql::SqlRe
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(extra)) => {
       for kv in extra {
         let k = kv.0
-        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "archived" || k == "restore" || k == "restoreGuard" || k == "sendAfterRestore" {
+        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "pinFolder" || k == "archived" || k == "held" || k == "changesArchive" || k == "restore" || k == "restoreGuard" || k == "sendAfterRestore" {
           fields.push(kv)
         }
       }
@@ -306,10 +306,16 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       Some(th) if messages.length() > 0 => self.pump_thread(rt, dest.station, th)
       _ => ()
     }
+    let dest_ready = self.transport_for(dest.station).is_some()
     for item in overlays {
       let old = item.1
+      let moved = item.2
+      if moved.held && dest_ready {
+        moved.releasing = true
+        self.overlay_lanes.rearm(moved.lane_key, self.queued_overlays.link(moved.order).slot)
+      }
       if self.in_flight_overlays.get(old.lane_key).is_none() {
-        self.dispatch_overlay(rt, item.2)
+        self.dispatch_overlay(rt, moved)
       }
     }
   }
