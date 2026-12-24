@@ -154,10 +154,18 @@ test("standalone PKCE flow issues scoped monoid-identity+jwt without creating se
       const lang = i === 0 ? "zh" : "en";
       const flow = await startIdentityFlow(h, `10.5.0.${i + 1}`, "lin", callback, nonce, lang);
       assert.match(flow.chooseHtml, /monoid\.link/);
+      assert.match(flow.chooseHtml, /class="card"/);
+      assert.match(flow.chooseHtml, /class="idp-bar"/);
+      assert.match(flow.chooseHtml, /class="scope-foot"/);
+      assert.match(flow.chooseHtml, /class="legal-out"/);
+      assert.doesNotMatch(flow.chooseHtml, /A phone, a laptop and a station/);
+      assert.doesNotMatch(flow.chooseHtml, /class="identity"/);
       if (lang === "zh") {
-        assert.match(flow.chooseHtml, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
+        assert.match(flow.chooseHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。首次使用将自动创建 Monoid 账号。/);
+        assert.match(flow.chooseHtml, /class="divider">或使用邮箱<\/div>/);
       } else {
-        assert.match(flow.chooseHtml, /Uses your Monoid account — shares your account ID, display name, and avatar only, not your email/);
+        assert.match(flow.chooseHtml, /Shares only your account ID, display name, and avatar with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
+        assert.match(flow.chooseHtml, /class="divider">or<\/div>/);
       }
 
       const code = await flow.completeViaGoogle();
@@ -222,7 +230,13 @@ test("email code page discloses monoid.link and keeps monoidlink: in CSP form-ac
     assert.match(sent.headers.get("content-security-policy") ?? "", /form-action[^;]*monoidlink:/);
     const codeHtml = await sent.text();
     assert.match(codeHtml, /monoid\.link/);
-    assert.match(codeHtml, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
+    assert.match(codeHtml, /class="card"/);
+    assert.match(codeHtml, /class="idp-bar"/);
+    assert.match(codeHtml, /class="scope-foot"/);
+    assert.doesNotMatch(codeHtml, /A phone, a laptop and a station/);
+    assert.doesNotMatch(codeHtml, /首次使用将自动创建 Monoid 账号/);
+    assert.match(codeHtml, /已向 <strong>lin@example\.com<\/strong> 发送 6 位验证码（10 分钟内有效）/);
+    assert.match(codeHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。/);
     const mail = h.mails.at(-1)!;
     assert.match(mail.text, /monoid\.link/);
     assert.match(mail.html, /monoid\.link/);
@@ -273,8 +287,14 @@ test("device code flow discloses monoid.link, preserves session count, supports 
     assert.equal(authPageRes.status, 200);
     const authHtml = await authPageRes.text();
     assert.match(authHtml, /monoid\.link/);
-    assert.match(authHtml, /Uses your Monoid account — shares your account ID, display name, and avatar only, not your email/);
-    assert.doesNotMatch(authHtml, /<p class="identity">.*monoid\.link.*<\/p>/);
+    assert.match(authHtml, /class="card"/);
+    assert.match(authHtml, /class="device-row"/);
+    assert.match(authHtml, /<h1>Authorize monoid\.link<\/h1>/);
+    assert.match(authHtml, /Device: <strong>monoid\.link CLI<\/strong>/);
+    assert.match(authHtml, /Shares only your account ID, display name, and avatar with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
+    assert.doesNotMatch(authHtml, /A phone, a laptop and a station/);
+    assert.doesNotMatch(authHtml, /class="identity"/);
+    assert.doesNotMatch(authHtml, /Signing in to .* for .*monoid\.link CLI/);
     assert.doesNotMatch(authHtml, /reach stations in your workspaces/);
     const cookie = authPageRes.headers.get("set-cookie")!.split(";")[0]!;
     const csrf = cookie.split("=")[1]!;
@@ -299,17 +319,23 @@ test("device code flow discloses monoid.link, preserves session count, supports 
     assert.equal(completeUrl.searchParams.get("client"), "monoid-link");
 
     for (const [lang, pattern] of [
-      ["zh", /已完成 .*monoid\.link.* 登录确认/],
-      ["en", /finished confirming sign-in for .*monoid\.link/],
+      ["zh", /<h1>已完成登录确认<\/h1><p class="subtitle">你可以返回 <strong>monoid\.link<\/strong> 继续，现在可以关闭此页面。<\/p>/],
+      ["en", /<h1>Sign-in confirmed<\/h1><p class="subtitle">Return to <strong>monoid\.link<\/strong> to continue\. You can close this page\.<\/p>/],
     ] as const) {
       const doneRes = await h.fetch(`${completeUrl.pathname}?client=monoid-link&lang=${lang}`);
       assert.equal(doneRes.status, 200);
-      assert.match(await doneRes.text(), pattern);
+      const doneHtml = await doneRes.text();
+      assert.match(doneHtml, /class="card"/);
+      assert.match(doneHtml, /class="state-icon ok"/);
+      assert.doesNotMatch(doneHtml, /class="scope-foot"/);
+      assert.doesNotMatch(doneHtml, /A phone, a laptop and a station/);
+      assert.match(doneHtml, pattern);
     }
     // Unknown client param falls back to standard completion copy without reflecting input.
     const unknownRes = await h.fetch(`${completeUrl.pathname}?client=%3Cscript%3E&lang=en`);
     const unknownHtml = await unknownRes.text();
     assert.doesNotMatch(unknownHtml, /<script>/i);
+    assert.match(unknownHtml, /A phone, a laptop and a station/);
 
     const poll1 = await h.fetch("/v1/auth/device/token", {
       method: "POST",
@@ -365,8 +391,13 @@ test("Google-only device authorize page also discloses monoid.link", async () =>
     const verifyPath = new URL(verification_uri).pathname;
     const zh = await (await h.fetch(`${verifyPath}?lang=zh`)).text();
     assert.match(zh, /monoid\.link/);
-    assert.match(zh, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
-    assert.doesNotMatch(zh, /<p class="identity">.*monoid\.link.*<\/p>/);
+    assert.match(zh, /class="card"/);
+    assert.match(zh, /class="device-row"/);
+    assert.match(zh, /<h1>授权 monoid\.link<\/h1>/);
+    assert.match(zh, /设备：<strong>monoid\.link desktop<\/strong>/);
+    assert.match(zh, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。首次使用将自动创建 Monoid 账号。/);
+    assert.doesNotMatch(zh, /A phone, a laptop and a station/);
+    assert.doesNotMatch(zh, /class="identity"/);
     assert.doesNotMatch(zh, /访问你所在 workspace 里的 station/);
   } finally {
     await h.close();
@@ -1014,6 +1045,10 @@ test("endedPage and OTP emails explicitly name monoid.link instead of still.fail
       assert.equal(res.status, 200);
       if (i === 4) endedHtml = await res.text();
     }
+    assert.match(endedHtml, /class="card"/);
+    assert.match(endedHtml, /class="state-icon info"/);
+    assert.doesNotMatch(endedHtml, /class="scope-foot"/);
+    assert.doesNotMatch(endedHtml, /A phone, a laptop and a station/);
     assert.match(endedHtml, /返回 <strong>monoid\.link<\/strong> 重新发起登录/);
     assert.doesNotMatch(endedHtml, /still\.fail/);
 
@@ -1045,6 +1080,10 @@ test("endedPage and OTP emails explicitly name monoid.link instead of still.fail
       body: JSON.stringify({ id: devId, code_verifier: devVerifier }),
     })).status, 200);
     const devEndedHtml = await (await h.fetch(`${new URL(verification_uri).pathname}?lang=en`)).text();
+    assert.match(devEndedHtml, /class="card"/);
+    assert.match(devEndedHtml, /class="state-icon info"/);
+    assert.doesNotMatch(devEndedHtml, /class="scope-foot"/);
+    assert.doesNotMatch(devEndedHtml, /A phone, a laptop and a station/);
     assert.match(devEndedHtml, /Return to <strong>monoid\.link<\/strong> and sign in again/);
     assert.doesNotMatch(devEndedHtml, /still\.fail/);
   } finally {

@@ -1,5 +1,5 @@
 import { afkAuthorizeUrl, afkConfigured, afkIdentity, afkProvider } from "./afk";
-import { devicePage, escape } from "./page";
+import { CLIENT_LINK_ICON, DEVICE_ICON, INFO_ICON, devicePage, escape, identityPage } from "./page";
 import { cloudProduct, legalPrefix, requestLang, setCloud, tr, type Lang } from "./i18n.ts";
 import { asOrigin } from "./guests.ts";
 import { asProductOf } from "./here.ts";
@@ -160,11 +160,19 @@ function againFrom(env: Env, redirect: string | undefined): string | undefined {
 
 /** The page of a sign-in that ended (`title` says why): where it began, a button that begins it again. */
 function endedPage(lang: Lang, title: string, again?: string, cookies?: string, client?: IdentityClient | null): Response {
-  const body = client
-    ? tr(lang, "cloud.login.identity.endedBody", { client: `<strong>${escape(client.displayName)}</strong>` })
-    : tr(lang, "cloud.login.ended.body");
+  if (client) {
+    const heading = tr(lang, title);
+    const body = tr(lang, "cloud.login.identity.endedBody", { client: `<strong>${escape(client.displayName)}</strong>` });
+    const button = again ? `<div class="action"><a class="button primary" href="${escape(again)}/login">${tr(lang, "cloud.login.ended.again")}</a></div>` : "";
+    return identityPage(
+      lang,
+      heading,
+      `<div class="state-icon info">${INFO_ICON}</div><h1>${escape(heading)}</h1><p class="subtitle">${body}</p>${button}`,
+      { idpLabel: tr(lang, "cloud.login.identity.idp"), cookies },
+    );
+  }
   const button = again ? `<p class="links"><a class="button" href="${escape(again)}/login">${tr(lang, "cloud.login.ended.again")}</a></p>` : "";
-  return devicePage(lang, tr(lang, title), `<p>${body}</p>${button}`, cookies);
+  return devicePage(lang, tr(lang, title), `<p>${tr(lang, "cloud.login.ended.body")}</p>${button}`, cookies);
 }
 
 /** One login attempt, single-use callback and PKCE code, removed on its alarm. */
@@ -231,8 +239,18 @@ export class LoginAttempt extends DurableObject<Env> {
       : `${client.displayName} (${attempt.name})`;
   }
 
-  private identityNotice(lang: Lang, client: IdentityClient): string {
-    return `<p class="identity">${tr(lang, "cloud.login.identity.notice", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>`;
+  private identityScopeFoot(lang: Lang, client: IdentityClient, includeAutoCreate: boolean): string {
+    const key = includeAutoCreate ? "cloud.login.identity.noticeCreate" : "cloud.login.identity.notice";
+    return tr(lang, key, { client: `<strong>${escape(client.displayName)}</strong>` });
+  }
+
+  private identityLegalOut(lang: Lang): string {
+    return tr(lang, "cloud.login.choose.agree", { terms: legalLink(lang, "terms"), privacy: legalLink(lang, "privacy") });
+  }
+
+  private identityAppHead(title: string, deviceName?: string): string {
+    const device = deviceName ? `<div class="device-row">${DEVICE_ICON}<span>${deviceName}</span></div>` : "";
+    return `<div class="app-head"><span class="app-badge">${CLIENT_LINK_ICON}</span><h1>${escape(title)}</h1></div>${device}`;
   }
 
   private async issueIdentityResponse(attempt: Attempt): Promise<Response> {
@@ -307,13 +325,26 @@ export class LoginAttempt extends DurableObject<Env> {
         this.ctx.storage.kv.put("attempt", attempt);
         if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
         const client = this.identityClientOf(attempt);
-        const lead = client
-          ? `<p>${tr(lang, "cloud.login.identity.deviceSigningIn", { name: `<strong>${escape(attempt.name)}</strong>`, client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}`
-          : `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`;
+        if (client) {
+          const title = tr(lang, "cloud.login.identity.deviceTitle", { client: client.displayName });
+          const deviceLabel = tr(lang, "cloud.login.identity.deviceLabel", { name: `<strong>${escape(attempt.name)}</strong>` });
+          return identityPage(
+            lang,
+            title,
+            `${this.identityAppHead(title, deviceLabel)}<form class="stack" method="post"><input type="hidden" name="csrf" value="${browser}"><button class="oauth">${this.continueWith(lang)}</button></form>`,
+            {
+              idpLabel: tr(lang, "cloud.login.identity.idp"),
+              scopeFoot: this.identityScopeFoot(lang, client, true),
+              legalOut: this.identityLegalOut(lang),
+              cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
+              returnTo: await this.providerSources(),
+            },
+          );
+        }
         return devicePage(
           lang,
-          client ? tr(lang, "cloud.login.identity.deviceTitle", { client: client.displayName }) : tr(lang, "cloud.login.device.title"),
-          `${lead}<form method="post"><input type="hidden" name="csrf" value="${browser}"><button class="secondary">${this.continueWith(lang)}</button></form>`,
+          tr(lang, "cloud.login.device.title"),
+          `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p><form method="post"><input type="hidden" name="csrf" value="${browser}"><button class="secondary">${this.continueWith(lang)}</button></form>`,
           cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
           await this.providerSources(),
         );
@@ -673,26 +704,51 @@ export class LoginAttempt extends DurableObject<Env> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const client = this.identityClientOf(attempt);
-    const lead = client
-      ? (attempt.device ? `<p>${tr(lang, "cloud.login.identity.deviceSigningIn", { name: `<strong>${escape(attempt.name)}</strong>`, client: `<strong>${escape(client.displayName)}</strong>` })}</p>` : "") + this.identityNotice(lang, client)
-      : attempt.device
-        ? `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`
-        : "";
     const hasProvider = providerConfigured(this.#env);
     const hasApple = appleConfigured(this.#env);
     const hasMail = mailConfigured(this.env);
     // Only where the operator set up an account for one (REVIEW_ACCOUNTS): anyone else's password is refused.
     const hasPassword = passwordAccounts(this.#env).length > 0;
+    const afkMark = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="currentColor" d="M9 1 1 16h4l4-8 4 8h4z"/></svg>';
+    if (client) {
+      const title = tr(lang, attempt.device ? "cloud.login.identity.deviceTitle" : "cloud.login.identity.title", { client: client.displayName });
+      const deviceLabel = attempt.device ? tr(lang, "cloud.login.identity.deviceLabel", { name: `<strong>${escape(attempt.name)}</strong>` }) : undefined;
+      const oauthButtons = [
+        ...(afkConfigured(this.#env) ? [`<button class="oauth" name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
+        ...(hasProvider ? [`<button class="oauth" name="via" value="google">${this.continueWith(lang)}</button>`] : []),
+        ...(hasApple ? [`<button class="oauth" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
+      ];
+      const mailBlock = hasMail
+        ? `<form class="mail-form${oauthButtons.length ? "" : " solo"}" method="post" action="${action}">${csrf}<div class="field"><label class="label" for="email">${tr(lang, "cloud.login.identity.emailLabel")}</label><input id="email" type="email" name="email" value="${escape(email)}" placeholder="name@example.com" autocomplete="email" required maxlength="254"></div><button class="primary" name="via" value="email">${tr(lang, "cloud.login.email.send")}</button>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}${hasPassword ? `<div class="links"><button class="link" name="via" value="password-page" formnovalidate>${tr(lang, "cloud.login.password.open")}</button></div>` : ""}</form>`
+        : (error ? `<p class="error standalone" role="alert">${escape(error)}</p>` : "") +
+          (hasPassword ? `<div class="links"><button form="password" class="link">${tr(lang, "cloud.login.password.open")}</button></div><form id="password" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password-page"></form>` : "");
+      return identityPage(
+        lang,
+        title,
+        this.identityAppHead(title, deviceLabel) +
+          (oauthButtons.length ? `<form class="stack" method="post" action="${action}">${csrf}${oauthButtons.join("")}</form>` : "") +
+          (oauthButtons.length && hasMail ? `<div class="divider">${tr(lang, "cloud.login.identity.or")}</div>` : "") +
+          mailBlock,
+        {
+          idpLabel: tr(lang, "cloud.login.identity.idp"),
+          scopeFoot: this.identityScopeFoot(lang, client, true),
+          legalOut: this.identityLegalOut(lang),
+          cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
+          returnTo: await this.providerSources(),
+        },
+      );
+    }
+    const lead = attempt.device
+      ? `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`
+      : "";
     const buttons = [
-      ...(afkConfigured(this.#env) ? [`<button name="via" value="afk"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="currentColor" d="M9 1 1 16h4l4-8 4 8h4z"/></svg>${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
+      ...(afkConfigured(this.#env) ? [`<button name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
       ...(hasProvider ? [`<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`] : []),
       ...(hasApple ? [`<button class="secondary" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
     ];
     return devicePage(
       lang,
-      client
-        ? tr(lang, attempt.device ? "cloud.login.identity.deviceTitle" : "cloud.login.identity.title", { client: client.displayName })
-        : tr(lang, attempt.device ? "cloud.login.device.title" : "cloud.login.choose.title"),
+      tr(lang, attempt.device ? "cloud.login.device.title" : "cloud.login.choose.title"),
       lead +
         (buttons.length ? `<form class="wide" method="post" action="${action}">${csrf}${buttons.join("")}</form>` : "") +
         (buttons.length && hasMail ? `<p class="or">${tr(lang, "cloud.login.choose.or")}</p>` : "") +
@@ -715,16 +771,35 @@ export class LoginAttempt extends DurableObject<Env> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const client = this.identityClientOf(attempt);
+    const returnTo = attempt.device ? undefined : returnSource(attempt.redirect);
+    if (client) {
+      const title = tr(lang, "cloud.login.password.open");
+      return identityPage(
+        lang,
+        title,
+        `<h1>${escape(title)}</h1>` +
+          `<form class="mail-form solo" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password">` +
+          `<div class="field"><label class="label" for="email">${tr(lang, "cloud.login.identity.emailLabel")}</label><input id="email" type="email" name="email" value="${escape(email)}" placeholder="name@example.com" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}></div>` +
+          `<div class="field"><label class="label" for="password">${tr(lang, "cloud.login.password.field")}</label><input id="password" type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}></div>` +
+          `<button class="primary">${tr(lang, "cloud.login.password.submit")}</button>${wrong ? `<p class="error" role="alert">${tr(lang, "cloud.login.password.wrong")}</p>` : ""}</form>` +
+          `<div class="links"><button form="back" class="link">${tr(lang, "cloud.login.password.other")}</button></div><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
+        {
+          idpLabel: tr(lang, "cloud.login.identity.idp"),
+          scopeFoot: this.identityScopeFoot(lang, client, false),
+          cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
+          returnTo,
+        },
+      );
+    }
     return devicePage(
       lang,
       tr(lang, "cloud.login.password.title"),
-      (client ? `<p>${tr(lang, "cloud.login.identity.title", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}` : "") +
-        `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password"><input type="email" name="email" value="${escape(email)}" placeholder="${tr(lang, "cloud.login.email.placeholder")}" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}><input type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}><button>${tr(lang, "cloud.login.password.submit")}</button></form>` +
+      `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password"><input type="email" name="email" value="${escape(email)}" placeholder="${tr(lang, "cloud.login.email.placeholder")}" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}><input type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}><button>${tr(lang, "cloud.login.password.submit")}</button></form>` +
         (wrong ? `<p class="error">${tr(lang, "cloud.login.password.wrong")}</p>` : "") +
         `<p class="links"><button form="back" class="link">${tr(lang, "cloud.login.password.other")}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
       // A right password sends the browser back where the attempt returns, as the code's page's right code does.
-      attempt.device ? undefined : returnSource(attempt.redirect),
+      returnTo,
     );
   }
 
@@ -737,11 +812,30 @@ export class LoginAttempt extends DurableObject<Env> {
     const linking = Boolean(attempt.pendingApple);
     const client = this.identityClientOf(attempt);
     const wait = Math.max(0, Math.min(RESEND_SEC, (attempt.mailSent ?? 0) + RESEND_SEC - nowSeconds()));
+    const returnTo = attempt.device ? undefined : returnSource(attempt.redirect);
+    if (client) {
+      const title = tr(lang, linking ? "cloud.login.appleLink.title" : "cloud.login.code.title");
+      const sent = tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.identity.codeSent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` });
+      return identityPage(
+        lang,
+        title,
+        `<h1>${escape(title)}</h1><p class="subtitle">${sent}</p>` +
+          `<form class="mail-form solo" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="code"><input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="${tr(lang, "cloud.login.code.placeholder")}" aria-label="${tr(lang, "cloud.login.code.placeholder")}" required autofocus><button class="primary">${tr(lang, linking ? "cloud.login.appleLink.submit" : "cloud.login.code.submit")}</button>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}</form>` +
+          (notice ? `<p class="notice" role="status">${notice}</p>` : "") +
+          `<div class="links"><button form="resend" class="link${wait ? ' wait" style="--w:' + wait : ""}">${tr(lang, "cloud.login.code.resend")}</button><button form="back" class="link">${tr(lang, linking ? "cloud.login.password.other" : "cloud.login.code.other")}</button></div>` +
+          `<form id="resend" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="resend"></form><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
+        {
+          idpLabel: tr(lang, "cloud.login.identity.idp"),
+          scopeFoot: this.identityScopeFoot(lang, client, false),
+          cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
+          returnTo,
+        },
+      );
+    }
     return devicePage(
       lang,
       tr(lang, linking ? "cloud.login.appleLink.title" : "cloud.login.code.title"),
-      (client ? `<p>${tr(lang, "cloud.login.identity.title", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}` : "") +
-        `<p>${tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.code.sent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` })}</p>` +
+      `<p>${tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.code.sent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` })}</p>` +
         `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="code"><input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="${tr(lang, "cloud.login.code.placeholder")}" aria-label="${tr(lang, "cloud.login.code.placeholder")}" required autofocus><button>${tr(lang, linking ? "cloud.login.appleLink.submit" : "cloud.login.code.submit")}</button></form>` +
         (error ? `<p class="error">${escape(error)}</p>` : "") +
         (notice ? `<p class="notice" role="status">${notice}</p>` : "") +
@@ -749,7 +843,7 @@ export class LoginAttempt extends DurableObject<Env> {
         `<form id="resend" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="resend"></form><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
       // The right code sends the browser back where the attempt returns (choose's redirect): a device's ends here.
-      attempt.device ? undefined : returnSource(attempt.redirect),
+      returnTo,
     );
   }
 

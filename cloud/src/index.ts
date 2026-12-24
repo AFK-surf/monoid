@@ -32,7 +32,7 @@ import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
-import { escape } from "./page";
+import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
 import { passwordAccounts, passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
@@ -444,10 +444,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const lang = requestLang(request);
     const client = lookupIdentityClient(url.searchParams.get("client"));
     if (client) {
-      return devicePage(
+      const title = tr(lang, "cloud.login.identity.completeTitle", { client: client.displayName });
+      const body = tr(lang, "cloud.login.identity.completeBody", { client: `<strong>${escape(client.displayName)}</strong>` });
+      return identityPage(
         lang,
-        tr(lang, "cloud.login.identity.completeTitle", { client: client.displayName }),
-        `<p>${tr(lang, "cloud.login.identity.completeBody", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>`,
+        title,
+        `<div class="state-icon ok">${CHECK_ICON}</div><h1>${escape(title)}</h1><p class="subtitle">${body}</p>`,
+        { idpLabel: tr(lang, "cloud.login.identity.idp") },
       );
     }
     return devicePage(lang, tr(lang, "cloud.login.complete.title"), `<p>${tr(lang, "cloud.login.complete.body")}</p>`);
