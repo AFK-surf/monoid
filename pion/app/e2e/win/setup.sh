@@ -277,10 +277,13 @@ int wmain(int argc, wchar_t **argv) {
   return 0;
 }
 CEOF
+started=$SECONDS
 (cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
 probe_rc=$?
 check "compiled real Windows slot_probe.exe for updater E2E" '[ $probe_rc = 0 ] && [ -f "$SLOTE2E/src/slot_probe.exe" ]'
+echo "setup: slot_probe compile in $((SECONDS - started)) s"
 if [ $probe_rc = 0 ]; then
+  slot_e2e_started=$SECONDS
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2000/slot_probe.exe"
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2001/slot_probe.exe"
   printf '2000 ok\n' > "$SLOTE2E/root/releases/2000/slot.cfg"
@@ -346,12 +349,14 @@ if [ $probe_rc = 0 ]; then
   post_defer_rc=$?
   check "real Windows staged 2003 activated and committed in releases\\current once 2001 exited" \
     '[ $ev_set_rc = 0 ] && [ $post_defer_rc = 0 ] && grep -Fq "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -Fq "\"currentBuild\":2003" "$SLOTE2E/state/state.json" && grep -q "run-2003 pid=[0-9]* mode=commit cwd_ok=1 .*\\\\releases\\\\current\\\\slot_probe\\.exe " "$SLOTE2E/root/ran.log"'
+  echo "setup: slot E2E (2000-2003) in $((SECONDS - slot_e2e_started)) s"
 fi
 fi
 
 # Real Windows startup smoke test of the installed Pion core's app: it starts its core on a data directory of its own
 # (creating `databases/` and `.core.lock`, pion_core_dir_owner_lock_acquire), is still running a few seconds after,
 # says no fatal, and writes no `core_mode` (no core switch: one core, the Pion one).
+started=$SECONDS
 PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
 rm -rf "$PION_DATA"
 mkdir -p "$PION_DATA"
@@ -390,16 +395,20 @@ echo "pion_smoke: pid=${PION_PID:-none} db_rc=$pion_db_rc lock_file=$pion_lock_f
 check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \
   '[ $pion_db_rc = 0 ] && [ $pion_lock_file = 1 ] && [ $pion_alive = 1 ] && [ ! -e "$PION_DATA/core_mode" ] && ! grep -Eiq "fatal|this process runs the Hermes core" "$PION_LOG"'
 rm -rf "$PION_DATA"
+echo "setup: $EXE.exe startup smoke in $((SECONDS - started)) s"
 
+started=$SECONDS
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1
 check "taken away: the folder, its uninstall entry, its shortcut" '[ ! -d "$INTO" ] && [ -z "$(entry InstallLocation)" ] && [ ! -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
+echo "setup: uninstall in $((SECONDS - started)) s"
 
 # Real Windows Electron-shaped first migration rollback E2E: run actual `setup.exe` over a legacy flat folder with
 # `resources/app.asar` + runnable `$EXE.exe`, confirm `setup.exe` copies the legacy Electron tree into fallback slot 1
 # and stages `$B` over `currentBuild=1`, then confirm a crashing candidate rolls back and relaunches `releases/1/$EXE.exe`.
 B=$(basename "${SLOT:-}")
 if [ $probe_rc = 0 ] && [ -n "$B" ]; then
+  mig_started=$SECONDS
   MIG=$RUNNER_TEMP/setup-electron-mig
   MIG_STATE=$(cygpath -u "$LOCALAPPDATA")/$ID/updater
   rm -rf "$MIG" "$MIG_STATE"
@@ -438,6 +447,7 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
   cp "$MIG/Uninstall $NAME.exe" "$RUNNER_TEMP/mig-uninstall.exe" 2> /dev/null &&
     "$RUNNER_TEMP/mig-uninstall.exe" --uninstall-from "$(w "$MIG")" /S > "$OUT/mig-uninstall.log" 2>&1
   rm -rf "$MIG" "$MIG_STATE"
+  echo "setup: Electron migration rollback in $((SECONDS - mig_started)) s"
 fi
 rm -rf "${SLOTE2E:-}"
 for f in install update held held-update pion-smoke uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done

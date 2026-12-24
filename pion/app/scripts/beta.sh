@@ -341,16 +341,35 @@ win() {
   exe=$sig/$(basename "$name")
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
-  # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
-  # wrote as it packed, STILLFAIL_SETUP_RAW, beside it)
+  # without it, put all the same, with no deltas. Reuse what win.sh setup wrote beside the installer (STILLFAIL_SETUP_RAW)
+  # on both x64 and arm64 so x64 skips re-decompressing the LZMS payload; fall back to --raw on x64 only when absent.
   local raw=
-  if [ "$arch" != x64 ]; then
-    [ ! -s "$setup.raw" ] || { cp "$setup.raw" "$exe.raw" && raw=$exe.raw; }
-  elif "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then raw=$exe.raw; fi
+  if [ -s "$setup.raw" ]; then
+    cp "$setup.raw" "$exe.raw" && raw=$exe.raw
+  elif [ "$arch" = x64 ] && "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then
+    raw=$exe.raw
+  fi
   [ -n "$raw" ] || echo "beta: warning: $name: no raw form: no deltas to it" >&2
-  node "$REPO/scripts/release-sign.ts" file "$exe" --kind stillfail-desktop-win --build "$n" ${raw:+--raw "$raw"}
-  cp "$exe" "$RELEASE_DIR/$part/$name"
-  [ -z "$raw" ] || { node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/$part/$name.raw.zst" && rm -f "$raw"; }
+  local zst_pid= sign_rc=0 zst_rc=0 cp_rc=0
+  if [ -n "$raw" ]; then
+    node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/$part/$name.raw.zst" &
+    zst_pid=$!
+    printf -v cleanup 'kill %q 2>/dev/null || true; wait %q 2>/dev/null || true; rm -rf -- %q' "$zst_pid" "$zst_pid" "$sig"
+    trap "$cleanup" EXIT
+  fi
+  node "$REPO/scripts/release-sign.ts" file "$exe" --kind stillfail-desktop-win --build "$n" ${raw:+--raw "$raw"} || sign_rc=$?
+  if [ "$sign_rc" = 0 ]; then
+    cp "$exe" "$RELEASE_DIR/$part/$name" || cp_rc=$?
+  fi
+  if [ -n "$zst_pid" ]; then
+    wait "$zst_pid" || zst_rc=$?
+    printf -v cleanup 'rm -rf -- %q' "$sig"
+    trap "$cleanup" EXIT
+  fi
+  [ "$sign_rc" = 0 ] || exit "$sign_rc"
+  [ "$cp_rc" = 0 ] || exit "$cp_rc"
+  [ "$zst_rc" = 0 ] || exit "$zst_rc"
+  [ -z "$raw" ] || rm -f "$raw"
   feed "$part" "$n" "$name" "$exe" "$exe.sig"
   summary "- Windows app ($arch) 0.1.$n: its installer $(wc -c < "$exe" | tr -d ' ') bytes, signed in $(secs $t0) s"
 }
