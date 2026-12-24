@@ -194,7 +194,7 @@ static const char *const CORE_PREFS_UI_KEYS[] = {
     "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble", "remoteTabs",
     "boardViews", "boardGroups", "boardShowEmpty", "driveViews", "driveFavorites", "driveFavoritesHidden", "reader",
     "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
-    "dropFiles", "monoidHintDismissed", "monoidMixedDismissed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",
+    "dropFiles", "monoidHintDismissed", "christmasRecapSeen", "appearance", "fonts", "typography", "badge",
     "badgeKinds", "screenQuality", "screenFps", "screenBitrate", "screenTouch", "screenKeepCtrl", "screenKeyMap",
     "screenHoldMenu", "screenChroma444", "screenGamepadMouse", "classic",
 };

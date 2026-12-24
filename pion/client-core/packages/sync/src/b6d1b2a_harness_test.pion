@@ -586,9 +586,6 @@ fn B6aCore::drained(self : B6aCore) -> Array[base_codec::Json] {
     core.refresh_topic_out("adbShare", include=every)
     core.refresh_topic_out("adbCard", include=every)
   }
-  if core.take_lock_brands_touched() {
-    core.refresh_topic_out("lock", include=every)
-  }
   // (the wakes after it, the app sending nothing: the messages a search looks for walked to their end, its page said
   // again, `core_runtime` `on_wake_now`)
   while core.search_said_turn() {}

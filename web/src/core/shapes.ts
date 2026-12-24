@@ -907,10 +907,8 @@ export interface PrefsView {
 	traced?: boolean;
 	/** Whether this app build is older than 7 days (`STALE_BUILD_MS`). Absent when fresh or in dev. */
 	staleBuild?: boolean;
-	/** Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings). */
+	/** The card of a workspace switched to monoid let go of on this still.fail device (the `lock` topic's `monoidHint`). */
 	monoidHintDismissed?: boolean;
-	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
-	monoidMixedDismissed?: boolean;
 	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
 	christmasRecapSeen?: boolean;
 	/** The biggest snowball rolled off the winter snow on this device, in points across; none: none yet. */

@@ -169,7 +169,7 @@ app_env_lines() {
   printf 'INVAR_APP_ID=%s\nINVAR_APP_NAME=%s\nINVAR_APP_VERSION=0.1.%s\nINVAR_BUILD=%s\n' "$id" "$name" "$1" "$1"
   [ -z "$schemes" ] || printf 'INVAR_SCHEMES=%s\n' "$schemes"
   printf '%s\n' "$extra"
-  printf 'INVAR_URL_SCHEMES=%s\n' "${INVAR_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
+  printf 'INVAR_URL_SCHEMES=%s\n' "${INVAR_URL_SCHEMES:-comma,comma-staging,comma-dev,slack,monoid,monoid-beta}"
 }
 # What the thin stub launcher's own RCDATA "INVAR_ENV" says (launcher_stub.c reads its id and build)
 stub_env_lines() {

@@ -10,15 +10,13 @@ import "sfbase"
 // (`changelog.seen`) as it is opened.
 
 ///|
-/// The monoid migration hint let go here (before prefs catches up): hides `"workspace"` (`monoid_hint_gone`) or
-/// `"mixed"` (`monoid_mixed_gone`) at once.
-// moved to 00_init_order.pion: monoid_hint_gone, monoid_mixed_gone
+/// The card on still.fail and monoid let go of here (before prefs catches up): hides it at once.
+// moved to 00_init_order.pion: monoid_hint_gone
 
 ///|
 /// As at the start (tests).
 fn news_reset() -> Unit {
   monoid_hint_gone.set(false)
-  monoid_mixed_gone.set(false)
 }
 
 ///|
@@ -36,27 +34,13 @@ pub fn update_card_shown() -> Bool {
 }
 
 ///|
-/// Whether the list-top monoid migration hint shows on a legacy (still.fail / youdid.wtf) client for workspace `ws`:
-/// `"mixed"` (viewer already has a monoid device; dismissed via `monoidMixedDismissed`, 设置 › 安全 still warns),
-/// `"workspace"` (workspace or a station already uses monoid; dismissed via `monoidHintDismissed`), or `""` (never on
-/// monoid builds).
-pub fn monoid_hint_of(src : sfbase::Source, ws : String) -> String {
-  if sf::product() == "monoid" || ws == "" {
-    return ""
+/// Whether the list-top card on moving to monoid shows for workspace `ws`: on a still.fail client, where the workspace
+/// was switched to monoid (the core's `monoidHint`), till let go of.
+pub fn monoid_hint_shown(src : sfbase::Source, ws : String) -> Bool {
+  if sf::product() == "monoid" || ws == "" || monoid_hint_gone.get() {
+    return false
   }
-  match settings::text(src.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "monoidHint") {
-    "mixed" =>
-    if !monoid_mixed_gone.get() && !settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "monoidMixedDismissed") {
-      "mixed"
-    } else {
-      ""
-    }
-    "workspace" =>
-    if !monoid_hint_gone.get() && !settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "monoidHintDismissed") {
-      "workspace"
-    } else {
-      ""
-    }
-    _ => ""
-  }
+  let lock = src.topic("lock", collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])).get().value
+  settings::text(lock, "monoidHint") != "" &&
+  !settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "monoidHintDismissed")
 }

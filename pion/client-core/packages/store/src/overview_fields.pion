@@ -483,12 +483,6 @@ pub fn overview_field_json_sql(db : sql::Sql, alias : String, key : String) -> S
   "ELSE " + direct + " END) ELSE " + direct + " END"
 }
 
-/// Extract mesh.origin from a single mesh lookup instead of rebuilding the whole overview three times.
-pub fn overview_origin_expr_sql(db : sql::Sql, alias : String) -> String {
-  let m = overview_field_json_sql(db, alias, "mesh")
-  "(SELECT CASE WHEN json_type(m,'$.origin')='text' AND coalesce(m->>'$.state','')<>'removed' THEN m->'$.origin' END FROM (SELECT " + m + " AS m LIMIT 1 OFFSET 0))"
-}
-
 pub fn overview_fields_json_sql(db : sql::Sql) -> String {
   if has_overview_fields(db) { FIELD_TEXTS_SQL } else { "NULL" }
 }

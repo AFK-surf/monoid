@@ -745,8 +745,6 @@ let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
-let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
-
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30
 
@@ -6574,6 +6572,10 @@ let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Mut
 // origin: news_node.mbt:556:1:37:37
 fn restart_card_foot() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
+}
+
+fn monoid_card_foot() -> ui::Style {
+  css_kept("row w=Full pt=S1_5 gap=S3 align=ACenter")
 }
 
 // A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
