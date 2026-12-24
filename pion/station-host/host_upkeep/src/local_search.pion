@@ -623,6 +623,9 @@ pub fn run_local_search_with(
     idx_cand_threads : Int,
     idx_cand_blocks : Int,
     idx_delta_rows : Int,
+    jobs_idx_status : String,
+    jobs_idx_cand_rows : Int,
+    jobs_idx_delta_rows : Int,
     deadline_truncated : Bool,
     more_hits : Bool,
     kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
@@ -651,6 +654,9 @@ pub fn run_local_search_with(
         idx_cand_threads~,
         idx_cand_blocks~,
         idx_delta_rows~,
+        jobs_idx_status~,
+        jobs_idx_cand_rows~,
+        jobs_idx_delta_rows~,
         deadline_truncated~,
         more_hits~,
         idx_eligible=eff_eligible,
@@ -670,7 +676,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -757,7 +763,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -793,20 +799,30 @@ pub fn run_local_search_with(
     acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
   }
   let mut active_jobs_sidecar : Option[sql_db::Db] = None
+  let mut acq_jobs_sidecar_status = "disabled"
   let mut acq_jobs_sidecar_needs_build = false
   if remaining_kinds.contains("job") && words.length() > 0 && file_backed && fid_ok {
     match jobs_sidecar_db {
-      Some(d) => active_jobs_sidecar = Some(d)
+      Some(d) => {
+        active_jobs_sidecar = Some(d)
+        acq_jobs_sidecar_status = "ok"
+      }
       None => match read_conn {
         Some(rc) => {
           active_jobs_sidecar = rc.acquire_jobs_sidecar(data)
+          acq_jobs_sidecar_status = rc.jobs_sidecar_status()
           acq_jobs_sidecar_needs_build = rc.jobs_sidecar_needs_build()
         }
-        None => ()
+        None => {
+          acq_jobs_sidecar_status = "disabled"
+        }
       }
     }
+  } else if remaining_kinds.contains("job") && words.length() > 0 && file_backed && !fid_ok {
+    acq_jobs_sidecar_status = if !conn_verified { "not_verified" } else { "main_file_drifted" }
   } else if jobs_sidecar_db.is_some() && remaining_kinds.contains("job") && words.length() > 0 && (!file_backed || fid_ok) {
     active_jobs_sidecar = jobs_sidecar_db
+    acq_jobs_sidecar_status = "ok"
   }
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
@@ -845,7 +861,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -868,7 +884,12 @@ pub fn run_local_search_with(
   } else {
     t_idx_status
   }
-  let (_, _, _, jobs_t_needs_build, jobs_t_invalidate) = q_obs.jobs_sidecar_telem
+  let (jobs_t_idx_status, jobs_t_cand_rows, jobs_t_delta_rows, jobs_t_needs_build, jobs_t_invalidate) = q_obs.jobs_sidecar_telem
+  let eff_jobs_idx_status = if jobs_t_idx_status == "disabled" && acq_jobs_sidecar_status != "" && acq_jobs_sidecar_status != "ok" && acq_jobs_sidecar_status != "disabled" {
+    "fallback:" + builders_search::sidecar_fallback_reason_code(acq_jobs_sidecar_status)
+  } else {
+    jobs_t_idx_status
+  }
   if jobs_t_invalidate {
     match read_conn {
       Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=true)
@@ -897,6 +918,9 @@ pub fn run_local_search_with(
       t_cand_threads,
       t_cand_blocks,
       t_delta_rows,
+      eff_jobs_idx_status,
+      jobs_t_cand_rows,
+      jobs_t_delta_rows,
       q_obs.deadline_truncated,
       q_obs.more_hits,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
