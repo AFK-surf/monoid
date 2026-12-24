@@ -40,10 +40,15 @@ fn switch_station_selected_target(sw : sfbase::ChatSwitchStation, picked : Strin
 }
 
 ///|
-/// Dismissible amber card at the foot of a chat's list (`Entry::SwitchStation`):
-/// first-line aligned alert icon, fixed concise title, dismiss `×`, wrapped reason,
-/// optional station chooser (`>= 2` targets), and reverse-wrap footer buttons
-/// (Primary bottom-left on wrap: switch & unlock; Secondary: unlock only).
+/// How wide the switch card grows at most: a prompt's reading width, never across a wide chat.
+let switch_station_most : Double = 560.0
+
+///|
+/// Dismissible amber card at the foot of a chat's list (`Entry::SwitchStation`), at most
+/// `switch_station_most` wide: first-line aligned alert icon, fixed concise title, dismiss `×`,
+/// wrapped reason, optional lined station chooser (`>= 2` targets: the primary's words then
+/// leave the station to it), and reverse-wrap footer buttons as high as it (Ink bottom-left on
+/// wrap: switch & unlock; lined Plain: unlock only), each group a step apart.
 fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, sw_of : () -> Option[sfbase::ChatSwitchStation]) -> Unit {
   let row = chat_row_view(v, here)
   let picked : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
@@ -156,9 +161,9 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
     .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-    .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
+    .padding(.By(fn() { (start_pad(), end_pad(), end_pad(), sf::dmax(end_pad(), ui::Space::S2_5.px())) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
     |> ignore
-    sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
+    sf::style_node(card, fn() { ui::css("w=Full").then(ui::style(max_w=.Fixed(switch_station_most))).then(sf::quiet_card_ground()) }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
     // Header row: icon aligned to first line + fixed title + dismiss ×
     card.box(fn(line) {
       line
@@ -206,7 +211,7 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
     |> ignore
     // Reason body aligned under title
     card.box(fn(d) {
-      d.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S1.px(), ui::Space::S1.px(), ui::Space::S2.px()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
+      d.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S0_5.px(), ui::Space::S1.px(), 0.0) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
       sf::words_node(d, reason_words, fn() { cache_cold_detail }, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
     |> ignore
@@ -216,10 +221,11 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
       .row(.Is(true), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), 0.0, ui::Space::S1.px(), ui::Space::S2.px()) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
+      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S3.px(), ui::Space::S1.px(), 0.0) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       |> ignore
       sf::words_node(pick_row, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      sf::capsule_chooser_node(pick_row, target_name, choices, target_id, fn(v) { picked.set(v) }, side=view::Side::Top, disabled=off, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
+      // (lined as a field, as high as the buttons under it, its words its own padding in)
+      sf::foot_chooser_node(pick_row, target_name, choices, target_id, fn(v) { picked.set(v) }, disabled=off, flush=true, side=view::Side::Top, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
     // Reverse-wrap action footer: Primary first (bottom-left when wrapped), Secondary second
     card.show(fn() { !src.read_only && !(row.offline)() && !(row.moving)() }, at_once=true, fn(foot) {
@@ -228,11 +234,17 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
       .lies_along(.Is(.Start), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       .wraps(.Is(Some(ui::Space::S1_5.px())), reverse=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S1.px(), 0.0, 0.0) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
+      .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), ui::Space::S3.px(), 0.0, 0.0) }), loc="src/sfpages/chat_switch_station_node.pion@stillfail")
       |> ignore
       sf::style_node(foot, fn() { ui::css("w=Full") }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
-      sf::button_node(foot, fn() { sf::t("web-main.chat.switchStation.switchAndUnlock", args=[("station", target_name())]) }, switch_and_unlock, tone=.Ink, busy=fn() { switching.get() }, disabled=fn() { unlocking.get() || target_id() == "" }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
-      sf::button_node(foot, fn() { sf::t("web-main.chat.switchStation.unlockOnly") }, unlock_only, tone=.Ghost, busy=fn() { unlocking.get() }, disabled=fn() { switching.get() }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() {
+        if many_targets() {
+          sf::t("web-main.chat.switchStation.switchAndUnlockChosen")
+        } else {
+          sf::t("web-main.chat.switchStation.switchAndUnlock", args=[("station", target_name())])
+        }
+      }, switch_and_unlock, tone=.Ink, busy=fn() { switching.get() }, disabled=fn() { unlocking.get() || target_id() == "" }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.chat.switchStation.unlockOnly") }, unlock_only, tone=.Plain, busy=fn() { unlocking.get() }, disabled=fn() { switching.get() }, wrap=true, loc="src/sfpages/chat_switch_station_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
   }, loc="src/sfpages/chat_switch_station_node.pion@stillfail")
   |> ignore

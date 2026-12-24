@@ -18,7 +18,7 @@ test "chat-switch-station card renders across desktop, 390, 320, 1.3x and invoke
   if !(t.squeeze_faults().join("; ") == "") { panic("desktop squeeze fault: " + t.squeeze_faults().join("; ")) }
   if !(t.fixed_outgrown().join("; ") == "") { panic("desktop fixed-outgrown fault: " + t.fixed_outgrown().join("; ")) }
   if !(t.words_over_now().join("; ") == "") { panic("desktop words-over fault: " + t.words_over_now().join("; ")) }
-  match t.find("切换到 Maple 并解锁") {
+  match t.find("切换并解锁") {
     Some((x, y)) => {
       t.tap(x, y)
       t.run_for(ui::move_most_ms)
