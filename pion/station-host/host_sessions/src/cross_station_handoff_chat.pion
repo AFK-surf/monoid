@@ -22,8 +22,9 @@ let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
 /// A page goes in the head of a peer request, which `mesh_wire::MAX_PEER_MESSAGE` holds to 1 MiB whole: rows fill a page up
 /// to this, and the rest is room for the request around them (as `HANDOVER_ROWS_HEAD_BUDGET` for a move with files).
 let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 700 * 1024
-/// The largest row a head still carries, on a page of its own: 4 KiB are left for the request around it.
-let HANDOFF_CHAT_ROW_MAX_BYTES : Int = 1020 * 1024
+/// A row this large cannot fit whatever goes around it. One just under it goes on a page of its own, and the peer encoder
+/// judges the whole request.
+let HANDOFF_CHAT_ROW_MAX_BYTES : Int = 1024 * 1024
 let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
 /// Said both ways once a station hands over the `opened_chats`, `session_creators` and `shown_chats` rows of a native chat:
 /// a target says it in `connect.describe` (it puts them in; one from before refuses those tables, so they are not sent to
@@ -398,7 +399,7 @@ fn handoff_chat_export_pages_ro_full(
     for r in rows {
       let obj = handoff_row_to_json(r)
       let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
-      if row_bytes > HANDOFF_CHAT_ROW_MAX_BYTES {
+      if row_bytes >= HANDOFF_CHAT_ROW_MAX_BYTES {
         return Err("chat row exceeds cross-station handoff page byte limit")
       }
       if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {

@@ -667,7 +667,7 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
 test "cross_station_handoff_chat: R1 P1-3 byte paging under a peer request head & oversize error, P1-4 SQL fail-closed, P2-4 bounce-back reads/restore" (w : World) {
   station_sys::set_world(w)
   // 1. P1-3: 3 rows of 900 KiB each (~2.7 MiB total) must go one a page, 300 rows of 10 KiB each in
-  // several and a row of 1000 KiB alone, every page fitting a peer request head (1 MiB); 1 row of 1 MiB must Err.
+  // several and a row of about 1021 KiB alone, every page fitting a peer request head (1 MiB); 1 row of 1 MiB must Err.
   let dir_sz = csh_chat_dir("r1-p1-3")
   let db_sz = csh_chat_db(dir_sz)
   let key_sz = "chat:c-bytes"
@@ -685,9 +685,9 @@ test "cross_station_handoff_chat: R1 P1-3 byte paging under a peer request head 
   for p in pages_sz { if field(p, "table") == "entries" { big_entry_pages = big_entry_pages + 1 } }
   debug_assert(big_entry_pages == 3, "P1-3: 3 rows of 900 KiB must go one a page, got " + big_entry_pages.to_string())
   let small_10k = big_900k.slice(0, 10 * 1024)
-  let row_1000k = big_900k + big_900k.slice(0, 100 * 1024)
-  let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','b-1000k','person','lin@example.com',?2,1000)", [
-    sql_db::int64_to_json(tid_sz), base_codec::json_str(row_1000k),
+  let row_1021k = big_900k + big_900k.slice(0, 121 * 1024 - 600)
+  let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','b-1021k','person','lin@example.com',?2,1000)", [
+    sql_db::int64_to_json(tid_sz), base_codec::json_str(row_1021k),
   ])
   for i in 10..<310 {
     let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,1000)", [
