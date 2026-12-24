@@ -610,7 +610,8 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     let station = fn(id : String, name : String, listed : Bool) {
       settings::obj([("id", settings::str(id)), ("station", settings::str("ws1/" + id)), ("name", settings::str(name)), ("online", codec::Json::True), ("acceptAutoChats", if listed { codec::Json::True } else { codec::Json::False })])
     }
-    let stations = [station("st1", "MacBookPro", true), station("st2", "MacMini", true), station("st3", "Office-Linux", false)]
+    let stations = [station("st1", "MacBookPro", true), station("st2", "MacMini", true)]
+    if mode != "profiles-batch-move" { stations.push(station("st3", "Office-Linux", false)) }
     let core = sfbase::settings_core(src, ws)
     if mode == "profiles-batch-move" {
       let machine = settings::obj([

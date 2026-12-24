@@ -233,7 +233,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     })
     match adjust {
       Some((a, stations)) => {
-        share_way_node(g, pick, ShareMode::Adjust, choose, fn() { sf::t("web-pages.profiles.bulk.adjust") }, fn() { "" })
+        share_way_node(g, pick, ShareMode::Adjust, choose, fn() { sf::t("web-pages.profiles.bulk.adjust") }, fn() { sf::t("web-pages.profiles.bulk.adjustNote") })
         share_way_part_node(g, fn() { pick.mode.get() == Adjust }, fn(b) {
           b.gap(.Is(8.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
           b.box(fn(line) {
@@ -244,7 +244,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
             |> ignore
           }, loc="src/sfpages/share_pick.pion@stillfail")
           |> ignore
-          sf::page_note_node(b, fn() { sf::t("web-pages.profiles.bulk.adjustNote") }, loc="src/sfpages/share_pick.pion@stillfail")
+
           b.box(fn(rows) {
             for station in stations {
               let id = settings::text(Some(station), "id")
@@ -511,7 +511,7 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
 /// card; none wide (its foot has it: share_stop_foot_node).
 fn share_stop_row_node(v : view::View, press : () -> Unit) -> Unit {
   if sf::look_node(v) is .Narrow {
-    sf::link_row_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, danger=true, chevron=false, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::link_row_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, danger=true, chevron=false, said_role=.Button, loc="src/sfpages/share_pick.pion@stillfail")
   }
 }
 
@@ -522,7 +522,7 @@ fn share_stop_foot_node(v : view::View, press : () -> Unit) -> Unit {
   if sf::look_node(v) is .Narrow {
     return
   }
-  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, pad_x=sf::button_padx, loc="src/sfpages/share_pick.pion@stillfail").margin(.Is((-sf::button_padx, 0.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
   sf::foot_spacer_node(v, loc="src/sfpages/share_pick.pion@stillfail")
 }
 
