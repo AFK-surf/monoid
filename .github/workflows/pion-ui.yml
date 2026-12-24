@@ -908,6 +908,7 @@ jobs:
           GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
             git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin "$INPUT_REF"
           git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
           printf '%s\n' "$INPUT_SPARSE_CHECKOUT" > .git/info/sparse-checkout
           GIT_CONFIG_COUNT=1 \
           GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
@@ -5557,9 +5558,23 @@ jobs:
             Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           }
 
-      - uses: actions/checkout@v7
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
         with:
-          sparse-checkout: &pion-ui-pion-app-host-windows-paths |
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-host-windows-paths |
             /.github/
             /pion/ui/
             /pion/app/
@@ -5586,17 +5601,17 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
-          sparse-checkout-cone-mode: false
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-ui-pion-app-host-windows-paths
           sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-host-windows-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -6082,9 +6097,23 @@ jobs:
             Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           }
 
-      - uses: actions/checkout@v7
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
         with:
-          sparse-checkout: &pion-ui-pion-app-host-windows-arm64-paths |
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-host-windows-arm64-paths |
             /.github/
             /.node-version
             /pion/ui/
@@ -6112,17 +6141,17 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
-          sparse-checkout-cone-mode: false
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: *pion-ui-pion-app-host-windows-arm64-paths
           sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-host-windows-arm64-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -6281,9 +6310,6 @@ jobs:
             echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
           } >> "$GITHUB_ENV"
 
-      - uses: ./.github/actions/node
-        with: { allow-preinstalled: 'true' }
-
       - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests
         id: build
         env:
@@ -6351,7 +6377,65 @@ jobs:
             "$RUNNER_TEMP/sql_native_wal_worker_win_test.exe"
             # sql_native WAL worker against the real bundled Windows stillfail_shell.dll (SQLite 3.51.3+)
             T_REAL="$(date +%s)"
-            SHELL_WIN_RAW="$(GH_TOKEN="${WIN_GH_TOKEN:-}" node scripts/native.ts path shell win32-x64 | tr -d '\r')"
+            # Resolve Node >= 24 off the critical path (only scripts/native.ts uses it in this job).
+            # Prefer preinstalled $RUNNER_TOOL_CACHE/node/24.* (highest patch), then PATH node >= 24.
+            NODE_BIN=""
+            NODE_VER=""
+            NODE_PROBE_LOG=""
+            check_node_ge24() {
+              cand="$1"
+              [ -x "$cand" ] || return 1
+              nv="$("$cand" -e 'console.log(process.versions.node)' 2>/dev/null | tr -d '\r')" || {
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} probe-failed:$cand"
+                return 1
+              }
+              major="${nv%%.*}"
+              case "$major" in
+                ''|*[!0-9]*) NODE_PROBE_LOG="${NODE_PROBE_LOG} bad-ver:$cand($nv)"; return 1 ;;
+              esac
+              if [ "$major" -lt 24 ]; then
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} too-old:$cand($nv)"
+                return 1
+              fi
+              NODE_BIN="$cand"
+              NODE_VER="$nv"
+              return 0
+            }
+            NODE_ARCH="x64"
+            case "${RUNNER_ARCH:-X64}" in
+              ARM64|arm64) NODE_ARCH="arm64" ;;
+            esac
+            if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
+              if command -v cygpath >/dev/null 2>&1; then
+                tc_node="$(cygpath -u "$RUNNER_TOOL_CACHE")/node"
+              else
+                tc_node="$RUNNER_TOOL_CACHE/node"
+              fi
+              if [ -d "$tc_node" ]; then
+                while IFS= read -r dir; do
+                  [ -n "$dir" ] || continue
+                  if check_node_ge24 "$dir/$NODE_ARCH/node.exe"; then
+                    break
+                  fi
+                done < <(find "$tc_node" -maxdepth 1 -mindepth 1 -type d -name '24.*' 2>/dev/null \
+                  | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
+                  | LC_ALL=C sort -r | cut -f2- || true)
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              path_node="$(command -v node 2>/dev/null || true)"
+              if [ -n "$path_node" ]; then
+                check_node_ge24 "$path_node" || true
+              else
+                NODE_PROBE_LOG="${NODE_PROBE_LOG} path-node:missing"
+              fi
+            fi
+            if [ -z "$NODE_BIN" ]; then
+              echo "::error::No Node >= 24 found in RUNNER_TOOL_CACHE/node/24.*/$NODE_ARCH or PATH (checked:${NODE_PROBE_LOG:- none})"
+              exit 1
+            fi
+            echo "sql_native real SQLite using Node v$NODE_VER ($NODE_BIN)"
+            SHELL_WIN_RAW="$(GH_TOKEN="${WIN_GH_TOKEN:-}" "$NODE_BIN" scripts/native.ts path shell win32-x64 | tr -d '\r')"
             SHELL_DIR="$(cygpath -u "$SHELL_WIN_RAW")"
             test -f "$SHELL_DIR/stillfail_shell.dll" && test -f "$SHELL_DIR/stillfail_shell.dll.lib"
             W_REAL="$RUNNER_TEMP/sqn_win_real"

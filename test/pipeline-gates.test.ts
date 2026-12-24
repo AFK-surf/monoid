@@ -4569,6 +4569,8 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
+    "pion-app-host-windows",
+    "pion-app-host-windows-arm64",
     "pion-client-core-test",
     "pion-client-core-contract",
   ];
@@ -4591,7 +4593,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     assert.equal(retry.uses, "actions/checkout@v7", name);
     assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
   }
-  for (const excluded of ["plan", "pion-rules-sched", "pion-app-host-windows", "pion-app-host-windows-arm64"]) {
+  for (const excluded of ["plan", "pion-rules-sched"]) {
     const steps = jobs[excluded]!.steps!;
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }
