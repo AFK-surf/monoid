@@ -23,6 +23,9 @@ struct GrokWork {
   mut ahead : Int
   // Whether the model is answering, so a message taken now is read by its next answer, not this one.
   mut answering : Bool
+  // It says as each answer of the model ends (`response_completed`): one that never does leaves `ahead` as it was, read
+  // or not, so no turn waits on that.
+  mut counts : Bool
   // Commands moved for a message and running still, and those that ended with Grok's own prompt about it still to end.
   mut moved : Array[String]
   mut owed : Array[String]
@@ -36,7 +39,7 @@ struct GrokWork {
 }
 
 fn GrokWork::new() -> GrokWork {
-  GrokWork::{ running: [], asked: [], ahead: 0, answering: true, moved: [], owed: [], answered: false, current: "", given: false, heard_at: 0L }
+  GrokWork::{ running: [], asked: [], ahead: 0, answering: true, counts: false, moved: [], owed: [], answered: false, current: "", given: false, heard_at: 0L }
 }
 
 let GROK_WAKES : String = "task-completed-"
@@ -105,6 +108,7 @@ fn GrokWork::heard(self : GrokWork, frame : base_codec::Json, session : String, 
     "_x.ai/session_notification" => match field(update, "sessionUpdate") {
       "tool_call_delta_chunk" => self.answering = true
       "response_completed" => {
+        self.counts = true
         self.answering = false
         if self.ahead > 0 { self.ahead = self.ahead - 1 }
       }
@@ -113,7 +117,7 @@ fn GrokWork::heard(self : GrokWork, frame : base_codec::Json, session : String, 
         if id == self.current { self.current = "" }
         self.answering = false
         // (a message it took too late for this prompt to read begins the next)
-        self.given = self.ahead > 0
+        self.given = self.unread()
         if id.starts_with(GROK_WAKES) {
           let told = id.slice(GROK_WAKES.length(), id.length())
           self.moved = without(self.moved, told)
@@ -169,10 +173,15 @@ fn GrokWork::holds(self : GrokWork, frame : base_codec::Json, prompt : String, n
   // (Grok may say the next one begins before it answers this one)
   if !grok_own_prompt(self.current) { self.current = "" }
   // (taken after that one ended)
-  if self.ahead > 0 { self.given = true }
+  if self.unread() { self.given = true }
   self.heard_at = now
   self.answered = self.left()
   self.answered
+}
+
+// Whether a message it took is known not to be read yet.
+fn GrokWork::unread(self : GrokWork) -> Bool {
+  self.counts && self.ahead > 0
 }
 
 // Whether anything the turn began goes on or is still to be said.
@@ -197,6 +206,7 @@ fn GrokWork::snapshot(self : GrokWork) -> base_codec::Json {
   base_codec::json_obj([
     ("running", station_common::json_str_arr(self.running)), ("asked", station_common::json_str_arr(self.asked)),
     ("ahead", base_codec::json_int(self.ahead)), ("answering", base_codec::json_bool(self.answering)),
+    ("counts", base_codec::json_bool(self.counts)),
     ("moved", station_common::json_str_arr(self.moved)), ("owed", station_common::json_str_arr(self.owed)),
     ("answered", base_codec::json_bool(self.answered)), ("current", base_codec::json_str(self.current)),
     ("given", base_codec::json_bool(self.given)),
@@ -214,6 +224,7 @@ fn GrokWork::take(self : GrokWork, snap : base_codec::Json) -> Unit {
   self.asked = ids("asked")
   self.ahead = match prop(snap, "ahead") { Num(n, _) if n > 0.0 => n.to_int(); _ => 0 }
   self.answering = !(prop(snap, "answering") is Bool(false))
+  self.counts = prop(snap, "counts") is Bool(true)
   self.moved = ids("moved")
   self.owed = ids("owed")
   self.answered = prop(snap, "answered") is Bool(true)

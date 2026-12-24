@@ -163,6 +163,12 @@ test "grok: a message taken while a turn waits on its commands is answered befor
   read.took_message(1000L)
   let _ = gb_hear(read, [gb_note("response_completed", ""), gb_note("response_completed", ""), gb_over("u-1")])
   debug_assert(!gb_answers(read, "end_turn"), "over with its answer")
+  // Nor does one taken by a Grok that never says its answers end: whether it was read is not known.
+  let silent = GrokWork::new()
+  let _ = gb_hear(silent, [gb_runs("u-1")])
+  silent.took_message(1000L)
+  let _ = gb_hear(silent, [gb_over("u-1")])
+  debug_assert(!gb_answers(silent, "end_turn"), "over with its answer, nothing said of it")
 }
 
 test "grok: a message that came with the switch off leaves the command to the next one" {
