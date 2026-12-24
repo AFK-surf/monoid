@@ -1878,7 +1878,7 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
       }
       // (a page of the open web: its bar the window's top row, its 移回主窗口 at its end (the window's own buttons' where
       // they are the app's: lone_dock); the window's title its page's, as the page says it: sfpages' web_page_node)
-      Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { 0.0 })
+      Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { ui::system_bars().top })
       Some(_) => ()
       None => ()
     }
