@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "paint"
 import "settings"
@@ -1320,10 +1321,10 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 
 ///|
 /// Whether a station's own logins (its `machineLogins` part) offer one for a profile.
-fn new_machine_offered(logins : Option[codec::Json]) -> Bool {
+fn new_machine_offered(logins : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
   match logins {
-    Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
-    _ => false
+    Some(a) => collections::arr_any(a.to_array(), fn(l) { l.offered })
+    Option::None => false
   }
 }
 
@@ -1411,7 +1412,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
     }, lead=fn() {
       match blocked() {
         "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.note")
-        "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
+        "profile" if new_machine_offered(sfbase::station_part_machine_logins_of(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins"))) =>
         sf::t("web-main.newChat.machineLead", args=[("name", name())])
         "profile" =>
         sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
@@ -1456,7 +1457,10 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
               return
             }
             sf::style_node(c, fn() { new_offers_column() }, loc="src/sfpages/new_chat_node.pion@stillfail")
-            let logins = fn() { settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins") }
+            let logins_now = signals::computed(fn(_) {
+              sfbase::station_part_machine_logins_of(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins"))
+            }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_chat_node.pion@stillfail")
+            let logins = fn() { logins_now.get() }
             machine_offers_list_node(c, frame.core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { () }, fn(_) {
               settings::profile_back_to_new_chat(at)
               sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
