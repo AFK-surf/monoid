@@ -378,7 +378,7 @@ fn level_s3(
     known.batches.set(rel, true)
   }
   let tf = if tx {
-    match own_transcripts(data, head) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot read the local transcript manifest")) }
+    match own_transcripts(data, head, stopped=fn() { host_runtime::cancelled(level.stop) }) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot read the local transcript manifest")) }
   } else { None }
   let chunks = tf.unwrap_or(Map::new())
   let lacking_chats : Array[(String, String)] = []
