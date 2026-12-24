@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { describe, test, type TestContext } from "node:test";
 import {
   defaults, filesOf, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
-  pionGitAuthEnv, rustEnv, targetsOf, tree,
+  pionGitAuthEnv, rustEnv, targetsOf, tree, type Tree,
 } from "../scripts/native.ts";
 
 // What plan's natives step (pipeline.yml) leans on: native.ts reads the checkout's keys off one git listing as git
@@ -18,6 +18,57 @@ import {
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+const shSq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+
+// Capture root's full git tree listing once for all read-only tests in this file (none mutate `root`).
+// Tests still exercise real `git` end-to-end on their primary cases; secondary subprocesses reuse these exact bytes.
+type RootSnapshot = { tree: Tree; bin: string | null };
+let cachedRootSnapshot: RootSnapshot | null = null;
+const rootSnapshot = (): RootSnapshot => {
+  if (cachedRootSnapshot) return cachedRootSnapshot;
+  const lsFilesRaw = execFileSync("git", ["ls-files", "-s", "-z"], { cwd: root, maxBuffer: 64 << 20 });
+  const diffFilesRaw = execFileSync("git", ["diff-files", "--name-only", "-z"], { cwd: root, maxBuffer: 64 << 20 });
+  const lsOthersRaw = execFileSync("git", ["ls-files", "-o", "--exclude-standard", "-z"], { cwd: root, maxBuffer: 64 << 20 });
+  const staged: [string, string][] = [];
+  for (const line of lsFilesRaw.toString("utf8").split("\0")) {
+    if (!line) continue;
+    const [meta, path] = line.split("\t");
+    staged.push([path!, meta!.split(" ")[1]!]);
+  }
+  const tracked = diffFilesRaw.toString("utf8").split("\0").filter(Boolean);
+  const untracked = lsOthersRaw.toString("utf8").split("\0").filter(Boolean);
+  const dirty = [...new Set([...tracked, ...untracked])];
+  let bin: string | null = null;
+  if (process.platform !== "win32") {
+    const dir = mkdtempSync(join(tmpdir(), "native-root-snap-"));
+    process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+    const fLs = join(dir, "ls-files");
+    const fDiff = join(dir, "diff-files");
+    const fOthers = join(dir, "ls-others");
+    writeFileSync(fLs, lsFilesRaw);
+    writeFileSync(fDiff, diffFilesRaw);
+    writeFileSync(fOthers, lsOthersRaw);
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+if [ "$PWD" = ${shSq(root)} ]; then
+  if [ "$#" -eq 3 ] && [ "$1" = "ls-files" ] && [ "$2" = "-s" ] && [ "$3" = "-z" ]; then exec cat ${shSq(fLs)}; fi
+  if [ "$#" -eq 3 ] && [ "$1" = "diff-files" ] && [ "$2" = "--name-only" ] && [ "$3" = "-z" ]; then exec cat ${shSq(fDiff)}; fi
+  if [ "$#" -eq 4 ] && [ "$1" = "ls-files" ] && [ "$2" = "-o" ] && [ "$3" = "--exclude-standard" ] && [ "$4" = "-z" ]; then exec cat ${shSq(fOthers)}; fi
+fi
+exec ${shSq(realGit)} "$@"
+`, { mode: 0o755 });
+  }
+  cachedRootSnapshot = { tree: { root, staged, dirty, hashes: new Map() }, bin };
+  return cachedRootSnapshot;
+};
+const rootTree = (): Tree => rootSnapshot().tree;
+const snapPath = (base = process.env.PATH ?? "") => {
+  const b = rootSnapshot().bin;
+  return b ? `${b}:${base}` : base;
+};
 
 const runCases = async (cases: (() => Promise<void>)[]) => {
   let next = 0;
@@ -181,13 +232,25 @@ test("a sparse checkout keys browser iroh from the index but a deleted lockfile 
 });
 
 test("shell test changes keep Rust checks and run Windows tests in the queue", async () => {
+  const cases: [string, string][] = [];
   for (const file of ["tests.rs", "station_fs_tests.rs"]) for (const event of ["pull_request", "merge_group", "push"]) {
-    const plan = await execChecked("bash", ["scripts/plan.sh"], {
-      cwd: root, input: "client/shell/src/" + file + "\n",
-      env: { ...process.env, range: "", GITHUB_EVENT_NAME: event, GITHUB_REF: event === "push" ? "refs/heads/main" : "refs/heads/topic" },
-    });
-    assert.match(plan, /^check_rust=true$/m);
-    assert.match(plan, event === "pull_request" ? /^windows_natives=false$/m : /^windows_natives=true$/m);
+    cases.push([`client/shell/src/${file}`, event]);
+  }
+  const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
+while IFS=$'\\t' read -r changed event; do
+  GITHUB_EVENT_NAME="$event"
+  if [ "$event" = push ]; then GITHUB_REF=refs/heads/main; else GITHUB_REF=refs/heads/topic; fi
+  decide
+  echo "$changed $event $check_rust $windows_natives"
+done`;
+  const lines = (await execChecked("bash", ["-c", script], {
+    cwd: root,
+    input: cases.map(([f, e]) => `${f}\t${e}`).join("\n") + "\n",
+  })).trim().split("\n");
+  assert.equal(lines.length, cases.length);
+  for (const [i, [file, event]] of cases.entries()) {
+    const wantWin = event === "pull_request" ? "false" : "true";
+    assert.equal(lines[i], `${file} ${event} true ${wantWin}`, `${file} (${event})`);
   }
   const workflow = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const job = workflow.split("\n  windows-natives:")[1]!.split(/\n  [\w-]+:/)[0]!;
@@ -195,10 +258,9 @@ test("shell test changes keep Rust checks and run Windows tests in the queue", a
   assert.match(job, /for t in "\$suite"\/tests\/\*\.exe;.*"\$t" --test-threads=2/);
 });
 
-test("every part's key off one listing of the checkout is git's own, file by file", async () => {
-  const listed = tree(root);
-  // Collect the pathspecs of dependencies too. Split distinct queries among four
-  // processes running the same native.ts reader, then compare every target below.
+test("every part's key off one listing of the checkout is git's own, file by file", () => {
+  const listed = rootTree();
+  // Collect the pathspecs of dependencies too, then compare every target against git directly in-process.
   const unique = new Map<string, string[]>();
   for (const part of partNames()) for (const target of targetsOf(part)) {
     key(part, target as never, (paths) => {
@@ -208,24 +270,8 @@ test("every part's key off one listing of the checkout is git's own, file by fil
       return files;
     });
   }
-  const [first, ...rest] = unique.values();
-  assert.ok(first);
   const byGit = new Map<string, [string, string][]>();
-  const reader = `
-    import { inputsByGit } from "./scripts/native.ts";
-    const queries = JSON.parse(process.argv[1]);
-    process.stdout.write(JSON.stringify(queries.map(paths => inputsByGit(paths))));
-  `;
-  const batches = Array.from({ length: 4 }, (_, i) => rest.filter((_, n) => n % 4 === i));
-  const reads = batches.map(async (batch) => {
-    const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", reader, JSON.stringify(batch)],
-      { cwd: root, maxBuffer: 64 << 20 });
-    const rows: [string, string][][] = JSON.parse(stdout);
-    assert.equal(rows.length, batch.length);
-    batch.forEach((paths, i) => byGit.set(JSON.stringify(paths), rows[i]!));
-  });
-  byGit.set(JSON.stringify(first), inputsByGit(first));
-  await Promise.all(reads);
+  for (const [k, paths] of unique) byGit.set(k, inputsByGit(paths));
   const git = (paths: string[]) => byGit.get(JSON.stringify(paths))!;
   let parts = 0;
   for (const part of partNames()) for (const target of targetsOf(part)) {
@@ -242,7 +288,7 @@ test("every part's key off one listing of the checkout is git's own, file by fil
 });
 
 test("one part's key asks git of its own paths alone, and is the one off a listing of the checkout", async (t) => {
-  const listed = tree(root);
+  const listed = rootTree();
   const dir = mkdtempSync(join(tmpdir(), "native-one-key-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
@@ -394,8 +440,9 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     const asked = readFileSync(requests, "utf8").split("\n").filter(Boolean);
     return { out: run.stdout.split("\n").filter(Boolean), asked };
   };
-  const missing = async (...args: string[]) => {
-    const { out, asked } = await runMissing({}, ...args);
+  const useSnap = { PATH: snapPath() };
+  const missing = async (extraEnv: Record<string, string>, ...args: string[]) => {
+    const { out, asked } = await runMissing(extraEnv, ...args);
     assert.deepEqual(asked.filter((r) => r.startsWith("api.github.com ")), ["api.github.com /graphql"]);
     return out;
   };
@@ -412,12 +459,13 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
     "shell-station:win32-x64",
     "pion-reader:linux-x64",
   ];
+  // Run `branch` against real git; the remaining cases reuse the exact snapshot bytes of `root`.
   const [allHit, gqlHit, both, mac, linux, restFallback, branch] = await Promise.all([
-    runMissing({}, "mesh:linux-x64", "pion-reader:darwin-arm64"),
-    runMissing({ NATIVE_TEST_IN_RELEASE: "1" }, "--mac"),
-    missing("--linux", "--mac"), missing("--mac"), missing("--linux"),
-    runMissing({ NATIVE_TEST_GQL_FAIL: "1" }, "--mac"),
-    missing(...want),
+    runMissing(useSnap, "mesh:linux-x64", "pion-reader:darwin-arm64"),
+    runMissing({ ...useSnap, NATIVE_TEST_IN_RELEASE: "1" }, "--mac"),
+    missing(useSnap, "--linux", "--mac"), missing(useSnap, "--mac"), missing(useSnap, "--linux"),
+    runMissing({ ...useSnap, NATIVE_TEST_GQL_FAIL: "1" }, "--mac"),
+    missing({}, ...want),
   ]);
   // When every wanted part is already in R2, zero GitHub API calls are made.
   assert.deepEqual(allHit.out, []);
@@ -507,7 +555,7 @@ while IFS= read -r changed; do decide; echo "$changed $station"; done`;
   for (const [i, [path, expected]] of cases.entries()) {
     assert.equal(out[i], `${path} ${expected}`, path);
   }
-  const stationPionFiles = inputsIn(tree(root), inputsOf("station-pion"));
+  const stationPionFiles = inputsIn(rootTree(), inputsOf("station-pion"));
   assert.ok(stationPionFiles, "expected station-pion inputs from git tree");
   assert.equal(
     stationPionFiles.some(([f]) => f === "pion/station-main/packages/station_replica/scripts/sfb1-interop.mjs"),
@@ -542,6 +590,7 @@ test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_
     cwd: root,
     env: {
       ...process.env,
+      PATH: snapPath(),
       STILLFAIL_NATIVE_RETRY_MS: "0",
       STILLFAIL_DIRECT_DNS: "",
       STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
@@ -764,49 +813,56 @@ test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched
     writeFileSync(tickFile, "0");
     writeFileSync(stepFile, "0");
     const epochs = opts.sleepEpochs ?? [1000, 1015];
-    const ticksBash = opts.missingTicks.map((arr) => bashSq(arr.join("\n"))).join(" ");
-    writeFileSync(join(bin, "date"), `#!/usr/bin/env bash
-if [ "$1" = "+%s" ]; then
-  epochs=(${epochs.join(" ")})
-  n=$(cat "${stepFile}")
-  if [ "$n" -ge "\${#epochs[@]}" ]; then n=$((\${#epochs[@]} - 1)); fi
-  printf '%s\\n' "\${epochs[$n]}"
+    const lastEpoch = epochs[epochs.length - 1]!;
+    const epochCases = epochs.slice(0, -1).map((e, i) => `  ${i}) printf '%s\\n' ${e} ;;`).join("\n");
+    const lastTick = opts.missingTicks[opts.missingTicks.length - 1] ?? [];
+    const tickCases = opts.missingTicks.slice(0, -1).map((arr, i) =>
+      `  ${i}) ${arr.length ? `printf '%s\\n' ${bashSq(arr.join("\n"))}` : ":"} ;;`,
+    ).join("\n");
+    writeFileSync(join(bin, "date"), `#!/bin/sh
+if [ "\${1:-}" = "+%s" ]; then
+  n=""; IFS= read -r n < ${bashSq(stepFile)} 2>/dev/null || [ -n "$n" ] || n=0
+  case "$n" in
+${epochCases}
+  *) printf '%s\\n' ${lastEpoch} ;;
+  esac
   exit 0
 fi
-exec "${realDate}" "$@"
+exec ${bashSq(realDate)} "$@"
 `);
-    writeFileSync(join(bin, "sleep"), `#!/usr/bin/env bash
-if [ "$1" = "3" ]; then
-  n=$(cat "${stepFile}")
-  echo $((n + 1)) > "${stepFile}"
+    writeFileSync(join(bin, "sleep"), `#!/bin/sh
+if [ "\${1:-}" = "3" ]; then
+  n=""; IFS= read -r n < ${bashSq(stepFile)} 2>/dev/null || [ -n "$n" ] || n=0
+  printf '%s\\n' "$((n + 1))" > ${bashSq(stepFile)}
   exit 0
 fi
-exec "${realSleep}" "$@"
+exec ${bashSq(realSleep)} "$@"
 `);
-    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
-if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
-  ticks=(${ticksBash})
-  n=$(cat "${tickFile}")
-  echo $((n + 1)) > "${tickFile}"
-  if [ "$n" -ge "\${#ticks[@]}" ]; then n=$((\${#ticks[@]} - 1)); fi
-  if [ -n "\${ticks[$n]}" ]; then printf '%s\\n' "\${ticks[$n]}"; fi
+    writeFileSync(join(bin, "node"), `#!/bin/sh
+if [ "\${1:-}" = "scripts/native.ts" ] && [ "\${2:-}" = "missing" ]; then
+  n=""; IFS= read -r n < ${bashSq(tickFile)} 2>/dev/null || [ -n "$n" ] || n=0
+  printf '%s\\n' "$((n + 1))" > ${bashSq(tickFile)}
+  case "$n" in
+${tickCases}
+  *) ${lastTick.length ? `printf '%s\\n' ${bashSq(lastTick.join("\n"))}` : ":"} ;;
+  esac
   exit 0
 fi
-exec "${realNode}" "$@"
+exec ${bashSq(realNode)} "$@"
 `);
-    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "${calls}"
-if [ "$1" = "api" ]; then
-  case "$2" in
-    *pipeline.yml/runs*branch=main*) printf '%s\\n' '${opts.branchPipeRun ?? opts.pipeRun}' ;;
-    *pipeline.yml/runs*) printf '%s\\n' '${opts.pipeRun}' ;;
-    *main-natives-linux.yml/runs*branch=main*) printf '%s\\n' '${opts.branchMnRun ?? opts.mnRun ?? ""}' ;;
-    *main-natives-linux.yml/runs*) printf '%s\\n' '${opts.mnRun ?? ""}' ;;
-    *actions/runs/100/jobs*) printf '%s\\n' '${opts.pipeJobs}' ;;
-    *actions/runs/200/jobs*) printf '%s\\n' '${opts.mnJobs ?? "{}"}' ;;
-    *actions/runs/300/jobs*) printf '%s\\n' '${opts.branchMnJobs ?? "{}"}' ;;
-    *actions/runs/301/jobs*) printf '%s\\n' '${opts.branchPipeJobs ?? "{}"}' ;;
-    *actions/runs/100/artifacts*) printf '%s\\n' '${opts.pipeArts ?? '{"artifacts":[]}'}' ;;
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+printf '%s\\n' "$*" >> ${bashSq(calls)}
+if [ "\${1:-}" = "api" ]; then
+  case "\${2:-}" in
+    *pipeline.yml/runs*branch=main*) printf '%s\\n' ${bashSq(opts.branchPipeRun ?? opts.pipeRun)} ;;
+    *pipeline.yml/runs*) printf '%s\\n' ${bashSq(opts.pipeRun)} ;;
+    *main-natives-linux.yml/runs*branch=main*) printf '%s\\n' ${bashSq(opts.branchMnRun ?? opts.mnRun ?? "")} ;;
+    *main-natives-linux.yml/runs*) printf '%s\\n' ${bashSq(opts.mnRun ?? "")} ;;
+    *actions/runs/100/jobs*) printf '%s\\n' ${bashSq(opts.pipeJobs)} ;;
+    *actions/runs/200/jobs*) printf '%s\\n' ${bashSq(opts.mnJobs ?? "{}")} ;;
+    *actions/runs/300/jobs*) printf '%s\\n' ${bashSq(opts.branchMnJobs ?? "{}")} ;;
+    *actions/runs/301/jobs*) printf '%s\\n' ${bashSq(opts.branchPipeJobs ?? "{}")} ;;
+    *actions/runs/100/artifacts*) printf '%s\\n' ${bashSq(opts.pipeArts ?? '{"artifacts":[]}')} ;;
   esac
   exit 0
 fi
@@ -1299,7 +1355,7 @@ exit 1
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const conflictRes = await runWithServer("conflict", ["ensure", "--publish", "mesh:linux-x64"], {
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}:${snapPath()}`,
   });
   assert.equal(conflictRes.status, 0, conflictRes.stdout + conflictRes.stderr);
   assert.match(conflictRes.stdout, /published already/);
@@ -1324,7 +1380,7 @@ exit 0
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const starterCleanRes = await runWithServer("broken-starter", ["ensure", "--publish", "mesh:linux-x64"], {
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}:${snapPath()}`,
   });
   assert.equal(starterCleanRes.status, 0, starterCleanRes.stdout + starterCleanRes.stderr);
   assert.deepEqual(starterCleanRes.deleted, [7]);
@@ -1742,7 +1798,7 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
     assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
   }
   // The key test above compares this listing with git for every part and target.
-  const checkout = tree(root);
+  const checkout = rootTree();
   const inputs = new Set(watchedParts.flatMap((part) => {
     const paths = inputsOf(part);
     return (inputsIn(checkout, paths) ?? inputsByGit(paths)).map(([file]) => file);
@@ -2163,7 +2219,7 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
     cwd: root,
     env: { ...process.env, STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "offline", GIT_TRACE2_EVENT: trace },
   });
-  const listed = tree(root);
+  const listed = rootTree();
   const specs = ["mesh:linux-x64", "mesh:linux-arm64"];
   const paths = specs.map(spec => {
     const [part, target] = pair(spec.split(":"));
@@ -2211,13 +2267,10 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   const planScript = scriptMatch[1]!
     .replace(/^          /gm, "")
     .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
-  const [linuxParts, macParts] = await Promise.all([
-    spawnAsync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root }),
-    spawnAsync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root }),
-  ]);
-  assert.equal(linuxParts.status, 0, linuxParts.stderr);
-  assert.equal(macParts.status, 0, macParts.stderr);
-  const expected = [...linuxParts.stdout.trim().split(/\s+/), ...macParts.stdout.trim().split(/\s+/)].filter(Boolean);
+  const expected = [
+    ...defaults(false, false, true),
+    ...defaults(false, true, false),
+  ].map(([p, t]) => `${p}:${t}`);
   assert.ok(expected.length >= 50, `expected >= 50 parts, got ${expected.length}`);
 
   const runPlan = async (missingStdout: string, eventName: string, ghStub = "", sleeps: string[] = []) => {
@@ -2474,16 +2527,20 @@ test("pipeline.yml plan separates Linux x64, Wasm, Android and cross targets and
   const sharedBin = join(sharedTmp, "bin");
   mkdirSync(sharedBin);
   // Fast pure-shell stub for `node scripts/native.ts missing <args...>` matching missingWanted(args) against allParts.
-  writeFileSync(join(sharedBin, "node"), `#!/usr/bin/env bash
-if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  writeFileSync(join(sharedBin, "node"), `#!/bin/sh
+if [ "\${1:-}" = "scripts/native.ts" ] && [ "\${2:-}" = "missing" ]; then
   shift 2
+  seen=" "
+  emit() {
+    case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; printf '%s\\n' "$1" ;; esac
+  }
   for a in "$@"; do
     case "$a" in
-      --linux) printf '%s\\n' ${allLinux.join(" ")} ;;
-      --mac) printf '%s\\n' ${allMac.join(" ")} ;;
-      *) printf '%s\\n' "$a" ;;
+      --linux) for p in ${allLinux.join(" ")}; do emit "$p"; done ;;
+      --mac) for p in ${allMac.join(" ")}; do emit "$p"; done ;;
+      *) emit "$a" ;;
     esac
-  done | awk '!seen[$0]++'
+  done
   exit 0
 fi
 exec "${process.execPath}" "$@"
@@ -3112,21 +3169,25 @@ function nativesStep(t: TestContext) {
   const bin = join(shared, "bin");
   mkdirSync(bin, { recursive: true });
   // By default every requested part is missing. Tests can supply the exact misses instead.
-  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
-if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  writeFileSync(join(bin, "node"), `#!/bin/sh
+if [ "\${1:-}" = "scripts/native.ts" ] && [ "\${2:-}" = "missing" ]; then
   shift 2
   printf '%s\\n' "$*" >> "$FAKE_CALLS_FILE"
   if [ -n "$FAKE_MISSING" ]; then
     printf '%s\\n' "$FAKE_MISSING"
     exit 0
   fi
+  seen=" "
+  emit() {
+    case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; printf '%s\\n' "$1" ;; esac
+  }
   for a in "$@"; do
     if [ "$a" = "--mac" ]; then
-      for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do echo "$p"; done
+      for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do emit "$p"; done
     else
-      echo "$a"
+      emit "$a"
     fi
-  done | awk '!seen[$0]++'
+  done
   exit 0
 fi
 exit 1
@@ -3324,8 +3385,8 @@ test("plan asks pion-station-main's planner which shells its wait-shell waits on
     const bin = join(dir, "bin");
     mkdirSync(bin);
     writeFileSync(join(dir, "changed"), changed.map((p) => `${p}\0`).join(""));
-    writeFileSync(join(bin, "git"), `#!/usr/bin/env bash\n[ "$1" = diff ] && exec cat ${JSON.stringify(join(dir, "changed"))}\nexit 1\n`);
-    if (failPlanner) writeFileSync(join(bin, "python3"), "#!/usr/bin/env bash\nexit 1\n");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "\${1:-}" = diff ] && exec cat ${shSq(join(dir, "changed"))}\nexit 1\n`);
+    if (failPlanner) writeFileSync(join(bin, "python3"), "#!/bin/sh\nexit 1\n");
     for (const f of ["git", "python3"]) if (existsSync(join(bin, f))) chmodSync(join(bin, f), 0o755);
     writeFileSync(join(dir, "plan"), "");
     await exec("bash", ["-e", "-o", "pipefail", "-c", snippet], {
@@ -3692,30 +3753,31 @@ test("the mesh gate pins a late producer and never asks a session to build", { s
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "a".repeat(40), head = "b".repeat(40), key = "c".repeat(24);
   const asset = `mesh-linux-x64-${key}.tar.gz`, receipt = `natives-linux-x64-mesh-${sha}`;
-  const exe = (name: string, script: string) => writeFileSync(join(dir, name), "#!/usr/bin/env bash\nset -eu\n" + script, { mode: 0o755 });
-  exe("date", 'cat "$RUNNER_TEMP/time"');
-  exe("sleep", 'echo $(( $(cat "$RUNNER_TEMP/time") + $1 )) > "$RUNNER_TEMP/time"');
+  const exe = (name: string, script: string) => writeFileSync(join(dir, name), "#!/bin/sh\nset -eu\n" + script, { mode: 0o755 });
+  exe("date", 'exec cat "$RUNNER_TEMP/time"');
+  exe("sleep", '_t=""; IFS= read -r _t < "$RUNNER_TEMP/time" || [ -n "$_t" ]; printf \'%s\\n\' "$(( _t + $1 ))" > "$RUNNER_TEMP/time"');
   exe("timeout", 'shift 4; exec "$@"');
   exe("gh", `
-echo "$*" >> "$RUNNER_TEMP/calls"
+printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 case "$*" in
-  *pipeline.yml/runs*) echo "$RUNS" ;;
-  *runs/42/jobs*) echo "$JOBS" ;;
+  *pipeline.yml/runs*) printf '%s\\n' "$RUNS" ;;
+  *runs/42/jobs*) printf '%s\\n' "$JOBS" ;;
   *runs/42/artifacts*)
-    if (( $(date +%s) * 1000 >= READY_MS )); then echo "$ARTS"; else echo '{"artifacts":[]}'; fi ;;
+    _t=""; IFS= read -r _t < "$RUNNER_TEMP/time" || [ -n "$_t" ]
+    if [ "$(( _t * 1000 ))" -ge "$READY_MS" ]; then printf '%s\\n' "$ARTS"; else printf '%s\\n' '{"artifacts":[]}'; fi ;;
   "run download 42 -R org/repo -n ${receipt} -D "*) ;;
   *) exit 2 ;;
 esac`);
   exe("node", `
-echo "$*" >> "$RUNNER_TEMP/calls"
+printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
 case "$*" in
-  "scripts/native.ts key mesh linux-x64") echo ${key} ;;
-  "scripts/native.ts missing mesh:linux-x64") if [[ "$PUBLISHED" != yes ]]; then echo mesh:linux-x64; fi ;;
-  "scripts/native.ts ensure --outbox "*" mesh:linux-x64") echo local > "$4/${asset}" ;;
+  "scripts/native.ts key mesh linux-x64") printf '%s\\n' ${key} ;;
+  "scripts/native.ts missing mesh:linux-x64") if [ "$PUBLISHED" != yes ]; then printf '%s\\n' mesh:linux-x64; fi ;;
+  "scripts/native.ts ensure --outbox "*" mesh:linux-x64") printf 'local\\n' > "$4/${asset}" ;;
   "scripts/native-handoff.mjs get "*" ${sha} --targets linux-x64")
-    [[ "$GET" != fail ]] || exit 4
-    if [[ "$GET" == ok ]]; then echo archive > "$3/${asset}"; else echo wrong > "$3/wrong.tar.gz"; fi ;;
-  "scripts/native.ts fetch mesh linux-x64") [[ "$PUBLISHED" == yes || -s "$STILLFAIL_NATIVE_INBOX/${asset}" ]] ;;
+    [ "$GET" != fail ] || exit 4
+    if [ "$GET" = ok ]; then printf 'archive\\n' > "$3/${asset}"; else printf 'wrong\\n' > "$3/wrong.tar.gz"; fi ;;
+  "scripts/native.ts fetch mesh linux-x64") [ "$PUBLISHED" = yes ] || [ -s "$STILLFAIL_NATIVE_INBOX/${asset}" ] ;;
   *) exit 3 ;;
 esac`);
   const repo = "org/repo", event = "pull_request";
@@ -3793,18 +3855,47 @@ test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split o
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
   const planJobSh = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
   const body = /# >>> natives\n([\s\S]+?)# <<< natives\n/.exec(planJobSh)![1]!;
+  const allLinuxSpecs = defaults(false, false, true).map(([p, t]) => `${p}:${t}`);
+  const allMacSpecs = defaults(false, true, false).map(([p, t]) => `${p}:${t}`);
+  const allWinSpecs = defaults(true, false, false).map(([p, t]) => `${p}:${t}`);
+  const allDefaultSpecs = defaults(false, false, false).map(([p, t]) => `${p}:${t}`);
   const run = async (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
     try {
       const bin = join(tmp, "bin");
       mkdirSync(bin);
-      // `node scripts/native.ts missing <args>`: everything wanted is missing (or only `only` of it)
-      writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
-exec "${process.execPath}" -e '
-import { missingWanted } from ${JSON.stringify(join(root, "scripts/native.ts"))};
-const only = ${JSON.stringify(only ?? null)};
-for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.includes(p + ":" + t)) console.log(p + ":" + t);
-' -- "\${@:3}"
+      const onlyCases = only ? only.map((s) => `${s}) printf '%s\\n' "$1" ;;`).join("\n      ") : "";
+      const filterEmit = only
+        ? `case "$1" in\n      ${onlyCases}\n      *) ;;\n    esac`
+        : `printf '%s\\n' "$1"`;
+      // `node scripts/native.ts missing <args>`: everything wanted is missing (or only `only` of it), without booting Node.
+      writeFileSync(join(bin, "node"), `#!/bin/sh
+if [ "\${1:-}" = "scripts/native.ts" ] && [ "\${2:-}" = "missing" ]; then
+  shift 2
+  has_w=0; has_m=0; has_l=0; has_p=0
+  for a in "$@"; do
+    case "$a" in
+      --windows) has_w=1 ;;
+      --mac) has_m=1 ;;
+      --linux) has_l=1 ;;
+      *:*) has_p=1 ;;
+      *) exec ${shSq(process.execPath)} -e 'import { missingWanted } from ${JSON.stringify(join(root, "scripts/native.ts"))}; const only = ${JSON.stringify(only ?? null)}; for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.includes(p + ":" + t)) console.log(p + ":" + t);' -- "$@" ;;
+    esac
+  done
+  seen=" "
+  emit() {
+    case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; ${filterEmit} ;; esac
+  }
+  if [ "$has_w" = 1 ]; then for p in ${allWinSpecs.join(" ")}; do emit "$p"; done; fi
+  if [ "$has_m" = 1 ]; then for p in ${allMacSpecs.join(" ")}; do emit "$p"; done; fi
+  if [ "$has_l" = 1 ]; then for p in ${allLinuxSpecs.join(" ")}; do emit "$p"; done; fi
+  for a in "$@"; do
+    case "$a" in --windows|--mac|--linux) ;; *) emit "$a" ;; esac
+  done
+  if [ "$has_w$has_m$has_l$has_p" = "0000" ]; then for p in ${allDefaultSpecs.join(" ")}; do emit "$p"; done; fi
+  exit 0
+fi
+exec ${shSq(process.execPath)} "$@"
 `);
       chmodSync(join(bin, "node"), 0o755);
       writeFileSync(join(tmp, "plan"), Object.entries(flags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
