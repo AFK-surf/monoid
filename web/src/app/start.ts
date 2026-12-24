@@ -9,7 +9,7 @@ import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from 
 import { retryBoot } from "./boot-fetch.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
-import { ASKED, onMonoid } from "../login/newcomers.ts";
+import { ASKED, goOn, onMonoid } from "../login/newcomers.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
@@ -163,7 +163,7 @@ function act(action: BootAction): void {
         const monoid = onMonoid(location.origin, where.pathname + where.search + where.hash, stored(() => localStorage), Date.now());
         if (monoid === null) return offer(page, action);
         page.showHandoff({ kind: "newcomer" }, {
-          open: () => location.assign(monoid),
+          open: () => goOn(monoid, stored(() => localStorage), (url) => location.assign(url)),
           web: () => {
             asked = true;
             offer(page, action);

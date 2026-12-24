@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PENDING } from "../web/src/app/referral.ts";
-import { ASKED, asked, onMonoid } from "../web/src/login/newcomers.ts";
+import { ASKED, asked, goOn, onMonoid } from "../web/src/login/newcomers.ts";
 import { signInFrom } from "../web/src/login/return-to.ts";
 import { newcomersGoTo } from "../client/i18n/newcomers.ts";
 import { markSelectAccount, willSelectAccount } from "../web/src/login/select-account.ts";
@@ -105,6 +105,11 @@ test("on to monoid goes the same page, with the referral code this browser came 
   local.setItem(PENDING, JSON.stringify({ code: "ABCDEFGH", at: 1000 }));
   assert.equal(onMonoid(still, "/invite?a=1#token", local, 2000), "https://app.monoid.build/invite?a=1&ref=ABCDEFGH#token");
   assert.equal(onMonoid("https://app.monoid.build", "/", local, 2000), null);
+  assert.notEqual(local.getItem(PENDING), null, "shown the page, the code is still this browser's");
+  const went: string[] = [];
+  goOn(onMonoid(still, "/", local, 2000)!, local, (url) => went.push(url));
+  assert.deepEqual(went, ["https://app.monoid.build/?ref=ABCDEFGH"]);
+  assert.equal(local.getItem(PENDING), null, "gone on: claimed there alone");
   const at = { pathname: "/invite", search: "?stay=1", hash: "#t" };
   assert.equal(asked(new URL(signInFrom(at), still).search), false, "the page's own query is not the sign-in page's");
   assert.equal(asked(new URL(signInFrom(at) + ASKED, still).search), true);

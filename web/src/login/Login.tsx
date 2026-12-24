@@ -7,7 +7,7 @@ import { t } from "@stillfail/ui/i18n.ts";
 import { Button } from "@stillfail/ui/button.tsx";
 import { StandPage, type Illustration } from "@stillfail/ui/standPage.tsx";
 import { NAME } from "../channel.ts";
-import { asked, onMonoid } from "./newcomers.ts";
+import { asked, goOn, onMonoid } from "./newcomers.ts";
 import { willSelectAccount } from "./select-account.ts";
 import { begin, complete, deviceName, pendingReturn, returnTo, SignInError } from "./signin.ts";
 
@@ -38,7 +38,7 @@ export function SignIn() {
   if (next === null) return <GoSignIn />;
   return (
     <Page title={t("web-login.newcomer.title")} lead={t("web-login.newcomer.body")}>
-      <Button variant="primary" onClick={() => location.assign(next)}>{t("web-login.newcomer.open")}</Button>
+      <Button variant="primary" onClick={() => goOn(next, local(), (url) => location.assign(url))}>{t("web-login.newcomer.open")}</Button>
       <Button onClick={() => setNext(null)}>{t("web-login.newcomer.stay")}</Button>
     </Page>
   );
