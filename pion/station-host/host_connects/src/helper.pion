@@ -670,6 +670,7 @@ fn DesktopHelper::ensure_with_launcher(
 ) -> Result[Unit, String] {
   let hello = fn() -> HelperHello { self.hello_probe(w, stop) }
   let bundle = self.bundle(w)
+  let mut quitting = false
   self.ensure_with_attempt(
     force,
     fn() -> Bool { host_runtime::cancelled(stop) },
@@ -677,13 +678,15 @@ fn DesktopHelper::ensure_with_launcher(
     fn() -> Result[HelperInstallResult, String] { install_helper_bundle(w, stop, bundle, self.data + "/helper") },
     fn(_old_pid : Int64) -> Bool {
       if host_runtime::cancelled(stop) { return false }
+      quitting = true
       let sent = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000)
       if sent.is_err() && host_runtime::cancelled(stop) { return false }
       let _ = helper_wait_lock_free(w, stop, self.data + "/helper/helper.lock", 2000L)
       true
     },
     fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
-      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace)?
+      let replacing = quitting || helper_other_bundles(self.data + "/helper", bundle).length() > 0
+      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=replacing)?
       for other in helper_drop_others(self.data + "/helper", bundle) {
         host_upkeep::station_log_warn(w, "helper", "another product's Helper not taken away", [("app", base_codec::json_str(other))])
       }
@@ -698,6 +701,7 @@ fn DesktopHelper::launch_installed(
   bundle : String, hello : () -> HelperHello, attempt : Array[Int64],
   launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   on_grace : Option[() -> Unit] = None,
+  replacing : Bool = false,
 ) -> Result[Unit, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let mode = self.test_launch_mode.load()
@@ -745,7 +749,8 @@ fn DesktopHelper::launch_installed(
         sleep_ms(w, 50) // timer: re-probe once before evicting in case the Helper just bound its socket.
         if host_runtime::cancelled(stop) { return Err("station stopping") }
         match hello() {
-          HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
+          // (one being replaced that did not quit still answers: it is ended below, never taken for the new one)
+          HelloUp(_) => if !replacing { attempt[1] = -1000000000L; return Ok(()) }
           HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
           HelloCancelled => return Err("station stopping")
           HelloDown => ()

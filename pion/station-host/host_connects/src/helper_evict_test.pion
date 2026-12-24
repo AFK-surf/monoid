@@ -550,6 +550,32 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
     )
     debug_assert(up_res is Ok(()) && up_launches.load() == 1, "upgrade waited and launched once")
 
+    // 3) One of another product that does not quit and still answers is never taken for the new one: while it cannot be
+    // ended (no process of ours holds the lock) the start fails, and its app stays for the next station to see.
+    let other = helper_dir + "/monoid Helper.app"
+    make_named_helper(other, "code")
+    let stuck = spawn_flock_child(w, lock)
+    let sw_launches = AtomicInt::new(0)
+    let launcher = fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
+      let _ = sw_launches.fetch_add(1)
+      debug_assert(helper_lock_state(lock) is LockFree, "the old one gone before the new one starts")
+      Ok(())
+    }
+    let helper_sw = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(3000000L))
+    let stuck_res = helper_sw.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=Some(launcher))
+    debug_assert(stuck_res is Err(_) && sw_launches.load() == 0 && fs_exists(w, other), "the old one not taken for the new one")
+    stop_flock_child(w, stuck)
+
+    // The same, its process ours: ended, then the new one started and the other app taken away.
+    let _ = hc_path_unlink((other + HELPER_PROGRAM).as_cstr())
+    debug_assert(hc_helper_symlink(sleep_src.as_cstr(), (other + HELPER_PROGRAM).as_cstr()) == 0, "symlink the other one")
+    let deaf = spawn_orphan_helper_sleep(w, lock, other + HELPER_PROGRAM)
+    let helper_next = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(4000000L))
+    let sw_res = helper_next.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=Some(launcher))
+    debug_assert(sw_res is Ok(()) && sw_launches.load() == 1 && !fs_exists(w, other), "ended, replaced and taken away")
+    let _ = proc::child_wait(w, deaf)
+    proc::child_close(w, deaf)
+
     srv_stop.store(1)
     let wake_fd = tcp_connect(w, "127.0.0.1", port)
     if wake_fd >= 0 { tcp_close(w, wake_fd) }
