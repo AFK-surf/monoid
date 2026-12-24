@@ -180,7 +180,8 @@ pub fn GardenChatSync::sync_bindings(
               _ => ()
             }
           }
-          // A new generation reads every chat again: each names its page.
+          // A new generation reads every chat again: each names its page. Pages not known for now leave the ones named.
+          let base = if base == "" { prev.page_base } else { base }
           let gen = if prev.page_base == base { prev.gen } else { st.next_gen = st.next_gen + 1L; st.next_gen }
           next.set(tk, GcBinding::{ ws: ws, target_key: tk, garden: g, cancel: prev.cancel, gen: gen, page_base: base })
         }

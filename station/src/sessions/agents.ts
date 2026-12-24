@@ -837,7 +837,7 @@ export const AgentsLive = (control: Control) =>
       });
       const gardenSync = new GardenSync(data, managedMcp, gardenChatSync, (ws) => {
         const s = pages(ws);
-        return s ? sessionPage(s, ws, "") : "";
+        return s && s.origin ? sessionPage(s, ws, "") : "";
       });
       remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({

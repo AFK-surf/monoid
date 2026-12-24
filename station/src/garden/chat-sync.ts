@@ -240,8 +240,8 @@ export class GardenChatSync {
         // Another bucket: what the last one took or refused says nothing of it.
         if (prev.garden.bucket?.id !== g.bucket?.id || prev.garden.bucket?.prefix !== g.bucket?.prefix) prev.files.clear();
         prev.garden = g;
-        // Every chat is read again: each names its page.
-        if (prev.pageBase !== base) {
+        // Every chat is read again: each names its page. Pages not known for now leave the ones named.
+        if (base !== "" && prev.pageBase !== base) {
           prev.pageBase = base;
           prev.needsTargetUpsert = true;
           prev.resetBackfillOnUpsert = true;
