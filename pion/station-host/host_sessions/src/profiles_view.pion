@@ -48,6 +48,11 @@ struct OverviewBatch {
   mut catalog_index : Option[Map[String, base_codec::Json]]
   // The copies as a workspace's managers, or its other members, read them.
   copies : Map[String, base_codec::Json]
+  // By `profiles_key`: what the accounts' models are said to be (`batch_model_facts`), and the accounts as written.
+  model_facts : Map[String, (base_codec::Json, base_codec::Json)]
+  tables : Map[String, String]
+  // The accounts of the view made last, as written; none where a sign-in under way is shown in them.
+  mut table : Option[String]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
@@ -61,6 +66,11 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
   }
 }
 
+// Viewers of the same key are shown the same accounts.
+fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool) -> String {
+  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+}
+
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
 // member's: what config.json says of each but its secrets, its check and allowance as kept, and its sharing as the
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
@@ -68,7 +78,7 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 
 fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
   let console_only = is_console_only_mode(share)
-  let key = profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+  let key = profiles_key(viewer, mar_available, console_only)
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()

@@ -302,10 +302,9 @@ test "overview paced: what stands still is seen without the whole comparison, an
     ("", false, "nothing"),
   ]
   for c in cases {
-    debug_assert(compare_overview(base, c.0, Some(12L)).equal == c.1, "as the whole comparison: " + c.2)
-    debug_assert(overview_stands(base, c.0, Some(12L)) == c.1, c.2)
+    debug_assert(compare_overview(base, c.0, Some(12L)).equal == c.1, "" + c.2)
   }
-  debug_assert(overview_stands("{}", "{}", None), "two empty ones")
-  for broken in ["{\"a\":1]\"b\":2}", "{\"a\":1,}", "{\"a\":}"] { debug_assert(!overview_stands(broken, broken, None), "no JSON: " + broken) }
-  debug_assert(!overview_stands("{\"a\":1,\"a\":2}", "{\"a\":1,\"a\":2}", None), "a name twice is left to the whole comparison")
+  debug_assert(compare_overview("{}", "{}", None).equal, "two empty ones")
+  for broken in ["{\"a\":1]\"b\":2}", "{\"a\":1,}", "{\"a\":}"] { debug_assert(!compare_overview(broken, broken, None).equal, "no JSON: " + broken) }
+  debug_assert(raw_fields("{\"a\":1,\"a\":2}").is_none() && raw_fields("{\"\\u0061\":1}").is_none(), "a name twice or escaped is left to a parse")
 }
