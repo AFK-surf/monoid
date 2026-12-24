@@ -37156,6 +37156,10 @@ let pull_shut : Double = 100.0
 // origin: viewer_tree.mbt:1293:1:27:27
 let pull_fling : Double = 0.5
 
+// What says a wheel over a picture is no trackpad's plain sweep: a key held with it, a pinch said as a wheel, a mouse's
+// notch. Named one by one: a mark a host adds of the fingers themselves (wheel_fingers, wheel_lift) never stops a sweep.
+let wheel_no_sweep : Int = ui::wheel_mod_shift | ui::wheel_mod_ctrl | ui::wheel_mod_alt | ui::wheel_mod_cmd | view::wheel_pinch | view::wheel_notch
+
 // origin: viewer_tree.mbt:1331:1:39:39
 let wheel_page_rebound_min : Double = 6.0
 
