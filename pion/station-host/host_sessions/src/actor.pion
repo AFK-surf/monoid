@@ -2007,10 +2007,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
-              Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
-                Err(err) => io_eprintln(w, err.message)
-                Ok(true) => remoting.notified = true
-                _ => ()
+              Some(SteerReceipt(key, turn, seq, receipt)) => {
+                if receipt is Wrote { answer_held_calls(w, owner, key, turn) }
+                match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
+                  Err(err) => io_eprintln(w, err.message)
+                  Ok(true) => remoting.notified = true
+                  _ => ()
+                }
               }
               Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
