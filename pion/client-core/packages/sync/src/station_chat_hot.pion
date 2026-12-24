@@ -148,6 +148,71 @@ fn obj_diff_label(a : Array[(String, base_codec::Json)], b : Array[(String, base
   }
   if k1 == "" { "same" } else if k2 == "" { k1 } else if k1 <= k2 { k1 + "+" + k2 } else { k2 + "+" + k1 }
 }
+fn chat_diff_agent_key(k : String) -> String {
+  match k {
+    "key" | "runtime" | "model" | "effort" | "process" | "pending" | "lastTurn" | "startFailed" | "watch" | "waitingAsync" => k
+    _ => "other"
+  }
+}
+// The parts of an agent's `watch` and `lastTurn` that are named, the first that moved naming the change: another turn
+// moves all of its fields, one that ends or says a state several.
+let WATCH_DIFF_PARTS : Array[String] = ["names", "since", "at"]
+let TURN_DIFF_PARTS : Array[String] = ["id", "endedAt", "declared"]
+
+fn agent_field_diff(k : String, a : Option[base_codec::Json], b : Option[base_codec::Json]) -> String {
+  let nothing = fn(v : Option[base_codec::Json]) -> Bool {
+    match v {
+      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => true
+      Some(base_codec::Json::Num(n, _)) => n == 0.0
+      Some(base_codec::Json::Str(s)) => s == ""
+      Some(base_codec::Json::Arr(xs)) => xs.length() == 0
+      _ => false
+    }
+  }
+  if (a.is_none() || b.is_none()) && nothing(a) && nothing(b) { return "shape" }
+  let parts = match k { "watch" => WATCH_DIFF_PARTS; "lastTurn" => TURN_DIFF_PARTS; _ => return chat_diff_agent_key(k) }
+  match (a, b) {
+    (Some(base_codec::Json::Obj(x)), Some(base_codec::Json::Obj(y))) => {
+      for part in parts {
+        if !opt_json_equal(base_codec::json_obj_get(x, part), base_codec::json_obj_get(y, part)) { return k + "." + part }
+      }
+    }
+    _ => ()
+  }
+  k
+}
+// Which one field moved in the agents both hold, matched by `key`: `multi` for more than one, `members` where an agent
+// came, went or says no key of its own, `order` where the same ones only changed places, `shape` where they say the same
+// in other words (a field left out for an empty one, its keys' order, a number's digits).
+fn agents_diff_label(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> String {
+  if a.length() != b.length() { return "members" }
+  let before : Map[String, Array[(String, base_codec::Json)]] = Map::new()
+  let mut order = false
+  for x in a {
+    match (j_opt_str(x, "key"), x) {
+      (Some(k), base_codec::Json::Obj(fields)) if !before.contains(k) => before.set(k, fields)
+      _ => return "members"
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let mut moved = ""
+  for i in 0..<b.length() {
+    let (k, now) = match (j_opt_str(b[i], "key"), b[i]) { (Some(k), base_codec::Json::Obj(fields)) if !seen.contains(k) => (k, fields); _ => return "members" }
+    seen.set(k, true)
+    let was = match before.get(k) { Some(fields) => fields; None => return "members" }
+    if j_opt_str(a[i], "key") != Some(k) { order = true }
+    let note = fn(f : String) -> Unit {
+      let (x, y) = (base_codec::json_obj_get(was, f), base_codec::json_obj_get(now, f))
+      if !opt_json_equal(x, y) {
+        let one = agent_field_diff(f, x, y)
+        moved = if moved == "" || moved == "shape" || moved == one { one } else if one == "shape" { moved } else { "multi" }
+      }
+    }
+    for f in was { note(f.0) }
+    for f in now { if base_codec::json_obj_get(was, f.0).is_none() { note(f.0) } }
+  }
+  if moved != "" { moved } else if order { "order" } else { "shape" }
+}
 fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json) -> String {
   let (of, nf) = match (prev, next) {
     (Some(base_codec::Json::Obj(a)), base_codec::Json::Obj(b)) => (a, b)
@@ -155,6 +220,17 @@ fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json
     _ => return "other"
   }
   let top = obj_diff_label(of, nf, chat_diff_top_key)
+  // (all of it equal and yet written: the same said in other words, named where the agents' are)
+  let reworded = top == "same" && match (base_codec::json_obj_get(of, "agents"), base_codec::json_obj_get(nf, "agents")) {
+    (Some(x), Some(y)) => base_codec::json_stringify(x) != base_codec::json_stringify(y)
+    _ => false
+  }
+  if top == "agents" || reworded {
+    return match (base_codec::json_obj_get(of, "agents"), base_codec::json_obj_get(nf, "agents")) {
+      (Some(base_codec::Json::Arr(ao)), Some(base_codec::Json::Arr(an))) => "agents:" + agents_diff_label(ao, an)
+      _ => "agents"
+    }
+  }
   if top != "last" { return top }
   match (base_codec::json_obj_get(of, "last"), base_codec::json_obj_get(nf, "last")) {
     (Some(base_codec::Json::Obj(lo)), Some(base_codec::Json::Obj(ln))) => "last:" + obj_diff_label(lo, ln, chat_diff_last_key)
@@ -166,8 +242,12 @@ fn bump_diff_bucket(m : Map[String, (Int, Int64)], raw : String, rows : Int, byt
   let c = m.get(k).unwrap_or((0, 0L))
   m.set(k, (c.0 + rows, c.1 + bytes))
 }
-fn HotChatRows::note_json_diff(self : HotChatRows, db : sql::Sql, prev : Option[base_codec::Json], next : base_codec::Json, bytes : Int64) -> Unit {
-  if !db.is_read_only() && !db.is_closed() { bump_diff_bucket(self.json_diffs, chat_json_diff_label(prev, next), 1, bytes) }
+/// `live`: written of a station's event, else of its list read (`snapshot:` before its label).
+fn HotChatRows::note_json_diff(self : HotChatRows, db : sql::Sql, prev : Option[base_codec::Json], next : base_codec::Json, bytes : Int64, live~ : Bool = true) -> Unit {
+  if !db.is_read_only() && !db.is_closed() {
+    let label = chat_json_diff_label(prev, next)
+    bump_diff_bucket(self.json_diffs, if live { label } else { "snapshot:" + label }, 1, bytes)
+  }
 }
 /// Drain and merge allowlisted `f542a758` (`sql_chat_update_json`) diff buckets across cores and stations (Top-6).
 pub fn take_chat_json_diffs_all(cores : Array[ClientCore]) -> String {

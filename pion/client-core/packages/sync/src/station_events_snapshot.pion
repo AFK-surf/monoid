@@ -756,7 +756,7 @@ fn StationEvents::write_chat_listing_in_burst(
           sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, held_marks=marks, viewer=viewer, known=Some(known))
         }
       } else {
-        upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns())
+        upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats))
       }
       match put_res {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
