@@ -508,7 +508,7 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
   async launch(s: Station, extraEnv: Record<string, string> = {}) {
     const env: Record<string, string> = {
       PATH: s.bin, HOME: s.data, TMPDIR: tmpdir(), FAKE_OUT: s.out, FAKE_SCRIPTS: this.scripts,
-      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
+      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
       STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "300",
       // (Node's, for main.js: its addon, the program and the runner as the release would have them beside it)
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
