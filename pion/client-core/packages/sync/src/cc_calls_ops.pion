@@ -298,7 +298,7 @@ fn away_state(said : String) -> String {
   if at >= words.length() || words[at] != "station" { return "" }
   at += 1
   if at < words.length() && words[at] == "is" { at += 1 }
-  if at < words.length() && words[at] == "still" { at += 1 }
+  if at < words.length() && words[at] == "still" { at += 1 } // brand: the word "still", read in what a station says
   if at >= words.length() || !(["busy", "starting", "stopping", "closing"].contains(words[at])) { return "" }
   let state = words[at]
   match words.length() - at {
