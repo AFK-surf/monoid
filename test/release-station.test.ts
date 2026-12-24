@@ -114,8 +114,18 @@ echo "$2" > "$1/stillfail/platform"
     }
     delete env.STILLFAIL_UNSTAGE_MATCH;
   };
+  // Exercise STILLFAIL_UNSTAGE_MATCH + --unstage across all 5 platforms once; later loops only put back
+  // archives that take_archive moved out of linux/beta/ and the single mutated marker or archive.
+  restore();
+  const savedArchives = new Map(platforms.map(p => [p, readFileSync(path("linux/" + archive(p)))]));
+  const restoreArchives = () => {
+    for (const [p, bytes] of savedArchives) {
+      const file = path("linux/" + archive(p));
+      if (!existsSync(file)) writeFileSync(file, bytes);
+    }
+  };
   for (const marker of markers) {
-    restore();
+    restoreArchives();
     const file = path("linux/beta/" + marker);
     const saved = readFileSync(file);
     writeFileSync(file, "");
@@ -123,14 +133,16 @@ echo "$2" > "$1/stillfail/platform"
     writeFileSync(file, saved);
   }
   for (const p of platforms) {
-    restore();
+    restoreArchives();
     const file = path("linux/" + archive(p));
-    const bad = readFileSync(file);
+    const saved = savedArchives.get(p)!;
+    const bad = Buffer.from(saved);
     bad[0] = bad[0]! ^ 1;
     writeFileSync(file, bad);
     reject(merge, new RegExp(p + " archive digest mismatch"));
+    writeFileSync(file, saved);
   }
-  restore();
+  restoreArchives();
   const version = readFileSync(path(".node-version"), "utf8").trim();
   for (const p of platforms) {
     const dist = "node-v" + version + "-" + p.replace("win32-", "win-");
