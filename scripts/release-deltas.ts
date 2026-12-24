@@ -567,7 +567,7 @@ export function compileDeltaJava(work: string): string {
 
 export type Options = {
   releases: string; bases: number; jobs: number; deadline: number | null; into: string; javaClasses?: string;
-  platform?: string | null; platforms?: string[];
+  platform?: string | null; platforms?: string[]; inProcess?: boolean;
   // Before signing, the pack jobs supply the hashes and the plan supplies the build number.
   stationBuild?: number; channel?: "beta" | "stable"; expectSha256?: Record<string, string>;
 };
@@ -974,9 +974,21 @@ class Run {
       };
     };
 
-    const workerCount = Math.min(jobs, todo.length);
-    const workers = Array.from({ length: workerCount }, () => createWorker());
-    const runWorker = async (w: ReturnType<typeof createWorker>) => {
+    const workerCount = this.o.inProcess ? 1 : Math.min(jobs, todo.length);
+    const sharedJavaBatch = this.o.inProcess ? new JavaBatch() : null;
+    const createInProcessWorker = () => ({
+      async run(pair: Pair): Promise<string | null> {
+        try {
+          await makePair(pair, sharedJavaBatch!);
+          return null;
+        } catch (e) {
+          return abort.signal.aborted ? "out of time" : why(e);
+        }
+      },
+      async close(): Promise<void> {},
+    });
+    const workers = this.o.inProcess ? [createInProcessWorker()] : Array.from({ length: workerCount }, () => createWorker());
+    const runWorker = async (w: { run(pair: Pair): Promise<string | null>; close(): Promise<void> }) => {
       try {
         for (;;) {
           const item = await take();
@@ -1018,10 +1030,14 @@ class Run {
     };
 
     const fetcherCount = Math.min(prefetchCap, todo.length);
-    await Promise.all([
-      ...Array.from({ length: fetcherCount }, () => prefetcher()),
-      ...workers.map((w) => runWorker(w)),
-    ]);
+    try {
+      await Promise.all([
+        ...Array.from({ length: fetcherCount }, () => prefetcher()),
+        ...workers.map((w) => runWorker(w)),
+      ]);
+    } finally {
+      if (sharedJavaBatch) await sharedJavaBatch.close();
+    }
   }
 
   /** The feed amended: its deltas the ones made now (newest first); an app's `raw` beside them (but Android's). */
