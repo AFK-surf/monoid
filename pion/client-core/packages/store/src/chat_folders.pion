@@ -35,7 +35,7 @@ fn folder_columns_left(was : Option[String]) -> Bool {
 fn folder_columns_open(db : sql::Sql, b : sql::Burst, left : Bool, empty : Bool) -> sql::SqlResult[Bool] {
   if empty {
     if !folder_columns_ready(db) {
-      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str("1")]) {
+      match b.run(sql_guarded_upsert("meta", ["key"], ["value"]), params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str("1")]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -95,7 +95,7 @@ pub fn maint_chat_folders(db : sql::Sql, b : Option[sql::Budget], n : Int) -> (M
       wrong = ids.length()
     }
     let more = seen == limit
-    match burst.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str(if more { "r" + last.to_string() } else { "1" })]) {
+    match burst.run(sql_guarded_upsert("meta", ["key"], ["value"]), params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str(if more { "r" + last.to_string() } else { "1" })]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(more)
     }
