@@ -199,3 +199,62 @@ test "native chat handoff: rate_limit fallback re-queues unanswered incoming let
   db_b.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "native handoff: what came during the export goes whole with the commit, or nothing is committed" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("delta-over")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-delta-over"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 0)
+  let tid_j = sql_db::int64_to_json(tid)
+  let key_j = base_codec::json_str(key)
+  let say = fn(n : Int, text : String) -> Unit {
+    match db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,1000)", [
+      tid_j, base_codec::json_int(n), base_codec::json_str("d-" + n.to_string()), base_codec::json_str(text),
+    ]) { Ok(_) => (); Err(e) => panic(e.message) }
+    match db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,NULL)", [tid_j, base_codec::json_int(n), key_j]) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  }
+  let commit = fn(from : Int64) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+    handoff_chat_commit_source_db(db, dir, "", key, "station-b", tid, 9L, from, 5000L)
+  }
+  let committed = fn() -> Bool {
+    match db.first("SELECT 1 FROM handed_over WHERE session=?1", [key_j]) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => panic(e.message) }
+  }
+  for n in 1001..<1603 { say(n, "m") }
+  // 501 came since the export at 1101: one activation would drop the last.
+  debug_assert(match commit(1101L) { Err(e) => e == HANDOFF_CHAT_DELTA_OVER; Ok(_) => false }, "501 rows must be refused")
+  debug_assert(!committed(), "501 rows: nothing committed")
+  // 500 came since 1102, with older ones still waiting: all of the 500 go, each with its delivery.
+  match commit(1102L) {
+    Ok((de, dd)) => {
+      debug_assert(de.length() == 500, "500 entries go, got " + de.length().to_string())
+      let mut newest = 0L
+      let mut oldest = 9999L
+      for r in dd {
+        let n = handoff_json_i64(r, "n", 0L)
+        if n > newest { newest = n }
+        if n < oldest { oldest = n }
+      }
+      debug_assert(dd.length() == 500 && oldest == 1103L && newest == 1602L, "the newest 500 deliveries go, got " + oldest.to_string() + ".." + newest.to_string())
+    }
+    Err(e) => panic("500 rows must be committed: " + e)
+  }
+  debug_assert(committed(), "500 rows are committed")
+  let _ = db.run("DELETE FROM handed_over WHERE session=?1", [key_j])
+  // Two rows of 600 KiB fit no peer request; one does.
+  let sb = StringBuilder()
+  for _ in 0..<(600 * 1024) { sb.write_char('a') }
+  let big = sb.to_string()
+  say(1603, big)
+  say(1604, big)
+  debug_assert(match commit(1602L) { Err(e) => e == HANDOFF_CHAT_DELTA_OVER; Ok(_) => false }, "1.2 MiB must be refused")
+  debug_assert(!committed(), "1.2 MiB: nothing committed")
+  match commit(1603L) {
+    Ok((de, _)) => debug_assert(de.length() == 1, "the one row goes")
+    Err(e) => panic("600 KiB must be committed: " + e)
+  }
+  db.close()
+}
