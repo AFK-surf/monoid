@@ -25,8 +25,8 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/// `quiet`: the method it leaves unanswered, from its `from`th asking on (the first), in its first process alone.
-type How = { quiet?: string; from?: number };
+/// `quiet`: the methods it leaves unanswered, from their `from`th asking on (the first), in its first process alone.
+type How = { quiet?: string | string[]; from?: number };
 
 // Steered with JSON, it says `say` (notifications) and gives the answers it kept back (`answer`), then answers: a steer
 // answered is all of it heard. Each request is written down, then told at `door`, which its end closes.
@@ -60,7 +60,7 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
     if (msg.method === "turn/start") say({ method: "turn/started", params: { threadId: p.threadId, turn: { id: result.turn.id, status: "inProgress", items: [] } } });
     if (msg.method === "turn/interrupt") say({ method: "turn/completed", params: { threadId: p.threadId, turn: { id: p.turnId, status: "interrupted", items: [] } } });
   };
-  if (msg.method === how.quiet && nth === 1 && ++times >= (how.from ?? 1)) return void kept.push(answer);
+  if ([how.quiet].flat().includes(msg.method) && nth === 1 && ++times >= (how.from ?? 1)) return void kept.push(answer);
   if (msg.method !== "turn/steer") return answer();
   const asked = JSON.parse(p.input[0].text);
   // (in one write: read at once, as from an app-server that says much, or a station slow to read)
@@ -335,22 +335,25 @@ test("retrying: a spent account ends the turn at the first error, by its code al
   assert.deepEqual(r.outcome(), { kind: "failed", reason: "rate_limit", message: "You've hit your usage limit." });
 });
 
-for (const beside of [true, false]) test(`retrying: a spent account's turn that does not confirm its stop, ${beside ? "a turn beside it" : "alone there"}`, async () => {
-  const r = rig({ quiet: "turn/interrupt" });
+for (const beside of ["a turn beside it", "a chat being opened beside it", "alone there"]) test(`retrying: a spent account's turn that does not confirm its stop, ${beside}`, async () => {
+  const r = rig({ quiet: ["turn/interrupt", "thread/resume"] });
   const heard: RuntimeEvent[] = [];
-  if (beside) await (await r.open("chat:b", {}, heard)).prompt("hi");
+  if (beside === "a turn beside it") await (await r.open("chat:b", {}, heard)).prompt("hi");
   const session = await r.begun("chat:a");
   await r.says(session, { say: [item("commandExecution", "it"), retrying("usageLimitExceeded", "You've hit your usage limit.")] });
   await r.asked("turn/interrupt");
   await r.pass(110 * SECOND);
   assert.equal(r.outcome(), undefined, "it has 120 s to");
+  const opening = beside === "a chat being opened beside it" ? watch(r.open("chat:b", { resume: "thr-b" }, heard)) : null;
+  if (opening) await r.asked("thread/resume");
   await r.pass(20 * SECOND, () => r.outcome() !== undefined);
-  // (kept for the turn beside it, it may be at work still: nothing goes on by itself; else it ends with its app-server)
+  assert.equal(opening?.how ?? "pending", "pending");
+  // (kept for the one beside it, it may be at work still: nothing goes on by itself; else it ends with its app-server)
   const message = "You've hit your usage limit.";
-  assert.deepEqual(r.outcome(), beside ? { kind: "failed", reason: "other", message, unanswered: true } : { kind: "failed", reason: "rate_limit", message });
+  assert.deepEqual(r.outcome(), beside !== "alone there" ? { kind: "failed", reason: "other", message, unanswered: true } : { kind: "failed", reason: "rate_limit", message });
   assert.equal(r.outcome(heard), undefined);
   await r.open("chat:c");
-  assert.equal(r.starts(), beside ? 1 : 2);
+  assert.equal(r.starts(), beside === "a turn beside it" ? 1 : 2);
 });
 
 test("retrying: a lost connection by time alone, any output starting it anew", async () => {

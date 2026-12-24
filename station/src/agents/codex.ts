@@ -2060,7 +2060,9 @@ export class CodexSession implements AgentSession {
   /// Its turn not heard to end: it ends here with `outcome`, and its thread takes no other while that one may be at work.
   private leave(outcome: TurnOutcome) {
     this.host.stray(this.threadId, this.state.turnId);
-    if (outcome.kind === "failed" && [...this.host.turns].some((thread) => thread !== this.threadId)) outcome = { kind: "failed", reason: "other", message: outcome.message, unanswered: true };
+    // (kept for a turn beside it, or a session being opened on it, as `drain` keeps it)
+    const kept = this.host.opening > 0 || [...this.host.turns].some((thread) => thread !== this.threadId);
+    if (outcome.kind === "failed" && kept) outcome = { kind: "failed", reason: "other", message: outcome.message, unanswered: true };
     this.gaveUp = null;
     this.close("codex did not confirm that its turn stopped", outcome);
     this.driver.unanswered(this.host);
