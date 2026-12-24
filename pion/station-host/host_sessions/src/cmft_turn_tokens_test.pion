@@ -859,6 +859,8 @@ test "cmft_turn_tokens group 7: adopted turn promotes post-handover frames, pres
   debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true, db=Some(db)).is_err(), "unnamed_blocked refuses unnamed task.create")
   debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-unstaged"))]), true, db=Some(db)).is_err(), "unstaged frame itself remains refused")
   debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_post, true, db=Some(db))) == "Bearer tok-post", "explicit post-handover frame still succeeds after unstaged steer")
+  let meta_un = match cmft_call_meta(db, owner, key, true) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(tt_meta_ids(meta_un) == ["src-pre", "src-post", "src-unstaged"], "adopted _meta includes pre, post, and unstaged ids")
 
   // staged_overflow inherited on adoption refuses BOTH explicit and unnamed, and sets _meta truncated=true while keeping SQLite IDs.
   let _ = owner.cmft.turns.remove(key)

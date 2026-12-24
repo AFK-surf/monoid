@@ -1421,6 +1421,7 @@ test("group 8: adopted turn promotes post-handover frames, preserves SQLite _met
     const stillExplicit = await callOnRt2("im_api.internal.task.create", { source_message_id: "src-adp-post" });
     assert.notEqual(stillExplicit.isError, true);
     assert.equal(clients[0]!.calls.at(-1)!.auth, "Bearer tok-adp-post");
+    assert.deepEqual(clients[0]!.calls.at(-1)!.meta?.source_message_ids, ["src-adp-pre", "src-adp-post", "src-adp-backlog"]);
 
     // Rollback after endTurn (recentlyEndedFrames): undelivered post-handover frame is restored to stagedFrames.
     await dispatchOnRt2("adp-rollback", "src-adp-rollback", "tok-adp-rollback");

@@ -3083,7 +3083,7 @@ export class CmftConnectRuntime {
     } catch {}
     const now = this.deps.store.now();
     const turnMeta = turnId !== undefined && turnId !== "" ? this.readTurnMetaById(row.key, turnId) : this.readLatestTurnMeta(row.key);
-    const resolvedTurnId = turnId !== undefined && turnId !== "" ? turnId : (turnMeta?.id ?? "");
+    const resolvedTurnId = turnId !== undefined ? turnId : (turnMeta?.id ?? "");
     const turnStartedAt = turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : now;
     const windowUntrusted = adopted && (resolvedTurnId === "" || turnMeta === null || turnMeta.startedAt <= 0);
     const cur = this.readSessionUsage(row.key);
