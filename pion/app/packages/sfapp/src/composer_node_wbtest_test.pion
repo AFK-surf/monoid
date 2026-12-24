@@ -128,7 +128,6 @@ fn comma_snow_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
         _ => collections::ordered_map_new()
       }
       features.set("commaLook", codec::Json::True)
-      features.set("christmasRecap", codec::Json::True)
       v.set("features", codec::Json::Object(features))
       v.set("christmasRecapSeen", codec::Json::True)
       sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }

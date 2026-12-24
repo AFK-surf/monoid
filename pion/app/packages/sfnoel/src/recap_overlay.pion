@@ -153,7 +153,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// Opens the 2026 Christmas Recap overlay manually (replay button in Experimental Settings or Desktop Rail).
+/// Opens the 2026 Christmas Recap overlay manually (the replay row in 关于 or the desktop rail's button).
 pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
   let target = match src {
     Some(Some(s)) => Some(s)
@@ -166,7 +166,7 @@ pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
 }
 
 ///|
-/// Opens the 2026 Christmas Recap onboarding overlay automatically once per device when enabled and unseen.
+/// Opens the 2026 Christmas Recap onboarding overlay automatically once per device while unseen.
 pub fn recap_maybe_auto_open(src : sfbase::Source) -> Unit {
   if recap_seen_window.untracked() || recap_session.untracked() is Some(_) {
     return
@@ -189,12 +189,12 @@ pub fn recap_reset() -> Unit {
 
 ///|
 /// Mounts the full-window 2026 Christmas Recap overlay directly under `root` (`full_layers_node`).
-/// Lazy-mounted on first open so idle windows (or when the experimental flag is off) pay zero nodes.
+/// Lazy-mounted on first open so idle windows pay zero nodes.
 pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -> (Double, Double)) -> Unit {
   let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
   recap_src_slot.set(Some(src))
 
-  // Close immediately if the experimental flag is turned off while the overlay is open.
+  // Closed as the prefs it is shown of go (signed out).
   root.reacts(fn() { sfbase::christmas_recap_feature.get() }, fn(on) {
     if !on && recap_session.untracked() is Some(_) {
       recap_close(src=Some(src), mark_seen=false)

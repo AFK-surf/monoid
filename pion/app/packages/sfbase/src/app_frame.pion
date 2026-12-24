@@ -85,8 +85,9 @@ pub fn remote_workspace_off_reset() -> Unit {
 pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
-/// 实验性功能 › 2026 圣诞回顾 (`christmasRecap`) as the prefs were last told (features_from_prefs). Followed.
-// monoid-process-global: the device's 实验性功能 switch, one for every window as the prefs are
+/// Whether 2026's Christmas (the recap, its replay buttons, the winter snow) is on: for everyone, once the prefs have come
+/// (features_from_prefs), so nothing of it shows before what says the recap was seen. Followed.
+// monoid-process-global: the device's prefs have come, one for every window as they are
 pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
@@ -281,7 +282,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     }
   }
   agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
-  christmas_recap_feature.set(settings::feature_from(prefs, "christmasRecap"))
+  christmas_recap_feature.set(prefs is Some(_))
   classic_snapshot.set(classic_snapshot_of(prefs))
   settings::classic_settle(prefs)
   let cq = settings::feature_from(prefs, "cmdQuote")

@@ -98,34 +98,10 @@ test "实验性功能's page: its switches, each off by default and on and off a
     for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型"] {
       if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
     }
-    if w >= 700.0 {
-      for label in ["2026 圣诞回顾"] {
-        if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
-      }
-      if t.query(.Switch, label="Arc 风格侧栏") is Some(_) { panic("\{at}: the Arc sidebar is no switch, the one list") }
-      if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
-    } else {
-      // On narrow 390x844 one card holds them all, its foot below the fold; scroll down to verify the last switch
-      // ("2026 圣诞回顾") is genuinely visible and toggleable on mobile too.
-      if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
-      t.wheel(w / 2.0, h / 2.0, 600.0)
-      t.run_for(ui::move_most_ms)
-      for label in ["2026 圣诞回顾"] {
-        if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed after scroll at experimental_wbtest.mbt:80: \{at}: \{label}") }
-      }
-      t.click(.Switch, label="2026 圣诞回顾")
-      t.run_for(ui::move_most_ms)
-      if !(kept("christmasRecap")) { panic("\{at}: 2026 圣诞回顾 on after mobile scroll") }
-      if sfnoel::recap_open() {
-        t.key(ui::key_escape)
-        t.run_for(ui::move_most_ms)
-      }
-      t.click(.Switch, label="2026 圣诞回顾")
-      t.run_for(ui::move_most_ms)
-      if kept("christmasRecap") { panic("\{at}: 2026 圣诞回顾 off again on mobile") }
-      t.wheel(w / 2.0, h / 2.0, -600.0)
-      t.run_for(ui::move_most_ms)
+    for label in ["Arc 风格侧栏", "2026 圣诞回顾"] {
+      if t.query(.Switch, label=label) is Some(_) { panic("\{at}: \{label} is everyone's, no switch") }
     }
+    if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
     if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }

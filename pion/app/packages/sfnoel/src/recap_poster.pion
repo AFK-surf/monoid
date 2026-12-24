@@ -1250,7 +1250,7 @@ fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : Re
         }
         recap_action_pill(
           actions,
-          fn() { sf::t("web-pages.experimental.christmasRecap.replay") },
+          fn() { sf::t("web-main.recap.replayShort") },
           Option::None,
           false,
           fn() { recap_open_with(src) },

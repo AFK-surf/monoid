@@ -513,30 +513,22 @@ fn recap_max_blur(t : ui::Tester) -> Double {
 }
 
 ///|
-test "christmasRecap: experimental switch, auto-onboarding once, Escape persists christmasRecapSeen, replay in settings and desktop rail" {
+test "christmasRecap: on for everyone, auto-onboarding once while unseen, Escape persists christmasRecapSeen, replay in the desktop rail" {
   sfnoel::recap_reset()
   let calls : Array[Made] = []
   let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
-  // Default off: overlay closed, no desktop rail replay button
+  // Seen on this device: the overlay stays closed, the rail offers it again
   if sfnoel::recap_open() {
-    panic("recap must be closed when christmasRecap is off")
+    panic("recap must stay closed once seen")
   }
-  if t.query(.Button, label="重播 2026 圣诞回顾") is Some(_) {
-    panic("rail replay button must not be mounted when christmasRecap is off")
+  if t.query(.Button, label="重播 2026 圣诞回顾") is Option::None {
+    panic("expected rail replay button with no switch turned on")
   }
-  // Enable christmasRecap -> auto-opens onboarding overlay once in main window
-  (src.call)(
-    "prefs.set",
-    codec::Json::Object(
-      collections::ordered_map_from_array([
-        ("experimental", codec::Json::Object(collections::ordered_map_from_array([("christmasRecap", codec::Json::True)]))),
-      ]),
-    ),
-    fn(_) { },
-  )
+  // Unseen: auto-opens onboarding overlay once in main window
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::False)])), fn(_) { })
   t.run_for(ui::move_most_ms)
   if !sfnoel::recap_open() {
-    panic("expected recap overlay to auto-open when christmasRecap is enabled and unseen")
+    panic("expected recap overlay to auto-open while unseen")
   }
   if recap_max_blur(t) != 0.0 {
     panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{recap_max_blur(t)}")
@@ -551,28 +543,10 @@ test "christmasRecap: experimental switch, auto-onboarding once, Escape persists
   if !seen_persisted {
     panic("expected christmasRecapSeen to be persisted after closing onboarding")
   }
-  // Desktop rail now shows replay button; clicking it opens overlay manually
-  if t.query(.Button, label="重播 2026 圣诞回顾") is Option::None {
-    panic("expected rail replay button when christmasRecap is enabled")
-  }
   t.click(.Button, label="重播 2026 圣诞回顾")
   t.run_for(ui::move_most_ms)
   if !sfnoel::recap_open() {
     panic("clicking rail replay button must open recap overlay")
-  }
-  // Disabling feature closes overlay immediately
-  (src.call)(
-    "prefs.set",
-    codec::Json::Object(
-      collections::ordered_map_from_array([
-        ("experimental", codec::Json::Object(collections::ordered_map_from_array([("christmasRecap", codec::Json::Null)]))),
-      ]),
-    ),
-    fn(_) { },
-  )
-  t.run_for(ui::move_most_ms)
-  if sfnoel::recap_open() {
-    panic("disabling christmasRecap must close open overlay")
   }
   sfnoel::recap_reset()
 }
@@ -621,16 +595,13 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       panic("\{name}: expected backdrop blur 0.0 before opening recap, got \{recap_max_blur(t)}")
     }
     hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
-    let exp_pairs : Array[(String, codec::Json)] = if comma {
-      [("christmasRecap", codec::Json::True), ("commaLook", codec::Json::True)]
-    } else {
-      [("christmasRecap", codec::Json::True)]
-    }
+    let exp_pairs : Array[(String, codec::Json)] = if comma { [("commaLook", codec::Json::True)] } else { [] }
     (src.call)(
       "prefs.set",
       codec::Json::Object(
         collections::ordered_map_from_array([
           ("experimental", codec::Json::Object(collections::ordered_map_from_array(exp_pairs))),
+          ("christmasRecapSeen", codec::Json::False),
         ]),
       ),
       fn(_) { },

@@ -9,7 +9,7 @@ import "signals"
 import "ui"
 import "view"
 
-// Winter snow over the app (STILLFAIL_SNOW=1, off by default): snow drifting down the whole window in gusts and
+// Winter snow over the app (on once the prefs come, STILLFAIL_SNOW=1 before): snow drifting down the whole window in gusts and
 // eddies (`recap_topper_snow`'s `SnowSim`, its 64 painted flakes, depth of field and motion streaks, here in the
 // window's own top-down coordinates), settling into soft crests on the top edges of the controls that register
 // (`snow_ledge`) and swept off them into the wind by the pointer, and frosted cards (`snow_frost_card`): misted over,
@@ -53,7 +53,7 @@ let ws_blur_sigma : Double = 3.6
 let ws_crest_rest : Double = 0.8
 
 ///|
-/// Whether winter snow is on: `STILLFAIL_SNOW=1` or the 2026 Christmas Recap experiment on (off by default). With
+/// Whether winter snow is on: `STILLFAIL_SNOW=1` or 2026's Christmas for everyone once the prefs come. With
 /// motion reduced it stays on, still: a thin frost the content reads clear through, the crests at rest, nothing falling.
 /// Read untracked (a builder's), as a control registers.
 pub fn winter_snow_on() -> Bool {
@@ -61,7 +61,7 @@ pub fn winter_snow_on() -> Bool {
 }
 
 ///|
-/// `winter_snow_on`, tracked (a binding's): the layer mounts as the experiment is turned on.
+/// `winter_snow_on`, tracked (a binding's): the layer mounts as the prefs come.
 fn ws_on_tracked() -> Bool {
   ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get()
 }
@@ -1095,7 +1095,7 @@ pub fn snow_ledge(
   }
   let g_fn = ground.unwrap_or(fn() { view::ground_as_laid })
   let is_shown = shown.unwrap_or(fn() { true })
-  // (the hat goes with the snow as the experiment is turned off or the control is hidden under it)
+  // (the hat goes with the snow as the prefs go or the control is hidden under it)
   let hat_tracked = match hat {
     Some(hat_shown) => Some(fn() { ws_on_tracked() && is_shown() && hat_shown() })
     None => None

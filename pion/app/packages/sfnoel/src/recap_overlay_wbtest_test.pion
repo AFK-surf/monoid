@@ -87,7 +87,7 @@ test "recap: overlay opens, renders fallback card in headless Tester, closes on 
   if recap_open() {
     panic("auto-open must not repeat once seen in window")
   }
-  // Manual replay always opens, and turning feature off closes it immediately
+  // Manual replay always opens, and the prefs gone (signed out) closes it immediately
   recap_open_manual()
   t.draw()
   if !recap_open() {
@@ -96,7 +96,7 @@ test "recap: overlay opens, renders fallback card in headless Tester, closes on 
   sfbase::christmas_recap_feature.set(false)
   t.draw()
   if recap_open() {
-    panic("turning off christmasRecap feature must close overlay")
+    panic("the prefs gone must close the overlay")
   }
   recap_reset()
 }
@@ -380,7 +380,7 @@ test "recap: a native player that cannot start leaves the recap its summary card
   if reason != "native" || recap_log_has(log, "render") || recap_log_has(log, "dispose 0") {
     panic("a player that refuses to start must not draw and leaves the summary card (\"\{reason}\"), got \{log.join(", ")}")
   }
-  if t.find(sf::t("web-pages.experimental.christmasRecap.replay")) is None {
+  if t.find(sf::t("web-main.recap.replayShort")) is None {
     panic("the summary card should be shown in the scene's place")
   }
   recap_unregister_3d_player()
@@ -857,7 +857,7 @@ test "recap: async player Unavailable before first frame falls back to the summa
   if reason != "native" || !recap_log_has(log, "dispose 21") {
     panic("Unavailable must fall back to the summary card (\"native\") and dispose handle 21; got reason=\"\{reason}\" log=\{log.join(", ")}")
   }
-  if t.find(sf::t("web-pages.experimental.christmasRecap.replay")) is None {
+  if t.find(sf::t("web-main.recap.replayShort")) is None {
     panic("the summary card should be shown in the scene's place")
   }
   recap_unregister_3d_player()

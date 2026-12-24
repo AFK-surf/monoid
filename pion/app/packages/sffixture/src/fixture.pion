@@ -2610,10 +2610,6 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if fix_speech_plugins() {
     on.set("plugins", true)
   }
-  let recap_env = ui::env("STILLFAIL_RECAP")
-  if recap_env == "1" || recap_env == "seen" || recap_env == "fallback" || recap_env == "export3x" {
-    on.set("christmasRecap", true)
-  }
   on
 }
 
@@ -2871,7 +2867,8 @@ fn made_fixture(mode : String) -> Fixture {
     cpu_dial: "",
     monoid_hint_dismissed: false,
     monoid_mixed_dismissed: false,
-    christmas_recap_seen: ui::env("STILLFAIL_RECAP") == "seen",
+    // (seen but where a run asks for the recap: it opens over any other mode's page else)
+    christmas_recap_seen: { let recap = ui::env("STILLFAIL_RECAP"); recap == "" || recap == "seen" },
     share_look: if mode.starts_with("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
       let look = utf16::substr(mode, start=utf16::len("share-card-"), end=utf16::len(mode))
