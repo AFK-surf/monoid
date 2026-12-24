@@ -10,6 +10,7 @@ fn request_name(req : Request) -> String {
     Request::Release(_) => "Release"
     Request::Serving => "Serving"
     Request::CallsBack => "CallsBack"
+    Request::BackgroundTasks(_, _, _) => "BackgroundTasks"
     Request::PoolBrowserAccess(_, _, _, _) => "PoolBrowserAccess"
     Request::ConnectInbound(_) => "ConnectInbound"
     Request::ConnectRouteSettled(_, _, _, _, _, _, _) => "ConnectRouteSettled"

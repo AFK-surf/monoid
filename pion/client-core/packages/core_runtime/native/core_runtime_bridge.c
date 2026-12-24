@@ -1132,6 +1132,15 @@ int32_t pion_core_thread_nice(void) {
     return pion_core_offcpu_nice_raw();
 }
 
+// The whole process's CPU time, and how long the machine was suspended, in microseconds; -1 where unknown.
+int64_t pion_core_process_cpu_us(void) {
+    return pion_core_offcpu_process_cpu_us_raw();
+}
+
+int64_t pion_core_asleep_us(void) {
+    return pion_core_offcpu_asleep_us_raw();
+}
+
 int32_t pion_core_dscp_supported(void) {
 #if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
     return 1;

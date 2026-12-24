@@ -454,7 +454,7 @@ export function encodeWatches(watches: readonly WatchLike[]): WatchRecord[] {
   return out;
 }
 
-function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: readonly WatchRecord[]): string {
+function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: readonly WatchRecord[], pageBase = ""): string {
   const manualTitle = clean(thread.title);
   const title = manualTitle !== "" ? manualTitle : clean(thread.auto_title);
   const labels: string[] = [];
@@ -480,33 +480,37 @@ function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: 
     title: title !== "" ? title : null,
   };
   const home = clean(thread.home);
-  if (home !== "") rec.key = home;
+  if (home !== "") {
+    rec.key = home;
+    if (pageBase !== "") rec.url = pageBase + encodeURIComponent(home);
+  }
   const cleanParent = clean(parent);
   if (cleanParent !== "") rec.parent = { source: "monoid", external_chat_id: cleanParent };
   if (encodedWatches !== undefined) rec.watches = encodedWatches;
   return JSON.stringify(rec);
 }
 
-/** Encodes thread attributes (`title`, `labels`, `key`, `parent`, optional `watches`) as a `garden.chat.v1` meta line. */
-export function monoidMeta(thread: ThreadMetaLike, parent: string, watches?: readonly WatchLike[]): string {
-  return buildMetaLine(thread, parent, watches !== undefined ? encodeWatches(watches) : undefined);
+/** Encodes thread attributes (`title`, `labels`, `key`, its page's `url` under `pageBase` where there is one, `parent`, optional `watches`) as a `garden.chat.v1` meta line. */
+export function monoidMeta(thread: ThreadMetaLike, parent: string, watches?: readonly WatchLike[], pageBase = ""): string {
+  return buildMetaLine(thread, parent, watches !== undefined ? encodeWatches(watches) : undefined, pageBase);
 }
 
 /**
  * Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
  * and its canonical semantic hash (identical to pre-watches `monoidMeta(thread, parent)` when
- * `watches` is empty so existing watch-free chats are never re-uploaded).
+ * `watches` is empty, so a chat without any is not uploaded again).
  */
 export function monoidMetaWireAndHash(
   thread: ThreadMetaLike,
   parent: string,
   watches: readonly WatchLike[],
   maxRecordBytes = MAX_RECORD_BYTES,
+  pageBase = "",
 ): { line: string; hash: string } {
   const encoded = encodeWatches(watches);
-  const wireLine = boundRecordSize(buildMetaLine(thread, parent, encoded), maxRecordBytes);
+  const wireLine = boundRecordSize(buildMetaLine(thread, parent, encoded, pageBase), maxRecordBytes);
   const semanticLine =
-    encoded.length > 0 ? wireLine : boundRecordSize(buildMetaLine(thread, parent), maxRecordBytes);
+    encoded.length > 0 ? wireLine : boundRecordSize(buildMetaLine(thread, parent, undefined, pageBase), maxRecordBytes);
   return { line: wireLine, hash: sha256Hex(semanticLine) };
 }
 

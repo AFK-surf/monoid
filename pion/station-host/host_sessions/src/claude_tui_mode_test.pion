@@ -1,0 +1,147 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_hooks_tui"
+import "station_sys"
+
+// Claude Code in a terminal of its own (claude.ts `steer`, `compact`, `outlived`, `begin`): what reaches its process
+// when a message comes as it works, when its context is compacted, and when its token is about to run out.
+
+fn ctm_setup(w : World, name : String, expires : Int64) -> (String, SessionEngine, sql_db::Db) {
+  let base = scratch("claude-tui-mode-home-" + name)
+  let home = base + "/homes/cc"
+  debug_assert(station_sys::mkdir_p(home), "home")
+  let login = "{\"claudeAiOauth\":{\"accessToken\":\"tok-tui\",\"expiresAt\":" + expires.to_string() + "}}"
+  debug_assert(station_sys::write_file_atomic(home + "/.credentials.json", login.to_bytes()), "login")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"home\":\"" + home + "\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("tui-" + name, cfg)
+  rpf_insert_session(db, dir, "tui", 1L, "cc", 0)
+  rpf_insert_session(db, dir, "print", 2L, "cc", 0)
+  debug_assert(db.exec("UPDATE sessions SET tui=1,runtime_session_id='11111111-1111-4111-8111-111111111111' WHERE key='tui'").is_ok(), "tui")
+  (dir, engine, db)
+}
+
+fn ctm_owner(dir : String, launches : Channel[ActorRunnerRequest]) -> TurnOwner {
+  TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+}
+
+fn ctm_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+}
+
+// What the terminal is typed for the packet `line`, its tools and its session ready.
+fn ctm_typed(line : String) -> Array[String] {
+  let m = station_hooks_tui::TuiBridgeMachine::new("k")
+  let _ = m.start()
+  for ev in ["ToolsListed", "SessionStart"] { let _ = m.on_hook_line("{\"key\":\"k\",\"event\":\"" + ev + "\"}") }
+  let out : Array[String] = []
+  for fx in m.on_stdin_line(line.trim()) { match fx { PtyWrite(b) => out.push(b.to_string()); _ => () } }
+  out
+}
+
+test "claude tui: a message that comes while it works waits for the next turn, never written to its process" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "steer", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    for key in ["tui", "print"] {
+      let thread = if key == "tui" { "1" } else { "2" }
+      r2_seed_turn(db, key, "t-" + key, "cc", "message", 1L)
+      match start_runner(w, s, engine, db, owner, ctm_row(db, key), key, "t-" + key, user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
+      let run = match owner.active.get(key) { Some(r) => r; None => panic("no run of " + key) }
+      run.opening = false
+      run.thread_id = if key == "tui" { 1L } else { 2L }
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + thread + ",2,'message','2.1','person','lin@example.com','one more thing',2);INSERT INTO deliveries(thread,n,session) VALUES(" + thread + ",2,'" + key + "')").is_ok(), "message")
+    }
+    match deliver_pending(w, s, engine, db, owner) { Err(e) => panic(e); Ok(_) => () }
+    let got = fn(key : String) -> String { match owner.active[key].input.try_recv() { Ok(Some(l)) => l; _ => "" } }
+    debug_assert(got("print").contains("one more thing"), "a print-mode Claude is given it at once")
+    let to_tui = got("tui")
+    debug_assert(to_tui == "", "written to the terminal: " + to_tui)
+    let waits = ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='tui' AND delivered_at IS NULL")
+    debug_assert(int_column(waits, "n") == 1L, "it waits for the next turn")
+    launches.close()
+  })
+  engine.close()
+}
+
+test "claude tui: compaction is the command typed, not a message to the agent" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "compact", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    match compact_chat(w, s, engine, db, owner, "tui") { Err(e) => panic(e.text()); Ok(_) => () }
+    let got = bpr_launched(launched)
+    let head = "tui:claude:true:"
+    debug_assert(got.length() == 1 && got[0].starts_with(head), got.join("|"))
+    let typed = ctm_typed(got[0].slice(head.length(), got[0].length()))
+    debug_assert(typed == ["\u{1b}[200~/compact\u{1b}[201~\r"], "typed: " + typed.join("|"))
+    launches.close()
+  })
+  debug_assert(compact_line(ctm_row(db, "print")) == user_line("/compact"), "a print-mode Claude's command is as it was")
+  engine.close()
+}
+
+test "claude tui: started again before its token runs out, and not started on one about to" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w)
+  let (dir, engine, db) = ctm_setup(w, "token", now + 240000L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    let failure = [TurnFailKind::Other]
+    let why = match start_runner(w, s, engine, db, owner, ctm_row(db, "tui"), "tui", "t1", user_line("go"), false, failure~) { Err(e) => e; Ok(_) => panic("started on a token with four minutes left") }
+    // (its login's failure, which another account may go on from, said in the station's words by their code)
+    debug_assert(failure[0] is Auth && is_open_auth_error(why), "no failure of its login: " + why)
+    let words = host_upkeep::config_lang(w, dir)
+    let said = words.tr("station.claudeAuth.machineRunsOut", [])
+    let (text, entry) = failed_turn_notice_payload(why, words=Some(words), kind=failure[0])
+    debug_assert(text == "⚠️ " + words.tr("station.notice.cannotStartWhy", [("why", said)]), text)
+    debug_assert(entry.notice.unwrap_or("").contains("station.claudeAuth.machineRunsOut"), "its code")
+    let (compact, _) = compact_failed_notice_payload(words, why, failure[0])
+    debug_assert(compact == "⚠️ " + words.tr("station.notice.compactFailed", [("why", said)]), compact)
+    debug_assert(bpr_launched(launched).length() == 0, "nothing started")
+    match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t2", user_line("go"), false) { Err(e) => panic(e); Ok(_) => () }
+    debug_assert(bpr_launched(launched).length() == 1, "one that is handed a new token as it runs starts")
+    launches.close()
+  })
+  // (a warm one, its token with ten minutes left, then four)
+  let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Claude), pty_mode: true, env: [("CLAUDE_CODE_OAUTH_TOKEN", "tok-tui")] }
+  let lease = claude_tui_lease(w, owner, spec, "cc", "W1")
+  debug_assert(lease.is_some(), "it is known when its token runs out")
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let warm = WarmRunner::{ id: "claude-x", stamp: "t", signature: "s", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease }
+  debug_assert(!warm_runner_outlived(warm, now - 360000L), "kept with ten minutes left")
+  debug_assert(warm_runner_outlived(warm, now), "started again with four")
+  debug_assert(claude_tui_lease(w, owner, station_drivers::DriverLaunchSpec::{ ..spec, pty_mode: false }, "cc", "W1").is_none(), "print mode renews as it runs")
+  box.release(w)
+  engine.close()
+}
+
+test "claude tui: a runner taken up is known for a terminal by its command, and its mode is part of what it was started for" (w : World) {
+  station_sys::set_world(w)
+  let runners = scratch("claude-tui-runners")
+  let known = fn(args : String) -> Bool {
+    debug_assert(station_sys::write_file_atomic(runners + "/claude-a.json", ("{\"runner\":2,\"args\":" + args + "}").to_bytes()), "record")
+    claude_tui_runner(runners, "claude-a")
+  }
+  debug_assert(known("[\"claude-tui\",\"/opt/station\",\"claude\"]"), "this host's")
+  debug_assert(known("[\"/opt/claude-tui.mjs\",\"node\"]"), "Node's")
+  debug_assert(!known("[\"-p\",\"--input-format\",\"stream-json\"]"), "print mode")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("runtime", base_codec::json_str("claude"))
+  let print = warm_signature(station_drivers::RuntimeKind::Claude, row)
+  row.set("tui", base_codec::json_int(1))
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != print, "another process")
+}

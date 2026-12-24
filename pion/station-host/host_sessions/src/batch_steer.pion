@@ -60,6 +60,7 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
     borrow_forget(owner, key)
     clear_failed_input(owner, key)
     if owner.long_chat_pending.get(key) == Some(r.turn) { let _ = owner.long_chat_pending.remove(key) }
+    background_told(owner, key, r.turn)
     r.refresh_unread()
   }
   if let Some(e) = failure { return Err(e) }

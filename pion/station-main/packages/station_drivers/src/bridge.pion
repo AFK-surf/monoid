@@ -640,7 +640,7 @@ pub fn encode_pi_cancel(seq : Int) -> String {
 
 /// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
 /// Returns true when opening a session failed for a non-conversation cause (timeout,
-/// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
+/// missing binary/SDK, unsupported model, unmounted station tools, not signed in, network/auth/refused/
 /// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
 pub fn is_non_session_open_error(err_msg : String) -> Bool {
   let lower = station_common::ascii_lower(err_msg)
@@ -654,7 +654,8 @@ pub fn is_non_session_open_error(err_msg : String) -> Bool {
   || station_common::str_contains(lower, "not signed in")
   || station_common::str_contains(lower, "mount station tools")
   || station_common::str_contains(lower, "cannot borrow")
-  || station_common::str_contains(lower, "stopped while borrowing") {
+  || station_common::str_contains(lower, "stopped while borrowing")
+  || station_common::str_contains(lower, "model_unsupported") {
     return true
   }
   match failure_of(err_msg, FailureWords::empty()) {

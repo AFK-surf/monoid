@@ -493,6 +493,14 @@ test("1. full backfill (active + archived, PK order), live sync, and permissions
       assert.equal(statSync(join(fx.data, "garden", "chat-sync.db")).mode & 0o777, 0o600);
     }
     assert.equal(sync.getTarget(targetKeyOf("ws-alpha", mock.origin, "acme", "bot"))?.backfill_done, 1);
+
+    // Chats sent before their pages were known are read again, and each names its own.
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]), (ws) => `https://app.example.com/o/${ws}/st-1/`);
+    await sync.flushNow();
+    assert.deepEqual(
+      ["1.0", "2.0"].map((ts) => allRecords(mock.chats.get(`ws-alpha/chat/CHAT/${ts}`)).at(-1)?.url),
+      ["https://app.example.com/o/ws-alpha/st-1/chat%3Aparent", "https://app.example.com/o/ws-alpha/st-1/chat%3Achild"],
+    );
   } finally {
     await sync.stop();
     await mock.close();
@@ -1519,6 +1527,16 @@ test("garden chat watches: encoding, semantic hash, silent lifecycle, watch-only
     '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","watches":[{"id":"job-1","participant_id":"chat:c-1","name":"CI","kind":"process","started_at":"1970-01-01T00:00:01.000Z"}]}',
   );
   assert.equal(nonEmptyWireAndHash.hash, sha256Hex(nonEmptyWireAndHash.line));
+
+  // A chat's page: named beside its key, part of the hash, and adopted as it was sent.
+  const pageBase = "https://app.example.com/o/ws-a/st-1/";
+  const page = monoidMetaWireAndHash({ title: "Ops", home: "chat:c-1" }, "", [], undefined, pageBase);
+  assert.equal(page.line, '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","url":"https://app.example.com/o/ws-a/st-1/chat%3Ac-1","watches":[]}');
+  assert.notEqual(page.hash, emptyWireAndHash.hash, "a chat sent without its page is sent again");
+  const accPage = createAdoptState();
+  foldAdoptNdjson(accPage, `${page.line}\n`, 1);
+  assert.equal(accPage.meta_hash, page.hash);
+  assert.ok(!("url" in JSON.parse(monoidMeta({ title: "Ops" }, "", undefined, pageBase))), "a chat with no session has no page");
 
   // 3. Adopt fold semantics: old watch-free meta, explicit "watches":[], non-empty watches, and omitted watches after non-empty
   const accOld = createAdoptState();

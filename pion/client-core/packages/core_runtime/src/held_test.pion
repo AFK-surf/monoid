@@ -535,6 +535,8 @@ extern "C" fn pion_rt_test_set_csw(packed : Int64) -> Unit
 extern "C" fn pion_rt_test_set_faults(packed : Int64) -> Unit
 extern "C" fn pion_rt_test_set_sched_wait_us(us : Int64) -> Unit
 extern "C" fn pion_rt_test_set_nice(nice : Int) -> Unit
+extern "C" fn pion_rt_test_set_process(cpu_us : Int64, asleep_us : Int64) -> Unit
+extern "C" fn pion_rt_test_process_reads() -> Int64
 
 fn held_quiet_shell(rt : effect::Runtime) -> shell::Shell {
   shell::Shell::stood_in(
@@ -1440,4 +1442,78 @@ test "core.held aggregates overview, build, profile_diff, pref_write and summary
   let merged_pw = sync::merge_db_write_top([db1, db2], store::take_pref_writes)
   held_must(merged_pw == "inboxState=2/30,links=1/15", "merged pref writes: " + merged_pw)
   sqlite.dispose()
+}
+
+fn held_process_said(attrs : Array[(String, base_codec::Json)]) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  let obj = base_codec::json_obj(attrs)
+  (base_codec::json_get(obj, "stillfail.offcpu.process_cpu_ms"), base_codec::json_get(obj, "stillfail.offcpu.asleep_ms"))
+}
+
+test "core.held says the process's CPU time and the machine's sleep of its worst turn alone, and never one unknown" {
+  held_must(asleep_delta(5000L, 9000L) == Some(4000L) && asleep_delta(5000L, 4999L) == Some(0L), "asleep diff")
+  held_must(asleep_delta(-1L, 5L).is_none() && asleep_delta(5L, -1L).is_none(), "asleep unknown")
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  let said = fn(ms : Int64, process : (Option[Int64], Option[Int64])) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+    rt.advance(HELD_TOLD_EVERY_MS.to_int())
+    match held_count(h, sh, ms, "wake", process=process) { Some(a) => held_process_said(a); None => panic("held: not told") }
+  }
+  let is_ms = fn(j : Option[base_codec::Json], want : Int) -> Bool { j is Some(base_codec::Json::Num(n, _)) && n.to_int() == want }
+  // Known: each rounded, a known 0 said.
+  let both = said(120L, (Some(80499L), Some(0L)))
+  held_must(is_ms(both.0, 80) && is_ms(both.1, 0), "both known")
+  // One unknown leaves the other.
+  let one = said(120L, (Some(1500L), None))
+  held_must(is_ms(one.0, 2) && one.1.is_none(), "sleep unknown")
+  // A shorter turn after the worst does not take its place.
+  held_must(held_count(h, sh, 300L, "wake", process=(Some(7000L), Some(9000L))).is_none(), "within the minute")
+  let kept = said(200L, (Some(1000L), Some(1000L)))
+  held_must(is_ms(kept.0, 7) && is_ms(kept.1, 9), "the worst turn's kept")
+  // A longer one does, its unknowns too.
+  held_must(held_count(h, sh, 200L, "wake", process=(Some(7000L), Some(9000L))).is_none(), "within the minute again")
+  let gone = said(300L, (None, None))
+  held_must(gone.0.is_none() && gone.1.is_none(), "the worst replaced by one unknown")
+  // The next window begins with none.
+  let next = said(110L, (None, None))
+  held_must(next.0.is_none() && next.1.is_none(), "told ones let go of")
+}
+
+test "a turn reads the process's CPU time and the machine's sleep as it begins, again only where it held, never unreported" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // A turn of `ms`, the two readings moved by what is given while it ran: what it told, and how many readings it took.
+  let turn = fn(ms : Int64, to_cpu : Int64, to_asleep : Int64) -> (String, Int64) {
+    let from = pion_rt_test_process_reads()
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_process(to_cpu, to_asleep)
+    pion_rt_test_set_mono_us(1000000L + ms * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    (told, pion_rt_test_process_reads() - from)
+  }
+  pion_rt_test_set_process(5000L, 7000000L)
+  let short = turn(99L, 6000L, 7000000L)
+  held_must(short.0 == "" && short.1 == 2L, "a short turn reads the two once")
+  let long = turn(150L, 46000L, 7030000L)
+  held_must(long.1 == 4L && long.0.contains("\"stillfail.offcpu.process_cpu_ms\":40") && long.0.contains("\"stillfail.offcpu.asleep_ms\":30"), "a held turn's own: " + long.0)
+  // Neither known to this device: neither said, and not asked again as the turn ends.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  pion_rt_test_set_process(-1L, -1L)
+  let unknown = turn(150L, 46000L, 7030000L)
+  held_must(unknown.0.contains("stillfail.held_ms") && !unknown.0.contains("process_cpu_ms") && !unknown.0.contains("asleep_ms") && unknown.1 == 2L, "unknown: " + unknown.0)
+  // Reporting off: neither read.
+  sess.core.client_reports.on = Some(false)
+  let off = turn(150L, 90000L, 7090000L)
+  held_must(off.0 == "" && off.1 == 0L, "read with reporting off")
+  pion_rt_test_set_process(-1L, -1L)
 }

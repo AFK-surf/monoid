@@ -1,0 +1,85 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+
+// Claude Code in a terminal of its own (a session's `tui`), kept by station_hooks_tui's claude_tui.pion: it takes one
+// message a turn, ends on a second one, compacts by a packet of its own, and cannot be handed a new token as it runs
+// (claude.ts `ClaudeSession`: `steer`, `compact`, `outlived`, `begin`).
+
+fn claude_tui_row(row : Map[String,base_codec::Json]) -> Bool {
+  text_column(row,"runtime") == "claude" && int_column(row,"tui") == 1L
+}
+
+// Whether the agent on runner `id` is in a terminal (claude.ts `tuiRunner`): the host's own program or Node's script.
+fn claude_tui_runner(runners : String, id : String) -> Bool {
+  match left_agent_argv(runners, id) {
+    Some(args) => {
+      for arg in args { if arg == "claude-tui" || arg.ends_with("/claude-tui.mjs") || arg.ends_with("\\claude-tui.mjs") { return true } }
+      false
+    }
+    None => false
+  }
+}
+
+// What asks the process of session row `row` to compact its context.
+fn compact_line(row : Map[String,base_codec::Json]) -> String {
+  if claude_tui_row(row) { base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("compact"))])) + "\n" } else { user_line("/compact") }
+}
+
+// When the Claude token `token`, handed to a process of `profile` in workspace `ws`, runs out; None where nothing says.
+fn claude_token_until(w : World, owner : TurnOwner, profile : String, ws : String, token : String) -> Option[Int64] {
+  let some = fn(at : Int64) -> Option[Int64] { if at > 0L { Some(at) } else { None } }
+  match owner.borrow.lent_given.get(lend_key(profile,ws)) {
+    Some((given, at)) if given == token => return some(at)
+    _ => ()
+  }
+  match owner.borrow.logins.get(profile) {
+    Some(l) if l.token == Some(token) => return some(l.expires)
+    _ => ()
+  }
+  match local_claude_login(w,owner.data,profile) {
+    Some((dir, false)) => match claude_file_login(dir) { Some((t, at, _)) if t == token => some(at); _ => None }
+    _ => None
+  }
+}
+
+// The lease of a process launched as `spec` on the token it was handed: over before that token is.
+fn claude_tui_lease(w : World, owner : TurnOwner, spec : station_drivers::DriverLaunchSpec, profile : String, ws : String) -> Option[station_drivers::CredentialLease] {
+  if !(spec.runtime is Claude) || !spec.pty_mode { return None }
+  let token = match spec.env_var("CLAUDE_CODE_OAUTH_TOKEN") { Some(t) if t != "" => t; _ => return None }
+  match claude_token_until(w,owner,profile,ws,token) {
+    Some(until) => Some(station_drivers::process_bound_credential_lease(profile,Some(until),None))
+    None => None
+  }
+}
+
+// The lease of a process in a terminal left on runner `id`: on its token as its snapshot `said` says it, else as this
+// station knows the one it was started with. One no longer known is taken to run out now (claude.ts `crashed`), so its
+// next turn starts it again.
+fn claude_left_lease(w : World, owner : TurnOwner, runners : String, id : String, profile : String, ws : String, said : String) -> Option[station_drivers::CredentialLease] {
+  let until = fn(at : Int64) -> Option[station_drivers::CredentialLease] { Some(station_drivers::process_bound_credential_lease(profile,Some(at),None)) }
+  let snap = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  match prop(snap,"machineExpires") { Num(at,_) => return until(at.to_int64()); _ => () }
+  let token = match left_agent_env(runners,id) { Some((_,env)) => Some(env_value(env,CLAUDE_TOKEN_VAR)); None => None }
+  match token {
+    Some("") => return None
+    Some(t) => match claude_token_until(w,owner,profile,ws,t) { Some(at) => return until(at); None => () }
+    None => ()
+  }
+  if snap is Obj(_) { None } else { until(owner.wall_ms(w)) }
+}
+
+// How a start refused by `claude_tui_startable` ends, its login's failure, said by its words
+// (`station.claudeAuth.machineRunsOut`: turn_notices.pion).
+let CLAUDE_RUNS_OUT : String = "the Claude login a terminal would run on is about to run out"
+
+// Not started on a token about to run out that nothing renewed: it could finish no turn.
+fn claude_tui_startable(w : World, owner : TurnOwner, spec : station_drivers::DriverLaunchSpec, profile : String, ws : String, failure : Array[TurnFailKind]) -> Result[Unit,String] {
+  match claude_tui_lease(w,owner,spec,profile,ws) {
+    Some(lease) if station_drivers::credential_lease_needs_eviction(lease,owner.wall_ms(w),host_upkeep::CLAUDE_TOKEN_MARGIN_MS) => {
+      if failure.length() > 0 { failure[0] = TurnFailKind::Auth }
+      Err(CLAUDE_RUNS_OUT)
+    }
+    _ => Ok(())
+  }
+}
