@@ -903,12 +903,24 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
   let tz = self.utc_offset_min
   let ready = self.recap_workspace_ready(anchor)
   let briefs : Array[views::StationBrief] = []
+  let mut missing_stations = false
   if ready {
+    // The account can list stations before this device has read the workspace.
+    // Without a roster, no station can report its own missing data.
+    let listed : Map[String, Int] = Map::new()
+    if self.me_doc() is Some(me) {
+      for entry in present::cj_arr(me, "workspaces") {
+        if present::cj_string(entry, "id") is Some(ws) {
+          listed.set(ws, present::cj_num(entry, "stations").unwrap_or(0.0).to_int())
+        }
+      }
+    }
     let scopes = self.membership.known_workspaces()
     if !scopes.contains(anchor) { scopes.push(anchor) }
     for ws in scopes {
       if !self.recap_workspace_ready(ws) { continue }
       let stations = self.briefs_or_overview_fallback(ws, true)
+      if stations.length() < listed.get(ws).unwrap_or(0) { missing_stations = true }
       if stations.length() > 0 {
         self.preload_station_recaps_from_db(ws, year, tz)
         for station in stations { briefs.push(station) }
@@ -954,6 +966,8 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
   let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
   let view = if stations_pending {
     present::as_shaped("UsageRecapView", present::cj_with(raw_view, "reading", base_codec::json_bool(true)))
+  } else if missing_stations {
+    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "partial", base_codec::json_bool(true)))
   } else {
     raw_view
   }
