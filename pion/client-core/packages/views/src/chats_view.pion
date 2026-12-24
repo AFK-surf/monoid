@@ -1317,15 +1317,8 @@ pub fn project_chats(
   memo.lap(ListLap::Build)
   sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
-  if paging.is_none() && !personal_collapsed && window_limit >= 0 && projected.length() > window_limit + extra_shown {
-    let kept : Array[ProjectedItem] = []
-    for i in 0..<(window_limit + extra_shown) {
-      kept.push(projected[i])
-    }
-    projected.clear()
-    for i in 0..<kept.length() {
-      projected.push(kept[i])
-    }
+  if paging.is_none() && !personal_collapsed && window_limit >= 0 && (projected.length() > window_limit + extra_shown || changing_by_station.length() > 0) {
+    window_cut(projected, window_limit, (arc_threads, arc_sessions), match reader { Some(pg) => pg.folders; None => None })
   }
   let mut more = total - projected.length()
   chat_rows_failed_sends(projected, failed_sends, lang)

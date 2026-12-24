@@ -343,6 +343,26 @@ fn arc_extra_in(threads : Map[String, Bool], sessions : Map[String, Bool], stati
   sessions.contains(station + "\u{1}" + id)
 }
 
+/// `rows` (in the list's order) cut to a window of `limit`. The window bounds the rows read by time alone. A row read
+/// beside it (one shown in one of the personal Arc list's `folders`, or a pinned one its top names, `arc`) takes no
+/// place in it and is never cut. Which a row is goes by what it shows now, so a chat filed or taken out here stands
+/// where it will once its station takes that.
+fn window_cut(rows : Array[ProjectedItem], limit : Int, arc : (Map[String, Bool], Map[String, Bool]), folders : Option[base_codec::Json]) -> Unit {
+  let kept : Array[ProjectedItem] = []
+  let mut placed = 0
+  for item in rows {
+    let filed = match folders { Some(fs) => j_opt_str(live_pin_row(item.row, fs), "pinFolder").is_some(); None => false }
+    if !filed && !(item.pinned_at.is_some() && arc_extra_in(arc.0, arc.1, item.station, item.id, j_opt_int(item.row, "thread"))) {
+      if placed >= limit { continue }
+      placed += 1
+    }
+    kept.push(item)
+  }
+  if kept.length() == rows.length() { return }
+  rows.clear()
+  for item in kept { rows.push(item) }
+}
+
 /// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).
 fn arc_extra_of(apart : (Array[String], Array[String]), station : String, id : String, thread : Option[Int]) -> Bool {
   match thread { Some(t) => if apart.0.contains(station + "\u{1}" + t.to_string()) { return true }; None => () }

@@ -1,0 +1,121 @@
+// What the window of the personal Arc list bounds: its unclassified chats, never the filed and named pinned chats
+// read beside it. A chat made here, or one changed here and not taken yet, is one row more than the window read: it
+// takes the place of the last unclassified row, and every folder keeps its rows and its count.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let WC_NOW : Int64 = 1790000000000L
+
+/// `loose` unclassified chats (`l0` the latest), then `filed` older ones in folder `fa`.
+fn wc_core(loose : Int, filed : Int) -> ClientCore {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<loose { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  for i in 0..<filed { rows.push(gp_chat("f" + i.to_string(), 500 + i, "fa", WC_NOW - 900000L - i.to_int64() * 1000L)) }
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  gp_must(store::upsert_station_doc(core.db, OPS_WS + "/st1", "overview", "{\"features\":[\"folders\"],\"profiles\":[]}") is sql::SqlResult::Ok(_), "overview")
+  // (online, so what is asked here goes out and shows at once)
+  core.set_online(true)
+  core
+}
+
+/// A chat asked for here that its station has not made.
+fn wc_pending(core : ClientCore) -> Unit {
+  let sql = "INSERT INTO pending (key, station, json) VALUES ('p-1', '" + OPS_WS + "/st1', '{\"op\":\"chat.create\",\"createdAt\":1790000001000,\"params\":{\"text\":\"hi\"}}')"
+  match core.db.exec(sql) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+}
+
+fn wc_ids(prefix : String, from : Int, to : Int) -> String {
+  let ids : Array[String] = []
+  for i in from..<to { ids.push(prefix + i.to_string()) }
+  ids.join(",")
+}
+
+/// The `n` latest filed chats, a folder's order.
+fn wc_down(from : Int, n : Int) -> String {
+  let ids : Array[String] = []
+  for i in 0..<n { ids.push("f" + (from - i).to_string()) }
+  ids.join(",")
+}
+
+fn wc_ask(core : ClientCore, call : String, params : String) -> Unit {
+  let _ = core.handle_wire("{\"id\":900,\"call\":\"" + call + "\",\"params\":{" + params + "}}")
+}
+
+fn wc_must(core : ClientCore, window : Int, what : String, want : String, filed : Int, more : Int) -> Unit {
+  let v = carry_value(core, window)
+  let shape = arc_shape(v)
+  gp_must(shape == want, what + ":\n got " + shape + "\nwant " + want)
+  gp_must(arc_n(arc_group(v, "folder:fa"), "chatCount") == filed, what + " folder count " + arc_n(arc_group(v, "folder:fa"), "chatCount").to_string())
+  gp_must(arc_n(v, "more") == more, what + " more " + arc_n(v, "more").to_string())
+}
+
+test "personal arc window: a chat being made takes the last unclassified row's place, not a filed one's" {
+  let core = wc_core(40, 4)
+  wc_must(core, 30, "before", "folder:fa=f3,f2,f1,f0 unclassified=" + wc_ids("l", 0, 26), 4, 14)
+  wc_pending(core)
+  core.chats_windows.forget_made()
+  wc_must(core, 30, "being made", "folder:fa=f3,f2,f1,f0 unclassified=p-1," + wc_ids("l", 0, 25), 4, 15)
+}
+
+test "personal arc window: a chat renamed here and not taken yet moves no filed one" {
+  let core = wc_core(40, 4)
+  let shape = "folder:fa=f3,f2,f1,f0 unclassified=" + wc_ids("l", 0, 26)
+  wc_ask(core, "chat.rename", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":3,\"session\":\"l2\",\"title\":\"renamed\"")
+  wc_must(core, 30, "renamed", shape, 4, 14)
+}
+
+test "personal arc window: a chat past the window renamed here is not shown out of its place" {
+  let core = wc_core(40, 1)
+  wc_ask(core, "chat.rename", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":40,\"session\":\"l39\",\"title\":\"renamed\"")
+  wc_must(core, 30, "renamed", "folder:fa=f0 unclassified=" + wc_ids("l", 0, 29), 1, 11)
+}
+
+test "personal arc window: an old chat put in a folder here is in it before its station takes it" {
+  let core = wc_core(40, 4)
+  wc_ask(core, "chat.pin", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":40,\"session\":\"l39\",\"pinned\":true,\"folder\":\"fa\"")
+  wc_must(core, 30, "filed", "folder:fa=l39,f3,f2,f1,f0 unclassified=" + wc_ids("l", 0, 25), 5, 14)
+}
+
+test "personal arc window: an old chat taken out of its folder here goes where its time puts it" {
+  let core = wc_core(40, 4)
+  wc_ask(core, "chat.pin", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":500,\"session\":\"f0\",\"pinned\":false")
+  wc_must(core, 30, "taken out", "folder:fa=f3,f2,f1 unclassified=" + wc_ids("l", 0, 27), 3, 14)
+}
+
+test "personal arc window: a folder longer than the window keeps its count while a chat is being made" {
+  let core = wc_core(40, 80)
+  wc_must(core, 30, "before", "folder:fa=" + wc_down(79, 30), 80, 90)
+  wc_pending(core)
+  core.chats_windows.forget_made()
+  wc_must(core, 30, "being made", "folder:fa=" + wc_down(79, 30), 80, 91)
+}
+
+test "personal arc window: a pinned chat the top names stays while others are changed here" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 { rows.push(gp_chat("l" + i.to_string(), i + 1, "", WC_NOW - i.to_int64() * 1000L)) }
+  for i in 0..<3 { rows.push(gp_chat("p" + i.to_string(), 700 + i, "", WC_NOW - 990000L, pinned=Some(WC_NOW - 990000L - i.to_int64()))) }
+  rows.push(gp_chat("f0", 500, "fa", WC_NOW - 900000L))
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  core.set_online(true)
+  personal_top(core, ["pin:" + OPS_WS + "/st1/p2", "folder:fa"])
+  let top = "pin:" + OPS_WS + "/st1/p2=p2 folder:fa=f0 pin:" + OPS_WS + "/st1/p0=p0 pin:" + OPS_WS + "/st1/p1=p1 unclassified="
+  wc_must(core, 10, "before", top + wc_ids("l", 0, 6), 1, 34)
+  wc_ask(core, "chat.rename", "\"station\":\"" + OPS_WS + "/st1\",\"thread\":3,\"session\":\"l2\",\"title\":\"renamed\"")
+  wc_must(core, 10, "renamed", top + wc_ids("l", 0, 6), 1, 34)
+}
+
+test "personal arc window: a folder just opened keeps its extra rows while a chat is being made" {
+  let core = wc_core(40, 20)
+  let _ = pa_subscribe(core, 30)
+  pa_collapse(core, 901, "\\\"folder:fa\\\"")
+  wc_must(core, 30, "folded", "folder:fa= unclassified=" + wc_ids("l", 0, 30), 20, 10)
+  pa_collapse(core, 902, "")
+  // (its 20 rows come beside the 30 the page shows)
+  wc_must(core, 30, "opened", "folder:fa=" + wc_down(19, 20) + " unclassified=" + wc_ids("l", 0, 30), 20, 10)
+  wc_pending(core)
+  core.chats_windows.forget_made()
+  wc_must(core, 30, "being made", "folder:fa=" + wc_down(19, 20) + " unclassified=p-1," + wc_ids("l", 0, 29), 20, 11)
+}
