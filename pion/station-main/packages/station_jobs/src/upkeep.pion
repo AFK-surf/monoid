@@ -45,6 +45,11 @@ pub let EXTERNAL_NO_GAIN_BACKOFF_MS : Int64 = 6.to_int64() * HOUR_MS
 pub let MBC_IDLE_OK_MS : Int64 = 12.to_int64() * HOUR_MS
 pub let MBC_IDLE_SOFT_MS : Int64 = 3.to_int64() * HOUR_MS
 pub let MBC_IDLE_LOW_MS : Int64 = HOUR_MS
+/// The app's build cache roots under `~/stillfail-ci` whose `mbc/` is reclaimed: the old name (`mbui`) and the new
+/// (`app`), both swept. Nothing writes the new one until stations sweeping both are on every channel, as an older station sweeps
+/// only the old one; the old one goes once nothing has written it for a week (`station/src/ops/host-caches.ts` alike).
+pub let MBC_APP_DIR_OLD : String = "mbui"
+pub let MBC_APP_DIR_NEW : String = "app"
 
 pub let UPKEEP_STATE_FILE : String = "upkeep-state.json"
 pub let IDLE_MEASURED_MAX : Int = 4096

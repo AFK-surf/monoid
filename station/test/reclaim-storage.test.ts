@@ -893,6 +893,52 @@ sys.stdin.readline()`,
   });
 });
 
+test("dedicated mbc pass reclaims idle units under both app cache roots, no other, and never through a link", { skip: process.platform === "win32" }, async () => {
+  // `MBC_APP_DIRS`: the old `mbui` and the new `app` (Pion: `upkeep_caches_app_roots_test.pion`)
+  const root = tempDir(join(tmpdir(), "mbc-app-roots-"));
+  const dataDir = join(root, "data");
+  const homeDir = join(root, "home");
+  mkdirSync(dataDir, { recursive: true });
+  const now = 1_800_000_000_000;
+  const idleSec = Math.floor((now - MBC_IDLE_OK_MS - 3_600_000) / 1000);
+  const freshSec = Math.floor((now - 3_600_000) / 1000);
+  const unit = (dir: string, sec: number) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "obj"), "12345678");
+    writeFileSync(`${dir}.lock`, "");
+    utimesSync(dir, sec, sec);
+  };
+  const ci = join(homeDir, "stillfail-ci");
+  const oldIdle = join(ci, "mbui", "mbc", "aa", "aa0123456789abcdef0123456789abcdef012345");
+  const newIdle = join(ci, "app", "mbc", "bb", "bb0123456789abcdef0123456789abcdef012345");
+  const newFresh = join(ci, "app", "mbc", "bb", "bb1111111111111111111111111111111111111111");
+  const otherIdle = join(ci, "other", "mbc", "cc", "cc0123456789abcdef0123456789abcdef012345");
+  for (const dir of [oldIdle, newIdle, otherIdle]) unit(dir, idleSec);
+  unit(newFresh, freshSec);
+  const tryLock = async () => ({ status: "acquired" as const, release: async () => {} });
+
+  const r = await cleanDedicatedCaches(dataDir, "dedicated", "ok", now, { homeDir, tryLock });
+  assert.equal(r.mbcUnitsRemoved, 2, "both roots' idle units reclaimed");
+  assert.equal(existsSync(oldIdle), false);
+  assert.equal(existsSync(newIdle), false);
+  assert.equal(existsSync(`${oldIdle}.lock`) && existsSync(`${newIdle}.lock`), true, ".lock inodes kept");
+  assert.equal(existsSync(newFresh), true, "new root's 1h unit kept on ok tier");
+  assert.equal(existsSync(otherIdle), true, "no root but the app's is swept");
+
+  // only the new root, the old one a link elsewhere: never followed
+  rmSync(join(ci, "mbui"), { recursive: true });
+  const elsewhere = join(root, "elsewhere");
+  const linkedIdle = join(elsewhere, "mbc", "dd", "dd0123456789abcdef0123456789abcdef012345");
+  unit(linkedIdle, idleSec);
+  symlinkSync(elsewhere, join(ci, "mbui"));
+  const newIdle2 = join(ci, "app", "mbc", "ee", "ee0123456789abcdef0123456789abcdef012345");
+  unit(newIdle2, idleSec);
+  const r2 = await cleanDedicatedCaches(dataDir, "dedicated", "ok", now, { homeDir, tryLock });
+  assert.equal(r2.mbcUnitsRemoved, 1, "the new root alone is swept");
+  assert.equal(existsSync(newIdle2), false);
+  assert.equal(existsSync(linkedIdle), true, "a linked old root is never followed");
+});
+
 test("dedicated native, Go and Cargo caches without mbc share pressure and preserve protected paths", { skip: process.platform === "win32" }, async () => {
   const homeDir = tempDir(join(tmpdir(), "cache-contracts-"));
   const cache = join(homeDir, ".cache");
