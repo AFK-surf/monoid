@@ -58,6 +58,13 @@ fn TurnOwner::drain_codex(self : TurnOwner, profile : String, account : AccountR
   self.procs_moved()
 }
 
+// A Codex app-server drained when its launch digest changed (`codex_drain_if_changed_in`).
+fn codex_drain_if_changed(owner : TurnOwner, profile : String, digest : String) -> Bool {
+  let drained = codex_drain_if_changed_in(owner.accounts, profile, digest)
+  if drained { owner.procs_moved() }
+  drained
+}
+
 fn TurnOwner::failed_put(self : TurnOwner, key : String, newest : String) -> Unit {
   self.failed_input.set(key, newest)
   self.procs_moved()

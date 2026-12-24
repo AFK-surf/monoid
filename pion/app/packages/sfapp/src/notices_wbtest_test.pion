@@ -689,6 +689,22 @@ test "settings: a tracing core and host inherit an old opt-out and can turn repo
 }
 
 ///|
+test "settings: a switch set in another tab is followed as the page says so, and never set back" {
+  let calls : Array[Made] = []
+  let on = signals::ref_new(false)
+  let told : Array[Bool] = []
+  let host = sfbase::ReportingHost::{ get: fn() { on.v }, set: fn(v) { told.push(v); on.v = v } }
+  let t = reports_core(calls, collections::ordered_map_from_array([("traced", codec::Json::True)]), host=host)
+  t.run_for(ui::move_most_ms)
+  on.v = true
+  t.post("reporting", "{}")
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(named(calls, "client.reports"), fn(m) { m.params.stringify() })
+  if said != ["{\"on\":false}", "{\"on\":true}"] || told.length() != 0 { panic("the core is told what the other tab chose: " + said.join(" ")) }
+  sfbase::reporting_host.set(Option::None)
+}
+
+///|
 /// Reports off on this device and in its core, `prefs.set` left for the test to answer.
 fn reports_held(on : signals::Ref[Bool], told : Array[Bool], calls : Array[Made]) -> (ui::Tester, sfbase::Source) {
   new_run()

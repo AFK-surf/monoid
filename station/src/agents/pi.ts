@@ -32,7 +32,7 @@ import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, thinksAdaptively, type PiRoute } from "./profiles.ts";
+import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, isKimiK3, kimiK3Compat, thinksAdaptively, type PiRoute } from "./profiles.ts";
 import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
@@ -100,10 +100,13 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
   if (route.api === "openai-completions" && isAnthropicModel(model)) {
     compat.cacheControlFormat = "anthropic";
   }
+  const k3 = route.api === "openai-completions" && isKimiK3(model);
+  if (k3) Object.assign(compat, kimiK3Compat(effort));
   const entry: Json = {
     id: model,
     name: model,
-    reasoning: effort !== undefined,
+    // (a K3 always reasons, and pi-ai gives reasoning back only for a model said to)
+    reasoning: effort !== undefined || k3,
     input: seesImages(model) ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(window !== undefined && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),

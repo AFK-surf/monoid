@@ -90,6 +90,41 @@ static void sha_hex(sha256 *s, char out[65]) {
   for (int i = 0; i < 8; ++i) snprintf(out + 8 * i, 9, "%08x", s->st[i]);
 }
 
+// `why` into `out` (`cap` bytes, always NUL-terminated; empty when none) for a log line: a URL in it goes without its
+// user, password, query and fragment. Those go before the text is cut, so a cut cannot hide where they end.
+void upkeep_copy_error(const char *why, char *out, int32_t cap) {
+  if (!out || cap <= 0) return;
+  out[0] = '\0';
+  char *text = why ? strdup(why) : NULL;
+  if (!text) return;
+  char *to = text;
+  for (const char *p = text; *p;) {
+    if (strncmp(p, "://", 3) != 0) { *to++ = *p++; continue; }
+    const char *host = p + 3, *end = host + strcspn(host, " \t\r\n\"<>");
+    const char *kept = host + strcspn(host, "?# \t\r\n\"<>"), *path = host + strcspn(host, "/?# \t\r\n\"<>");
+    for (const char *q = host; q < path; ++q) if (*q == '@') host = q + 1;
+    // (what closes the URL in a sentence, as reqwest's "for url (...): ")
+    const char *tail = end;
+    while (tail > kept && strchr("):,", tail[-1])) --tail;
+    memmove(to, "://", 3);
+    to += 3;
+    memmove(to, host, (size_t)(kept - host));
+    to += kept - host;
+    memmove(to, tail, (size_t)(end - tail));
+    to += end - tail;
+    p = end;
+  }
+  *to = '\0';
+  size_t len = strlen(text);
+  if (len >= (size_t)cap) {
+    len = (size_t)cap - 1;
+    while (len && ((unsigned char)text[len] & 0xC0) == 0x80) --len;  // (never half a character)
+  }
+  memcpy(out, text, len);
+  out[len] = '\0';
+  free(text);
+}
+
 #ifdef _WIN32
 static wchar_t *dl_utf8_to_wide(const char *s) {
   if (!s) return NULL;
@@ -137,10 +172,12 @@ static int is_local_http_error(const char *err) {
 
 // dest must be a new file in the actor's private staging directory. `connect_to`: its cloud entry ("": none).
 // Returns 1 on 2xx + valid size/SHA, -1 on transport/timeout error, 0 on HTTP non-2xx (*status_out set) or local/SHA error.
+// `err_out` (`err_cap` bytes; NULL: not wanted): what the shell said of a request that got no whole answer, else empty.
 int upkeep_download_status(const char *url, const char *dest, int64_t limit,
                            const char *sha, const char *connect_to, int wake, int timeout_ms,
-                           int32_t *status_out) {
+                           int32_t *status_out, char *err_out, int32_t err_cap) {
   if (status_out) *status_out = 0;
+  upkeep_copy_error(NULL, err_out, err_cap);
   if (!url || !dest || !sha || limit < 0 || wake < 0 || timeout_ms <= 0) return 0;
   wchar_t *wdest = dl_utf8_to_wide(dest);
   if (!wdest) return 0;
@@ -170,6 +207,7 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
   int http_ok = hn_http(&rq, &rs);
   int ok = http_ok && rs.status >= 200 && rs.status < 300;
   int net_err = !http_ok && !is_local_http_error(rs.error);
+  if (!http_ok) upkeep_copy_error(rs.error, err_out, err_cap);
   if (http_ok && !ok && status_out) *status_out = (int32_t)rs.status;
   hn_response_free(&rs);
   if (ok && sha[0]) {
@@ -189,7 +227,7 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
 
 int upkeep_download(const char *url, const char *dest, int64_t limit,
                     const char *sha, const char *connect_to, int wake, int timeout_ms) {
-  return upkeep_download_status(url, dest, limit, sha, connect_to, wake, timeout_ms, NULL) == 1;
+  return upkeep_download_status(url, dest, limit, sha, connect_to, wake, timeout_ms, NULL, NULL, 0) == 1;
 }
 
 char *upkeep_private_dir(const char *parent, int *length) {
@@ -246,10 +284,12 @@ static int is_local_http_error(const char *err) {
 
 // dest must be a new file in the actor's private staging directory. `connect_to`: its cloud entry ("": none).
 // Returns 1 on 2xx + valid size/SHA, -1 on transport/timeout error, 0 on HTTP non-2xx (*status_out set) or local/SHA error.
+// `err_out` (`err_cap` bytes; NULL: not wanted): what the shell said of a request that got no whole answer, else empty.
 int upkeep_download_status(const char *url, const char *dest, int64_t limit,
                            const char *sha, const char *connect_to, int wake, int timeout_ms,
-                           int32_t *status_out) {
+                           int32_t *status_out, char *err_out, int32_t err_cap) {
   if (status_out) *status_out = 0;
+  upkeep_copy_error(NULL, err_out, err_cap);
   if (limit < 0 || wake < 0 || timeout_ms <= 0) return 0;
   int fd = open(dest, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
   if (fd < 0) return 0;
@@ -266,6 +306,7 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
     int http_ok = hn_http(&rq, &rs);
     ok = http_ok && rs.status >= 200 && rs.status < 300;
     net_err = !http_ok && !is_local_http_error(rs.error);
+    if (!http_ok) upkeep_copy_error(rs.error, err_out, err_cap);
     if (http_ok && !ok && status_out) *status_out = (int32_t)rs.status;
     hn_response_free(&rs);
     if (ok && sha[0]) {
@@ -287,7 +328,7 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
 
 int upkeep_download(const char *url, const char *dest, int64_t limit,
                     const char *sha, const char *connect_to, int wake, int timeout_ms) {
-  return upkeep_download_status(url, dest, limit, sha, connect_to, wake, timeout_ms, NULL) == 1;
+  return upkeep_download_status(url, dest, limit, sha, connect_to, wake, timeout_ms, NULL, NULL, 0) == 1;
 }
 
 char *upkeep_private_dir(const char *parent, int *length) {

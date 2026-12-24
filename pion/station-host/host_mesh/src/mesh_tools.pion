@@ -106,6 +106,15 @@ fn Plane::tools_alpn_drop_stream(self : Plane, ts : ToolsAlpnStream, reset~ : Bo
   }
 }
 
+/// Whether `serial` ends a tool's answer: nothing reads its stream after.
+fn Plane::tools_alpn_ending(self : Plane, serial : Int64) -> Bool {
+  let st = self.mesh_ops.tools_alpn
+  match st.by_stream_call.get(serial) {
+    Some(id) => match st.streams.get(id) { Some(ts) => ts.stage is ToolsFinishStream; None => false }
+    None => false
+  }
+}
+
 fn Plane::tools_alpn_issue_stream(self : Plane, ts : ToolsAlpnStream, stage : ToolsAlpnStage, op : mesh_door::ShellEnvelope) -> Unit {
   let st = self.mesh_ops.tools_alpn
   if ts.call_id != 0L {

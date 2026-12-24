@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "group_proto"
+import "station_connects"
 
 // Parity tests for `findNoticeInHistory` across Slack, Feishu (chat & thread), Group (Ed25519 + aseq > 20000),
 // own-bot/own-app strict identity matchers, and Slack Socket Mode `classify_slack_talk_event`
@@ -123,12 +124,19 @@ test "parity(projects-jsonl-and-sync): slack_matches_proposal_notice extracts V1
   debug_assert(feishu_item_is_own_app(fs_own_bot, "cli_own", "ou_bot_own"), "own feishu bot (sender_type bot) accepted")
   debug_assert(!feishu_item_is_own_app(fs_peer_bot, "cli_own", "ou_bot_own"), "peer feishu bot (sender_type bot) rejected")
   // A quoted message: this bot's own (app or bot) brings nothing; a peer bot's and a person's are kept.
-  let sender_of = fn(j : base_codec::Json) -> base_codec::Json { base_codec::json_get(j, "sender").unwrap_or(base_codec::json_null()) }
-  debug_assert(feishu_quoted_is_own(sender_of(fs_own_bot), "cli_own", "ou_bot_own"), "quoted own bot (bot) dropped")
-  debug_assert(feishu_quoted_is_own(sender_of(fs_own_app), "cli_own", "ou_bot_own"), "quoted own app (app) dropped")
-  debug_assert(!feishu_quoted_is_own(sender_of(fs_peer_bot), "cli_own", "ou_bot_own"), "quoted peer bot (bot) kept")
-  debug_assert(!feishu_quoted_is_own(sender_of(fs_other_app), "cli_own", "ou_bot_own"), "quoted peer app (app) kept")
-  debug_assert(!feishu_quoted_is_own(sender_of(fs_user), "cli_own", "ou_bot_own"), "quoted person kept")
+  let quoted = fn(j : base_codec::Json) -> Bool {
+    let item = base_codec::json_obj([
+      ("message_id", base_codec::json_str("om_q")), ("chat_id", base_codec::json_str("oc_g")), ("msg_type", base_codec::json_str("text")),
+      ("sender", base_codec::json_get(j, "sender").unwrap_or(base_codec::json_null())),
+      ("body", base_codec::json_obj([("content", base_codec::json_str("{\"text\":\"hi\"}"))])),
+    ])
+    station_connects::feishu_parse_message_for_app(station_connects::feishu_listed_as_event(item), "ou_bot_own", "cli_own").is_some()
+  }
+  debug_assert(!quoted(fs_own_bot), "quoted own bot (bot) dropped")
+  debug_assert(!quoted(fs_own_app), "quoted own app (app) dropped")
+  debug_assert(quoted(fs_peer_bot), "quoted peer bot (bot) kept")
+  debug_assert(quoted(fs_other_app), "quoted peer app (app) kept")
+  debug_assert(quoted(fs_user), "quoted person kept")
 }
 
 test "parity(projects-jsonl-and-sync): classify_slack_talk_event isolates ownNotice, cross-connect bot-notice, and person messages" {

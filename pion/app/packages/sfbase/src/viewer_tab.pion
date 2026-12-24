@@ -1659,14 +1659,15 @@ pub fn Viewer::to_window(self : Viewer) -> Bool {
   // (no window after all: the whole window's viewer again, with what it held)
   tab_windows_viewing.remove(key)
   viewer_window_steps.remove(f.tab)
-  viewer_from_tab(f)
+  viewer_from_tab(f, display_in.v)
   false
 }
 
 ///|
 /// Chat tab `f`'s viewer (one from the whole window's viewer in a window of its own) handed back to a whole window's
-/// viewer, opened over the first window as it is (移回主窗口), the tab's let go of: whether it was.
-fn viewer_from_tab(f : TabFull) -> Bool {
+/// viewer, display `to`'s (window_shell.pion), opened over what that one shows (移回主窗口), the tab's let go of in the
+/// display in place: whether it was. Every window has a viewer of its own: one set in the tab's window goes with it.
+fn viewer_from_tab(f : TabFull, to : Int) -> Bool {
   let chat = f.chat.station + ":" + f.chat.session
   let id = tab_viewer_id(chat, f.tab)
   guard collections::ordered_map_get_mapkey(tab_viewers, id) is Some(t) else { return false }
@@ -1678,9 +1679,12 @@ fn viewer_from_tab(f : TabFull) -> Bool {
   tab_viewers.remove(id)
   tab_viewer_revokes.set(tab_viewer_revokes.untracked() + 1)
   was.let_go()
-  close_now()
-  preview_choice.v += 1
-  viewer.set(Some(v))
+  // (what was open there closed, and a preview asked for there before this one left unanswered)
+  in_shell(to, fn() {
+    close_now()
+    preview_choice.v += 1
+    viewer.set(Some(v))
+  })
   true
 }
 
@@ -1695,6 +1699,6 @@ pub fn viewer_window_back(f : TabFull) -> Unit {
   // (by the account the window was opened under, whichever is current now)
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
-  viewer_from_tab(f) |> ignore
+  viewer_from_tab(f, front) |> ignore
   hostapi::window_front_id(front) |> ignore
 }

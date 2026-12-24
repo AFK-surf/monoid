@@ -295,6 +295,7 @@ fn attach_member_live_subs(
 }
 
 fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : base_codec::Json) -> Unit {
+  ev.flush_live_deltas(key)
   let client = match ev.clients.get(token) { Some(c) => c; None => return }
   if !ev.sees(client.ask.viewer, base_codec::json_obj([("session", base_codec::json_str(key))])) { return }
   let payload = match msg {
