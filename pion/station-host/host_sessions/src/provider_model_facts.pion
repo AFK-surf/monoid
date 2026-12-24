@@ -282,7 +282,8 @@ fn merge_catalog_with_provider_models(cloud : Option[base_codec::Json], prov : O
 
 fn limit_key(model : String) -> String {
   let id = station_common::ascii_lower(model)
-  match id.find("[") { Some(at) => id.slice(0, at); None => id }
+  let at = id.index_of("[")
+  if at < 0 { id } else { id.slice(0, at) }
 }
 
 /// What the provider answering at `base_url` lists as a model's context and output, none where it lists neither.
