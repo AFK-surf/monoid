@@ -117,16 +117,24 @@ test "android_mdns_scan_with_socket wakes promptly on CancelToken and closes soc
   let cli = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli: " + e.message()) }
   let query = android_mdns_query()
   let stop = host_runtime::CancelToken::new()
-  let cancelled_after_query = AtomicInt::new(0)
+  let replied_before_cancel = AtomicInt::new(0)
+  let cancelled_after_reply = AtomicInt::new(0)
   let mut cards : Array[station_devices::AndroidTvCandidate] = []
   let start_us = clock_monotonic_us()
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
+      let reply = synthetic_android_tv_mdns_response(192, 0, 2, 42, 6466)
       let bufs = udp::RecvBuffers::new(1, 2048)
       if srv.poll_readable(2000) is Ok(true) {
         if srv.recv(bufs) is Ok(n) && n >= 1 {
-          cancelled_after_query.store(1)
-          host_runtime::cancel(stop)
+          let from = bufs.meta(0).addr
+          if srv.send_to(from, reply, 0, reply.length()).is_ok() {
+            replied_before_cancel.store(1)
+            // Let the scan loop drain the reply and park in poller.wait_into before cancelling.
+            let _ = srv.poll_readable(40)
+            cancelled_after_reply.store(1)
+            host_runtime::cancel(stop)
+          }
         }
       }
       let _ = srv.close()
@@ -134,10 +142,53 @@ test "android_mdns_scan_with_socket wakes promptly on CancelToken and closes soc
     cards = android_mdns_scan_with_socket(w, stop, cli, srv_addr, query, 10000)
   })
   let elapsed_ms = (clock_monotonic_us() - start_us) / 1000L
-  if !(cancelled_after_query.load() == 1) { panic("cancel triggered after query received") }
-  if !(cards.length() == 0) { panic("cancelled scan returns empty list") }
+  if !(replied_before_cancel.load() == 1) { panic("reply sent before cancel") }
+  if !(cancelled_after_reply.load() == 1) { panic("cancel triggered after reply") }
+  if !(cards.length() == 1) { panic("expected 1 candidate before cancel, got " + cards.length().to_string()) }
+  if !(cards[0].address == "192.0.2.42") { panic("candidate IP matches") }
+  if !(cards[0].remote_port == Some(6466)) { panic("candidate remote port matches") }
   if !(elapsed_ms < 2000L) { panic("cancelled scan woke promptly: " + elapsed_ms.to_string() + "ms") }
   assert_socket_closed(cli, "cancel-wakeup")
+}
+
+test "android_mdns_scan_with_socket stops at deadline under continuous empty datagrams" (w : World) {
+  let lo = udp::SocketAddr::new(udp::IpAddr::localhost_v4(), 0)
+  let srv = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind srv: " + e.message()) }
+  let srv_addr = match srv.local_addr() { Ok(a) => a; Err(e) => panic("srv local_addr: " + e.message()) }
+  let cli = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli: " + e.message()) }
+  let query = android_mdns_query()
+  let stop = host_runtime::CancelToken::new()
+  let scan_done = AtomicInt::new(0)
+  let sent_empty = AtomicInt::new(0)
+  let mut cards : Array[station_devices::AndroidTvCandidate] = []
+  let start_us = clock_monotonic_us()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let empty = Bytes::new(0)
+      let bufs = udp::RecvBuffers::new(1, 2048)
+      if srv.poll_readable(2000) is Ok(true) {
+        if srv.recv(bufs) is Ok(n) && n >= 1 {
+          let from = bufs.meta(0).addr
+          let guard_deadline = clock_monotonic_us() + 2000000L
+          while scan_done.load() == 0 && clock_monotonic_us() < guard_deadline {
+            if srv.send_to(from, empty, 0, 0).is_ok() {
+              sent_empty.store(sent_empty.load() + 1)
+            }
+          }
+        }
+      }
+      let _ = srv.close()
+    })
+    cards = android_mdns_scan_with_socket(w, stop, cli, srv_addr, query, 120)
+    scan_done.store(1)
+  })
+  let elapsed_ms = (clock_monotonic_us() - start_us) / 1000L
+  if !(sent_empty.load() > 0) { panic("expected peer to send empty datagrams") }
+  if !(cards.length() == 0) { panic("empty datagrams produce no candidates") }
+  if !(elapsed_ms >= 100L && elapsed_ms < 1500L) {
+    panic("empty-datagram flood exited near deadline: " + elapsed_ms.to_string() + "ms")
+  }
+  assert_socket_closed(cli, "empty-flood-deadline")
 }
 
 test "android_mdns_scan_with_socket handles pre-cancelled token, invalid queries, and timeout" (w : World) {

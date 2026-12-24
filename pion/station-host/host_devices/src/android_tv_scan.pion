@@ -70,12 +70,12 @@ fn android_mdns_scan_with_socket(
         let mut ended = false
         for event in events {
           if (event.events & udp::EVENT_READ) != 0 {
-            while records.length() < 512 && !host_runtime::cancelled(stop) {
+            while records.length() < 512 && !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {
               match sock.recv(bufs) {
                 Ok(n) => {
                   if n <= 0 { break }
                   for i in 0..<n {
-                    if records.length() >= 512 { break }
+                    if records.length() >= 512 || host_runtime::cancelled(stop) || clock_monotonic_us() >= deadline { break }
                     if bufs.len(i) > 0 {
                       records.push(station_devices::parse_mdns_packet(bufs.payload_bytes(i)))
                     }
@@ -90,7 +90,7 @@ fn android_mdns_scan_with_socket(
             }
           }
           if (event.events & udp::EVENT_CLOSED) != 0 { ended = true }
-          if (event.events & udp::EVENT_WAKE) != 0 && host_runtime::cancelled(stop) { ended = true }
+          if (event.events & udp::EVENT_WAKE) != 0 { ended = true }
         }
         if ended { break }
       }
