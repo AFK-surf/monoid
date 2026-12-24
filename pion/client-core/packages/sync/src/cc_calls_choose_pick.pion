@@ -45,7 +45,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   if ch_given(params, "model") || ch_given(params, "open") || clear || runtime_only { self.choose.elsewhere.remove(key) }
   if ch_given(params, "model") || clear {
     self.choose_borrow_let_go(station, of_name)
-  } else if present::cj_false(params, "open") {
+  } else if present::cj_false(params, "open") || present::cj_true(params, "asked") {
     // (a borrowing cancelled before it was answered; one answered is on its way and stays)
     self.choose_borrow_void(station, of_name)
   }
@@ -699,6 +699,7 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
   } else {
     self.choose.saving.remove(key)
     self.choose.drop_after_save.remove(key)
+    self.choose.asked.remove(key)
   }
 }
 
@@ -913,8 +914,9 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
     }
     for i in 0..<asks.length() {
       let (of_name, name, params) = asks[i]
+      let turn = self.choose_turn_key(station, of_name)
       let done = fn(refused : Bool) -> Unit {
-        if self.account_epoch == epoch {
+        if self.choose_turn_key(station, of_name) == turn {
           if refused { self.choose_unsaved(station, of_name) }
           self.choose_settled(station, of_name)
         }
@@ -1219,9 +1221,9 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           ok(d)
         }
         Ok(ChooseSaved::Op(name, op_params, notice)) => {
-          let epoch = self.account_epoch
+          let turn = self.choose_turn_key(station, of_name)
           let answered = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-            if self.account_epoch == epoch {
+            if self.choose_turn_key(station, of_name) == turn {
               match res {
                 Err(_) => self.choose_unsaved(station, of_name)
                 Ok(_) => ()
@@ -1257,7 +1259,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
             }
           } else {
             self.choose_in_turn(station, of_name, fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit { self.choose_perform_k(name, op_params, k) }, answered, fn() -> Unit {
-              if self.account_epoch == epoch { self.choose_settled(station, of_name) }
+              if self.choose_turn_key(station, of_name) == turn { self.choose_settled(station, of_name) }
               self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("saved", base_codec::json_bool(false))]), None))
             })
           }

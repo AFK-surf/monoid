@@ -112,6 +112,13 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
 }
 
 ///|
+/// What was picked by an account gone, or of a workspace another's now, let go of: its answers are not told (`act`).
+fn triple_account_left() -> Unit {
+  triple.unsaved.clear()
+  triple.going.clear()
+}
+
+///|
 fn triple_reset() -> Unit {
   triple.open = ""
   triple.open_gens.clear()
@@ -389,7 +396,7 @@ fn flush_instant_save(src : sfbase::Source, station : String, of : String, conte
       flush_instant_save(src, station, of, contents)
     }
   }
-  sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", ok=fn(result) {
+  sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", of_station=station, ok=fn(result) {
     if !triple_panel_current(station, of, contents) { return }
     if settings::field(Some(result), "saved") != Some(codec::Json::False) { contents.saved_once = true }
     let notice = settings::text(Some(result), "notice")
@@ -482,7 +489,7 @@ fn pick_ask(src : sfbase::Source, station : String, of : String, contents : Trip
   let me = triple_pick_key(station, of)
   let key = pick_save_key(station, of)
   if goes { triple.going.set(me, true) }
-  sfbase::act(src, what, key, call, codec::Json::Object(params), ok=fn(result) {
+  sfbase::act(src, what, key, call, codec::Json::Object(params), of_station=station, ok=fn(result) {
     if goes { triple.going.remove(me) }
     if !signals::untracked(fn() { sfbase::doing(key) }) { said(result) }
   }, failed=fn() {

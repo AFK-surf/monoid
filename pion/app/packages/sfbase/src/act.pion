@@ -16,10 +16,19 @@ import "view"
 pub struct Acting {
   priv moves : sf::LiveMap[String, ChatMoveAsk]
   pub doing : sf::LiveMap[String, Bool]
-  // (how many under one key are not answered yet: it is under way till the last is)
-  priv asked : Map[String, Int]
+  // (what is asked under each key and not answered yet: it is under way till the last is)
+  priv asked : Map[String, ActAsked]
   pub failed : sf::LiveMap[String, Int]
   pub mut failed_n : Int
+}
+
+///|
+/// How many asked under one key are not answered yet, and whose they are where that was said (`act`'s `of_station`).
+/// Let go of as its account leaves: an answer after is of another's, never counted in what is asked under the key since.
+struct ActAsked {
+  mut left : Int
+  station : String
+  owner : String
 }
 
 ///|
@@ -184,8 +193,9 @@ pub fn toast_words() -> String {
 /// when it did (with a button of `done_action`'s words doing `done_run`, "" none), why not said when it could not
 /// (`failed` told then); `at_once`: `done` said as it is asked, where the core has it done on the device at once (its
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
-/// no as something refused. Nothing with STILLFAIL_READONLY=1.
-pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, current? : () -> Bool) -> Unit {
+/// no as something refused. `of_station`: whose station it is asked of; its account left or its workspace another's
+/// meanwhile, it is under way no more and its answer is told to nobody. Nothing with STILLFAIL_READONLY=1.
+pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, of_station? : String) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let done_action = match done_action { Some(x) => x, None => "" }
   let done_run = match done_run { Some(x) => x, None => fn() { } }
@@ -198,8 +208,16 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
     failed()
     return
   }
+  let mine = match acting.asked.get(key) {
+    Some(a) if key != "" => a
+    _ => {
+      let station = of_station.unwrap_or("")
+      ActAsked::{ left: 0, station, owner: if station == "" { "" } else { workspace_owner_of(settings::workspace_of(station)) } }
+    }
+  }
+  mine.left += 1
   if key != "" {
-    acting.asked.set(key, acting.asked.get(key).unwrap_or(0) + 1)
+    acting.asked.set(key, mine)
     acting.doing.put(key, true)
     acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail")
   }
@@ -216,11 +234,12 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   (src.call)(call, params, fn(res) {
     if archive is Some(action) { acted_here_done(action, res is Ok(_)) }
-    let left = acting.asked.get(key).unwrap_or(0) - 1
-    if left > 0 { acting.asked.set(key, left) } else { acting.asked.remove(key) }
+    mine.left -= 1
+    let stands = acting.asked.get(key) is Some(a) && physical_equal(a, mine)
     // A late answer from a previous account must not clear the new account's action or tell it the result.
-    if current is Some(check) && !check() { return }
-    if key != "" && left <= 0 {
+    if of_station is Some(_) && !stands { return }
+    if stands && mine.left <= 0 {
+      acting.asked.remove(key)
       acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
     if key != "" && res is Err(_) {
@@ -391,13 +410,19 @@ struct ChatMoveAsk {
 }
 
 ///|
-fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
+/// What was asked of the stations of an account let go of (`matches`: its owner and station).
+fn asks_revoke(matches : (String, String) -> Bool) -> Unit {
+  for key in acting.asked.keys() {
+    if acting.asked.get(key) is Some(a) && a.station != "" && matches(a.owner, a.station) {
+      acting.asked.remove(key)
+      acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
+    }
+  }
   for entry in signals::untracked(fn() { acting.moves.iter().collect() }) {
     let (key, a) = entry
     if matches(a.owner, a.station) {
       acted_here.remove(a.action)
       acting.moves.remove(key, loc="src/sfbase/act.pion@stillfail")
-      acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
   }
   for key in collections::ordered_map_keys_iter(chat_move_watchers).collect() {
@@ -422,9 +447,8 @@ pub fn chat_move_ask(src : Source, station : String, session : String, to : Stri
   let key = chat_move_key(station, session)
   let action = acted_here_moved(station, session, to)
   let ask = ChatMoveAsk::{ action, station, owner: workspace_owner_of(settings::workspace_of(station)), name }
-  let current = fn() { signals::untracked(fn() { acting.moves.get(key) is Some(a) && physical_equal(a, ask) }) }
   acting.moves.put(key, ask)
-  act(src, sf::t("web-pages.stations.move.menu"), key, "move.start", params, current=current,
+  act(src, sf::t("web-pages.stations.move.menu"), key, "move.start", params, of_station=station,
     done=sf::t("web-main.chat.moveStarted", args=[("station", name)]),
     ok=fn(_) {
       // The core publishes its subscriptions before answering, even if no moving row remains.

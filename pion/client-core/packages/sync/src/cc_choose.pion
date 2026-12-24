@@ -50,9 +50,12 @@ struct ChooseState {
   drop_after_save : Map[String, Bool]
   // (what was drafted as the newest save was asked of its station: what a panel picked over it goes back to, `asked`)
   asked : Map[String, base_codec::Json]
-  /// The controls with a save asked of their station, by account and control (`choose_turn_key`): one at a time, the
-  /// newest asked meanwhile waiting. Kept as the account changes: each is let go of as its station answers.
+  /// The controls with a save asked of their station (`choose_turn_key`): one at a time, the newest asked meanwhile
+  /// waiting. Kept as the account or workspace goes: each is let go of as its station answers.
   turns : Map[String, ChooseTurn]
+  /// How many times each workspace was let go of (`drop_workspace`), so what was asked before is not taken for what is
+  /// asked once it is back.
+  drops : Map[String, Int]
   /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
   /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
   /// own was sent at, till the Hub answers it; and the revision the Hub answered it made, till the list is read at it or
@@ -177,6 +180,7 @@ fn ChooseState::new() -> ChooseState {
     drop_after_save: Map::new(),
     asked: Map::new(),
     turns: Map::new(),
+    drops: Map::new(),
     hub_rev: Map::new(),
     hub_sent: Map::new(),
     hub_saved: Map::new(),
@@ -275,6 +279,7 @@ fn choose_keys_where[V](m : Map[String, V], pred : (String) -> Bool) -> Array[St
 
 /// What is held of workspace `ws` and its stations let go of (it was taken from the account).
 fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array[String]) -> Unit {
+  self.drops.set(ws, self.drops.get(ws).unwrap_or(0) + 1)
   match self.presets_held {
     Some(h) => if h.ws == ws { self.presets_held = None }
     None => ()

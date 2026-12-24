@@ -6767,6 +6767,9 @@ let init_pages : Unit = {
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
   sfbase::on_account_revoked(fn(_) { side_chat_reset() })
+  // (a pick refused is given back to the account that made it alone, and its chat on its way holds no other's control)
+  sfbase::on_account_revoked(fn(_) { triple_account_left() })
+  sfbase::on_workspace_owner_change(fn(_, _, _) { triple_account_left() })
   sfbase::on_account_revoked(fn(old) {
     if old != "" {
       clear_vault_ui_secrets("", "")

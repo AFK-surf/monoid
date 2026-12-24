@@ -2975,6 +2975,31 @@ test "a model picked over one on its way and not confirmed is let go of: the one
   }
 }
 
+test "a pick on its way as its account leaves holds nothing of the next account's, nor is its answer told" {
+  let (t, src, waits) = picks_by_hand()
+  let key = "pick.save/ws1/st1/new"
+  let press = fn(label : String) { t.click(.Button, label=label); t.run_for(ui::move_most_ms) }
+  sfbase::workspace_owner_set("ws1", "first")
+  press("GPT-6 · Medium")
+  press("确认")
+  cl_must(waits.length() == 1 && sfbase::doing(key), "under way")
+  sfbase::workspace_owner_set("ws1", "second")
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::doing(key), "not the next account's")
+  sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+  t.run_for(ui::move_most_ms)
+  press("Sonnet 5")
+  press("确认")
+  cl_must(waits.length() == 2 && sfbase::doing(key), "the next account's asked")
+  (waits[0].1)(pick_offline())
+  t.run_for(ui::move_most_ms)
+  cl_must(sfbase::doing(key) && t.find("无法切换模型：offline") is None, "one from before ends nothing and is not told")
+  (waits[1].1)(pick_offline())
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::doing(key) && t.find("无法切换模型：offline").is_some(), "its own is")
+  sfbase::workspace_owner_set("ws1", "")
+}
+
 test "a new chat's model of another station refused is still picked as the panel opens again" {
   let base = sfapp::fixture_app("newchat-station-models")
   let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []

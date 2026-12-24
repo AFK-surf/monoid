@@ -37140,11 +37140,11 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
 
-// A request and its watch belong to the account that picked the destination.
-let init_chat_moves : Unit = {
-  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+// What is asked of an account's stations, and the watch of a chat's move, belong to that account.
+let init_asks : Unit = {
+  on_account_revoked(fn(owner) { asks_revoke(fn(account, _) { account == owner }) })
   on_workspace_owner_change(fn(ws, old, _) {
-    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+    asks_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
   })
 }
 
