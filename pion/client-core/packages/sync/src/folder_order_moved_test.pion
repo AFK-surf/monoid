@@ -130,3 +130,29 @@ test "the order follows many moves, a return, and what was put by hand since" {
   fom_move(core,DL_ST,"f0",FOM_ST2)
   gp_must(physical_equal(core.folder_doc(OPS_WS),core.folder_doc_now(OPS_WS)),"a cycle changes nothing")
 }
+
+test "a folder's page left open is put in order as a move is told alone" {
+  let core = fom_core([fom_chat("f1",2)])
+  fom_rows(core,FOM_ST2,[fom_chat("f0",9)])
+  fom_order(core,1,[],[fom_k(DL_ST,"f0"),fom_k(DL_ST,"f1")])
+  let first = match core.handle_wire("{\"id\":6,\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\"}}") {
+    Some((txt,_)) => txt
+    None => panic("folder answered later")
+  }
+  let moved = fom_k(FOM_ST2,"f0")
+  let beside = fom_k(DL_ST,"f1")
+  gp_must(first.index_of(beside) >= 0 && first.index_of(beside) < first.index_of(moved),"its key names the first station: " + first)
+  // (as `GET /moved` read again says it: the route kept, then the pages told)
+  fom_move(core,DL_ST,"f0",FOM_ST2)
+  let _ = core.rt.run_ready()
+  let _ = ops_frames(core)
+  core.refresh_chat_moves(DL_ST,destinations=[FOM_ST2])
+  let _ = core.rt.run_ready()
+  let told = frame_of(ops_frames(core),6)
+  gp_must(told.is_some(),"the page is told")
+  let again = match core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\"}}") {
+    Some((txt,_)) => txt
+    None => panic("folder answered later")
+  }
+  gp_must(again.index_of(moved) >= 0 && again.index_of(moved) < again.index_of(beside),"in its place: " + again)
+}
