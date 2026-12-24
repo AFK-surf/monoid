@@ -264,6 +264,12 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
             back_in.v = true
             // (what holds it giving way as it does: the old row's had none of its own)
             e.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+            // (the system's back closes the find, not the chat)
+            e.takes_back(fn() {
+              (sfpages::chat_find_list(r).forget)()
+              sfpages::find_close()
+            })
+            |> ignore
             sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), tips)
             |> ignore
           } else {
