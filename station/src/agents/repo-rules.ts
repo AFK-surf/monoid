@@ -59,10 +59,11 @@ export const AGY_REPO_RULES_COMMAND = agyHookCommand(REPO_RULES_HOOK);
 
 /// The repository rules hook as Antigravity CLI's PostInvocation runs it, after every step of its model: started only
 /// while a conversation has rules its PostToolUse queued, each such one marked by a file in `agy-waiting` beside the
-/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without a program otherwise. A
-/// mark left by a conversation gone only starts the hook as before. `cmd /c` on Windows starts it every time.
+/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without a program otherwise,
+/// answered only once its input was read to the end, as the hook does: a shell gone before that breaks the writer's pipe
+/// (EPIPE). A mark left by a conversation gone only starts the hook as before. `cmd /c` on Windows starts it every time.
 export const agyPostInvocationCommand = (file: string, os: string = platform.os, has?: (path: string) => boolean) =>
   os === "windows"
     ? agyHookCommand(file, os, has)
-    : `set -- "\${TMPDIR:-\${TMP:-\${TEMP:-/tmp}}}"/stillfail-repo-rules/agy-waiting/*; if [ -e "$1" ]; then ${agyHookCommand(file, os, has)}; else printf '{}'; fi`;
+    : `set -- "\${TMPDIR:-\${TMP:-\${TEMP:-/tmp}}}"/stillfail-repo-rules/agy-waiting/*; if [ -e "$1" ]; then ${agyHookCommand(file, os, has)}; else while read -r _; do :; done; printf '{}'; fi`;
 export const AGY_POST_INVOCATION_COMMAND = agyPostInvocationCommand(REPO_RULES_HOOK);

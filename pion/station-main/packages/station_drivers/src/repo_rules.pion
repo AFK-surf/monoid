@@ -88,8 +88,9 @@ pub fn agy_hook_command(node : String, file : String, os_name : String, native :
 
 /// The repository rules hook as Antigravity CLI's PostInvocation runs it, after every step of its model: started only
 /// while a conversation has rules its PostToolUse queued, each such one marked by a file in `agy-waiting` beside the
-/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without a program otherwise. A
-/// mark left by a conversation gone only starts the hook as before. `cmd /c` on Windows starts it every time
+/// hook's state (the hook's `tmpdir()`: TMPDIR, else TMP, else TEMP, else /tmp), `{}` without a program otherwise,
+/// answered only once its input was read to the end, as the hook does: a shell gone before that breaks the writer's pipe
+/// (EPIPE). A mark left by a conversation gone only starts the hook as before. `cmd /c` on Windows starts it every time
 /// (`station/src/agents/repo-rules.ts` `agyPostInvocationCommand`).
 pub fn agy_post_invocation_command(node : String, file : String, os_name : String, native : Option[String] = None) -> String {
   let run = agy_hook_command(node, file, os_name, native=native)
@@ -98,7 +99,7 @@ pub fn agy_post_invocation_command(node : String, file : String, os_name : Strin
   }
   "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
   run +
-  "; else printf '{}'; fi"
+  "; else while read -r _; do :; done; printf '{}'; fi"
 }
 
 /// Transition-period compatibility: recognize `claude-tui.mjs` in a runner's `args[0]`.
