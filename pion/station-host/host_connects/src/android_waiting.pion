@@ -1,0 +1,106 @@
+import "base_codec"
+import "js_json"
+
+// Phones plugged into this machine that adb lists but nothing can open yet: one whose person has not allowed debugging, or
+// one that does not answer. They are no screens (nothing opens one, and none has an id): members are told their state and
+// model beside the screens, so a list without the phone says why. The same rules as Node's
+// `station/src/screens/android-waiting.ts`.
+
+// How long a phone is in one state, in a row, before it is told. Plugged in, one is offline for a moment, and an older adb
+// calls one it is let into `unauthorized` until its key is checked.
+let ANDROID_UNAUTHORIZED_TOLD_US : Int64 = 1000000L
+let ANDROID_OFFLINE_TOLD_US : Int64 = 5000000L
+let ANDROID_MODEL_MOST : Int = 64
+
+struct AndroidWaitingPhone {
+  serial : String
+  // adb's own word: `unauthorized` or `offline`.
+  state : String
+  // "" where adb does not say it (it knows none before debugging is allowed).
+  model : String
+  // Since when it is in this state (the monotonic clock).
+  since : Int64
+  // It lasted: members are told it.
+  told : Bool
+}
+
+// The phones plugged in that wait, of one list of `adb track-devices -l`, heard of now. Not an emulator (still starting),
+// nor what is reached over the network: nobody plugged those in, and no cable helps them.
+fn android_waiting_of(rows : String, now : Int64) -> Array[AndroidWaitingPhone] {
+  let out : Array[AndroidWaitingPhone] = []
+  for row in rows.split("\n") {
+    let words : Array[String] = []
+    for word in row.trim().replace("\t"," ").split(" ") {
+      if word != "" { words.push(word) }
+    }
+    if words.length() < 2 || (words[1] != "unauthorized" && words[1] != "offline") { continue }
+    let serial = words[0]
+    if serial.length() > 256 || serial.starts_with("emulator-") || serial.contains(":") || serial.contains("._adb") { continue }
+    let mut twice = false
+    for one in out { if one.serial == serial { twice = true } }
+    if twice { continue }
+    let mut model = ""
+    for i in 2..<words.length() {
+      if model == "" && words[i].starts_with("model:") { model = words[i].slice(6,words[i].length()).replace("_"," ").trim() }
+    }
+    out.push(AndroidWaitingPhone::{serial,state:words[1],model:js_json::utf16_slice(model,0,ANDROID_MODEL_MOST),since:now,told:false})
+  }
+  out
+}
+
+fn AndroidWaitingPhone::lasted(self : AndroidWaitingPhone, now : Int64) -> Bool {
+  now-self.since >= (if self.state == "offline" { ANDROID_OFFLINE_TOLD_US } else { ANDROID_UNAUTHORIZED_TOLD_US })
+}
+
+// adb's list has `heard` now: one still in the state it was in keeps how long it has been.
+fn android_waiting_heard(waiting : ImmArray[AndroidWaitingPhone], heard : Array[AndroidWaitingPhone]) -> ImmArray[AndroidWaitingPhone] {
+  let next : Array[AndroidWaitingPhone] = []
+  for one in heard {
+    let mut kept = one
+    for was in waiting { if was.serial == one.serial && was.state == one.state { kept = AndroidWaitingPhone::{..one,since:was.since,told:was.told} } }
+    next.push(kept)
+  }
+  next.to_imm()
+}
+
+// Whether one has lasted now and is not told yet.
+fn android_waiting_due(waiting : ImmArray[AndroidWaitingPhone], now : Int64) -> Bool {
+  for one in waiting { if !one.told && one.lasted(now) { return true } }
+  false
+}
+
+fn android_waiting_lasted(waiting : ImmArray[AndroidWaitingPhone], now : Int64) -> ImmArray[AndroidWaitingPhone] {
+  let next : Array[AndroidWaitingPhone] = []
+  for one in waiting { next.push(AndroidWaitingPhone::{..one,told:one.told || one.lasted(now)}) }
+  next.to_imm()
+}
+
+// What members are told of them, never a serial: those told but for the ones on a serial of the roster (a phone that is a
+// screen, away for the moment, is in the list as that).
+fn android_waiting_shape(waiting : ImmArray[AndroidWaitingPhone], entries : ImmArray[AndroidEntry]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for one in waiting {
+    let mut listed = !one.told
+    for entry in entries { if entry.screen.serial_now() == one.serial { listed = true } }
+    if listed { continue }
+    let fields = [input_word("state",one.state)]
+    if one.model != "" { fields.push(input_word("model",one.model)) }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+fn android_waiting_key(waiting : ImmArray[AndroidWaitingPhone], entries : ImmArray[AndroidEntry]) -> String {
+  if waiting.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(android_waiting_shape(waiting,entries))) }
+}
+
+// The phones plugged in that nothing can open yet, as members are told them.
+fn ConnectsHandle::android_waiting(self : ConnectsHandle) -> Array[base_codec::Json] {
+  match self.android_screens {
+    None => []
+    Some(android) => {
+      let state = android.state_now()
+      android_waiting_shape(state.waiting,state.entries)
+    }
+  }
+}

@@ -1,5 +1,5 @@
 # Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v4,
-# native-mesh-cargo-v4 and native-rescue-cargo-v4) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
+# native-mesh-cargo-v4 and native-rescue-cargo-v5) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
 # shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
@@ -278,10 +278,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: |
+            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: warm
         if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true')
         run: echo "warm=true" >> "$GITHUB_OUTPUT"
@@ -354,7 +354,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
 
   # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
   # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
@@ -528,10 +528,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: |
+            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-mac-cargo-v1-${{ env.CACHE_PART }}-
       - id: warm
         if: (matrix.part == 'shell-apple' && steps.apple-shell.outputs.cache-hit != 'true') || (matrix.part == 'shell-apple-station' && steps.apple-shell-station.outputs.cache-hit != 'true') || (matrix.family == 'mesh' && steps.apple-mesh.outputs.cache-hit != 'true') || (matrix.family == 'rescue' && steps.apple-rescue.outputs.cache-hit != 'true')
@@ -595,4 +595,4 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}

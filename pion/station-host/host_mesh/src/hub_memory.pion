@@ -258,7 +258,7 @@ pub fn HubPlaneDriver::new(id : String, ws : String, data : String) -> HubPlaneD
   store.reached = true
   let fl = FrontLink::new(data + "/run/front.sock", 99)
   let net = PeerTransport::{
-    endpoint: -1L, binding: 0L, bind_asked: 0L, bind_late: [], accepting: 0L, retry: 0L, bind_wait: 1000L,
+    endpoint: -1L, endpoint_gen: 0L, binding: 0L, bind_asked: 0L, bind_late: [], accepting: 0L, retry: 0L, bind_wait: 1000L,
     active: Map::new(), waiting: Map::new(), sinks: [], spool_budget: SpoolBudget::new(),
     data: spool_root(data), rig_ips: Map::new(), relay_sample: RelaySample::new(), outside: None, bus: PeerBus::new(), storms: StormsState::new(), pool: PeerPool::new(), accept_loop: station_accept_loop(), lan: MemberLan::new(),
   }

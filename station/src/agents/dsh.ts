@@ -25,7 +25,7 @@ import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { chars } from "./live.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, thinksAdaptively, type DshRoute } from "./profiles.ts";
+import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, isKimiK3, kimiK3Compat, thinksAdaptively, type DshRoute } from "./profiles.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type TurnOutcome } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -124,6 +124,7 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
       if (thinksAdaptively(model)) provider.compat = { forceAdaptiveThinking: true };
     } else if (!openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
     const reasoning = piEffort(effort);
+    if (route.api === "openai-completions" && isKimiK3(model)) provider.compat = { ...(provider.compat as Json), ...kimiK3Compat(reasoning) };
     chosenEffort = reasoning;
     if (reasoning) {
       provider.reasoning = reasoning;

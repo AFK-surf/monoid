@@ -540,7 +540,8 @@ fn PeerForwardPool::start(
             match base_codec::json_parse(fwd_raw) {
               Ok(fwd) => match plane.ask(Some(forward_ws), dest_station, fwd, None) {
                 Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans.json(), None)))
-                Err(e) => req.answer(Err(e))
+                // (any other failure counts: one too large to send on would fail for good)
+                Err(e) => if e == host_mesh::PEER_TRANSPORT_BUSY { req.no_room(e) } else { req.answer(Err(e)) }
               }
               Err(e) => req.answer(Err(e))
             }
@@ -556,12 +557,12 @@ fn PeerForwardPool::start(
 fn PeerForwardPool::submit(self : PeerForwardPool, req : host_mesh::PeerRequest, dest_station : String, forward_ws : String, fwd : base_codec::Json) -> Unit {
   if self.queued.fetch_add(1) >= self.capacity {
     let _ = self.queued.fetch_add(-1)
-    req.answer(Err("station is busy; retry shortly"))
+    req.no_room("station is busy; retry shortly")
     return
   }
   if !self.queue.send((req, dest_station, forward_ws, base_codec::json_stringify(fwd))) {
     let _ = self.queued.fetch_add(-1)
-    req.answer(Err("station stopping"))
+    req.no_room("station stopping")
   }
 }
 

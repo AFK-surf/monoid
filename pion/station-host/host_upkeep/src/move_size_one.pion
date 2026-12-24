@@ -77,7 +77,7 @@ pub fn MoveSizes::measure_asked(self : MoveSizes, db_path : String, light_of : (
     if ids.length() == 0 { return }
     let id = ids[0]
     let stamps = stamp.split("\n")
-    let got = measure_batch(self.data, db_path, stale, log_warn)
+    let got = match measure_batch(self.data, db_path, stale, log_warn, cancelled) { Some(m) => m; None => return }
     let light = light_of(id)
     self.state.with_lock(fn(m) {
       for i in 0..<keys.length() {

@@ -560,7 +560,7 @@ pub fn ShellClient::shell_sync_json(
   op : String,
   args : base_codec::Json,
 ) -> Result[base_codec::Json, ShellError] {
-  let raw = host_shim::shell_sync(op, sql_db::stringify_json(args))
+  let raw = host_shim::shell_sync_until(op, sql_db::stringify_json(args), self.stopped)
   parse_shell_sync_answer(raw)
 }
 

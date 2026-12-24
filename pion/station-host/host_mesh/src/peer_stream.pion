@@ -462,17 +462,18 @@ fn spool_root(data : String) -> String {
 // its head, waited for on the calling thread (never an actor's). The plane reads it a piece at a time as the stream
 // takes it and closes it once the ask ended, whatever way. A file that ends before `size` fails it ("got shorter");
 // one that changed as it was read is refused there by its hash. `unreached` as for `ask_to`.
-pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false) -> PeerReply {
+pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> PeerReply {
   let queue = ReplyQueue::new(1)
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,allow_rig,false,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
     return PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
   }
-  match queue.recv_timeout(FILE_WAIT_MS) {
-    Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  match queue.recv_until(stop, FILE_WAIT_MS) {
+    Got(r) => r
+    Closed => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Late => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+    Stopped => PeerReply::{ token: 0L, result: Err(ASK_STOPPED), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
 }
 
@@ -717,7 +718,6 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.end_exchange(q, Err("peer membership changed"), 0L)
   }
   for tok in self.net.waiting.keys() {
@@ -731,10 +731,6 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
 
 fn Plane::end_close_ask(self : Plane, q : Exchange, now : Int64) -> Unit {
   self.remove_active(q)
-  if q.stream >= 0L {
-    let _ = self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED))
-    q.stream = -1L
-  }
   self.end_unreached(q,CLOSE_ASK_STOPPED,now)
 }
 
@@ -780,7 +776,6 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       if q.answer.is_none() && q.listed.is_none() && q.stream >= 0L {
         self.reply(q, station_mesh::encode_peer_answer_err(why, true), None)
       } else {
-        if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
         self.end_exchange(q, Err(why), now)
       }
       continue
@@ -811,9 +806,9 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       continue
     }
     self.remove_active(q)
-    if q.stream >= 0L {
-      let code = if q.stage is WriteBody { STREAM_FAILED } else { STREAM_STOPPED }
-      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, code))
+    if q.stage is WriteBody && q.stream >= 0L {
+      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_FAILED))
+      q.stream = -1L
     }
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && q.stage is Open && q.connection >= 0L {

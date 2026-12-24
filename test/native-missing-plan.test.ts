@@ -12,6 +12,7 @@ import {
   defaults, filesOf, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
   pionGitAuthEnv, rustEnv, targetsOf, tree, type Tree,
 } from "../scripts/native.ts";
+import { planMatrix } from "./plan-matrix.ts";
 
 // What plan's natives step (pipeline.yml) leans on: native.ts reads the checkout's keys off one git listing as git
 // would per part, and one `missing` answers every list plan splits.
@@ -2751,6 +2752,13 @@ exec "${process.execPath}" "$@"
     assert.equal(stationPionPlanned(other), 0, `${event}: non-G3 check_base plans no station-pion`);
     assert.equal(stationPionPlanned(none), 0, `${event}: no check_base, no station-pion`);
     assert.equal(stationPionPlanned(station), 1, `${event}: station and check_base_g3 plan it once`);
+    // A workflow that has check-base check every file has G3 run too; one of plan.sh's standalone_wf does not.
+    const workflows = await planMatrix(["deploy-link", "release-link-cli"].map((name) => ({
+      changed: `.github/workflows/${name}.yml`, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, range: `${"a".repeat(40)}..${"b".repeat(40)}`,
+    })));
+    const [widened, standalone] = await Promise.all(workflows.map(({ flags }) => runNativesPlan(ref, flags, event)));
+    assert.equal(stationPionPlanned(widened!), 1, `${event}: a workflow outside standalone_wf plans station-pion`);
+    assert.equal(stationPionPlanned(standalone!), 0, `${event}: a standalone workflow plans no station-pion`);
   }
   } finally {
     rmSync(sharedTmp, { recursive: true, force: true });

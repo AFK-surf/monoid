@@ -37,6 +37,8 @@ test("MAR local models do not need a catalog entry", async () => {
 test("MAR asks for parallel tool calls and passes the chosen effort as is", async () => {
   const { params } = await marBinding("/example", opts);
   assert.deepEqual(params.execution.capabilities, { image: false, streaming: true, parallel_tool_calls: true });
+  // Kimi's K3 family has its reasoning given back even where a step had none.
+  assert.deepEqual((await marBinding("/example", { ...opts, model: "k3.1-pro" })).params.execution.capabilities, { image: false, streaming: true, parallel_tool_calls: true, reasoning_content: true });
   assert.deepEqual(params.execution.thinking, { mode: "off" });
   assert.deepEqual((await marBinding("/example", { ...opts, effort: "high" })).params.execution.thinking, { mode: "effort", value: "high" });
   assert.deepEqual((await marBinding("/example", { ...opts, effort: "off" })).params.execution.thinking, { mode: "off" });

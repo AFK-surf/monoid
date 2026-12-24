@@ -1,0 +1,367 @@
+import "wire"
+import "store"
+import "effect"
+import "sqlite_shell"
+
+test "letters race: session detail cannot replace a staged append" {
+  let t = gap_rig(10)
+  t.core.session_detail_read(OR_ST, "s")
+  t.tick(0)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 11, 11))
+  t.remote.answer("GET", "/sessions/s?turns=0&jobs=now", 200, "{\"key\":\"s\",\"threads\":[{\"id\":11,\"letters\":10,\"lettersLast\":10}]}")
+  let _ = t.core.rt.run_ready()
+  t.check(11, 11)
+  t.tick(1)
+  t.answer(11, 11)
+  t.tick(1)
+  t.close()
+}
+
+fn GapRig::catching(self : GapRig) -> Unit {
+  let link = self.core.history_link(OR_ST)
+  link.catching = Some(HistoryCatching::{
+    epoch: 1, tallied: true, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new(),
+  })
+  let slot = ChatOpenSlot::new(1L, OR_ST, 11)
+  self.core.chat_open_sync.insert_slot(OR_ST, cos_slot_key(OR_ST, 11), slot)
+  self.core.maybe_prioritize_catching_thread(OR_ST, 11, slot, false)
+  self.tick(1)
+}
+
+test "letters race: catching cannot replace a staged append" {
+  let t = gap_rig(10)
+  t.catching()
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 11, 11))
+  t.answer(10, 10)
+  t.check(11, 11)
+  t.tick(2)
+  t.answer(11, 11)
+  t.tick(2)
+  t.close()
+}
+
+test "letters race: no gap work for opening and refreshing" {
+  let t = gap_rig(0)
+  prb_exec(t.core.db, "DELETE FROM thread")
+  t.core.history_link(OR_ST).batch_refused = Some(t.core.rt.now())
+  t.sh.ran.clear()
+  t.core.schedule_chat_open_cold(OR_ST, 11, true, None)
+  t.tick(1)
+  t.answer(10, 10)
+  t.remote.answer("GET", entries_path(11, TRead::Latest), 200, "[]")
+  t.tick(1)
+  cw_say("open SQL=" + t.sh.ran.length().to_string() + " requests=" + t.remote.asked.length().to_string())
+  cws_must(t.sh.ran.length() <= 13 && t.remote.asked.length() == 2, "cold open budget")
+  t.check(10, 10)
+  t.close()
+
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  core.chat_sub_targets.set(1L, (DL_ST, None))
+  core.history_link(DL_ST).lists_turn += 1
+  let _ = core.events.heard_reading()
+  sh.ran.clear()
+  let done = tl_ask(core, rt, fs)
+  fs.reply(200, [], "[{\"id\":11,\"last\":1,\"letters\":10,\"lettersLast\":10}]".to_bytes())
+  let _ = rt.run_ready()
+  rt.advance(400)
+  let _ = rt.run_ready()
+  cws_must(done == [true], "list response")
+  cw_say("list SQL=" + sh.ran.length().to_string() + " requests=" + fs.seen.length().to_string())
+  cws_must(sh.ran.length() <= 14 && fs.seen.length() == 1, "list budget")
+  core.stop()
+  sh.dispose()
+}
+
+test "letters race: unrelated writes allow exactly one repair and a smaller authoritative tail" {
+  let t = gap_rig(14)
+  t.catching()
+  prb_exec(t.core.db, "UPDATE thread SET listed = 0 WHERE id = 11")
+  t.answer(10, 10)
+  t.check(14, 14)
+  t.tick(2)
+  prb_exec(t.core.db, "UPDATE thread SET listed = 1 WHERE id = 11")
+  t.answer(10, 10)
+  t.check(10, 10)
+  t.tick(2)
+  t.close()
+}
+
+test "letters race: larger tail or matching counts need no repair" {
+  for changed in [true, false] {
+    let t = gap_rig(14)
+    t.catching()
+    if changed { prb_exec(t.core.db, "UPDATE thread SET listed = 0 WHERE id = 11") }
+    let last = if changed { 14 } else { 15 }
+    t.answer(last, last)
+    t.check(last, last)
+    t.tick(1)
+    t.close()
+  }
+}
+
+test "letters race: dropped reply releases the read when station access returns" {
+  let t = gap_rig(10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.core.membership.unauthenticated = true
+  t.answer(12, 12)
+  t.check(10, 10)
+  t.core.membership.unauthenticated = false
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 13, 13))
+  t.tick(2)
+  t.answer(13, 13)
+  t.check(13, 13)
+  t.close()
+}
+
+test "letters race: transport missing at dispatch does not block a later gap" {
+  let t = gap_rig(10)
+  let box = t.core.local_outbox
+  box.set_station("ws/other")
+  box.unregister_station_transport(OR_ST)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(0)
+  box.set_station(OR_ST)
+  box.register_station_transport(OR_ST, t.remote.transport())
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 13, 13))
+  t.tick(1)
+  t.answer(13, 13)
+  t.check(13, 13)
+  t.close()
+}
+
+test "letters race: a removed station's late response leaves its replacement running" {
+  let t = gap_rig(10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.core.detach_station_transport(OR_ST)
+  t.core.attach_station_transport(OR_ST, t.remote.transport())
+  t.core.note_station_link(OR_ST, ConnectionState::Connected)
+  t.core.schedule_read_summary(OR_ST, 11, t.core.rt.now())
+  t.tick(2)
+  t.answer(12, 12)
+  t.check(10, 10)
+  t.answer(13, 13)
+  t.check(13, 13)
+  t.tick(2)
+  t.close()
+}
+
+test "letters race: a summary deleted while reading stays deleted" {
+  let t = gap_rig(10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  batch_ok(t.core.db.flush_soon())
+  prb_exec(t.core.db, "DELETE FROM thread WHERE id = 11")
+  t.answer(12, 12)
+  cws_must(batch_ok(store::get_thread(t.core.db, OR_ST, 11)).is_none(), "deleted row revived")
+  t.tick(1)
+  t.close()
+}
+
+fn race_detail(i : Int) -> String {
+  let rows : Array[String] = []
+  for j in 0..<6 {
+    rows.push("{\"id\":" + (100 + i * 6 + j).to_string() + ",\"letters\":11,\"lettersLast\":11}")
+  }
+  "{\"key\":\"s" + i.to_string() + "\",\"threads\":[" + rows.join(",") + "]}"
+}
+
+fn race_reconnect(batch : Bool, messages : Bool = false) -> (Int, Int) {
+  let t = gap_rig(10)
+  let core = t.core
+  let rt = core.rt
+  let fallback = streams_over(t.remote.transport())
+  let pieces : Array[(Bytes) -> Unit] = []
+  let ends : Array[(effect::Exit[Unit]) -> Unit] = []
+  core.attach_station_transport(OR_ST, t.remote.transport(), streams=Some(StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(m, p, _h, _b, head, piece, k) {
+      if m != "POST" || p != "/batch" { (fallback.read_k)(m, p, _h, _b, head, piece, k); return }
+      head(200, [("content-type", BATCH_LINES)])
+      pieces.push(piece)
+      ends.push(k)
+    },
+    duplex_k: None,
+    screen_k: None,
+  }))
+  for id in 100..<124 {
+    prb_exec(core.db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a'," + id.to_string() + ",1,1,'{\"id\":" + id.to_string() + ",\"letters\":10,\"lettersLast\":10}')")
+  }
+  if messages { prb_exec(core.db, "UPDATE thread SET read = 1, json = json_set(json, '$.surface', 'chat') WHERE id >= 100") }
+  let link = core.history_link(OR_ST)
+  link.sweep = 1
+  for i in 0..<4 {
+    let key = "s" + i.to_string()
+    prb_exec(core.db, "INSERT INTO session(station,key,listed,summary) VALUES ('ws/a','" + key + "',1,'{}')")
+    link.first.push(HistoryRead::Detail(key, "/sessions/" + key + "?turns=0&jobs=now"))
+  }
+  if !batch { link.batch_refused = Some(rt.now()) }
+  core.history_enqueue(OR_ST, 1, 0, false)
+  let _ = rt.run_ready()
+  for i in 0..<4 {
+    if messages { for j in 0..<6 { race_message(t, 100 + i * 6 + j) } }
+    // A different thread changes while each request is outstanding.
+    core.letters_told(OR_ST, cws_letters_payload(11, 11 + i, 11 + i))
+    if batch {
+      cws_must(pieces.length() == 1, "one history batch")
+      (pieces[0])(("{\"status\":200,\"body\":" + race_detail(i) + "}\n").to_bytes())
+    } else {
+      t.remote.answer("GET", "/sessions/s" + i.to_string() + "?turns=0&jobs=now", 200, race_detail(i))
+    }
+    let _ = rt.run_ready()
+  }
+  if batch { (ends[0])(effect::Exit::Succeeded(())) }
+  t.tick(0)
+  let mut extra = 0
+  let mut fresh = 0
+  for id in 100..<124 {
+    extra += t.remote.count("GET", "/threads/" + id.to_string())
+    if batch_ok(store::get_thread(core.db, OR_ST, id)) is Some(row) && letter_counts(dk_parse(row.json)) == (11, 11) { fresh += 1 }
+  }
+  cw_say((if batch { "history_batch" } else { "history_one" }) + " extra=" + extra.to_string() + " fresh=" + fresh.to_string())
+  t.close()
+  (extra, fresh)
+}
+
+test "letters race: reconnecting four sessions accepts all 24 summaries without individual requests" {
+  let batch = race_reconnect(true)
+  let single = race_reconnect(false)
+  cws_must(batch == (0, 24) && single == (0, 24), "unrelated writes caused individual requests")
+}
+
+fn race_message(t : GapRig, id : Int) -> Unit {
+  let key = id.to_string()
+  let data = "{\"id\":" + key + ",\"entries\":[{\"thread\":" + key + ",\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"fixture\",\"at\":100,\"text\":\"hello\"}]}"
+  let _ = t.core.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data }])
+  guard batch_ok(store::get_thread(t.core.db, OR_ST, id)) is Some(row) else { panic("missing thread") }
+  cws_must(row.last == Some(2), "message did not advance the thread")
+}
+
+test "letters race: ordinary message during GET accepts a larger tail directly" {
+  let t = gap_rig(10)
+  prb_exec(t.core.db, "UPDATE thread SET read = 1, json = json_set(json, '$.surface', 'chat') WHERE id = 11")
+  t.catching()
+  race_message(t, 11)
+  t.answer(11, 11)
+  t.tick(1)
+  t.check(11, 11)
+  t.close()
+}
+
+test "letters race: authoritative omissions clear counts and identical replies stay quiet" {
+  for total in [0, 3] {
+    let t = gap_rig(10)
+    let fields = if total == 0 { "" } else { ",\"letters\":3" }
+    let body = "{\"id\":11,\"last\":1,\"read\":1,\"unread\":0" + fields + "}"
+    cws_must(t.core.put_station_thread_summary(OR_ST, 11, dk_parse(body)), "ordinary reply")
+    t.check(10, 10)
+    t.tick(1)
+    t.remote.answer("GET", "/threads/11", 200, body)
+    t.tick(1)
+    t.check(0, total)
+    cws_must(t.core.put_station_thread_summary(OR_ST, 11, dk_parse(body)), "repeat")
+    t.tick(1)
+    t.close()
+  }
+}
+
+test "letters race: messages on all 24 rows during reconnect require no extra reads" {
+  for batch in [true, false] {
+    cws_must(race_reconnect(batch, messages=true) == (0, 24), "messages must not delay newer letters")
+  }
+}
+
+fn race_row(id : Int, last : Int, total : Int) -> String {
+  "{\"id\":" + id.to_string() + ",\"lettersLast\":" + last.to_string() + ",\"letters\":" + total.to_string() + "}"
+}
+
+fn GapRig::detail(self : GapRig, key : String, rows : Array[String]) -> Unit {
+  let _ = self.core.session_detail_keep(OR_ST, key, dk_parse("{\"key\":\"" + key + "\",\"threads\":[" + rows.join(",") + "]}"))
+}
+
+test "letters race: two details in one batch keep the larger tail in either order" {
+  for newer_first in [true, false] {
+    let t = gap_rig(1)
+    let a = if newer_first { 3 } else { 2 }
+    t.detail("a", [race_row(11, a, a)])
+    t.detail("b", [race_row(11, 5 - a, 5 - a)])
+    t.check(3, 3)
+    let reads = if newer_first { 1 } else { 0 }
+    t.tick(reads)
+    if newer_first { t.answer(3, 3) }
+    t.tick(reads)
+    t.check(3, 3)
+    t.close()
+  }
+}
+
+test "letters race: archive changes only the total and either detail order converges" {
+  for archived_first in [true, false] {
+    let t = gap_rig(2)
+    prb_exec(t.core.db, "UPDATE thread SET json = '" + race_row(11, 2, 3) + "' WHERE id = 11")
+    let a = if archived_first { 2 } else { 3 }
+    t.detail("a", [race_row(11, 2, a)])
+    t.detail("b", [race_row(11, 2, 5 - a)])
+    t.check(2, 3)
+    t.tick(1)
+    t.answer(2, 2)
+    t.check(2, 2)
+    t.tick(1)
+    t.close()
+  }
+}
+
+test "letters race: archived rows need one repair each and none on the next history batch" {
+  let t = gap_rig(1)
+  let rows : Array[String] = []
+  for id in 100..<106 {
+    prb_exec(t.core.db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a'," + id.to_string() + ",1,1,'" + race_row(id, 2, 3) + "')")
+    rows.push(race_row(id, 2, 2))
+  }
+  t.detail("s", rows)
+  t.tick(0)
+  for id in 100..<106 {
+    let path = "/threads/" + id.to_string()
+    cws_must(t.remote.count("GET", path) == 1, "one repair")
+    t.remote.answer("GET", path, 200, race_row(id, 2, 2))
+  }
+  t.tick(0)
+  t.detail("s", rows)
+  t.tick(0)
+  for id in 100..<106 {
+    guard batch_ok(store::get_thread(t.core.db, OR_ST, id)) is Some(row) else { panic("missing row") }
+    cws_must(letter_counts(dk_parse(row.json)) == (2, 2), "archive count")
+    cws_must(t.remote.count("GET", "/threads/" + id.to_string()) == 1, "duplicate repair")
+  }
+  t.close()
+}
+
+test "letters race: first send wires a stale POST reply to summary repair" {
+  let t = gap_rig(10)
+  let box = t.core.local_outbox
+  box.may_dispatch_first = fn(_s : String) -> Bool { true }
+  let _ = batch_ok(box.queue_first_send(t.core.rt, OR_ST, "s", "m1", dk_parse("{\"text\":\"hi\",\"idem\":\"m1\"}"), fn() -> Unit {}))
+  t.tick(0)
+  t.remote.answer("POST", "/threads", 200, race_row(11, 9, 9))
+  t.tick(1)
+  t.check(10, 10)
+  t.answer(10, 10)
+  t.tick(1)
+  t.close()
+}
+
+test "letters race: a failed detail savepoint rolls back counts and discards repairs" {
+  let t = gap_rig(10)
+  prb_exec(t.core.db, "CREATE TRIGGER fail_detail BEFORE INSERT ON thread WHEN NEW.id = 99 BEGIN SELECT RAISE(ABORT,'detail'); END")
+  t.detail("s", [race_row(11, 9, 9), race_row(11, 12, 12), race_row(99, 1, 1)])
+  t.tick(0)
+  batch_ok(t.core.db.flush_soon())
+  t.check(10, 10)
+  cws_must(batch_ok(store::get_thread(t.core.db, OR_ST, 99)).is_none(), "failed write")
+  t.close()
+}

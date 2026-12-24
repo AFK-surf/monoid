@@ -4,6 +4,7 @@ import "effect"
 import "shell"
 import "sql"
 import "store"
+import "sync"
 
 struct DeviceWrites {
   deleting : Map[String,Bool]
@@ -17,11 +18,14 @@ struct DeviceWrites {
   pending_delete : Map[String, Bool]
   writing : Map[String, Bool]
   prefs_siblings : Map[String, base_codec::Json]
+  /// Whether `device/prefs` as last read or written says reports are undecided, and who says so (reports_consent.pion).
+  mut prefs_marked : Bool
+  mut consent : Option[sync::ReportsConsent]
   gens : Map[String, Int]
 }
 
 fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
-  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
+  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {

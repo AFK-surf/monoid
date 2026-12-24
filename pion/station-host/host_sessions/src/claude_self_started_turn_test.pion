@@ -49,7 +49,7 @@ test "claude_self_started_turn drains a rejected turn before writing a queued us
   let offsets : Array[Int64] = []
   let io = frame_io([init.to_bytes(),(refresh + self_turn_result("stale")).to_bytes(),self_turn_result("fresh").to_bytes()],offsets,writes)
   let input = warm_input("")
-  let agent = claude_agent(w,io,None,true,"")
+  let agent = claude_agent(w,io,None,true,"", profile_id="")
   let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
   let slot = osr_make_warm(input.key,"stamp")
   let mut requested = false
@@ -88,7 +88,7 @@ test "claude_self_started_turn yields to a queued prompt after init and status w
     (frames.read)()
   } }
   let input = warm_input("")
-  let agent = claude_agent(w,io,None,true,"")
+  let agent = claude_agent(w,io,None,true,"", profile_id="")
   let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
   let slot = osr_make_warm(input.key,"stamp")
   let r = idle.follow(w,input,fn() -> Option[WarmTurn] {
@@ -141,7 +141,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
   "echo '{\"type\":\"result\",\"result\":\"two\"}'\n"
   let (_,ready) = mbw_spawn_runner_script(bin,dir,station_drivers::RuntimeKind::Claude,"self",script,949781L)
   let base = warm_input("")
-  let input = RunnerInput::{ ..base, data:dir, sessions:owner.box, events:owner.events }
+  let input = RunnerInput::{ ..base, data:dir, data_slot: data_slot_of(dir), sessions:owner.box, events:owner.events }
   let first = WarmTurn::{mar:None,input:input,prompt:user_line("first"),warm_only:false}
   let box = slot.box
   let stop = slot.stop
@@ -158,7 +158,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
     spawn(s,fn() -> Unit {
       let first = move first
       let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
-      let agent = claude_agent(w,link_io(w,link),None,true,"")
+      let agent = claude_agent(w,link_io(w,link),None,true,"", profile_id="")
       let _ = warm_session(w,runner_stamp,link,stop,leave,box,first,agent,told)
     })
     while true {
@@ -259,7 +259,7 @@ test "claude_self_started_turn flushes earlier chunk lines when oauth refresh wr
   let offsets : Array[Int64] = []
   let base = frame_io([(first + refresh).to_bytes()],offsets,[])
   let io = AgentIo::{ ..base, write: fn(_) -> Result[Unit,String] { Err("broken pipe") } }
-  let agent = claude_agent(w,io,Some("tok"),true,"")
+  let agent = claude_agent(w,io,Some("tok"),true,"", profile_id="")
   let idle = match agent.idle { Some(i) => i; _ => panic("Claude idle reader missing") }
   let r = idle.follow(w,input,fn() -> Option[WarmTurn] { None })
   debug_assert(r is Err("broken pipe"))
@@ -366,7 +366,7 @@ test "claude_self_started_turn live runner says its background work before its t
     spawn(s,fn() -> Unit {
       let first = move first
       let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
-      let agent = claude_agent(w,link_io(w,link),None,true,"")
+      let agent = claude_agent(w,link_io(w,link),None,true,"", profile_id="")
       let _ = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
     })
     while seen.length() < 3 {

@@ -1,5 +1,24 @@
-// Which kind of job a pool's worker runs, as a stop that waits for it says it (`sessions_pool_job`): the kind alone,
-// never what the job is about (no session, address or path).
+import "base_codec"
+
+/// The tools a stop names as they are, every one a `StationTool` is made for: any other is `other`, for a name is an
+/// agent's word.
+let TOOL_KINDS : ImmArray[String] = [
+  "chat_list", "chat_read", "chat_archive", "chat_configure", "chat_create", "session_history", "session_send", "search",
+  "session_usage", "feedback_send", "feedback_reply", "relays", "station_rescue", "org_control", "skill_read", "workspace_limit",
+]
+
+/// The reads another station asks, the same way.
+let PEER_READ_KINDS : ImmArray[String] = [
+  "skill.read", "search.query", "session.read", "session.list", "session.file", "session.put", "session.handoff.file", "projects.names",
+]
+
+fn peer_read_kind(request : String) -> String {
+  let method = match base_codec::json_parse(request) { Ok(v) => field(v, "method"); Err(_) => "" }
+  if PEER_READ_KINDS.contains(method) { method } else { "other" }
+}
+
+// Which kind of job a pool's worker runs, as a stop that waits for it says it (`sessions_pool_job`): the kind, and which
+// tool or peer's read of a fixed list it is, never what the job is about (no session, address or path).
 fn job_kind(job : Job) -> String {
   match job {
     PlaceCheck(_) => "PlaceCheck"
@@ -7,7 +26,7 @@ fn job_kind(job : Job) -> String {
     WorkspaceWalk(_) => "WorkspaceWalk"
     RemoteTree(_) => "RemoteTree"
     PostFiles(_) => "PostFiles"
-    PeerRead(_) => "PeerRead"
+    PeerRead(job) => "PeerRead:" + peer_read_kind(job.ask.request)
     PeerConnectCall(_) => "PeerConnectCall"
     PeerConnectForward(_) => "PeerConnectForward"
     PeerConnectRoute(_) => "PeerConnectRoute"
@@ -17,7 +36,7 @@ fn job_kind(job : Job) -> String {
     RigDelegate(_) => "RigDelegate"
     RigAdd(_) => "RigAdd"
     RemoteMetaLookup(_) => "RemoteMetaLookup"
-    Tool(_) => "Tool"
+    Tool(call) => "Tool:" + (if TOOL_KINDS.contains(call.name) { call.name } else { "other" })
     StationVersion(_) => "StationVersion"
     Grant(_) => "Grant"
     BrowserCall(_) => "BrowserCall"
@@ -73,6 +92,7 @@ fn job_kind(job : Job) -> String {
     DeviceUse(_) => "DeviceUse"
     PhoneAskPrep(_) => "PhoneAskPrep"
     DeviceList(_) => "DeviceList"
+    RigAccess(_) => "RigAccess"
     Permission(_) => "Permission"
     ComputerTree(_) => "ComputerTree"
     ComputerPixels(_) => "ComputerPixels"

@@ -1,0 +1,119 @@
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// A stop as chats are sized for a move (`MoveSizes`): the walk under way ends at its next entry, nothing of what it was
+// at is kept, and the next process sizes it whole. (`move_sizes_wired_parity_test.pion` has the scene.)
+
+// `chats` chats, each with a room of `files` files of 10 bytes.
+fn mss_scene(tag : String, chats : Int, files : Int) -> (String, sql_db::Db) {
+  let dir = msw_tmp_dir(tag)
+  let db = msw_open_db(dir)
+  for i in 0..<chats {
+    let key = mss_key(i)
+    let room = dir + "/sessions/chat/" + key.replace(":", "-") + "/workspace"
+    debug_assert(station_sys::mkdir_p(room), "room")
+    for f in 0..<files { msw_write_bytes(room + "/f" + f.to_string(), 10, 65) }
+    msw_insert_session(db, key, room, 100L)
+  }
+  (dir, db)
+}
+
+fn mss_key(i : Int) -> String { "chat:c-" + (1000 + i).to_string() }
+
+// A process's sizes with none known yet, its first `chats` chats seen.
+fn mss_open(dir : String, chats : Int) -> MoveSizes {
+  let _ = station_sys::unlink(sizes_log_path(dir))
+  let s = MoveSizes::open(dir)
+  for i in 0..<chats { s.seen(mss_key(i), [(mss_key(i), "st")]) }
+  s
+}
+
+fn mss_marks(s : MoveSizes, prefix : String) -> Int {
+  s.state.with_lock(fn(m) { let mut n = 0; for k in m.keys() { if k.starts_with(prefix) { n += 1 } }; n })
+}
+
+fn mss_end(dir : String, db : sql_db::Db) -> Unit {
+  db.close()
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "cleanup")
+}
+
+test "move-sizes stop: a pass ends at its next entry, keeps nothing of its batch, and the next process sizes it whole" (w : World) {
+  host_shim::set_world(w)
+  let chats = MOVE_SIZES_BATCH + 5
+  let (dir, db) = mss_scene("stop-pass", chats, 4)
+  let path = dir + "/stillfail.db"
+  // How often a whole pass looks at the stop: each of these is a point to cut it at.
+  let looks : Array[Int] = [0]
+  mss_open(dir, chats).read_pass(path, cancelled=Some(fn() -> Bool { looks[0] = looks[0] + 1; false }))
+  debug_assert(looks[0] > chats * 4, "looked at each entry: " + looks[0].to_string())
+  for at in [2, looks[0] / 4, looks[0] / 2, looks[0] - 10] {
+    let s = mss_open(dir, chats)
+    let seen : Array[Int] = [0]
+    s.read_pass(path, prune_gone=true, cancelled=Some(fn() -> Bool { seen[0] = seen[0] + 1; seen[0] >= at }))
+    // (the looks after the first that says stop only unwind: the walk's, the batch's, the pass's)
+    debug_assert(seen[0] <= at + 3, "cut at " + at.to_string() + ", it went on to " + seen[0].to_string())
+    let kept = mss_marks(s, "l:")
+    debug_assert(kept == 0 || kept == MOVE_SIZES_BATCH, "whole batches alone: " + kept.to_string())
+    debug_assert(mss_marks(s, "s:") == chats - kept, "a mark goes only as its size comes")
+    for i in 0..<kept { debug_assert(s.bytes_of(mss_key(i)) == 40.0, "a size is whole") }
+  }
+  let next = mss_open(dir, chats)
+  next.read_pass(path)
+  debug_assert(mss_marks(next, "s:") == 0 && mss_marks(next, "l:") == chats, "all sized by the next process")
+  for i in 0..<chats { debug_assert(next.bytes_of(mss_key(i)) == 40.0, "whole") }
+  mss_end(dir, db)
+}
+
+test "move-sizes stop: a move's end that lets the sizing go on again undoes no stop" (w : World) {
+  host_shim::set_world(w)
+  let (dir, db) = mss_scene("stop-quiet", 3, 1)
+  let sizes = mss_open(dir, 3)
+  sizes.set_quiet(true)
+  sizes.set_quiet(false)
+  sizes.read_pass(dir + "/stillfail.db", cancelled=Some(fn() -> Bool { true }))
+  debug_assert(sizes.measured.load() == 0 && mss_marks(sizes, "s:") == 3, "nothing sized")
+  mss_end(dir, db)
+}
+
+test "move-sizes stop: one chat asked for is said to nobody, and whether to ask of its history is no yes" (w : World) {
+  host_shim::set_world(w)
+  let (dir, db) = mss_scene("stop-asked", 1, 4)
+  let sizes = mss_open(dir, 1)
+  let path = dir + "/stillfail.db"
+  let key = mss_key(0)
+  let _ = sizes.one(key, [key], 1L)
+  let told : Array[Int] = [0]
+  let seen : Array[Int] = [0]
+  let stop = Some(fn() -> Bool { seen[0] = seen[0] + 1; seen[0] >= 3 })
+  sizes.measure_asked(path, fn(_k : String) -> Option[Double] { Some(1.0) }, fn() -> Int64 { 1L }, fn() -> Unit { told[0] = told[0] + 1 }, cancelled=stop)
+  debug_assert(told[0] == 0 && mss_marks(sizes, "w:") == 0 && mss_marks(sizes, "s:") == 1, "nothing kept or told")
+  let lang = msw_words_en()
+  match history_asked(sizes, path, "ws-home", "ws-home", [key], key, HISTORY_ASK_BYTES, true, "", lang, fresh=true, cancelled=stop) {
+    Some(why) => debug_assert(why == lang.tr("station.move.why.stopping", []), why)
+    None => panic("moved with its history unasked")
+  }
+  mss_end(dir, db)
+}
+
+// (`git ls-files` of a large repository, in its place a program that never ends)
+test "move-sizes stop: a program the sizing runs ends with the stop, and no size is made of what it did not say" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = msw_tmp_dir("stop-git")
+  let at = dir + "/began"
+  let script = "echo $$ > " + at + ".part; mv " + at + ".part " + at + "; sleep 600 & wait"
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { station_sys::lstat_raw(at).is_some() })
+  let r = client.shell_sync_json("proc.run", base_codec::json_obj([
+    ("command", base_codec::json_str("sh")),
+    ("args", base_codec::json_arr([base_codec::json_str("-c"), base_codec::json_str(script)])),
+    ("timeoutMs", base_codec::json_num(1000000000000.0)),
+  ]))
+  debug_assert(r is Ok(Null), "ended with no answer")
+  let pid = match station_sys::read_file_strict(at) { Ok(b) => b.to_string().trim(); Err(_) => panic("not begun") }
+  debug_assert(station_sys::os_name() != "linux" || station_sys::lstat_raw("/proc/" + pid).is_none(), "reaped")
+  debug_assert(client.going().is_err(), "and the walk after it ends")
+  debug_assert(remove_tree_under_root(station_sys::tmpdir(), dir).is_ok(), "cleanup")
+}

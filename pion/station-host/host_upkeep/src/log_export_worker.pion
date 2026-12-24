@@ -311,20 +311,37 @@ fn LogExportHandle::take_unsent(self : LogExportHandle) -> (Array[LogLine], Int)
   (out, dropped)
 }
 
-fn LogExportHandle::body_of(self : LogExportHandle, lines : Array[LogLine], station : String, dropped : Int, now : Int64) -> String {
+// An empty body of this process's, `held` bytes kept for the record of dropped lines.
+fn LogExportHandle::body(self : LogExportHandle, station : String, held : Int) -> LogBody {
   let opt_or_none = fn(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
-  build_otlp_logs_body(
-    lines,
+  let resource = otlp_logs_resource(
     station,
-    dropped,
-    self.home,
-    now,
     self.version,
     opt_or_none(self.os),
     opt_or_none(self.arch),
     opt_or_none(self.runtime),
     opt_or_none(self.role),
   )
+  log_body(resource, otlp_logs_scope(), held, LOG_MAX_BODY)
+}
+
+// Of the batch taken for a send only its first `n` lines fit in the body: the others wait again, ahead of the lines
+// after them. False where a stop took the batch meanwhile, or logs were turned off.
+fn LogExportHandle::send_only(self : LogExportHandle, n : Int) -> Bool {
+  self.waiting.with_lock(fn(q) {
+    let going : Array[host_mesh::QueuedLogLine] = []
+    let rest : Array[host_mesh::QueuedLogLine] = []
+    self.sending.with_lock(fn(batch) {
+      for i in 0..<batch.length() { if i < n { going.push(batch[i]) } else { rest.push(batch[i]) } }
+    })
+    if going.length() == 0 { return false }
+    for l in q { rest.push(l) }
+    let (lines, dropped) = host_mesh::trim_queued_logs(rest, self.dropped.load(), LOG_MAX_WAITING)
+    self.waiting.set(lines)
+    self.dropped.store(dropped)
+    self.sending.update(fn(_) { going })
+    true
+  })
 }
 
 pub fn drain_handle_with(
@@ -376,10 +393,11 @@ pub fn drain_handle_with(
     } else {
       30000
     }
-    let lines : Array[LogLine] = []
-    for item in batch { lines.push(from_queued_line(item)) }
-    let body = h.body_of(lines, station, batch_dropped, now)
-    match send(body, now, timeout_ms) {
+    let said_dropped = match dropped_record(batch_dropped, now, h.home) { Some(r) => Some(base_codec::json_stringify(r)); None => None }
+    let body = h.body(station, match said_dropped { Some(r) => r.length() + 1; None => 0 })
+    for item in batch { if !body.add(log_record(from_queued_line(item), h.home)) { break } }
+    if body.records.length() < batch.length() && !h.send_only(body.records.length()) { return false }
+    match send(body.text(said_dropped), now, timeout_ms) {
       LogSendResult::Sent => h.sending_done()
       LogSendResult::Refused(_, err) => {
         h.sending_done()

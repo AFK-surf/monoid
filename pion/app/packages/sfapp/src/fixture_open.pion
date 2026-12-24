@@ -575,6 +575,68 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
       sfpages::pool_share_open(sfbase::settings_core(src, ws), fn() { "ws1" })
     }
   }
+  // (批量管理's 开启分享 for two accounts on this station: unshared, following the whitelist; -shared: both shared to
+  // a custom list of stations, nothing chosen yet and 在现有基础上增减 among the ways; -claude: a Claude subscription's
+  // first share, its risk said; profiles-batch-move: its 迁移到… for them and a machine login it skips;
+  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享; -adjust: -shared with
+  // 在现有基础上增减 chosen, its stations open under it)
+  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" {
+    sf::set_words(sfbase::fill)
+    settings::fixture_page("settings-profiles-sum-a") |> ignore
+    let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
+    let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one"
+    let claude = mode == "profiles-batch-share-claude"
+    let row = fn(id : String, name : String) {
+      let profile = if claude {
+        settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("runtime", settings::str("claude")), ("access", settings::obj([("kind", settings::str("subscription"))]))])
+      } else {
+        settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("runtime", settings::str("codex"))])
+      }
+      let fields = [
+        ("station", settings::str("ws1/st1")),
+        ("key", settings::str("ws1/st1/" + id)),
+        ("name", settings::str(name)),
+        ("canBatchShare", codec::Json::True),
+        ("batchShareAllowAuto", codec::Json::True),
+        ("shared", if shared { codec::Json::True } else { codec::Json::False }),
+        ("profile", profile),
+      ]
+      if shared {
+        fields.push(("shareStationCount", codec::Json::Number(1.0, Option::None)))
+      }
+      settings::obj(fields)
+    }
+    let rows = [row("p1", if claude { "Claude Max" } else { "ChatGPT 订阅" }), row("p2", if claude { "Claude Pro" } else { "备用 key" })]
+    let station = fn(id : String, name : String, listed : Bool) {
+      settings::obj([("id", settings::str(id)), ("station", settings::str("ws1/" + id)), ("name", settings::str(name)), ("online", codec::Json::True), ("acceptAutoChats", if listed { codec::Json::True } else { codec::Json::False })])
+    }
+    let stations = [station("st1", "MacBookPro", true), station("st2", "MacMini", true)]
+    if mode != "profiles-batch-move" { stations.push(station("st3", "Office-Linux", false)) }
+    let core = sfbase::settings_core(src, ws)
+    if mode == "profiles-batch-move" {
+      let machine = settings::obj([
+        ("station", settings::str("ws1/st1")),
+        ("key", settings::str("ws1/st1/p3")),
+        ("name", settings::str("本机登录")),
+        ("machine", codec::Json::True),
+        ("profile", settings::obj([("id", settings::str("p3")), ("name", settings::str("本机登录")), ("runtime", settings::str("claude"))])),
+      ])
+      sfpages::move_profiles_many(core, [rows[0], rows[1], machine], stations, signals::signal(false), fn(_) { })
+    } else if mode == "profile-share-one" {
+      sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Some(["st1", "st2"]), auto_ok=true, stop=true)
+    } else if shared {
+      sfpages::pick_stations_many_fixture(core, rows, stations, "ws1", mode == "profiles-batch-share-adjust")
+    } else {
+      sfpages::pick_stations_many(core, rows, stations, signals::signal(false), [], fn(_) { })
+    }
+  }
+  // (a connect's 接管 dialog with no station to take it over: its note after the review card)
+  if mode == "connect-takeover-none" {
+    sf::set_words(sfbase::fill)
+    let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
+    let here : settings::Here = settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "", email: "lin@example.com", person: "", picture: "" }
+    sfpages::takeover_dialog(sfbase::settings_core(src, ws), here, Option::None, fn() { })
+  }
   if mode == "chat-share-excerpt" || mode == "chat-share-excerpt-long" {
     sf::set_words(sfbase::fill)
     if mode == "chat-share-excerpt" {
@@ -980,7 +1042,7 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-remote-home" || mode == "place-remote-kept" || mode.starts_with("place-remote-pill") {
     // (Home, as the app starts, over 远程's stations: Maple online beside Willow)
     ()
-  } else if mode == "place-remote-tabs" {
+  } else if mode == "place-remote-tabs" || mode == "place-remote-waiting" || mode == "place-remote-ws-waiting" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode == "place-remote-ws" || mode == "place-remote-ws-blank" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))

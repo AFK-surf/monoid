@@ -910,3 +910,27 @@ test "parity(profilePatch): __quotaNewer only flips for distinct non-empty plans
   }
   db.close()
 }
+
+test "runtime-compat: an opening of many frames is read through once, each frame as it is alone" {
+  let compat = runtime_compat_from_headers("{}")
+  let ids = "id: run."
+  // Frame ends beside line ends, an empty frame and one not ended yet: as each taken alone.
+  let session = "event: session\ndata: {\"key\":\"hm\",\"runtime\":\"hermes\"}"
+  let mixed = ids + "1\n" + session + "\n\n\n\n\nevent: live\ndata: 1\n\n" + ids + "2\n" + session
+  let gone = "event: session-removed\ndata: {\"key\":\"hm\"}"
+  let out = project_sse_piece(compat, mixed)
+  debug_assert(out == ids + "1\n" + gone + "\n\n\n\n\nevent: live\ndata: 1\n\n" + ids + "2\n" + gone, "mixed piece: " + out)
+  debug_assert(project_sse_piece(compat, "") == "", "nothing")
+  // 20,000 frames of 1 KiB, as a member back after hours is given. Copying what is left for each frame would copy
+  // 200 GB here, on the sessions actor's own thread.
+  let word = StringBuilder::new()
+  for _ in 0..<1000 { word.write_string("x") }
+  let live = "event: live\ndata: " + word.to_string() + "\n\n"
+  let many = StringBuilder::new()
+  for i in 0..<20000 { many.write_string(ids); many.write_string(i.to_string()); many.write_string("\n"); many.write_string(live) }
+  many.write_string(ids + "x\n" + session + "\n\n")
+  let piece = many.to_string()
+  let told = project_sse_piece(compat, piece)
+  debug_assert(told.length() == piece.length() - session.length() + gone.length(), "every frame kept")
+  debug_assert(told.starts_with(ids + "0\n" + live) && told.ends_with(ids + "x\n" + gone + "\n\n"), "in order")
+}

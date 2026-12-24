@@ -215,11 +215,11 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   slot.idle_at = -1L
   let stop = host_runtime::CancelToken::new()
   let profile = text_column(row,"profile")
-  owner.active.set(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)
   told_session(owner,key)
-  let input = RunnerInput::{compact:false,data:owner.data,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:false,data:owner.data,data_slot:owner.data_slot,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
 }

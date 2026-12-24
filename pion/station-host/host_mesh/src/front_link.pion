@@ -449,7 +449,7 @@ fn Plane::front_response_ended(self : Plane, serial : Int64, sid : Int64) -> Boo
       StreamEnd(_) => true
       _ => false
     }
-    None => self.net.pool.busy_finishes.contains(serial) || (match self.net.active.get(serial) { Some(q) => q.stage is End; None => false })
+    None => self.net.pool.busy_finishes.contains(serial) || (match self.net.active.get(serial) { Some(q) => q.stage is End; None => false }) || self.tools_alpn_ending(serial)
   }
 }
 

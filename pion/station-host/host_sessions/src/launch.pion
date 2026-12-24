@@ -559,7 +559,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
-    if !station_sys::write_file_atomic(inst_path, instructions.to_bytes()) {
+    // (not flushed to the disk: every launch writes it anew, and a slow disk's flush would hold up the actor)
+    if !station_sys::write_file_atomic(inst_path, instructions.to_bytes(), sync=false) {
       return Err("cannot write claude instructions file")
     }
   }

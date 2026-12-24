@@ -381,7 +381,7 @@ export class Simulator implements ScreenSource {
     // preview: a card that also takes a video still gets JPEGs).
     const codec = codecFor(options, ["h265", "h264", "jpeg"]);
     if (codec === undefined) throw new ScreenRefused(415, "station.screen.codec", { codec: "H.264, JPEG" });
-    const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}) });
+    const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.chroma ? { chroma: options.chroma } : {}) });
     const view = new HelperView(codec, socket, () => this.#views.delete(view), new SimInput(), "CoreSimulator");
     this.#views.add(view);
     let stop = () => {};

@@ -340,7 +340,7 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
       })
       None => Err(builders_core::shell_error("station stopping"))
     }
-  }))
+  }), stopped=fn() -> Bool { host_runtime::cancelled(stop) })
 }
 
 fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {

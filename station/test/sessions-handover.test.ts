@@ -78,8 +78,8 @@ function programsWere(from: number, stations: number): SessionsSpawnEvent[] {
   return made;
 }
 
-/// The station after `rig.hub`: handed over to while its session's turn runs, it takes it up.
-async function handOverTo(rig: Rig) {
+/// The station after `rig.hub`: handed over to while its session's turn runs, it takes it up (`before`: what hears it do so).
+async function handOverTo(rig: Rig, before?: (hub: Hub) => void) {
   const handed = await rig.hub.handOver();
   // (the one handed over lets go of what it ran, its program too, as its process ends)
   await rig.hub.shutdown();
@@ -88,6 +88,7 @@ async function handOverTo(rig: Rig) {
   rig.hub = hub;
   rig.claude = claude;
   const from = spawns.length;
+  before?.(hub);
   await hub.takeUp();
   await settle();
   return { handed, claude, made: () => spawnedSince(from) };
@@ -163,6 +164,47 @@ test("a turn running as the station hands over is taken up by the next, nothing 
     // (each post once, in order)
     assert.deepEqual(rig.chat.texts(), ["built half, going on", "all built"]);
     programsWere(at, 2);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("taking up a running session says once that it runs and holds its account's slot throughout; an idle one says nothing", { skip }, async () => {
+  const rig = new Rig();
+  try {
+    const warm = message({ ts: "9000.1", threadTs: "9000.1", text: "<@UBOT> a quick one" });
+    await rig.accept(warm);
+    await settle();
+    const idle = sessionKey("cl", "C1", warm.threadTs);
+    await rig.call(idle, "chat_state", { kind: "all_done", done: "answered it" });
+    rig.claude.last().complete();
+    await settle();
+    const m = message({ ts: "9001.1", threadTs: "9001.1", text: "<@UBOT> build it" });
+    await rig.accept(m);
+    await settle();
+    const running = sessionKey("cl", "C1", m.threadTs);
+    const states = () => [rig.hub.readProcesses().get(running), rig.hub.readProcesses().get(idle)];
+    assert.deepEqual(states(), ["running", "warm"]);
+
+    const moves: [string, string | undefined][] = [];
+    const active: number[] = [];
+    await handOverTo(rig, (hub) => {
+      hub.onRunMoved = (key) => void moves.push([key, hub.readProcesses().get(key)]);
+      hub.setSlotCoordinator({
+        remoteActive: () => 0,
+        needsRemoteSlot: () => false,
+        claimBorrowedSlot: async () => ({ ok: true }),
+        adoptBorrowedSlot: () => {},
+        hasBorrowedSlot: () => false,
+        releaseBorrowedSlot: () => {},
+        localActiveChanged: (accounts) => {
+          for (const account of accounts ?? []) active.push(hub.localActiveForAccount(account));
+        },
+      });
+    });
+    assert.deepEqual(states(), ["running", "warm"], "both taken up as they were");
+    assert.deepEqual(moves, [[running, "running"]]);
+    assert.deepEqual(active, [1], "its slot counted once, never let go of on the way");
   } finally {
     await rig.close();
   }

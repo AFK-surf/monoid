@@ -1,0 +1,186 @@
+// A stop inside a transcript (`builders_core::ShellClient::going`): the usage counter leaves it at the piece it is at,
+// says the pass was not whole, and the next process counts on from the last position kept. Stopped at every place in
+// turn: each time the counter looks whether it is told to stop, asks the shell or writes a file's position. Judged by
+// the calls recorded and by what is read after the stop, never by a clock.
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let UCQ_CALLS : Int = 300
+
+/// How a transcript is kept: as written, put away in segments a reader seeks in, or in frames nothing lists (as an
+/// older station put it away), read from the start each time.
+enum UcqKept {
+  Plain
+  Segments
+  Frames
+}
+
+fn UcqKept::put(self : UcqKept, root : String, path : String, segment : Int) -> Unit {
+  match self {
+    Plain => ()
+    Segments => match host_upkeep::pack_transcript_file(host_runtime::CancelToken::new(), root, path, fn() -> Bool { true }, segment_bytes=segment) {
+      Ok(true) => ()
+      Ok(false) => panic("not put away: " + path)
+      Err(e) => panic(e)
+    }
+    Frames => ucf_pack_zst(builders_core::ShellClient::new(), path, seg_bytes=segment)
+  }
+}
+
+/// What a pass did once it was told to stop, and where it was told.
+struct UcqRun {
+  events : AtomicInt
+  parts_after : AtomicInt
+  asked_after : AtomicInt
+}
+
+/// Two sessions whose turns ended before the pass begins, so the counter's `through` moved past them hides what it
+/// left; the first's transcript is of several pieces, a call in every 12 KB or so.
+fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> Unit {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(counter_schema(db, 1L).is_ok(), "counter_schema")
+  for i in 0..<2 {
+    let ws = dir + "/ws-" + i.to_string()
+    bc_exec(
+      db,
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + ucx_key(i) + "','ember','" + ucx_key(i) + "','claude','cc','" + ws + "','tok" + i.to_string() + "',1763979000000,1763979000000,'mine');" +
+      "INSERT INTO turns(id,session_key,kind,profile,person,started_at,ended_at) VALUES('t" + i.to_string() + "','" + ucx_key(i) + "','input','cc','a@x',1763979000000,1763979100000);",
+      "seed " + ucx_key(i),
+    )
+    let tdir = dir + "/transcripts/claude/" + builders_usage::claude_project(ws)
+    debug_assert(station_sys::mkdir_p(tdir), "mkdir tdir")
+    let text = if i == 0 { body } else { (w6_claude_line("small", "2025-11-24T10:30:01.000Z", 10, 5) + "\n").to_bytes() }
+    debug_assert(station_sys::write_file_mode(tdir + "/a.jsonl", text, mode=420, append=false), "write transcript")
+    kept.put(root, tdir + "/a.jsonl", 524288)
+  }
+  db.close()
+}
+
+fn ucq_body() -> Bytes {
+  let filler = StringBuilder::new()
+  for _k in 0..<700 { filler.write_string("abcdefgh ijklmnop ") }
+  let sb = StringBuilder::new()
+  for c in 0..<UCQ_CALLS {
+    sb.write_string(w6_claude_line("big-" + c.to_string(), "2025-11-24T10:30:01.000Z", 10 + c, 1 + c % 7) + "\n")
+    sb.write_string("{\"type\":\"user\",\"timestamp\":\"2025-11-24T10:30:01.000Z\",\"message\":{\"content\":\"" + c.to_string() + filler.to_string() + "\"}}\n")
+  }
+  sb.to_string().to_bytes()
+}
+
+/// A process's first pass, told to stop at its `at`-th place (0: never), and whether it said it was whole.
+fn ucq_process(dir : String, at : Int, run : UcqRun) -> Bool {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let stop = host_runtime::CancelToken::new()
+  let reached = fn() -> Unit { if run.events.fetch_add(1) + 1 == at { host_runtime::cancel(stop) } }
+  let real = builders_core::ShellClient::new()
+  // (the station's own client: a call after the stop is refused)
+  let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+    if host_runtime::cancelled(stop) {
+      let _ = run.asked_after.fetch_add(1)
+      return Err(builders_core::shell_error("station stopping"))
+    }
+    reached()
+    match real.shell_call_wait(op, match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }, payload) {
+      Ok((j, b)) => Ok(host_shim::ShellDone::{ id: 1L, error: "", json: match j { Some(v) => base_codec::json_stringify(v); None => "" }, bytes: b })
+      Err(e) => Err(e)
+    }
+  }), stopped=fn() -> Bool { reached(); host_runtime::cancelled(stop) })
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("usage_files") && (sql.starts_with("INSERT") || sql.starts_with("UPDATE")) { reached() }
+    // (whose turn each call of a piece was in: asked once a piece)
+    if sql.starts_with("SELECT created_by, profile FROM sessions") && host_runtime::cancelled(stop) { let _ = run.parts_after.fetch_add(1) }
+  }))
+  let uc = UsageCounter::new()
+  let counter = builders_usage::Counter::new(client, db, "/")
+  let state = readops_core::ReaderState::new(client, "/")
+  let r = uc.sweep_once(db, counter, state, dir, 1L, UCX_AT, [], [""], true, [("", 1L)], fn(m : String) -> Unit { panic(m) }, stop=Some(stop))
+  db.set_query_observer(None)
+  db.close()
+  r.is_ok()
+}
+
+fn ucq_new_run() -> UcqRun {
+  UcqRun::{ events: AtomicInt::new(0), parts_after: AtomicInt::new(0), asked_after: AtomicInt::new(0) }
+}
+
+/// Every call recorded, one by one, and what `session_usage` says of each session.
+fn ucq_totals(dir : String) -> String {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let sb = StringBuilder::new()
+  for r in db.all("SELECT session || ' ' || COUNT(*) || ' ' || SUM(input) || ' ' || SUM(output) AS v FROM usage GROUP BY session ORDER BY session", []).unwrap_or([]) { sb.write_string(text_column(r, "v") + "\n") }
+  for r in db.all("SELECT session || ' ' || json_extract(usage,'$.modelCalls') || ' ' || json_extract(usage,'$.inputTokens') || ' ' || json_extract(usage,'$.outputTokens') AS v FROM session_usage ORDER BY session", []).unwrap_or([]) { sb.write_string(text_column(r, "v") + "\n") }
+  db.close()
+  sb.to_string()
+}
+
+fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
+  host_shim::set_world(w)
+  let root = uc_tmp_dir("counter-resume")
+  debug_assert(host_native::acquire_shell(root + "/shell"), "acquire_shell")
+  let body = ucq_body()
+  let fresh = fn(name : String) -> String {
+    let dir = root + "/" + name
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    ucq_store(root, dir, body, kept)
+    dir
+  }
+  let whole = fresh("whole")
+  debug_assert(ucq_process(whole, 0, ucq_new_run()), "a pass nothing stops is whole")
+  let want = ucq_totals(whole)
+  debug_assert(want.contains(ucx_key(0) + " " + UCQ_CALLS.to_string() + " "), "every call counted: " + want)
+  let mut at = 1
+  let mut stops = 0
+  let late : Array[String] = []
+  let lost : Array[String] = []
+  while true {
+    let dir = fresh("at-" + at.to_string())
+    let run = ucq_new_run()
+    let said_whole = ucq_process(dir, at, run)
+    let told = run.events.load() >= at
+    // (a push and the close of what it was unpacking may still be asked for, refused at once)
+    if told {
+      stops += 1
+      if run.parts_after.load() != 0 || run.asked_after.load() > 2 {
+        late.push("stopped at " + at.to_string() + ": pieces read after " + run.parts_after.load().to_string() + ", shell asked after " + run.asked_after.load().to_string())
+      }
+      // (the next process stopped too, as it takes up a file part read; then one that is not)
+      let _ = ucq_process(dir, at % 7 + 1, ucq_new_run())
+      debug_assert(ucq_process(dir, 0, ucq_new_run()), "the last pass is whole")
+    }
+    let got = ucq_totals(dir)
+    if got != want { lost.push("stopped at " + at.to_string() + (if said_whole { ", said whole" } else { "" }) + ": " + got) }
+    uc_rm_rf(dir)
+    if !told { break }
+    at += 1
+  }
+  host_native::release_shell()
+  uc_rm_rf(root)
+  debug_assert(stops >= 8, "stopped inside the transcript: " + stops.to_string())
+  debug_assert(
+    late.length() == 0 && lost.length() == 0,
+    "of " + stops.to_string() + " places, calls lost or counted twice at " + lost.length().to_string() + ", read on after the stop at " + late.length().to_string() + "; wanted " + want + "first " + (if lost.length() > 0 { lost[0] } else if late.length() > 0 { late[0] } else { "" }),
+  )
+}
+
+test "usage-counter-resume: a transcript a stop cut short anywhere is counted on by the next process, no call lost or counted twice" (w : World) {
+  ucq_every_place(w, UcqKept::Plain)
+}
+
+test "usage-counter-resume: a put-away transcript a stop cut short anywhere is counted on by the next process, no call lost or counted twice" (w : World) {
+  ucq_every_place(w, UcqKept::Segments)
+}
+
+test "usage-counter-resume: one put away in frames nothing lists too" (w : World) {
+  ucq_every_place(w, UcqKept::Frames)
+}

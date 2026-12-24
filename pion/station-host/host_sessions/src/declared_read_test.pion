@@ -22,7 +22,7 @@ fn declared_read_wait(db : sql_db::Db, owner : TurnOwner, at : Int64) -> Unit {
   debug_assert(!(prop(result, "isError") is Bool(true)), base_codec::json_stringify(result))
   let row = declared_read_row(db)
   debug_assert(text_column(row, "declared") == "waiting" && int_column(row, "wait_seconds") == 900L, "waiting recorded")
-  debug_assert(snapshot_mid_turn_waits(owner.data, at).contains("chat:read"), "mid-turn timer armed")
+  debug_assert(snapshot_mid_turn_waits(owner.data_slot, at).contains("chat:read"), "mid-turn timer armed")
 }
 
 // Feed the actual stream parser. At each read the actor handles the reports from the preceding frame in FIFO order.
@@ -84,14 +84,14 @@ fn declared_read_claude(steer : Bool) -> Unit {
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 4 && steer {
-      cleared = !run.unread && run.pending.is_none() && !run.has_steer_written() && !owner.notices.pending.contains(key) && text_column(declared_read_row(db), "declared") == "" && !snapshot_mid_turn_waits(dir, at).contains(key)
+      cleared = !run.unread && run.pending.is_none() && !run.has_steer_written() && !owner.notices.pending.contains(key) && text_column(declared_read_row(db), "declared") == "" && !snapshot_mid_turn_waits(data_slot_of(dir), at).contains(key)
       declared_read_wait(db, owner, at)
       trace.push("state")
       return Ok(Out(requesting.to_bytes()))
     }
     debug_assert(phase == (if steer { 5 } else { 3 }), "bounded frame sequence")
     let row = declared_read_row(db)
-    kept = !owes_state(row, run.progress_post) && snapshot_mid_turn_waits(dir, at).contains(key)
+    kept = !owes_state(row, run.progress_post) && snapshot_mid_turn_waits(data_slot_of(dir), at).contains(key)
     Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
   }
   let write = fn(line : String) -> Result[Unit, String] { writes.push(line); Ok(()) }
@@ -168,14 +168,14 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
     debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false) && run.unread)
     debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(!run.unread && run.pending.is_some() && stamp() == -1L, "a strong Read can arrive first")
-    debug_assert(!snapshot_mid_turn_waits(dir, 1300L).contains(key) && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
+    debug_assert(!snapshot_mid_turn_waits(data_slot_of(dir), 1300L).contains(key) && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
     declared_read_wait(db, owner, 1350L)
     debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(pt_deliver(db, owner, key, [], [], 1360L).is_ok())
     debug_assert(!(run.input.try_recv() is Ok(Some(_))))
     debug_assert(handle_turn_written(db, owner, key, "t", 1400L) is Ok(true))
     debug_assert(stamp() == 1400L && run.pending.is_none() && !run.unread)
-    debug_assert(snapshot_mid_turn_waits(dir, 1400L).contains(key) && text_column(declared_read_row(db), "declared") == "waiting")
+    debug_assert(snapshot_mid_turn_waits(data_slot_of(dir), 1400L).contains(key) && text_column(declared_read_row(db), "declared") == "waiting")
   } else {
     // The actor queues input while the resumed stream is already reading an older batch of frames.
     let (template, sessions, events) = rdl_make_input(dir, key, "t", "opus", "", "", "", false, host_runtime::CancelToken::new())
@@ -213,7 +213,7 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
       if phase == 2 {
         debug_assert(writes == 1 && stamp() == -1L && run.pending.is_some() && run.has_steer_written() && run.has_unread_in(1L))
         debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false))
-        debug_assert(text_column(declared_read_row(db), "declared") == "waiting" && snapshot_mid_turn_waits(dir, 1400L).contains(key))
+        debug_assert(text_column(declared_read_row(db), "declared") == "waiting" && snapshot_mid_turn_waits(data_slot_of(dir), 1400L).contains(key))
         debug_assert(pt_deliver(db, owner, key, [], [], 1410L).is_ok() && !(run.input.try_recv() is Ok(Some(_))))
         return Ok(Out(batch))
       }
@@ -230,7 +230,7 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   }
   if !reverse {
     let cleared = declared_read_row(db)
-    debug_assert(!run.unread && run.unread_threads.length() == 0 && !snapshot_mid_turn_waits(dir, 1500L).contains(key))
+    debug_assert(!run.unread && run.unread_threads.length() == 0 && !snapshot_mid_turn_waits(data_slot_of(dir), 1500L).contains(key))
     debug_assert(matches_null(sql_db::row_val(cleared, "declared")) && matches_null(sql_db::row_val(cleared, "wait_seconds")))
   }
   let done = base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("finished"))])
@@ -317,7 +317,7 @@ test "declared read: draining and replay keep the original turn's remaining wait
   let _ = slot.joined.send(false)
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=0L)
   debug_assert(handed.get(key) == Some("t"))
-  let waits = snapshot_mid_turn_waits(dir, 2000L)
+  let waits = snapshot_mid_turn_waits(data_slot_of(dir), 2000L)
   debug_assert(waits.contains(key))
   let (left, seconds, seq) = waits[key]
   debug_assert(left == 899200L && seconds == 900L && seq == 1L)
@@ -329,7 +329,7 @@ test "declared read: draining and replay keep the original turn's remaining wait
   restore_mid_turn_waits(db, successor, snapshot, 3000L)
   let _ = handle_turn_read(db, successor, key, "t")
   debug_assert(text_column(declared_read_row(db), "declared") == "waiting")
-  let (remaining, _, _) = snapshot_mid_turn_waits(dir, 3100L)[key]
+  let (remaining, _, _) = snapshot_mid_turn_waits(data_slot_of(dir), 3100L)[key]
   debug_assert(remaining == left - 100L)
   cancel_mid_turn_wait(successor, key)
   engine.close()

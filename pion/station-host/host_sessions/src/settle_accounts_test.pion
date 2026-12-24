@@ -81,6 +81,46 @@ test "settle shared Codex: a refilled mailbox cannot extend the deadline" (w : W
   debug_assert(taken[0] == 4 && box.waiting(), "one batch before checking reports and one final batch")
 }
 
+test "settle: the runners a stop waited its whole time for are said by runtime, and nothing where all were let go" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("settle-late")
+  let db = hr_open_db(dir)
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('a','chat','CHAT/a','claude','cc','/tmp','ta',0,1000,1000),('b','chat','CHAT/b','claude','cc','/tmp','tb',0,1000,1000),('c','chat','CHAT/c','private-name','cc','/tmp','tc',0,1000,1000)").is_ok(), "sessions")
+  let run = fn(let_go : Bool) -> String {
+    let owner = wt_test_owner(dir)
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
+    let box = match made { Ok(m) => m; Err(e) => panic(e) }
+    for key in ["a", "b", "c", "gone"] {
+      let turns : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+      let joined : Channel[Bool] = Channel::new(1)
+      if let_go { let _ = joined.send(true) }
+      owner.warm.set(key, WarmRunner::{
+        id: "r", stamp: "t", signature: "sig", box: match turns { Ok(m) => m; Err(e) => panic(e) },
+        stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(),
+        joined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None,
+      })
+    }
+    let mut said = ""
+    let _ = settle_runner_reports(owner, box, 0L, fn(_ : Request) -> Unit { () }, late=fn(keys : Array[String], hosts : Int) -> Unit {
+      said = said + base_codec::json_stringify(base_codec::json_obj(settle_late_fields(db, keys, hosts)))
+    })
+    said
+  }
+  let said = run(false)
+  debug_assert(said == "{\"runners\":4,\"runtimes\":{\"claude\":2,\"other\":2},\"codexHosts\":0}", said)
+  debug_assert(run(true) == "", "said of runners let go in time")
+}
+
+test "mcp call kind: a log names a call by the station's own tool alone" {
+  let none = base_codec::json_obj([])
+  let of = fn(name : String) -> base_codec::Json { base_codec::json_obj([("name", base_codec::json_str(name))]) }
+  debug_assert(mcp_call_kind("", "chat_read", none) == "chat_read", "own")
+  debug_assert(mcp_call_kind("core", "station_tool", of("search")) == "search", "run through station_tool")
+  debug_assert(mcp_call_kind("", "station_tool", of("private__name")) == "other", "another's, through station_tool")
+  debug_assert(mcp_call_kind("", "private__name", none) == "other", "another server's")
+  debug_assert(mcp_call_kind("x:private", "search", none) == "other", "another server's of the same name")
+}
+
 // A next-turn choice does not move a prompt already written to the old
 // account. Exercise both the worker report and the deadline fallback.
 fn settle_changed_runtime(mode : String) -> Unit {

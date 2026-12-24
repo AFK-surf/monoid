@@ -1490,6 +1490,10 @@ pub fn shared_rows(
       Some((p, t)) => (p, t)
       None => (base_codec::json_num(0.0), base_codec::json_null())
     }
+    // How many wait is said only once its process no longer runs: devices read it for a start that failed and for a
+    // queue, neither while it runs, and each message taken would tell the whole row again. `session` and
+    // `session-pending` say it as it is; whoever runs the process has the row read again as it stops running.
+    let pending_v = if process == "running" { base_codec::json_num(0.0) } else { pending_v }
     let v : Array[(String, base_codec::Json)] = [
       ("key", base_codec::json_str(key)),
       ("runtime", readops_core::field(x, "runtime")),

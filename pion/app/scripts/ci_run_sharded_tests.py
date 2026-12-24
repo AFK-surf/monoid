@@ -197,7 +197,8 @@ def _handle_signal(signum: int, _frame) -> None:
     raise _SignalCancel(signum)
 
 
-TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
+# A test may take the test binary's World: `test "name" (w : World) {`.
+TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"(?:\s*\([^)]*\))?\s*\{', re.M)
 PANIC_PREFIX_RE = re.compile(r"^pion panic at [^\n:]+:\d+:\s*")
 
 

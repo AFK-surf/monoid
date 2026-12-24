@@ -16,6 +16,13 @@ import cargo_mtime
 APPLE_PARTS = ["shell-apple-" + target for target in ("darwin-arm64", "ios-arm64", "ios-sim-arm64")]
 MAC_EXTRA_PARTS = ["shell-apple-station", "mesh-darwin-arm64", "rescue-darwin-arm64"]
 
+# Each family's cache version, raised when its build flags change: a key says its lockfile alone, and one hit whole is never saved again.
+CARGO_CACHE = {"shell": "v4", "mesh": "v4", "rescue": "v5"}
+
+
+def older(prefix):
+    return prefix.replace("-cargo-v4-", "-cargo-v3-") if "-cargo-v4-" in prefix else prefix.replace("-cargo-v5-", "-cargo-v4-")
+
 
 def workflow_job(filename, name):
     text = (Path(__file__).parent / "workflows" / filename).read_text()
@@ -344,7 +351,7 @@ class CargoCacheTest(unittest.TestCase):
         station_key = station_prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
         mesh_prefix = "native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
         mesh_key = mesh_prefix + "${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
-        rescue_prefix = "native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        rescue_prefix = "native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
         rescue_key = rescue_prefix + "${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}"
         for filename, job in [("native-cargo-cache.yml", "warm-mac"), ("pipeline.yml", "natives-mac"),
                               ("main-natives-linux.yml", "publish-mac")]:
@@ -358,7 +365,7 @@ class CargoCacheTest(unittest.TestCase):
                         "restore-keys: |\n            "
                         + prefix
                         + "\n            "
-                        + prefix.replace("-cargo-v4-", "-cargo-v3-")
+                        + older(prefix)
                         + "\n            native-mac-cargo-v1-"
                         + part
                         + "-",
@@ -416,7 +423,7 @@ class CargoCacheTest(unittest.TestCase):
                     "restore-keys: |\n            "
                     + station_prefix
                     + "\n            "
-                    + station_prefix.replace("-cargo-v4-", "-cargo-v3-")
+                    + older(station_prefix)
                     + "\n            native-mac-cargo-v1-shell-apple-station-",
                     body,
                 )
@@ -721,7 +728,7 @@ class CargoMtimeTest(unittest.TestCase):
         for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml"]:
             for line in (workflows / filename).read_text().splitlines():
                 for part, hashed in inputs.items():
-                    head = f"native-{part}-cargo-v4-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    head = f"native-{part}-cargo-{CARGO_CACHE[part]}-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     if "key: " + head not in line:
                         continue
                     seen += 1
@@ -733,21 +740,21 @@ class CargoMtimeTest(unittest.TestCase):
                         self.assertEqual(tail.count("hashFiles("), 1)
         self.assertGreaterEqual(seen, 15)
 
-    def test_target_restores_fall_back_to_the_v3_targets(self):
+    def test_target_restores_fall_back_to_the_older_targets(self):
         # (v4 wraps the same target path in one sorted tar.zst: a v4 restore falls back to main's v3 directory, so the
         # first v4 save after it is a warm build packed as an archive, not a cold one)
         workflows = Path(__file__).parent / "workflows"
         for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml", "pion-station.yml"]:
             lines = (workflows / filename).read_text().splitlines()
             for i, line in enumerate(lines):
-                key = re.search(r"key: native-(shell|mesh|rescue)-cargo-v4-(.+?)-\$\{\{ env\.RUST_TOOLCHAIN \}\}-", line)
+                key = re.search(r"key: native-(shell|mesh|rescue)-cargo-v[45]-(.+?)-\$\{\{ env\.RUST_TOOLCHAIN \}\}-", line)
                 if not key or "restore@" not in "".join(lines[max(0, i - 8):i]):
                     continue
                 with self.subTest(workflow=filename, line=i + 1):
-                    prefix = f"native-{key[1]}-cargo-v4-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    prefix = f"native-{key[1]}-cargo-{CARGO_CACHE[key[1]]}-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     self.assertEqual(lines[i + 1].strip(), "restore-keys: |")
                     self.assertEqual(lines[i + 2].strip(), prefix)
-                    self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v4-", "-cargo-v3-"))
+                    self.assertEqual(lines[i + 3].strip(), older(prefix))
                     if "/target/native/" in lines[i - 1]:
                         self.assertEqual(lines[i + 4].strip(), "native-mac-cargo-v1-" + lines[i - 1].split("/native/")[1] + "-")
             self.assertNotRegex("\n".join(l for l in lines if "key: " in l), r"key: native-(shell|mesh|rescue)-cargo-v[23]-")

@@ -699,6 +699,8 @@ rl.on("line", async (line) => {
   log("stdin=" + line);
   try {
     const msg = JSON.parse(line);
+    // (asked before a steered message to move what it waits on to the background: no message)
+    if (msg?.type === "control_request") return;
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
