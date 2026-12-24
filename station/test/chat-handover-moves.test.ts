@@ -1421,3 +1421,34 @@ test("isSessionLiveHere treats committed moves as ended across restart, keeps fa
   assert.equal(a.rig.store.isSessionLiveHere(key), true, "returned chat is live on A again");
   assert.equal(b.rig.store.isSessionLiveHere(key), false, "B now marks moved-back chat ended");
 });
+
+test("handed_over.vault_owners preserves moved chat vault needs after source vault_grants are revoked and clears on return", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  a.rig.store.db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, id))");
+  a.rig.store.db.prepare("INSERT INTO vault_grants(ws, id, session, body) VALUES(?, ?, ?, ?)").run(
+    WS,
+    "vg-move-1",
+    key,
+    JSON.stringify({ id: "vg-move-1", ws: WS, session: key, request: { owner: "alice@example.com", kind: "plain" } }),
+  );
+  // Commit move A -> B: goneTo snapshots vault_owners inside the commit transaction.
+  const moved = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(moved.failed, null);
+  // Revoke source vault_grants (simulating post-move cleanup & source restart).
+  a.rig.store.db.prepare("DELETE FROM vault_grants WHERE session = ?").run(key);
+  const row = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(row?.vault_owners, JSON.stringify(["alice@example.com"]), "handed_over.vault_owners recorded before grant revocation");
+  // Idempotent replay of goneTo after grant deletion preserves vault_owners.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  const rowReplay = a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key) as { vault_owners: string | null } | undefined;
+  assert.equal(rowReplay?.vault_owners, JSON.stringify(["alice@example.com"]), "goneTo replay preserves vault_owners");
+  // Returning the chat removes its handed_over row and clears saved vault_owners.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(key), undefined, "handed_over cleared on return");
+});

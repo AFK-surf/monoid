@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_http"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
@@ -90,9 +91,14 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(None) => ()
     }
     let ws_col = sql_db::row_val(srow, "ws")
+    let vault_owners = match station_store::session_vault_owners_json(t, key) {
+      Ok(Some(v)) => base_codec::json_str(v)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e.message)
+    }
     match t.run(
-      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",
-      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms)],
+      "INSERT INTO handed_over(session, station, ws, thread, there, at, vault_owners) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6, vault_owners=COALESCE(?7, handed_over.vault_owners)",
+      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms), vault_owners],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)

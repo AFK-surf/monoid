@@ -134,6 +134,14 @@ fn restore_plain_row(
         }
       }
     }
+    if archived {
+      let req_for_owner = base_codec::json_get(stored, "request").unwrap_or(base_codec::json_null())
+      let sess_for_owner = field(req_for_owner, "session")
+      let owner_for_backfill = field(req_for_owner, "owner")
+      if sess_for_owner != "" && owner_for_backfill != "" {
+        station_store::backfill_handed_over_vault_owner(tx, sess_for_owner, owner_for_backfill)?
+      }
+    }
     let removed = if !checked {
       tx.run("DELETE FROM vault_grants WHERE ws=? AND id=? AND body=?", [text(ws), text(id), text(cur_body)])?
     } else {

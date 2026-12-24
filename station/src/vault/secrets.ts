@@ -785,6 +785,24 @@ export class Secrets {
           return true;
         }
       }
+      if (ended(request.session) && typeof request.owner === "string" && request.owner !== "") {
+        try {
+          const ho = this.#d.db.prepare("SELECT vault_owners FROM handed_over WHERE session = ?").get(request.session) as { vault_owners: string | null } | undefined;
+          if (ho !== undefined) {
+            let owners: string[] = [];
+            if (typeof ho.vault_owners === "string" && ho.vault_owners !== "") {
+              try {
+                const parsed = JSON.parse(ho.vault_owners);
+                if (Array.isArray(parsed)) owners = parsed.filter((x): x is string => typeof x === "string" && x !== "");
+              } catch {}
+            }
+            if (!owners.includes(request.owner)) {
+              owners.push(request.owner);
+              this.#d.db.prepare("UPDATE handed_over SET vault_owners = ? WHERE session = ?").run(JSON.stringify(owners), request.session);
+            }
+          }
+        } catch {}
+      }
       let removed: number | bigint;
       if (checked === undefined) {
         this.#restoreRemove ??= this.#d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?");
