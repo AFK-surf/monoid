@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { promisify } from "node:util";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -226,6 +226,43 @@ exit 1
     "orig-mar",
     "signing failure fallback must restore original mar binary",
   );
+});
+
+test("station-bundle.sh holds what the Helpers have alike once, in the tar too, unless they are signed later", { skip: process.platform === "win32" }, (t) => {
+  const { root, file, fakeStationPionUnix } = makeBundleSandbox(t);
+  const helpers = ["monoid Helper.app", "still.fail Helper.app"] as const;
+  for (const app of helpers) {
+    file(`natives/${app}/Contents/MacOS/agent-desktop`, "tool".repeat(5000));
+    file(`natives/${app}/Contents/Info.plist`, app);
+  }
+  const bundled = (name: string, env: NodeJS.ProcessEnv) => {
+    const out = join(root, name);
+    execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), out, "darwin-arm64"], {
+      env: {
+        ...process.env, BUNDLE_TEST_ROOT: root, STILLFAIL_STATION_BUILT: "1", STILLFAIL_STATION_PION: fakeStationPionUnix,
+        STILLFAIL_SIGN_STATION: "", STILLFAIL_SIGN_RECORD: "", PATH: `${join(root, "mock-bin")}:${process.env.PATH ?? ""}`, ...env,
+      },
+    });
+    const same = (dir: string, path: string) => {
+      const [a, b] = helpers.map((app) => join(dir, "stillfail/station", app, "Contents", path)) as [string, string];
+      return { one: statSync(a).ino === statSync(b).ino, a: readFileSync(a, "utf8"), b: readFileSync(b, "utf8") };
+    };
+    return { out, same };
+  };
+  const { out, same } = bundled("out-shared", {});
+  const tar = join(root, "station.tar");
+  const unpacked = join(root, "unpacked");
+  mkdirSync(unpacked);
+  execFileSync("tar", ["-cf", tar, "-C", out, "stillfail"]);
+  execFileSync("tar", ["-xf", tar, "-C", unpacked]);
+  for (const dir of [out, unpacked]) {
+    assert.deepEqual(same(dir, "MacOS/agent-desktop"), { one: true, a: "tool".repeat(5000), b: "tool".repeat(5000) });
+    assert.deepEqual(same(dir, "Info.plist"), { one: false, a: helpers[0], b: helpers[1] });
+  }
+  assert.equal(readFileSync(tar, "latin1").split("tool".repeat(5000)).length, 2, "the tar holds it once");
+  file(".github/sign-station.sh", "#!/bin/sh\n");
+  const later = bundled("out-later", { STILLFAIL_SIGN_STATION: "1", STILLFAIL_SIGN_RECORD: join(root, "pairs") });
+  assert.equal(later.same(later.out, "MacOS/agent-desktop").one, false);
 });
 
 // What a change is held to: the parts' keys at the commit it branched from main (`git merge-base origin/main HEAD`),
