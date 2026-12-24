@@ -235,11 +235,11 @@ test "async player enforces single-in-flight, drops stale generations, and propa
   let mut disposes = 0
   ctx.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(_, _) => starts = starts + 1
+      .Start(_, _, _) => starts = starts + 1
       .Render(gen, _, _, _, _, _) => {
         renders = renders + 1
         let px = Bytes::new(16)
-        emit(.Frame(gen, 2, 2, px))
+        emit(.Pixels(gen, 2, 2, px))
       }
       .Dispose(_) => disposes = disposes + 1
     }
@@ -263,7 +263,7 @@ test "async player enforces single-in-flight, drops stale generations, and propa
   worker_u.close()
   ctx_u.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(gen, _) => emit(.Unavailable(gen))
+      .Start(gen, _, _) => emit(.Unavailable(gen))
       _ => ()
     }
   })
@@ -447,14 +447,14 @@ test "async player poll drains Ready without queueing a redundant Render and cle
   recap_check(sfnoel::recap_has_3d_poll(h1), "create(h1) must register production poll slot")
   // Cold frame 0: step dispatches Render #1; completing delivers Ready without queueing frame 1.
   recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "cold frame 0 pending")
-  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  ctx.emit(.Pixels(h1, 2, 2, Bytes::new(16)))
   recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Ready(2, 2, _), "cold frame 0 Ready")
   // Steady-state playing: step dispatches Render #2; returning Ready pipelines Render #3.
   recap_check(step_fn(h1, 64, 40, 1.0, 0.02, f0) is .Pending, "frame 1 pending")
-  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  ctx.emit(.Pixels(h1, 2, 2, Bytes::new(16)))
   recap_check(step_fn(h1, 64, 40, 1.0, 0.04, f0) is .Ready(2, 2, _), "frame 1 Ready")
   // Non-dispatching poll drains frame 2 Ready with ZERO additional Render commands.
-  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  ctx.emit(.Pixels(h1, 2, 2, Bytes::new(16)))
   match poll_fn(h1) {
     .Ready(bw, bh, px) => recap_check(bw == 2 && bh == 2 && px.length() == 16, "poll delivered frame 2")
     _ => panic("expected poll to return Ready for frame 2")
@@ -478,7 +478,7 @@ test "async player poll drains Ready without queueing a redundant Render and cle
   let mut disposes = 0
   ctx.run_loop(fn(cmd, _) {
     match cmd {
-      .Start(_, _) => starts = starts + 1
+      .Start(_, _, _) => starts = starts + 1
       .Render(gen, _, _, _, _, _) =>
       if gen == 1 {
         gen1_renders = gen1_renders + 1

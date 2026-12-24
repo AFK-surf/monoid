@@ -132,6 +132,8 @@ let caption_last : Double = oe_ + 8.52
 ///| The 2026 Christmas recap scene (`Ju`'s closure): build once, then `draw` frames.
 pub struct RecapScene {
   renderer : threep::WebGLRenderer
+  ///| Where the scene is recorded, its frames drawn elsewhere (`record`); `None` for one with a device of its own.
+  recorder : Option[RecapRecorder]
   scene : threep::Object3D
   camera : threep::Object3D
   u : Map[String, threep::Uniform]
@@ -224,7 +226,7 @@ fn b64_decode(s : String) -> Bytes {
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
   let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
   // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
-  match recap_scene_whole(n, width, height, dpr, dark) {
+  match recap_scene_whole(n, None, width, height, dpr, dark) {
     Ok(scene) => Ok(scene)
     Err(e) => {
       n.dispose()
@@ -233,8 +235,22 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
   }
 }
 
-fn recap_scene_whole(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
-  let build = RecapBuild::new(n, dark)
+///| The same scene with no device: each `draw` adds its commands to `recorder`, and the drawing buffer is
+///| `recap_screen_target`, of the size `drawing_buffer_size` says.
+pub fn RecapScene::record(recorder : RecapRecorder, width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
+  let n = threep::WebGLRenderer::new_with_backend(recorder.backend(), width.max(1), height.max(1))
+  recap_scene_whole(n, Some(recorder), width, height, dpr, dark)
+}
+
+fn recap_scene_whole(
+  n : threep::WebGLRenderer,
+  recorder : Option[RecapRecorder],
+  width : Int,
+  height : Int,
+  dpr : Double,
+  dark : Bool,
+) -> Result[RecapScene, String] {
+  let build = RecapBuild::new(n, dark, recorder~)
   let mut made : Option[RecapScene] = None
   while made is None {
     made = build.step()?
@@ -253,6 +269,7 @@ fn recap_scene_whole(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
 ///| the renderer is its caller's to dispose.
 struct RecapBuild {
   renderer : threep::WebGLRenderer
+  recorder : Option[RecapRecorder]
   scene : threep::Object3D
   camera : threep::Object3D
   u : Map[String, threep::Uniform]
@@ -269,7 +286,7 @@ struct RecapBuild {
   mut at : Int
 }
 
-fn RecapBuild::new(n : threep::WebGLRenderer, dark : Bool) -> RecapBuild {
+fn RecapBuild::new(n : threep::WebGLRenderer, dark : Bool, recorder~ : Option[RecapRecorder] = None) -> RecapBuild {
   n.set_clear_color(threep::Color::black(), alpha=0.5)
   let s = threep::Scene::new()
   let c = threep::Group::new()
@@ -278,6 +295,7 @@ fn RecapBuild::new(n : threep::WebGLRenderer, dark : Bool) -> RecapBuild {
   s.add(h)
   RecapBuild::{
     renderer: n,
+    recorder,
     scene: s,
     camera: threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0),
     u: shared_uniforms(),
@@ -374,6 +392,7 @@ fn RecapBuild::finish(
   let ll = snow(pp, a, ss.r.texture)
   Ok(RecapScene::{
     renderer: self.renderer,
+    recorder: self.recorder,
     scene: s,
     camera: self.camera,
     u: a,
@@ -458,6 +477,12 @@ pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1
   // (the size is the scene's only once the renderer took it: a refused one is asked again)
   self.renderer.set_pixel_ratio(ratio)?
   self.renderer.set_size(w, h)?
+  if self.recorder is Some(_) {
+    // (let go of for a moment, so the renderer says the size its own drawing buffer would have)
+    self.renderer.set_external_target(None)
+    let (sw, sh) = self.renderer.drawing_buffer_size()
+    self.renderer.set_external_target(Some((threep::RenderTargetId::{ id: recap_screen_target }, sw, sh)), has_depth=false)
+  }
   self.width = w
   self.height = h
   self.ratio = ratio

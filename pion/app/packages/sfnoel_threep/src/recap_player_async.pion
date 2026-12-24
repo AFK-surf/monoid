@@ -1,7 +1,7 @@
 // Asynchronous single-background-thread 3D recap player on ThreeP.
 //
 // Invariant: `RecapScene` (and its `!Send` GPU context / shaders / render targets) is created,
-// resized, compiled, drawn, read back, and disposed strictly as a local variable inside
+// resized, compiled, drawn, recorded or read back, and disposed strictly as a local variable inside
 // `recap_worker_run()` on one dedicated background OS thread. Only `Send` value messages
 // (`RecapWorkerCmd` / `RecapWorkerEv`) cross the thread boundary via `ui::Worker::pair()`, and
 // `EventQueue::emit` wakes the UI render loop via `hostapi::wake_now()`.
@@ -11,16 +11,41 @@ import "ui"
 
 ///| Commands sent from the UI render thread to the background GPU worker (`Send`).
 pub enum RecapWorkerCmd {
-  Start(Int, Bool)
+  ///| (generation, dark, the 3D backend of the UI's own device: `""` where it draws no 3D pass)
+  Start(Int, Bool, String)
   Render(Int, Int, Int, Double, Double, sfnoel::Recap3dFrame)
   Dispose(Int)
 }
 
 ///| Events emitted from the background GPU worker back to the UI render thread (`Send`).
 pub enum RecapWorkerEv {
-  Frame(Int, Int, Int, Bytes)
+  ///| (generation, width, height, commands): the frame for the UI's device to draw into a target of that size. Every
+  ///| frame of the generation shown is run, in order: what a scene uploads once is in one of them alone.
+  Frame(Int, Int, Int, ImmArray[RecapGpuCmd])
+  ///| (generation, width, height, top-down premultiplied RGBA8): the frame drawn by the worker's own device.
+  Pixels(Int, Int, Int, Bytes)
   Unavailable(Int)
   Failed(Int)
+}
+
+///| How a generation's frames reach the screen, chosen once as it starts.
+enum RecapRoute {
+  ///| Recorded for the UI's device, whose backend this is.
+  Record(String)
+  ///| Drawn by a device of the worker's own and read back.
+  Readback
+}
+
+///| `Record` on the backends whose 3D passes the UI's device runs. A recorded generation that fails says `Failed`: it
+///| never turns to reading back, which would hide it.
+///|
+///| `Readback`, `RecapWorkerEv::Pixels` and the choice itself go once the pinned invar draws 3D passes on GLES 3 too
+///| (AFK-surf/invar#2583) and every pipeline of the recap is known to compile on Android and Linux.
+fn recap_route(backend : String) -> RecapRoute {
+  match backend {
+    "metal" | "d3d11" | "webgl2" => .Record(backend)
+    _ => .Readback
+  }
 }
 
 let recap_worker_ctx_slot : Mutex[Option[ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]]] = Mutex::new(None)
@@ -33,7 +58,7 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
   let mut size = SizeTaken::new()
   ctx.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(gen, dark) => {
+      .Start(gen, dark, backend) => {
         match scene {
           Some(prev) => {
             prev.dispose()
@@ -44,14 +69,25 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
         }
         unavailable_gen = 0
         size = SizeTaken::new()
-        match RecapScene::new(16, 16, dark~) {
-          Ok(s) => {
-            scene = Some(s)
-            scene_gen = gen
+        match recap_route(backend) {
+          Record(name) =>
+          match RecapScene::record(RecapRecorder::new(name), 16, 16, dark~) {
+            Ok(s) => {
+              scene = Some(s)
+              scene_gen = gen
+            }
+            Err(_) => emit(.Failed(gen))
           }
-          Err(_) => {
-            unavailable_gen = gen
-            emit(.Unavailable(gen))
+          Readback =>
+          match RecapScene::new(16, 16, dark~) {
+            Ok(s) => {
+              scene = Some(s)
+              scene_gen = gen
+            }
+            Err(_) => {
+              unavailable_gen = gen
+              emit(.Unavailable(gen))
+            }
           }
         }
       }
@@ -73,15 +109,25 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
               return
             }
             match s.draw(t, frame_options(t, f)) {
-              Ok(_) =>
-              match s.read_rgba() {
-                Ok(px) => {
-                  let (bw, bh) = s.drawing_buffer_size()
-                  emit(.Frame(gen, bw, bh, px))
+              Ok(_) => {
+                let (bw, bh) = s.drawing_buffer_size()
+                match s.recorder {
+                  Some(r) => emit(.Frame(gen, bw, bh, r.take()))
+                  None =>
+                  match s.read_rgba() {
+                    Ok(px) => emit(.Pixels(gen, bw, bh, px))
+                    Err(_) => emit(.Failed(gen))
+                  }
                 }
-                Err(_) => emit(.Failed(gen))
               }
-              Err(_) => emit(.Failed(gen))
+              Err(_) => {
+                // (what the frame made goes with the next one: the renderer never asks for it again)
+                match s.recorder {
+                  Some(r) => r.drop_drawing()
+                  None => ()
+                }
+                emit(.Failed(gen))
+              }
             }
           }
           None => emit(.Failed(gen))
@@ -94,6 +140,7 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
         if gen == scene_gen {
           match scene {
             Some(s) => {
+              // (a recorded scene's last commands go nowhere: who runs a generation's commands lets go of all it made)
               s.dispose()
               scene = None
               scene_gen = 0
@@ -160,7 +207,7 @@ fn AsyncRecapState::drain_events(
 ) -> Unit {
   for pair in worker.take_events() {
     match pair.1 {
-      .Frame(ev_gen, bw, bh, px) => {
+      .Pixels(ev_gen, bw, bh, px) => {
         if ev_gen == self.active_gen {
           self.in_flight = false
           self.ready_frame = Some((bw, bh, px))
@@ -172,7 +219,8 @@ fn AsyncRecapState::drain_events(
           self.unavailable = true
         }
       }
-      .Failed(ev_gen) => {
+      // (none is asked for: `create` names no backend, as nothing here runs commands yet)
+      .Frame(ev_gen, _, _, _) | .Failed(ev_gen) => {
         if ev_gen == self.active_gen {
           self.in_flight = false
           self.failed = true
@@ -294,7 +342,7 @@ fn recap_threep_async_player_from_state(
             state.unavailable = false
             state.failed = false
             state.first_frame_delivered = false
-            if !worker.send(.Start(gen, dark)) {
+            if !worker.send(.Start(gen, dark, "")) {
               return 0
             }
             sfnoel::recap_register_3d_poll(

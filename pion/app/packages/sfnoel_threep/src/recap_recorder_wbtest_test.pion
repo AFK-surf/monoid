@@ -1,0 +1,610 @@
+// Tests of the recorded recap: a frame's commands are `Send`, name only objects made before them, carry what never
+// changes once, and drawn by a device give the pixels the scene's own device draws. Those that need a GPU stop where
+// the machine has none; the others hold on every machine.
+
+import "gpu"
+import "sfnoel"
+import "threep"
+import "ui"
+
+///| What a stream of commands leaves alive, checked as whoever runs it would: every id is made once, and used only
+///| while it lives.
+struct RecapLedger {
+  buffers : Map[Int64, Int]
+  textures : Map[Int64, Bool]
+  samplers : Map[Int64, Bool]
+  targets : Map[Int64, Bool]
+  pipelines : Map[Int64, Bool]
+  seen : Map[Int64, Bool]
+  mut passes : Int
+  mut screen_passes : Int
+}
+
+fn RecapLedger::new() -> RecapLedger {
+  RecapLedger::{
+    buffers: Map::new(),
+    textures: Map::new(),
+    samplers: Map::new(),
+    targets: Map::new(),
+    pipelines: Map::new(),
+    seen: Map::new(),
+    passes: 0,
+    screen_passes: 0,
+  }
+}
+
+fn RecapLedger::made(self : RecapLedger, id : Int64) -> Unit {
+  recap_check(id != recap_screen_target, "no command makes the screen target")
+  recap_check(!self.seen.contains(id), "an id is made once")
+  self.seen.set(id, true)
+}
+
+fn RecapLedger::live(self : RecapLedger) -> Int {
+  self.buffers.length() + self.textures.length() + self.samplers.length() + self.targets.length() + self.pipelines.length()
+}
+
+fn RecapLedger::run(self : RecapLedger, cmds : ImmArray[RecapGpuCmd]) -> Unit {
+  for c in cmds {
+    match c {
+      .CreateBuffer(id, _, data) => {
+        self.made(id)
+        self.buffers.set(id, data.length())
+      }
+      .UpdateBuffer(id, at, data) =>
+      match self.buffers.get(id) {
+        Some(len) => recap_check(at >= 0 && at + data.length() <= len, "an update stays inside its buffer")
+        None => panic("an update of a dead buffer")
+      }
+      .DestroyBuffer(id) => {
+        recap_check(self.buffers.contains(id), "a buffer is let go of once")
+        self.buffers.remove(id)
+      }
+      .CreateTexture(id, _, _, _, _, _) => {
+        self.made(id)
+        self.textures.set(id, true)
+      }
+      .DestroyTexture(id) => {
+        recap_check(self.textures.contains(id), "a texture is let go of once")
+        self.textures.remove(id)
+      }
+      .GenerateMipmaps(id) => recap_check(self.textures.contains(id), "mipmaps of a live texture")
+      .CreateSampler(id, _) => {
+        self.made(id)
+        self.samplers.set(id, true)
+      }
+      .DestroySampler(id) => {
+        recap_check(self.samplers.contains(id), "a sampler is let go of once")
+        self.samplers.remove(id)
+      }
+      .CreateTarget(id, _) => {
+        self.made(id)
+        self.targets.set(id, true)
+      }
+      .TargetTexture(id, target, _) => {
+        recap_check(self.targets.contains(target), "an attachment of a live target")
+        self.made(id)
+        self.textures.set(id, true)
+      }
+      .DestroyTarget(id) => {
+        recap_check(self.targets.contains(id), "a target is let go of once")
+        self.targets.remove(id)
+      }
+      .CreatePipeline(id, _) => {
+        self.made(id)
+        self.pipelines.set(id, true)
+      }
+      .DestroyPipeline(id) => {
+        recap_check(self.pipelines.contains(id), "a pipeline is let go of once")
+        self.pipelines.remove(id)
+      }
+      .Pass(target, _, draws) => {
+        self.passes = self.passes + 1
+        if target == recap_screen_target {
+          self.screen_passes = self.screen_passes + 1
+        } else {
+          recap_check(self.targets.contains(target), "a pass on a live target")
+        }
+        for d in draws {
+          recap_check(self.pipelines.contains(d.pipeline), "a draw with a live pipeline")
+          for b in d.vertex_buffers {
+            recap_check(self.buffers.contains(b), "a draw with live vertex buffers")
+          }
+          match d.index_buffer {
+            Some(b) => recap_check(self.buffers.contains(b), "a draw with a live index buffer")
+            None => ()
+          }
+          for u in d.uniforms {
+            recap_check(self.buffers.contains(u.1), "a draw with live uniforms")
+          }
+          for t in d.textures {
+            recap_check(self.textures.contains(t.2) && self.samplers.contains(t.3), "a draw with live textures")
+          }
+        }
+      }
+    }
+  }
+}
+
+fn film_at(t : Double) -> RecapDrawOptions {
+  RecapDrawOptions::{ ..RecapDrawOptions::at(t), embedded: true, web: true }
+}
+
+fn drawn(s : RecapScene, t : Double) -> Unit {
+  match s.draw(t, film_at(t)) {
+    Ok(_) => ()
+    Err(e) => panic("draw at \{t}: " + e)
+  }
+}
+
+fn recorded_scene(rec : RecapRecorder, w : Int, h : Int, dpr : Double) -> RecapScene {
+  match RecapScene::record(rec, w, h, dpr~, dark=true) {
+    Ok(s) => s
+    Err(e) => panic("record: " + e)
+  }
+}
+
+fn resized(s : RecapScene, w : Int, h : Int, dpr : Double) -> Unit {
+  match s.resize(w, h, dpr~) {
+    Ok(_) => ()
+    Err(e) => panic("resize: " + e)
+  }
+}
+
+///| The device and target the commands are run on, as the render thread will on its own.
+struct RecapDeviceRun {
+  back : threep::GpuBackend
+  ids : Map[Int64, Int64]
+}
+
+fn done[T](r : Result[T, gpu::GpuError], what : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("\{what}: " + e.message())
+  }
+}
+
+fn RecapDeviceRun::at(self : RecapDeviceRun, id : Int64) -> Int64 {
+  match self.ids.get(id) {
+    Some(v) => v
+    None => panic("no object \{id}")
+  }
+}
+
+fn device_stream(s : RecapVertexStream) -> gpu::VertexStream {
+  gpu::VertexStream::{ stride: s.stride, step_mode: s.step_mode, attrs: s.attrs.to_array() }
+}
+
+fn device_pipeline(p : RecapPipeline) -> (gpu::PipelineDesc, gpu::PipelineOptions) {
+  let streams : Array[gpu::VertexStream] = []
+  for s in p.vertex_streams {
+    streams.push(device_stream(s))
+  }
+  let (factor, units) = p.polygon_offset.unwrap_or((0.0, 0.0))
+  (
+    gpu::PipelineDesc::{
+      glsl_vertex: p.glsl_vertex,
+      glsl_fragment: p.glsl_fragment,
+      msl_source: p.msl_source,
+      msl_vertex_entry: p.msl_vertex_entry,
+      msl_fragment_entry: p.msl_fragment_entry,
+      uniform_blocks: p.uniform_blocks.to_array(),
+      texture_bindings: p.texture_bindings.to_array(),
+      vertex_layout: gpu::VertexBufferLayout::{ stride: p.vertex_layout.stride, attrs: p.vertex_layout.attrs.to_array() },
+      color_format: p.color_format,
+      has_depth: p.has_depth,
+      sample_count: p.sample_count,
+      topology: p.topology,
+      cull_mode: p.cull_mode,
+      front_face: p.front_face,
+      depth_state: p.depth_state,
+      blend_state: p.blend_state,
+    },
+    gpu::PipelineOptions::{
+      polygon_offset_enabled: p.polygon_offset is Some(_),
+      polygon_offset_factor: factor,
+      polygon_offset_units: units,
+      vertex_streams: streams,
+      hlsl: p.hlsl,
+    },
+  )
+}
+
+fn RecapDeviceRun::draw_of(self : RecapDeviceRun, d : RecapDraw) -> threep::BackendInstancedDraw {
+  let extra : Array[threep::BufferId] = []
+  for i, b in d.vertex_buffers {
+    if i > 0 {
+      extra.push(threep::BufferId::{ id: self.at(b) })
+    }
+  }
+  let uniforms : Array[(Int, threep::BufferId)] = []
+  for u in d.uniforms {
+    uniforms.push((u.0, threep::BufferId::{ id: self.at(u.1) }))
+  }
+  let textures : Array[(Int, Int, threep::TextureId, threep::SamplerId)] = []
+  for t in d.textures {
+    textures.push((t.0, t.1, threep::TextureId::{ id: self.at(t.2) }, threep::SamplerId::{ id: self.at(t.3) }))
+  }
+  threep::BackendInstancedDraw::{
+    call: threep::BackendDrawCall::{
+      pipeline: threep::PipelineId::{ id: self.at(d.pipeline) },
+      vertex_buffer: threep::BufferId::{ id: self.at(d.vertex_buffers[0]) },
+      index_buffer: match d.index_buffer {
+        Some(b) => Some(threep::BufferId::{ id: self.at(b) })
+        None => None
+      },
+      index_is_u32: d.index_is_u32,
+      count: d.count,
+      first: d.first,
+      uniforms,
+      textures,
+      scissor: d.scissor,
+    },
+    extra_vertex_buffers: extra,
+    instance_count: d.instance_count,
+  }
+}
+
+fn RecapDeviceRun::run(self : RecapDeviceRun, cmds : ImmArray[RecapGpuCmd]) -> Unit {
+  let b = self.back
+  for c in cmds {
+    match c {
+      .CreateBuffer(id, usage, data) => self.ids.set(id, done((b.create_buffer)(usage, data.to_bytes()), "create_buffer").id)
+      .UpdateBuffer(id, at, data) => done((b.update_buffer)(threep::BufferId::{ id: self.at(id) }, at, data.to_bytes()), "update_buffer")
+      .DestroyBuffer(id) => (b.destroy_buffer)(threep::BufferId::{ id: self.at(id) })
+      .CreateTexture(id, w, h, format, mipmaps, data) =>
+      self.ids.set(id, done((b.create_texture_2d)(w, h, format, mipmaps, data.to_bytes()), "create_texture_2d").id)
+      .DestroyTexture(id) => (b.destroy_texture_2d)(threep::TextureId::{ id: self.at(id) })
+      .GenerateMipmaps(id) => done((b.generate_mipmaps)(threep::TextureId::{ id: self.at(id) }), "generate_mipmaps")
+      .CreateSampler(id, d) => self.ids.set(id, done((b.create_sampler)(d), "create_sampler").id)
+      .DestroySampler(id) => (b.destroy_sampler)(threep::SamplerId::{ id: self.at(id) })
+      .CreateTarget(id, d) => self.ids.set(id, done((b.create_render_target_ex)(d), "create_render_target_ex").id)
+      .TargetTexture(id, target, depth) => {
+        let rt = threep::RenderTargetId::{ id: self.at(target) }
+        let tex = if depth { (b.render_target_depth_texture)(rt) } else { (b.render_target_texture)(rt) }
+        self.ids.set(id, done(tex, "target texture").id)
+      }
+      .DestroyTarget(id) => (b.destroy_render_target)(threep::RenderTargetId::{ id: self.at(id) })
+      .CreatePipeline(id, p) => {
+        let (desc, options) = device_pipeline(p)
+        self.ids.set(id, done((b.create_pipelines_with)([(desc, options)]), "create_pipelines_with")[0].id)
+      }
+      .DestroyPipeline(id) => (b.destroy_pipeline)(threep::PipelineId::{ id: self.at(id) })
+      .Pass(target, desc, draws) => {
+        let out : Array[threep::BackendInstancedDraw] = []
+        for d in draws {
+          out.push(self.draw_of(d))
+        }
+        done((b.render_pass_instanced)(threep::RenderTargetId::{ id: self.at(target) }, desc, out), "render_pass_instanced")
+      }
+    }
+  }
+}
+
+///| Another screen target, of `w` x `h`: color alone, one sample, as `ui::ShaderTarget` is.
+fn RecapDeviceRun::screen(self : RecapDeviceRun, w : Int, h : Int) -> Unit {
+  match self.ids.get(recap_screen_target) {
+    Some(old) => (self.back.destroy_render_target)(threep::RenderTargetId::{ id: old })
+    None => ()
+  }
+  let desc = gpu::RenderTargetDesc::{ width: w, height: h, color_format: Some(.Rgba8Unorm), depth_format: None, sample_count: 1, mipmaps: false }
+  self.ids.set(recap_screen_target, done((self.back.create_render_target_ex)(desc), "screen target").id)
+}
+
+test "a frame of commands crosses threads" {
+  // (a channel of the concrete type: `ui::Worker` is generic, so it would take a type that is not `Send`)
+  let ch : Channel[ImmArray[RecapGpuCmd]] = Channel::new(1)
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  recap_check((back.create_buffer)(.Vertex, Bytes::new(16)) is Ok(_), "a buffer")
+  ch.send(rec.take())
+}
+
+test "commands name what was made before them, and nothing outlives the scene" {
+  let rec = RecapRecorder::new("metal")
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  let led = RecapLedger::new()
+  for t in [0.0, 6.0, 20.0, 30.5, 36.0] {
+    drawn(s, t)
+    led.run(rec.take())
+    recap_check(led.live() == rec.live_count(), "what lives here lives there")
+  }
+  // (a density without 4x and one with it: the post's targets, their attachments' names and the pipelines change)
+  for size in [(80, 50, 2.0), (64, 40, 1.0), (64, 40, 1.0)] {
+    let (w, h, dpr) = size
+    resized(s, w, h, dpr)
+    drawn(s, 31.0)
+    led.run(rec.take())
+  }
+  recap_check(led.screen_passes == 16, "the composite and the snow on the screen each frame, got \{led.screen_passes}")
+  s.dispose()
+  led.run(rec.take())
+  recap_check(led.live() == 0 && rec.live_count() == 0, "\{led.live()} objects left")
+}
+
+test "what never changes is uploaded by the first frame alone" {
+  let rec = RecapRecorder::new("metal")
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  drawn(s, 30.0)
+  let first = rec.take()
+  let mut pipelines = 0
+  let mut indexed = 0
+  for c in first {
+    match c {
+      .CreatePipeline(_, _) => pipelines = pipelines + 1
+      .CreateBuffer(_, Index16, _) | .CreateBuffer(_, Index32, _) => indexed = indexed + 1
+      _ => ()
+    }
+  }
+  recap_check(pipelines > 0 && indexed > 0, "the first frame makes the pipelines and the geometry")
+  for k in 1..=4 {
+    drawn(s, 30.0 + k.to_double() / 60.0)
+    // The scarf's cloth and its eight tassels move in every frame, and threep makes the whole
+    // of a moved geometry again: its vertices, its index and its wireframe index. Nothing else
+    // may bring an index.
+    let mut moved = 0
+    for c in rec.take() {
+      match c {
+        .CreatePipeline(_, _) => panic("a pipeline made again")
+        .CreateTexture(_, _, _, _, _, _) => panic("a texture uploaded again")
+        .CreateTarget(_, _) => panic("a target made again")
+        .CreateSampler(_, _) => panic("a sampler made again")
+        .CreateBuffer(_, Index16, _) | .CreateBuffer(_, Index32, _) => moved = moved + 1
+        _ => ()
+      }
+    }
+    recap_check(moved == 18, "only the scarf's nine geometries are uploaded again, not \{moved} indexes")
+  }
+  s.dispose()
+}
+
+test "a recorded frame, run by a device, is the frame the scene's own device draws" {
+  let dev = match gpu::Device::new_headless() {
+    Ok(d) => d
+    Err(_) => return // (no GPU here)
+  }
+  let run = RecapDeviceRun::{ back: threep::GpuBackend::from_device(dev), ids: Map::new() }
+  let own = match RecapScene::new(64, 40, dark=true) {
+    Ok(s) => s
+    Err(e) => panic("own device: " + e)
+  }
+  let rec = RecapRecorder::new((run.back.backend_name)())
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  for shot in [(64, 40, 1.0, 0.0), (64, 40, 1.0, 30.5), (90, 61, 1.5, 30.6), (75, 50, 2.0, 36.0), (64, 40, 1.0, 12.0)] {
+    let (w, h, dpr, t) = shot
+    resized(own, w, h, dpr)
+    resized(s, w, h, dpr)
+    recap_check(own.drawing_buffer_size() == s.drawing_buffer_size(), "one size of the drawing buffer")
+    drawn(own, t)
+    drawn(s, t)
+    let (bw, bh) = s.drawing_buffer_size()
+    run.screen(bw, bh)
+    run.run(rec.take())
+    let mine = done((run.back.read_rgba8)(threep::RenderTargetId::{ id: run.at(recap_screen_target) }), "read_rgba8")
+    let theirs = match own.read_rgba() {
+      Ok(px) => px
+      Err(e) => panic("read_rgba: " + e)
+    }
+    recap_check(mine.length() == bw * bh * 4 && mine == theirs, "the same bytes at \{w}x\{h}@\{dpr}, t=\{t}")
+  }
+  s.dispose()
+  run.run(rec.take())
+  own.dispose()
+  (run.back.close)()
+}
+
+test "a frame's new resources can be made over many turns, all ahead of its draws" {
+  let dev = match gpu::Device::new_headless() {
+    Ok(d) => Some(d)
+    Err(_) => None // (no GPU here: the ledger still holds the order)
+  }
+  let run = match dev {
+    Some(d) => Some(RecapDeviceRun::{ back: threep::GpuBackend::from_device(d), ids: Map::new() })
+    None => None
+  }
+  let rec = RecapRecorder::new(match run {
+    Some(r) => (r.back.backend_name)()
+    None => "metal"
+  })
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  let ledger = RecapLedger::new()
+  let whole = match run {
+    Some(r) => Some(RecapDeviceRun::{ back: r.back, ids: Map::new() })
+    None => None
+  }
+  for r in [run, whole] {
+    match r {
+      Some(r) => r.screen(64, 40)
+      None => ()
+    }
+  }
+  // (the first frame brings everything; the second lets go of what it made anew)
+  for t in [30.0, 30.1] {
+    drawn(s, t)
+    let cmds = rec.take()
+    let rest : Array[RecapGpuCmd] = []
+    let mut turns = 0
+    let passes = ledger.passes
+    for c in cmds {
+      if c.is_setup() {
+        turns = turns + 1
+        let turn = [c].to_imm()
+        ledger.run(turn)
+        match run {
+          Some(r) => r.run(turn)
+          None => ()
+        }
+      } else {
+        rest.push(c)
+      }
+    }
+    recap_check(turns > 0 && ledger.passes == passes, "making draws nothing")
+    ledger.run(rest.to_imm())
+    recap_check(ledger.passes > passes, "the rest draws the frame")
+    match (run, whole) {
+      (Some(r), Some(w)) => {
+        r.run(rest.to_imm())
+        w.run(cmds)
+        let shot = fn(x : RecapDeviceRun) { done((x.back.read_rgba8)(threep::RenderTargetId::{ id: x.at(recap_screen_target) }), "read_rgba8") }
+        recap_check(shot(r) == shot(w), "the same bytes as the frame run in its own order")
+      }
+      _ => ()
+    }
+  }
+  s.dispose()
+  let last = rec.take()
+  ledger.run(last)
+  recap_check(ledger.live() == 0, "nothing is left")
+  match run {
+    Some(r) => (r.back.close)()
+    None => ()
+  }
+}
+
+fn target_of(rec : RecapRecorder, format : Option[gpu::TextureFormat], depth : Bool, samples : Int) -> Result[threep::RenderTargetId, gpu::GpuError] {
+  (rec.backend().create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 8,
+    height: 8,
+    color_format: format,
+    depth_format: if depth { Some(.Depth24Stencil8) } else { None },
+    sample_count: samples,
+    mipmaps: false,
+  })
+}
+
+fn pass_of(color : Bool, depth : Bool) -> gpu::RenderPassDesc {
+  gpu::RenderPassDesc::{
+    clear_color: if color { Some((0.0, 0.0, 0.0, 1.0)) } else { None },
+    clear_depth: if depth { Some(1.0) } else { None },
+    viewport_x: 0,
+    viewport_y: 0,
+    viewport_w: 8,
+    viewport_h: 8,
+  }
+}
+
+test "a pass that would need an attachment kept is refused" {
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  let pass = fn(rt : threep::RenderTargetId, color : Bool, depth : Bool) { (back.render_pass_instanced)(rt, pass_of(color, depth), []) is Ok(_) }
+  let ms = done(target_of(rec, Some(.Rgba8Unorm), false, 4), "4x")
+  recap_check(!pass(ms, false, false) && pass(ms, true, false), "a 4x target is cleared")
+  let deep = done(target_of(rec, Some(.Rgba16Float), true, 1), "depth")
+  recap_check(!pass(deep, true, false) && pass(deep, false, true), "a depth buffer is cleared")
+  let flat = done(target_of(rec, Some(.Rgba8Unorm), false, 1), "flat")
+  recap_check(pass(flat, false, false), "a plain target may keep its color")
+  recap_check(pass(threep::RenderTargetId::{ id: recap_screen_target }, false, false), "so may the screen")
+  recap_check(target_of(rec, None, true, 1) is Err(_), "no depth-only target")
+  recap_check(target_of(rec, Some(.Rgba8UnormSrgb), false, 1) is Err(_), "no sRGB target")
+  (back.destroy_render_target)(flat)
+  recap_check(!pass(flat, true, true), "no pass on a target let go of")
+  recap_check((back.render_target_texture)(flat) is Err(_), "nor a name for its attachment")
+  recap_check((back.render_target_depth_texture)(ms) is Err(_), "no depth texture where there is no depth")
+  recap_check((back.read_rgba8)(ms) is Err(_), "nothing to read back")
+}
+
+test "an attachment's names are let go of one by one, before or after their target" {
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  let rt = done(target_of(rec, Some(.Rgba8Unorm), true, 4), "target")
+  let a = done((back.render_target_texture)(rt), "color")
+  let b = done((back.render_target_texture)(rt), "color again")
+  let d = done((back.render_target_depth_texture)(rt), "depth")
+  recap_check(a.id != b.id && b.id != d.id, "each name is its own")
+  (back.destroy_texture_2d)(a)
+  (back.destroy_texture_2d)(a)
+  recap_check(rec.live_count() == 3, "one name went, once")
+  (back.destroy_render_target)(rt)
+  (back.destroy_texture_2d)(b)
+  (back.destroy_texture_2d)(d)
+  recap_check(rec.live_count() == 0, "all went")
+  let led = RecapLedger::new()
+  led.run(rec.take())
+  recap_check(led.live() == 0, "and the commands say so")
+}
+
+test "uploads are copied: bytes changed later leave the frame as it was" {
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  let data = Bytes::new(4)
+  data[0] = (7).to_byte()
+  let id = done((back.create_buffer)(.Uniform, data), "buffer")
+  recap_check((back.update_buffer)(id, 0, data) is Ok(_), "update")
+  data[0] = (9).to_byte()
+  recap_check(data.length() == 4, "the renderer keeps its bytes")
+  recap_check((back.update_buffer)(id, 1, data) is Err(_), "no update past the end")
+  for c in rec.take() {
+    match c {
+      .CreateBuffer(_, _, b) | .UpdateBuffer(_, _, b) => recap_check(b[0].to_int() == 7, "as uploaded")
+      _ => panic("two uploads alone")
+    }
+  }
+}
+
+test "a frame that fails keeps what it made and draws nothing" {
+  let rec = RecapRecorder::new("metal")
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  drawn(s, 30.0)
+  // (as the worker does where `draw` answers an error half way)
+  rec.drop_drawing()
+  drawn(s, 30.1)
+  let led = RecapLedger::new()
+  led.run(rec.take())
+  recap_check(led.passes == 6, "the passes of the second frame alone, got \{led.passes}")
+  s.dispose()
+}
+
+fn recap_frame0() -> sfnoel::Recap3dFrame {
+  sfnoel::Recap3dFrame::{
+    cover: false,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+}
+
+test "a generation is recorded only for the backends that run it" {
+  for b in ["metal", "d3d11", "webgl2"] {
+    recap_check(recap_route(b) is Record(_), b + " is recorded")
+  }
+  for b in ["", "gles3", "webgpu", "Metal"] {
+    recap_check(recap_route(b) is Readback, "'" + b + "' is read back")
+  }
+}
+
+test "the worker records each generation from nothing, and never reads one back" {
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let send = fn(c : RecapWorkerCmd) { recap_check(worker.send(c), "sent") }
+  send(.Start(1, true, "metal"))
+  send(.Render(1, 64, 40, 1.0, 30.0, recap_frame0()))
+  send(.Render(1, 64, 40, 2.0, 30.1, recap_frame0()))
+  // (a size the renderer refuses: the frame fails, the next is drawn)
+  send(.Render(1, 64, 40, 0.0, 30.2, recap_frame0()))
+  send(.Render(1, 64, 40, 1.0, 30.3, recap_frame0()))
+  send(.Dispose(1))
+  send(.Render(1, 64, 40, 1.0, 30.4, recap_frame0()))
+  send(.Start(2, true, "metal"))
+  send(.Render(2, 64, 40, 1.0, 30.0, recap_frame0()))
+  worker.close()
+  recap_worker_run(ctx)
+  let first = RecapLedger::new()
+  let second = RecapLedger::new()
+  let mut said = ""
+  for pair in worker.take_events() {
+    match pair.1 {
+      .Frame(gen, bw, bh, cmds) => {
+        said = said + "\{gen}:\{bw}x\{bh} "
+        (if gen == 1 { first } else { second }).run(cmds)
+      }
+      .Failed(gen) => said = said + "\{gen}:failed "
+      .Pixels(_, _, _, _) => panic("a recorded generation read back")
+      .Unavailable(_) => panic("a recorded generation asks for no device")
+    }
+  }
+  recap_check(said == "1:64x40 1:128x80 1:failed 1:64x40 1:failed 2:64x40 ", "got " + said)
+  recap_check(second.passes == 6 && second.live() > 0, "the second generation needs nothing of the first")
+}
