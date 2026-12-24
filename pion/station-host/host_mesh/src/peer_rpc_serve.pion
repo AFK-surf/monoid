@@ -109,14 +109,6 @@ fn hex_of(s : String) -> String {
   sb.to_string()
 }
 
-// The stream of an exchange ended with no answer, let go. Its connection is kept for others, so nothing else closes it:
-// each one left was a socket to the front (or a native handle) held as long as the connection was in use.
-fn Plane::exchange_drop_stream(self : Plane, q : Exchange) -> Unit {
-  if q.stream < 0L { return }
-  let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
-  q.stream = -1L
-}
-
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
   let n=self.net
   let value=decoded(d.json)
@@ -201,7 +193,6 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     if host_runtime::cancelled(q.cancel) {
       let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
       self.remove_active(q)
-      if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
       self.end_exchange(q, Err(why), now)
       return true
     }
@@ -209,7 +200,6 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
       q.body = None
       if q.read_call_id != 0L { return true }
-      self.exchange_drop_stream(q)
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
       else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
       else {
@@ -237,13 +227,11 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     if host_runtime::cancelled(q.cancel) {
       let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
       self.remove_active(q)
-      if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
       self.end_exchange(q, Err(why), now)
       return true
     }
     if d.error != "" || q.deadline <= now {
       self.remove_active(q)
-      self.exchange_drop_stream(q)
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
       else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
       else {
@@ -275,7 +263,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     if !q.write_done {
       match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
       q.body = None
-      if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+      self.exchange_drop_stream(q)
     }
     self.remove_active(q)
     let head = q.frame.head.unwrap_or(base_codec::json_null())
@@ -319,16 +307,13 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         self.net.active.set(q.call_id, q)
       } else if q.close_ask() || station_mesh::paths_chosen(said) {
         self.said.push("mesh: a copy not sent to " + q.peer + ": its connection goes by " + station_mesh::chosen_path_said(said) + ", required " + q.path_limit())
-        let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
         self.end_unreached(q, if q.path_limit() == "direct" { NOT_DIRECT_WHY } else { NOT_LAN_WHY }, now)
       } else {
-        let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
         let why = "the other station could not open stream before write: its connection has no path"
         if q.pooled { self.pool_handle_stream_error(q, why, now, true) } else { self.end_unreached(q, why, now, stopped=false) }
       }
       return true
     }
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
   }
   if q.connection<0L || d.error!="" || q.deadline<=now {
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
@@ -348,8 +333,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }
     }
-    // (an answer sent whole, its end come late, is left to be read: only its deadline passed)
-    if !(q.stage is End && d.error == "") { self.exchange_drop_stream(q) }
+    // (an answer whose end could not be sent; `stream_over` leaves one only late to be read)
+    if d.error != "" { self.exchange_drop_stream(q) }
     self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
     return true
   }
@@ -441,7 +426,6 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       if revoked {
         q.body=None
-        if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
         self.end_exchange(q, Err("peer membership changed"), now)
         return true
       }
@@ -460,7 +444,6 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         false
       }
       if revoked {
-        if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
         self.end_exchange(q, Err("peer membership changed"), now)
         return true
       }

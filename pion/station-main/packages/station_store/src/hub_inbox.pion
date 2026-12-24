@@ -42,6 +42,8 @@ pub let HUB_INBOX_PENDING_DDL : String = "CREATE TABLE IF NOT EXISTS hub_inbox_p
 "  reason TEXT NOT NULL DEFAULT ''," +
 "  attempts INTEGER NOT NULL DEFAULT 1," +
 "  updated_at INTEGER NOT NULL," +
+"  handler_failures INTEGER NOT NULL DEFAULT 0," +
+"  first_failed_at INTEGER NOT NULL DEFAULT 0," +
 "  PRIMARY KEY (hub_id, station_id, workspace_id, seq)" +
 ") WITHOUT ROWID;"
 
@@ -541,11 +543,24 @@ pub fn hub_inbox_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("table", "hub_handover_peers"),
     ("index", "hub_inbox_receipts_seq"),
   ])?
-  if has[0] && has[1] && has[2] && has[3] && has[4] && has[5] && has[6] {
-    return Ok(())
+  if !(has[0] && has[1] && has[2] && has[3] && has[4] && has[5] && has[6]) {
+    let _ = db.exec(HUB_INBOX_DDL)?
   }
-  let _ = db.exec(HUB_INBOX_DDL)?
+  if has[1] && !has_column(db, "hub_inbox_pending", "first_failed_at")? { hub_inbox_pending_add_failures(db)? }
   Ok(())
+}
+
+// A store made before a message's own failures were counted. (Looked at again in the write: another process may have
+// added them.)
+fn hub_inbox_pending_add_failures(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_pending_failures", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for column in ["handler_failures", "first_failed_at"] {
+      if !has_column(t, "hub_inbox_pending", column)? {
+        let _ = t.exec("ALTER TABLE hub_inbox_pending ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0")?
+      }
+    }
+    Ok(())
+  })
 }
 
 fn hub_inbox_has_table(db : sql_db::Db, name : String) -> Result[Bool, sql_db::SqlError] {
@@ -833,18 +848,31 @@ pub fn hub_inbox_record_transient_if_unreceipted(
   })
 }
 
-/// How often the pending message of `key` was noted (its deliveries and its failures); 0 with none pending.
-pub fn hub_inbox_pending_attempts(db : sql_db::Db, key : HubInboxScope) -> Result[Int64, sql_db::SqlError] {
-  let row = db.first(
-    "SELECT attempts FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
-    [
-      base_codec::json_str(key.hub_id),
-      base_codec::json_str(key.station_id),
-      base_codec::json_str(key.workspace_id),
-      sql_db::int64_to_json(key.seq),
-    ],
-  )?
-  Ok(match row { Some(r) => row_i64(r, "attempts", 0L); None => 0L })
+/// Notes one failure at `at` (ms) of the pending message of `key` where it was handled: how often it failed there, and
+/// when first. `attempts` counts more (each delivery, each time there was no room). `(0, at)` with none pending.
+pub fn hub_inbox_note_handler_failure(db : sql_db::Db, key : HubInboxScope, at : Int64) -> Result[(Int64, Int64), sql_db::SqlError] {
+  let whole = [
+    base_codec::json_str(key.hub_id),
+    base_codec::json_str(key.station_id),
+    base_codec::json_str(key.workspace_id),
+    sql_db::int64_to_json(key.seq),
+  ]
+  with_write_tx(db, "hub_inbox_handler_failure", fn(t : sql_db::Db) -> Result[(Int64, Int64), sql_db::SqlError] {
+    let _ = t.run(
+      "UPDATE hub_inbox_pending SET handler_failures = handler_failures + 1, " +
+      "first_failed_at = CASE WHEN first_failed_at = 0 THEN ?5 ELSE first_failed_at END " +
+      "WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      [whole[0], whole[1], whole[2], whole[3], sql_db::int64_to_json(at)],
+    )?
+    let row = t.first(
+      "SELECT handler_failures, first_failed_at FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+      whole,
+    )?
+    Ok(match row {
+      Some(r) => (row_i64(r, "handler_failures", 0L), row_i64(r, "first_failed_at", at))
+      None => (0L, at)
+    })
+  })
 }
 
 /// Loads all unresolved pending `(seq, workspace_id, msg_id)` entries for `(hub_id, station_id)`.

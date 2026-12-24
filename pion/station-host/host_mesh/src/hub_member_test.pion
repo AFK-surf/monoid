@@ -451,14 +451,14 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
     let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "fill queue")
   }
-  let busy_work = HubPeerWork::{ id: "ask-busy", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
+  let busy_work = HubPeerWork::{ id: "ask-busy", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(busy_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let busy_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected busy reply") }
   debug_assert(hub_text(busy_reply, "id") == "ask-busy", "busy reply id")
   debug_assert(hub_text(busy_reply, "error") == "the station is busy; try again shortly", "busy must not be reported as unsupported: " + hub_text(busy_reply, "error"))
 
   // Unregistered method returns Unsupported.
-  let unsup_work = HubPeerWork::{ id: "ask-unsup", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
+  let unsup_work = HubPeerWork::{ id: "ask-unsup", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(unsup_work, "no.such.method", decoded("{\"method\":\"no.such.method\"}"), 1L, 1L)
   let unsup_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected unsupported reply") }
   debug_assert(hub_text(unsup_reply, "id") == "ask-unsup" && hub_text(unsup_reply, "error") == "unsupported peer request", "unsupported reply: " + hub_text(unsup_reply, "error"))
@@ -466,7 +466,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   // Closed queue returns station stopping.
   while queue.try_take().is_some() {}
   queue.close()
-  let closed_work = HubPeerWork::{ id: "ask-closed", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
+  let closed_work = HubPeerWork::{ id: "ask-closed", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(closed_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let closed_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected closed reply") }
   debug_assert(hub_text(closed_reply, "id") == "ask-closed" && hub_text(closed_reply, "error") == "station stopping", "closed reply: " + hub_text(closed_reply, "error"))
@@ -519,7 +519,7 @@ test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and fu
   // Fill all MAX_EXCHANGES (64) global inbound slots with ordinary asks.
   for i in 0..<MAX_EXCHANGES {
     let tok = (-500 - i).to_int64()
-    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100000L, coalesced: [] })
+    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100000L, coalesced: [] })
   }
   debug_assert(p.hub.inbound.length() == MAX_EXCHANGES, "global 64 slots full")
 
@@ -644,9 +644,9 @@ test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in 
   p2.hub.machine.connectors = true
   let q2 = PeerQueue::new()
   p2.serve(["connect.event"], base_codec::json_null(), q2, 0L, [], "", None)
-  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
-  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", taken_at: 0L, conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
-  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", taken_at: 0L, conn_gen: p2.hub.machine.conn_gen, event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L, coalesced: [] })
+  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", conn_gen: p2.hub.machine.conn_gen, event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L, coalesced: [] })
   p2.hub_peer_tick(100L, 1L)
   debug_assert(p2.hub.inbound.length() == 1, "two expired asks removed and one retry re-dispatched cleanly without panic")
   debug_assert(q2.try_take().is_some(), "retry work delivered during same tick")

@@ -1,7 +1,9 @@
 // A mailbox message no handler can take must not hold back the acknowledgement of all after it for good: one that kept
-// failing for a day and many deliveries is refused, and nothing younger, less tried or merely not handed on is.
+// failing where it is handled, for a day and many times by this station's own clock and count, is refused. The days it
+// waited at the Hub and the deliveries there was no room for count for nothing.
 
 import "base_codec"
+import "sql_db"
 import "station_mesh"
 import "station_store"
 import "station_sys"
@@ -17,21 +19,25 @@ fn hgu_frame(seq : Int64, at : Int64) -> base_codec::Json {
   }
 }
 
-/// Seq 1, taken by the Hub at `at` (ms), failing on each of `times` connections with seq 2 applied after it: what is
-/// acknowledged at the end, and the outcome kept of seq 1.
-fn hgu_fail(tag : String, id : Int, at : Int64, secs : Int64, times : Int, busy : Bool = false) -> (Int64, String) {
+/// Seq 1, taken by the Hub ten days ago, come on each of `times` connections `every` seconds apart, with seq 2 applied
+/// after it. The first `busy` find no room, the others fail where they are handled. What is acknowledged at the end, and
+/// the outcome kept of seq 1.
+fn hgu_fail(tag : String, id : Int, every : Int64, times : Int, busy : Int = 0) -> (Int64, String) {
+  let start = 1800000000L
+  let at = (start - 864000L) * 1000L
   let dir = hid_temp_dir("give-up-" + tag)
   let db_path = dir + "/stillfail.db"
   let biz = hid_open_biz_db(db_path)
   let st = hss_hex_id(id)
   let mut acked = 0L
   for i in 0..<times {
+    let secs = start + every * i.to_int64()
     let (p, q) = hid_make_plane(st, HGU_WS, HGU_HUB, db_path, dir)
     p.hub_peer_welcome(secs)
     let _ = hp_drain_outbox(p)
     p.hub_peer_frame(hgu_frame(1L, at), 100L, secs)
     match q.try_take() {
-      Some(r) => if busy {
+      Some(r) => if i < busy {
         match p.hub.inbound.get(r.token) { Some(work) => p.hub_peer_transient(work, "the station is busy; try again shortly", secs); None => panic("not under way") }
       } else { let _ = p.hub_peer_answer(r.token, Err("no chat takes this"), secs) }
       None => ()
@@ -47,27 +53,45 @@ fn hgu_fail(tag : String, id : Int, at : Int64, secs : Int64, times : Int, busy 
   (acked, kept)
 }
 
-test "a mailbox message that failed for a day and many deliveries is given up, and what came after it acknowledged" (w : World) {
+test "a mailbox message that failed for a day and many times is given up, and what came after it acknowledged" (w : World) {
   station_sys::set_world(w)
-  let secs = 1800000000L
-  let day = 86400000L
-  let (acked, kept) = hgu_fail("old", 51, secs * 1000L - day - 1000L, secs, 12)
+  let (acked, kept) = hgu_fail("old", 51, 10000L, 12)
   hid_must(kept == "rejected", "refused for good, got '" + kept + "'")
   hid_must(acked == 2L, "all after it acknowledged, got " + acked.to_string())
 }
 
-test "a mailbox message is kept while it is young, little tried, of no said age, or was never handed on" (w : World) {
+test "a mailbox message is kept while its own failures are young or few, however long it waited or found no room" (w : World) {
   station_sys::set_world(w)
-  let secs = 1800000000L
-  let old = secs * 1000L - 2L * 86400000L
   for one in [
-    ("young", hgu_fail("young", 52, secs * 1000L - 3600000L, secs, 12)),
-    ("little tried", hgu_fail("few", 53, old, secs, 3)),
-    ("of no said age", hgu_fail("ageless", 54, 0L, secs, 12)),
-    ("never handed on", hgu_fail("busy", 55, old, secs, 12, busy=true)),
+    ("ten days at the Hub, failing for an hour", hgu_fail("young", 52, 300L, 12)),
+    ("failed for days, a few times", hgu_fail("few", 53, 86400L, 4)),
+    ("no room for days, then one failure", hgu_fail("busy", 55, 10000L, 25, busy=24)),
   ] {
     let (what, came) = one
     let (acked, kept) = came
     hid_must(kept == "" && acked == 0L, what + ": kept to come again, got '" + kept + "' acked " + acked.to_string())
   }
+}
+
+test "a store made before a message's own failures were counted counts them from then on" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("give-up-older")
+  let db = hid_open_biz_db(dir + "/stillfail.db")
+  let must = fn(r : Result[Unit, sql_db::SqlError], what : String) -> Unit { match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) } }
+  for sql in [
+    "DROP TABLE hub_inbox_pending",
+    "CREATE TABLE hub_inbox_pending (hub_id TEXT NOT NULL, station_id TEXT NOT NULL, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, msg_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY (hub_id, station_id, workspace_id, seq)) WITHOUT ROWID",
+    "INSERT INTO hub_inbox_pending (hub_id, station_id, workspace_id, seq, msg_id, attempts, updated_at) VALUES ('h', 's', 'w', 1, 'm1', 900, 5)",
+  ] { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } }
+  must(station_store::hub_inbox_ensure(db), "brought up")
+  must(station_store::hub_inbox_ensure(db), "brought up once")
+  let key = station_store::HubInboxScope::{ hub_id: "h", station_id: "s", workspace_id: "w", seq: 1L, msg_id: "m1" }
+  for want in [(1L, 7000L), (2L, 7000L)] {
+    match station_store::hub_inbox_note_handler_failure(db, key, 6000L + 1000L * want.0) {
+      Ok(got) => hid_must(got == want, "counted from its first failure, got " + got.0.to_string() + " since " + got.1.to_string())
+      Err(e) => panic(e.message)
+    }
+  }
+  db.close()
+  hid_cleanup(dir)
 }

@@ -191,10 +191,11 @@ fn HubInboxStore::record_transient(self : HubInboxStore, key : station_store::Hu
   self.record_transient_if_unreceipted(key, reason, at)
 }
 
-fn HubInboxStore::pending_attempts(self : HubInboxStore, key : station_store::HubInboxScope) -> Result[Int64, String] {
+/// Notes that the pending message of `key` failed where it was handled: how often it did, and when first (ms).
+fn HubInboxStore::note_handler_failure(self : HubInboxStore, key : station_store::HubInboxScope, at : Int64) -> Result[(Int64, Int64), String] {
   match self.open()? {
-    None => Ok(0L)
-    Some(db) => match station_store::hub_inbox_pending_attempts(db, key) {
+    None => Ok((0L, at))
+    Some(db) => match station_store::hub_inbox_note_handler_failure(db, key, at) {
       Ok(n) => Ok(n)
       Err(e) => Err(e.message)
     }

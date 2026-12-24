@@ -615,6 +615,22 @@ fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   }
 }
 
+// The stream of an exchange, let go. Its connection is kept for others, so nothing else closes it: each one left was a
+// socket to the front (or a native handle) held as long as the connection was in use.
+fn Plane::exchange_drop_stream(self : Plane, q : Exchange) -> Unit {
+  if q.stream < 0L { return }
+  let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+  q.stream = -1L
+}
+
+// Whether all an exchange's stream carries has gone over it: the other station's answer came whole, or this one's was
+// sent and its end is on its way. Such a stream ends by itself.
+fn Exchange::stream_over(self : Exchange) -> Bool {
+  if self.priority.is_none() { return self.stage is End }
+  self.frame.head.is_some() && (self.frame.eof || !self.frame.wants_body())
+}
+
+// Every exchange ends by `end_exchange` or `end_unreached`: they alone let go a stream cut short, whatever cut it.
 fn Plane::end_exchange(
   self : Plane,
   q : Exchange,
@@ -622,6 +638,7 @@ fn Plane::end_exchange(
   now : Int64,
   refused : Bool = false,
 ) -> Unit {
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {
@@ -658,6 +675,7 @@ fn Plane::end_unreached(
   if q.connection < 0L && q.answer.is_some() {
     self.inbox.peer_rtts.on_dial_failed(q.peer)
   }
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {

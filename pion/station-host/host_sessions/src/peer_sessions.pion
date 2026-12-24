@@ -253,7 +253,8 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     }
     other => Err(reject("unknown peer write method " + other))
   }
-  match peer_judged(result) {
+  // (a notice alone comes by the Hub's mailbox; the others' refusals may be of a moment, a hand-over under way)
+  match if method == "session.notice" { peer_judged(result) } else { Answered(match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }) } {
     AnsweredRejected(why) => req.reject(why)
     Answered(answer) => reply_peer(req,answer)
     _ => ()

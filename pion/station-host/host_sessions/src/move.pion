@@ -350,7 +350,11 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
           let retire_hold = host_runtime::UpdateHold::acquire()
           spawn(s, fn() -> Unit { host_mesh::owner_thread("move_retire", fn() -> Unit {
-            match retire_asked(w,data,plane,req,lang) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+            match retire_asked(w,data,plane,req,lang) {
+              Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None)))
+              // (one told is never taken here, however often it comes: refused for good, or it stays in the Hub's mailbox)
+              Err(e) => if method == "retire.tell" { req.reject(e) } else { req.answer(Err(e)) }
+            }
             retire_hold.release()
           }) })
         } else if method == "move.open" {

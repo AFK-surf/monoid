@@ -31,12 +31,13 @@ struct HubAsk {
   deadline : Int64
 }
 
-// A mailbox message a handler still fails after both, counted from when the Hub took it and in what this station noted
-// of it (its start and its failure, two a delivery), is given up: refused for good and said in the log. One message no
-// handler can take would else hold back the acknowledgement of all after it, given again whole at every reconnect.
+// A mailbox message its handler still fails after both, by this station's own clock and count, is given up: refused for
+// good and said in the log. One message no handler can take would else hold back the acknowledgement of all after it,
+// given again whole at every reconnect. The time a message waited at the Hub counts for nothing: a station back after
+// days has tried none of them yet.
 let GIVE_UP_AGE_MS : Int64 = 86400000L
 
-let GIVE_UP_ATTEMPTS : Int64 = 20L
+let GIVE_UP_FAILURES : Int64 = 10L
 
 struct HubPeerWork {
   id : String
@@ -46,8 +47,6 @@ struct HubPeerWork {
   from : String
   seq : Int64
   msg_id : String
-  // when the Hub took the message (its clock, ms); 0: not said
-  taken_at : Int64
   conn_gen : Int64
   event : Option[base_codec::Json]
   mut retries : Int
@@ -715,7 +714,6 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   let id = hub_text(frame, "id")
   let seq = if inbox { hub_number(frame, "seq") } else { 0L }
   let msg_id = hub_text(frame, "msgId")
-  let taken_at = if inbox { hub_number(frame, "at") } else { 0L }
   if inbox {
     if seq <= 0L { return }
     if self.hub.inbox_store.is_halted() {
@@ -784,7 +782,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
                   if cw.0 == seq { seen_waiter = true; break }
                 }
                 if !seen_waiter { pending.coalesced.push((seq, msg_id)) }
-                let work_dup = HubPeerWork::{ id, hub_id: cur_hub, station_id: cur_station, ws, from, seq, msg_id, taken_at, conn_gen: self.hub.machine.conn_gen,
+                let work_dup = HubPeerWork::{ id, hub_id: cur_hub, station_id: cur_station, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
                   event: None, retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
                 self.hub_peer_transient(work_dup, "coalesced onto in-flight delivery", secs)
               }
@@ -838,7 +836,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       ("event", base_codec::json_get(packet, "event").unwrap_or(base_codec::json_null())),
     ])
   } else { packet }
-  let work = HubPeerWork::{ id, hub_id: self.hub.hub_effective_id(), station_id: self.client.key.id, ws, from, seq, msg_id, taken_at, conn_gen: self.hub.machine.conn_gen,
+  let work = HubPeerWork::{ id, hub_id: self.hub.hub_effective_id(), station_id: self.client.key.id, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
     event: if event { Some(request) } else { None },
     retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
   let method = hub_text(request, "method")
@@ -1112,11 +1110,14 @@ fn Plane::hub_peer_reject(self : Plane, work : HubPeerWork, why : String, secs :
   self.hub_ack(n)
 }
 
-/// Whether the message of `key` failed for good, however its errors read (`GIVE_UP_AGE_MS`, `GIVE_UP_ATTEMPTS`). A count
-/// that cannot be read gives nothing up.
-fn Plane::hub_peer_given_up(self : Plane, work : HubPeerWork, key : station_store::HubInboxScope, secs : Int64) -> Bool {
-  if work.taken_at <= 0L || secs * 1000L - work.taken_at < GIVE_UP_AGE_MS { return false }
-  match self.hub.inbox_store.pending_attempts(key) { Ok(n) => n >= GIVE_UP_ATTEMPTS; Err(_) => false }
+/// Notes one more failure of the message of `key` where it was handled: whether it is given up now (`GIVE_UP_AGE_MS`,
+/// `GIVE_UP_FAILURES`). A count that cannot be kept gives nothing up.
+fn Plane::hub_peer_given_up(self : Plane, key : station_store::HubInboxScope, secs : Int64) -> Bool {
+  let now = secs * 1000L
+  match self.hub.inbox_store.note_handler_failure(key, now) {
+    Ok((failures, first)) => failures >= GIVE_UP_FAILURES && now - first >= GIVE_UP_AGE_MS
+    Err(_) => false
+  }
 }
 
 /// `work` kept unacknowledged, to come again. `by_handler`: it failed where it was handled, not for want of room or a
@@ -1127,7 +1128,7 @@ fn Plane::hub_peer_transient(self : Plane, work : HubPeerWork, why : String, sec
   if self.hub.inbox_store.is_active() {
     let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
     match self.hub.inbox_store.record_transient(key, why, secs * 1000L) {
-      Ok(true) => if by_handler && self.hub_peer_given_up(work, key, secs) {
+      Ok(true) => if by_handler && self.hub_peer_given_up(key, secs) {
         self.said.push("Hub inbox seq " + work.seq.to_string() + " (" + work.msg_id + ") given up after a day of failures, never applied: " + why)
         // (a refusal that cannot be kept comes back here with `by_handler` false: noted, and tried again)
         self.hub_peer_reject(work, "given up: " + why, secs)
