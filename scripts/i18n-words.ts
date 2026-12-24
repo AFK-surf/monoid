@@ -844,8 +844,7 @@ const SWIFT_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|"(?:\\\
 const RUST_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^'\r\n]+|\\'|[^'\\\r\n])'/g;
 
 /// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line. A Swift or
-/// a Rust one by its own tokens, a Rust one's test modules left out (to the brace
-/// that closes one where it began).
+/// a Rust one by its own tokens, a Rust one's test modules left out.
 export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegExp = C_TOKENS): string[] {
   const marked = markComment(rule);
   const markedBlock = markBlock(rule);
@@ -872,8 +871,20 @@ export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegEx
 
 export const literalsOfSwift = (source: string, rule: Rule = CJK_RULE): string[] => literalsOfC(source, rule, SWIFT_TOKENS);
 
-export const literalsOfRust = (source: string, rule: Rule = CJK_RULE): string[] =>
-  literalsOfC(source.replace(/^#\[cfg\(test\)\]\r?\nmod \w+ \{[\s\S]*?^\}/gm, ""), rule, RUST_TOKENS);
+export function literalsOfRust(source: string, rule: Rule = CJK_RULE): string[] {
+  // (the braces of the code alone: a string's and a comment's blanked, each in its place)
+  const code = source.replace(RUST_TOKENS, (token) => token.replace(/[^\r\n]/g, " "));
+  let kept = "";
+  let from = 0;
+  for (const m of code.matchAll(/#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g)) {
+    if (m.index < from) continue;
+    let to = m.index + m[0].length;
+    for (let depth = 1; depth > 0 && to < code.length; to++) depth += code[to] === "{" ? 1 : code[to] === "}" ? -1 : 0;
+    kept += source.slice(from, m.index);
+    from = to;
+  }
+  return literalsOfC(kept + source.slice(from), rule, RUST_TOKENS);
+}
 
 /// Each line of the list: `<file>: <JSON of the literal line>`, sorted, a literal said twice listed twice.
 export function listOf(text: string): string[] {

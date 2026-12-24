@@ -443,7 +443,7 @@ fn json_own(text : String, key : String) -> String {
   ""
 }
 
-/// Whose name a person reads for the station of `cloud` (its cloud.json), as the station itself says it
+/// Whose name a person reads for the station of `cloud` (its mesh/cloud.json), as the station itself says it
 /// (client/i18n/brand.ts `productOf`): by the cloud it is in, else by the command's. One of two fixed words, which an
 /// administrator's command line may hold.
 fn product_shown(cloud : String, command : String) -> String {
@@ -481,7 +481,7 @@ fn screen_service(m : Machine, app : String, data : String, name : String, sub :
   if sub == "status" {
     return Plan::Run([svc, "status"], [])
   }
-  let product = product_shown((m.read_file)(data + "\\cloud.json"), name)
+  let product = product_shown((m.read_file)(data + "\\mesh\\cloud.json"), name)
   // (with an administrator's rights, asked of Windows where it runs without them, as bin/stillfail.ps1 did: by Windows
   // PowerShell, which this program need not link the shell's libraries for; the program and the word as variables,
   // never in the line PowerShell reads)

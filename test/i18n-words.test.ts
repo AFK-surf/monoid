@@ -537,6 +537,17 @@ test("the product's name in Swift and Rust: within what a string says, past a li
     'fn after() -> &\'static str { "still.fail after" }',
   ].join("\n");
   assert.deepEqual(literalsOfRust(rust, BRAND_RULE), ["still.fail", "still.fail Screen", 'a "still.fail" b', "still.fail after"]);
+  const modules = [
+    "#[cfg(test)]",
+    "mod none {}",
+    "fn f() {",
+    '    println!("still.fail f");',
+    "}",
+    "#[cfg(test)]",
+    'mod some { const A: &str = "still.fail }"; /* } */ const B: char = \'}\'; fn g() { h("still.fail") } }',
+    'fn i() { j("still.fail i") }',
+  ].join("\n");
+  assert.deepEqual(literalsOfRust(modules, BRAND_RULE), ["still.fail f", "still.fail i"]);
 });
 
 test("brand reads the app's, the core's and the stations' files to one list, which only falls", () => {

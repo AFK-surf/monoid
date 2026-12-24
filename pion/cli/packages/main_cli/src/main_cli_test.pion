@@ -200,7 +200,7 @@ test "Windows: the screen service is shown under the name of the cloud its stati
   let user = "C:\\Users\\lin"
   let app = user + "\\.stillfail\\app"
   let svc = app + "\\station\\stillfail-screen-svc.exe"
-  let m = machine_with_contents(true, [("USERPROFILE", user)], [svc], [(user + "\\.stillfail\\cloud.json", monoid)])
+  let m = machine_with_contents(true, [("USERPROFILE", user)], [svc], [(user + "\\.stillfail\\mesh\\cloud.json", monoid)])
   let told = said(plan(m, app, user + "\\.local\\bin\\stillfail.exe", ["screen-service", "install"]))
   expect(if told.contains(" STILLFAIL_SVC_PRODUCT=monoid : ") { "monoid" } else { told }, "monoid")
 }
