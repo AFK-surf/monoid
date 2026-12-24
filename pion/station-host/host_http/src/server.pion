@@ -189,8 +189,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
   if self.clients.get(fd) is Some(c) {
-    if let Some(g) = c.gone { g.store(1) }
-    if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+    client_left(c.gone, c.cancel)
     match c.stream_close { Some(f) => f(); None => () }
     if (c.body is Some(body)) && (body.handler is Consume(sink)) { sink.close() }
   }
@@ -517,8 +516,7 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
   for fd in self.clients.keys() {
     let c = self.clients[fd]
     if c.held != 0L {
-      if let Some(g) = c.gone { g.store(1) }
-      if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+      client_left(c.gone, c.cancel)
       c.held = 0L
       c.gone = None
       c.cancel = None

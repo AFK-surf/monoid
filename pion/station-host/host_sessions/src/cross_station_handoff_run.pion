@@ -23,6 +23,7 @@ fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plug
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
     VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
+    TellMoved(j) => j.run(w)
   }
 }
 

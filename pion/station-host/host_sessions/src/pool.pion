@@ -620,7 +620,7 @@ fn WaitPool::run_worker(
       Some(Infer(job)) => job.run(w)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
-      Some(McpCall(job)) => job.run(w)
+      Some(McpCall(job)) => job.run(w, stop_tok)
       Some(PluginCall(job)) => job.run(w, stop_tok)
       Some(PluginHook(job)) => job.run(w, stop_tok)
       Some(MemoryEdit(job)) => job.run()
