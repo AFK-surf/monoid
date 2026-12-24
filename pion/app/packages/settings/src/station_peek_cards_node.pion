@@ -392,12 +392,39 @@ fn peek_action_rows_node(
   close : () -> Unit,
 ) -> Unit {
   let can_retry = fn() { !online() || flag(s(), "reconnecting") || peek_has_silent_problem(s()) }
-  let trying = fn() { is_doing(core, ["client.wake"], []) }
   p.show(can_retry, at_once=true, fn(rt) {
+    let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
+    let asleep = fn() {
+      let id = station_name(address)
+      let managed = items(workspace_view(core, here_ws).value, "managed")
+      if id != "" && collections::arr_any(managed, fn(m) { text(Some(m), "station") == id }) {
+        address
+      } else {
+        ""
+      }
+    }
+    let trying = fn() {
+      let a = asleep()
+      let on : Array[(String, String)] = if a != "" {
+        [("asleep", a)]
+      } else if address != "" {
+        [("station", address)]
+      } else {
+        []
+      }
+      is_doing(core, ["client.wake"], on)
+    }
     rt.alpha(.By(fn() { if trying() { 0.5 } else { 1.0 } }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
     sf::panel_row_node(rt, fn() { tr("common.retry") }, fn() {
       if !signals::untracked(trying) {
-        act(core, tr("common.retry"), "client.wake", obj([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]))
+        let params : Array[(String, codec::Json)] = [("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]
+        let a = signals::untracked(asleep)
+        if a != "" {
+          params.push(("asleep", str(a)))
+        } else if address != "" {
+          params.push(("station", str(address)))
+        }
+        act(core, tr("common.retry"), "client.wake", obj(params))
       }
     }, icon=fn() { "refresh" }, plain=true, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")

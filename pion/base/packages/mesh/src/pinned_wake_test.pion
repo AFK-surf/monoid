@@ -324,3 +324,39 @@ test "pinned wake: a targeted wake leaves the shared main endpoint alone while a
   net.rt.advance(probe_ms + connect_timeout_ms)
   pw_close(net, client, server)
 }
+
+test "pinned wake: a targeted away wake and a timed-out short wake check still tell the main endpoint while another station is open on it" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let tap = pw_tap(net)
+  let _ = net.relay(sim_r1, 20)
+  let r2way = net.relay(sim_r2, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  // ws a pinned to r2; ws b open on the shared main endpoint
+  let a = pw_must_link(net, client, peer, "a", at_scope="a", off=Some([direct_name, sim_r1]))
+  let b = pw_must_link(net, client, peer, "b", at_scope="b")
+  pw_must(a.pin == Some(sim_r2), "a pinned to r2")
+  pw_must(b.pin.is_none(), "b open on the main endpoint")
+  let main = pw_ep(client.endpoint)
+  let r2 = pw_pinned_ep(client, sim_r2)
+  net.rt.advance(tick_ms * 2 + 200)
+
+  // 1) Targeted away wake (away_ms >= 60000, as push wake after freeze) still tells the main endpoint.
+  let away_at = tap.changes.length()
+  client.wake(away_ms=60000L, target="a/" + peer)
+  pw_must(pw_told(tap, away_at, main) == 1, "targeted away wake must still tell main endpoint: " + str_join(tap.changes, ", "))
+  pw_must(pw_told(tap, away_at, r2) == 1, "targeted away wake also tells target's pinned endpoint: " + str_join(tap.changes, ", "))
+  net.rt.advance(probe_ms + connect_timeout_ms)
+
+  // 2) Targeted short wake whose check times out still tells the main endpoint with reconnect=true.
+  let check_at = tap.changes.length()
+  r2way.down = true
+  client.wake(away_ms=5000L, checks=true, target="a/" + peer)
+  net.rt.advance(woken_answer_max_ms + 100)
+  pw_must(pw_count(tap, check_at, main, true) == 1, "timed-out targeted short wake check must tell main endpoint: " + str_join(tap.changes, ", "))
+  pw_must(pw_count(tap, check_at, r2, true) == 1, "timed-out targeted short wake check also tells target's pinned endpoint: " + str_join(tap.changes, ", "))
+  r2way.down = false
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  pw_close(net, client, server)
+}

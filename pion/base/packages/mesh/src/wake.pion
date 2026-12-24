@@ -116,7 +116,8 @@ pub fn Mesh::wake(
   let stuck_kept = self.stuck && main == 0
   let none_open_away = open == 0 && away_ms >= wake_reconnect_away_ms
   let reconnect = network || retry || away_ms >= 600000L || stuck_kept || none_open_away
-  self.tell_network_change(why, reconnect=reconnect, target=target)
+  let keep_main = retry && !network && away_ms < wake_reconnect_away_ms && target.length() > 0 && self.has_other_main_open(target)
+  self.tell_network_change(why, reconnect=reconnect, target=target, keep_main=keep_main)
   if reconnect {
     self.woke.note_reconnected(target, seq)
   }
