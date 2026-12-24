@@ -352,3 +352,621 @@ test "mesh handshake refusals: transport/RPC/genesis_said decode errorCode inste
     }
   }
 }
+
+struct HrStation {
+  rt : effect::Runtime
+  routes : Map[String, (Int, String)]
+  seen : Array[String]
+  mut fail : Option[effect::EffectError]
+}
+
+fn HrStation::new(rt : effect::Runtime) -> HrStation {
+  HrStation::{ rt, routes: Map::new(), seen: [], fail: None }
+}
+
+fn HrStation::count(self : HrStation, prefix : String) -> Int {
+  let mut n = 0
+  for s in self.seen {
+    if s.starts_with(prefix) { n += 1 }
+  }
+  n
+}
+
+fn HrStation::transport(self : HrStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let key = m + " " + p
+      self.seen.push(key)
+      match self.routes.get(key) {
+        Some((status, body)) => k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+        None => match self.fail {
+          Some(err) => k(effect::Exit::Failed(err))
+          None => k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+        }
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn hr_core(rt : effect::Runtime, db_name : String, st : HrStation) -> (ClientCore, String) {
+  LW_NOW.clear()
+  let addr = LW_WS + "/" + mv_st()
+  let db = mv_db(rt, db_name)
+  let core = ClientCore::new(LW_WS, addr, rt, db, st.transport(), fn() -> Unit {})
+  core.lang = "zh"
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  (core, addr)
+}
+
+fn hr_coded_err(code : String, key : String, reason : String, why : String) -> (effect::EffectError, protocol::CoreError) {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("error", base_codec::json_str(reason)),
+    ("errorCode", base_codec::json_obj([("key", base_codec::json_str(key))])),
+    ("code", base_codec::json_str(code)),
+  ]
+  if why.length() > 0 {
+    fields.push(("why", base_codec::json_str(why)))
+  }
+  let err = match station_mesh_refusal(base_codec::json_obj(fields), reason) {
+    Some(e) => e
+    None => panic("expected refusal error for " + code + " " + key)
+  }
+  let want = station_transport_failure(err, "zh", "")
+  (err, want)
+}
+
+fn hr_expect_err(label : String, got : protocol::CoreError, want : protocol::CoreError) -> Unit {
+  lw_must(got.code == want.code && got.message == want.message,
+    label + ": got (" + got.code + ", " + got.message + "), want (" + want.code + ", " + want.message + ")")
+}
+
+fn hr_must_err(label : String, got : Option[protocol::CoreError], want : protocol::CoreError) -> Unit {
+  match got {
+    Some(e) => hr_expect_err(label, e, want)
+    None => panic(label + ": did not answer")
+  }
+}
+
+fn hr_frame_err(core : ClientCore, id : Int) -> protocol::CoreError {
+  let f = rg_frame(core, id)
+  let (code, message) = rg_err(f)
+  protocol::CoreError::{ code, message }
+}
+
+test "handshake refusals preserve structured CoreError across station RPCs and reply paths" {
+  let cases = [
+    ("lock_unconfirmed", "station.refused.lock.broken", "this station's workspace lock is broken; run `stillfail lock reset` on it", ""),
+    ("lock_unconfirmed", "station.refused.lock.needsPersonLock", "this device goes by its person's own lock in this workspace, and it brought none", ""),
+    ("lock_unconfirmed", "station.refused.lock.atOdds", "this device brought a lock at odds with the one its person has here", ""),
+    ("lock_station", "station.refused.lock.notGiven", "not given", "waiting"),
+  ]
+  let mut idx = 0
+  for row in cases {
+    idx += 1
+    let (code, key, reason, why) = row
+    let (err, want) = hr_coded_err(code, key, reason, why)
+    let rt = effect::Runtime::new()
+    let st = HrStation::new(rt)
+    st.fail = Some(err)
+    let (core, addr) = hr_core(rt, "hr-coded-" + idx.to_string(), st)
+    let base_id = idx * 100
+
+    // 1) station_bytes_k (cc_calls_drive_write)
+    let up_params = base_codec::json_obj([
+      ("station", base_codec::json_str(addr)),
+      ("root", base_codec::json_str("r")),
+      ("path", base_codec::json_str("a.bin")),
+      ("id", base_codec::json_str("u1")),
+      ("offset", base_codec::json_int(0)),
+      ("total", base_codec::json_int(2)),
+    ])
+    lw_must(core.call_drive_upload_part((base_id + 1).to_int64(), up_params, Some("hi".to_bytes())).is_none(), "drive.upload.part async")
+    pt_settle(rt)
+    hr_expect_err("drive_up_send " + key, hr_frame_err(core, base_id + 1), want)
+
+    // 2) cc_calls_choose (choose_perform_k)
+    let choose_res : Array[Option[protocol::CoreError]] = [None]
+    core.choose_perform_k("software.check", base_codec::json_obj([("station", base_codec::json_str(addr))]), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => choose_res[0] = Some(e)
+        Ok(_) => panic("choose_perform_k unexpectedly succeeded")
+      }
+    })
+    pt_settle(rt)
+    match choose_res[0] {
+      Some(e) => hr_expect_err("choose_perform_k " + key, e, want)
+      None => panic("choose_perform_k did not answer")
+    }
+
+    // 3) cc_adb (adb_ask_k)
+    let adb_res : Array[Option[protocol::CoreError]] = [None]
+    core.adb_ask_k(addr, [("op", base_codec::json_str("status"))], None, fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
+      match r {
+        Err((e, said)) => {
+          lw_must(!said, "adb transport refusal is not HTTP said")
+          adb_res[0] = Some(e)
+        }
+        Ok(_) => panic("adb_ask_k unexpectedly succeeded")
+      }
+    })
+    pt_settle(rt)
+    match adb_res[0] {
+      Some(e) => hr_expect_err("adb_ask_k " + key, e, want)
+      None => panic("adb_ask_k did not answer")
+    }
+
+    // 4) cc_read_recovery (pump_read_thread_k)
+    let rr_res : Array[Option[protocol::CoreError]] = [None]
+    let rk = rr_thread_key(addr, 7)
+    core.read_recovery.queued_target.set(rk, 3)
+    core.read_recovery.waiters.set(rk, [ReadCallWaiter::{
+      target: 3,
+      done: fn(r : Result[Int, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => rr_res[0] = Some(e)
+          Ok(_) => panic("pump_read_thread_k unexpectedly succeeded")
+        }
+      },
+    }])
+    core.pump_read_thread_k(addr, 7, st.transport(), false)
+    pt_settle(rt)
+    match rr_res[0] {
+      Some(e) => hr_expect_err("pump_read_thread_k " + key, e, want)
+      None => panic("pump_read_thread_k did not settle waiter")
+    }
+
+    // 5) cc_xshare (xshare_request_k)
+    let xs_res : Array[Option[protocol::CoreError]] = [None]
+    core.xshare_request_k(addr, "POST", "/xshare/test", base_codec::json_obj([]), fn(ans : XshareAnswer) -> Unit {
+      match ans {
+        XshareAnswer::Unreached(e) => xs_res[0] = Some(e)
+        _ => panic("xshare_request_k expected Unreached")
+      }
+    })
+    pt_settle(rt)
+    match xs_res[0] {
+      Some(e) => hr_expect_err("xshare_request_k " + key, e, want)
+      None => panic("xshare_request_k did not answer")
+    }
+
+    // 6) cc_station_drive (drive_start_read)
+    let dtopic = protocol::Topic::{
+      name: "drive",
+      params: [("station", base_codec::json_str(addr)), ("root", base_codec::json_str("r")), ("path", base_codec::json_str(""))],
+    }
+    let dkey = protocol::topic_key(dtopic)
+    core.drive_start_read(dtopic, dkey, [])
+    pt_settle(rt)
+    match core.drive_folders.refused.get(dkey) {
+      Some(e) => hr_expect_err("drive_start_read " + key, e, want)
+      None => panic("drive_start_read did not record refusal")
+    }
+
+    // 7) cc_calls_software: updateAll pre-read, batch update, cancel
+    lw_must(core.call_software_update_all((base_id + 2).to_int64(), base_codec::json_obj([("station", base_codec::json_str(addr))])).is_none(), "software.updateAll async")
+    pt_settle(rt)
+    hr_expect_err("software.updateAll overview " + key, hr_frame_err(core, base_id + 2), want)
+
+    st.routes.set("GET /overview", (200, "{\"updates\":[{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]}"))
+    lw_must(core.call_software_update_all((base_id + 3).to_int64(), base_codec::json_obj([("station", base_codec::json_str(addr))])).is_none(), "software.updateAll batch async")
+    pt_settle(rt)
+    hr_expect_err("software.updateAll batch " + key, hr_frame_err(core, base_id + 3), want)
+    st.routes.remove("GET /overview")
+
+    let active_batch = SoftwareBatch::{
+      id: (base_id + 40).to_int64(), station: addr, epoch: core.account_epoch, gen: core.station_gen(addr),
+      items: [], step: 0, skip_station: false, waiting: "", in_flight_id: "codex", saw_updating: false,
+      saw_done_updates: None, saw_moved_no_start: false, wait_read_after: 0, pre_read_id: "",
+      cancel_pending_id: "", cancel_pending_idle: None, cancel_pending_overview: None, timer: None, begun: None,
+    }
+    core.software_batches.set(addr, active_batch)
+    lw_must(core.call_software_cancel((base_id + 4).to_int64(), base_codec::json_obj([("station", base_codec::json_str(addr)), ("id", base_codec::json_str("codex"))])).is_none(), "software.cancel async")
+    lw_must(active_batch.cancel_pending_id == "codex", "software.cancel marks active batch pending")
+    pt_settle(rt)
+    hr_expect_err("software.cancel " + key, hr_frame_err(core, base_id + 4), want)
+    lw_must(active_batch.cancel_pending_id == "", "software.cancel clears cancel_pending_id on Refused")
+    core.software_batches.remove(addr)
+
+    // 8) cc_calls_widget
+    let wparams = base_codec::json_obj([
+      ("station", base_codec::json_str(addr)),
+      ("key", base_codec::json_str("k1")),
+      ("path", base_codec::json_str("/w")),
+    ])
+    lw_must(core.call_widget_state((base_id + 5).to_int64(), "widget.state", wparams).is_none(), "widget.state async")
+    pt_settle(rt)
+    hr_expect_err("widget.state " + key, hr_frame_err(core, base_id + 5), want)
+
+    // 9) cc_station_move: move_read & move_size_read
+    let mtopic = protocol::Topic::{
+      name: "stationMove",
+      params: [("station", base_codec::json_str(addr)), ("to", base_codec::json_str("other"))],
+    }
+    let mkey = protocol::topic_key(mtopic)
+    core.move_read(mtopic)
+    pt_settle(rt)
+    match core.link_cards.errors.get(mkey) {
+      Some((e, _)) => hr_expect_err("move_page_k " + key, e, want)
+      None => panic("move_page_k did not record error")
+    }
+    let stopic = protocol::Topic::{
+      name: "stationMove",
+      params: [("station", base_codec::json_str(addr)), ("item", base_codec::json_str("1"))],
+    }
+    let skey = protocol::topic_key(stopic)
+    core.move_size_read(stopic)
+    pt_settle(rt)
+    match core.link_cards.errors.get(skey) {
+      Some((e, _)) => hr_expect_err("move_size_read " + key, e, want)
+      None => panic("move_size_read did not record error")
+    }
+
+    // 10) cc_drive_transfers: same-station transfer start & cross-station grant
+    let tr_params = base_codec::json_obj([
+      ("from", base_codec::json_obj([
+        ("station", base_codec::json_str(addr)),
+        ("root", base_codec::json_str("r")),
+        ("names", base_codec::json_arr([base_codec::json_str("a.txt")])),
+      ])),
+      ("to", base_codec::json_obj([
+        ("station", base_codec::json_str(addr)),
+        ("root", base_codec::json_str("r2")),
+      ])),
+    ])
+    lw_must(core.call_drive_transfer_start((base_id + 6).to_int64(), tr_params).is_none(), "drive.transfer async")
+    pt_settle(rt)
+    hr_expect_err("drive.transfer " + key, hr_frame_err(core, base_id + 6), want)
+
+    let addr2 = LW_WS + "/" + mv_st2()
+    let tr2_params = base_codec::json_obj([
+      ("from", base_codec::json_obj([
+        ("station", base_codec::json_str(addr)),
+        ("root", base_codec::json_str("r")),
+        ("names", base_codec::json_arr([base_codec::json_str("a.txt")])),
+      ])),
+      ("to", base_codec::json_obj([
+        ("station", base_codec::json_str(addr2)),
+        ("root", base_codec::json_str("r2")),
+      ])),
+    ])
+    lw_must(core.call_drive_transfer_start((base_id + 7).to_int64(), tr2_params).is_none(), "drive.transfer grant async")
+    pt_settle(rt)
+    hr_expect_err("drive.transfer grant " + key, hr_frame_err(core, base_id + 7), want)
+
+    // 11) cc_calls_scheduling (Policy & SetPolicy)
+    core.sched_ask(SchedAsk::{
+      id: (base_id + 8).to_int64(),
+      operation: SchedulingOperation::Policy,
+      stations: [addr],
+      body: base_codec::json_null(),
+      ws: LW_WS,
+      gen: core.auth.workspace_auth_gen(LW_WS),
+    }, 0, None)
+    pt_settle(rt)
+    hr_expect_err("sched_ask " + key, hr_frame_err(core, base_id + 8), want)
+    core.sched_ask(SchedAsk::{
+      id: (base_id + 12).to_int64(),
+      operation: SchedulingOperation::SetPolicy,
+      stations: [addr],
+      body: base_codec::json_obj([("policy", base_codec::json_obj([])), ("expectedEpoch", base_codec::json_int(1)), ("expectedHash", base_codec::json_str("h1"))]),
+      ws: LW_WS,
+      gen: core.auth.workspace_auth_gen(LW_WS),
+    }, 0, None)
+    pt_settle(rt)
+    hr_expect_err("sched_ask setPolicy " + key, hr_frame_err(core, base_id + 12), want)
+
+    // 12) cc_station_join
+    let ws2 = "ws-target"
+    let _ = core.commit_cloud_workspace(mt_make_ws(ws2, "Target", "owner", []), req_seq=core.membership.next_cloud_seq())
+    let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "Home", "owner", [mv_st()]), req_seq=core.membership.next_cloud_seq())
+    core.membership.set_role(ws2, "owner")
+    core.set_cloud_op_executor(fn(_sub : String, _m : String, _p : String, _b : Option[base_codec::Json], _w : Bool, _still : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+      k(Ok(base_codec::json_obj([("token", base_codec::json_str("tok-1"))])))
+    })
+    lw_must(core.call_station_join((base_id + 9).to_int64(), base_codec::json_obj([
+      ("workspace", base_codec::json_str(ws2)),
+      ("station", base_codec::json_str(addr)),
+    ])).is_none(), "station.join async")
+    pt_settle(rt)
+    hr_expect_err("station.join " + key, hr_frame_err(core, base_id + 9), want)
+
+    // 13) cc_ways
+    core.ways_set_step(WaysSet::{
+      id: (base_id + 10).to_int64(),
+      call_name: "workspace.setWay",
+      params: base_codec::json_obj([]),
+      ws: LW_WS,
+      body: base_codec::json_obj([]),
+      reached: [addr],
+      lost: [],
+    }, 0)
+    pt_settle(rt)
+    hr_expect_err("ways_set_step " + key, hr_frame_err(core, base_id + 10), want)
+
+    // 14) cc_ws_records
+    let settled = [0]
+    lw_must(core.ws_records_send_batch((base_id + 11).to_int64(), LW_WS, [addr], 0, false, base_codec::json_obj([]), 1, fn() -> Unit { settled[0] += 1 }).is_none(), "ws_records_send_batch async")
+    pt_settle(rt)
+    hr_expect_err("ws_records_send_batch " + key, hr_frame_err(core, base_id + 11), want)
+    lw_must(settled[0] == 1, "ws_records_send_batch calls settle once on Refused")
+  }
+}
+
+test "non-handshake transport failures keep existing CoreError behavior" {
+  let rt = effect::Runtime::new()
+  let st = HrStation::new(rt)
+  let (core, addr) = hr_core(rt, "hr-plain", st)
+  let offline_msg = i18n::tr("zh", "core-views.station.offline", [("name", core.station_display_name(addr))])
+  let offline_want = protocol::CoreError::{ code: "offline", message: offline_msg }
+
+  // offline
+  st.fail = Some(effect::EffectError::Custom("offline"))
+  let choose_off : Array[Option[protocol::CoreError]] = [None]
+  core.choose_perform_k("software.check", base_codec::json_obj([("station", base_codec::json_str(addr))]), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r { Err(e) => choose_off[0] = Some(e); Ok(_) => panic("unexpected ok") }
+  })
+  pt_settle(rt)
+  hr_must_err("choose offline", choose_off[0], offline_want)
+
+  let rr_off : Array[Option[protocol::CoreError]] = [None]
+  let rk = rr_thread_key(addr, 8)
+  core.read_recovery.queued_target.set(rk, 1)
+  core.read_recovery.waiters.set(rk, [ReadCallWaiter::{ target: 1, done: fn(r) { match r { Err(e) => rr_off[0] = Some(e); Ok(_) => panic("unexpected ok") } } }])
+  core.pump_read_thread_k(addr, 8, st.transport(), false)
+  pt_settle(rt)
+  hr_must_err("read_recovery offline", rr_off[0], offline_want)
+
+  let xs_off : Array[Option[protocol::CoreError]] = [None]
+  core.xshare_request_k(addr, "POST", "/xshare/test", base_codec::json_obj([]), fn(ans : XshareAnswer) -> Unit {
+    match ans { XshareAnswer::Unreached(e) => xs_off[0] = Some(e); _ => panic("unexpected xshare") }
+  })
+  pt_settle(rt)
+  hr_must_err("xshare offline", xs_off[0], offline_want)
+
+  lw_must(core.call_drive_upload_part(901L, base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("root", base_codec::json_str("r")),
+    ("path", base_codec::json_str("a.bin")),
+    ("id", base_codec::json_str("u1")),
+    ("offset", base_codec::json_int(0)),
+    ("total", base_codec::json_int(2)),
+  ]), Some("hi".to_bytes())).is_none(), "upload offline async")
+  pt_settle(rt)
+  hr_expect_err("drive_up offline", hr_frame_err(core, 901), offline_want)
+
+  // timed out
+  st.fail = Some(effect::EffectError::Custom("timed out"))
+  let timed_host = host_failure("zh", "timed out")
+  let choose_to : Array[Option[protocol::CoreError]] = [None]
+  core.choose_perform_k("software.check", base_codec::json_obj([("station", base_codec::json_str(addr))]), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r { Err(e) => choose_to[0] = Some(e); Ok(_) => panic("unexpected ok") }
+  })
+  pt_settle(rt)
+  hr_must_err("choose timed out", choose_to[0], timed_host)
+
+  lw_must(core.call_drive_upload_part(902L, base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("root", base_codec::json_str("r")),
+    ("path", base_codec::json_str("a.bin")),
+    ("id", base_codec::json_str("u2")),
+    ("offset", base_codec::json_int(0)),
+    ("total", base_codec::json_int(2)),
+  ]), Some("hi".to_bytes())).is_none(), "upload timed out async")
+  pt_settle(rt)
+  hr_expect_err("drive_up timed out", hr_frame_err(core, 902), protocol::CoreError::{ code: "mesh", message: "timed out" })
+
+  core.ways_set_step(WaysSet::{ id: 903L, call_name: "workspace.setWay", params: base_codec::json_obj([]), ws: LW_WS, body: base_codec::json_obj([]), reached: [addr], lost: [] }, 0)
+  pt_settle(rt)
+  hr_expect_err("ways timed out", hr_frame_err(core, 903), protocol::CoreError::{ code: "mesh", message: "timed out" })
+
+  lw_must(core.ws_records_send_batch(904L, LW_WS, [addr], 0, false, base_codec::json_obj([]), 1, fn() -> Unit {}).is_none(), "ws_records timed out async")
+  pt_settle(rt)
+  hr_expect_err("ws_records timed out", hr_frame_err(core, 904), protocol::CoreError::{ code: "station_offline", message: "timed out" })
+
+  core.sched_ask(SchedAsk::{ id: 905L, operation: SchedulingOperation::Policy, stations: [addr], body: base_codec::json_null(), ws: LW_WS, gen: core.auth.workspace_auth_gen(LW_WS) }, 0, None)
+  pt_settle(rt)
+  hr_expect_err("sched timed out", hr_frame_err(core, 905), protocol::CoreError::{ code: "offline", message: "timed out" })
+
+  // IDLE_TIMEOUT on drive_start_read
+  st.fail = Some(effect::EffectError::Custom(IDLE_TIMEOUT))
+  let dt = protocol::Topic::{ name: "drive", params: [("station", base_codec::json_str(addr)), ("root", base_codec::json_str("r")), ("path", base_codec::json_str("to"))] }
+  let dk = protocol::topic_key(dt)
+  core.drive_start_read(dt, dk, [])
+  pt_settle(rt)
+  hr_must_err("drive IDLE_TIMEOUT", core.drive_folders.refused.get(dk), protocol::CoreError::{ code: "timeout", message: i18n::tr("zh", "core-logic.mesh.timed_out") })
+
+  // bad_response on widget.state and sched_ask
+  st.fail = None
+  st.routes.set("GET /sessions/k1/widget-state?path=%2Fw", (200, "not-json"))
+  lw_must(core.call_widget_state(906L, "widget.state", base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("key", base_codec::json_str("k1")),
+    ("path", base_codec::json_str("/w")),
+  ])).is_none(), "widget bad_response async")
+  pt_settle(rt)
+  hr_expect_err("widget bad_response", hr_frame_err(core, 906), protocol::CoreError::{ code: "bad_response", message: i18n::tr("zh", "station.core.invalidReply") })
+
+  st.routes.set("GET /scheduling/policy", (200, "not-json"))
+  core.sched_ask(SchedAsk::{ id: 907L, operation: SchedulingOperation::Policy, stations: [addr], body: base_codec::json_null(), ws: LW_WS, gen: core.auth.workspace_auth_gen(LW_WS) }, 0, None)
+  pt_settle(rt)
+  hr_expect_err("sched bad_response", hr_frame_err(core, 907), protocol::CoreError::{ code: "bad_response", message: i18n::tr("zh", "station.core.invalidReply") })
+}
+
+test "R2 handshake refusals preserve structured CoreError across remaining user-facing RPCs" {
+  let (err, want) = hr_coded_err(
+    "lock_unconfirmed",
+    "station.refused.lock.broken",
+    "this station's workspace lock is broken; run `stillfail lock reset` on it",
+    "",
+  )
+  let rt = effect::Runtime::new()
+  let st = HrStation::new(rt)
+  st.fail = Some(err)
+  let (core, addr) = hr_core(rt, "hr-r2", st)
+  let sid = mv_st()
+  let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "Home", "owner", [sid]), req_seq=core.membership.next_cloud_seq())
+
+  // 1) cc_calls_session_delete: deletePreview (hop 0), cascade POST, cascade DELETE fallback
+  lw_must(core.call_session_delete(201L, "session.deletePreview", base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("key", base_codec::json_str("s1")),
+  ])).is_none(), "session.deletePreview async")
+  pt_settle(rt)
+  hr_expect_err("session.deletePreview hop0", hr_frame_err(core, 201), want)
+
+  let root_targets = base_codec::json_arr([
+    base_codec::json_obj([("station", base_codec::json_str(addr)), ("keys", base_codec::json_arr([])), ("hop", base_codec::json_int(0))]),
+  ])
+  lw_must(core.call_session_delete(202L, "session.delete", base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("key", base_codec::json_str("s1")),
+    ("cascade", base_codec::json_bool(true)),
+    ("targets", root_targets),
+  ])).is_none(), "session.delete cascade async")
+  pt_settle(rt)
+  hr_expect_err("session.delete cascade root POST", hr_frame_err(core, 202), want)
+
+  st.routes.set("POST /sessions/delete", (405, "{\"error\":\"not allowed\"}"))
+  lw_must(core.call_session_delete(203L, "session.delete", base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("key", base_codec::json_str("s1")),
+    ("cascade", base_codec::json_bool(true)),
+    ("targets", root_targets),
+  ])).is_none(), "session.delete cascade fallback async")
+  pt_settle(rt)
+  hr_expect_err("session.delete cascade DELETE fallback", hr_frame_err(core, 203), want)
+  st.routes.remove("POST /sessions/delete")
+
+  // 2) cc_git_identity: GET, PUT pending, PUT confirmed (lock.broken contains "lock reset", must NOT map to network failure)
+  core.gi_carry(addr, 1L)
+  pt_settle(rt)
+  lw_must(core.git_identity.errors.get(addr) == Some(want.message),
+    "gi_carry message: got " + core.git_identity.errors.get(addr).unwrap_or("<none>") + ", want " + want.message)
+
+  core.git_identity.errors.remove(addr)
+  core.gi_write(addr, LW_WS, sid, "u-alice", core.account_epoch, 2L, views::GiPending::{ kind: "set", name: "Alice", email: "a@b.c", base: None, delivered: false })
+  pt_settle(rt)
+  lw_must(core.git_identity.errors.get(addr) == Some(want.message),
+    "gi_write message: got " + core.git_identity.errors.get(addr).unwrap_or("<none>") + ", want " + want.message)
+
+  core.git_identity.errors.remove(addr)
+  core.gi_write_confirmed(addr, LW_WS, sid, "u-alice", core.account_epoch, 3L, views::GiConfirmed::{ name: "Alice", email: "a@b.c", at: 1.0 })
+  pt_settle(rt)
+  lw_must(core.git_identity.errors.get(addr) == Some(want.message),
+    "gi_write_confirmed message: got " + core.git_identity.errors.get(addr).unwrap_or("<none>") + ", want " + want.message)
+
+  // 3) cc_choose_place: POST /scheduling/place
+  let cp_res : Array[Option[protocol::CoreError]] = [None]
+  core.choose_place_decide(LW_WS, addr, "", "chat", fn(r : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
+    match r { Err(e) => cp_res[0] = Some(e); Ok(_) => panic("choose_place_decide unexpectedly succeeded") }
+  })
+  pt_settle(rt)
+  hr_must_err("choose_place_decide", cp_res[0], want)
+
+  // 4) cc_transcript: transcript_read_k
+  let tr_res : Array[Option[protocol::CoreError]] = [None]
+  core.transcript_read_k(addr, "s1", TRead::Latest, false, fn(r : Result[Int, protocol::CoreError]) -> Unit {
+    match r { Err(e) => tr_res[0] = Some(e); Ok(_) => panic("transcript_read_k unexpectedly succeeded") }
+  })
+  pt_settle(rt)
+  hr_must_err("transcript_read_k", tr_res[0], want)
+  lw_must(core.transcript_view_or_new(addr, "s1").failed == Some(want.message), "transcript_read_k view.failed")
+
+  // 5) cc_board_stage: POST /board/stage
+  core.board_staged.set("f-board", ("new:" + LW_WS + ":board:d1", addr, "doc.txt"))
+  let bs_res : Array[Option[protocol::CoreError]] = [None]
+  lw_must(core.board_stage_k(addr, "f-board", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r { Err(e) => bs_res[0] = Some(e); Ok(_) => panic("board_stage_k unexpectedly succeeded") }
+  }), "board_stage_k sent")
+  pt_settle(rt)
+  hr_must_err("board_stage_k", bs_res[0], want)
+
+  // 6) composer_stage: POST /drive/stage with station_down == true must pass unreached = false (no defer)
+  core.station_links.set(addr, link_seen("offline", None, None, 1, None, Some(rt.now())))
+  lw_must(core.station_down(addr), "station_down true for composer_stage")
+  let cfile = ComposerFile::{
+    id: "cf-1", name: "a.bin", size: 4L, sent: None, width: None, height: None, done: None, error: None,
+    waits: false, pasted: None, ref_: None, drive: Some(ComposerDrive::{ station: Some(addr), root: "r", path: "a.bin" }),
+    link: None, quote: None,
+  }
+  let cdrive = ComposerDrive::{ station: Some(addr), root: "r", path: "a.bin" }
+  let upload = core.composer_stage(addr, cfile, None, cdrive)
+  pt_settle(rt)
+  hr_must_err("composer_stage", upload.error, want)
+  lw_must(core.composer_uploads.uploads.get("cf-1").is_some(), "composer_stage kept upload (not deferred)")
+  core.station_links.remove(addr)
+
+  // 7) cc_station_marks: PUT /station-mark
+  lw_must(core.rename_station_mark(204L, base_codec::json_obj([
+    ("workspace", base_codec::json_str(LW_WS)),
+    ("station", base_codec::json_str(sid)),
+    ("name", base_codec::json_str("Renamed")),
+  ])).is_none(), "rename_station_mark async")
+  pt_settle(rt)
+  hr_expect_err("rename_station_mark", hr_frame_err(core, 204), want)
+
+  // 8) cc_jobs_kept: GET /jobs/j1 (must NOT retry and must preserve CoreError)
+  let jbefore = st.count("GET /jobs/j1")
+  core.jobs_kept.asked.set(jk_key(addr, "j1"), true)
+  core.job_ask(addr, "j1", 0)
+  pt_settle(rt)
+  rt.advance(10000)
+  pt_settle(rt)
+  lw_must(st.count("GET /jobs/j1") - jbefore == 1, "job_ask must not retry on handshake refusal, got " + (st.count("GET /jobs/j1") - jbefore).to_string())
+  match core.jobs_kept.errors.get(jk_key(addr, "j1")) {
+    Some((None, e, _)) => hr_expect_err("job_ask", e, want)
+    _ => panic("job_ask did not record structured error")
+  }
+
+  // 9) cc_calls_hub_connect: connect.hubResume
+  lw_must(core.call_hub_connect(205L, "connect.hubResume", base_codec::json_obj([
+    ("workspace", base_codec::json_str(LW_WS)),
+    ("station", base_codec::json_str(addr)),
+    ("id", base_codec::json_str("c1")),
+    ("resume", base_codec::json_str("abort")),
+  ])).is_none(), "connect.hubResume async")
+  pt_settle(rt)
+  hr_expect_err("connect.hubResume", hr_frame_err(core, 205), want)
+}
+
+test "station_read_reply_k: transient error triggers on_lost_post, handshake refusal does not" {
+  let (err, want) = hr_coded_err(
+    "lock_unconfirmed",
+    "station.refused.lock.broken",
+    "this station's workspace lock is broken; run `stillfail lock reset` on it",
+    "",
+  )
+  let rt = effect::Runtime::new()
+  let st = HrStation::new(rt)
+  let (core, addr) = hr_core(rt, "hr-lost-post", st)
+
+  // Transient transport failure invokes on_lost_post and does not call k.
+  st.fail = Some(effect::EffectError::Custom("connection reset"))
+  let lost1 = [0]
+  let got1 = [0]
+  lw_must(core.station_read_reply_k(addr, "/reads", "reads-transient", fn(_r : StationReply) -> Unit {
+    got1[0] += 1
+  }, held=Some("{}".to_bytes()), on_lost_post=Some(fn() -> Unit { lost1[0] += 1 })), "transient read sent")
+  pt_settle(rt)
+  lw_must(lost1[0] == 1 && got1[0] == 0, "transient failure triggers on_lost_post alone")
+
+  // Handshake refusal invokes k(StationReply::Refused(ce)) and never triggers on_lost_post.
+  st.fail = Some(err)
+  let lost2 = [0]
+  let got2 : Array[Option[protocol::CoreError]] = [None]
+  lw_must(core.station_read_reply_k(addr, "/reads", "reads-refused", fn(r : StationReply) -> Unit {
+    match r {
+      StationReply::Refused(ce) => got2[0] = Some(ce)
+      _ => panic("expected StationReply::Refused")
+    }
+  }, held=Some("{}".to_bytes()), on_lost_post=Some(fn() -> Unit { lost2[0] += 1 })), "refused read sent")
+  pt_settle(rt)
+  lw_must(lost2[0] == 0, "handshake refusal must not trigger on_lost_post")
+  hr_must_err("station_read_reply_k refused", got2[0], want)
+}
