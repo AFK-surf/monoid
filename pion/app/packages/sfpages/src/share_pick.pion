@@ -360,7 +360,7 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
                 })
               }
               sf::link_row_node(r, fn() { xname }, fn() { }, note=note, goes=false, chevron=false, control=fn(ctrl) {
-                sf::row_end_button_node(ctrl, fn() { sf::t("web-pages.security.join") }, do_protect, busy=joining, loc="src/sfpages/share_pick.pion@stillfail")
+                sf::button_node(ctrl, fn() { sf::t("web-pages.security.join") }, do_protect, tone=.Ghost, busy=joining, loc="src/sfpages/share_pick.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/share_pick.pion@stillfail")
             }

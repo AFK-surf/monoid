@@ -657,12 +657,13 @@ test "editing allowed stations supports switching All stations to Picked (keepin
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:544: \{at}: " + t.audit().join("; ")) }
     // Switching from All stations to Picked keeps all current stations ticked and submits explicit allow
     t.click(.Radio, label="指定 station")
-    t.frame()
+    t.run_for(ui::move_most_ms)
     if !(t.get(.Radio, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:548: " + at) }
     if !(t.get(.Radio, label="指定 station").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:549: " + at) }
     if !(t.get(.Switch, label="Maple").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:550: " + at) }
     if !(t.get(.Switch, label="Birch").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:551: " + at) }
     t.click(.Switch, label="Maple")
+    t.run_for(ui::move_most_ms)
     t.click(.Switch, label="Birch")
     t.run_for(ui::move_most_ms)
     if t.get(.Button, label="完成").disabled { panic("assertion failed at accounts_wbtest.mbt:552: \{at}: edit mode keeps Done enabled") }
@@ -677,7 +678,7 @@ test "editing allowed stations supports switching All stations to Picked (keepin
     t.click(.Radio, label="指定 station")
     t.run_for(ui::move_most_ms)
     t.click(.Switch, label="Maple")
-    t.frame()
+    t.run_for(ui::move_most_ms)
     if !(t.get(.Radio, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:571: " + at) }
     if !(t.get(.Radio, label="指定 station").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:572: " + at) }
     if !(t.get(.Switch, label="Maple").check == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:573: " + at) }
@@ -1630,8 +1631,7 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     // 4. Batch apply mixed policies opens neutral undecided state (H2): Primary disabled until user explicitly chooses.
     t.click(.Button, label="共享")
     presented_in(t)
-    if !(t.find("将应用于 2 个账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1946: " + at) }
-    if !(t.find("保存后将把所选账号统一更新为下方策略") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1947: " + at) }
+    if !(t.find("将为其中 1 个未分享的账号开启分享，并为这 2 个账号统一设置可用的 station") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1946: " + at) }
     if !(t.get(.Radio, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1948: \{at}: mixed selection starts neutral undecided") }
     if !(t.get(.Radio, label="跟随工作区白名单").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1949: \{at}: mixed selection starts neutral undecided") }
     if !(t.get(.Radio, label="指定 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1950: \{at}: mixed selection starts neutral undecided") }

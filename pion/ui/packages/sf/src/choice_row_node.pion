@@ -122,7 +122,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       |> ignore
       let g = if radio && in_panel is Some(_) {
         r.box(fn(layer) {
-          layer.over(.Is(true), loc="src/controls/choice_row_node.pion@ui").margin(.Is((0.0, 1.0, 0.0, 1.0)), loc="src/controls/choice_row_node.pion@ui").radius(.Is(drawn), loc="src/controls/choice_row_node.pion@ui") |> ignore
+          layer.over(.Is(true), loc="src/controls/choice_row_node.pion@ui").margin(.Is((1.0, 1.0, 1.0, 1.0)), loc="src/controls/choice_row_node.pion@ui").radius(.Is(paint::concentric(drawn, 1.0)), loc="src/controls/choice_row_node.pion@ui") |> ignore
         }, loc="src/controls/choice_row_node.pion@ui")
       } else if reach { o } else { r }
       r.focus_ring_theme(loc="src/controls/choice_row_node.pion@ui") |> ignore
