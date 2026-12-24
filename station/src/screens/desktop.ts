@@ -26,7 +26,7 @@
 // driving asking it gone takes it away unlocked). The Mac's own person ending it (Esc twice) is told on the helper's
 // watch, and heard by `watchCurtain`.
 import { hostname } from "node:os";
-import type { HelperApp } from "../helper/app.ts";
+import { type HelperApp, helperName } from "../helper/app.ts";
 import { HelperGrants, screenWindowUp } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -75,7 +75,7 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.pane.screen_recording": w("capture"),
       "permission_flow.pane.accessibility": w("control"),
       "permission_flow.pane.permission": w("grant"),
-      "permission_flow.app.this_app": "still.fail Helper",
+      "permission_flow.app.this_app": helperName(),
     },
   };
 }
@@ -227,7 +227,7 @@ export class Desktop implements ScreenSource {
 
   #refused(): ScreenRefused {
     const access = this.access();
-    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || "still.fail Helper" }, access);
+    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || helperName() }, access);
   }
 
   /// The helper came back after it ended by itself (macOS's Quit & Reopen after a grant, a crash): its window again,

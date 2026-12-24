@@ -90,9 +90,9 @@ fn helper_machine() -> String {
   if machine.ends_with(".local") { machine.slice(0,machine.length()-6) } else { machine }
 }
 
-fn grant_report(status : base_codec::Json) -> String {
+fn grant_report(status : base_codec::Json, helper : String) -> String {
   let text = StringBuilder()
-  text.write_string("still.fail Helper's grants on "+helper_machine()+":\n")
+  text.write_string(helper+"'s grants on "+helper_machine()+":\n")
   for grant in host_connects::DESKTOP_GRANTS {
     let state = host_connects::desktop_grant_state(status,grant)
     if grant == "localNetwork" && state == "unknown" { continue }
@@ -112,12 +112,12 @@ fn grant_report(status : base_codec::Json) -> String {
   text.to_string()
 }
 
-fn format_agent_permission_outcome(grant : String, asked : host_connects::HelperGrantOutcome, link : String) -> Result[String, String] {
+fn format_agent_permission_outcome(grant : String, asked : host_connects::HelperGrantOutcome, link : String, helper : String) -> Result[String, String] {
   let name = grant_name(grant)
   let machine = helper_machine()
   let screen = host_connects::desktop_screen_granted(asked.status)
   let remote = screen && link != ""
-  if asked.window == "granted" { return Ok(name + " is granted already.\n\n" + grant_report(asked.status)) }
+  if asked.window == "granted" { return Ok(name + " is granted already.\n\n" + grant_report(asked.status, helper)) }
   if asked.window == "closed" {
     return Ok("The window asking for " + name + " was shown less than 3 minutes ago and closed without it; it is not shown again yet. Ask the person (chat_post kind=need_human) whether they want to grant it, and call this again in a few minutes.")
   }
@@ -126,23 +126,24 @@ fn format_agent_permission_outcome(grant : String, asked : host_connects::Helper
     return Ok("System Settings › Privacy & Security › Local Network is open on " + machine + ". A person switches the station on there " + where + "; it takes once the station starts again. End your turn; call permissions again to see whether it was granted.")
   }
   let steps = if grant == "capture" || grant == "control" {
-    ", then drag still.fail Helper into the list System Settings shows."
+    ", then drag " + helper + " into the list System Settings shows."
   } else { ", then Allow in the prompt macOS shows (a folder refused before opens System Settings › Files and Folders instead, to switch it on there)." }
   let how = if remote {
-    "The screen can be seen and driven, so a person can grant it from wherever they are: post " + link + " on a line of its own (it shows as the screen's card) with chat_post kind=need_human, asking them to open it and click Allow in the still.fail Helper window" + steps
+    "The screen can be seen and driven, so a person can grant it from wherever they are: post " + link + " on a line of its own (it shows as the screen's card) with chat_post kind=need_human, asking them to open it and click Allow in the " + helper + " window" + steps
   } else {
     let no_pages = if screen { " from a link here (this control plane has no pages)" } else { "" }
-    "The screen cannot be seen and driven" + no_pages + ", so a person has to do it at the Mac itself: post chat_post kind=need_human asking them to go to " + machine + " and click Allow in the still.fail Helper window there" + steps + " Their app's station page shows the grants as they change."
+    "The screen cannot be seen and driven" + no_pages + ", so a person has to do it at the Mac itself: post chat_post kind=need_human asking them to go to " + machine + " and click Allow in the " + helper + " window there" + steps + " Their app's station page shows the grants as they change."
   }
-  Ok("still.fail Helper's window asking for " + name + " is up on " + machine + ". " + how + " End your turn; call permissions again to see whether it was granted.")
+  Ok(helper + "'s window asking for " + name + " is up on " + machine + ". " + how + " End your turn; call permissions again to see whether it was granted.")
 }
 
 fn PermissionJob::agent_result(self : PermissionJob, w : World, words : host_upkeep::Words, link : String) -> Result[String,String] {
   let grant = self.grant
+  let helper = host_connects::helper_name(words.product)
   if grant == "" {
     return Ok(match self.helper.status(w,self.stop) {
-      Ok(status) => grant_report(status)
-      Err(_) => "still.fail Helper did not answer, so the grants are not known now."
+      Ok(status) => grant_report(status, helper)
+      Err(_) => helper + " did not answer, so the grants are not known now."
     })
   }
   if !base_codec::string_in(host_connects::DESKTOP_GRANTS, grant) {
@@ -154,5 +155,5 @@ fn PermissionJob::agent_result(self : PermissionJob, w : World, words : host_upk
     Ok(outcome) => outcome
     Err(key) => return Err(host_connects::permission_refused(words.in_lang("en"), key, grant, station=host_connects::local_network_app(w)))
   }
-  format_agent_permission_outcome(grant, asked, link)
+  format_agent_permission_outcome(grant, asked, link, helper)
 }

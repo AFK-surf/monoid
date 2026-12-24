@@ -1,0 +1,32 @@
+// Which product's Helper this station runs (Node: station/src/helper/app.ts `helperName`, `helperApp`, `onlyBundle`).
+
+import "host_upkeep"
+import "station_common"
+
+/// The Helper's name for `product` (monoid Helper), as System Settings lists it. A release holds the app once for each
+/// product (scripts/native.ts `helper`): one identifier and one signer, which macOS keeps grants by, so a station
+/// that changes product keeps them.
+pub fn helper_name(product : station_ops::Product) -> String { product.name + " Helper" }
+
+/// The app to run: the one of the name of the product whose cloud the station is in now.
+fn DesktopHelper::bundle(self : DesktopHelper, w : World) -> String {
+  if self.release == "" { return self.source }
+  let app = "/" + helper_name(host_upkeep::config_lang(w, self.data).product) + ".app"
+  for dir in [self.release, self.data + "/helper"] {
+    if fs_exists(w, dir + app + "/Contents/Info.plist") { return dir + app }
+  }
+  self.source
+}
+
+/// `installed` with the Helper's apps of any other name in `dir` taken away (the other product's, from before the station
+/// changed cloud): one of them running is the old one, as a replaced copy is.
+fn helper_only_bundle(dir : String, installed : HelperInstallResult) -> HelperInstallResult {
+  let keep = drive_base_name(installed.path)
+  let mut others = false
+  for name in read_dir_names(dir).unwrap_or([]) {
+    if name == keep || !name.ends_with(".app") || stat_nofollow(dir + "/" + name + HELPER_PROGRAM).is_err() { continue }
+    helper_rm_tree(dir + "/" + name)
+    others = true
+  }
+  if others { HelperInstallResult::{ path: installed.path, replaced: true, had_existing: true } } else { installed }
+}

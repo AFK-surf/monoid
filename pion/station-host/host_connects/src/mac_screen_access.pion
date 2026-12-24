@@ -13,11 +13,10 @@ import "station_sys"
 extern "C" fn hc_console_owner() -> Int
 
 /// What the Helper answers a view as it lacks Screen Recording, and as it starts again to have it (its `code`).
-let HELPER_NO_CAPTURE : String = "Screen Recording is not granted to still.fail Helper. Ask for it with the `permissions` tool (request capture)."
+let HELPER_NO_CAPTURE : String = "Screen Recording is not granted on this Mac. Ask for it with the `permissions` tool (request capture)."
 let HELPER_RESTARTING : String = "still.fail Helper is starting again to take Screen Recording. Try again shortly."
 /// Before a refusal's body (`mac_refusal`), so it goes to its client as it is.
 let MAC_REFUSED : String = "SF_MAC_REFUSED:"
-let HELPER_NAME : String = "still.fail Helper"
 
 fn mac_status_flag(status : base_codec::Json, grant : String) -> Bool {
   desktop_grant_state(status, grant) == "granted"
@@ -39,7 +38,7 @@ fn mac_access(status : base_codec::Json, words : host_upkeep::Words, unshown : B
   let control = mac_status_flag(status, "control")
   if capture && control { return None }
   let responsible = base_codec::json_get(status, "responsible").unwrap_or(base_codec::json_null())
-  let app = match station_common::json_str_field(responsible, "name") { Some(name) if name != "" => name; _ => HELPER_NAME }
+  let app = match station_common::json_str_field(responsible, "name") { Some(name) if name != "" => name; _ => helper_name(words.product) }
   let asking = mac_window_up(status)
   let who = [("app", words.product.name)]
   let missing = if !capture && !control { words.tr("station.screen.bothOff", who) }
@@ -81,7 +80,7 @@ fn mac_capture_refusal(status : base_codec::Json, words : host_upkeep::Words, un
   let access = mac_access(status, words, unshown)
   let message = match access {
     Some(a) => station_common::json_str_field(a, "message").unwrap_or("")
-    None => words.tr("station.screen.failed", [("said", HELPER_RESTARTING)])
+    None => words.tr("station.screen.failed", [("said", station_ops::branded(HELPER_RESTARTING, words.product))])
   }
   mac_refusal(message, access)
 }
@@ -194,12 +193,12 @@ fn by_hand(words : host_upkeep::Words, grants : Array[String], app : String) -> 
 /// Why `grant` could not be asked for (`request_grant`'s key), as who asked reads it: with what to do on that Mac.
 pub fn permission_refused(words : host_upkeep::Words, key : String, grant : String, station : String = "stillfail-station") -> String {
   match key {
-    "station.permissions.noHelper" => words.tr("station.permissions.silent", [("app", HELPER_NAME)])
+    "station.permissions.noHelper" => words.tr("station.permissions.silent", [("app", helper_name(words.product))])
     "station.permissions.none" => match grant {
-      "capture" | "control" => by_hand(words, [grant], HELPER_NAME)
+      "capture" | "control" => by_hand(words, [grant], helper_name(words.product))
       "localNetwork" => by_hand(words, [grant], station)
       // (System Settings' folder lists take no app by hand, and Full Disk Access would give far more than was asked)
-      _ => words.tr("station.permissions.silent", [("app", HELPER_NAME)])
+      _ => words.tr("station.permissions.silent", [("app", helper_name(words.product))])
     }
     _ => words.tr(key, [])
   }

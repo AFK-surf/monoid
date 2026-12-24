@@ -34,6 +34,8 @@ import tempfile
 
 TEAM = 'D9AAN3VJK8'
 AUTHORITY = f'Developer ID Application: AFK AI, Inc. ({TEAM})'
+# (one a product, monoid Helper.app beside it: the same app signed the same way, so the shipped beta's, which an older
+# one may lack, is not compared)
 HELPER = 'station/still.fail Helper.app'
 DUO = f'{HELPER}/Contents/Resources/stillfail-duo-hid'
 PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner', 'station/mesh.node',

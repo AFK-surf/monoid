@@ -559,3 +559,63 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
 
   helper_rm_tree(base)
 }
+
+fn make_named_helper(app : String, code : String) -> Unit {
+  let _ = station_sys::mkdir_p(app + "/Contents/MacOS")
+  let _ = station_sys::mkdir_p(app + "/Contents/_CodeSignature")
+  let write = fn(file : String, text : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(app + "/Contents/" + file, text.to_bytes()), "write " + file)
+  }
+  write("MacOS/stillfail-helper", code)
+  write("Info.plist", app)
+  write("_CodeSignature/CodeResources", "signed")
+}
+
+test "the Helper is the station's product's: monoid's installs monoid Helper in still.fail Helper's place" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-named")
+  let data = base + "/data"
+  let release = base + "/release"
+  let old = "/still.fail Helper.app"
+  let new = "/monoid Helper.app"
+  make_named_helper(release + old, "code")
+  let helper = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
+  let cloud = fn(origin : String) -> Unit {
+    let _ = station_sys::mkdir_p(data + "/mesh")
+    let doc = "{\"workspace\":\"w\",\"station\":\"s\",\"origin\":\"" + origin + "\"}"
+    debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", doc.to_bytes()), "write cloud.json")
+  }
+  let mut quits = 0
+  let mut launched : Array[String] = []
+  let mut up = false
+  let ensure = fn() -> Unit {
+    let app = helper.bundle(w)
+    let r = helper.ensure_with_attempt(
+      true,
+      fn() -> Bool { false },
+      fn() -> HelperHello { if up { HelloUp(4242L) } else { HelloDown } },
+      fn() -> Result[HelperInstallResult, String] { install_helper_bundle_fs(app, data + "/helper") },
+      fn(_pid : Int64) -> Bool { quits = quits + 1; true },
+      fn(path : String, _a : Array[Int64]) -> Result[Unit, String] { launched.push(path); up = true; Ok(()) },
+      wanted=drive_base_name(app),
+    )
+    debug_assert(r is Ok(()), "ensure")
+  }
+  // A release from before there was one a product: its only one.
+  cloud("https://app.monoid.build")
+  debug_assert(helper.bundle(w) == release + old, helper.bundle(w))
+  make_named_helper(release + new, "code")
+  debug_assert(helper.bundle(w) == release + new, helper.bundle(w))
+  cloud("https://app.still.fail")
+  ensure()
+  debug_assert(launched == [data + "/helper" + old] && quits == 0, "still.fail's")
+  // In monoid's cloud since: its own started, the other one quit and taken away.
+  cloud("https://app.monoid.build")
+  ensure()
+  debug_assert(launched.length() == 2 && launched[1] == data + "/helper" + new && quits == 1, "monoid's")
+  debug_assert(!fs_exists(w, data + "/helper" + old) && fs_exists(w, data + "/helper" + new + HELPER_PROGRAM), "one app there")
+  ensure()
+  debug_assert(launched.length() == 2 && quits == 1, "left as it is")
+  helper_rm_tree(base)
+}

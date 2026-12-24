@@ -42,6 +42,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-cli",
     "natives/stillfail-cli.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
+    "natives/monoid Helper.app/Contents/MacOS/helper",
     "station/dist/pion-rules/rules.wasm",
     "station/dist/main.js",
   ]) {

@@ -47,7 +47,7 @@ test "a Mac whose window does not come up: where to allow it by hand, on every w
     let words = mac_words("zh")
     let view = fn(_at : base_codec::Json) -> Result[Unit, String] { Ok(()) }
     let said = fn() -> String { station_common::json_str_field(refused_doc(mac.helper.view_granted(w, stop, Some(words), false, view)), "error").unwrap_or("") }
-    let by_hand_said = "这台 Mac 还没允许 monoid 录屏和操作。授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › 屏幕录制 / 辅助功能」里允许 still.fail Helper"
+    let by_hand_said = "这台 Mac 还没允许 monoid 录屏和操作。授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › 屏幕录制 / 辅助功能」里允许 monoid Helper"
     if desktop_signed_in() { let error = said(); debug_assert(error == by_hand_said, error) }
     let asked = mac.helper.request_grant(w, stop, "capture", words, true)
     debug_assert(asked is Err(_), "asked in settings: never said to be up")
@@ -123,10 +123,10 @@ test "a permission that could not be asked for says what to do on that Mac" {
   let zh = mac_words("zh")
   let said = fn(key : String, grant : String) -> String { permission_refused(zh, key, grant) }
   debug_assert(
-    said("station.permissions.noHelper", "capture") == "still.fail Helper 没有响应，请重启 station 再试",
+    said("station.permissions.noHelper", "capture") == "monoid Helper 没有响应，请重启 station 再试",
     said("station.permissions.noHelper", "capture"),
   )
-  debug_assert(said("station.permissions.none", "control").contains("隐私与安全性 › 辅助功能」里允许 still.fail Helper"), said("station.permissions.none", "control"))
+  debug_assert(said("station.permissions.none", "control").contains("隐私与安全性 › 辅助功能」里允许 monoid Helper"), said("station.permissions.none", "control"))
   debug_assert(said("station.permissions.none", "documents") == said("station.permissions.noHelper", "documents"), "a folder never asks for the whole disk")
   debug_assert(said("station.permissions.none", "localNetwork").contains("」里允许 stillfail-station"), said("station.permissions.none", "localNetwork"))
   debug_assert(said("station.permissions.signedOut", "capture").contains("登录这台 Mac"), said("station.permissions.signedOut", "capture"))

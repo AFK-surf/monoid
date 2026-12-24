@@ -1,6 +1,7 @@
 // The station's screens: the registry its parts add their sources to (source.ts
 // `makeScreens`), and who is on each now. What members are told of them (GET /admin/api/screens, `screens` on the
 // event stream, the agents' `screen` tool) is said here; the views themselves go over the member link (mesh/screens.ts).
+import { helperName } from "../helper/app.ts";
 import { byHand } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, productName, tr } from "../ops/i18n.ts";
@@ -55,7 +56,7 @@ export function accessShown(access: ScreenAccess | undefined, lang: Lang): Acces
   if (access === undefined || (access.capture && access.control && access.unsupported === undefined && access.reason === undefined)) return undefined;
   // Who may not, by the product's name; what to look for in System Settings, by the name it lists.
   const who = { app: productName() };
-  const named = { app: access.app || "still.fail Helper" };
+  const named = { app: access.app || helperName() };
   const message =
     access.reason ? tr(lang, `station.screen.${access.reason}`)
     : access.unsupported === "platform" ? tr(lang, "station.screen.unsupported")

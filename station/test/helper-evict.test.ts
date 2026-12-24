@@ -9,13 +9,15 @@ import {
   HELPER_APP,
   HelperApp,
   evictOrphanHelper,
+  helperApp,
   helperProcessMatches,
   parseLockPid,
   waitHelperExit,
 } from "../src/helper/app.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 
-function makeBundle(base: string, code: string): string {
-  const app = join(base, "release", HELPER_APP);
+function makeBundle(base: string, code: string, name = HELPER_APP): string {
+  const app = join(base, "release", name);
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(join(app, "Contents/_CodeSignature"), { recursive: true });
   writeFileSync(join(app, "Contents/MacOS/stillfail-helper"), code);
@@ -349,4 +351,54 @@ test("HelperApp respects still-held lock, connected hello busy, #pendingRestart,
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("the Helper is the station's product's: monoid's installs monoid Helper in still.fail Helper's place", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "helper-named-")));
+  t.after(() => {
+    setStationCloud(null);
+    rmSync(base, { recursive: true, force: true });
+  });
+  const release = join(base, "release");
+  const dir = join(base, "helper");
+  makeBundle(base, "code");
+  setStationCloud("https://app.monoid.build");
+  // A release from before there was one a product: its only one.
+  assert.equal(helperApp({}, release)!(), join(release, HELPER_APP));
+  makeBundle(base, "code", "monoid Helper.app");
+  setStationCloud(null);
+  const events: string[] = [];
+  const servers: net.Server[] = [];
+  const helper = new HelperApp({
+    app: helperApp({}, release)!,
+    dir,
+    evict: async () => "clear",
+    waitExit: async (pid) => void events.push(`exit:${pid}`),
+    launch: async (app, env) => {
+      events.push(app);
+      const pid = 5000 + servers.length;
+      const srv = net.createServer((s) => {
+        s.on("error", () => {});
+        s.on("data", (d) => {
+          const op = JSON.parse(d.toString().split("\n")[0]!).op;
+          if (op === "quit") events.push(`quit:${pid}`);
+          s.write(`${JSON.stringify({ ok: true, pid })}\n`);
+          if (op !== "watch") s.end();
+        });
+      });
+      servers.push(srv);
+      await new Promise<void>((done) => srv.listen(env.STILLFAIL_HELPER_SOCKET, done));
+    },
+  });
+  await helper.ensure();
+  assert.deepEqual(events, [join(dir, HELPER_APP)]);
+  // In monoid's cloud since: its own started, the other one quit and taken away.
+  setStationCloud("https://app.monoid.build");
+  await helper.ensure();
+  assert.deepEqual(events.slice(1), ["quit:5000", "exit:5000", join(dir, "monoid Helper.app")]);
+  assert.ok(!existsSync(join(dir, HELPER_APP)) && existsSync(join(dir, "monoid Helper.app")));
+  await helper.ensure();
+  assert.equal(events.length, 4);
+  await helper.quit();
+  for (const srv of servers) srv.close();
 });

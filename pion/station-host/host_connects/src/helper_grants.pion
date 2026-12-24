@@ -199,7 +199,7 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
     ("permission_flow.pane.screen_recording", translated("capture")),
     ("permission_flow.pane.accessibility", translated("control")),
     ("permission_flow.pane.permission", translated("grant")),
-    ("permission_flow.app.this_app", base_codec::json_str("still.fail Helper")),
+    ("permission_flow.app.this_app", base_codec::json_str(helper_name(words.product))),
   ])))
   base_codec::json_obj(fields)
 }

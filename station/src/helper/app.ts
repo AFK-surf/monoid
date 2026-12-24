@@ -18,17 +18,22 @@
 // A refusal is an Error with the answer's fields (`code`, and what the op adds).
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants, existsSync, readFileSync } from "node:fs";
-import { cp, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync, readdirSync, readFileSync } from "node:fs";
+import { cp, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Clock, Duration, Effect } from "effect";
 import { liveClock } from "../ops/fibers.ts";
+import { productName } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 
 export const HELPER_APP = "still.fail Helper.app";
+/// The Helper's name as System Settings lists it, the station's product's (monoid Helper). A release holds the app once
+/// for each product (scripts/native.ts `helper`): one identifier and one signer, which macOS keeps grants by, so a
+/// station that changes product keeps them.
+export const helperName = (): string => `${productName()} Helper`;
 /// How long a started app has to answer, at most.
 const START_MS = 15_000;
 /// How long an app that ended is given to come back by itself before the station starts it.
@@ -225,10 +230,16 @@ export async function evictOrphanHelper(dir: string, ops: EvictOps = {}): Promis
   return isLive(pid) ? "still-held" : "clear";
 }
 
-/// The release's helper app: STILLFAIL_HELPER, or beside the station's code in a release.
-export function helperApp(env: NodeJS.ProcessEnv = process.env): string | null {
-  const candidates = [env.STILLFAIL_HELPER, fileURLToPath(new URL(`./${HELPER_APP}`, import.meta.url))];
-  return candidates.find((p) => p && existsSync(join(p, "Contents/Info.plist"))) ?? null; // sync: once, as the station starts
+/// The release's helper app: STILLFAIL_HELPER, or beside the station's code in a release (`release`), the one of the name
+/// of the product whose cloud the station is in as it is asked.
+export function helperApp(env: NodeJS.ProcessEnv = process.env, release = dirname(fileURLToPath(import.meta.url))): (() => string) | null {
+  const there = (p: string | undefined): p is string => !!p && existsSync(join(p, "Contents/Info.plist")); // sync: once, as the station starts
+  const given = env.STILLFAIL_HELPER;
+  if (there(given)) return () => given;
+  const apps = readdirSync(release).filter((f) => f.endsWith(" Helper.app") && there(join(release, f))); // sync: once, as the station starts
+  if (apps.length === 0) return null;
+  const app = (name: string) => apps.find((f) => f === name);
+  return () => join(release, app(`${helperName()}.app`) ?? app(HELPER_APP) ?? apps[0]!);
 }
 
 /// How the app is started: by LaunchServices, a new instance, in the background, with its socket path (the auth token
@@ -265,7 +276,10 @@ export async function install(app: string, dir: string): Promise<{ path: string;
           return false;
         }
       }));
-  if (!same.includes(false)) return { path, replaced: false, hadExisting: existing.exists };
+  if (!same.includes(false)) {
+    const others = await onlyBundle(dir, path);
+    return { path, replaced: others, hadExisting: existing.exists };
+  }
   await mkdir(dir, { recursive: true });
   const staging = join(dir, `.staging-${randomBytes(4).toString("hex")}`);
   // Dereference a top-level symlinked `.app` so the installed bundle is a real directory inside `dir`, keeping
@@ -276,11 +290,24 @@ export async function install(app: string, dir: string): Promise<{ path: string;
   await rename(path, old).catch((error) => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
   await rename(staging, path);
   await rm(old, { recursive: true, force: true });
-  return { path, replaced: true, hadExisting: existing.exists };
+  const others = await onlyBundle(dir, path);
+  return { path, replaced: true, hadExisting: existing.exists || others };
+}
+
+/// The Helper's apps of any other name than `path`'s in `dir` taken away (the other product's, from before the station
+/// changed cloud): whether there was one, whose process may be the one running.
+async function onlyBundle(dir: string, path: string): Promise<boolean> {
+  let others = false;
+  for (const name of await readdir(dir)) {
+    if (name === basename(path) || !name.endsWith(".app") || !(await lstat(join(dir, name, CODE[0]!)).then(() => true, () => false))) continue;
+    await rm(join(dir, name), { recursive: true, force: true });
+    others = true;
+  }
+  return others;
 }
 
 export class HelperApp {
-  readonly app: string;
+  readonly #app: () => string;
   readonly dir: string;
   readonly socket: string;
   readonly #launch: Launch;
@@ -303,7 +330,8 @@ export class HelperApp {
   readonly #listeners = new Set<(event: Record<string, unknown>) => void>();
 
   constructor(options: {
-    app: string;
+    /// The release's app; asked at each start, as its name is the product's.
+    app: string | (() => string);
     dir: string;
     launch?: Launch;
     onBack?: () => void;
@@ -311,7 +339,8 @@ export class HelperApp {
     evict?: () => Promise<EvictResult>;
     waitExit?: (pid: number) => Promise<void>;
   }) {
-    this.app = options.app;
+    const given = options.app;
+    this.#app = typeof given === "string" ? () => given : given;
     this.dir = options.dir;
     this.socket = join(options.dir, "helper.sock");
     this.#launch = options.launch ?? openApp;
@@ -449,10 +478,12 @@ export class HelperApp {
   async #ensure() {
     if (this.#quitting) throw new Error("still.fail Helper is stopping");
     let path: string;
-    if (this.#installed !== null) {
+    const app = this.#app();
+    // (another name than the one installed: the station is in another product's cloud since)
+    if (this.#installed !== null && basename(this.#installed) === basename(app)) {
       path = this.#installed;
     } else {
-      const installed = await install(this.app, this.dir);
+      const installed = await install(app, this.dir);
       path = installed.path;
       this.#installed = path;
       this.#pendingRestart = installed.replaced && installed.hadExisting;

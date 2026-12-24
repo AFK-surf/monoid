@@ -22,7 +22,7 @@ import { log } from "../ops/log.ts";
 import { LOCAL_NETWORK_SETTINGS, lanReach } from "../mesh/lan.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { platform } from "../platform/index.ts";
-import type { HelperApp } from "./app.ts";
+import { type HelperApp, helperName } from "./app.ts";
 
 /// The grants, in the order they are shown: the screen's two, the folders', then the LAN's (`localNetwork`: not the
 /// helper's but the station's own; `network` is network disks).
@@ -87,7 +87,7 @@ export class GrantRefused extends Error {
 /// Why `grant` could not be asked for (`GrantRefused`'s key), as who asked reads it: with what to do on that Mac (Pion
 /// `mac_screen_access.pion` `permission_refused`).
 export function grantRefusedWords(lang: Lang, key: string, grant: GrantId | null): string {
-  const app = "still.fail Helper";
+  const app = helperName();
   if (key === "station.permissions.noHelper") return tr(lang, "station.permissions.silent", { app });
   if (key !== "station.permissions.none") return tr(lang, key);
   if (grant === "capture" || grant === "control") return byHand(lang, [grant], app);

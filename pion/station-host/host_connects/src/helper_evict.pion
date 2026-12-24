@@ -102,12 +102,14 @@ fn DesktopHelper::ensure_with_attempt(
   install : () -> Result[HelperInstallResult, String],
   quit : (Int64) -> Bool,
   launch : (String, Array[Int64]) -> Result[Unit, String],
+  wanted : String = "",
 ) -> Result[Unit, String] {
   self.launching.with_lock(fn(attempt) {
     self.installed.with_lock(fn(inst) {
       if is_cancelled() { return Err("station stopping") }
       let now = self.now_ms()
-      if inst[0] == "" {
+      // (another name than the one installed: the station is in another product's cloud since)
+      if inst[0] == "" || (wanted != "" && drive_base_name(inst[0]) != wanted) {
         match install() {
           Err(e) => {
             if is_cancelled() { return Err("station stopping") }
