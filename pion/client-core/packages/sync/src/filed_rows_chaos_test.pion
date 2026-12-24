@@ -414,11 +414,16 @@ fn FcSide::drained(self : FcSide) -> String {
 let FC_STATS : Array[Int] = [0, 0, 0, 0, 0, 0]
 
 /// The way a list has to be made as the account stands: `index` where its folders' columns cannot be gone by, `filter`
-/// under one, else `narrow`; `none` where no chat is filed, `other` where the list has no folders (`unclassified`).
+/// under one, else `narrow`; `none` where no chat is in a folder there is, `other` where the list has no folders (`unclassified`).
 fn FcSide::path(self : FcSide, filter : String) -> String {
   if filter == "unclassified" { return "other" }
   let ws = [pa_station(0), pa_station(1), pa_station(2)]
-  let filed = match store::query_personal_folder_rows(self.core.db, ws) { sql::SqlResult::Ok(r) => r.length(); sql::SqlResult::Err(e) => panic(e.message) }
+  let doc = self.core.folder_doc_now(OPS_WS)
+  let mut filed = 0
+  match store::query_personal_folder_rows(self.core.db, ws) {
+    sql::SqlResult::Ok(rows) => { for r in rows { if live_folder(doc, r.folder) { filed += 1 } } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   if filed == 0 { "none" } else if self.core.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.core.db) { "index" } else if filter != "" { "filter" } else { "narrow" }
 }
 
@@ -499,6 +504,8 @@ test "filed rows: what this device lays over a chat past those shown, one case e
     ("pinned by its viewer", [FcCmd::Window(3), FcCmd::Mark(0, 18, true), FcCmd::Fold(1), FcCmd::Mark(0, 18, false)]),
     ("pinned before it is told", [FcCmd::Window(3), FcCmd::Mark(0, 21, true), FcCmd::Row(0, 21, 1, 0, 1, 300)]),
     ("open past the window", [FcCmd::Window(3), FcCmd::Open(0, 18), FcCmd::Fold(1), FcCmd::Open(0, 0)]),
+    // (every folder deleted: its chats are the time list's, none read apart)
+    ("no folder left", [FcCmd::Folder(1, false), FcCmd::Folder(3, false), FcCmd::Folder(2, false), FcCmd::Folder(1, true)]),
     ("named by its key", [FcCmd::Window(3), FcCmd::Hand(1, [(0, 18, true), (2, 6, true)])]),
     // (given it after its folder was ordered, and taken from it: nothing else of its row says so)
     ("named by a key given after", [FcCmd::Window(3), FcCmd::Key(0, 18, false), FcCmd::Hand(1, [(0, 18, true)]), FcCmd::Key(0, 18, true), FcCmd::Key(0, 18, false)]),
