@@ -242,7 +242,7 @@ fn verify_grant(g : base_codec::Json, r : base_codec::Json, box : Bytes, item : 
 }
 
 // The member door supplies its authenticated subject and its current, verified lock.
-pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String, viewer : String, lock : vault::LockView, g : base_codec::Json, now : Int64, viewer_email : String = "") -> Result[Unit, GrantError] {
+pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String, viewer : String, lock : vault::LockView, g : base_codec::Json, now : Int64, viewer_email : String = "", caller_device : Option[String] = None) -> Result[Unit, GrantError] {
   if !valid_workspace(ws) || lock.ws != ws || ws != field(g, "ws") { return Err(Refused(403, "workspace mismatch")) }
   let id = field(g, "request")
   let v = field(g, "vault")
@@ -310,7 +310,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
           return Err(Refused(409, "grant does not match the request"))
         }
         let owner_members = [viewer]
-        let (signer, device) = match member_signer_of(lock, owner_members, sign_key, viewer=Some(viewer)) {
+        let (signer, device) = match member_signer_of(lock, owner_members, sign_key, viewer=Some(viewer), device=caller_device) {
           Some(pair) if lock.members.contains(viewer) => pair
           _ => return Err(Refused(403, "a cross-workspace grant is signed by its owner's device in the lock"))
         }
@@ -335,7 +335,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         if lock.ws != field(g, "ws") {
           return Err(Refused(409, "grant does not match the request"))
         }
-        let (signer, device) = match member_signer_of(lock, members, sign_key, viewer=Some(viewer)) {
+        let (signer, device) = match member_signer_of(lock, members, sign_key, viewer=Some(viewer), device=caller_device) {
           Some(pair) if lock.members.contains(viewer) => pair
           _ => return Err(Refused(403, "a grant is signed by a vault member's device in the lock"))
         }

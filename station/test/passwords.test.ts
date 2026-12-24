@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, type LockState, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
+import { type Entry, type LockState, endpointBytes, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
@@ -248,7 +248,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
       method,
       path,
       body: Buffer.from(bodyObj ? JSON.stringify(bodyObj) : "", "utf8"),
-      viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.deviceId } as any,
+      viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.hex } as any,
     } as any, []);
   };
   try {
@@ -1239,6 +1239,95 @@ test("idle 60m grant with scope=chat renews past at+3600 when used at minute 59 
       () => pw.run("chat:c-idle60", { grant: req.id, command: "echo min151", workspace: dir }),
       /expired|invalid|not found|unknown/i,
     );
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("FB-246: dual devices sharing sign_key — B approved via direct device or lockDevice proof; removed B rejected on grants and denials", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-fb246-"));
+  const db = new DatabaseSync(":memory:");
+  const nowMs = 1_795_945_000_000;
+  const at = Math.floor(nowMs / 1000);
+  const ws = "ws_test";
+  const shared = fakeDevice("u_alice", "alice@example.com", "shared-sign");
+  const baseA = fakeDevice("u_alice", "alice@example.com", "dev-a");
+  const baseB = fakeDevice("u_alice", "alice@example.com", "dev-b");
+  const endpointB = fakeDevice("u_alice", "alice@example.com", "ep-b");
+  const body = {
+    owner: "u_alice",
+    origins: ["https://app.still.fail"],
+    rp_id: "app.still.fail",
+    cloud_keys: { keys: [] },
+    members: [{ sub: "u_alice", email: "alice@example.com", role: "owner" as const }],
+    devices: [
+      { id: baseA.hex, sub: "u_alice", kind: "app" as const, label: "Old A", sign_key: shared.key },
+      { id: baseB.hex, sub: "u_alice", kind: "app" as const, label: "New B", sign_key: shared.key },
+    ],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  };
+  const gEntry = { v: 1, ws, seq: 0, prev: null, at: 1000, kind: "genesis", body } as Omit<Entry, "sig">;
+  let lock: LockState = genesis({
+    ...gEntry,
+    sig: { key: shared.key, alg: "Ed25519" as const, sig: shared.signRaw(lockBytes(entryHash(gEntry as Entry))) },
+  });
+  const { hub } = fakeHub(ws, "alice@example.com");
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
+  const rts = passwordRoutes({ passwords: pw, lock: () => lock });
+  const call = async (method: string, path: string, viewer: Record<string, unknown>, payload: unknown) => {
+    const rt = rts.find((r) => r.method === method && r.pattern.test(path));
+    assert.ok(rt, `route ${method} ${path}`);
+    return rt.handle({
+      method,
+      path,
+      body: Buffer.from(JSON.stringify(payload), "utf8"),
+      viewer: { workspace: ws, sub: "u_alice", email: "alice@example.com", ...viewer } as any,
+    } as any, []);
+  };
+  const makeGrant = (reqId: string, boxPub: string) => {
+    const secret: PasswordSecret = { kind: "token", name: "Tok", provider: "bitwarden", fields: { value: "tok_secret_value_123456" } };
+    const sealed = seal(boxPub, Buffer.from(JSON.stringify(secret), "utf8"), passwordGrantContext(ws, reqId), PASSWORD_SEAL_INFO);
+    return shared.signObj(
+      { v: 1 as const, ws, request: reqId, mode: "env" as const, hosts: [] as string[], scope: "once" as const, exp: at + 300, provider: "bitwarden", matchedName: "Tok", secret: sealed, at },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+  };
+  try {
+    // 1. Direct device B succeeds.
+    const a1 = JSON.parse(await pw.ask("chat:c-fb1", { name: "Tok1", reason: "r1", mode: "env" }));
+    const req1 = pw.pending(ws, "alice@example.com").find((r) => r.id === a1.request)!;
+    const ok1 = await call("POST", "/passwords/grants", { device: baseB.hex }, makeGrant(req1.id, req1.box));
+    assert.equal(ok1.status, 200);
+
+    // 2. endpointB + lockDevice proof for baseB succeeds.
+    const a2 = JSON.parse(await pw.ask("chat:c-fb2", { name: "Tok2", reason: "r2", mode: "env" }));
+    const req2 = pw.pending(ws, "alice@example.com").find((r) => r.id === a2.request)!;
+    const proofB = { base: baseB.hex, proof: baseB.signRaw(endpointBytes(ws, endpointB.hex)) };
+    const ok2 = await call("POST", "/passwords/grants", { device: endpointB.hex, lockDevice: proofB }, makeGrant(req2.id, req2.box));
+    assert.equal(ok2.status, 200);
+
+    // 3. Remove B while A remains with the exact same sign_key: B is rejected on grants (direct & proof) and denials.
+    const nextDevs = new Map(lock.devices);
+    nextDevs.delete(baseB.hex);
+    lock = { ...lock, devices: nextDevs };
+    const a3 = JSON.parse(await pw.ask("chat:c-fb3", { name: "Tok3", reason: "r3", mode: "env" }));
+    const req3 = pw.pending(ws, "alice@example.com").find((r) => r.id === a3.request)!;
+    const gDirect = await call("POST", "/passwords/grants", { device: baseB.hex }, makeGrant(req3.id, req3.box));
+    assert.equal(gDirect.status, 409);
+    const gProof = await call("POST", "/passwords/grants", { device: endpointB.hex, lockDevice: proofB }, makeGrant(req3.id, req3.box));
+    assert.equal(gProof.status, 409);
+    const denyB = shared.signObj({ v: 1 as const, ws, request: req3.id, reason: "no", at }, PASSWORD_TAG.deny) as PasswordDeny;
+    const dDirect = await call("POST", "/passwords/denials", { device: baseB.hex }, denyB);
+    assert.equal(dDirect.status, 409);
+    const dProof = await call("POST", "/passwords/denials", { device: endpointB.hex, lockDevice: proofB }, denyB);
+    assert.equal(dProof.status, 409);
+    assert.equal(pw.pending(ws, "alice@example.com").filter((r) => r.id === req3.id).length, 1);
   } finally {
     await pw.close();
     proxy.close();

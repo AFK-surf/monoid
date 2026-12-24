@@ -70,7 +70,7 @@
     </queries>
     <!-- Not backed up (as still.fail's app): the core's data and sealed files restored elsewhere would not match this
          device's Keystore keys. Plain HTTP to a local still.fail alone (xml/local_network.xml). -->
-    <application android:name=".StillfailApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:enableOnBackInvokedCallback="true" android:allowBackup="false" android:networkSecurityConfig="@xml/local_network" android:theme="@style/Theme.StillFail">
+    <application android:name=".StillfailApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:enableOnBackInvokedCallback="true" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="@xml/backup_rules" android:networkSecurityConfig="@xml/local_network" android:theme="@style/Theme.StillFail">
         <!-- singleTask, as still.fail's: coming back (BrowserLogin, or the page's link) closes the Custom Tab above it -->
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask"

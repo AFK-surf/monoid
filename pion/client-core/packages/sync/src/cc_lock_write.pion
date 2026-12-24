@@ -657,7 +657,7 @@ fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chai
 }
 
 fn ClientCore::check_lock_signer(self : ClientCore, state : lock::LockState, key : String, sub : String, now : Double) -> Result[Unit, protocol::CoreError] {
-  match lock::signer(state, key, Some(now)) {
+  match self.lock_device_signer(state, key, now, prefer_sub=sub) {
     None => return Err(lock_err("lock_no_signer", i18n::tr(self.lang, "core-misc.lock.notSigner")))
     Some(by) => {
       // (another person's key on this device, another account signed in here: never theirs to sign with)
@@ -853,6 +853,8 @@ fn ClientCore::lock_signed_k(
   }
   let c = native_lock_crypto()
   let hash = lock_entry_hash(entry, c)
+  self.lock_read_part(ws).signed_here.set(hash, true)
+  self.note_signed_here_lock_entry(ws, hash)
   if replay_of.length() > 0 {
     self.lock_read_part(ws).replay_of.set(hash, (replay_of, tries))
     match self.asked_lock_entries(ws) {

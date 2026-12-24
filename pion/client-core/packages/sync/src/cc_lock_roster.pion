@@ -70,7 +70,7 @@ fn ClientCore::signer_role_in(self : ClientCore, st : lock::LockState, sub : Str
   if self.device_kind != "app" || self.lock_writes.sign.is_none() {
     return None
   }
-  match lock::signer(st, key, Some(self.rt.now().to_double() / 1000.0)) {
+  match self.lock_device_signer(st, key, self.rt.now().to_double() / 1000.0, prefer_sub=sub) {
     Some(by) => if by.sub == sub && by.own { Some(by.role) } else { None }
     None => None
   }

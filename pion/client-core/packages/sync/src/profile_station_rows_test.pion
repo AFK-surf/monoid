@@ -79,6 +79,7 @@ test "profile station rows: last mode, first version, empty and missing IDs, and
   let state = r2_moved_state(lw_genesis(keys, CH_WS))
   core.lock_read_pending = false
   core.lock_effective = Some(views::EffectiveLockState::{ ..state, ws: CH_WS })
+  core.device_id = lw_pub_hex(keys.a1_base)
   core.device_sign_key = Some(ed25519_key_id(keys.a1_sign))
   psr_check(core, infos)
   let stations = core.profiles_stations(CH_WS, infos)

@@ -1207,11 +1207,11 @@ pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : Stri
 
 /// Safe mode in `ws` as a station's row says it: `None` where it is off or names no station; else the stations it
 /// names and the signing keys of its devices not run out.
-fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String])] {
+fn ClientCore::choose_effective_lock(self : ClientCore, ws : String) -> Option[views::EffectiveLockState] {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     return None
   }
-  let effective = if ws == self.workspace {
+  if ws == self.workspace {
     if self.lock_read_pending {
       self.restore_lock_state()
     }
@@ -1222,7 +1222,10 @@ fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[Str
       Err(_) => None
     }
   }
-  let ef = match effective {
+}
+
+fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String])] {
+  let ef = match self.choose_effective_lock(ws) {
     Some(e) => e
     None => return None
   }
@@ -1301,7 +1304,7 @@ fn ClientCore::station_safe_mode_block(
   owner : Bool,
   read_update : Bool,
 ) -> base_codec::Json {
-  let (named, keys) = match safe_guard {
+  let (named, _) = match safe_guard {
     Some(g) => g
     None => return base_codec::Json::Null
   }
@@ -1309,10 +1312,15 @@ fn ClientCore::station_safe_mode_block(
   if present::ch_has(named, id) {
     return base_codec::Json::Null
   }
-  let too_old = self.station_outdated_for_lock(choose_scope_of(addr), id, version)
-  let can = match self.device_sign_key {
-    Some(k) => present::ch_has(keys, k) && owner
-    None => false
+  let scope_ws = choose_scope_of(addr)
+  let too_old = self.station_outdated_for_lock(scope_ws, id, version)
+  let sub = self.membership.effective_sub()
+  let can = match (owner, self.device_sign_key, self.choose_effective_lock(scope_ws)) {
+    (true, Some(k), Some(ef)) => match self.lock_device_signer(ef.state, k, (self.choose_now() / 1000L).to_double(), prefer_sub=sub) {
+      Some(by) => by.sub == sub && by.own && by.role == "owner"
+      None => false
+    }
+    _ => false
   }
   let can_protect = !too_old && can
   let can_manage = owner

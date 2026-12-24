@@ -234,7 +234,7 @@ export class Keeper {
   /// Check and open a grant without changing the keeper. The returned operation takes it once, provided the box
   /// still belongs to this request and the grant has not expired. This lets callers verify the decision's database
   /// state under a write transaction without holding that writer during signature verification and decryption.
-  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
+  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string, expectedDevice?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
@@ -257,9 +257,11 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
+    const devOk = (s: { sub: string; device: string }) =>
+      expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
     const matched = expectedSub !== undefined
-      ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
-      : by.find((s) => vault.members.includes(s.sub));
+      ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub && devOk(s)) : undefined)
+      : by.find((s) => vault.members.includes(s.sub) && devOk(s));
     if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
     // For all its owner's chats on this station (`mine`): only as the station offered it (`mine`, or `mineAsk` once the
     // app has shared the item), for the item its owner shares so now, for the chat with a timeout, and approved by the vault's owner.
@@ -372,14 +374,14 @@ export class Keeper {
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.
-  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | null {
-    const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub);
+  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string, expectedDevice?: string): string | null {
+    const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub, expectedDevice);
     return typeof prepared === "string" ? prepared : prepared();
   }
 
   /// Check and open a cross-workspace personal secret grant without changing the keeper.
   /// `expectedSub` is the authenticated viewer's sub (whose email matches `request.owner`).
-  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
+  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string, expectedDevice?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     // (never for all its owner's chats across workspaces: refused here, as the Pion station does (host_vault locked.pion
@@ -410,7 +412,7 @@ export class Keeper {
     if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
     if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
-    const matched = by.find((s) => s.sub === expectedSub);
+    const matched = by.find((s) => s.sub === expectedSub && (expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice)));
     if (matched === undefined) return "a cross-workspace grant is signed by its owner's device in the lock";
     if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);

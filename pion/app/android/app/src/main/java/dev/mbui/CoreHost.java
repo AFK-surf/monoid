@@ -436,8 +436,9 @@ final class CoreHost {
     // associated data, so one file can't stand in for another.
     // `user: true`: an RSA-2048 Keystore key `PERSON` whose private half takes the person each time (`timeout = 0`,
     // BiometricPrompt over the activity, the core's `reason` in it), wrapping a software RSA-2048 master pair
-    // (`master.pub` + `master.priv` in <data>/secure-user, VERSION_ENVELOPE = 2): keeping a value wraps its fresh AES
-    // key to `master.pub` (asking nobody), and `secure.getMany` unwraps `master.priv` once per prompt to open every
+    // (atomically committed in `master.pair` under <data>/secure-user, VERSION_ENVELOPE = 2; legacy `master.pub` +
+    // `master.priv` remain readable for existing installs): keeping a value wraps its fresh AES key to the master
+    // public key (asking nobody), and `secure.getMany` unwraps the master private key once per prompt to open every
     // requested value before zeroing it. Legacy VERSION = 1 blobs (wrapped directly to `PERSON` or `FORMER_PERSON`) are
     // read as before and transparently upgraded to VERSION_ENVELOPE = 2 after decryption.
 
@@ -445,7 +446,6 @@ final class CoreHost {
     private static final String PERSON = "dev.mbui.core.person";
     private static final byte VERSION = 1;
     private static final byte VERSION_ENVELOPE = 2;
-    private static final byte[] MASTER_AAD = "stillfail-master/1".getBytes(StandardCharsets.UTF_8);
     private static final javax.crypto.spec.OAEPParameterSpec OAEP = new javax.crypto.spec.OAEPParameterSpec(
             "SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT);
 
@@ -543,20 +543,17 @@ final class CoreHost {
         }
     }
 
-    /** Written aside and renamed over: a crash leaves the old value or the new one, never half. */
+    /** Written aside, fsynced, renamed over, and parent directory fsynced: a crash leaves old or new, never half. */
     private static void keep(File file, byte[] content) throws Exception {
-        File dir = file.getParentFile();
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("no directory for it");
-        File tmp = new File(dir, file.getName() + ".tmp");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(content);
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(file)) throw new IllegalStateException("not written");
+        MasterPair.keepAtomic(file, content);
     }
 
     private static byte[] aad(String key) {
         return ("stillfail-sealed/1\u0000" + key + "\u00001").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private File masterPairFile() {
+        return new File(new File(dataDir, "secure-user"), "master.pair");
     }
 
     private File masterPubFile() {
@@ -567,46 +564,32 @@ final class CoreHost {
         return new File(new File(dataDir, "secure-user"), "master.priv");
     }
 
-    /** Software RSA-2048 master public key (made once and paired with `master.priv` sealed to `PERSON`; asks nobody). */
-    private synchronized java.security.PublicKey ensureMasterPublic() throws Exception {
-        boolean regenerated = personKeyEnsure();
-        File pubFile = masterPubFile();
-        File privFile = masterPrivFile();
-        if (!regenerated && pubFile.exists() && privFile.exists()) {
-            byte[] pubBytes = Files.readAllBytes(pubFile.toPath());
-            return java.security.KeyFactory.getInstance("RSA").generatePublic(new java.security.spec.X509EncodedKeySpec(pubBytes));
+    private static java.security.PublicKey readPersonCertPublicKey() throws Exception {
+        KeyStore ks = keystore();
+        java.security.Key k = ks.getKey(PERSON, null);
+        if (k == null) {
+            throw new MasterPair.PermanentInvalidationException(
+                    MasterPair.PairFailure.PERSON_KEY_MISSING, "PERSON key missing");
         }
-        java.security.KeyPairGenerator gen = java.security.KeyPairGenerator.getInstance("RSA");
-        gen.initialize(2048);
-        java.security.KeyPair pair = gen.generateKeyPair();
-        byte[] pubBytes = pair.getPublic().getEncoded();
-        byte[] privBytes = pair.getPrivate().getEncoded();
-        byte[] fresh = new byte[32];
+        if (!(k instanceof java.security.PrivateKey priv)) {
+            throw new IllegalStateException("PERSON keystore entry is not a private key");
+        }
         try {
-            new java.security.SecureRandom().nextBytes(fresh);
-            java.security.PublicKey half = java.security.KeyFactory.getInstance("RSA")
-                    .generatePublic(new java.security.spec.X509EncodedKeySpec(personKey().getEncoded()));
-            Cipher wrap = Cipher.getInstance("RSA/ECB/OAEPPadding");
-            wrap.init(Cipher.ENCRYPT_MODE, half, OAEP);
-            byte[] wrapped = wrap.doFinal(fresh);
-            byte[] iv = new byte[12];
-            new java.security.SecureRandom().nextBytes(iv);
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(fresh, "AES"), new GCMParameterSpec(128, iv));
-            c.updateAAD(MASTER_AAD);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            out.write(new byte[] {VERSION, 1});
-            out.write(java.nio.ByteBuffer.allocate(2).putShort((short) wrapped.length).array());
-            out.write(wrapped);
-            out.write(iv);
-            out.write(c.doFinal(privBytes));
-            keep(privFile, out.toByteArray());
-            keep(pubFile, pubBytes);
-        } finally {
-            java.util.Arrays.fill(fresh, (byte) 0);
-            java.util.Arrays.fill(privBytes, (byte) 0);
+            Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
+        } catch (android.security.keystore.UserNotAuthenticatedException e) {
+            // Android 10 timed auth key: still valid.
         }
-        return pair.getPublic();
+        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
+        if (cert == null || cert.getPublicKey() == null) {
+            throw new IllegalStateException("PERSON certificate unavailable");
+        }
+        return cert.getPublicKey();
+    }
+
+    /** Software RSA-2048 master public key (atomically stored in `master.pair`; legacy pair read if present). */
+    private synchronized java.security.PublicKey ensureMasterPublic() throws Exception {
+        return MasterPair.ensureMaster(masterPairFile(), masterPubFile(), masterPrivFile(),
+                clearMaster -> personKeyEnsure(clearMaster));
     }
 
     private void sealUserV2(File file, String key, byte[] plaintext, java.security.PublicKey masterPub) throws Exception {
@@ -656,26 +639,21 @@ final class CoreHost {
 
     /** Unseals the software RSA-2048 master private key with one biometric prompt against `PERSON`. */
     private java.security.PrivateKey openMasterPrivate(String reason) throws Exception {
-        File privFile = masterPrivFile();
-        if (!privFile.exists()) throw new android.security.keystore.KeyPermanentlyInvalidatedException("no master key");
-        byte[] blob = Files.readAllBytes(privFile.toPath());
-        if (blob.length <= 2 || blob[0] != VERSION || blob[1] != 1) throw new IllegalArgumentException("master.priv: not a sealed value");
-        java.nio.ByteBuffer rest = java.nio.ByteBuffer.wrap(blob, 2, blob.length - 2);
-        byte[] wrapped = new byte[rest.getShort() & 0xffff];
-        rest.get(wrapped);
-        byte[] iv = new byte[12];
-        rest.get(iv);
-        byte[] opened = unwrapWithPerson(PERSON, wrapped, reason);
-        byte[] pkcs8 = null;
+        MasterPair.PairKeystore ks = new MasterPair.PairKeystore() {
+            @Override
+            public java.security.PublicKey readPersonCertPublicKey() throws Exception {
+                return CoreHost.readPersonCertPublicKey();
+            }
+
+            @Override
+            public byte[] unwrapAesKey(byte[] wrapped) throws Exception {
+                return unwrapWithPerson(PERSON, wrapped, reason);
+            }
+        };
         try {
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.DECRYPT_MODE, new javax.crypto.spec.SecretKeySpec(opened, "AES"), new GCMParameterSpec(128, iv));
-            c.updateAAD(MASTER_AAD);
-            pkcs8 = c.doFinal(blob, rest.position(), rest.remaining());
-            return java.security.KeyFactory.getInstance("RSA").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(pkcs8));
-        } finally {
-            java.util.Arrays.fill(opened, (byte) 0);
-            if (pkcs8 != null) java.util.Arrays.fill(pkcs8, (byte) 0);
+            return MasterPair.openMaster(masterPairFile(), masterPubFile(), masterPrivFile(), ks);
+        } catch (MasterPair.PermanentInvalidationException e) {
+            throw new android.security.keystore.KeyPermanentlyInvalidatedException(e.getMessage());
         }
     }
 
@@ -923,58 +901,44 @@ final class CoreHost {
     private static final Object SEALING_KEY_LOCK = new Object();
     private static final Object COLLATOR_LOCK = new Object();
 
-    /** Ensures `PERSON` exists and is still valid; returns true when it had to be created anew. */
-    private static boolean personKeyEnsure() throws Exception {
+    /** Ensures `PERSON` exists and is valid under one lock; returns its public key and whether it was recreated. */
+    private static MasterPair.PersonKeyResult personKeyEnsure(MasterPair.ThrowingRunnable clearMaster) throws Exception {
         synchronized (PERSON_KEY_LOCK) {
-            return personKeyEnsureLocked();
+            return personKeyEnsureLocked(clearMaster);
         }
     }
 
-    private static boolean personKeyEnsureLocked() throws Exception {
+    private static MasterPair.PersonKeyResult personKeyEnsureLocked(MasterPair.ThrowingRunnable clearMaster) throws Exception {
         KeyStore ks = keystore();
-        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
-        if (cert != null) {
-            java.security.Key k = ks.getKey(PERSON, null);
+        java.security.Key k = ks.getKey(PERSON, null);
+        boolean invalidated = false;
+        if (k != null) {
             if (!(k instanceof java.security.PrivateKey priv)) {
-                ks.deleteEntry(PERSON);
-            } else {
-                try {
-                    Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
-                    return false;
-                } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
-                    ks.deleteEntry(PERSON);
-                } catch (android.security.keystore.UserNotAuthenticatedException e) {
-                    return false;
-                }
+                throw new IllegalStateException("PERSON keystore entry is not a private key");
             }
-        }
-        personKey();
-        return true;
-    }
-
-    /** The person's key's public half: made the first time, and again when the one there can no longer be used. */
-    private static java.security.PublicKey personKey() throws Exception {
-        synchronized (PERSON_KEY_LOCK) {
-            return personKeyLocked();
-        }
-    }
-
-    private static java.security.PublicKey personKeyLocked() throws Exception {
-        KeyStore ks = keystore();
-        java.security.cert.Certificate cert = ks.getCertificate(PERSON);
-        if (cert != null) {
-            // taking the private half for a use says whether it still can be (the screen lock taken off ends it); it
-            // does not ask the person yet
             try {
-                Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, (java.security.PrivateKey) ks.getKey(PERSON, null), OAEP);
-                return cert.getPublicKey();
+                Cipher.getInstance("RSA/ECB/OAEPPadding").init(Cipher.DECRYPT_MODE, priv, OAEP);
             } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
-                ks.deleteEntry(PERSON);
+                invalidated = true;
             } catch (android.security.keystore.UserNotAuthenticatedException e) {
                 // Android 10's key, not given for a while: it is still there
-                return cert.getPublicKey();
+            }
+            if (!invalidated) {
+                java.security.cert.Certificate cert = ks.getCertificate(PERSON);
+                if (cert == null || cert.getPublicKey() == null) {
+                    throw new IllegalStateException("PERSON certificate unavailable");
+                }
+                return new MasterPair.PersonKeyResult(cert.getPublicKey(), false);
             }
         }
+        clearMaster.run();
+        if (invalidated) {
+            ks.deleteEntry(PERSON);
+        }
+        return new MasterPair.PersonKeyResult(generatePersonKeyLocked(), true);
+    }
+
+    private static java.security.PublicKey generatePersonKeyLocked() throws Exception {
         return inStrongBox(strong -> {
             KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(PERSON, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     .setKeySize(2048)

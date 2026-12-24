@@ -96,7 +96,7 @@ export class PasswordKeeper {
 
   /// Verify a signed grant against `lock`, `request`, and `expectedSub` (the owner whose device must be on `lock` now),
   /// open its sealed secret, and return a commit closure.
-  prepareAccept(lock: LockState, request: PasswordRequest, grant: PasswordGrant, expectedSub: string): string | (() => { error: string | null; held?: HeldPassword }) {
+  prepareAccept(lock: LockState, request: PasswordRequest, grant: PasswordGrant, expectedSub: string, expectedDevice?: string): string | (() => { error: string | null; held?: HeldPassword }) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
     if (request.status !== "pending") return `the request is ${request.status}`;
@@ -131,7 +131,8 @@ export class PasswordKeeper {
       return "the grant must name a supported password provider (typed, bitwarden, 1password) and matched item";
     }
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
-    if (!by.some((s) => s.sub === expectedSub)) return "a password grant must be signed by a device of the owner currently on their lock";
+    const devOk = (s: { device: string }) => expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
+    if (!by.some((s) => s.sub === expectedSub && devOk(s))) return "a password grant must be signed by a device of the owner currently on their lock";
     if (!signedOk(g, PASSWORD_TAG.grant)) return "the grant's signature is invalid";
     const box = this.#boxes.get(request.id);
     if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
@@ -172,13 +173,14 @@ export class PasswordKeeper {
   }
 
   /// Verify a signed denial from a device of `expectedSub` currently on `lock`.
-  verifyDeny(lock: LockState, request: PasswordRequest, deny: PasswordDeny, expectedSub: string): string | null {
+  verifyDeny(lock: LockState, request: PasswordRequest, deny: PasswordDeny, expectedSub: string, expectedDevice?: string): string | null {
     const d = deny as any;
     if (d === null || typeof d !== "object" || d.v !== 1) return "a denial is {v: 1, …}";
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (d.ws !== request.ws || d.request !== request.id) return "the denial is not for this request";
     const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
-    if (!by.some((s) => s.sub === expectedSub)) return "a password denial must be signed by a device of the owner currently on their lock";
+    const devOk = (s: { device: string }) => expectedDevice === undefined || (expectedDevice !== "" && s.device === expectedDevice);
+    if (!by.some((s) => s.sub === expectedSub && devOk(s))) return "a password denial must be signed by a device of the owner currently on their lock";
     if (!signedOk(d, PASSWORD_TAG.deny)) return "the denial's signature is invalid";
     return null;
   }

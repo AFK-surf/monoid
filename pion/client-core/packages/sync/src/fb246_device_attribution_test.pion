@@ -1,0 +1,363 @@
+// FB-246 PR 1: Client Core local-device attribution checks when two devices share a sign_key.
+import "base_codec"
+import "crypto"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "vault"
+import "vault_core"
+
+fn fb246_cc_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("fb246-cc: " + msg) }
+}
+
+fn fb246_cc_chain_to_json(chain : Array[form::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for e in chain {
+    out.push(form_to_codec(e))
+  }
+  base_codec::json_arr(out)
+}
+
+fn fb246_cc_held_with_chain(root : String, chain : Array[form::Json]) -> VaultHeldEdit {
+  VaultHeldEdit::of(vault_core::VaultHeld::{
+    fields: [("ownStationChains", base_codec::json_obj([(root, fb246_cc_chain_to_json(chain))]))],
+  })
+}
+
+fn fb246_cc_person_add_device(
+  sub : String,
+  prev_hash : String,
+  seq : Int,
+  signer_seed : Bytes,
+  dev_id : String,
+  sign_key : String,
+  at : Double,
+) -> form::Json {
+  lw_entry(signer_seed, lock::person_ws(sub), seq, Some(prev_hash), at, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + dev_id)),
+    ("id", form::Json::Str(dev_id)),
+    ("sub", form::Json::Str(sub)),
+    ("kind", form::Json::Str("app")),
+    ("label", form::Json::Str("Dev")),
+    ("sign_key", form::Json::Str(sign_key)),
+  ]))
+}
+
+test "FB-246 CC: vault_active_device_on_root requires exact self.device_id match alongside sign_key" {
+  let w = b6b1b2_cloud_world("fb246-cc-root", 0)
+  let sub = "u-alice"
+  let (root, dev_a, sign_pub, ch0) = fb_genesis_distinct(sub, 61, 161, 1000.0)
+  let shared_key = "ed25519:" + sign_pub
+  let dev_b = fb_pub(62)
+  let add_b = fb246_cc_person_add_device(sub, root, 1, fb_seed(61), dev_b, shared_key, 1010.0)
+  let h_only_a = fb246_cc_held_with_chain(root, ch0)
+  let h_a_and_b = fb246_cc_held_with_chain(root, [ch0[0], add_b])
+
+  // Empty device_id returns None even if sign_key matches.
+  let _ = w.core.set_device_identity("", Some(shared_key))
+  fb246_cc_must(w.core.vault_active_device_on_root(h_a_and_b, sub, root) is None, "empty device_id must return None")
+
+  // Device B with shared sign_key: None when only A is on root, Some(B) when B is on root (even after A).
+  let _ = w.core.set_device_identity(dev_b, Some(shared_key))
+  fb246_cc_must(w.core.vault_active_device_on_root(h_only_a, sub, root) is None, "only A on root must not match B")
+  fb246_cc_must(w.core.vault_active_device_on_root(h_a_and_b, sub, root) == Some(dev_b), "A and B on root must return B")
+  w.core.stop()
+}
+
+test "FB-246 CC: vault_reset_lock_ok accepts active own app device in extra_devices and rejects mismatches" {
+  let ws = "ws_fb246_reset"
+  let sub = "alice"
+  let dev_b = fb_pub(71)
+  let sign_seed = fb_seed(171)
+  let sign_key = "ed25519:" + fb_pub(171)
+  let from_root = crypto::sha256_hex("from-root".to_bytes())
+  let to_root = crypto::sha256_hex("to-root".to_bytes())
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  members.set(sub, true)
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  roles.set(sub, "owner")
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  let dev_rec = vault::Device::{ sub, kind: "app", sign_key: Some(sign_key), own: true }
+  let to_lock = vault::LockView::{
+    ws, members, roles, devices, sign_keys,
+    extra_devices: [(dev_b, dev_rec, [sign_key])],
+  }
+  let valid = fb_sign_reset_bytes(ws, sub, 1L, "", from_root, to_root, dev_b, 1000L, sign_seed)
+  fb246_cc_must(vault_reset_lock_ok(to_lock, valid.raw), "extra_devices match must be accepted")
+
+  let not_own_lock = vault::LockView::{
+    ..to_lock,
+    extra_devices: [(dev_b, vault::Device::{ ..dev_rec, own: false }, [sign_key])],
+  }
+  fb246_cc_must(!vault_reset_lock_ok(not_own_lock, valid.raw), "non-own extra_devices entry must be rejected")
+
+  let wrong_key = fb_sign_reset_bytes(ws, sub, 1L, "", from_root, to_root, dev_b, 1000L, fb_seed(172))
+  fb246_cc_must(!vault_reset_lock_ok(to_lock, wrong_key.raw), "mismatched sign_key must be rejected")
+}
+
+test "FB-246 CC: local signer checks and replay_displaced_lock_acts refuse unjoined device B sharing A's sign_key" {
+  let w = b6b1b2_cloud_world("fb246-cc-signers", 0)
+  let shared_key = ed25519_key_id(w.keys.a1_sign)
+  let dev_b = fb_pub(81)
+  let root = lw_hash(w.chain[0])
+  let st0 = match w.core.held_lock_state(LW_WS) { Some(s) => s; None => panic("no lock") }
+  let now_s = w.rt.now().to_double() / 1000.0
+  let station_hex = lw_pub_hex(lw_seed(88))
+  let body = form::Json::Obj([("key", lw_s(station_hex)), ("name", lw_s("Box"))])
+  let lost = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(root), 1.0, "station", body)
+
+  // Point client-core identity at unjoined device B while old device A still holds shared_key in the lock.
+  let _ = w.core.set_device_identity(dev_b, Some(shared_key))
+  let pairing = StationPairing::{
+    uid: 1, epoch: w.core.account_epoch, sub: "u-alice", ws: LW_WS, tasks: false, here: false,
+    secret: "123456", stage: StationPairStage::Asking, id: "p1", slot: "", install: "",
+    install_windows: "", install_docker: "", host: "", os: "", about: "", user: "",
+    heard: 0, reading: false, tries: 0, wrong: false, machine: None, name: "Box",
+    to_sign: false, error: "", holders: Map::new(),
+  }
+
+  fb246_cc_must(match w.core.check_lock_signer(st0, shared_key, "u-alice", now_s) { Err(e) => e.code == "lock_no_signer"; Ok(_) => false }, "check_lock_signer must reject B")
+  fb246_cc_must(w.core.signer_role_in(st0, "u-alice") is None, "signer_role_in must reject B")
+  fb246_cc_must(w.core.plugins_owner_signer(LW_WS) is None, "plugins_owner_signer must reject B")
+  fb246_cc_must(!w.core.station_pair_signs(pairing), "station_pair_signs must reject B")
+
+  // Even if marked signed_here, unjoined device B must never replay displaced entries.
+  let part = w.core.lock_read_part(LW_WS)
+  part.signed_here.set(lw_hash(lost), true)
+  w.core.replay_displaced_lock_acts(LW_WS, root, [lost])
+  let _ = w.rt.run_ready()
+  fb246_cc_must(b6b1b2_cloud_writes(w.cloud).length() == 0, "unjoined B must not replay displaced lock act")
+
+  // Add B to the lock sharing the exact same sign_key, plus protect a station so safe_mode is active.
+  let add_b = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
+    ("label", lw_s("NewApp")), ("sign_key", lw_s(shared_key)),
+  ]))
+  let add_st = lw_entry(w.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b)), 2.0, "station", body)
+  match w.core.apply_lock_chain([w.chain[0], add_b, add_st], root) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let st1 = match w.core.held_lock_state(LW_WS) { Some(s) => s; None => panic("no lock after B") }
+  fb246_cc_must(w.core.check_lock_signer(st1, shared_key, "u-alice", now_s) is Ok(()), "check_lock_signer must accept joined B")
+  fb246_cc_must(w.core.signer_role_in(st1, "u-alice") == Some("owner"), "signer_role_in must accept joined B")
+  fb246_cc_must(w.core.plugins_owner_signer(LW_WS) == Some(("u-alice", shared_key)), "plugins_owner_signer must accept joined B")
+  fb246_cc_must(w.core.station_pair_signs(pairing), "station_pair_signs must accept joined B")
+
+  // Joined B must NOT replay an unmarked displaced act (e.g. originated on device A sharing sign_key).
+  let body2 = form::Json::Obj([("key", lw_s(lw_pub_hex(lw_seed(89)))), ("name", lw_s("Box2"))])
+  let foreign = lw_entry(w.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b)), 3.0, "station", body2)
+  w.core.replay_displaced_lock_acts(LW_WS, root, [foreign])
+  let _ = w.rt.run_ready()
+  fb246_cc_must(b6b1b2_cloud_writes(w.cloud).length() == 0, "joined B must not replay foreign entry sharing sign_key")
+
+  // Joined B DOES replay a displaced entry marked in signed_here.
+  let local_act = lw_entry(w.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b)), 4.0, "station", body2)
+  let part2 = w.core.lock_read_part(LW_WS)
+  part2.signed_here.set(lw_hash(local_act), true)
+  w.core.replay_displaced_lock_acts(LW_WS, root, [local_act])
+  let _ = w.rt.run_ready()
+  fb246_cc_must(b6b1b2_cloud_writes(w.cloud).length() == 1, "joined B must replay locally originated entry")
+  w.core.stop()
+}
+
+test "FB-246 CC R2: non-by_hand lockSignedHere survives restart, upgrade compat, mutual removal notice, and lock_device_signer edge cases" {
+  // 1. Non-by_hand entry signed via lock_append_k persists to lockSignedHere (not lockAsked) and replays after memory clear.
+  let w = b6b1b2_cloud_world("fb246-cc-r2-persist", 0)
+  let shared_key = ed25519_key_id(w.keys.a1_sign)
+  let dev_b = fb_pub(82)
+  let root = lw_hash(w.chain[0])
+  let add_b = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
+    ("label", lw_s("NewApp")), ("sign_key", lw_s(shared_key)),
+  ]))
+  match w.core.apply_lock_chain([w.chain[0], add_b], root) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = w.core.set_device_identity(dev_b, Some(shared_key))
+  let st_hex = lw_pub_hex(lw_seed(91))
+  let st_body = form::Json::Obj([("key", lw_s(st_hex)), ("name", lw_s("AutoBox"))])
+  let mut signed_res : Option[Result[base_codec::Json, protocol::CoreError]] = None
+  w.core.lock_append_k(
+    w.core.lock_fence(LW_WS, "u-alice"),
+    "station",
+    fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(st_body) },
+    [],
+    fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { signed_res = Some(r) },
+  )
+  let _ = w.rt.run_ready()
+  fb246_cc_must(w.cloud.waiting() == 1, "lock_append_k should send CAS write")
+  let posted = lw_posted_entries(w.cloud.asked[w.cloud.next].3)
+  fb246_cc_must(posted.length() == 1, "expected 1 posted entry in CAS body")
+  let signed_entry = posted[0]
+  let signed_hash = lw_hash(signed_entry)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  let _ = w.rt.run_ready()
+  fb246_cc_must(w.station.posts() == 1, "committed non-by_hand entry must reach the station")
+  w.station.reply(200, "{\"head\":{\"seq\":" + lock_entry_seq(signed_entry).to_string() + ",\"hash\":\"" + signed_hash + "\"}}")
+  let _ = w.rt.run_ready()
+  fb246_cc_must(signed_res is Some(Ok(_)), "non-by_hand append should succeed")
+  fb246_cc_must(mv_pref(w.core, "lockSignedHere").contains(signed_hash), "non-by_hand entry must persist in lockSignedHere")
+  fb246_cc_must(!mv_pref(w.core, "lockAsked").contains(signed_hash), "non-by_hand entry must not enter lockAsked")
+
+  // True restart: stop core, construct a brand-new ClientCore over the same SQLite db,
+  // verify it restores the persisted chain (seq 2), then let apply_lock_chain trigger replay automatically.
+  w.core.stop()
+  let restored = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, w.rt, w.db, w.station.transport(), fn() -> Unit {})
+  let _ = restored.set_db_account_sub("u-alice")
+  restored.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = restored.set_device_identity(dev_b, Some(shared_key))
+  restored.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    let (_, signature) = mesh::ed25519_sign(w.keys.a1_sign, bytes)
+    Some(signature)
+  }))
+  let cloud2 = LwCloud::new(w.rt)
+  cloud2.wire(restored)
+  fb246_cc_must(lw_seq(restored) == 2 && restored.held_lock_state(LW_WS) is Some(_), "restarted core must restore persisted seq 2 chain from SQLite")
+  let win_st = lw_entry(w.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b)), 9.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(95)))), ("name", lw_s("WinBox")),
+  ]))
+  match restored.apply_lock_chain([w.chain[0], add_b, win_st], root) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = w.rt.run_ready()
+  let writes2 = b6b1b2_cloud_writes(cloud2)
+  fb246_cc_must(writes2.length() == 1 && writes2[0].1 == "POST", "apply_lock_chain must automatically replay non-by_hand entry in lockSignedHere after real restart")
+  let replayed = lw_posted_entries(writes2[0].3)
+  fb246_cc_must(replayed.length() == 1, "expected 1 replayed entry")
+  fb246_cc_must(form_str(replayed[0], "kind") == Some("station"), "replayed kind must be station")
+  fb246_cc_must(form_str(replayed[0], "prev") == Some(lw_hash(win_st)), "replayed prev must follow winning head")
+  let replayed_body = form::json_field(Some(replayed[0]), "body").unwrap_or(form::Json::Null)
+  fb246_cc_must(form_str(replayed_body, "key") == Some(st_hex) && form_str(replayed_body, "name") == Some("AutoBox"), "replayed body must preserve original station entry")
+  fb246_cc_must(lw_hash(replayed[0]) != signed_hash, "replayed entry must have new hash on top of winning head")
+  restored.stop()
+
+  // 2. Upgrade compat: no other device shares sign_key -> unmarked entry replays cleanly.
+  let w2 = b6b1b2_cloud_world("fb246-cc-r2-compat", 0)
+  let root2 = lw_hash(w2.chain[0])
+  let win2 = lw_entry(w2.keys.a1_sign, LW_WS, 1, Some(root2), 4.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(94)))), ("name", lw_s("WinBox2")),
+  ]))
+  match w2.core.apply_lock_chain([w2.chain[0], win2], root2) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let legacy_entry = lw_entry(w2.keys.a1_sign, LW_WS, 1, Some(root2), 5.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(92)))), ("name", lw_s("LegacyBox")),
+  ]))
+  w2.core.replay_displaced_lock_acts(LW_WS, root2, [legacy_entry])
+  let _ = w2.rt.run_ready()
+  fb246_cc_must(b6b1b2_cloud_writes(w2.cloud).length() == 1, "single-device unmarked legacy entry must still replay")
+  w2.core.stop()
+
+  // 3. Mutual removal: winning fork removes B while B has one Done entry and one displaced ReSign entry in lockAsked.
+  //    Done must NOT falsely fail; displaced ReSign MUST record a failed replay row with notSigner.
+  let w3 = b6b1b2_cloud_world("fb246-cc-r2-removed", 0)
+  let key3 = ed25519_key_id(w3.keys.a1_sign)
+  let dev_b3 = fb_pub(83)
+  let root3 = lw_hash(w3.chain[0])
+  let done_entry = lw_entry(w3.keys.a1_sign, LW_WS, 1, Some(root3), 5.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(96)))), ("name", lw_s("DoneBox")),
+  ]))
+  let by_hand_entry = lw_entry(w3.keys.a1_sign, LW_WS, 1, Some(root3), 6.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(93)))), ("name", lw_s("MyBox")),
+  ]))
+  let done_hash = lw_hash(done_entry)
+  let by_hand_hash = lw_hash(by_hand_entry)
+  match w3.core.apply_lock_chain([w3.chain[0], done_entry], root3) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = w3.core.set_device_identity(dev_b3, Some(key3))
+  w3.core.note_asked_lock_entry(LW_WS, done_hash)
+  w3.core.note_asked_lock_entry(LW_WS, by_hand_hash)
+  w3.core.replay_displaced_lock_acts(LW_WS, root3, [done_entry, by_hand_entry])
+  let _ = w3.rt.run_ready()
+  match w3.core.lock_pending_read_checked(LW_WS) {
+    Ok(items) => {
+      fb246_cc_must(items.length() == 1, "only displaced ReSign entry must fail, got " + items.length().to_string())
+      fb246_cc_must(items[0].id == by_hand_hash, "Done entry must not produce a failure row")
+      fb246_cc_must(items[0].act == Some("protectStation"), "failed row must name protectStation")
+      fb246_cc_must(items[0].why.unwrap_or("").contains(i18n::tr(w3.core.lang, "core-misc.lock.notSigner")), "failed row must explain notSigner: " + items[0].why.unwrap_or(""))
+    }
+    Err(_) => panic("failed replay row not persisted")
+  }
+  w3.core.stop()
+
+  // 3b. Historical shared sign_key exit: A (in genesis) and B shared key; winning fork removes A leaving only B.
+  //     A's unmarked entry in aside must NEVER be replayed by B.
+  let w3b = b6b1b2_cloud_world("fb246-cc-r3-hist-exit", 0)
+  let key3b = ed25519_key_id(w3b.keys.a1_sign)
+  let dev_a3b = lw_pub_hex(w3b.keys.a1_base)
+  let dev_b3b = fb_pub(85)
+  let root3b = lw_hash(w3b.chain[0])
+  let add_b3b = lw_entry(w3b.keys.a1_sign, LW_WS, 1, Some(root3b), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev_b3b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
+    ("label", lw_s("OnlyB")), ("sign_key", lw_s(key3b)),
+  ]))
+  let rm_a3b = lw_entry(w3b.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b3b)), 2.0, "device.remove", form::Json::Obj([
+    ("id", lw_s(dev_a3b)),
+  ]))
+  match w3b.core.apply_lock_chain([w3b.chain[0], add_b3b, rm_a3b], root3b) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = w3b.core.set_device_identity(dev_b3b, Some(key3b))
+  let a_unmarked = lw_entry(w3b.keys.a1_sign, LW_WS, 2, Some(lw_hash(add_b3b)), 3.0, "station", form::Json::Obj([
+    ("key", lw_s(lw_pub_hex(lw_seed(97)))), ("name", lw_s("FromRemovedA")),
+  ]))
+  w3b.core.replay_displaced_lock_acts(LW_WS, root3b, [a_unmarked])
+  let _ = w3b.rt.run_ready()
+  fb246_cc_must(b6b1b2_cloud_writes(w3b.cloud).length() == 0, "B must not replay unmarked aside entry after A exited lock")
+  w3b.core.stop()
+
+  // 4. lock_device_signer edge cases: exp <= now, own: false -> lock_not_own, and dual-sub prefer_sub.
+  let w4 = b6b1b2_cloud_world("fb246-cc-r2-edge", 0)
+  let key4 = ed25519_key_id(w4.keys.a1_sign)
+  let dev_edge = fb_pub(84)
+  let st_base = match w4.core.held_lock_state(LW_WS) { Some(s) => s; None => panic("no lock") }
+  let now4 = w4.rt.now().to_double() / 1000.0
+  let _ = w4.core.set_device_identity(dev_edge, Some(key4))
+
+  let exp_devs : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  exp_devs.set(dev_edge, lock::Device::{
+    id: dev_edge, sub: "u-alice", kind: "app", label: "Exp",
+    sign_key: Some(key4), endpoints: None, exp: Some(now4), by: None, own: true,
+  })
+  let st_exp = lock::LockState::{ ..st_base, devices: exp_devs, extra_devices: [] }
+  fb246_cc_must(w4.core.lock_device_signer(st_exp, key4, now4, prefer_sub="u-alice") is None, "exp <= now must return None")
+
+  let not_own_devs : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  not_own_devs.set(dev_edge, lock::Device::{
+    id: dev_edge, sub: "u-alice", kind: "app", label: "NotOwn",
+    sign_key: Some(key4), endpoints: None, exp: None, by: None, own: false,
+  })
+  let st_not_own = lock::LockState::{ ..st_base, devices: not_own_devs, extra_devices: [] }
+  fb246_cc_must(match w4.core.check_lock_signer(st_not_own, key4, "u-alice", now4) { Err(e) => e.code == "lock_not_own"; Ok(_) => false }, "own:false must return lock_not_own")
+  fb246_cc_must(w4.core.signer_role_in(st_not_own, "u-alice") is None, "own:false must return None from signer_role_in")
+
+  let dual_members = st_base.members.copy()
+  dual_members.set("u-bob", lock::Member::{ sub: "u-bob", email: "bob@example.com", role: "member" })
+  let dual_devs : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  dual_devs.set(dev_edge, lock::Device::{
+    id: dev_edge, sub: "u-bob", kind: "app", label: "Bob",
+    sign_key: Some(key4), endpoints: None, exp: None, by: None, own: true,
+  })
+  let st_dual = lock::LockState::{
+    ..st_base,
+    members: dual_members,
+    devices: dual_devs,
+    extra_devices: [(lock::Device::{
+      id: dev_edge, sub: "u-alice", kind: "app", label: "Alice",
+      sign_key: Some(key4), endpoints: None, exp: None, by: None, own: true,
+    }, [key4])],
+  }
+  fb246_cc_must(match w4.core.lock_device_signer(st_dual, key4, now4, prefer_sub="u-alice") { Some(s) => s.sub == "u-alice" && s.own; None => false }, "prefer_sub must select alice over bob")
+  fb246_cc_must(match w4.core.lock_device_signer(st_dual, key4, now4, prefer_sub="u-bob") { Some(s) => s.sub == "u-bob" && s.own; None => false }, "prefer_sub must select bob over alice")
+  w4.core.stop()
+}

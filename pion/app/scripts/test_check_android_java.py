@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -569,6 +570,39 @@ class CheckAndroidJavaTest(unittest.TestCase):
                     self.assertIn("androidx.webkit", str(ctx.exception))
                 finally:
                     httpd.shutdown()
+
+
+class MasterPairJvmTest(unittest.TestCase):
+    def test_master_pair_jvm_suite(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if (not javac or not java) and os.environ.get("JAVA_HOME"):
+            jh = Path(os.environ["JAVA_HOME"]) / "bin"
+            javac = javac or (str(jh / "javac") if (jh / "javac").is_file() else None)
+            java = java or (str(jh / "java") if (jh / "java").is_file() else None)
+        if not javac or not java:
+            if os.environ.get("CI"):
+                self.fail("javac/java required in CI for MasterPairTest")
+            self.skipTest("javac/java not available")
+        app_root = SCRIPT_DIR.parent
+        src = app_root / "android/app/src/main/java/dev/mbui/MasterPair.java"
+        test_src = app_root / "android/test/MasterPairTest.java"
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "classes"
+            out.mkdir()
+            comp = subprocess.run(
+                [javac, "-source", "17", "-target", "17", "-d", str(out), str(src), str(test_src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run = subprocess.run(
+                [java, "-cp", str(out), "dev.mbui.MasterPairTest"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("MasterPairTest: ok", run.stdout)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,333 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "host_runtime"
+import "lock"
+import "sql_db"
+import "station_vault"
+import "vault"
+
+fn fb246_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("fb246: " + msg) }
+}
+
+fn fb246_add_dev_b(w : VmWorld, dev_b : String, shared_key : String) -> Unit {
+  w.lock_st.extra_devices.push((
+    lock::Device::{
+      id: dev_b, sub: "alice", kind: "app", label: "AliceNewApp",
+      sign_key: Some(shared_key), endpoints: None, exp: None, by: None, own: true,
+    },
+    [shared_key],
+  ))
+}
+
+fn fb246_endpoint_proof(ws : String, endpoint : String, base_seed : Bytes) -> String {
+  let msg = ("stillfail-lock-endpoint/1\x00" + ws + "\x00" + endpoint).to_bytes()
+  cg_ed_sign_hex(base_seed, msg)
+}
+
+fn fb246_member(ws : String, sub : String, email : String, device : String, lock_base : Option[String] = None, lock_proof : Option[String] = None) -> Member {
+  Member::{ sub, email, workspace: ws, role: "owner", device, lock_base, lock_proof }
+}
+
+fn fb246_deny(ws : String, req_id : String, at : Int64, seed : Bytes) -> base_codec::Json {
+  test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("request", form::Json::Str(req_id)),
+    ("at", form::Json::Num(at.to_double())),
+  ]), "stillfail-vault-deny/1", seed)
+}
+
+test "FB-246 A: device B sharing sign_key with older device A gets attributed for normal+mine pool and cross-ws grants, surviving A removal" {
+  let w = vm_world("fb246_scenario_a")
+  let shared_key = "ed25519:" + cg_ed_pub_hex(w.alice_seed)
+  let dev_b_seed = test_seed32(95)
+  let dev_b = cg_ed_pub_hex(dev_b_seed)
+  fb246_add_dev_b(w, dev_b, shared_key)
+
+  // Confirm device A precedes device B in vault::signers_of (the root cause ordering).
+  let signers = vault::signers_of(station_vault::lock_view_of(w.lock_st), shared_key)
+  fb246_must(signers.length() == 2 && signers[0].1 == VM_ALICE_DEV && signers[1].1 == dev_b, "expected A before B in signers_of")
+
+  // 1. Normal grant with mine: true approved by device B via member door.
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = vm_asked(w, "s1", "GitHub")
+  let g_normal = vm_grant(w, asked.request, w.alice_seed, timeout="idle", seconds=3600L)
+  let lock_fn = fn(_w : String) -> Option[lock::LockState] { Some(w.lock_st) }
+  let plain_no = fn() -> Bool { false }
+  let m_b = fb246_member(VM_WS, "alice", "alice@x.com", dev_b)
+  let (st1, body1) = w.door.member_with(m_b, "POST", "/grants", "", base_codec::json_stringify(g_normal), w.now * 1000L, VM_WS, plain_no, lock_fn)
+  fb246_must(st1 == 200, "normal grant by B failed: " + body1)
+
+  let (normal_lease, _) = match vm_lease(w, asked.request) { Some(x) => x; None => panic("missing normal lease") }
+  fb246_must(normal_lease.signer == "alice" && normal_lease.device == dev_b, "normal lease must record B, got " + normal_lease.device)
+
+  let pool_devs : Array[String] = []
+  w.actor.handover.pool.with_lock(fn(pool) {
+    for k in pool.keys() {
+      match pool.get(k) { Some(p) => pool_devs.push(p.lease.device); None => () }
+    }
+  })
+  fb246_must(pool_devs.length() == 1 && pool_devs[0] == dev_b, "mine pool lease must record B")
+
+  // 2. Cross-workspace grant approved by device B via member door.
+  let browse_asked = match browse_request_in_db(w.db, vm_caller("s1"), VM_WS, base_codec::json_obj([("reason", text("deploy"))]), w.now * 1000L) {
+    Ok(a) => a
+    Err(e) => panic("browse ask: " + grant_error(e))
+  }
+  let cross_item = form::Json::Obj([
+    ("sourceWs", form::Json::Str("ws_home")),
+    ("sourceWsName", form::Json::Str("Home")),
+    ("vault", form::Json::Str("v_home")),
+    ("vaultName", form::Json::Str("Home Personal")),
+    ("item", form::Json::Str("i_home")),
+    ("listing", form::Json::Obj([
+      ("name", form::Json::Str("Home GH")),
+      ("kind", form::Json::Str("token")),
+      ("modes", form::Json::Arr([form::Json::Str("proxy")])),
+      ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
+    ])),
+  ])
+  let b_ans = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(VM_WS)),
+    ("request", form::Json::Str(browse_asked.request)),
+    ("items", form::Json::Arr([cross_item])),
+    ("at", form::Json::Num(w.now.to_double())),
+  ]), "stillfail-vault-browse/1", w.alice_seed)
+  let (bst, bbody) = w.door.member_with(m_b, "POST", "/browses", "", base_codec::json_stringify(b_ans), w.now * 1000L, VM_WS, plain_no, lock_fn)
+  fb246_must(bst == 200, "browse answer by B failed: " + bbody)
+
+  let cross_asked = vm_asked(w, "s1", "Home GH", more=[("mode", text("proxy"))])
+  let cr = vm_body(w, cross_asked.request)
+  let caad = station_vault::TAG_GRANT + "\x00" + VM_WS + "\x00" + cross_asked.request
+  let csealed = match seal_to_box(field(cr, "box"), caad, ("{\"kind\":\"token\",\"name\":\"Home GH\",\"fields\":{\"value\":\"" + VM_TOKEN + "\"}}").to_bytes()) {
+    Ok(s) => s
+    Err(e) => panic(grant_error(e))
+  }
+  let g_cross = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(VM_WS)),
+    ("sourceWs", form::Json::Str("ws_home")),
+    ("request", form::Json::Str(cross_asked.request)),
+    ("vault", form::Json::Str("v_home")),
+    ("item", form::Json::Str("i_home")),
+    ("mode", form::Json::Str("proxy")),
+    ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
+    ("scope", form::Json::Str("hour")),
+    ("timeout", form::Json::Obj([("kind", form::Json::Str("idle")), ("seconds", form::Json::Num(3600.0))])),
+    ("exp", form::Json::Num((w.now + 3600L).to_double())),
+    ("secret", form::Json::Str(csealed)),
+    ("at", form::Json::Num(w.now.to_double())),
+  ]), station_vault::TAG_GRANT, w.alice_seed)
+  let (cst, cbody) = w.door.member_with(m_b, "POST", "/grants", "", base_codec::json_stringify(g_cross), w.now * 1000L, VM_WS, plain_no, lock_fn)
+  fb246_must(cst == 200, "cross grant by B failed: " + cbody)
+  let (cross_lease, _) = match vm_lease(w, cross_asked.request) { Some(x) => x; None => panic("missing cross lease") }
+  fb246_must(cross_lease.signer == "alice" && cross_lease.device == dev_b, "cross lease must record B, got " + cross_lease.device)
+
+  // 3. Before removing A (while signers_of still lists A before B), verify exact device_on_view matching
+  //    and that pool_share refuses to replace B's longer pooled grant with a shorter one.
+  let before_lv = device_on_view(station_vault::lock_view_of(w.lock_st))
+  fb246_must(before_lv(normal_lease), "normal lease approved by B must match while A precedes B in signers_of")
+  fb246_must(before_lv(cross_lease), "cross lease approved by B must match while A precedes B in signers_of")
+  let mut pool_until_before = 0L
+  let mut pool_id_before = ""
+  w.actor.handover.pool.with_lock(fn(pool) {
+    for k in pool.keys() {
+      match pool.get(k) {
+        Some(p) => {
+          fb246_must(before_lv(p.lease), "pooled mine lease approved by B must match while A precedes B")
+          pool_until_before = p.until
+          pool_id_before = p.id
+        }
+        None => ()
+      }
+    }
+  })
+  let shorter = Lease::{ ..normal_lease, device: VM_ALICE_DEV }
+  w.actor.pool_share(w.db, VM_WS, "r_shorter", shorter, pool_until_before - 60L, w.now, Some(before_lv))
+  w.actor.handover.pool.with_lock(fn(pool) {
+    for k in pool.keys() {
+      match pool.get(k) {
+        Some(p) => fb246_must(p.id == pool_id_before && p.until == pool_until_before && p.lease.device == dev_b, "shorter grant must not replace B's longer pooled grant")
+        None => ()
+      }
+    }
+  })
+
+  // 4. POST /saves with attached grant approved by device B must attribute the saved lease to B.
+  let save_args = base_codec::json_obj([
+    ("kind", text("token")), ("name", text("Saved GH")), ("about", text("Save test")), ("reason", text("Save")),
+  ])
+  let save_card = match request_save_in_db(w.db, vm_caller("s1"), VM_WS, save_args, w.now * 1000L, false, Some(w.actor.unsaved), lock_state=Some(w.lock_st), held=Some(w.actor.held)) {
+    Ok(c) => c
+    Err(e) => panic("save ask: " + grant_error(e))
+  }
+  let r_save = vm_body(w, save_card.request_id)
+  let save_item_id = field(r_save, "item")
+  vm_put_listing(w, VM_VAULT, save_item_id, "{\"name\":\"Saved GH\",\"about\":\"Save test\",\"kind\":\"token\",\"modes\":[\"env\"]}")
+  let save_aad = station_vault::TAG_GRANT + "\x00" + VM_WS + "\x00" + save_card.request_id
+  let save_ct = match seal_to_box(field(r_save, "box"), save_aad, ("{\"kind\":\"token\",\"name\":\"Saved GH\",\"fields\":{\"value\":\"" + VM_TOKEN + "\"}}").to_bytes()) {
+    Ok(s) => s
+    Err(e) => panic(grant_error(e))
+  }
+  let g_save = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(VM_WS)),
+    ("request", form::Json::Str(save_card.request_id)),
+    ("vault", form::Json::Str(VM_VAULT)),
+    ("item", form::Json::Str(save_item_id)),
+    ("mode", form::Json::Str("env")),
+    ("hosts", form::Json::Arr([])),
+    ("scope", form::Json::Str("hour")),
+    ("at", form::Json::Num(w.now.to_double())),
+    ("exp", form::Json::Num((w.now + 3600L).to_double())),
+    ("timeout", form::Json::Obj([("kind", form::Json::Str("idle")), ("seconds", form::Json::Num(3600.0))])),
+    ("secret", form::Json::Str(save_ct)),
+  ]), station_vault::TAG_GRANT, w.alice_seed)
+  let saves_payload = base_codec::json_stringify(base_codec::json_obj([
+    ("request", text(save_card.request_id)),
+    ("vault", text(VM_VAULT)),
+    ("grant", g_save),
+  ]))
+  let (sst, sbody) = w.door.member_with(m_b, "POST", "/saves", "", saves_payload, w.now * 1000L, VM_WS, plain_no, lock_fn)
+  fb246_must(sst == 200, "POST /saves by B failed: " + sbody)
+  let (save_lease, _) = match vm_lease(w, save_card.request_id) { Some(x) => x; None => panic("missing save lease") }
+  fb246_must(save_lease.signer == "alice" && save_lease.device == dev_b, "save lease must record B, got " + save_lease.device)
+
+  // 5. Remove old device A from lock_st; B's normal, mine-pool, cross, and save grants must stay valid.
+  w.lock_st.devices.remove(VM_ALICE_DEV)
+  let check_lv = device_on_view(station_vault::lock_view_of(w.lock_st))
+  fb246_must(check_lv(normal_lease), "normal lease approved by B must remain valid after removing A")
+  fb246_must(check_lv(cross_lease), "cross lease approved by B must remain valid after removing A")
+  fb246_must(check_lv(save_lease), "save lease approved by B must remain valid after removing A")
+  w.actor.handover.pool.with_lock(fn(pool) {
+    for k in pool.keys() {
+      match pool.get(k) {
+        Some(p) => fb246_must(check_lv(p.lease), "pooled mine lease approved by B must remain valid after removing A")
+        None => ()
+      }
+    }
+  })
+  vm_close(w)
+}
+
+test "FB-246 B: removed device B sharing sign_key with A is rejected on all grant/browse/deny endpoints and loses active grants" {
+  let w = vm_world("fb246_scenario_b")
+  let shared_key = "ed25519:" + cg_ed_pub_hex(w.alice_seed)
+  let dev_b_seed = test_seed32(96)
+  let dev_b = cg_ed_pub_hex(dev_b_seed)
+  fb246_add_dev_b(w, dev_b, shared_key)
+  let plain_no = fn() -> Bool { false }
+  let m_b = fb246_member(VM_WS, "alice", "alice@x.com", dev_b)
+
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let approved_id = vm_asked(w, "s1", "GitHub").request
+  let g_active = vm_grant(w, approved_id, w.alice_seed, timeout="idle", seconds=3600L)
+  let lock_fn = fn(_w : String) -> Option[lock::LockState] { Some(w.lock_st) }
+  let (st_ok, body_ok) = w.door.member_with(m_b, "POST", "/grants", "", base_codec::json_stringify(g_active), w.now * 1000L, VM_WS, plain_no, lock_fn)
+  fb246_must(st_ok == 200, "setup approve by B failed: " + body_ok)
+  let (lease_b, _) = match vm_lease(w, approved_id) { Some(x) => x; None => panic("missing lease_b") }
+  fb246_must(lease_b.device == dev_b, "setup lease must belong to B")
+
+  // Prepare pending grant, browse, and deny requests before removing B (distinct non-mine items avoid pool reuse).
+  vm_put_item(w, VM_VAULT, "i_pending_grant", "GitHub2", false)
+  vm_put_item(w, VM_VAULT, "i_pending_deny", "GitHub3", false)
+  let pending_grant_id = vm_asked(w, "s1", "GitHub2").request
+  let pending_browse_id = match browse_request_in_db(w.db, vm_caller("s1"), VM_WS, base_codec::json_obj([("reason", text("list"))]), w.now * 1000L) {
+    Ok(a) => a.request
+    Err(e) => panic("browse ask: " + grant_error(e))
+  }
+  let pending_deny_id = vm_asked(w, "s1", "GitHub3").request
+
+  // Remove device B while device A stays in lock with the SAME sign_key.
+  w.lock_st.extra_devices.clear()
+  let after_fn = fn(_w : String) -> Option[lock::LockState] { Some(w.lock_st) }
+
+  // 1. Active lease recheck fails closed.
+  fb246_must(!device_on_view(station_vault::lock_view_of(w.lock_st))(lease_b), "B's lease must be invalid once B is removed")
+
+  // 2. POST /grants refused.
+  let g_new = vm_grant(w, pending_grant_id, w.alice_seed, timeout="idle", mine=form::Json::Null, seconds=3600L)
+  let (gst, gbody) = w.door.member_with(m_b, "POST", "/grants", "", base_codec::json_stringify(g_new), w.now * 1000L, VM_WS, plain_no, after_fn)
+  fb246_must(gst == 403 || gst == 409, "removed B must not approve grant, got " + gst.to_string() + ": " + gbody)
+  fb246_must(vm_lease(w, pending_grant_id) is None, "no lease may be stored for removed B")
+
+  // 3. POST /grants/revoke refused.
+  let revoke_body = gm_revoke(w, approved_id, "grant", w.alice_seed)
+  let (rst, rbody) = w.door.member_with(m_b, "POST", "/grants/revoke", "", base_codec::json_stringify(revoke_body), w.now * 1000L, VM_WS, plain_no, after_fn)
+  fb246_must(rst == 403, "removed B must not revoke grant, got " + rst.to_string() + ": " + rbody)
+
+  // 4. POST /grants/amend refused.
+  let amend_body = gm_amend(w, approved_id, w.alice_seed, w.now + 5L, "hour", 900L)
+  let (ast, abody) = w.door.member_with(m_b, "POST", "/grants/amend", "", base_codec::json_stringify(amend_body), w.now * 1000L, VM_WS, plain_no, after_fn)
+  fb246_must(ast == 403, "removed B must not amend grant, got " + ast.to_string() + ": " + abody)
+
+  // 5. POST /browses refused.
+  let b_ans = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(VM_WS)),
+    ("request", form::Json::Str(pending_browse_id)),
+    ("items", form::Json::Arr([form::Json::Obj([
+      ("sourceWs", form::Json::Str("ws_other")),
+      ("sourceWsName", form::Json::Str("Other")),
+      ("vault", form::Json::Str("v_p")),
+      ("vaultName", form::Json::Str("Personal")),
+      ("item", form::Json::Str("i_1")),
+      ("listing", form::Json::Obj([
+        ("name", form::Json::Str("GH")),
+        ("kind", form::Json::Str("token")),
+        ("modes", form::Json::Arr([form::Json::Str("proxy")])),
+        ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
+      ])),
+    ])])),
+    ("at", form::Json::Num(w.now.to_double())),
+  ]), "stillfail-vault-browse/1", w.alice_seed)
+  let (bst, bbody) = w.door.member_with(m_b, "POST", "/browses", "", base_codec::json_stringify(b_ans), w.now * 1000L, VM_WS, plain_no, after_fn)
+  fb246_must(bst == 409, "removed B must not answer browse, got " + bst.to_string() + ": " + bbody)
+
+  // 6. POST /denials refused for workspace lock (and personal lock where alice still has device A).
+  let d_body = fb246_deny(VM_WS, pending_deny_id, w.now, w.alice_seed)
+  let (dst, dbody) = w.door.member_with(m_b, "POST", "/denials", "", base_codec::json_stringify(d_body), w.now * 1000L, VM_WS, plain_no, after_fn)
+  fb246_must(dst == 403 || dst == 409, "removed B must not deny under workspace lock, got " + dst.to_string() + ": " + dbody)
+
+  let personal_lock = lock::LockState::{ ..w.lock_st, genesis: "" }
+  let d_browse = fb246_deny(VM_WS, pending_browse_id, w.now, w.alice_seed)
+  let (pst, pbody) = w.door.member_with(m_b, "POST", "/denials", "", base_codec::json_stringify(d_browse), w.now * 1000L, VM_WS, plain_no, fn(_w : String) -> Option[lock::LockState] { Some(personal_lock) })
+  fb246_must(pst == 403 || pst == 409, "removed B must not deny browse using A's key on personal lock when A is present, got " + pst.to_string() + ": " + pbody)
+
+  // 7. Personal lock 1:1 with Node: A stays in personal_lock, B reusing A's key is rejected (above),
+  //    while B signing with a fresh unknown key (not in signers_of) is allowed for both browse and use denials.
+  let d_browse_ok = fb246_deny(VM_WS, pending_browse_id, w.now, test_seed32(99))
+  let (est, ebody) = w.door.member_with(m_b, "POST", "/denials", "", base_codec::json_stringify(d_browse_ok), w.now * 1000L, VM_WS, plain_no, fn(_w : String) -> Option[lock::LockState] { Some(personal_lock) })
+  fb246_must(est == 200, "personal lock with A present must allow browse refusal signed by unknown key: " + ebody)
+  let d_use_reused = fb246_deny(VM_WS, pending_deny_id, w.now, w.alice_seed)
+  let (ust_bad, ubody_bad) = w.door.member_with(m_b, "POST", "/denials", "", base_codec::json_stringify(d_use_reused), w.now * 1000L, VM_WS, plain_no, fn(_w : String) -> Option[lock::LockState] { Some(personal_lock) })
+  fb246_must(ust_bad == 403 || ust_bad == 409, "personal lock must reject use refusal reusing A's key, got " + ust_bad.to_string() + ": " + ubody_bad)
+  let d_use_ok = fb246_deny(VM_WS, pending_deny_id, w.now, test_seed32(99))
+  let (ust_ok, ubody_ok) = w.door.member_with(m_b, "POST", "/denials", "", base_codec::json_stringify(d_use_ok), w.now * 1000L, VM_WS, plain_no, fn(_w : String) -> Option[lock::LockState] { Some(personal_lock) })
+  fb246_must(ust_ok == 200, "personal lock with A present must allow use refusal signed by unknown key: " + ubody_ok)
+  vm_close(w)
+}
+
+test "FB-246 C: lockDevice endpoint proof attributes grant to lock_base instead of transport endpoint or device A" {
+  let w = vm_world("fb246_scenario_c")
+  let shared_key = "ed25519:" + cg_ed_pub_hex(w.alice_seed)
+  let dev_b_seed = test_seed32(97)
+  let dev_b = cg_ed_pub_hex(dev_b_seed)
+  let endpoint = cg_ed_pub_hex(test_seed32(98))
+  fb246_add_dev_b(w, dev_b, shared_key)
+
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = vm_asked(w, "s1", "GitHub")
+  let g = vm_grant(w, asked.request, w.alice_seed, timeout="idle", seconds=3600L)
+  let proof = fb246_endpoint_proof(VM_WS, endpoint, dev_b_seed)
+  let m_ep = fb246_member(VM_WS, "alice", "alice@x.com", endpoint, lock_base=Some(dev_b), lock_proof=Some(proof))
+  let lock_fn = fn(_w : String) -> Option[lock::LockState] { Some(w.lock_st) }
+  let (st, body) = w.door.member_with(m_ep, "POST", "/grants", "", base_codec::json_stringify(g), w.now * 1000L, VM_WS, fn() -> Bool { false }, lock_fn)
+  fb246_must(st == 200, "grant via lockDevice proof failed: " + body)
+  let (lease, _) = match vm_lease(w, asked.request) { Some(x) => x; None => panic("missing lease") }
+  fb246_must(lease.signer == "alice" && lease.device == dev_b, "lease must attribute to lock_base dev_b, got " + lease.device)
+  vm_close(w)
+}
