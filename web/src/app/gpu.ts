@@ -63,9 +63,9 @@ export function hasWebgpu(
   }
 }
 
-/** Whether `search` explicitly opts into the WebGPU backend (matches host.js `requestedBackend()`): `INVAR_WEB_BACKEND`,
- *  else, where an address does not give it at all, the name it had before (`MBUI_WEB_BACKEND`), as host.js's `env`
- *  reads it, so a link from before still boots what it asked for (the old name may go after 2026-12-24). */
+/** Whether `search` explicitly opts into the WebGPU backend: `INVAR_WEB_BACKEND`, else, where an address does not give
+ *  it at all, the name it had before (`MBUI_WEB_BACKEND`), kept so a link shared before the rename still asks for what
+ *  it did (compatibility with old links, not something Invar's `host.js` is followed in). */
 export function wantsWebgpu(search: string): boolean {
   if (!search) return false;
   try {
