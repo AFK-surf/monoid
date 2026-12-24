@@ -562,6 +562,7 @@ function planHere(initial: boolean, revisit: boolean) {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
+    maxTouchPoints: navigator.maxTouchPoints ?? 0,
     // (chosen on this load before the app came, start.ts, kept in memory too where this tab's storage refused it)
     storedStay: stayedRoute() ?? storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
     linkOpens: storedIn(() => localStorage, LINK_OPENS_KEY),
