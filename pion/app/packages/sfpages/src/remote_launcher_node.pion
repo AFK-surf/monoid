@@ -144,9 +144,10 @@ fn RemoteMachines::views(self : RemoteMachines, address : String, mine_only : Bo
 }
 
 ///|
-/// Whether anything on the machines is someone else's (与我有关 / 全部 worth a choice). Followed.
+/// Whether anything on the machines is someone else's (与我有关 / 全部 worth a choice), a device on one never: its
+/// machine's line has it either way (remote_connect_views). Followed.
 fn RemoteMachines::others(self : RemoteMachines) -> Bool {
-  collections::arr_any(self.stations.get(), fn(st) { collections::arr_any(self.views(st.0, false), fn(r) { !r.mine }) })
+  collections::arr_any(self.stations.get(), fn(st) { collections::arr_any(self.views(st.0, false), fn(r) { !r.mine && r.kind != "simulator" }) })
 }
 ///|
 /// Whether the filter's line is there: past remote_quiet_most machines, or words in it. Followed.
@@ -285,9 +286,10 @@ enum RemoteConnect {
 ///|
 /// What runs on station `address` that can be taken over (its terminals, its browser's tabs; never its display, which
 /// 查看桌面 opens), as 与我有关 / 全部 chooses: open in a tab or a window of its own too, so it is shown again, never
-/// opened twice. Followed.
+/// opened twice. A device on the machine (a phone on its USB, a simulator) is always there as its display is, whatever is
+/// chosen: nobody's view until someone looks at it. Followed.
 fn remote_connect_views(m : RemoteMachines, address : String) -> Array[RemoteRow] {
-  collections::arr_filter(remote_station_rows(m.src, address, m.asks_t, me=(m.me)()), fn(r) { r.kind != "desktop" && (m.all() || r.mine) })
+  collections::arr_filter(remote_station_rows(m.src, address, m.asks_t, me=(m.me)()), fn(r) { r.kind != "desktop" && (m.all() || r.mine || r.kind == "simulator") })
 }
 
 ///|
@@ -520,7 +522,10 @@ fn remote_connect_items_node(body : view::View, src : sfbase::Source, m : Remote
       match k {
         "desktop" => if remote_station_driven(src, address) { sf::t("web-pages.remote.agentDriving") } else { "" }
         "browser" | "terminal" => ""
-        _ => collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else { sf::t("web-pages.remote.runningBadge") } })
+        _ => collections::opt_map_or(now(), "", fn(v) {
+          // (a device plugged in runs nothing of ours to take over)
+          if v.status != "" { v.status } else if v.id.starts_with("android:") { "" } else { sf::t("web-pages.remote.runningBadge") }
+        })
       }
     }
     let lit = fn() {

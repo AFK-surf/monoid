@@ -1105,6 +1105,35 @@ test "an Android device: its back and its volume by it, nothing it has not" {
 }
 
 ///|
+test "an Android device with touch: this device's keyboard among its keys (its unlock page's picture is black), what is typed sent to it; every key within a small phone" {
+  for w in [390.0, 320.0] {
+    let r = screen_rig(w=w, h=if w < 390.0 { 568.0 } else { 844.0 }, screen="android:R5CT0001")
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    r.config()
+    r.frame(1.0)
+    r.t.draw()
+    let names = ["web-pages.screen.device.back", "web-pages.screen.device.home", "web-pages.screen.device.appSwitcher", "web-pages.screen.device.lock", "android-misc.screen.keyboard", "web-pages.screen.device.rotate", "web-pages.screen.debug.volume"]
+    let mut before = 0.0
+    for name in names {
+      let keys = collections::arr_filter(r.t.all(.Button), fn(b) { b.label == tr(name) && !b.hidden })
+      if keys.length() != 1 { panic("\{w}: \{name} once, not \{keys.length()}") }
+      let (x, _, kw, _) = keys[0].rect
+      if x < before || x + kw > w { panic("\{w}: \{name} at \{x}, \{kw} wide, after \{before}") }
+      before = x + kw
+    }
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    if !r.t.key_catching() { panic("the keyboard here") }
+    r.t.type_text("1234")
+    r.t.draw()
+    let typed = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "text" })
+    let mut words = ""
+    for i in typed { words = words + settings::text(Some(i), "text") }
+    if words != "1234" { panic("typed into the device: " + words) }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "wide desktop simulator: unified top bar with model metadata, glass tool pill above pure stage, and collapsible 调试 drawer" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-stillfail-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
