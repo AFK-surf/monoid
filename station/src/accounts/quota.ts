@@ -742,11 +742,22 @@ export function featherlessCreditsUrl(base: string): string {
   return `${root}/credits/balance`;
 }
 
+function featherlessNum(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function featherlessBalanceOf(body: Json): number | null {
   if (!isObject(body)) return null;
-  const usd = finiteNum(body.available_usd) ?? finiteNum(body.balance_usd) ?? finiteNum(body.available) ?? finiteNum(body.balance);
+  const usd = featherlessNum(body.available_usd) ?? featherlessNum(body.balance_usd) ?? featherlessNum(body.available) ?? featherlessNum(body.balance);
   if (usd !== null) return usd;
-  const nano = finiteNum(body.available_nano_usd) ?? finiteNum(body.balance_nano_usd);
+  const nano = featherlessNum(body.available_nano_usd) ?? featherlessNum(body.balance_nano_usd);
   if (nano !== null) return nano / 1e9;
   return null;
 }
@@ -757,7 +768,7 @@ function featherlessPlanCreditsOf(body: Record<string, Json>): number | null {
       const amt = featherlessBalanceOf(raw);
       if (amt !== null) return amt;
     } else {
-      const amt = finiteNum(raw);
+      const amt = featherlessNum(raw);
       if (amt !== null) return amt;
     }
   }
@@ -773,7 +784,7 @@ export function featherlessQuotaOf(body: Json, lang: Lang = stationLang(), balan
     (typeof body.name === "string" && body.name.trim()) ||
     (typeof body.id === "string" && body.id.trim()) ||
     "";
-  const concurrency = finiteNum(body.concurrency_units) ?? finiteNum(body.concurrency);
+  const concurrency = featherlessNum(body.concurrency_units) ?? featherlessNum(body.concurrency);
   const creditAmount = featherlessBalanceOf(balanceBody) ?? featherlessPlanCreditsOf(body);
   const detail = concurrency !== null && concurrency > 0 ? `${Math.round(concurrency)} concurrency` : null;
   if (creditAmount !== null) {
