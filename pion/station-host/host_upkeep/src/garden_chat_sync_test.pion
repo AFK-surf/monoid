@@ -415,7 +415,7 @@ test "garden_chat_delta: 201 entries + done turn barrier keeps done after entry 
   gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-done', 's-a', 2000, 2500, 'all_done', 'finished', 1)", [])
   let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
   let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok", bucket: None }
-  let b = GcBinding::{ ws: "ws-a", target_key: garden_target_key("ws-a", g.origin, g.tenant_slug, g.handle), garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+  let b = GcBinding::{ ws: "ws-a", target_key: garden_target_key("ws-a", g.origin, g.tenant_slug, g.handle), garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L, page_base: "" }
   let cur = gc_empty_cursor_row(b.target_key, 1L, "ws-a/chat/CHAT/1")
   let p1 = match gc_build_delta(db, sdb, caps, b, "ws-a", 1L, cur, cur.address) { Ok(Some(p)) => p; _ => panic("expected p1") }
   debug_assert(p1.next_state.entry_n == 200L && p1.next_state.turn_at == 0L && !p1.payload.contains("\"done\""), "page 1 must hold done turn behind truncated 200-entry barrier")
@@ -603,6 +603,20 @@ test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause
       })
     })
     debug_assert(ok_moved, "moved re-adopted station B segment and uploaded only entry 3")
+
+    // Chats sent before their pages were known are read again, and each names its own.
+    sync.sync_bindings("ws-a", [("ws-a", g2)], page_base=fn(ws : String) -> String { "https://app.example.com/o/" + ws + "/st-1/" })
+    let ok_pages = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let mut named = 0
+        for chat in ["ws-a/chat/CHAT/1", "ws-a/chat/CHAT/5"] {
+          let segs = gct_segs_of(st, chat)
+          if segs[segs.length() - 1].contains("\"url\":\"https://app.example.com/o/ws-a/st-1/s-a\"") { named += 1 }
+        }
+        named == 2
+      })
+    })
+    debug_assert(ok_pages, "a new page base sends every chat's page")
 
     // Disconnect stops sync cleanly.
     sync.sync_bindings("ws-a", [])

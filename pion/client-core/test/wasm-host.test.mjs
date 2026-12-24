@@ -94,6 +94,8 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     assert.equal(api.pion_core_thread_sched_wait_us(), -1n);
     assert.equal(api.pion_core_open_sample(), 0n);
     assert.equal(api.pion_core_thread_nice(), 1000);
+    assert.equal(api.pion_core_process_cpu_us(), -1n);
+    assert.equal(api.pion_core_asleep_us(), -1n);
     for (const name of ["dscp_supported", "perf_on", "e2e_handover_auto", "e2e_handover_by_tests",
       "e2e_trace_requests", "e2e_use_mesh", "e2e_trace_export_ms", "secure_test_asked", "listen_can"]) {
       assert.equal(api["pion_core_" + name](), 0, name);

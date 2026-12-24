@@ -12,3 +12,6 @@ rig_use_proto = { path = "../../proto/rig_use_proto" }
 base_codec = { path = "../../../../base/packages/base_codec" }
 sqlite_ffi = { path = "../../../../station/packages/sqlite_ffi" }
 host_runtime = { path = "../../../host_runtime" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

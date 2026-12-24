@@ -126,6 +126,19 @@ static void *worker_touch_schedstat(void *arg) {
     return NULL;
 }
 
+// Runs until this thread's own CPU clock has moved 2 ms, and says by how much it did.
+static void *worker_burn_cpu(void *arg) {
+    struct timespec from, now;
+    assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from) == 0);
+    int64_t us;
+    do {
+        assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) == 0);
+        us = (int64_t)(now.tv_sec - from.tv_sec) * 1000000LL + (now.tv_nsec - from.tv_nsec) / 1000L;
+    } while (us < 2000);
+    *(int64_t *)arg = us;
+    return NULL;
+}
+
 static void test_linux_runtime(void) {
     // 1. Page faults test: mmap anonymous pages and touch each page.
     int64_t f0 = pion_core_offcpu_faults_raw();
@@ -189,7 +202,19 @@ static void test_linux_runtime(void) {
     printf("schedstat_fd_reclaim: OK (threads=8, fds_before=%d, fds_after=%d, pcount_nz=%d, s0=%lld)\n",
            fds_before, fds_after, pcount_nz, (long long)s0);
 
-    // 4. Microbenchmark: 10,000 calls, printed only (a time depends on the machine).
+    // 4. The process's CPU time takes in another thread's; the machine's suspended time is known and never negative.
+    int64_t c0 = pion_core_offcpu_process_cpu_us_raw();
+    assert(c0 >= 0);
+    int64_t burnt = 0;
+    pthread_t burner;
+    assert(pthread_create(&burner, NULL, worker_burn_cpu, &burnt) == 0);
+    assert(pthread_join(burner, NULL) == 0);
+    int64_t c1 = pion_core_offcpu_process_cpu_us_raw();
+    assert(burnt > 0 && c1 - c0 >= burnt - 1);
+    assert(pion_core_offcpu_asleep_us_raw() >= 0);
+    printf("process_cpu: OK\nasleep: OK\n");
+
+    // 5. Microbenchmark: 10,000 calls, printed only (a time depends on the machine).
     const int iters = 10000;
     volatile int64_t sink = 0;
     uint64_t t0 = mono_ns();
@@ -212,10 +237,25 @@ static void test_linux_runtime(void) {
     }
     uint64_t tn1 = mono_ns();
     double nice_us = (double)(tn1 - tn0) / (double)iters / 1000.0;
+
+    uint64_t tc0 = mono_ns();
+    for (int i = 0; i < iters; i++) {
+        sink += pion_core_offcpu_process_cpu_us_raw();
+    }
+    uint64_t tc1 = mono_ns();
+    double process_us = (double)(tc1 - tc0) / (double)iters / 1000.0;
+
+    uint64_t ta0 = mono_ns();
+    for (int i = 0; i < iters; i++) {
+        sink += pion_core_offcpu_asleep_us_raw();
+    }
+    uint64_t ta1 = mono_ns();
+    double asleep_us = (double)(ta1 - ta0) / (double)iters / 1000.0;
     (void)sink;
 
-    printf("bench: OK (iters=%d, sched_wait=%.3f us/call, faults=%.3f us/call, nice=%.3f us/call)\n",
-           iters, sched_us, faults_us, nice_us);
+    printf("bench: OK (iters=%d, sched_wait=%.3f us/call, faults=%.3f us/call, nice=%.3f us/call, "
+           "process_cpu=%.3f us/call, asleep=%.3f us/call)\n",
+           iters, sched_us, faults_us, nice_us, process_us, asleep_us);
 }
 #endif
 
@@ -227,6 +267,7 @@ int main(void) {
     assert(pion_core_offcpu_faults_raw() == -1);
     assert(pion_core_offcpu_sched_wait_us_raw() == -1);
     assert(pion_core_offcpu_nice_raw() == PION_CORE_NICE_UNKNOWN);
+    assert(pion_core_offcpu_asleep_us_raw() == -1);
     printf("non_linux_stubs: OK\n");
 #endif
     printf("core_runtime_offcpu_test: ALL OK\n");

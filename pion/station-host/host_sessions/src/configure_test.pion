@@ -221,7 +221,8 @@ test "runtime switch pre-checks models enabled: mixed profiles pass, all-off ref
   }
   debug_assert(seen_models.length() == 2 && seen_models[0] == "codex:<none>" && seen_models[1] == "codex:<none>", "omitted model passed None")
   // Direct config check for mixed vs all-disabled profiles in a workspace:
-  let dir = station_sys::tmpdir() + "/stillfail-rt-models-check"
+  let suffix = match station_sys::random_hex(6) { Ok(h) => h; Err(e) => panic("random_hex failed: " + e) }
+  let dir = station_sys::tmpdir() + "/stillfail-rt-models-check-" + suffix
   let _ = station_sys::mkdir_p(dir)
   let all_off = "{\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"claude\",\"home\":\"h1\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[],\"models\":[\"opus\"]}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", all_off.to_bytes())
@@ -233,8 +234,8 @@ test "runtime switch pre-checks models enabled: mixed profiles pass, all-off ref
   let mixed = "{\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"claude\",\"home\":\"h1\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[],\"models\":[\"opus\"]},{\"id\":\"c2\",\"name\":\"C2\",\"runtime\":\"claude\",\"home\":\"h2\",\"models\":[\"opus\"]}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", mixed.to_bytes())
   debug_assert(runtime_models_check_at(None, db, dir, "ws1", "ws1", "claude", None).is_ok(), "mixed profiles must not false-positive noModelEnabled")
-  let _ = station_sys::unlink(dir + "/config.json")
-  let _ = station_sys::rmdir(dir)
+  let cleaned = station_sys::unlink(dir + "/config.json") && station_sys::rmdir(dir)
+  debug_assert(cleaned, "cleanup temp dir")
   db.close()
 }
 

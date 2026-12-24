@@ -225,6 +225,31 @@ void pion_rt_test_set_nice(int32_t nice) {
     g_nice = nice;
 }
 
+// The process's CPU time and how long the machine was suspended, as the test says, else unknown; and how often the
+// two were read.
+static int64_t g_process_cpu_us = -1;
+static int64_t g_asleep_us = -1;
+static int64_t g_process_reads = 0;
+
+int64_t pion_core_process_cpu_us(void) {
+    g_process_reads++;
+    return g_process_cpu_us;
+}
+
+int64_t pion_core_asleep_us(void) {
+    g_process_reads++;
+    return g_asleep_us;
+}
+
+void pion_rt_test_set_process(int64_t cpu_us, int64_t asleep_us) {
+    g_process_cpu_us = cpu_us;
+    g_asleep_us = asleep_us;
+}
+
+int64_t pion_rt_test_process_reads(void) {
+    return g_process_reads;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {

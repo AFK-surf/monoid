@@ -10,7 +10,10 @@ import "station_store"
 
 fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
   let raw = msg.trim().replace("```", "ʼʼʼ")
-  let why_key = if station_common::ascii_lower(raw).contains("not enough messages") {
+  let whole = said_whole(raw)
+  let why_key = if whole != "" {
+    whole
+  } else if station_common::ascii_lower(raw).contains("not enough messages") {
     "station.context.tooShort"
   } else {
     match fail_kind {
@@ -40,7 +43,7 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
     }
   }
   let head = "⚠️ " + words.tr("station.notice.compactFailed", [("why", words.tr(why_key, []))])
-  let text = if raw == "" { head } else { head + "\n\n```\n" + raw + "\n```" }
+  let text = if raw == "" || whole != "" { head } else { head + "\n\n```\n" + raw + "\n```" }
   let code = station_ops::notice_code("station.notice.compactFailed", args=[("why", station_ops::notice_code(why_key))], failed=true)
   (text, station_store::EntryNotice::coded(code))
 }

@@ -15,6 +15,8 @@ struct AcpOpening {
   mut publish_id : Bool
   mut retried : Bool
   mut prompt_id : String
+  // (whether the turn's prompt was said written: once a turn, though given again)
+  mut written : Bool
 }
 
 fn acp_ask(id : String, method : String, params : base_codec::Json, optional~ : Bool = false, sets_model~ : Bool = false) -> AcpAsk {
@@ -107,7 +109,8 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   }
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { self.session })) { return Err("station stopped") }
-  if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+  if !self.written && !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+  self.written = true
   Ok(())
 }
 
