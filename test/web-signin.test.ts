@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PENDING } from "../web/src/app/referral.ts";
-import { ASKED, asked, goOn, onMonoid } from "../web/src/login/newcomers.ts";
+import { ASKED, asked, takeToMonoid } from "../web/src/login/newcomers.ts";
 import { signInFrom } from "../web/src/login/return-to.ts";
 import { newcomersGoTo } from "../client/i18n/newcomers.ts";
 import { markSelectAccount, willSelectAccount } from "../web/src/login/select-account.ts";
@@ -97,19 +97,17 @@ test("still.fail's sign-in page asks someone new whether they go to monoid, once
   }
 });
 
-test("on to monoid goes the same page, with the referral code this browser came with", () => {
-  const still = "https://app.still.fail";
+test("on to monoid goes the same page, with the referral code this browser keeps as the person goes, once", () => {
+  const still = "https://app.still.fail", monoid = "https://app.monoid.build";
   const local = new MemoryStorage();
-  assert.equal(onMonoid(still, "/invite#token", local, 1000), "https://app.monoid.build/invite#token");
-  assert.equal(onMonoid(still, "/", null, 1000), "https://app.monoid.build/", "storage refused");
-  local.setItem(PENDING, JSON.stringify({ code: "ABCDEFGH", at: 1000 }));
-  assert.equal(onMonoid(still, "/invite?a=1#token", local, 2000), "https://app.monoid.build/invite?a=1&ref=ABCDEFGH#token");
-  assert.equal(onMonoid("https://app.monoid.build", "/", local, 2000), null);
-  assert.notEqual(local.getItem(PENDING), null, "shown the page, the code is still this browser's");
-  const went: string[] = [];
-  goOn(onMonoid(still, "/", local, 2000)!, local, (url) => went.push(url));
-  assert.deepEqual(went, ["https://app.monoid.build/?ref=ABCDEFGH"]);
-  assert.equal(local.getItem(PENDING), null, "gone on: claimed there alone");
+  const keep = (code: string) => local.setItem(PENDING, JSON.stringify({ code, at: 1000 }));
+  assert.equal(takeToMonoid(monoid, "/invite#token", local, 1000), `${monoid}/invite#token`);
+  assert.equal(takeToMonoid(monoid, "/", null, 1000), `${monoid}/`, "storage refused");
+  keep("ABCDEFGH");
+  keep("JKLMNPQR"); // (another tab's, come since)
+  assert.equal(takeToMonoid(monoid, "/invite?a=1#token", local, 2000), `${monoid}/invite?a=1&ref=JKLMNPQR#token`);
+  assert.equal(local.getItem(PENDING), null, "claimed there alone");
+  assert.equal(takeToMonoid(monoid, "/", local, 2000), `${monoid}/`, "gone already, from another tab");
   const at = { pathname: "/invite", search: "?stay=1", hash: "#t" };
   assert.equal(asked(new URL(signInFrom(at), still).search), false, "the page's own query is not the sign-in page's");
   assert.equal(asked(new URL(signInFrom(at) + ASKED, still).search), true);

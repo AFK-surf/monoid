@@ -4,10 +4,11 @@
 // own, and was stuck at 正在登录… for good (2026-10-09).
 import { useEffect, useState } from "preact/hooks";
 import { t } from "@stillfail/ui/i18n.ts";
+import { newcomersGoTo } from "../../../client/i18n/newcomers.ts";
 import { Button } from "@stillfail/ui/button.tsx";
 import { StandPage, type Illustration } from "@stillfail/ui/standPage.tsx";
 import { NAME } from "../channel.ts";
-import { asked, goOn, onMonoid } from "./newcomers.ts";
+import { asked, takeToMonoid } from "./newcomers.ts";
 import { willSelectAccount } from "./select-account.ts";
 import { begin, complete, deviceName, pendingReturn, returnTo, SignInError } from "./signin.ts";
 
@@ -34,11 +35,11 @@ const local = (): Storage | null => {
  * why), here rather than by the cloud so that they come to the same page there: an invitation's token is in the
  * fragment, which no server is told. Then the sign-in. */
 export function SignIn() {
-  const [next, setNext] = useState(() => (willSelectAccount(location.search) || asked(location.search) ? null : onMonoid(location.origin, returnTo(location.search), local(), Date.now())));
+  const [next, setNext] = useState(() => (willSelectAccount(location.search) || asked(location.search) ? null : newcomersGoTo(location.origin)));
   if (next === null) return <GoSignIn />;
   return (
     <Page title={t("web-login.newcomer.title")} lead={t("web-login.newcomer.body")}>
-      <Button variant="primary" onClick={() => goOn(next, local(), (url) => location.assign(url))}>{t("web-login.newcomer.open")}</Button>
+      <Button variant="primary" onClick={() => location.assign(takeToMonoid(next, returnTo(location.search), local(), Date.now()))}>{t("web-login.newcomer.open")}</Button>
       <Button onClick={() => setNext(null)}>{t("web-login.newcomer.stay")}</Button>
     </Page>
   );

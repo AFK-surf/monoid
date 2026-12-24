@@ -9,7 +9,8 @@ import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from 
 import { retryBoot } from "./boot-fetch.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
-import { ASKED, goOn, onMonoid } from "../login/newcomers.ts";
+import { newcomersGoTo } from "../../../client/i18n/newcomers.ts";
+import { ASKED, takeToMonoid } from "../login/newcomers.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
@@ -160,10 +161,10 @@ function act(action: BootAction): void {
     case "offer-signed-out":
       return handoff((page) => {
         const { where } = action;
-        const monoid = onMonoid(location.origin, where.pathname + where.search + where.hash, stored(() => localStorage), Date.now());
+        const monoid = newcomersGoTo(location.origin);
         if (monoid === null) return offer(page, action);
         page.showHandoff({ kind: "newcomer" }, {
-          open: () => goOn(monoid, stored(() => localStorage), (url) => location.assign(url)),
+          open: () => location.assign(takeToMonoid(monoid, where.pathname + where.search + where.hash, stored(() => localStorage), Date.now())),
           web: () => {
             asked = true;
             offer(page, action);
