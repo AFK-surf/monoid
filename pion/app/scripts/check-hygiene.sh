@@ -1,10 +1,10 @@
 #!/bin/sh
-# Static hygiene gates: the retired-MoonBit gate over all of pion/, the rest over pion/ui and pion/app.
+# Static hygiene gates: the retired-MoonBit and empty-list gates over all of pion/, the rest over pion/ui and pion/app.
 # Uses explicit `if grep ...; then exit 1; fi` (never `! grep` under `set -e`,
 # which bash ignores for non-final commands).
 #
 # Usage: sh pion/app/scripts/check-hygiene.sh [--retired] [repo-root]
-#   --retired: only the retired-MoonBit gate (pion-tui.yml's sparse checkout has no pion/app/packages)
+#   --retired: only the gates over all of pion/ (pion-tui.yml's sparse checkout has no pion/app/packages)
 set -eu
 
 ONLY=""
@@ -107,6 +107,20 @@ gate_retired_mbt_ident() {
   fi
 }
 
+# `[].to_imm()` and `[].take_imm()` lose the element type in the compilers pinned today: the list made is laid out for
+# another type, and one copied from it (`to_array()`) and pushed to writes over memory it does not own. Delete this gate
+# once every pion TOOLCHAIN pins a commit that holds AFK-surf/pion#1423, which types them or refuses them.
+gate_empty_imm() {
+  dir="$ROOT/pion"
+  rc=0
+  grep -rnE --exclude-dir=node_modules --exclude-dir=_build --exclude-dir=target --exclude-dir=.pion --include='*.pion' \
+    -e '\[[[:space:]]*\][[:space:]]*\.[[:space:]]*(to_imm|take_imm)[[:space:]]*\(' "$dir" || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "::error::write ImmArray::new(), never [].to_imm() or [].take_imm(): pionc loses their element type, and a list copied from one corrupts memory when it is pushed to (grep exit $rc)" >&2
+    exit 1
+  fi
+}
+
 if [ ! -d "$ROOT/pion" ]; then
   echo "::error::check-hygiene.sh: required directory missing: $ROOT/pion" >&2
   exit 1
@@ -116,6 +130,7 @@ run_gate 01a_retired_find gate_retired_find
 run_gate 01b_retired_mbt_compat gate_retired_mbt_compat
 run_gate 01c_retired_generated gate_retired_generated
 run_gate 01d_retired_mbt_ident gate_retired_mbt_ident
+run_gate 01e_empty_imm gate_empty_imm
 
 if [ "$ONLY" = retired ]; then
   wait_gates

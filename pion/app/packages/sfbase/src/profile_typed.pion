@@ -30,7 +30,7 @@ fn pt_i64s_of(j : codec::Json) -> ImmArray[Int64] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -55,7 +55,7 @@ fn pt_str_entries_of(j : codec::Json) -> ImmArray[core_bus::TypedStrEntry] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -70,7 +70,7 @@ fn pt_opt_str_entries(v : Option[codec::Json], key : String) -> Option[ImmArray[
 pub fn str_entries_of(v : Option[codec::Json], key : String) -> ImmArray[core_bus::TypedStrEntry] {
   match settings::field(v, key) {
     Some(j) => pt_str_entries_of(j)
-    Option::None => [].take_imm()
+    Option::None => ImmArray::new()
   }
 }
 
@@ -144,14 +144,14 @@ fn pt_env_vars_of(j : codec::Json) -> ImmArray[core_bus::TypedEnvVar] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
 fn pt_env_vars(v : Option[codec::Json], key : String) -> ImmArray[core_bus::TypedEnvVar] {
   match settings::field(v, key) {
     Some(j) => pt_env_vars_of(j)
-    Option::None => [].take_imm()
+    Option::None => ImmArray::new()
   }
 }
 
@@ -530,7 +530,7 @@ fn pt_makers_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedMakerEntry] 
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -729,7 +729,7 @@ pub fn profiles_from_json(j : codec::Json) -> ImmArray[core_bus::TypedProfile] {
       for row in rows { out.push(pt_profile_of(row)) }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -747,7 +747,7 @@ pub fn pending_logins_from_json(j : codec::Json) -> ImmArray[core_bus::TypedPend
       for row in rows { out.push(pt_pending_login_of(row)) }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -758,6 +758,6 @@ pub fn machine_logins_from_json(j : codec::Json) -> ImmArray[core_bus::TypedMach
       for row in rows { out.push(pt_machine_login_of(row)) }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }

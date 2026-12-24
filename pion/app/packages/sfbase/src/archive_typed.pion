@@ -31,7 +31,7 @@ fn archive_item_of_json(j : codec::Json) -> core_bus::TypedArchiveItem {
 }
 
 pub fn archive_days_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedArchiveDay] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if archive_typed_of(head) is Some(snap) { return snap.days }
   collections::arr_map(settings::items(v, "days"), fn(d) {
     core_bus::TypedArchiveDay::{ label: settings::text(Some(d), "label"), items: collections::arr_map(settings::items(Some(d), "items"), archive_item_of_json).take_imm() }

@@ -76,7 +76,7 @@ pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[
   let thread = sfbase::opt_number(settings::field(chat, "thread"), "id")
   let (said, pulls) = match thread {
     Some(th) => things_now(src, r.station, th)
-    Option::None => (0, [].take_imm())
+    Option::None => (0, ImmArray::new())
   }
   let letters = if thread is Some(_) { settings::number(chat, "letters").to_int() } else { 0 }
   let files = collections::arr_iter(sfbase::dv_stations(src, settings::workspace_of(r.station)).0.unwrap_or([])).any(fn(s) { s.drive })

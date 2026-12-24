@@ -369,7 +369,7 @@ struct RouteAmong { raw_pool : ImmArray[String]; pool : ImmArray[String]; among 
 fn PeerConnectRouteJob::describe(self : PeerConnectRouteJob, w : World, to : RouteAmong, forwards : PeerForwards, cache : host_plugins::CompiledSchedCache) -> Unit {
   let others : Array[String] = []
   for s in to.among { if s != self.here { others.push(s) } }
-  if others.length() == 0 { self.described(w, to, [].to_imm(), cache); return }
+  if others.length() == 0 { self.described(w, to, ImmArray::new(), cache); return }
   let asked = forwards.gather(self.plane, others.to_imm(), self.ws, build_connect_describe_request(self.ws), gather_now() + CONNECT_DESCRIBE_TIMEOUT_MS, GatherRoute(self, to))
   if !asked { self.undescribed() }
 }

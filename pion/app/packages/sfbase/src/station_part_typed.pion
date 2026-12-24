@@ -210,7 +210,7 @@ fn spt_updates_of(j : codec::Json) -> ImmArray[core_bus::TypedSoftwareVersion] {
       for row in rows { out.push(software_version_from_json(row)) }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -371,20 +371,20 @@ pub fn station_part_from_json(part : String, j : codec::Json) -> Option[core_bus
   match (part, j) {
     ("archiving", codec::Json::Object(_)) =>
     match spt_archiving_of(Some(j)) {
-      Some(a) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Archiving(a), head: core_bus::BusJson::Obj([].take_imm()) })
+      Some(a) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Archiving(a), head: core_bus::BusJson::Obj(ImmArray::new()) })
       Option::None => Option::None
     }
     ("profiles", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Profiles(profiles_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
+    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Profiles(profiles_from_json(j)), head: core_bus::BusJson::Arr(ImmArray::new()) })
     ("machineLogins", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::MachineLogins(machine_logins_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
+    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::MachineLogins(machine_logins_from_json(j)), head: core_bus::BusJson::Arr(ImmArray::new()) })
     ("logins", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Logins(pending_logins_from_json(j)), head: core_bus::BusJson::Arr([].take_imm()) })
+    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Logins(pending_logins_from_json(j)), head: core_bus::BusJson::Arr(ImmArray::new()) })
     ("updates", codec::Json::Array(_)) =>
-    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Updates(spt_updates_of(j)), head: core_bus::BusJson::Arr([].take_imm()) })
+    Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Updates(spt_updates_of(j)), head: core_bus::BusJson::Arr(ImmArray::new()) })
     ("copies", codec::Json::Object(_)) =>
     match spt_copies_of(Some(j)) {
-      Some(c) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Copies(c), head: core_bus::BusJson::Obj([].take_imm()) })
+      Some(c) => Some(core_bus::TypedStationPartView::{ part: core_bus::TypedStationPart::Copies(c), head: core_bus::BusJson::Obj(ImmArray::new()) })
       Option::None => Option::None
     }
     _ => Option::None

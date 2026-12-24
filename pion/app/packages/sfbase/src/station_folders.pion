@@ -16,7 +16,7 @@ pub fn station_records_typed_of(v : codec::Json) -> Option[core_bus::TypedStatio
 }
 
 pub fn station_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
-  guard value is Some(v) else { return ([].take_imm(), [].take_imm()) }
+  guard value is Some(v) else { return (ImmArray::new(), ImmArray::new()) }
   if station_records_typed_of(v) is Some(snap) { return (snap.folders, snap.items) }
   let folders : Array[core_bus::TypedStationFolder] = []
   let items : Array[core_bus::TypedStationItem] = []
@@ -44,7 +44,7 @@ pub fn station_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::Ty
 }
 
 pub fn station_records_of_ws(src : Source, ws : String) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
-  guard ws != "" else { return ([].take_imm(), [].take_imm()) }
+  guard ws != "" else { return (ImmArray::new(), ImmArray::new()) }
   station_records_of(src.topic("wsRecords", station_records_params(ws)).get().value)
 }
 

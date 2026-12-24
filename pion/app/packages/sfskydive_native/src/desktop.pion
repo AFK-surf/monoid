@@ -662,7 +662,7 @@ fn ensure_helper(
     let evicted = if staged_temp_auth != "" {
       st.temp_auth.stage(hid, staged_temp_auth).to_imm()
     } else {
-      [].to_imm()
+      ImmArray::new()
     }
     st.snapshot_fence.on_helper_spawn()
     let tr = match st.tracker {

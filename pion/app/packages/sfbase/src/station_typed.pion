@@ -262,11 +262,11 @@ fn st_overview_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationOverv
   if !ct_is_obj(v) { return Option::None }
   let machine_logins = match settings::field(v, "machineLogins") {
     Some(j) => machine_logins_from_json(j)
-    Option::None => [].take_imm()
+    Option::None => ImmArray::new()
   }
   let updates = match settings::field(v, "updates") {
     Some(j) => spt_updates_of(j)
-    Option::None => [].take_imm()
+    Option::None => ImmArray::new()
   }
   let agent_env = match settings::field(v, "agentEnv") {
     Some(j) if j is codec::Json::Array(_) => Some(pt_env_vars_of(j))
@@ -523,7 +523,7 @@ pub fn station_view_from_json(j : codec::Json) -> core_bus::TypedStationView {
     legacy_origin: ct_opt_text(v, "legacyOrigin"),
     profile_mode: ct_opt_text(v, "profileMode"),
     console_managed: ct_opt_bool(v, "consoleManaged"),
-    head: core_bus::BusJson::Obj([].take_imm()),
+    head: core_bus::BusJson::Obj(ImmArray::new()),
   }
 }
 

@@ -73,9 +73,9 @@ pub fn chat_things_list_of(v : Option[codec::Json], kind : String) -> ImmArray[c
       "files" => t.files
       "links" => t.links
       "pulls" => t.pulls
-      _ => [].take_imm()
+      _ => ImmArray::new()
     }
-    Option::None => if kind == "media" || kind == "files" || kind == "links" || kind == "pulls" { things_json(v, kind) } else { [].take_imm() }
+    Option::None => if kind == "media" || kind == "files" || kind == "links" || kind == "pulls" { things_json(v, kind) } else { ImmArray::new() }
   }
 }
 
@@ -87,10 +87,10 @@ pub fn chat_things_pulls_of(v : Option[codec::Json]) -> ImmArray[core_bus::Typed
 /// The grid reads only the days. The flat list tells it when to show the empty state.
 pub fn chat_things_media_of(v : Option[codec::Json]) -> (Bool, ImmArray[core_bus::TypedThingDay]) {
   if things_view(v) is Some(t) {
-    if t.media.length() == 0 { return (false, [].take_imm()) }
+    if t.media.length() == 0 { return (false, ImmArray::new()) }
     return (true, t.media_days)
   }
-  if settings::items(v, "media").length() == 0 { return (false, [].take_imm()) }
+  if settings::items(v, "media").length() == 0 { return (false, ImmArray::new()) }
   let days : Array[core_bus::TypedThingDay] = []
   for d in settings::items(v, "mediaDays") {
     let groups : Array[core_bus::TypedThingGroup] = []

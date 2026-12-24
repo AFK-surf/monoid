@@ -576,7 +576,7 @@ fn tst_profiles_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
   match (prev, v, bfield(was, "profiles")) {
     (Some(p), Some(n), Some(s)) if physical_equal(n, s) => p.profiles
     (Some(p), _, s) => kept_items_beside(arr_of(v), arr_of(s), p.profiles, "id", tp_station_profile_of, tp_station_profile_beside)
-    _ => kept_items(arr_of(v), [], [].take_imm(), "id", tp_station_profile_of)
+    _ => kept_items(arr_of(v), [], ImmArray::new(), "id", tp_station_profile_of)
   }
 }
 
@@ -720,7 +720,7 @@ fn tst_state_rows(v : Option[base_codec::Json]) -> Array[(String, base_codec::Js
 
 fn tst_profile_states_of(v : Option[base_codec::Json], prev : Option[ImmArray[TypedProfileStateEntry]], was : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileStateEntry]] {
   guard v is Some(base_codec::Json::Obj(_)) else { return None }
-  let olds = match prev { Some(xs) => xs; None => [].take_imm() }
+  let olds = match prev { Some(xs) => xs; None => ImmArray::new() }
   Some(kept_rows(tst_state_rows(v), tst_state_rows(was), olds, fn(a, b) { a.0 == b.0 && physical_equal(a.1, b.1) }, fn(f) { f.0 }, fn(f, _) {
     TypedProfileStateEntry::{ id: f.0, state: tp_profile_state_of(Some(f.1)) }
   }))
@@ -877,7 +877,7 @@ pub fn typed_station_from_base(j : base_codec::Json, prev? : TypedStationView, w
     legacy_origin: bopt_text(v, "legacyOrigin"),
     profile_mode: bopt_text(v, "profileMode"),
     console_managed: tc_opt_bool(v, "consoleManaged"),
-    head: BusJson::Obj([].take_imm()),
+    head: BusJson::Obj(ImmArray::new()),
   }
 }
 
@@ -974,10 +974,10 @@ pub fn typed_station_sanitize_kept(v : TypedStationView) -> TypedStationView {
       ..v,
       overview: Some(TypedStationOverview::{
         ..ov,
-        machine_logins: [].take_imm(),
+        machine_logins: ImmArray::new(),
         profiles: tp_sanitize_station_profiles(ov.profiles),
       }),
-      head: BusJson::Obj([].take_imm()),
+      head: BusJson::Obj(ImmArray::new()),
     }
     _ => v
   }

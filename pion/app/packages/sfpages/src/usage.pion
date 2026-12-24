@@ -161,8 +161,8 @@ fn usage_sample() -> core_bus::TypedUsageView {
       calls_text: Some(w(3)),
       name: w(3),
       tick: w(3),
-      shares: [].take_imm(),
-      parts_text: [].take_imm(),
+      shares: ImmArray::new(),
+      parts_text: ImmArray::new(),
     })
   }
   let mk_list = fn(key : String, n : Int) -> core_bus::TypedUsageList {
@@ -195,12 +195,12 @@ fn usage_sample() -> core_bus::TypedUsageView {
     tiles: tiles.take_imm(),
     versus: "",
     period: "",
-    series: [].take_imm(),
+    series: ImmArray::new(),
     daily: daily.take_imm(),
     many: false,
     top,
     lists: [mk_list("people", 0), mk_list("chats", 1), mk_list("profiles", 2), mk_list("models", 3)].take_imm(),
-    notes: [].take_imm(),
+    notes: ImmArray::new(),
     basis: w(24),
     prices: Option::None,
     summary: Option::None,

@@ -904,7 +904,7 @@ fn submit_slack_press_with_retry(pool : WaitPool, job : SlackPressJob, mark_answ
 
 fn drain_pending_slack_press(pool : WaitPool, w~ : Option[World] = None) -> Int {
   let batch : ImmArray[(SlackPressJob, Option[(SlackAnswered, String)])] = pool.pending_press.items.with_lock(fn(q) {
-    if q.length() == 0 { return [].to_imm() }
+    if q.length() == 0 { return ImmArray::new() }
     let snap = q.to_imm()
     q.clear()
     snap

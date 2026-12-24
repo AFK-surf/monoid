@@ -255,7 +255,7 @@ fn tsp_software_of(row : base_codec::Json) -> TypedSoftwareVersion {
   }
 }
 
-fn tsp_updates_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedSoftwareVersion] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedSoftwareVersion] {
+fn tsp_updates_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedSoftwareVersion] = ImmArray::new(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedSoftwareVersion] {
   kept_items(arr_of(j), arr_of(was), olds, "id", tsp_software_of)
 }
 
@@ -402,8 +402,8 @@ fn tsp_copies_of(v : Option[base_codec::Json], prev : Option[TypedStationCopies]
 /// read of, is `prev`'s own (`kept_rows`).
 pub fn typed_station_part_from_base(part : String, j : base_codec::Json, prev? : TypedStationPartView, was? : base_codec::Json) -> Option[TypedStationPartView] {
   let old = match prev { Some(p) => Some(p.part); None => None }
-  let rows = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Arr([].take_imm()) }) }
-  let fields = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Obj([].take_imm()) }) }
+  let rows = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Arr(ImmArray::new()) }) }
+  let fields = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Obj(ImmArray::new()) }) }
   match (part, j) {
     ("archiving", base_codec::Json::Obj(_)) =>
     match tsp_archiving_of(Some(j), match old { Some(TypedStationPart::Archiving(a)) => Some(a); _ => None }, was) {
@@ -452,7 +452,7 @@ pub fn typed_station_part_sanitize_kept(v : TypedStationPartView) -> TypedStatio
   match v.part {
     TypedStationPart::Profiles(ps) => {
       if !tp_profiles_need_sanitize(ps) { return v }
-      TypedStationPartView::{ part: TypedStationPart::Profiles(tp_sanitize_profiles(ps)), head: BusJson::Arr([].take_imm()) }
+      TypedStationPartView::{ part: TypedStationPart::Profiles(tp_sanitize_profiles(ps)), head: BusJson::Arr(ImmArray::new()) }
     }
     _ => v
   }

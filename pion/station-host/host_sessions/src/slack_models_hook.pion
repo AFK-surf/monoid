@@ -319,7 +319,7 @@ fn slack_post_ticket_finish(key : String, ticket_id : Int64) -> Unit {
         slack_post_queue_pop_done_locked(st, key)
         w_list
       }
-      None => [].to_imm()
+      None => ImmArray::new()
     }
   })
   for ch in waiters.to_array() { let _ = ch.send(true) }
@@ -336,7 +336,7 @@ fn slack_post_ticket_cancel(key : String, ticket_id : Int64) -> Unit {
         slack_post_queue_pop_done_locked(st, key)
         w_list
       }
-      _ => [].to_imm()
+      _ => ImmArray::new()
     }
   })
   for ch in waiters.to_array() { let _ = ch.send(true) }

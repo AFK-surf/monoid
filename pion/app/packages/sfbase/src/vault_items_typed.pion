@@ -5,7 +5,7 @@ import "settings"
 pub fn vault_empty_item() -> core_bus::TypedVaultItem {
   core_bus::TypedVaultItem::{
     id: "", has_name: false, name: Option::None, kind: "", about: "", listed: false, mine: false, env: "", lasts: "",
-    modes: [].take_imm(), hosts: [].take_imm(), kind_text: "", agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: [].take_imm(),
+    modes: ImmArray::new(), hosts: ImmArray::new(), kind_text: "", agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: ImmArray::new(),
   }
 }
 

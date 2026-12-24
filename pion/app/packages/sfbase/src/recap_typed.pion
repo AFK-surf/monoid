@@ -31,13 +31,13 @@ pub fn usage_recap_chat_of_json(v : codec::Json) -> core_bus::TypedRecapChat {
 }
 
 pub fn usage_recap_models_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedRecapModel] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if usage_recap_typed_of(head) is Some(snap) { return snap.models }
   collections::arr_map(settings::items(v, "models"), usage_recap_model_of_json).take_imm()
 }
 
 pub fn usage_recap_top_chats_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedRecapChat] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if usage_recap_typed_of(head) is Some(snap) { return snap.top_chats }
   collections::arr_map(settings::items(v, "topChats"), usage_recap_chat_of_json).take_imm()
 }
@@ -55,13 +55,13 @@ fn recap_json_nums_of(v : Option[codec::Json], key : String) -> ImmArray[Double]
 }
 
 pub fn usage_recap_daily_bars_of(v : Option[codec::Json]) -> ImmArray[Double] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if usage_recap_typed_of(head) is Some(snap) { return snap.daily_bars }
   recap_json_nums_of(v, "dailyBars")
 }
 
 pub fn usage_recap_monthly_bars_of(v : Option[codec::Json]) -> ImmArray[Double] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if usage_recap_typed_of(head) is Some(snap) { return snap.monthly_bars }
   recap_json_nums_of(v, "monthlyBars")
 }

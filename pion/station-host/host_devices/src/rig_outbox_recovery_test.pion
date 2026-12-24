@@ -36,25 +36,25 @@ test "parity(rig-bootstrap-admission): rig_outbox RIG_ADD_NEEDS_PIN invokes Drop
   }
 
   // 1a. Pin-less `added` + exact RIG_ADD_NEEDS_PIN -> drop_fn called once, row deleted.
-  let (del1, _, tr1) = run_rig_outbox_worker_batch_with(ws, rig_id, [(1L, "added", pinless_body)].to_imm(), [].to_imm(), fake_rpc, on_drop)
+  let (del1, _, tr1) = run_rig_outbox_worker_batch_with(ws, rig_id, [(1L, "added", pinless_body)].to_imm(), ImmArray::new(), fake_rpc, on_drop)
   debug_assert(!tr1 && del1.length() == 1 && del1[0] == 1L, "RIG_ADD_NEEDS_PIN is permanent and deletes outbox row")
   debug_assert(drops.length() == 1 && drops[0].0 == ws && drops[0].1 == rig_id, "DropRigAddIfMatches invoked once")
   debug_assert(drops[0].2.contains("\"rig-unpinned\""), "DropRigAddIfMatches received signed payload")
 
   // 1b. Guard: `added` WITH `pin` + RIG_ADD_NEEDS_PIN -> MUST NOT invoke drop_fn!
-  let (del2, _, tr2) = run_rig_outbox_worker_batch_with(ws, rig_id, [(2L, "added", pinned_body)].to_imm(), [].to_imm(), fake_rpc, on_drop)
+  let (del2, _, tr2) = run_rig_outbox_worker_batch_with(ws, rig_id, [(2L, "added", pinned_body)].to_imm(), ImmArray::new(), fake_rpc, on_drop)
   debug_assert(!tr2 && del2.length() == 1, "pinned refusal drains outbox row")
   debug_assert(drops.length() == 1, "pinned added MUST NOT invoke DropRigAddIfMatches")
 
   // 1c. Guard: rolling-upgrade refusal (`a rig does not serve outside workspaces`) -> MUST NOT invoke drop_fn!
   let rolling_body = "{\"signed\":{\"body\":{\"tag\":\"rolling\"}}}"
-  let (del3, _, tr3) = run_rig_outbox_worker_batch_with(ws, rig_id, [(3L, "added", rolling_body)].to_imm(), [].to_imm(), fake_rpc, on_drop)
+  let (del3, _, tr3) = run_rig_outbox_worker_batch_with(ws, rig_id, [(3L, "added", rolling_body)].to_imm(), ImmArray::new(), fake_rpc, on_drop)
   debug_assert(!tr3 && del3.length() == 1, "rolling refusal drains outbox row")
   debug_assert(drops.length() == 1, "rolling-upgrade refusal MUST NOT invoke DropRigAddIfMatches")
 
   // 1d. Guard: transient handover refusal -> retains row (`had_transient=true`, `deleted=[]`) and no drop_fn!
   let handover_body = "{\"signed\":{\"body\":{\"tag\":\"handover\"}}}"
-  let (del4, _, tr4) = run_rig_outbox_worker_batch_with(ws, rig_id, [(4L, "added", handover_body)].to_imm(), [].to_imm(), fake_rpc, on_drop)
+  let (del4, _, tr4) = run_rig_outbox_worker_batch_with(ws, rig_id, [(4L, "added", handover_body)].to_imm(), ImmArray::new(), fake_rpc, on_drop)
   debug_assert(tr4 && del4.length() == 0, "handover refusal is transient and retains outbox row")
   debug_assert(drops.length() == 1, "transient handover refusal MUST NOT invoke DropRigAddIfMatches")
 

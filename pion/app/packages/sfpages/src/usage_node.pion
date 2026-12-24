@@ -113,7 +113,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
   let lists_of = fn() -> ImmArray[core_bus::TypedUsageList] {
     match v() {
       Some(uv) => uv.lists
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
   }
   let list_now = fn() -> Option[core_bus::TypedUsageList] {
@@ -126,7 +126,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
   let all_items = fn() -> ImmArray[core_bus::TypedUsageItem] {
     match list_now() {
       Some(l) => l.items
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
   }
   let total_items = fn() {
@@ -653,7 +653,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
   let lists_c = signals::computed(fn(_) {
     match choices_v() {
       Some(cv) => cv.lists
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
   }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/usage_node.pion@stillfail")
   let choices_c = signals::computed(fn(_) {
@@ -790,7 +790,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
               if usage_chart_only(v()) != "" && !selected() {
                 ui::tree_theme().color(.TintStrong)
               } else {
-                usage_series_ink(match v() { Some(uv) => uv.series; Option::None => [].take_imm() }, p.get().0)
+                usage_series_ink(match v() { Some(uv) => uv.series; Option::None => ImmArray::new() }, p.get().0)
               }
             }), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
@@ -835,7 +835,7 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
   let daily = fn() -> ImmArray[core_bus::TypedUsageDay] {
     match v() {
       Some(uv) => uv.daily
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
   }
   let many_c = signals::computed(fn(_) { match v() { Some(uv) => uv.many; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1092,7 +1092,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
         bar.show(on, fn(parts) {
           // (as high as the bar, its parts sharing it)
           parts.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares; Option::None => [].take_imm() } }
+          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares; Option::None => ImmArray::new() } }
           parts.show(fn() { shares().length() == 0 }, fn(p) {
             p.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(.Accent) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1112,7 +1112,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
             .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .min_height(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .ground(.By(fn() {
-              let series = match v() { Some(uv) => uv.series; Option::None => [].take_imm() }
+              let series = match v() { Some(uv) => uv.series; Option::None => ImmArray::new() }
               let only = usage_chart_only(v())
               if only != "" && (p.get().0 >= series.length() || series[p.get().0].key != only) {
                 ui::tree_theme().color(.TintStrong)
@@ -2635,8 +2635,8 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
   let view = fn() { view_c.get() }
   let tables = fn() -> ImmArray[core_bus::TypedUsagePriceTable] {
     match view() {
-      Some(uv) => match uv.prices { Some(ps) => ps; Option::None => [].take_imm() }
-      Option::None => [].take_imm()
+      Some(uv) => match uv.prices { Some(ps) => ps; Option::None => ImmArray::new() }
+      Option::None => ImmArray::new()
     }
   }
   let merged_table = fn() -> Option[core_bus::TypedUsagePriceTable] {

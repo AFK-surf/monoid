@@ -186,10 +186,10 @@ fn PendingStationSaidTs::drain_said_ts(
   }
   let batch : ImmArray[PendingSaidTsItem] = self.state.with_lock(fn(st) {
     if start_mono > 0L && st.next_retry_mono > 0L && start_mono < st.next_retry_mono {
-      return [].to_imm()
+      return ImmArray::new()
     }
     let total = st.items.length()
-    if total == 0 { return [].to_imm() }
+    if total == 0 { return ImmArray::new() }
     let take = if total > PENDING_SAID_TS_MAX_PER_DRAIN { PENDING_SAID_TS_MAX_PER_DRAIN } else { total }
     let out : Array[PendingSaidTsItem] = []
     for i in 0..<take {
@@ -476,7 +476,7 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
     comma_bridge: owner.comma_bridge.clone(), group_bridge: owner.group_bridge.clone(), session, connect_id, want_ws,
     home_ws, is_slack, is_comma, is_group, is_weixin, is_telegram, is_plugin, session_workspace: "", channel,
     reply_ts_opt: Some(tts), explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: thread,
-    to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: [].to_imm(), card_raw: None, slack_card_raw: None,
+    to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: ImmArray::new(), card_raw: None, slack_card_raw: None,
     kind: "", state: "", why: "", about: None, turn_id: "", held_id: "", identity: "", is_progress: false, args_str: "{}", signin: None,
     rid: "null", done: host_http::Pending::waiting(Channel::new(1)),
   })
