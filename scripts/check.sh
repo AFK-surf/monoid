@@ -789,7 +789,7 @@ if part ts; then
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
   fi
-  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/mac-sign-station-tar\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/(mac-sign-station-tar|helper-signature)\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
     step "macOS station: its programs signed for notarization" node --test test/mac-sign-station-tar.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^\.github/release-desktop(-both)?\.sh$|^test/release-(app|mac-handoff)\.test\.ts$'; then
