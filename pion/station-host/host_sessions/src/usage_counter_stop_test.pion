@@ -146,3 +146,33 @@ test "usage-counter-stop: calls recorded by a process that ended before it saved
   host_native::release_shell()
   uc_rm_rf(dir)
 }
+
+test "usage-counter-stop: a session whose save failed once is saved by the next pass, which has no new call of it and does not name it" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("counter-failed-save")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = ucx_store(dir)
+  let client = builders_core::ShellClient::new()
+  let uc = UsageCounter::new()
+  let counter = builders_usage::Counter::new(client, db, "/")
+  let state = readops_core::ReaderState::new(client, "/")
+  let errs : Array[String] = []
+  let hurt = ucx_key(3)
+  bc_exec(db, "CREATE TRIGGER ucx_refuse BEFORE INSERT ON session_usage WHEN NEW.session = '" + hurt + "' BEGIN SELECT RAISE(ABORT, 'save refused'); END", "refuse")
+  let _ = uc.sweep_once(db, counter, state, dir, 1L, UCX_AT, [], ucx_keys(), true, ucx_batch(), fn(m : String) -> Unit { errs.push(m) })
+  bc_exec(db, "DROP TRIGGER ucx_refuse", "refuse no more")
+  debug_assert(errs.length() == 1 && errs[0].contains("save refused"), "one save failed: " + errs.length().to_string())
+  debug_assert(uc.failed_at(hurt) == 1L && ucx_saved(db) == (UCX_SESSIONS - 1).to_int64(), "every other session saved: " + ucx_saved(db).to_string())
+  let _ = uc.take_counted()
+  let pass = fn() -> Unit {
+    match uc.sweep_once(db, counter, state, dir, 1L, UCX_AT + 1000L, [], [ucx_key(0)], false, [(ucx_key(0), 2L)], fn(m : String) -> Unit { panic(m) }) { Ok(n) => debug_assert(n == 0, "no new call"); Err(e) => panic(e) }
+  }
+  pass()
+  debug_assert(ucx_saved(db) == UCX_SESSIONS.to_int64(), "sessions after the next pass: " + ucx_saved(db).to_string() + " of " + UCX_SESSIONS.to_string())
+  debug_assert(uc.take_counted().contains(hurt), "told as counted")
+  pass()
+  debug_assert(!uc.take_counted().contains(hurt), "looked for once, not at every pass")
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(dir)
+}

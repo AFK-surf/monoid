@@ -101,7 +101,7 @@
   statements, and a stop waiting for it ran out its 20 s, was killed and lost it all again.
 - A pass of the usage counter records calls in one transaction and says them in `session_usage` in the next, a session
   each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
-  other session's, and the first pass of a process, or the one after a failed pass, says those left
+  other session's, and the first pass of a process, or the one after a failed pass or save, says those left
   (`unsaved_sessions`).
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.

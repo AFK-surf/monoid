@@ -29,7 +29,8 @@ struct UsageCounter {
   seq : AtomicInt
   dead : AtomicInt
   /// Above 0: the next sweep looks for sessions whose calls were recorded but not said in `session_usage`
-  /// (`unsaved_sessions`): as a process starts (one before it stopped or died between the two) and after a pass failed.
+  /// (`unsaved_sessions`): as a process starts (one before it stopped or died between the two) and after a pass or a
+  /// save failed.
   look : AtomicInt
   wake : Channel[Bool]
   wake_flag : Mutex[UsageWakeFlag]
@@ -588,7 +589,8 @@ fn UsageCounter::sweep_once(
       for k in counted {
         if sweep_stopped(stop) { save_err.set(k, true); continue }
         match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { save_count(t, state, k, data=data) }) {
-          Err(e) => { on_err(e.message); save_err.set(k, true) }
+          // (its calls are recorded: no later pass names it but one that looks)
+          Err(e) => { on_err(e.message); save_err.set(k, true); self.look.store(1) }
           Ok(_) => ()
         }
       }
