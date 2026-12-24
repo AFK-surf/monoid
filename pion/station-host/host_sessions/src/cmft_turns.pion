@@ -164,7 +164,8 @@ fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : 
   let raw = base_codec::json_stringify(station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
     thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id, agent_id: t.agent_id, cft_session_id: t.cft_session_id,
     conversation_id: t.conversation_id, status, preview, at_ms: at, step_name: name, step_id: id,
-    // (Comma learns which messages the turn took even where it called none of its tools)
+    // (Comma learns which messages the turn took even where it called none of its tools; best effort: one its connect could
+    // not take before the next turn began is let go of, below)
     source_message_ids: if status == "idle" { t.first50_ids } else { [] },
   }))
   // (a newer draft of the session's in place of an `idle` still unsent; an `idle` its connect could not take kept)
