@@ -1757,10 +1757,10 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
         };
         return { rt, clients, call };
       };
-      hEa.startTurn("turn-ea-1");
       await hEa.dispatch("ea-e", "src-ea-e", "tok-ea-e");
       clockMs += 10;
       await hEa.dispatch("ea-a", "src-ea-a", "tok-ea-a");
+      hEa.startTurn("turn-ea-1");
       await hEa.rt.close();
 
       const rEa = makeEaRt();
@@ -1768,6 +1768,7 @@ test("group 9: adopt restores latest session_mcp_json frame, guards startup race
       await rEa.rt.syncSessionServers(hEa.chatKey, [
         { name: "cft", config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-ea-a" } }, headers: { Authorization: "Bearer tok-ea-a" } },
       ]);
+      assert.deepEqual(((rEa.rt as Json).stagedFrames.get(hEa.chatKey) ?? []).map((f: Json) => f.frameId), ["ea-a"]);
       // Close Turn 1 and start non-adopted Turn 2 delivering E + A.
       hEa.store.setRunning(hEa.chatKey, false);
       hEa.store.db.prepare("UPDATE turns SET outcome='completed', ended_at=?1 WHERE id='turn-ea-1'").run(clockMs);
