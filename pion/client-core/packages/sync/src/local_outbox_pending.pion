@@ -893,6 +893,21 @@ fn LocalOutbox::chat_known_in_db(self : LocalOutbox, station : String, client_ke
   }
 }
 
+/// Whether a chat made here is shown without its local row: its station's row is kept, active or archived, or its
+/// station handed it on (`moved`) and tells no row of it again. Never while what was sent to it still waits here.
+fn LocalOutbox::made_shown_elsewhere(self : LocalOutbox, op : PendingChatOp, session : String) -> Bool {
+  if self.chat_known_in_db(op.station, op.client_key, session) {
+    return true
+  }
+  if op.queue.length() > 0 {
+    return false
+  }
+  match store::is_moved_away(self.db, op.station, session) {
+    sql::SqlResult::Ok(moved) => moved
+    sql::SqlResult::Err(_) => false
+  }
+}
+
 fn LocalOutbox::mark_pending_listed(self : LocalOutbox, op : PendingChatOp) -> Unit {
   let was_listed = op.listed
   let (was_making, was_unsent) = (op.making, op.unsent)
@@ -949,7 +964,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else if self.pending_of(op.client_key).is_some() {
-        if self.chat_known_in_db(op.station, op.client_key, s) {
+        if self.made_shown_elsewhere(op, s) {
           self.mark_pending_listed(op)
         } else {
           let _ = self.keep_pending(op)
@@ -1197,7 +1212,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
   }
   self.empty_pending_queue(op)
   if self.pending_of(op.client_key).is_some() {
-    if self.chat_known_in_db(op.station, op.client_key, session) {
+    if self.made_shown_elsewhere(op, session) {
       self.mark_pending_listed(op)
     } else {
       let _ = self.keep_pending(op)

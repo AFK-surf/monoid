@@ -275,6 +275,10 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
   self.page_move_changed(st, session, prior_thread, match dest { Some(to) => to.thread; None => None })
   // All three sources (the stream, a move list and incoming rows) have committed the route.
   if dest.is_some() { self.move_asked_let_go(st, session) }
+  // (asked for here and handed on before `st` listed it: its local row goes with the move, no row of `st` comes for it)
+  if let Some(to) = dest {
+    if to.station != st { self.local_outbox.pending_moved_away(st, session) }
+  }
   match dest {
     Some(to) =>
     match store::resolve_chat_now(self.db, st, session) {

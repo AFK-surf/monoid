@@ -417,6 +417,7 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   }
   if !self.move_chat_work(rt, station, session, dest.thread, target, route=Some(dest), retry_first=first_session.is_some(), send=send) { return false }
   (self.on_moved_reply)(station, session)
+  self.pending_moved_away(station, session)
   if (self.move_draft)(station, target.station, session) {
     self.outbox.tell(CoreEvent::OverlayApplied(station, session, "draft"))
   }
@@ -434,6 +435,20 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   self.outbox.tell(CoreEvent::ChatsChanged(station, [session]))
   self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
   true
+}
+
+/// A chat asked for here that its station made and handed on before listing it: no row of that station retires its
+/// local row any more, so the move kept does, by every way a move is learned (the stream, a move list, the rows that
+/// came, a `409 moved`). Kept `listed`, as a row told without its key leaves it: its `new:` key still reads.
+fn LocalOutbox::pending_moved_away(self : LocalOutbox, station : String, session : String) -> Unit {
+  let key = match self.unlisted_made_pending.get(station_item_key(station, session)) {
+    Some(k) => k
+    None => return
+  }
+  match self.pending_of(key) {
+    Some(op) if op.station == station && !op.listed && self.made_shown_elsewhere(op, session) => self.mark_pending_listed(op)
+    _ => ()
+  }
 }
 
 fn LocalOutbox::move_queued_thread(self : LocalOutbox, rt : effect::Runtime, st : String, th : Int) -> Bool {
