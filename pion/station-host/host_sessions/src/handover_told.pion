@@ -1,0 +1,77 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+// What a process starting did with the turns the one before left under way, said once in the log: read from the store
+// before and after they were taken up (adopt_turn.pion), so one that no path took up or ended is counted too, never
+// missed for lack of a line where it was let go.
+struct TurnsLeft {
+  // Each turn open as the process started, and its session.
+  open : Array[(String, String)]
+}
+
+struct TurnsTaken {
+  // Followed here, to its own end.
+  taken_up : Int
+  // Ended as one the restart cut off.
+  cut_off : Int
+  // Of those, how many of their sessions run a turn again by now.
+  resumed : Int
+  // Ended another way (stopped, or let go as an orphan).
+  ended : Int
+  // Open still in the store with nothing here running it.
+  unowned : Int
+}
+
+fn turns_left(db : sql_db::Db) -> Result[TurnsLeft, sql_db::SqlError] {
+  let open : Array[(String, String)] = []
+  for r in db.all("SELECT id,session_key FROM turns WHERE ended_at IS NULL", [])? { open.push((text_column(r, "id"), text_column(r, "session_key"))) }
+  Ok(TurnsLeft::{ open: open })
+}
+
+// `running`: the turn a session runs here now, if any.
+fn TurnsLeft::taken(self : TurnsLeft, db : sql_db::Db, running : (String) -> Option[String]) -> Result[TurnsTaken, sql_db::SqlError] {
+  let mut taken_up = 0
+  let mut cut_off = 0
+  let mut resumed = 0
+  let mut ended = 0
+  let mut unowned = 0
+  for left in self.open {
+    let (turn, key) = left
+    let now = running(key)
+    match db.first("SELECT ended_at,detail FROM turns WHERE id=?1", [base_codec::json_str(turn)])? {
+      Some(r) if sql_db::row_val(r, "ended_at") is Null => if now == Some(turn) { taken_up = taken_up + 1 } else { unowned = unowned + 1 }
+      Some(r) if text_column(r, "detail") == "other: cut off by restart" => {
+        cut_off = cut_off + 1
+        if now.is_some() { resumed = resumed + 1 }
+      }
+      _ => ended = ended + 1
+    }
+  }
+  Ok(TurnsTaken::{ taken_up, cut_off, resumed, ended, unowned })
+}
+
+fn handover_told_fields(handover : Bool, named : Int, left : TurnsLeft, taken : TurnsTaken) -> Array[(String, base_codec::Json)] {
+  [
+    ("handoverFile", base_codec::json_bool(handover)),
+    ("handedTurns", base_codec::json_int(named)),
+    ("openTurns", base_codec::json_int(left.open.length())),
+    ("takenUp", base_codec::json_int(taken.taken_up)),
+    ("cutOff", base_codec::json_int(taken.cut_off)),
+    ("cutOffResumed", base_codec::json_int(taken.resumed)),
+    ("endedOtherwise", base_codec::json_int(taken.ended)),
+    ("openUnowned", base_codec::json_int(taken.unowned)),
+  ]
+}
+
+// Said once as the turns left were taken up; a store that does not read is said so, never counted as none.
+fn say_handover(w : World, db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, left : Result[TurnsLeft, sql_db::SqlError]) -> Unit {
+  let counted = match left {
+    Ok(l) => match l.taken(db, fn(key : String) -> Option[String] { match owner.active.get(key) { Some(run) => Some(run.turn); None => None } }) { Ok(t) => Ok((l, t)); Err(e) => Err(e) }
+    Err(e) => Err(e)
+  }
+  match counted {
+    Ok((l, t)) => host_upkeep::station_log_info(w, "sessions", "turns of the process before taken over", handover_told_fields(handed.has_snapshot, handed.turns.length(), l, t))
+    Err(e) => host_upkeep::station_log_warn(w, "sessions", "turns of the process before not counted", [("handoverFile", base_codec::json_bool(handed.has_snapshot)), ("error", base_codec::json_str(e.message))])
+  }
+}
