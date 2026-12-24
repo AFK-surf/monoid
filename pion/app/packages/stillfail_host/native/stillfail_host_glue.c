@@ -70,6 +70,14 @@ static int64_t pion_sf_linux_tell(
     (void)a; (void)a_len; (void)b; (void)b_len; (void)n; (void)m;
     if (what && what_len == 10 && memcmp(what, "boot_ready", 10) == 0) {
         mb_host_update_mark_ready();
+        /* Once this build is committed healthy (a rollback no longer runs one from before the rename), the launcher
+         * script and .desktop file an install.sh from before wrote are rewritten to the new names (`env_renamed.h`);
+         * a failure leaves them as they were for the next start. */
+        static int healed;
+        if (!healed) {
+            healed = 1;
+            (void)pion_env_renamed_heal_launcher();
+        }
         return 1;
     }
     return 0;
