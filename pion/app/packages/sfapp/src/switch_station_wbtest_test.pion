@@ -29,7 +29,7 @@ fn stuck_called(calls : Array[Made], name : String) -> Array[Made] {
 }
 
 ///|
-test "a chat stuck on its quota is one card: 继续, 停止, and which station only once 在其他 station 继续 is pressed" {
+test "a chat stuck on its quota is one card: 继续, 停止, and 在其他 station 继续 asks which in a dialog, the card as it was" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-stuck", wide=true)
   t.run_for(ui::move_most_ms)
@@ -42,15 +42,15 @@ test "a chat stuck on its quota is one card: 继续, 停止, and which station o
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
   stuck_faults(t, "ways on")
-  // which station, and back
+  // which station, asked over the card, and let go of
   stuck_press(t, "在其他 station 继续")
-  for now in ["切换并继续", "以后账号用不了时，自动切换到其他 station", "返回"] {
+  for now in ["切换并继续", "取消", "Cedar", "以后账号用不了时，自动切换到其他 station"] {
     if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
   }
-  if t.query(.Button, label="停止") is Some(_) { panic("the ways on stay beside the choice") }
+  if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") }).length() != 1 { panic("the card changed under the dialog") }
   stuck_faults(t, "choosing")
-  stuck_press(t, "返回")
-  if !(t.query(.Button, label="停止") is Some(_)) || t.find("切换并继续") is Some(_) { panic("返回 does not put the ways on back") }
+  stuck_press(t, "取消")
+  if !(t.query(.Button, label="停止") is Some(_)) || t.find("切换并继续") is Some(_) { panic("取消 does not shut the dialog") }
   if stuck_called(calls, "session.handoff").length() != 0 { panic("switched before it was confirmed") }
   // switched, as asked
   stuck_press(t, "在其他 station 继续")
@@ -67,11 +67,13 @@ test "a stuck chat's card: moved once without letting it move by itself; 停止 
   let t = decide_core(calls, "chat-stuck", wide=true)
   t.run_for(ui::move_most_ms)
   stuck_press(t, "在其他 station 继续")
+  stuck_press(t, "Cedar")
   stuck_press(t, "以后账号用不了时，自动切换到其他 station")
   stuck_press(t, "切换并继续")
   let asked = stuck_called(calls, "session.handoff")
   if asked.length() != 1 { panic("session.handoff not asked once") }
   if settings::flag(Some(asked[0].params), "unlockAuto") { panic("unticked, it may still move by itself") }
+  if settings::text(Some(asked[0].params), "to") != "st3" { panic("switched to another station than the one picked") }
   let stops : Array[Made] = []
   let s = decide_core(stops, "chat-stuck", wide=true)
   s.run_for(ui::move_most_ms)
@@ -81,7 +83,7 @@ test "a stuck chat's card: moved once without letting it move by itself; 停止 
 }
 
 ///|
-test "a stuck chat's card fits 390, 320, 1.3x and English, its ways on and its choice" {
+test "a stuck chat's card fits 390, 320, 1.3x and English, its ways on and its dialog" {
   for lang in ["zh", "en"] {
     for size in [("phone", 390.0, 844.0, 2, ""), ("small", 320.0, 568.0, 2, "")] {
       for scale in [1.0, 1.3] {

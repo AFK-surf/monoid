@@ -6,7 +6,7 @@ import "view"
 // A card in a chat that asks for one decision, in the shape every ask card of the app has (rig_card_node's,
 // phone_ask's, vault_ask's) for one that answers no request of its own (a chat's switch-station prompt): what happened
 // as its title, the top-right `×` that puts it away, the line the decision turns on, and under a hairline its answer
-// tray: the act, the quieter ones, and the choice the act takes where it takes one.
+// tray: the act and the quieter ones.
 
 ///|
 /// A decision card in `v`: `title()`, `note()` under it (none while it says none), the `×` that puts it away (`dismiss`:
@@ -53,64 +53,32 @@ pub fn decision_card_node(v : view::View, title : () -> String, note : () -> Str
 }
 
 ///|
-/// A decision card's acts in its tray `v`: `act` (the one to do, solid), `quiet` (the others) and `choice` (what the
-/// act takes, a foot_chooser_node; none where None), each made by its maker. Comma's look: the choice at the start, the
-/// quiet ones then the act at the end (comma_ask_foot's). still.fail's own: the act then the quiet ones in the tray's
-/// start corner and the choice in its end one, else the choice on a line of its own over them (rig_foot_node's); each
-/// line of buttons over the one before it, the act's at the foot.
-pub fn decision_foot_node(v : view::View, act : (view::View) -> Unit, quiet : Array[(view::View) -> Unit], choice? : (view::View) -> Unit) -> Unit {
+/// A decision card's acts in its tray `v`: `act` (the one to do, solid) and `quiet` (the others), each made by its maker.
+/// Comma's look: the quiet ones then the act at the end (comma_ask_foot's), the first clear of the card's other corner
+/// however wide they are together. still.fail's own: the act then the quiet ones in the tray's start corner. Each line of
+/// buttons over the one before it, the act's at the foot.
+pub fn decision_foot_node(v : view::View, act : (view::View) -> Unit, quiet : Array[(view::View) -> Unit]) -> Unit {
   let loc = "src/sfapp/settings/decision_card_node.pion@stillfail"
-  let acts = fn(f : view::View) {
+  if sf::comma_look_now() {
+    v.box(fn(f) {
+      f.width_share(.Is(1.0), loc=loc).padding(.Is((8.0, 0.0, 0.0, 0.0)), loc=loc) |> ignore
+      comma_ask_foot(f, Option::None, fn(g) {
+        for q in quiet {
+          q(g)
+        }
+        act(g)
+      })
+    }, loc=loc)
+    |> ignore
+    return
+  }
+  v.box(fn(f) {
+    sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc=loc)
+    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
     act(f)
     for q in quiet {
       q(f)
     }
-  }
-  let buttons = fn(at : view::View) {
-    at.box(fn(f) {
-      sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc=loc)
-      f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
-      acts(f)
-    }, loc=loc)
-    |> ignore
-  }
-  if sf::comma_look_now() {
-    comma_ask_foot(v, choice, fn(g) {
-      for q in quiet {
-        q(g)
-      }
-      act(g)
-    })
-    return
-  }
-  match choice {
-    Option::None => buttons(v)
-    Some(chooser) =>
-    v.box(fn(r) {
-      // (the first that has the room whole: the choice across from the buttons, else on its own line over them)
-      r.width_share(.Is(1.0), loc=loc).row(.Is(true), loc=loc).one_of(.Is(true), loc=loc) |> ignore
-      r.box(fn(f) {
-        sf::style_node(f, fn() { sf::ask_tray_chosen_end() }, in_row=true, loc=loc)
-        f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
-        f.box(fn(g) {
-          sf::style_node(g, fn() { sf::ask_foot }, loc=loc)
-          acts(g)
-        }, loc=loc)
-        |> ignore
-        chooser(f)
-      }, loc=loc)
-      |> ignore
-      r.box(fn(w) {
-        w.width_share(.Is(1.0), loc=loc) |> ignore
-        w.box(fn(o) {
-          sf::style_node(o, fn() { ask_over() }, loc=loc)
-          chooser(o)
-        }, loc=loc)
-        |> ignore
-        buttons(w)
-      }, loc=loc)
-      |> ignore
-    }, loc=loc)
-    |> ignore
-  }
+  }, loc=loc)
+  |> ignore
 }
