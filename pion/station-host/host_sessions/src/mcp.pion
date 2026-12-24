@@ -510,12 +510,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           (Some(sp), Some(obs)) => done.with_observer(obs, call_name, runtime, sp.wall_ns, sp.started_ns)
           _ => done
         }.once()
-        match put_off_call(w, owner, session, call_name, coerced) {
-          Some(said) => return mcp_finish_sync_tool_call(traces, tool_span, call_name, runtime, Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json())))
-          None => ()
-        }
         let out = mcp_dispatch_tool_call(w, workers, stop, db, jobs, schedule, owner, session, token, workspace, isolated, id, call_name, coerced, plane, upkeep, vault, remoting, waits, grants, connect_pool, devices, connects, moves, done, passwords=passwords, app=app, runs=runs, on_configured=on_configured, submit_settings=submit_settings, updates=updates)
-        if out is None { hold_call(owner, session, call_name, coerced, id, done) }
+        if out is None { hold_call(owner, session, call_name, coerced, id, done, owner.mono_ms()) }
         return mcp_finish_sync_tool_call(traces, tool_span, call_name, runtime, out)
       }
     }

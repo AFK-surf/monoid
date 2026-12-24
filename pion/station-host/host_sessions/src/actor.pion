@@ -1024,6 +1024,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
+        // (a deadline: a call that keeps a new message from the agent is answered early, message_first.pion)
+        let held_ms = answer_held_calls(w, owner, owner.mono_ms())
+        if held_ms >= 0L && (wait_ms < 0L || held_ms < wait_ms) { wait_ms = held_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         // timer: one-shot trailing data_version check after coalesced wakeups
         let card_delay_now = owner.mono_ms()
@@ -2008,7 +2011,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 _ => ()
               }
               Some(SteerReceipt(key, turn, seq, receipt)) => {
-                if receipt is Wrote { answer_held_calls(w, owner, key, turn) }
                 match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
                   Err(err) => io_eprintln(w, err.message)
                   Ok(true) => remoting.notified = true

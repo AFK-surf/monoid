@@ -38,7 +38,12 @@ struct HeldCall {
   // It goes on without its caller, under the key it was given; else a read, nothing of it is lost by asking again.
   keyed : Bool
   done : host_http::Pending
+  // The actor's clock as it began.
+  since : Int64
 }
+
+// How long a call may keep a new message waiting: most end well within it, and are left to give their own answer.
+let HOLDS_MESSAGE_MS : Int64 = 5000L
 
 // The tools whose wait a message may end: those that only read, and station_task's steps, each kept by its task's key.
 // None else: an agent told nothing of how a post, a file or a secret's command went would do it twice, and one told
@@ -58,42 +63,42 @@ fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
 }
 
 // Claude Code's alone: the setting is its own.
-fn hold_call(owner : TurnOwner, session : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending) -> Unit {
+fn hold_call(owner : TurnOwner, session : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
   let q = match owner.active.get(session) { Some(r) if r.queue.exact => r.queue; _ => return }
   let keyed = match yields_to_message(name, args) { Some(k) => k; None => return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }
-  left.push(HeldCall::{ id: base_codec::json_stringify(id), keyed, done })
+  left.push(HeldCall::{ id: base_codec::json_stringify(id), keyed, done, since })
   q.calls = left
 }
 
-// A message was given to the turn's agent: what it waits on here is answered now. The work itself goes on.
-fn answer_held_calls(w : World, owner : TurnOwner, key : String, turn : String) -> Unit {
-  let r = match owner.active.get(key) { Some(r) if r.turn == turn && r.queue.calls.length() > 0 => r; _ => return }
-  if !message_first(w, owner.data, r.profile) { return }
-  let calls = r.queue.calls
-  r.queue.calls = []
-  for c in calls {
-    let said = if c.keyed {
-      "Not finished: a new message came while you waited, and you are answered early to read it. This goes on by itself: ask station_task get with the same key how it went before starting anything again."
-    } else {
-      "Not finished: a new message came while you waited, and you are answered early to read it. Nothing was changed: call again if you still need this."
+// Answers the calls that keep a message from being read: one given to the turn's agent and not read yet, whichever
+// came first. The work itself goes on. Says how long until the next is due, -1 for none.
+fn answer_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
+  let mut next = -1L
+  for key in owner.active.keys() {
+    let r = owner.active[key]
+    let q = r.queue
+    if q.calls.length() == 0 || q.written.length() == 0 { continue }
+    let on = message_first(w, owner.data, r.profile)
+    let left : Array[HeldCall] = []
+    for c in q.calls {
+      if !on || c.done.answered() { continue }
+      let due = c.since + HOLDS_MESSAGE_MS - now
+      if due > 0L {
+        left.push(c)
+        if next < 0L || due < next { next = due }
+        continue
+      }
+      let said = if c.keyed {
+        "Not finished: a new message came while you waited, and you are answered early to read it. This goes on by itself: ask station_task get with the same key how it went before starting anything again."
+      } else {
+        "Not finished: a new message came while you waited, and you are answered early to read it. Nothing was changed: call again if you still need this."
+      }
+      let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let _ = c.done.send(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json()))
     }
-    let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
-    let _ = c.done.send(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json()))
+    q.calls = left
   }
-}
-
-// What a call begun with a message still unread is told instead of run, so that message is read first. Once for each
-// message and call: the same call again runs, whether the message was told read or not. Claude Code alone says as it
-// reads one (`Through` as its next request starts).
-fn put_off_call(w : World, owner : TurnOwner, session : String, name : String, args : base_codec::Json) -> Option[String] {
-  let r = match owner.active.get(session) { Some(r) => r; None => return None }
-  let q = r.queue
-  if !q.exact || q.written.length() == 0 || yields_to_message(name, args).is_none() { return None }
-  let seq = q.written[q.written.length() - 1].seq
-  let ask = name + "\n" + base_codec::json_stringify(args)
-  if q.put_off.get(ask).unwrap_or(0) >= seq || !message_first(w, owner.data, r.profile) { return None }
-  q.put_off.set(ask, seq)
-  Some("Not run: a new message came first, and you are answered at once to read it. Call again if you still need this.")
+  next
 }
