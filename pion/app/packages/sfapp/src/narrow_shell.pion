@@ -938,7 +938,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, frame, _stint, acts) {
-      sfpages::profiles_list_node(p, core, here, "", on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::profiles_list_node(p, core, here, "", on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None }, bar_owns_add=place)
     })
     .Setting(.ProfilesOverview) =>
     made("profiles-overview", fn(p, core, here, frame, _stint, acts) {
