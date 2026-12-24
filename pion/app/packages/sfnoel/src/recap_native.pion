@@ -76,7 +76,9 @@ fn nr_clamp(x : Double, lo : Double, hi : Double) -> Double {
 
 struct RecapPausedSig {
   valid : Bool
-  film : Double
+  t : Double
+  cover : Bool
+  year : Double
   entry_on : Bool
   w : Int
   h : Int
@@ -86,27 +88,21 @@ struct RecapPausedSig {
 }
 
 fn recap_paused_sig_empty() -> RecapPausedSig {
-  RecapPausedSig::{ valid: false, film: 0.0, entry_on: false, w: 0, h: 0, dpr: 0.0, reduced: false, gpu_ep: -1 }
+  RecapPausedSig::{ valid: false, t: 0.0, cover: false, year: 0.0, entry_on: false, w: 0, h: 0, dpr: 0.0, reduced: false, gpu_ep: -1 }
 }
 
-fn RecapPausedSig::matches(
-  self : RecapPausedSig,
-  film : Double,
-  entry_on : Bool,
-  w : Int,
-  h : Int,
-  dpr : Double,
-  reduced : Bool,
-  gpu_ep : Int,
-) -> Bool {
+///| Whether the frame settled is `now` (never where none settled yet).
+fn RecapPausedSig::matches(self : RecapPausedSig, now : RecapPausedSig) -> Bool {
   self.valid &&
-  self.film == film &&
-  self.entry_on == entry_on &&
-  self.w == w &&
-  self.h == h &&
-  self.dpr == dpr &&
-  self.reduced == reduced &&
-  self.gpu_ep == gpu_ep
+  self.t == now.t &&
+  self.cover == now.cover &&
+  self.year == now.year &&
+  self.entry_on == now.entry_on &&
+  self.w == now.w &&
+  self.h == now.h &&
+  self.dpr == now.dpr &&
+  self.reduced == now.reduced &&
+  self.gpu_ep == now.gpu_ep
 }
 
 ///| The native recap's playback (`Ye` and the clocks the page keeps).
@@ -126,8 +122,12 @@ struct RecapNative {
   muted : signals::Signal[Bool]
   ready : signals::Signal[Bool]
   nav_shown : signals::Signal[Bool]
-  ///| Keeps `drawn_while` running while frames are needed; cleared once a paused target frame settles (0Hz).
+  ///| Keeps `drawn_while` running while frames are needed; cleared once the frame it stands still at settles (0Hz):
+  ///| paused, or held.
   pump_active : signals::Signal[Bool]
+  ///| Held still while nobody looks at it (`hold_follow`), and since when (clock seconds).
+  mut held : Bool
+  mut held_at : Double
   mut paused_dirty : Bool
   mut paused_sig : RecapPausedSig
   mut async_in_flight : Bool
@@ -208,6 +208,64 @@ fn RecapNative::pause(self : RecapNative) -> Unit {
     self.pump_audio()
     self.pump_active.set(true)
   }
+}
+
+///| Whether its window is looked at (shown and in front) as of now. Where it is not, the cover, the end and the year
+///| view, which move with no film played, are held at the frame they are at: their clocks stop, the year's music with
+///| them, and they go on from there once looked at again. The film is never held: it plays on beside another window.
+fn RecapNative::hold_follow(self : RecapNative, looked_at : Bool) -> Unit {
+  let m = self.mode.untracked()
+  let hold = !looked_at && (m == "card" || m == "finished" || m == "year")
+  if hold == self.held {
+    return
+  }
+  self.held = hold
+  if hold {
+    self.held_at = self.now()
+    self.paused_dirty = true
+    self.pump_audio()
+  } else {
+    if m == "year" {
+      self.year_at = self.year_at + (self.now() - self.held_at.max(self.year_at))
+    }
+    if self.last_ms >= 0.0 {
+      self.last_ms = ui::clock_now()
+    }
+    self.paused_dirty = m == "paused"
+  }
+  self.pump_active.set(true)
+}
+
+///| The frame it stands still at while paused or held: `(t, cover, year view)`, what `step` gives with no time passed.
+fn RecapNative::still_frame(self : RecapNative) -> (Double, Bool, Double) {
+  if !self.held {
+    return (self.film, false, 0.0)
+  }
+  let m = self.mode.untracked()
+  let cover = if m == "year" || self.leaving_year { self.year_from_card } else { m == "card" }
+  (if cover { self.idle } else { self.after }, cover, self.oi)
+}
+
+fn RecapNative::still_sig(self : RecapNative, w : Int, h : Int, dpr : Double, reduced : Bool, gpu_ep : Int) -> RecapPausedSig {
+  let (t, cover, year) = self.still_frame()
+  RecapPausedSig::{ valid: true, t, cover, year, entry_on: self.entry_on, w, h, dpr, reduced, gpu_ep }
+}
+
+///| Whether `f` (what `step` gave) is that frame.
+fn RecapNative::stands_at(self : RecapNative, f : (Double, Bool, Double)) -> Bool {
+  let (t, cover, year) = self.still_frame()
+  f.0 == t && f.1 == cover && self.oi == year
+}
+
+///| Whether what was sent to the player last is the frame it stands still at.
+fn RecapNative::dispatched_still(self : RecapNative, now : RecapPausedSig) -> Bool {
+  let (t, cover, year) = self.still_frame()
+  self.oi == year &&
+  self.dispatched_is_paused &&
+  self.dispatched_cover == cover &&
+  self.dispatched_t == t &&
+  self.dispatched_year == year &&
+  self.dispatched_paused_sig.matches(now)
 }
 
 ///| `ya()`: Space, Enter, a press on the scene.
@@ -448,6 +506,7 @@ fn RecapNative::sync_audio(self : RecapNative, dt : Double) -> Unit {
 ///| follow the mode).
 fn RecapNative::pump_audio(self : RecapNative) -> Unit {
   let (track, at) = match self.mode.untracked() {
+    _ if self.held => ("", 0.0)
     "opening" | "playing" => ("film", self.current())
     "year" => ("year", self.now() - self.year_at)
     _ => ("", 0.0)
@@ -508,6 +567,8 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     ready: signals::signal(false, same=fn(a, b) { a == b }),
     nav_shown: signals::signal(false, same=fn(a, b) { a == b }),
     pump_active: signals::signal(true, same=fn(a, b) { a == b }),
+    held: false,
+    held_at: 0.0,
     paused_dirty: false,
     paused_sig: recap_paused_sig_empty(),
     async_in_flight: false,
@@ -636,10 +697,13 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     }
   }
   // Wake the paused frame pump whenever window geometry, scale, reduced-motion, theme, look,
-  // backdrop registration, or GPU surface changes.
+  // backdrop registration, or GPU surface changes; hold it or let it go on as its window is looked at.
+  let wid = ui::current_window_id()
+  let looked_at = fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }
   slot.reacts(fn() {
     let (rw, rh) = slot.window()
     (
+      looked_at(),
       rw.to_int().max(1),
       rh.to_int().max(1),
       slot.pixel_scale().max(1.0),
@@ -650,9 +714,12 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       recap_backdrop_node_ver.get(),
     )
   }, fn(st) {
-    if !nat.disposed && nat.mode.untracked() == "paused" {
-      let (rw, rh, dpr, reduced, gpu_ep, dark, comma, _) = st
-      let geom_changed = !nat.paused_sig.matches(nat.film, nat.entry_on, rw, rh, dpr, reduced, gpu_ep)
+    let (looked, rw, rh, dpr, reduced, gpu_ep, dark, comma, _) = st
+    if !nat.disposed {
+      nat.hold_follow(looked)
+    }
+    if !nat.disposed && (nat.held || nat.mode.untracked() == "paused") {
+      let geom_changed = !nat.paused_sig.matches(nat.still_sig(rw, rh, dpr, reduced, gpu_ep))
       if geom_changed {
         nat.paused_dirty = true
       }
@@ -665,7 +732,6 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       }
     }
   }, at_start=false)
-  let wid = ui::current_window_id()
   let hook_id = ui::on_before_frame(fn() {
     if ui::current_window_id() != wid || !slot.alive() || nat.disposed {
       return
@@ -688,9 +754,13 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     let reduced = ui::reduced_motion()
     let gpu_ep = ui::gpu_surface_epoch()
     let is_ready = nat.ready.untracked()
-    let is_paused = nat.mode.untracked() == "paused"
-    let cur_sig = RecapPausedSig::{ valid: true, film: nat.film, entry_on: nat.entry_on, w: w_i, h: h_i, dpr, reduced, gpu_ep }
-    if is_paused && is_ready && !nat.leaving_year && !nat.paused_dirty && !nat.async_in_flight && nat.paused_sig.matches(nat.film, nat.entry_on, w_i, h_i, dpr, reduced, gpu_ep) {
+    nat.hold_follow(looked_at())
+    let is_held = nat.held
+    let is_paused = is_held || nat.mode.untracked() == "paused"
+    // (held on its way out of the year view, it stands still there)
+    let leaving = fn() { nat.leaving_year && !is_held }
+    let cur_sig = nat.still_sig(w_i, h_i, dpr, reduced, gpu_ep)
+    if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && nat.paused_sig.matches(cur_sig) {
       if sess.backdrop_pending {
         if !nat.pump_active.untracked() {
           nat.pump_active.set(true)
@@ -700,7 +770,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       }
       return
     }
-    if is_paused && is_ready && !nat.leaving_year && !nat.paused_sig.matches(nat.film, nat.entry_on, w_i, h_i, dpr, reduced, gpu_ep) {
+    if is_paused && is_ready && !leaving() && !nat.paused_sig.matches(cur_sig) {
       nat.paused_dirty = true
     }
     if !nat.pump_active.untracked() {
@@ -744,14 +814,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                   nat.ready.set(true)
                   sess.ready.set(true)
                 }
-                if !nat.leaving_year &&
-                !nat.async_in_flight &&
-                nat.oi == 0.0 &&
-                nat.dispatched_is_paused &&
-                !nat.dispatched_cover &&
-                nat.dispatched_t == nat.film &&
-                nat.dispatched_year == 0.0 &&
-                nat.dispatched_paused_sig.matches(nat.film, nat.entry_on, w_i, h_i, dpr, reduced, gpu_ep) {
+                if !leaving() && !nat.async_in_flight && nat.dispatched_still(cur_sig) {
                   nat.paused_sig = nat.dispatched_paused_sig
                   nat.paused_dirty = false
                   if sess.backdrop_pending {
@@ -795,9 +858,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           return
         }
         let now_ready = nat.ready.untracked()
-        let was_leaving = nat.leaving_year
+        let was_leaving = leaving()
         let f = if now_ready {
-          let dt = if nat.last_ms < 0.0 { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+          let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
           nat.last_ms = at
           nat.sync_audio(dt)
           let stepped = nat.step(dt)
@@ -810,7 +873,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           // Hold playback clock at frame 0 until the first async frame arrives so cold compile never skips ahead.
           nat.step(0.0)
         }
-        let is_paused_target = is_paused && !was_leaving && !nat.leaving_year && !f.1 && f.0 == nat.film && nat.oi == 0.0
+        let is_paused_target = is_paused && !was_leaving && !leaving() && nat.stands_at(f)
         let was_in_flight = nat.async_in_flight
         let step_res = nat.draw_step(step_fn, w, h, dpr, f)
         let now_in_flight = match hooks_opt {
@@ -830,20 +893,14 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               nat.ready.set(true)
               sess.ready.set(true)
             }
-            if is_paused && !nat.leaving_year && nat.ready.untracked() {
+            if is_paused && !leaving() && nat.ready.untracked() {
               if now_in_flight {
                 // `step_fn` pipelined another frame (not guaranteed to be the paused target); drain it first.
                 nat.dispatched_is_paused = false
                 nat.paused_dirty = true
                 nat.pump_active.set(true)
               } else if (!was_in_flight && is_paused_target) ||
-              (was_in_flight &&
-                nat.oi == 0.0 &&
-                nat.dispatched_is_paused &&
-                !nat.dispatched_cover &&
-                nat.dispatched_t == nat.film &&
-                nat.dispatched_year == 0.0 &&
-                nat.dispatched_paused_sig.matches(nat.film, nat.entry_on, w_i, h_i, dpr, reduced, gpu_ep)) {
+              (was_in_flight && nat.dispatched_still(cur_sig)) {
                 nat.paused_sig = cur_sig
                 nat.paused_dirty = false
                 if sess.backdrop_pending {
@@ -892,10 +949,10 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         }
       }
       None => {
-        let dt = if nat.last_ms < 0.0 { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+        let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
         nat.last_ms = at
         nat.sync_audio(dt)
-        let was_leaving = nat.leaving_year
+        let was_leaving = leaving()
         let f = nat.step(dt)
         nat.pump_audio()
         if nat.draw(p, w, h, dpr, f) {
@@ -905,7 +962,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             sess.ready.set(true)
           }
           if is_paused && nat.ready.untracked() {
-            if !was_leaving && !nat.leaving_year && !f.1 && f.0 == nat.film && nat.oi == 0.0 {
+            if !was_leaving && !leaving() && nat.stands_at(f) {
               nat.paused_sig = cur_sig
               nat.paused_dirty = false
               if sess.backdrop_pending {
