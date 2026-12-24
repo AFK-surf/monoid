@@ -419,6 +419,7 @@ fn ClientCore::fetch_station_workload(
         return
       }
       self.station_workloads_inflight.remove(k)
+      self.workload_place_back(k)
     }
     None => ()
   }
