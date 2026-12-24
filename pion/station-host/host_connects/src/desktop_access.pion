@@ -111,7 +111,8 @@ fn win_desktop_look(w : World, stop : host_runtime::CancelToken, assets : String
 }
 
 /// Looks at the desktop again, a moment old at most; who follows the screens is told where it changed. Runs programs:
-/// a wait pool's or a route's thread calls it, never the sessions actor. `first`: only where it was never looked at.
+/// a wait pool's or a route's thread calls it, never the sessions actor. `first`: only where it was never looked at, by who
+/// is about to tell every follower the list with it, so it is no change to tell them of again.
 pub fn ConnectsHandle::desktop_look(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, first~ : Bool = false) -> Unit {
   if station_sys::os_name() == "darwin" {
     // (its watch tells the grants as they change; none said yet is asked for, the Helper started for it)
@@ -125,10 +126,10 @@ pub fn ConnectsHandle::desktop_look(self : ConnectsHandle, w : World, stop : hos
   let look = if station_sys::os_name() == "win32" { win_desktop_look(w, stop, was.assets) }
   else { linux_desktop_look(w, stop, self.data_dir, was.assets, linux_display_environment(w, stop)) }
   if host_runtime::cancelled(stop) { return }
-  self.desktop_looked(look)
+  self.desktop_looked(look, quiet=first)
 }
 
-fn ConnectsHandle::desktop_looked(self : ConnectsHandle, look : DesktopLook) -> Unit {
+fn ConnectsHandle::desktop_looked(self : ConnectsHandle, look : DesktopLook, quiet~ : Bool = false) -> Unit {
   let mut moved = false
   DESKTOP_SEEN.with_lock(fn(reg) {
     if let Some(was) = reg.get(self.data_dir) {
@@ -136,7 +137,7 @@ fn ConnectsHandle::desktop_looked(self : ConnectsHandle, look : DesktopLook) -> 
       reg.set(self.data_dir, DesktopSeen::{ ..was, looked: clock_monotonic_us(), reason: look.reason, width: look.width, height: look.height })
     }
   })
-  if moved { self.screen_views.changed() }
+  if moved && !quiet { self.screen_views.changed() }
 }
 
 /// A desktop that cannot be shown for `reason`, as a person reads it: why, and where setting it up is told.

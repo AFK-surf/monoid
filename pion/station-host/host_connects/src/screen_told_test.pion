@@ -22,6 +22,8 @@ test "screens: a desktop that cannot be shown says why in the reader's words, on
     let quiet = screens.views.change.load()
     // (a Mac asks its Helper, none here; another machine is looked at)
     if !mac {
+      handle.desktop_looked(DesktopLook::lacking("linuxNoDisplay"), quiet=true)
+      debug_assert(screens.views.change.load() == quiet, "a list about to be told with it is not made twice")
       handle.desktop_looked(DesktopLook::lacking(reason))
       debug_assert(screens.views.change.load() > quiet, "who follows the screens is told")
     }
