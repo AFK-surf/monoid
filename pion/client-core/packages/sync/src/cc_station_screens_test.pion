@@ -112,6 +112,37 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
   sc_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
 }
 
+test "screens: held ones shown again a while after are asked for again, so a station looks for a phone plugged in since" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800}]}")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "read as first shown: " + st.seen.join(" | "))
+  // shown again at once: what is held stands, nothing is asked
+  let _ = sc_sub(core, 2, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "not asked again so soon: " + st.seen.join(" | "))
+  // a while after, the station has let its adb go: shown again it is asked, what is held shown meanwhile
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let again = sc_value(sc_sub(core, 3, "screens"))
+  let _ = rt.run_ready()
+  sc_must(sc_list(again, "screens").length() == 1 && sc_field(again, "known") == "true", "what is held is shown at once: " + base_codec::json_stringify(again))
+  sc_must(st.seen.length() == 2 && st.seen[1] == "GET /screens", "asked again: " + st.seen.join(" | "))
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800},{\"id\":\"android:R5CT1\",\"kind\":\"simulator\",\"title\":\"Pixel · Android 16\"}]}")
+  let _ = rt.run_ready()
+  let now = sc_value(sc_sub(core, 4, "screens"))
+  sc_must(sc_list(now, "screens").length() == 2, "the phone is listed: " + base_codec::json_stringify(now))
+  // one listed: the station follows its adb for good, and tells what changes
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let _ = sc_sub(core, 5, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 2, "not asked again with a device listed: " + st.seen.join(" | "))
+}
+
 test "terminals: read as shown, a station from before outdated, an older read landing after a newer word dropped" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)

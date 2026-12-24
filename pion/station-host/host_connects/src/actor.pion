@@ -669,7 +669,7 @@ pub fn with_connects_with_sink(
   let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
   let views = ScreenViews::new()
-  let android_screens = match AndroidScreens::new(views) { Ok(screens) => Some(screens); Err(_) => None }
+  let android_screens = match AndroidScreens::new(views,seen_file=if data_dir == "" { "" } else { data_dir+"/run/android-seen" }) { Ok(screens) => Some(screens); Err(_) => None }
   let simulator_debug = if station_sys::os_name() == "darwin" { match SimulatorDebug::new() { Ok(logs) => Some(logs); Err(_) => None } } else { None }
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   let simulators = SimulatorScreens::new(views,simulator_debug,simulator_types)

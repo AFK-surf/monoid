@@ -3,12 +3,15 @@
 // track-devices` and the looks at devices are made by the tests, and promises settle by being awaited.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Events as EventStreams } from "../src/api/events.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
-import { type Adb, AndroidScreen, AndroidScreens, FIRST_LOOK_MOST, FOLLOWED_FOR, FOLLOW_AGAIN, GONE_AFTER, type ScreenLink, TOLD_MOST } from "../src/screens/android.ts";
+import { type Adb, AndroidScreen, AndroidScreens, type AndroidSeen, FIRST_LOOK_MOST, FOLLOWED_FOR, FOLLOW_AGAIN, GONE_AFTER, type ScreenLink, TOLD_MOST, androidSeen } from "../src/screens/android.ts";
 import { type ScreenSource, type Screens, makeScreens } from "../src/screens/source.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { tellScreens } from "../src/services.ts";
@@ -76,7 +79,7 @@ const size = { width: 1000, height: 2000 };
 const emulator = "emulator-5554";
 const id = "android:emulator-5554";
 
-function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<string, string>; push?: (serial: string, signal?: AbortSignal) => Promise<void>; before?: (serial: string) => Promise<void>; kill?: (serial: string) => Promise<void> } = {}) {
+function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<string, string>; push?: (serial: string, signal?: AbortSignal) => Promise<void>; before?: (serial: string) => Promise<void>; kill?: (serial: string) => Promise<void>; seen?: AndroidSeen } = {}) {
   const clock = new Clock();
   const children: ReturnType<typeof child>[] = [];
   const inner = o.hub ?? makeScreens();
@@ -114,6 +117,7 @@ function setup(o: { hub?: ScreenHub; adb?: () => string | null; ids?: Record<str
     screens,
     adb: o.adb ?? (() => "adb"),
     file: "/scrcpy-server",
+    ...(o.seen ? { seen: o.seen } : {}),
     timer: clock,
     stopping: () => (events.push("stopping"), o.hub?.close()),
     follow: () => {
@@ -325,6 +329,47 @@ test("following stops for a machine that never had a device, and starts again as
   await flush();
   assert.equal(t.children.length, 2);
   t.androids.close();
+});
+
+test("a device listed by the process before: following is never let go of, so a phone plugged in long after is listed", async () => {
+  let kept = 0;
+  // Never one before: let go of after a while, and a device plugged in then is not heard of.
+  const fresh = setup({ seen: { before: false, keep: () => void kept++ } });
+  fresh.androids.told();
+  await fresh.clock.advance(FOLLOWED_FOR);
+  assert.equal(fresh.children[0]!.killed, true);
+  assert.equal(kept, 0);
+  // Asked again, one is listed: said once to the process after.
+  void fresh.androids.refresh();
+  fresh.say(fresh.children[1]!, emulator);
+  await flush();
+  fresh.say(fresh.children[1]!, emulator, "R5CT1");
+  await flush();
+  assert.equal(kept, 1);
+  fresh.androids.close();
+  // The process after (the station updated, the phone unplugged meanwhile): it follows as members are told, for good.
+  const t = setup({ seen: { before: true, keep: () => void kept++ } });
+  t.androids.told();
+  t.say(t.children[0]!);
+  await t.clock.advance(FOLLOWED_FOR * 3);
+  assert.equal(t.children[0]!.killed, false);
+  t.say(t.children[0]!, "R5CT1");
+  await flush();
+  assert.deepEqual(t.screens.list().map((s) => s.id), ["android:R5CT1"]);
+  assert.equal(kept, 1);
+  t.androids.close();
+});
+
+test("that a device was listed is kept in the station's data", async () => {
+  const data = mkdtempSync(join(tmpdir(), "android-seen-"));
+  try {
+    const first = androidSeen(data);
+    assert.equal(first.before, false);
+    await first.keep();
+    assert.equal(androidSeen(data).before, true);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
 });
 
 test("the screens told to members begin the following where there is none, and never prolong one", async () => {
