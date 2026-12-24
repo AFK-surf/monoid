@@ -653,36 +653,57 @@ test "FB-166: viewer copies a PNG with <svg in its metadata" {
 }
 
 ///|
-test "markdown preview draws the images it names beside it, each read once by its path" {
+/// A Markdown file's preview over a fake session (md_images_open): `doc` at /w/docs/report.md, its blocks `blocks`
+/// (reader.book's `md`), the pictures read by their paths from `pictures`, those in `held` answered only as the test
+/// lets them (`release`); `asked` every path read.
+struct MdImagesRig {
+  t : ui::Tester
+  asked : Array[String]
+  release : Array[() -> Unit]
+}
+
+///|
+fn md_images_img(src : String, alt : String) -> codec::Json {
+  codec::Json::Array([
+    codec::Json::String("p"),
+    codec::Json::Array([
+      codec::Json::Array([
+        codec::Json::String("img"),
+        codec::Json::Array([]),
+        codec::Json::Object(collections::ordered_map_from_array([("src", codec::Json::String(src)), ("alt", codec::Json::String(alt))])),
+      ]),
+    ]),
+  ])
+}
+
+///|
+fn md_images_para(words : String) -> codec::Json {
+  codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(words)])])
+}
+
+///|
+/// A paragraph as the core gives it: its words by where they are in `doc` (the reader cuts its blocks by these).
+fn md_images_para_in(doc : String, words : String) -> codec::Json {
+  let at = collections::opt_unwrap(utf16::find(doc, words))
+  let range = codec::Json::Array([codec::Json::Number(at.to_double(), Option::None), codec::Json::Number((at + utf16::len(words)).to_double(), Option::None)])
+  codec::Json::Array([codec::Json::String("p"), codec::Json::Array([range])])
+}
+
+///|
+fn md_images_head(words : String) -> codec::Json {
+  codec::Json::Array([
+    codec::Json::String("h"),
+    codec::Json::Array([codec::Json::String(words)]),
+    codec::Json::Object(collections::ordered_map_from_array([("depth", codec::Json::Number(1.0, Option::None))])),
+  ])
+}
+
+///|
+fn md_images_open(doc : String, blocks : Array[codec::Json], pictures : Array[(String, Bytes)], held : Array[String], scale : Double, loc~ : String) -> MdImagesRig {
   let base = sffixture::fixture("chat")
   let md_path = "/w/docs/report.md"
-  let md_doc = "# Report\n\n![chart](img/chart.png)\n\n![missing](../gone.png)\n\n![again](./img/chart.png)\n"
-  let img = fn(src : String, alt : String) {
-    codec::Json::Array([
-      codec::Json::String("p"),
-      codec::Json::Array([
-        codec::Json::Array([
-          codec::Json::String("img"),
-          codec::Json::Array([]),
-          codec::Json::Object(collections::ordered_map_from_array([("src", codec::Json::String(src)), ("alt", codec::Json::String(alt))])),
-        ]),
-      ]),
-    ])
-  }
-  let md_ast : Array[codec::Json] = [
-    codec::Json::Array([
-      codec::Json::String("h"),
-      codec::Json::Array([codec::Json::String("Report")]),
-      codec::Json::Object(collections::ordered_map_from_array([("depth", codec::Json::Number(1.0, Option::None))])),
-    ]),
-    img("img/chart.png", "chart"),
-    img("../gone.png", "missing"),
-    img("./img/chart.png", "again"),
-  ]
-  let png = collections::opt_unwrap(sfbase::viz_base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="))
   let asked : Array[String] = []
-  // (the chart's answer held until the test lets it come: what is below it must not move as it does)
-  let held : Array[() -> Unit] = []
+  let release : Array[() -> Unit] = []
   let src = sfbase::Source::{
     ..base,
     read_bytes: fn(name, params, done) {
@@ -691,14 +712,22 @@ test "markdown preview draws the images it names beside it, each read once by it
         _ => ""
       }
       if name == "file.open" && path == md_path {
-        let b = md_doc.to_bytes()
+        let b = doc.to_bytes()
         done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(b.length().to_double(), Option::None))])), b)))
       } else if name == "file.open" && path != "" {
         asked.push(path)
-        if path == "/w/docs/img/chart.png" {
-          held.push(fn() { done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(png.length().to_double(), Option::None))])), png))) })
-        } else {
-          done(Err(codec::Json::String("not found")))
+        let mut found : Option[Bytes] = Option::None
+        for p in pictures {
+          if p.0 == path {
+            found = Some(p.1)
+          }
+        }
+        match found {
+          Some(b) => {
+            let answer = fn() { done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(b.length().to_double(), Option::None))])), b))) }
+            if held.contains(path) { release.push(answer) } else { answer() }
+          }
+          Option::None => done(Err(codec::Json::String("not found")))
         }
       } else {
         (base.read_bytes)(name, params, done)
@@ -708,24 +737,24 @@ test "markdown preview draws the images it names beside it, each read once by it
       if name == "reader.book" {
         done(Ok(codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::Number(7.0, Option::None)),
-          ("length", codec::Json::Number(md_doc.length().to_double(), Option::None)),
+          ("length", codec::Json::Number(doc.length().to_double(), Option::None)),
           ("wrapped", codec::Json::Number(0.0, Option::None)),
           ("joined", codec::Json::False),
           ("chapters", codec::Json::Array([])),
           ("heads", codec::Json::Array([])),
-          ("md", codec::Json::Array(md_ast)),
+          ("md", codec::Json::Array(blocks)),
         ]))))
       } else {
         (base.call_bytes)(name, params, bytes, done)
       }
     },
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-images@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, scale=scale, loc=loc)
   t.draw()
   sfbase::open_preview("ws1/st1", "s1", sfbase::Attachment::{
     name: "report.md",
     path: md_path,
-    size: md_doc.length().to_double(),
+    size: doc.length().to_double(),
     width: 0.0,
     height: 0.0,
     thumbhash: "",
@@ -739,29 +768,12 @@ test "markdown preview draws the images it names beside it, each read once by it
   t.run_for(ui::move_most_ms)
   t.draw()
   t.draw()
-  let below = fn() {
-    for w in t.words() {
-      if w.0 == "missing" {
-        return w.2
-      }
-    }
-    -1.0
-  }
-  let before = below()
-  if held.length() != 1 {
-    panic("expected the chart asked once, got " + held.length().to_string())
-  }
-  held[0]()
-  t.draw()
-  t.draw()
-  if below() != before || before < 0.0 {
-    panic("expected what is below an image to stay put as it comes, from " + before.to_string() + " to " + below().to_string())
-  }
-  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
-  if !words.contains("Report") {
-    panic("expected the markdown document to show, got words: " + words)
-  }
-  // (each picture as drawn: its key and its rect)
+  MdImagesRig::{ t, asked, release }
+}
+
+///|
+/// The pictures a Markdown preview draws (its key, x, y, width, height), in their order down the window.
+fn md_images_shown(t : ui::Tester) -> Array[(String, Double, Double, Double, Double)] {
   let shown : Array[(String, Double, Double, Double, Double)] = []
   for a in t.drawn_instances() {
     if a[5] == 4.0 {
@@ -771,14 +783,45 @@ test "markdown preview draws the images it names beside it, each read once by it
       }
     }
   }
+  shown
+}
+
+///|
+/// Where words `w` are on the window (x, y): None where they show nowhere.
+fn md_images_word(t : ui::Tester, w : String) -> Option[(Double, Double)] {
+  for x in t.words() {
+    if x.0 == w {
+      return Some((x.1, x.2))
+    }
+  }
+  Option::None
+}
+
+///|
+fn md_images_png(w : Int, h : Int) -> Bytes {
+  pixels::png(w, h, FixedArray::make(w * h * 4, 200.to_byte()))
+}
+
+///|
+test "markdown preview draws the images it names beside it, each read once by its path" {
+  let doc = "# Report\n\n![chart](img/chart.png)\n\n![missing](../gone.png)\n\n![again](./img/chart.png)\n"
+  let blocks = [md_images_head("Report"), md_images_img("img/chart.png", "chart"), md_images_img("../gone.png", "missing"), md_images_img("./img/chart.png", "again")]
+  let rig = md_images_open(doc, blocks, [("/w/docs/img/chart.png", md_images_png(2, 2))], ["/w/docs/img/chart.png"], 2.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-images@stillfail")
+  let t = rig.t
+  if rig.release.length() != 1 {
+    panic("expected the chart asked once, got " + rig.release.length().to_string())
+  }
+  rig.release[0]()
+  t.draw()
+  t.draw()
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !words.contains("Report") {
+    panic("expected the markdown document to show, got words: " + words)
+  }
+  let shown = md_images_shown(t)
   // (the chart twice, by two ways of writing one path; the one not found its words)
   if shown.length() != 2 {
     panic("expected the named chart drawn twice, got " + shown.length().to_string() + " pictures")
-  }
-  for p in shown {
-    if p.1 < 0.0 || p.1 + p.3 > 1280.0 {
-      panic("expected a picture within the window, got x " + p.1.to_string() + " width " + p.3.to_string())
-    }
   }
   if shown[0].0 != shown[1].0 {
     panic("expected one picture for one path, got " + shown[0].0 + " and " + shown[1].0)
@@ -789,8 +832,109 @@ test "markdown preview draws the images it names beside it, each read once by it
   if !words.contains("missing") {
     panic("expected an image not found to keep its words, got: " + words)
   }
-  if asked.length() != 2 || !asked.contains("/w/docs/img/chart.png") || !asked.contains("/w/gone.png") {
-    panic("expected each path read once, by the document's folder, got: " + asked.join(", "))
+  if rig.asked.length() != 2 || !rig.asked.contains("/w/docs/img/chart.png") || !rig.asked.contains("/w/gone.png") {
+    panic("expected each path read once, by the document's folder, got: " + rig.asked.join(", "))
+  }
+  sfbase::close_now()
+  t.draw()
+}
+
+///|
+test "markdown preview draws a small picture at its own size and a wide one the column's width, both at the text's edge" {
+  let doc = "# Report\n\n![icon](icon.png)\n\n![wide](wide.png)\n\n![tall](tall.png)\n\nThe end of the report, its words as wide as the column they are in so the column's width is seen by them alone here.\n"
+  let blocks = [
+    md_images_head("Report"),
+    md_images_img("icon.png", "icon"),
+    md_images_img("wide.png", "wide"),
+    md_images_img("tall.png", "tall"),
+    md_images_para("The end of the report, its words as wide as the column they are in so the column's width is seen by them alone here."),
+  ]
+  let pictures = [("/w/docs/icon.png", md_images_png(64, 64)), ("/w/docs/wide.png", md_images_png(1600, 400)), ("/w/docs/tall.png", md_images_png(100, 300))]
+  let rig = md_images_open(doc, blocks, pictures, [], 1.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-sizes@stillfail")
+  let t = rig.t
+  t.draw()
+  let shown = md_images_shown(t)
+  if shown.length() != 3 {
+    panic("expected three pictures drawn, got " + shown.length().to_string())
+  }
+  let left = match md_images_word(t, "Report") {
+    Some((x, _)) => x
+    Option::None => panic("expected the heading to show")
+  }
+  let (_, ix, _, iw, ih) = shown[0]
+  let (_, wx, _, ww, wh) = shown[1]
+  let (_, tx, _, tw, th) = shown[2]
+  // (at 1x a 64-pixel picture is 64 points, never grown)
+  if (iw - 64.0).abs() > 0.5 || (ih - 64.0).abs() > 0.5 {
+    panic("expected the 64px icon drawn 64x64 at 1x, got " + iw.to_string() + "x" + ih.to_string())
+  }
+  if (th - 300.0).abs() > 0.5 || (tw - 100.0).abs() > 0.5 {
+    panic("expected the tall one at its own 100x300, got " + tw.to_string() + "x" + th.to_string())
+  }
+  // (the wide one as wide as the column, narrower than its own 1600, as high as its proportions make it)
+  if !(ww < 1600.0 && ww > 400.0) || (wh - ww / 4.0).abs() > 0.5 {
+    panic("expected the wide one the column's width at 4:1, got " + ww.to_string() + "x" + wh.to_string())
+  }
+  // (each at the column's leading edge, where its text starts)
+  for x in [ix, wx, tx] {
+    if (x - left).abs() > 0.5 {
+      panic("expected each picture at the text's left edge " + left.to_string() + ", got " + x.to_string())
+    }
+  }
+  sfbase::close_now()
+  t.draw()
+}
+
+///|
+test "markdown preview keeps what is read where it is as a picture over it comes" {
+  let all : Array[String] = []
+  let doc = StringBuilder::new()
+  doc.write_string("# Report\n\n![chart](img/chart.png)\n\n")
+  for i = 0; i < 80; i = i + 1 {
+    let words = "Paragraph" + i.to_string() + " of the report says what was done that week and what is left for the next one, in plain words."
+    all.push(words)
+    doc.write_string(words + "\n\n")
+  }
+  let text = doc.to_string()
+  // (each block where its words are, as the core gives them: the reader's list cuts them into its rows by it)
+  let paras : Array[codec::Json] = [md_images_head("Report"), md_images_img("img/chart.png", "chart")]
+  for words in all {
+    paras.push(md_images_para_in(text, words))
+  }
+  let rig = md_images_open(text, paras, [("/w/docs/img/chart.png", md_images_png(800, 600))], ["/w/docs/img/chart.png"], 2.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-anchor@stillfail")
+  let t = rig.t
+  if rig.release.length() != 1 {
+    panic("expected the chart asked as it showed, got " + rig.release.length().to_string())
+  }
+  // (read on down past the picture before it comes)
+  for _ in 0..<6 {
+    t.wheel(640.0, 400.0, 600.0)
+    t.run_for(ui::move_most_ms)
+    t.draw()
+  }
+  let mut seen = ""
+  let mut at = -1.0
+  for w in t.words() {
+    if w.0.starts_with("Paragraph") && w.2 > 200.0 && w.2 < 700.0 && seen == "" {
+      seen = w.0
+      at = w.2
+    }
+  }
+  let report_gone = match md_images_word(t, "Report") {
+    Some((_, y)) => y < 0.0
+    Option::None => true
+  }
+  if seen == "" || !report_gone {
+    panic("expected the reader scrolled past the picture, words: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" "))
+  }
+  rig.release[0]()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  match md_images_word(t, seen) {
+    Some((_, y)) if (y - at).abs() <= 0.5 => ()
+    Some((_, y)) => panic("expected " + seen + " to stay at " + at.to_string() + " as the picture over it came, got " + y.to_string())
+    Option::None => panic("expected " + seen + " still to show as the picture over it came")
   }
   sfbase::close_now()
   t.draw()

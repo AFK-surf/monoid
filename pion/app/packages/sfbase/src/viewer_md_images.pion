@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "dmath"
+import "pixels"
 import "signals"
 import "ui"
 import "utf16"
@@ -11,9 +13,11 @@ import "view"
 // rights: `drive.read` within its drive's root, or `file.open` in its chat's session (whatever the station lets that
 // session open). Only pictures (md_image_kind) of at most md_image_most are read, each once for the file however often
 // it names it, as its block is first drawn (the reader draws a block only as it comes near the view), and none read
-// is taken once the reader is gone; one not found, not a picture, too big or on the web keeps its words. Each stands
-// in a band of one height before and after it comes (md_image_band: as wide as the column), the picture fitted in it,
-// so nothing below it moves as it comes.
+// is taken once the reader is gone; one not found, not a picture, too big or on the web keeps its words. Each is drawn
+// at its own size (md_image_box: its pixels on the screen's, never grown, at most as wide as the column, its height by
+// its own proportions) at the column's leading edge, as GitHub and Typora draw them; a low line stands for it while it
+// comes. The reader's list makes a block a little before it shows and holds what is read where it is as a block over
+// it grows (View::scrolls_window's anchor), so one come over what is read moves none of it.
 
 ///|
 /// The most of a picture read for a Markdown file (8 MB): a larger one keeps its words.
@@ -22,10 +26,149 @@ fn md_image_most() -> Int {
 }
 
 ///|
-/// The band a picture stands in, in a column `w` wide: 3/4 as high, 400 at most.
+/// The band a picture of no size to be had stands in, in a column `w` wide: 3/4 as high, 400 at most.
 pub fn md_image_band(w : Double) -> Double {
   let h = w * 0.75
   if h > 400.0 { 400.0 } else if h < 0.0 { 0.0 } else { h }
+}
+
+///|
+/// How tall the line standing for a picture while it comes is.
+fn md_image_waiting() -> Double {
+  24.0
+}
+
+///|
+/// The width and height a picture is drawn at in a column `room` wide on a screen of `scale` pixels to a point: `size`
+/// its own (width, height, and whether in points: an SVG's), never grown past it, at most `room` wide, as high as its
+/// proportions make it; while it comes (`come` false) a low line; come of no size to be had, its band (md_image_band).
+pub fn md_image_box(room : Double, scale : Double, size : Option[(Double, Double, Bool)], come : Bool) -> (Double, Double) {
+  let room = sf::dmax(0.0, room)
+  guard come else { return (room, md_image_waiting()) }
+  match size {
+    Some((w, h, points)) if w > 0.0 && h > 0.0 => {
+      let own = if points || scale <= 0.0 { w } else { w / scale }
+      let drawn = sf::dmin(own, room)
+      (drawn, drawn * h / w)
+    }
+    _ => (room, md_image_band(room))
+  }
+}
+
+///|
+/// A number an SVG's size is said in (`64`, `64px`, `12.5`): None for one in other units (`%`, `em`).
+fn md_svg_number(v : String) -> Option[Double] {
+  let v = utf16::trim(v, chars=" ")
+  let v = if v.ends_with("px") { utf16::exact_view(v, end=utf16::len(v) - 2) } else { v }
+  if v == "" {
+    return None
+  }
+  let n = utf16::len(v)
+  for let mut i = 0; i < n; i = i + 1 {
+    let c = utf16::code_unit_at(v, i).to_int()
+    if !((c >= 48 && c <= 57) || c == 46 || c == 45 || c == 43) {
+      return None
+    }
+  }
+  match dmath::parse_double_result(v) {
+    Ok(x) if x > 0.0 => Some(x)
+    _ => None
+  }
+}
+
+///|
+/// What attribute `name` of an SVG's opening tag `tag` says, quoted either way: None where it has none.
+fn md_svg_attr(tag : String, name : String) -> Option[String] {
+  let mut rest = tag
+  while true {
+    guard utf16::find(rest, name + "=") is Some(i) else { return None }
+    let after = utf16::exact_view(rest, start=i + utf16::len(name) + 1)
+    let before = if i > 0 { utf16::code_unit_at(rest, i - 1).to_int() } else { 0 }
+    rest = after
+    // (`width=` alone, not `stroke-width=`)
+    guard before == 32 || before == 9 || before == 10 || before == 13 else { continue }
+    guard utf16::len(after) > 0 else { return None }
+    let q = utf16::exact_view(after, end=1)
+    guard q == "\"" || q == "'" else { return None }
+    let inner = utf16::exact_view(after, start=1)
+    return match utf16::find(inner, q) {
+      Some(j) => Some(utf16::exact_view(inner, end=j))
+      Option::None => None
+    }
+  }
+  None
+}
+
+///|
+/// An SVG's size in points, by its opening tag's `width` and `height`, else its `viewBox` (the one it lacks by the
+/// box's proportions): None where neither says it.
+pub fn md_svg_size(b : Bytes) -> Option[(Double, Double)] {
+  let head = utf16::decode_utf8_lossy(collections::bytes_slice(b, 0, if b.length() > 4096 { 4096 } else { b.length() }))
+  guard utf16::find(head, "<svg") is Some(i) else { return None }
+  let open = utf16::exact_view(head, start=i + 4)
+  let tag = match utf16::find(open, ">") {
+    Some(j) => " " + utf16::exact_view(open, end=j)
+    Option::None => " " + open
+  }
+  let number_of = fn(name : String) -> Option[Double] {
+    match md_svg_attr(tag, name) {
+      Some(v) => md_svg_number(v)
+      Option::None => None
+    }
+  }
+  let w = number_of("width")
+  let h = number_of("height")
+  let boxed = match md_svg_attr(tag, "viewBox") {
+    Some(v) => {
+      // (its four numbers, apart by spaces or commas)
+      let parts : Array[String] = []
+      let n = utf16::len(v)
+      let mut from = 0
+      for let mut i = 0; i <= n; i = i + 1 {
+        let c = if i < n { utf16::code_unit_at(v, i).to_int() } else { 32 }
+        if c == 32 || c == 44 || c == 9 || c == 10 || c == 13 {
+          if i > from {
+            parts.push(utf16::exact_view(v, start=from, end=i))
+          }
+          from = i + 1
+        }
+      }
+      if parts.length() == 4 {
+        match (md_svg_number(parts[2]), md_svg_number(parts[3])) {
+          (Some(bw), Some(bh)) => Some((bw, bh))
+          _ => None
+        }
+      } else {
+        None
+      }
+    }
+    Option::None => None
+  }
+  match (w, h, boxed) {
+    (Some(w), Some(h), _) => Some((w, h))
+    (Some(w), Option::None, Some((bw, bh))) => Some((w, w * bh / bw))
+    (Option::None, Some(h), Some((bw, bh))) => Some((h * bw / bh, h))
+    (Option::None, Option::None, Some(b)) => Some(b)
+    _ => None
+  }
+}
+
+///|
+/// A picture's own size as its bytes say it (md_image_box's `size`): a PNG's, JPEG's, GIF's or WebP's pixels by its
+/// header, an SVG's points; else what the screen made of it (`key`, once put up); None where none says it.
+fn md_image_size(bytes : Bytes, key : String) -> Option[(Double, Double, Bool)] {
+  match pixels::image_size(bytes) {
+    Some((w, h)) if w > 0 && h > 0 => return Some((w.to_double(), h.to_double(), false))
+    _ => ()
+  }
+  match md_svg_size(bytes) {
+    Some((w, h)) => return Some((w, h, true))
+    Option::None => ()
+  }
+  match ui::image_natural(key) {
+    Some((w, h)) if w > 0.0 && h > 0.0 => Some((w, h, false))
+    _ => None
+  }
 }
 
 ///|
@@ -199,9 +342,10 @@ fn md_images_from(vw : Viewer) -> Option[MdImagesFrom] {
 
 ///|
 /// One picture a Markdown file names, as it is read: `shown` its picture's key ("" while it comes, "!" none to be had),
-/// `asked` once its read is asked.
+/// `size` its own (md_image_size, set as it comes, before `shown`), `asked` once its read is asked.
 struct MdImageRead {
   shown : signals::Signal[String]
+  mut size : Option[(Double, Double, Bool)]
   mut asked : Bool
 }
 
@@ -247,19 +391,24 @@ fn md_image_read(src : Source, from : MdImagesFrom, path : String, done : (Optio
 }
 
 ///|
-/// A picture in its band (md_image_band) in `d`, as wide as the room it is given, fitted in it: `shown` its key (""
-/// while it comes: the band empty).
-fn md_image_band_node(d : view::View, shown : () -> String) -> Unit {
+/// A picture `read` in `d` at the room's leading edge, as large as md_image_box makes it in the room it is given (a low
+/// empty line while it comes).
+fn md_image_node(d : view::View, read : MdImageRead) -> Unit {
   d.by_room(fn(p, given) {
     p.box(fn(b) {
+      let drawn = fn() {
+        let k = read.shown.get()
+        md_image_box(given.width(), b.pixel_scale(), read.size, k != "" && k != "!")
+      }
       b
-      .width(.By(fn() { Some(given.width()) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
-      .height(.By(fn() { Some(md_image_band(given.width())) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      .width(.By(fn() { Some(drawn().0) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      .height(.By(fn() { Some(drawn().1) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
       .image(.By(fn() {
-        let k = shown()
+        let k = read.shown.get()
         if k == "" || k == "!" { Option::None } else { Some((k, "", 0)) }
       }), loc="src/sfbase/viewer_md_images.pion@stillfail")
-      .image_contains(.Is(true), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      // (its box already its own proportions once its size is known: fitted only in a band of no size to be had)
+      .image_contains(.By(fn() { read.size is None }), loc="src/sfbase/viewer_md_images.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_md_images.pion@stillfail")
     |> ignore
@@ -269,7 +418,7 @@ fn md_image_band_node(d : view::View, shown : () -> String) -> Unit {
 
 ///|
 /// Viewer `vw`'s Markdown file's images (sf::reader_node's `images`), read for as long as `holder` stands: each by
-/// its path once (md_image_path), as its band is first drawn; let go of, and any read still coming not taken, as
+/// its path once (md_image_path), as its line is first drawn; let go of, and any read still coming not taken, as
 /// `holder` goes. One that could not be had is no image (its words again).
 pub fn md_doc_images(src : Source, vw : Viewer, holder : view::View) -> (String) -> Option[sf::PlacedNode] {
   guard md_images_from(vw) is Some(from) else { return fn(_) { Option::None } }
@@ -295,7 +444,7 @@ pub fn md_doc_images(src : Source, vw : Viewer, holder : view::View) -> (String)
     let read = match reads.get(path) {
       Some(r) => r
       Option::None => {
-        let r = MdImageRead::{ shown: signals::signal("", same=fn(a, b) { a == b }), asked: false }
+        let r = MdImageRead::{ shown: signals::signal("", same=fn(a, b) { a == b }), size: Option::None, asked: false }
         reads.set(path, r)
         r
       }
@@ -317,6 +466,7 @@ pub fn md_doc_images(src : Source, vw : Viewer, holder : view::View) -> (String)
                   md_images_made.v += 1
                   let key = "mem:md-image/" + md_images_made.v.to_string()
                   ui::add_image(key, bytes)
+                  read.size = md_image_size(bytes, key)
                   read.shown.set(key)
                 }
                 Option::None => read.shown.set("!")
@@ -324,7 +474,7 @@ pub fn md_doc_images(src : Source, vw : Viewer, holder : view::View) -> (String)
             })
           })
         }
-        md_image_band_node(d, fn() { read.shown.get() })
+        md_image_node(d, read)
       },
       image: Option::None,
     })
