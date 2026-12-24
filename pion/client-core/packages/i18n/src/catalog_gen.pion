@@ -375,13 +375,13 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.choose.force.moves_off当前账号「{account}」无法运行 {model}，将自动切换到能运行它的账号目前帳號「{account}」無法執行 {model}，將自動切換到能執行它的帳號Account “{account}” can't run {model}; will switch to one that can現在のアカウント「{account}」では {model} を実行できないため、実行可能なアカウントへ自動的に切り替えます현재 계정 ‘{account}’에서 {model} 모델을 실행할 수 없어 실행 가능한 계정으로 자동 전환합니다
   #|core-logic.choose.maker.other其他厂商其他廠商Other makersその他のメーカー기타 제공사
   #|core-logic.choose.move.action迁移并使用遷移並使用Move and use移動して使用이동 후 사용
-  #|core-logic.choose.move.body此对话会迁移到 {station}，并改用 {model} 继续。此對話會遷移到 {station}，並改用 {model} 繼續。This chat moves to {station} and continues on {model}.このチャットは {station} に移動し、{model} で続行します。이 대화는 {station} station으로 이동하고 {model} 모델로 계속됩니다.
   #|core-logic.choose.move.busy对话正在运行，请等这一轮结束后再迁移。對話正在執行，請等這一輪結束後再遷移。This chat is running. Move it after this turn ends.チャットは実行中です。このターンが終わってから移動してください。대화가 실행 중입니다. 이번 턴이 끝난 뒤 이동하세요.
   #|core-logic.choose.move.files工作区文件会留在当前 station，agent 会收到它们的位置。两台 station 的工具、网络和文件可能不同。工作區檔案會留在目前的 station，agent 會收到它們的位置。兩台 station 的工具、網路和檔案可能不同。Workspace files stay on the current station, and the agent is told where they are. Tools, network and files can differ between the two stations.ワークスペースのファイルは現在の station に残り、その場所は agent に伝えられます。2 つの station ではツール、ネットワーク、ファイルが異なる場合があります。작업 공간 파일은 현재 station에 남고, 그 위치는 agent에 전달됩니다. 두 station의 도구, 네트워크, 파일은 다를 수 있습니다.
   #|core-logic.choose.move.moved已迁移到 {station}已遷移到 {station}Moved to {station}{station} に移動しました{station} station으로 이동했습니다
   #|core-logic.choose.move.moving正在迁移到 {station}…正在遷移到 {station}…Moving to {station}…{station} に移動中…{station} station으로 이동 중…
   #|core-logic.choose.move.note此模型在 {station} 上，使用前需将对话迁移过去。此模型在 {station} 上，使用前需將對話遷移過去。This model is on {station}. Using it moves the chat there.このモデルは {station} にあります。使用するにはチャットを移動します。이 모델은 {station}에 있습니다. 사용하려면 대화를 옮겨야 합니다.
-  #|core-logic.choose.move.title迁移到 {station}遷移到 {station}Move to {station}{station} に移動{station} station으로 이동
+  #|core-logic.choose.move.there使用前需将对话迁移到这台 station。使用前需將對話遷移到這台 station。Using this model moves the chat to this station.使用するにはチャットをこの station に移動します。사용하려면 대화를 이 station으로 옮겨야 합니다.
+  #|core-logic.choose.move.title迁移对话并改用 {model}遷移對話並改用 {model}Move the chat and use {model}チャットを移動して {model} を使用대화를 옮기고 {model} 사용
   #|core-logic.choose.pick_model选择模型選擇模型Choose a modelモデルを選択모델 선택
   #|core-logic.choose.problem.auto_empty自动分配白名单中暂无在线 station，请在 station 设置中开启「加入自动分配白名单」，或手动指定一台 station自動分配白名單中目前沒有線上的 station，請在 station 設定中開啟「加入自動分配白名單」，或手動指定一台 stationNo online station is in the automatic assignment allowlist. Turn on “Join automatic assignment allowlist” in station settings, or pick a station manually.自動割り当ての許可リストにオンラインの station がありません。station 設定で「自動割り当ての許可リストに追加」をオンにするか、手動で station を選択してください。자동 배정 허용 목록에 온라인 상태인 station이 없습니다. station 설정에서 ‘자동 배정 허용 목록에 추가’를 켜거나 직접 station을 선택하세요.
   #|core-logic.choose.problem.borrow_only{name} 没有可供此 workspace 使用的 Profile，可在模型中将其他 station 的 Profile 分享至此 station。{name} 沒有可供此 workspace 使用的 Profile，可在模型中將其他 station 的 Profile 分享至此 station。{name} has no profile available to this workspace. Choose a model from another station to share its profile with this station.{name} にはこのワークスペースで利用できる Profile がありません。別の station のモデルを選択して Profile をこの station に共有できます。{name}에 이 워크스페이스에서 사용할 수 있는 프로필이 없습니다. 다른 station의 모델을 선택해 해당 프로필을 이 station에 공유하세요.
@@ -411,6 +411,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.choose.start.action使用使用Use使用사용
   #|core-logic.choose.start.note此模型在 {station} 上，新对话会改在那里运行。此模型在 {station} 上，新對話會改在那裡執行。This model is on {station}. The new chat will run there.このモデルは {station} にあります。新しいチャットはそこで実行されます。이 모델은 {station}에 있습니다. 새 대화는 그곳에서 실행됩니다.
   #|core-logic.choose.start.said新对话将在 {station} 上运行新對話將在 {station} 上執行The new chat will run on {station}新しいチャットは {station} で実行されます새 대화는 {station}에서 실행됩니다
+  #|core-logic.choose.start.there新对话会在这台 station 上运行。新對話會在這台 station 上執行。The new chat will run on this station.新しいチャットはこの station で実行されます。새 대화는 이 station에서 실행됩니다.
   #|core-logic.decisions.assignee待{name}决策待{name}決策{name} to decide{name} の判断待ち{name} 결정 대기
   #|core-logic.decisions.assignee.none尚未指定决策人尚未指定決策人No decider yet判断者が未指定결정자 미지정
   #|core-logic.decisions.assignee.you待你决策待你決策Your callあなたの判断待ち내 결정 대기

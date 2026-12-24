@@ -56,7 +56,7 @@ pub fn elsewhere_options(
         let fields = cj_fields(o)
         fields.push(("availability", base_codec::json_str("borrowable")))
         fields.push(("from", base_codec::json_str(s.name)))
-        fields.push(("fromStation", station_mark_of(Some(s), s.name)))
+        fields.push(("fromStation", cj_with(station_mark_of(Some(s), s.name), "station", base_codec::json_str(s.station))))
         fields.push(("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))))
         fields.push(("borrow", base_codec::json_obj([
           ("route", base_codec::json_str(route)),

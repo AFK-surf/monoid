@@ -593,7 +593,7 @@ fn fix_shown_models() -> Array[codec::Json] {
     } else {
       [sourced("claude-opus-5-5", "here"), sourced("claude-sonnet-5", "borrowed")]
     }
-    if n.other_stations { collections::arr_concat(here, [sourced("gpt-6", "borrowable")]) } else { here }
+    if n.other_stations { collections::arr_concat(here, [fix_from_maple(sourced("gpt-6", "borrowable"))]) } else { here }
   } else if n.ultrafast {
     collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), [fix_model("gpt-6.2-sol")])
   } else if n.tall {
@@ -608,15 +608,30 @@ fn fix_shown_models() -> Array[codec::Json] {
 }
 
 ///|
+/// Maple as a model of its names it (ModelStation); `o`, a model of its.
+fn fix_maple() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop"))]))
+}
+
+fn fix_from_maple(o : codec::Json) -> codec::Json {
+  if o is codec::Json::Object(m) {
+    m.set("from", codec::Json::String("Maple"))
+    m.set("fromText", codec::Json::String("在 Maple 上"))
+    m.set("fromStation", fix_maple())
+  }
+  o
+}
+
+///|
 /// The model of another station had by going there, as the core asks it (`core-logic.choose.move`, `.start`).
 fn fix_route_ask(route : String) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
-  let (note, action, lines) = if route == "move" {
-    ("此模型在 Maple 上，使用前需将对话迁移过去。", "迁移并使用", [s("此对话会迁移到 Maple，并改用 GPT-6 继续。"), s("工作区文件会留在当前 station，agent 会收到它们的位置。两台 station 的工具、网络和文件可能不同。")])
+  let (note, there, action, lines) = if route == "move" {
+    ("此模型在 Maple 上，使用前需将对话迁移过去。", "使用前需将对话迁移到这台 station。", "迁移并使用", [s("工作区文件会留在当前 station，agent 会收到它们的位置。两台 station 的工具、网络和文件可能不同。")])
   } else {
-    ("此模型在 Maple 上，新对话会改在那里运行。", "使用", [])
+    ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用", [])
   }
-  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("title", s("迁移到 Maple")), ("lines", codec::Json::Array(lines)), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_maple()), ("there", s(there)), ("title", s("迁移对话并改用 GPT-6")), ("lines", codec::Json::Array(lines)), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|

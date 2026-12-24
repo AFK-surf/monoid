@@ -105,9 +105,11 @@ fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, m
   let action = if moves { i18n::tr(lang, "core-logic.choose.move.action") } else { i18n::tr(lang, "core-logic.choose.start.action") }
   base_codec::json_obj([
     ("route", base_codec::json_str(present::elsewhere_route(option))),
+    ("station", present::cj_at(option, "fromStation")),
+    ("there", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.there") } else { i18n::tr(lang, "core-logic.choose.start.there") })),
     ("note", base_codec::json_str(note)),
     ("title", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.title", args=vars) } else { note })),
-    ("lines", present::ch_str_arr(if moves { [i18n::tr(lang, "core-logic.choose.move.body", args=vars), i18n::tr(lang, "core-logic.choose.move.files")] } else { [] })),
+    ("lines", present::ch_str_arr(if moves { [i18n::tr(lang, "core-logic.choose.move.files")] } else { [] })),
     ("action", base_codec::json_str(action)),
     ("confirmAction", base_codec::json_str(action)),
     ("allowed", base_codec::json_bool(!busy)),

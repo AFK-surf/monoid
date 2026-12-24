@@ -817,6 +817,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["name", "String", { said: true }],
     ["emoji", opt("String")],
     ["icon", opt("String"), { doc: "As StationView's." }],
+    ["station", opt("String"), { skipNone: true, doc: "Its address, where the chat can go there." }],
   ], { doc: "A station as a model option names it." }),
   PickBorrow: struct([
     ["note", "String", { said: true, doc: "In a line: this station cannot use it yet." }],
@@ -827,6 +828,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["allowed", "bool", { doc: "The viewer may borrow it now (a manager, and not on its way already)." }],
     ["why", opt("String"), { said: true, doc: "Why not, where not allowed." }],
     ["route", opt("String"), { skipNone: true, doc: "Where no account is shared: `move`, the chat is handed to the model's station and goes on there on it, confirmed first; `start`, the new\nchat begins there, done as it is pressed. Omitted for borrowing." }],
+    ["station", opt("ModelStation"), { skipNone: true, doc: "With `route`: the station gone to, shown by its mark and name." }],
+    ["there", opt("String"), { skipNone: true, said: true, doc: "With `route`: `note` for under the station shown, not naming it again." }],
   ], { doc: "A model control's picked model that another station has: borrowing it, confirmed first, or going to it (`route`)." }),
   PendingLogin: struct([
     ["id", "String"],
