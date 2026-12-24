@@ -2,7 +2,7 @@
 // followed in the overview, dropped), an app's id and secret checked, a connect made of either, and a Feishu connect's
 // part of its config entry (`feishuEntry`). Editing, deleting and reconnecting a connect are every connect's
 // (routes/connects.ts).
-import { type Answer, type Request, error, percentDecode } from "../request.ts";
+import { type Answer, type Request, error, percentDecode, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -44,7 +44,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }
