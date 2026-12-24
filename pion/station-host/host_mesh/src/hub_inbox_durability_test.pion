@@ -1699,11 +1699,71 @@ test "durable inbox: repeated hub_inbox_ensure and hub_handover_peers_ensure kee
   hid_must(db.has_schema("table", "hub_handover_peers") is Ok(false), "detected dropped hub_handover_peers")
   hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "rebuild hub_handover_peers")
   hid_must(db.has_schema("table", "hub_handover_peers") is Ok(true), "hub_handover_peers restored")
+  hid_must(ext.exec("DROP INDEX hub_inbox_receipts_seq").is_ok(), "drop hub_inbox_receipts_seq")
+  hid_must(db.has_schema("index", "hub_inbox_receipts_seq") is Ok(false), "detected dropped hub_inbox_receipts_seq")
+  hid_must(station_store::hub_inbox_ensure(db).is_ok(), "rebuild hub_inbox_receipts_seq")
+  hid_must(db.has_schema("index", "hub_inbox_receipts_seq") is Ok(true), "hub_inbox_receipts_seq restored")
   let g1 = gens()
   hid_must(station_store::hub_inbox_ensure(db).is_ok(), "post-rebuild hub_inbox_ensure")
   hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "post-rebuild hub_handover_peers_ensure")
   hid_must(gens() == g1, "post-rebuild repeat ensure must not bump shared gens")
   ext.close()
+  db.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: hub_inbox_prune_stale_pending skips BEGIN IMMEDIATE when empty, uses covering index + PK, and prunes all 3 paths" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("prune-index")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+
+  // Empty pending must take zero BEGIN IMMEDIATE write transactions.
+  let begins : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("BEGIN IMMEDIATE") {
+      begins[0] = begins[0] + 1
+    }
+  }))
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "empty prune returns 0")
+  db.set_query_observer(None)
+  hid_must(begins[0] == 0, "empty prune must not begin write tx")
+
+  // Verify EXPLAIN QUERY PLAN on the exact production SQL uses covering index hub_inbox_receipts_seq and PK (zero full scan of receipts).
+  let plan_rows = match db.all(
+    "EXPLAIN QUERY PLAN " + station_store::HUB_INBOX_PRUNE_STALE_PENDING_SQL,
+    [base_codec::json_str("h1"), base_codec::json_str("s1")],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("eqp failed: " + e.message)
+  }
+  let mut has_seq_idx = false
+  let mut has_pk_idx = false
+  for r in plan_rows {
+    let d = match r.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if d.contains("COVERING INDEX hub_inbox_receipts_seq") { has_seq_idx = true }
+    if d.contains("SEARCH r USING PRIMARY KEY (hub_id=? AND station_id=? AND workspace_id=? AND is_named=? AND dedup_id=?)") { has_pk_idx = true }
+    hid_must(!d.contains("SCAN r"), "must not full-scan hub_inbox_receipts: " + d)
+  }
+  hid_must(has_seq_idx && has_pk_idx, "expected both covering seq index and full PK lookup in query plan")
+
+  // Seed cursor=10, receipt by seq=20 (unnamed, w1), receipt by named msg_id='m-30' at seq=15 (w1),
+  // and unnamed receipt with dedup_id='m-unnamed' at seq=18 (w1) — must NOT match pending.msg_id='m-unnamed'.
+  hid_must(db.run("INSERT INTO hub_inbox_cursor(hub_id, station_id, epoch, last_inbox_seq, updated_at) VALUES('h1','s1',1,10,1)", []).is_ok(), "cursor")
+  hid_must(db.run("INSERT INTO hub_inbox_receipts(hub_id, station_id, workspace_id, is_named, dedup_id, seq, outcome, detail, at) VALUES('h1','s1','w1',0,'20',20,'applied','',1),('h1','s1','w1',1,'m-30',15,'applied','',1),('h1','s1','w1',0,'m-unnamed',18,'applied','',1)", []).is_ok(), "receipts")
+  // Pending rows to prune: (w1,5) cursor, (w1,20) seq receipt, (w1,40,'m-30') named receipt.
+  // Pending rows to keep: (w1,50,'live'), (w2,20,'') cross-workspace seq receipt, (w2,41,'m-30') cross-workspace named receipt, (w1,60,'m-unnamed') unnamed receipt collision.
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',5,'','c',1,1),('h1','s1','w1',20,'','s',1,1),('h1','s1','w1',40,'m-30','m',1,1),('h1','s1','w1',50,'live','k',1,1),('h1','s1','w2',20,'','xw-seq',1,1),('h1','s1','w2',41,'m-30','xw-msg',1,1),('h1','s1','w1',60,'m-unnamed','un',1,1)", []).is_ok(), "pending")
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(3), "pruned 3 stale pending rows")
+  match station_store::hub_inbox_load_pending_seqs(db, "h1", "s1") {
+    Ok(seqs) => {
+      hid_must(
+        seqs.length() == 4 && seqs[0] == 20L && seqs[1] == 41L && seqs[2] == 50L && seqs[3] == 60L,
+        "expected kept seqs [20,41,50,60], got len=" + seqs.length().to_string(),
+      )
+    }
+    Err(e) => panic("load pending seqs: " + e.message)
+  }
   db.close()
   hid_cleanup(dir)
 }
