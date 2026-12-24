@@ -29,6 +29,7 @@ struct RigsFixture {
   mut sw_auto : Bool
   mut sw_updating : Bool
   mut sw_checked_at : Double
+  mut dht : Bool
 }
 
 ///|
@@ -56,6 +57,7 @@ fn rigs_fixture_reset() -> Unit {
   fx_rigs.sw_auto = false
   fx_rigs.sw_updating = false
   fx_rigs.sw_checked_at = 1734480000000.0
+  fx_rigs.dht = true
 }
 
 ///|
@@ -140,10 +142,10 @@ fn rigs_fixture_topic(mode : String) -> codec::Json {
         codec::Json::Array([])
       } else {
         codec::Json::Array([obj([("id", str("r-9")), ("station", str("ws1/st2")), ("session", str("s-c2")), ("chat", str("CHAT/2")), ("title", str("跑一遍发布前的测试")), ("by", str("ana@example.com")), ("reason", str("在 Linux 上跑完整的 station 测试")), ("timeoutKind", str("fixed")), ("timeoutSeconds", codec::Json::Number(28800.0, Option::None)), ("at", codec::Json::Number(1.0e9, Option::None)), ("status", str("pending"))])])
-      }), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.15800")), ("latest", str("0.1.16289")), ("newer", codec::Json::True), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", if fx_rigs.sw_auto { codec::Json::True } else { codec::Json::False }), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str(if fx_rigs.sw_updating { "updating" } else { "idle" })), ("checkedAt", codec::Json::Number(fx_rigs.sw_checked_at, Option::None)), ("shownText", str("0.1.15800")), ("tipText", str("")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))]))]))
+      }), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.15800")), ("latest", str("0.1.16289")), ("newer", codec::Json::True), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", if fx_rigs.sw_auto { codec::Json::True } else { codec::Json::False }), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str(if fx_rigs.sw_updating { "updating" } else { "idle" })), ("checkedAt", codec::Json::Number(fx_rigs.sw_checked_at, Option::None)), ("shownText", str("0.1.15800")), ("tipText", str("")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", if fx_rigs.dht { codec::Json::True } else { codec::Json::False }), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]))]))
     }
     let gpu = rigs_fixture_gpu_id(mode)
-    rigs.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.16289")), ("latest", str("0.1.16289")), ("newer", codec::Json::False), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", codec::Json::True), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str("idle")), ("checkedAt", codec::Json::Number(1734480000000.0, Option::None)), ("shownText", str("0.1.16289")), ("tipText", str("已是最新版本")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))]))]))
+    rigs.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.16289")), ("latest", str("0.1.16289")), ("newer", codec::Json::False), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", codec::Json::True), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str("idle")), ("checkedAt", codec::Json::Number(1734480000000.0, Option::None)), ("shownText", str("0.1.16289")), ("tipText", str("已是最新版本")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", codec::Json::False), ("dhtDefault", codec::Json::False), ("dhtEnvOff", codec::Json::False)]))]))
   }
   if mode == "settings-station-tasks-org" {
     rigs.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("ownerEmail", str("")), ("ownerName", str("星火实验室")), ("managed", str("org")), ("poolId", str("p1")), ("poolName", str("渲染池")), ("isolationMode", str("sandboxed")), ("vaultAllow", codec::Json::False), ("mine", codec::Json::False), ("code", str("")), ("vouched", codec::Json::True), ("reached", codec::Json::True), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
@@ -169,6 +171,11 @@ fn rigs_fixture_call(name : String, p : Option[codec::Json]) -> Option[Result[co
     }
     "rig.setAutoUpdate" => {
       fx_rigs.sw_auto = flag(p, "on")
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "rig.setDht" => {
+      fx_rigs.dht = flag(p, "dht")
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True)])))
     }

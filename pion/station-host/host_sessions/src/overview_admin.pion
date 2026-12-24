@@ -384,10 +384,11 @@ fn build_overview_fields(
       ("afreshAfterCompactions", base_codec::json_int(afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")))),
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
-    ("network", base_codec::json_obj([
-      ("canEdit", base_codec::json_bool(manages_station)),
-      ("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" })),
-    ])),
+    ("network", {
+      let nfs = station_network_fields(w, cfg, cloud)
+      nfs.push(("canEdit", base_codec::json_bool(manages_station)))
+      base_codec::json_obj(nfs)
+    }),
     // (the viewer's drive, as GET /drive says it: api/overview.ts `drive`)
     ("drive", host_connects::drive_overview_json(w, data, match viewer {
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")

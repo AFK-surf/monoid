@@ -573,6 +573,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
   StationNetwork: struct([
     ["congestion", "String", { doc: "The saved congestion controller: cubic (default) or experimental bbr." }],
     ["canEdit", opt("bool"), { doc: "The viewer manages the station: may change it (`network.set`)." }],
+    ["dht", opt("bool"), { doc: "Whether Mainline DHT relay discovery is enabled for this station (false when STILLFAIL_NO_DHT=1, else config.network.dht if set, else false when every connected workspace has only this station)." }],
+    ["dhtDefault", opt("bool"), { doc: "The automatic default for DHT based on connected workspace station count (false when every connected workspace has only one station)." }],
+    ["dhtEnvOff", opt("bool"), { doc: "True when STILLFAIL_NO_DHT=1 is set in the station's environment, overriding config.json." }],
   ], { doc: "A station's advanced network settings, read when it starts." }),
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],

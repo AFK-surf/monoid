@@ -139,6 +139,7 @@ let fx : SettingsFixture = SettingsFixture::{
   marks: collections::ordered_map_new(),
   auto: false,
   congestion: "cubic",
+  dht: true,
   afresh: false,
   afresh_above: 1.0,
   afresh_after_compactions: 0,
@@ -837,7 +838,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0 }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0, dht: true }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()

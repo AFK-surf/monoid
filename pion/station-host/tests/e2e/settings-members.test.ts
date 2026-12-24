@@ -85,10 +85,13 @@ test("members' settings and chat marks over the member door: kept where Node kee
 
     // config.json's: owners and admins alone, merged into what is there.
     assert.equal((await ask(member, "PUT", "/network/settings", { congestion: "cubic" })).status, 403);
-    assert.equal((await ask(owner, "PUT", "/network/settings", {})).json.error, "expected congestion");
+    assert.equal((await ask(owner, "PUT", "/network/settings", {})).json.error, "expected congestion or dht");
     assert.equal((await ask(owner, "PUT", "/network/settings", { congestion: "reno" })).json.error, "congestion: expected cubic or bbr");
-    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic" });
+    assert.equal((await ask(owner, "PUT", "/network/settings", { dht: "yes" })).json.error, "dht: expected a boolean");
+    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic", dht: false, dhtDefault: false, dhtEnvOff: false });
     assert.deepEqual(config().network, { other: 1, congestion: "cubic" });
+    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { dht: true })).json, { congestion: "cubic", dht: true, dhtDefault: false, dhtEnvOff: false });
+    assert.deepEqual(config().network, { other: 1, congestion: "cubic", dht: true });
 
     assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
     assert.equal(config().afreshAbove, 2.5);
