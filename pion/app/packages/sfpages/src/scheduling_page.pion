@@ -14,8 +14,8 @@ import "view"
 // closely it agreed while on trial, the latest differences behind a toggle under a head saying which is which), then
 // its routes, each rule a line of its tiers from left to right with where a request of the kind chosen would go now
 // drawn on the rule that took it (`scheduling.explain`, asked as the page opens and as the kind is switched): the tier
-// None kept, the routes drawn are the default the stations place by (`defaultPolicy`, `sched_shown_policy`), its mode
-// still 默认. Where no route shows it (none drawn, none matched, the check failed) it is said in the state. The
+// None kept, or the one kept off, the routes drawn are the default the stations place by (`defaultPolicy`,
+// `sched_shown_policy`), its mode 默认. Where no route shows it (none drawn, none matched, the check failed) it is said in the state. The
 // refresh action (`重新试算`) sits in the flowchart section's header beside the kind switcher, and the matched rule's
 // plain-language scoring factors (`sched_order_words`) sit directly beneath the flowchart. All of it comes from the
 // core's `scheduling.policy` and `scheduling.explain` (client/core-ts/src/scheduling.ts), asked of the workspace's
@@ -124,6 +124,7 @@ fn sched_read(core : settings::Core, ws : String, up : Array[String], again? : B
     s.value.set(Option::None)
     s.error.set("")
     s.reading.set(false)
+    s.turning_off.set(false)
     s.explain_seq.v += 1
     s.explained.set(Option::None)
     s.explain_error.set("")
@@ -141,10 +142,16 @@ fn sched_read(core : settings::Core, ws : String, up : Array[String], again? : B
   (core.call)("scheduling.policy", settings::obj([("stations", codec::Json::Array(collections::arr_map(up, fn(st) { settings::str(st) })))]), fn(res) {
     guard s.seq.v == mine else { return }
     s.reading.set(false)
+    s.turning_off.set(false)
     match res {
       Ok(v) => {
         s.value.set(Some(v))
         s.error.set("")
+        // (a scene of a rule another policy had: the plain one)
+        let scene = s.scene.untracked()
+        if scene != "" && !collections::arr_iter(sched_scenes(sched_shown_policy(Some(v)), s.kind.untracked(), fn(_, x) { x })).any(fn(x) { x.0 == scene }) {
+          s.scene.set("")
+        }
       }
       Err(e) => s.error.set(settings::error_text(e))
     }
@@ -159,8 +166,15 @@ fn sched_of(ws : String) -> Option[codec::Json] {
 }
 
 ///|
-/// The policy's mode as said (`enforce`, `shadow`, `off`), `default` where none is kept (epoch 0), "" where it is not
-/// known (not read, or no station serves it).
+/// Whether the policy kept is turned off and its station says the default that stands now (`defaultPolicy`).
+fn sched_off_by_default(v : Option[codec::Json]) -> Bool {
+  settings::text(settings::field(v, "policy"), "mode") == "off" && settings::field(v, "defaultPolicy") is Some(codec::Json::Object(_))
+}
+
+///|
+/// The policy's mode as said (`enforce`, `shadow`, `off`), `default` where none is kept (epoch 0) or the one kept is off
+/// and the default said (`off` from a station from before that said it), "" where it is not known (not read, or no
+/// station serves it).
 fn sched_mode(v : Option[codec::Json]) -> String {
   if !settings::flag(v, "supported") {
     return ""
@@ -170,17 +184,18 @@ fn sched_mode(v : Option[codec::Json]) -> String {
     return "default"
   }
   match settings::text(policy, "mode") {
+    "off" if sched_off_by_default(v) => "default"
     "enforce" | "shadow" | "off" => settings::text(policy, "mode")
     _ => "default"
   }
 }
 
 ///|
-/// The policy the page draws: the one kept, else the default the stations place by while none is (`defaultPolicy`, what
-/// today's placement comes to as a policy); none where neither is said (a station from before the default was said).
+/// The policy the page draws: the one kept, else the default the stations place by while none is or it is off
+/// (`defaultPolicy`, what today's placement comes to as a policy); none where neither is said (a station from before the default was said).
 fn sched_shown_policy(v : Option[codec::Json]) -> Option[codec::Json] {
   let kept = settings::field(v, "policy")
-  if kept is Some(codec::Json::Object(_)) {
+  if kept is Some(codec::Json::Object(_)) && !sched_off_by_default(v) {
     return kept
   }
   let fallback = settings::field(v, "defaultPolicy")
@@ -206,12 +221,14 @@ fn sched_mode_words(mode : String) -> String {
 }
 
 ///|
-/// A mode's one line on what it does; none kept, the default's routes said to be below where they are drawn (`routes`).
-fn sched_mode_note(mode : String, routes? : Bool) -> String {
+/// A mode's one line on what it does; by the default, its routes said to be below where they are drawn (`routes`), and
+/// that the custom policy is off where one is kept (`off`).
+fn sched_mode_note(mode : String, routes? : Bool, off? : Bool) -> String {
   match mode {
     "enforce" => sf::t("web-pages.stations.scheduling.modeNote.enforce")
     "shadow" => sf::t("web-pages.stations.scheduling.modeNote.shadow")
     "off" => sf::t("web-pages.stations.scheduling.modeNote.off")
+    _ if off.unwrap_or(false) => if routes.unwrap_or(false) { sf::t("web-pages.stations.scheduling.modeNote.offRoutes") } else { sf::t("web-pages.stations.scheduling.modeNote.off") }
     _ => if routes.unwrap_or(false) { sf::t("web-pages.stations.scheduling.modeNote.defaultRoutes") } else { sf::t("web-pages.stations.scheduling.modeNote.default") }
   }
 }
@@ -452,7 +469,7 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
         ["old"]
       } else {
         let out = ["state"]
-        // (turned off, its routes place nothing: none drawn)
+        // (turned off with no default said, by a station from before: its routes place nothing, none drawn)
         if mode() != "off" && !settings::items(policy(), "rules").is_empty() {
           out.push("order")
         }
@@ -603,7 +620,8 @@ fn sched_turn_off(core : settings::Core, here : settings::Here) -> Unit {
   ]), fn(r) {
     // (another workspace shown meanwhile: what came of it said all the same, its page left alone)
     if s.ws.untracked() == here.workspace {
-      s.turning_off.set(false)
+      // (read again whatever read was on its way from before the write; under way till it is read, the page as it was)
+      s.asked.v = ""
       scheduling_refresh(core, here)
     }
     match r {
@@ -644,7 +662,7 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
           sf::words_node(m, fn() { sched_mode_words(mode()) }, fn() { sc_state_mode }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
         }, loc="src/sfpages/scheduling_page.pion@stillfail")
         |> ignore
-        sf::words_node(h, fn() { sched_mode_note(mode(), routes=!settings::items(policy(), "rules").is_empty()) }, fn() { sc_state_note }, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
+        sf::words_node(h, fn() { sched_mode_note(mode(), routes=!settings::items(policy(), "rules").is_empty(), off=sched_off_by_default(read())) }, fn() { sc_state_note }, loc="src/sfpages/scheduling_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
         // (its cap a field of its own: a small capsule after what the mode means)
         h.show(capped, fn(c) {
           c.box(fn(k) {
@@ -659,8 +677,8 @@ fn sched_state_node(b : view::View, core : settings::Core, here : () -> settings
       k.show(fn() { sched.v.error.get() != "" }, fn(f) {
         sf::words_node(f, fn() { sf::t("web-pages.stations.scheduling.refreshFailed", args=[("error", sched.v.error.get())]) }, fn() { su_failed_line }, loc="src/sfpages/scheduling_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/scheduling_page.pion@stillfail")
-      // (while shadowed, or once it judged any: how closely it agreed)
-      k.show(fn() { mode() == "shadow" || evaluated() > 0.0 }, fn(sh) {
+      // (while shadowed, or in force once it judged any: how closely it agreed; turned off, nothing of its trial)
+      k.show(fn() { mode() == "shadow" || (mode() == "enforce" && evaluated() > 0.0) }, fn(sh) {
         sf::style_node(sh, fn() { sc_shadow() }, loc="src/sfpages/scheduling_page.pion@stillfail")
         sh.box(fn(line) {
           sf::style_node(line, fn() { sc_shadow_line() }, loc="src/sfpages/scheduling_page.pion@stillfail")

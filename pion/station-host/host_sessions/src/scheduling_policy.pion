@@ -29,6 +29,10 @@ fn SchedPolicy::policy(self : SchedPolicy) -> base_codec::Json {
   match base_codec::json_parse(self.text) { Ok(j) => j; Err(_) => base_codec::json_null() }
 }
 
+// Whether the default stands for the workspace: none kept, or the one kept turned off (`mode` "off"). What is shown
+// and tried then is the default the stations compile to (scheduling_default.pion), as with none kept.
+fn SchedPolicy::by_default(self : SchedPolicy) -> Bool { self.epoch <= 0L || field(self.policy(),"mode") == "off" }
+
 // `{epoch, policyHash, policy}` (after `before`): what the API answers and `sched.policy` carries.
 fn SchedPolicy::fields(self : SchedPolicy, before : Array[(String,base_codec::Json)] = []) -> Array[(String,base_codec::Json)] {
   let out : Array[(String,base_codec::Json)] = []
