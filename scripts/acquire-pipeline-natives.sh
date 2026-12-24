@@ -294,7 +294,7 @@ for i in "${!missing_specs[@]}"; do
   a="${assets[$i]}"
   [ -f "$out/$a" ] && continue
   case "${spec%%:*}" in
-    shell|shell-tests-win|shell-station|shell-apple|shell-apple-station) prebuilt_specs+=("$spec") ;;
+    shell|shell-tests-win|shell-station|shell-apple|shell-apple-station|mesh|rescue|screen|screen-linux|archive-rs|station-load|iroh-wasm) prebuilt_specs+=("$spec") ;;
     *) pipe_specs+=("$spec"); pipe_assets+=("$a") ;;
   esac
 done
