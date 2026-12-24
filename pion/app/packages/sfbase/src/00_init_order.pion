@@ -7917,6 +7917,9 @@ let words_keys : String =
 "web-pages.stations.move.choose\u{1e}" +
 "web-pages.stations.move.full\u{1e}" +
 "web-pages.stations.move.fullNote\u{1e}" +
+"web-pages.stations.move.fullNoteSize\u{1e}" +
+"web-pages.stations.move.fullSize\u{1e}" +
+"web-pages.stations.move.measuring\u{1e}" +
 "web-pages.stations.move.menu\u{1e}" +
 "web-pages.stations.move.module.accounts\u{1e}" +
 "web-pages.stations.move.module.chats\u{1e}" +
@@ -7943,6 +7946,7 @@ let words_keys : String =
 "web-pages.stations.move.stop\u{1e}" +
 "web-pages.stations.move.stopping\u{1e}" +
 "web-pages.stations.move.switching\u{1e}" +
+"web-pages.stations.move.thisSize\u{1e}" +
 "web-pages.stations.move.title\u{1e}" +
 "web-pages.stations.move.to\u{1e}" +
 "web-pages.stations.netNone\u{1e}" +
@@ -13463,6 +13467,9 @@ let en_packed : String =
 "Choose a station\u{1e}" +
 "Full move (with files and jobs)\u{1e}" +
 "Takes files, execution history and background jobs too; slower\u{1e}" +
+"{size} in all, with files, execution history and background jobs; slower\u{1e}" +
+"Full move (with files and jobs, {size})\u{1e}" +
+"Working out the size…\u{1e}" +
 "Move to another station\u{1e}" +
 "Accounts\u{1e}" +
 "Chats\u{1e}" +
@@ -13489,6 +13496,7 @@ let en_packed : String =
 "Stop\u{1e}" +
 "Stopping…\u{1e}" +
 "Final switch in progress. Pausing is unavailable.\u{1e}" +
+"This move: {size}\u{1e}" +
 "Move\u{1e}" +
 "To\u{1e}" +
 "Not connected\u{1e}" +
@@ -18997,6 +19005,9 @@ let ja_packed : String =
 "station を選択\u{1e}" +
 "完全移行（ファイルとジョブも）\u{1e}" +
 "ファイル、実行履歴、バックグラウンドジョブも移します。時間がかかります\u{1e}" +
+"合計 {size}。ファイル、実行履歴、バックグラウンドジョブも移すため時間がかかります\u{1e}" +
+"完全移行（ファイルとジョブも、{size}）\u{1e}" +
+"サイズを計算中…\u{1e}" +
 "別の station へ移行\u{1e}" +
 "アカウント\u{1e}" +
 "チャット\u{1e}" +
@@ -19023,6 +19034,7 @@ let ja_packed : String =
 "停止\u{1e}" +
 "停止中…\u{1e}" +
 "最終切り替え中は一時停止できません\u{1e}" +
+"今回の移行：{size}\u{1e}" +
 "移行\u{1e}" +
 "移行先\u{1e}" +
 "未接続\u{1e}" +
@@ -24531,6 +24543,9 @@ let ko_packed : String =
 "station 선택\u{1e}" +
 "전체 이전(파일과 작업 포함)\u{1e}" +
 "파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"총 {size}. 파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"전체 이전(파일과 작업 포함, {size})\u{1e}" +
+"크기를 계산하는 중…\u{1e}" +
 "다른 station으로 이전\u{1e}" +
 "계정\u{1e}" +
 "대화\u{1e}" +
@@ -24557,6 +24572,7 @@ let ko_packed : String =
 "중지\u{1e}" +
 "중지하는 중…\u{1e}" +
 "최종 전환 중에는 일시 정지할 수 없습니다\u{1e}" +
+"이번 이전: {size}\u{1e}" +
 "이전\u{1e}" +
 "이전 대상\u{1e}" +
 "연결 안 됨\u{1e}" +
@@ -30065,6 +30081,9 @@ let zh_packed : String =
 "选择 station\u{1e}" +
 "全量迁移（含文件和后台任务）\u{1e}" +
 "连文件、执行历史和后台任务一起迁，比较慢\u{1e}" +
+"共 {size}，含文件、执行历史和后台任务，较慢\u{1e}" +
+"全量迁移（含文件和后台任务，{size}）\u{1e}" +
+"正在计算大小…\u{1e}" +
 "迁移到另一台 station\u{1e}" +
 "账号\u{1e}" +
 "聊天\u{1e}" +
@@ -30091,6 +30110,7 @@ let zh_packed : String =
 "停止\u{1e}" +
 "正在停止…\u{1e}" +
 "最终切换中，无法暂停\u{1e}" +
+"这次迁移：{size}\u{1e}" +
 "迁移\u{1e}" +
 "迁到\u{1e}" +
 "未连接\u{1e}" +
@@ -35599,6 +35619,9 @@ let zh_tw_packed : String =
 "選擇 station\u{1e}" +
 "全量遷移（含檔案和背景任務）\u{1e}" +
 "連檔案、執行歷史和背景任務一起遷，比較慢\u{1e}" +
+"共 {size}，含檔案、執行歷史和背景任務，較慢\u{1e}" +
+"全量遷移（含檔案和背景任務，{size}）\u{1e}" +
+"正在計算大小…\u{1e}" +
 "遷移到另一台 station\u{1e}" +
 "帳號\u{1e}" +
 "聊天\u{1e}" +
@@ -35625,6 +35648,7 @@ let zh_tw_packed : String =
 "停止\u{1e}" +
 "正在停止…\u{1e}" +
 "最終切換中，無法暫停\u{1e}" +
+"這次遷移：{size}\u{1e}" +
 "遷移\u{1e}" +
 "遷到\u{1e}" +
 "未連線\u{1e}" +

@@ -168,6 +168,24 @@ fn handoff_ws_is_inactive(ws_raw : String) -> Bool {
   ws_raw.starts_with("handed:") || ws_raw.starts_with("coming:") || ws_raw.starts_with("retired:")
 }
 
+/// The thread a native chat's rows go with: its own, else the first one it is in.
+fn handoff_native_thread(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], String] {
+  match db.first(
+    "SELECT t.* FROM threads t WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => Ok(Some(r))
+    Ok(None) => match db.first(
+      "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') ORDER BY (t.home=?1) DESC, t.id ASC LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(r) => Ok(r)
+      Err(e) => Err(e.message)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
 /// Checks Phase 2 eligibility for a single-session native client chat (`surface IN ('chat','stillfail','ember')`).
 fn handoff_check_native_chat_eligibility(
   db : sql_db::Db,
@@ -203,20 +221,9 @@ fn handoff_check_native_chat_eligibility(
     Err(e) => return Err(e.message)
     Ok(None) => ()
   }
-  let thread_row = match db.first(
-    "SELECT t.* FROM threads t WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => match db.first(
-      "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') ORDER BY (t.home=?1) DESC, t.id ASC LIMIT 1",
-      [base_codec::json_str(key)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err("session has no native home thread")
-      Err(e) => return Err(e.message)
-    }
-    Err(e) => return Err(e.message)
+  let thread_row = match handoff_native_thread(db, key)? {
+    Some(r) => r
+    None => return Err("session has no native home thread")
   }
   if host_upkeep::handover_together(db, key).length() != 1 {
     return Err("multi-session or linked native chat cannot use zero-file handoff")

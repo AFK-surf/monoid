@@ -142,6 +142,9 @@ const SAID = [
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],
+  ["pion/station-host/host_sessions/src/member_move.pion", read("pion/station-host/host_sessions/src/member_move.pion"), [
+    '("GET","/move/size") => self.moves.size_later(ws,self.query,done)',
+  ]],
   ["pion/station-host/host_sessions/src/move_member.pion", read("pion/station-host/host_sessions/src/move_member.pion"), [
     'method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch")',
   ]],

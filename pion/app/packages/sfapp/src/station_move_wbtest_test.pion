@@ -579,12 +579,15 @@ test "a chat moved whole only where 全量迁移 is ticked first: the stations s
       move_pick(t, "迁移到另一台 station")
     }
     move_audit(t, "light list")
-    let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sf::t("web-pages.stations.move.full") }
+    let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sfbase::fill("web-pages.stations.move.fullSize", [("size", "3.4 GB")]) }
+    // (what goes said first, and under the tick what all of it would take)
+    if !(t.find("1.8 MB") is Some(_)) || !(t.find("3.4 GB") is Some(_)) { panic("its sizes: " + move_all_words(t)) }
     let times = if light { 2 } else { 1 }
-    for _ in 0..<times {
+    for i in 0..<times {
       move_press(t, tick)
       t.run_for(ui::move_most_ms)
       move_audit(t, "ticked")
+      if (t.find("1.8 MB") is Some(_)) != (i == 1) { panic("what goes, as it is ticked: " + move_all_words(t)) }
       if !move_said(t, tick) || !move_said(t, "Cedar") { panic("the list closed as it was ticked: " + move_all_words(t)) }
     }
     if move_calls(calls, "move.start").length() != 0 { panic("ticking a full move starts nothing by itself") }
@@ -594,6 +597,25 @@ test "a chat moved whole only where 全量迁移 is ticked first: the stations s
     let p = Some(asked[0])
     if (settings::text(p, "to"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("st3", "s-c1", if light { "without" } else { "with" }, !light) { panic("full: " + asked[0].stringify()) }
   }
+}
+
+///|
+test "what moving a chat takes: said to be measured while it is, then as it comes with the list open; a station that does not say, nothing" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
+  settings::fixture_move_size("measuring")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.stations.move.menu"))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.stations.move.measuring")) is Option::None || t.find(sf::t("web-pages.stations.move.fullNote")) is Option::None { panic("measuring: " + move_all_words(t)) }
+  settings::fixture_move_size("")
+  t.run_for(ui::move_most_ms)
+  if t.find("1.8 MB") is Option::None || t.find("3.4 GB") is Option::None { panic("come while open: " + move_all_words(t)) }
+  settings::fixture_move_size("none")
+  t.run_for(ui::move_most_ms)
+  if t.find("MB") is Some(_) || t.find(sf::t("web-pages.stations.move.measuring")) is Some(_) || !move_said(t, "Cedar") { panic("none said: " + move_all_words(t)) }
+  settings::fixture_move_size("")
 }
 
 ///|

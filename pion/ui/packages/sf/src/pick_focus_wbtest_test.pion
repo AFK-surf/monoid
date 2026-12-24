@@ -335,7 +335,7 @@ test "a pick's tick: pressed, it is ticked with the pick open still, on a sheet 
       presented_nodes(root, loc="src/controls/pick_focus_wbtest.pion@ui")
     }, w=w, h=700.0, platform=if w < 500.0 { 2 } else { 0 }, loc="src/controls/pick_focus_wbtest.pion@ui")
     t.draw()
-    pick("迁到", [choice("a", "甲"), choice("b", "乙")], "", fn(k) { picked.v.push(k) }, from=at_point(200.0, 200.0), search=false, tick=pick_tick("一起带走", fn() { on.get() }, fn(v) { on.set(v) }, note="比较慢"))
+    pick("迁到", [choice("a", "甲"), choice("b", "乙")], "", fn(k) { picked.v.push(k) }, from=at_point(200.0, 200.0), search=false, tick=pick_tick("一起带走", fn() { on.get() }, fn(v) { on.set(v) }, note=fn() { if on.get() { "比较慢，共 9 GB" } else { "比较慢" } }, sum=fn() { if on.get() { "共 9 GB" } else { "" } }))
     t.run_for(ui::move_most_ms)
     for want in [true, false, true] {
       let (x, y) = collections::opt_unwrap(t.find("一起带走"))
@@ -343,6 +343,7 @@ test "a pick's tick: pressed, it is ticked with the pick open still, on a sheet 
       t.run_for(ui::move_most_ms)
       if on.untracked() != want { panic("ticked \{on.untracked()}, wants \{want}") }
       if t.find("乙") is Option::None || t.find("比较慢") is Option::None { panic("the pick closed as it was ticked") }
+      if (t.find("共 9 GB") is Some(_)) != want { panic("what it comes to, as it is ticked") }
     }
     if !picked.v.is_empty() { panic("a tick picks nothing") }
     let (x, y) = collections::opt_unwrap(t.find("乙"))

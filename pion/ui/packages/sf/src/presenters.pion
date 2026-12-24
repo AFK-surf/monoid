@@ -101,18 +101,20 @@ pub struct Choice {
 }
 
 ///|
-/// How what is picked is taken (pick's `tick`): what it is called, what it does under it (`note`, "" none), whether it is
-/// ticked now, and told what it is to be as it is pressed.
+/// How what is picked is taken (pick's `tick`): what it is called, what it does under it (`note`, as it is now), whether it
+/// is ticked now, and told what it is to be as it is pressed; and what taking it comes to as it is ticked now (`sum`, ""
+/// none), said over the choices.
 pub struct PickTick {
   pub label : String
-  pub note : String
+  pub note : () -> String
+  pub sum : Option[() -> String]
   pub on : () -> Bool
   pub turn : (Bool) -> Unit
 }
 
 ///|
-pub fn pick_tick(label : String, on : () -> Bool, turn : (Bool) -> Unit, note~ : String = "") -> PickTick {
-  PickTick::{ label, note, on, turn }
+pub fn pick_tick(label : String, on : () -> Bool, turn : (Bool) -> Unit, note~ : () -> String, sum? : () -> String) -> PickTick {
+  PickTick::{ label, note, sum, on, turn }
 }
 
 ///|
@@ -282,9 +284,9 @@ struct MenuConfirm {
 }
 
 ///|
-/// What a menu level holds: either menu items (with per-row extras) or an inline confirmation view.
+/// What a menu level holds: either menu items, read as they are now (with per-row extras), or an inline confirmation view.
 enum MenuLevelKind {
-  MenuItems(Array[Option[MenuItem]], (Int) -> MenuExtra)
+  MenuItems(() -> Array[Option[MenuItem]], (Int) -> MenuExtra)
   MenuConfirmLevel(MenuConfirm)
 }
 
@@ -649,6 +651,7 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     }
     _ => ()
   }
+  // (a pick pushed so has its title in the level's head: the row over its choices says what its tick comes to alone)
   // (a menu or short pick opened by choosing an item in an AsPopover menu pushes into the same menu container; a
   // confirm does so only outside Comma wide pointer cascading mode and only when it carries no `body` or `disabled`,
   // otherwise it closes the menu and opens as a centered modal AsDialog so it never renders as a side panel with `< Back`
@@ -662,11 +665,11 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
   let chosen_menu = collections::arr_iter(presented_now.v).filter(fn(q) { q.closed_now && q.chosen && q.taken_by == 0 }).last()
   match (chosen_menu, shows) {
     (Some(old), Shows::Menu(items, title, _, _)) if menu_can_push_popover(old) => {
-      menu_push(old, items, title, gone)
+      menu_push(old, fn() { items }, title, gone)
       return
     }
     (Some(old), Pick(title, choices, chosen, choose, _, _, search, tick)) if pick_menu_of(choices.length(), search) && menu_can_push_popover(old) => {
-      menu_push(old, pick_menu_items(choices, chosen, choose, tick=tick), title, gone, extras=pick_menu_extras(choices, tick=tick))
+      menu_push(old, fn() { pick_menu_items(choices, chosen, choose, "", tick=tick) }, title, gone, extras=pick_menu_extras(choices, tick=tick))
       return
     }
     (Some(old), Confirm(title, words, warning, action, danger, run, facts, body, disabled)) if menu_can_push_popover(old) && !menu_cascades_now() && body is Option::None && disabled is Option::None => {
@@ -1562,7 +1565,7 @@ fn panel_pop(p : Presented) -> Bool {
 ///|
 /// Pushes a submenu level onto an `AsPopover` menu `p` in place (same glass container, horizontal slide),
 /// reopening `p` from the `closed_now` state set by choosing the parent item.
-fn menu_push(p : Presented, items : Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
+fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
   let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
 
   presented_last.v = p.serial
@@ -1572,27 +1575,30 @@ fn menu_push(p : Presented, items : Array[Option[MenuItem]], title : String, gon
   p.chosen = false
   p.confirm_said = false
   p.steps_made += 1
-  // (its lines cleaned here as menu_clean_items does, each row kept with where it was given: what `extras` says of the
+  // (its lines cleaned as menu_clean_items does, each row kept with where it was given: what `extras` says of the
   // k-th given is said of the row it came to)
-  let kept : Array[Option[MenuItem]] = []
-  let given_at : Array[Int] = []
-  let mut rule = false
-  for j, x in items {
-    match x {
-      Option::None => rule = kept.length() > 0
-      Some(_) => {
-        if rule {
-          kept.push(Option::None)
-          given_at.push(-1)
-          rule = false
+  let cleaned = fn() -> (Array[Option[MenuItem]], Array[Int]) {
+    let kept : Array[Option[MenuItem]] = []
+    let given_at : Array[Int] = []
+    let mut rule = false
+    for j, x in items() {
+      match x {
+        Option::None => rule = kept.length() > 0
+        Some(_) => {
+          if rule {
+            kept.push(Option::None)
+            given_at.push(-1)
+            rule = false
+          }
+          kept.push(x)
+          given_at.push(j)
         }
-        kept.push(x)
-        given_at.push(j)
       }
     }
+    (kept, given_at)
   }
   let kept_extras = fn(i : Int) {
-    match collections::arr_get(given_at, i) {
+    match collections::arr_get(cleaned().1, i) {
       Some(j) if j >= 0 => extras(j)
       _ => menu_no_extra
     }
@@ -1602,7 +1608,7 @@ fn menu_push(p : Presented, items : Array[Option[MenuItem]], title : String, gon
       Some(f) => f()
       Option::None => ()
     }
-    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for e in src { out.push(e) }; out.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(kept, kept_extras), gone: gone }); out }))
+    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for e in src { out.push(e) }; out.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(fn() { cleaned().0 }, kept_extras), gone: gone }); out }))
     presented_told()
   })
 }

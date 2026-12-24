@@ -426,6 +426,12 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       // sheet_capped_room's)
       all.grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui").margin(.Is((0.0, 0.0, 0.0, -sheet_panel_foot)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
     }
+    if tick is Some(k) && k.sum is Some(sum) {
+      all.show(at_once=true, fn() { sum() != "" }, fn(e) {
+        style_node(e, fn() { panel_words_in_node(col) }, loc="src/controls/sheet_shows_node.pion@ui")
+        words_node(e, sum, fn() { sheet_lead }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+      }, loc="src/controls/sheet_shows_node.pion@ui")
+    }
     if search {
       // (its search, as far in as its rows: sheet_search_at's, entered from its words: Enter picks the first found)
       all.box(fn(s) {
@@ -476,7 +482,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       Some(k) => {
         all.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         all.box(fn(cell) {
-          sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note=k.note, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
+          sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note_by=k.note, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
       }
@@ -518,8 +524,9 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 /// column, flush with the sheet's sides (panel_row_in_node): its ground takes its shape from the sheet's, square (the
 /// corner rule's "one across its container").
 
-fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
-  let note = match note { Some(v) => v, None => "" }
+fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, note_by? : () -> String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
+  let noted = note_by is Some(_) || note.unwrap_or("") != ""
+  let note = match (note_by, note) { (Some(f), _) => f, (_, Some(v)) => fn() { v }, _ => fn() { "" } }
   let value = match value { Some(v) => v, None => "" }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let danger = match danger { Some(v) => v, None => fn() { false } }
@@ -540,12 +547,12 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
   }
   let leads = fn() { choice_mark() is Some(_) || mark is Some(_) || icon() != "" }
   // (read out by all its words, its value and what it is with them, as a long pick's row is: pick_row_node)
-  let said = fn() { collections::arr_filter([label(), value, note], fn(s) { s != "" }).join(" ") }
+  let said = fn() { collections::arr_filter([label(), value, note()], fn(s) { s != "" }).join(" ") }
   headless::choice(made_for=loc, parent, .Button, said, on, fn(_) { press() }, disabled=disabled, fn(r, ch) {
     style_node(r, fn() { sheet_row_across().then(panel_row_in_node(r)) }, loc="src/controls/sheet_shows_node.pion@ui")
     r
     .min_height(.By(fn() { Some(th().items.least) }), loc="src/controls/sheet_shows_node.pion@ui")
-    .lines_up(.Is(Some(if note == "" { .Middle } else { view::Along::Start })), loc="src/controls/sheet_shows_node.pion@ui")
+    .lines_up(.Is(Some(if !noted { .Middle } else { view::Along::Start })), loc="src/controls/sheet_shows_node.pion@ui")
     |> ignore
     r.focus_ring_theme(loc="src/controls/sheet_shows_node.pion@ui") |> ignore
     hover_ground_node(r, on=fn() { !disabled() })
@@ -602,7 +609,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
         icon_node(k, "chevron-right", panel_end_icon, .By(fn() { th().p.subtle }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
       }, loc="src/controls/sheet_shows_node.pion@ui")
     }
-    if note == "" {
+    if !noted {
       r.show(leads, at_once=true, lead, loc="src/controls/sheet_shows_node.pion@ui")
       first(r)
     } else {
@@ -619,7 +626,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
         // (in past what leads it and the gap after it: lead_in)
         lines.box(fn(under) {
           under.padding(.By(fn() { (if leads() { th().items.mark + sheet_row_gap } else { 0.0 }, 0.0, 0.0, 0.0) }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
-          words_node(under, fn() { note }, fn() { sheet_row_note }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+          words_node(under, note, fn() { sheet_row_note }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
       }, loc="src/controls/sheet_shows_node.pion@ui")
