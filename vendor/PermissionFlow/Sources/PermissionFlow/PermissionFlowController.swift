@@ -67,8 +67,11 @@ public final class PermissionFlowController: ObservableObject {
     /// it with the +. Asked on macOS 27.3 and later for Screen Recording, while its steps are shown.
     public var requestAccess: ((PermissionFlowPane) -> Void)?
     /// stillfail: macOS's message is an ordinary window: put up before System Settings has come forward, it stays behind it.
+    /// Counted from when the panel is first shown, so the steps that say what to answer are up before it.
     static let requestDelay: TimeInterval = 1.5
     private var cancelRequest: (() -> Void)?
+    /// The panel was not shown yet since its pane was asked for.
+    private var requestAwaitsPanel = false
 
     private let configuration: PermissionFlowConfiguration
     private let tracker = SettingsWindowTracker()
@@ -163,7 +166,8 @@ public final class PermissionFlowController: ObservableObject {
     /// anchor with a loading state instead of waiting invisibly.
     public func showPanel() {
         isFlowActive = true
-        armRequest()
+        letRequestGo()
+        requestAwaitsPanel = true
 
         if let settingsFrame = tracker.currentFrame {
             presentPanel(for: settingsFrame)
@@ -188,8 +192,7 @@ public final class PermissionFlowController: ObservableObject {
     public func closePanel(returnToPreviousApp: Bool = false) {
         isFlowActive = false
         cancelTrackingFallback()
-        cancelRequest?()
-        cancelRequest = nil
+        letRequestGo()
         tracker.stopTracking()
         isAwaitingSettingsWindow = false
         panel?.close()
@@ -326,7 +329,8 @@ public final class PermissionFlowController: ObservableObject {
         return created
     }
 
-    private func presentPanel(for settingsFrame: CGRect) {
+    /// stillfail: internal so that tests can say where System Settings is.
+    func presentPanel(for settingsFrame: CGRect) {
         cancelTrackingFallback()
         let panel = ensurePanel()
 
@@ -341,12 +345,20 @@ public final class PermissionFlowController: ObservableObject {
         } else {
             panel.snap(to: settingsFrame)
         }
+        armRequest()
     }
 
     /// stillfail: one request at a time, let go with the panel or as another pane is asked for.
-    private func armRequest() {
+    private func letRequestGo() {
         cancelRequest?()
         cancelRequest = nil
+        requestAwaitsPanel = false
+    }
+
+    /// stillfail: the panel is shown: the request's wait begins, once for each time its pane is asked for.
+    private func armRequest() {
+        guard requestAwaitsPanel else { return }
+        requestAwaitsPanel = false
         guard let pane = currentPane, pane == .screenRecording, pickerGuide != nil, requestAccess != nil else { return }
         cancelRequest = scheduleFallback(Self.requestDelay) { [weak self] in
             guard let self, self.isFlowActive, self.currentPane == pane else { return }
@@ -358,9 +370,10 @@ public final class PermissionFlowController: ObservableObject {
     private func armTrackingFallback() {
         cancelTrackingFallback()
         cancelFallback = scheduleFallback(Self.trackingFallbackDelay) { [weak self] in
-            guard let self, self.isFlowActive, !self.isPanelVisible else { return }
+            guard let self, self.isFlowActive else { return }
             self.cancelFallback = nil
-            self.presentFallback(self)
+            if !self.isPanelVisible { self.presentFallback(self) }
+            self.armRequest()
         }
     }
 

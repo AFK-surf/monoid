@@ -31,18 +31,19 @@ the same.
     keys). A host without a word for 27's Accessibility pages has its word for Accessibility there.
   - Left out: PermissionFlowButton (unused, its words a bundle's), the Calendars and Reminders status providers and the
     extended-status products (they would link EventKit and others into the helper).
-  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back to screen bottom
-    after 1.5 s if tracking stalls, never centered over System Settings) and moves beside or above System Settings when
-    space below is too short, so it never covers the System Settings permission list. Upstream's waiting panel shows
-    only when it is started from a source frame (PermissionFlowController.swift, FloatingDropPanel.swift,
-    PermissionFlowPanelView.swift).
+  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back, if tracking
+    stalls for 1.5 s, to the bottom of the screen, or for the 27.3 steps to its top right corner, never centered over
+    System Settings) and moves beside or above System Settings when space below is too short, so it never covers the
+    System Settings permission list. Upstream's waiting panel shows only when it is started from a source frame
+    (PermissionFlowController.swift, FloatingDropPanel.swift, PermissionFlowPanelView.swift).
   - The 27.3 guide is numbered steps under a title (one step a line of its text), with a hint for an app not in the list;
     the app's card stays, as the file chooser + opens takes it dropped (PermissionFlowPane.swift,
     PermissionFlowPanelView.swift). Its panel is beside System Settings, level with its top, or on a narrow screen over
     its sidebar above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
-  - The host may ask macOS for the screen once its 27.3 steps have been up a moment (`requestAccess`): macOS then lists
-    the app with a switch. Let go as the panel closes or goes on to another pane. `saysSteps` tells the host they are up,
-    `isGuiding` that the panel is, which the person may have closed (PermissionFlowController.swift).
+  - The host may ask macOS for the screen 1.5 s after its 27.3 steps are first shown (`requestAccess`), wherever they
+    are shown: macOS then lists the app with a switch. Let go as the panel closes or goes on to another pane.
+    `saysSteps` tells the host they are up, `isGuiding` that the panel is, which the person may have closed
+    (PermissionFlowController.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,

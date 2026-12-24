@@ -225,56 +225,102 @@ func theStepsNeverCoverWhatIsPressedInSystemSettings(_ pane: PermissionFlowPane)
   }
 }
 
+/// The waits a flow began, each let go of on its own and made due by the test.
+@MainActor
+private final class Waits {
+  private(set) var begun: [(delay: TimeInterval, due: @MainActor () -> Void)] = []
+  private(set) var letGo: Set<Int> = []
+
+  func begin(_ delay: TimeInterval, _ due: @escaping @MainActor () -> Void) -> () -> Void {
+    let at = begun.count
+    begun.append((delay, due))
+    return { [unowned self] in letGo.insert(at) }
+  }
+}
+
 @MainActor
 @Test
 func macOSIsAskedForTheScreenOnlyWhileItsStepsAreShown() {
-  var due: (@MainActor () -> Void)?
-  var asked: [PermissionFlowPane] = []
-  func controller(_ version: OperatingSystemVersion) -> PermissionFlowController {
+  var happened: [String] = []
+  func controller(_ version: OperatingSystemVersion, _ waits: Waits) -> PermissionFlowController {
     let controller = PermissionFlowController(
-      operatingSystemVersion: version,
-      scheduleFallback: { delay, action in
-        // Of the two it waits for, the request comes first (the other is the panel's own fallback place).
-        if due == nil, delay == PermissionFlowController.requestDelay { due = action }
-        return { due = nil }
-      },
-      presentFallback: { _ in }
-    )
-    controller.requestAccess = { asked.append($0) }
+      operatingSystemVersion: version, scheduleFallback: waits.begin, presentFallback: { _ in happened.append("shown") })
+    controller.requestAccess = { happened.append("asked \($0)") }
+    controller.currentPane = .screenRecording
     return controller
   }
 
-  let flow = controller(macOS(27, 3))
-  flow.currentPane = .screenRecording
+  // System Settings is not found: until the panel is put up without it, its own wait is the only one.
+  let waits = Waits()
+  let flow = controller(macOS(27, 3), waits)
   flow.showPanel()
-  due?()
-  #expect(asked == [.screenRecording])
+  #expect(waits.begun.map(\.delay) == [PermissionFlowController.trackingFallbackDelay])
+  waits.begun[0].due()
+  #expect(happened == ["shown"])
+  #expect(waits.begun.map(\.delay) == [PermissionFlowController.trackingFallbackDelay, PermissionFlowController.requestDelay])
+  waits.begun[1].due()
+  #expect(happened == ["shown", "asked \(PermissionFlowPane.screenRecording)"])
 
-  // Closed before it was due: let go, and refused even where it comes all the same.
-  due = nil
+  // Closed before it was due: the request is let go of, and refused even where it comes all the same.
+  happened = []
   flow.showPanel()
-  let late = due
-  #expect(late != nil)
+  waits.begun[2].due()
+  #expect(waits.begun.count == 4 && !waits.letGo.contains(3))
   flow.closePanel()
-  #expect(due == nil)
-  late?()
+  #expect(waits.letGo.contains(3))
+  waits.begun[3].due()
+  #expect(happened == ["shown"])
   #expect(flow.isGuiding == false)
-  // On to another step before it was due.
-  flow.currentPane = .screenRecording
+
+  // Closed before the panel was up: its wait is let go of, and no request's begins.
   flow.showPanel()
-  let earlier = due
-  flow.currentPane = .accessibility
-  earlier?()
   flow.closePanel()
-  #expect(asked == [.screenRecording])
+  #expect(waits.letGo.contains(4))
+  waits.begun[4].due()
+  #expect(waits.begun.count == 5)
+
+  // On to another step before it was due.
+  happened = []
+  flow.showPanel()
+  waits.begun[5].due()
+  flow.currentPane = .accessibility
+  waits.begun[6].due()
+  #expect(happened == ["shown"])
+  // (that step's own showing lets go of it too, and asks for nothing)
+  flow.showPanel()
+  #expect(waits.letGo.contains(6))
+  waits.begun[7].due()
+  #expect(waits.begun.count == 8)
+  flow.closePanel()
 
   // Up to 27.2 the app is dragged into the list: nothing is asked of macOS.
-  let dragged = controller(macOS(27, 2))
-  dragged.currentPane = .screenRecording
+  let earlier = Waits()
+  let dragged = controller(macOS(27, 2), earlier)
   dragged.showPanel()
-  due?()
+  earlier.begun[0].due()
+  #expect(earlier.begun.count == 1)
   dragged.closePanel()
-  #expect(asked == [.screenRecording])
+}
+
+@MainActor
+@Test
+func theRequestWaitsFromTheFirstTimeThePanelIsBesideSystemSettings() {
+  let waits = Waits()
+  var asked = 0
+  let flow = PermissionFlowController(operatingSystemVersion: macOS(27, 3), scheduleFallback: waits.begin, presentFallback: { _ in })
+  flow.requestAccess = { _ in asked += 1 }
+  flow.currentPane = .screenRecording
+  flow.showPanel()
+  defer { flow.closePanel() }
+  let settings = CGRect(x: 100, y: 200, width: 715, height: 520)
+  flow.presentPanel(for: settings)
+  // Its own wait is over with that; the window moved about begins no other.
+  #expect(waits.letGo == [0])
+  flow.presentPanel(for: settings.offsetBy(dx: 40, dy: 0))
+  #expect(waits.begun.map(\.delay) == [PermissionFlowController.trackingFallbackDelay, PermissionFlowController.requestDelay])
+  waits.begun[1].due()
+  flow.presentPanel(for: settings)
+  #expect(waits.begun.count == 2 && asked == 1)
 }
 
 /// A window's model whose looks at the grants are answered by the test, and whose beat before closing is over at once.
@@ -434,4 +480,29 @@ func thePathIsCopiedAsAChooserTakesIt() {
   let app = URL(fileURLWithPath: "/tmp/data dir/still.fail Helper.app")
   #expect(AppPathCopyView.copyPath(app, to: pasteboard))
   #expect(pasteboard.string(forType: .string) == "/tmp/data dir/still.fail Helper.app")
+}
+
+@MainActor
+@Test
+func aWindowOpenedAnewShowsNoStepOfTheGuideAsDone() {
+  // The flow is kept from one window to the next.
+  let guide = flow(.screenRecording, on: macOS(27, 2))
+  let looks = Looks([.screenRecording, .accessibility])
+  Permissions.guide(guide, by: looks.model)
+  let granted = { guide.guidanceSteps.map(\.granted) }
+  #expect(granted() == [false, false])
+  looks.model.refresh()
+  looks.answer(["capture": true, "control": false])
+  #expect(granted() == [true, false])
+  looks.model.stopPolling()
+  // Taken back while no window was up, and asked again: the first look changes no row.
+  looks.model.reset()
+  looks.model.asked = [.screenRecording, .accessibility]
+  #expect(granted() == [false, false])
+  looks.model.refresh()
+  looks.answer(["capture": false, "control": false])
+  #expect(granted() == [false, false])
+  // Another grant asked while the window is up has its step at once.
+  looks.model.asked = [.accessibility]
+  #expect(guide.guidanceSteps.map(\.pane) == [.accessibility])
 }

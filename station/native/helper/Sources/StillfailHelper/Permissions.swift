@@ -64,8 +64,8 @@ final class Permissions {
     if let panel = words["panel"] as? [String: String] { PermissionFlowLocalizer.words = panel }
     let flow = self.flow ?? PermissionFlow.makeController(configuration: .init(promptForAccessibilityTrust: false))
     self.flow = flow
-    model.onRowsChanged = { [weak daemon] rows in
-      flow.guidanceSteps = rows.compactMap { row in row.grant.pane.map { (pane: $0, granted: row.granted) } }
+    Self.guide(flow, by: model)
+    model.onRowsChanged = { [weak daemon] _ in
       // The station hears of it (the drive's folders readable now).
       daemon?.notify(["event": "grants"])
     }
@@ -107,6 +107,13 @@ final class Permissions {
     NSApp.activate(ignoringOtherApps: true)
     controller.showWindow(nil)
     model.startPolling()
+  }
+
+  /// The guide's steps are the rows the window shows, a window opened anew too: the flow outlives the window.
+  static func guide(_ flow: PermissionFlowController, by model: PermissionsModel) {
+    model.onRowsShown = { rows in
+      flow.guidanceSteps = rows.compactMap { row in row.grant.pane.map { (pane: $0, granted: row.granted) } }
+    }
   }
 
   /// Whether System Settings waits for an answer (its dialogs are windows of their own over its one window).
@@ -168,7 +175,9 @@ final class PermissionsModel: ObservableObject {
     var id: String { grant.rawValue }
   }
 
-  @Published var rows: [Row] = []
+  @Published var rows: [Row] = [] {
+    didSet { onRowsShown?(rows) }
+  }
   @Published var words: [String: String] = [:]
   /// The grants it shows, in order.
   var asked: [Grant] = [] {
@@ -179,6 +188,11 @@ final class PermissionsModel: ObservableObject {
   /// A folder's grant refused before: its Allow opens System Settings.
   @Published var denied: Set<Grant> = []
   var onAuthorize: (@MainActor (Grant) -> Void)?
+  /// The rows as they are now and each time they are set.
+  var onRowsShown: (([Row]) -> Void)? {
+    didSet { onRowsShown?(rows) }
+  }
+  /// A look found a grant given or taken back.
   var onRowsChanged: (([Row]) -> Void)?
   var onAllGranted: (() -> Void)?
   /// The steps of the grant just had are still being followed: macOS says the app must quit to use the screen, and the
