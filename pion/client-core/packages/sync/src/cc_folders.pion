@@ -52,6 +52,94 @@ fn ClientCore::folder_doc(self : ClientCore,ws : String) -> b::Json {
   doc
 }
 
+/// A chat's key in an order, `<workspace>/<station>/<session>`, as its station's address and its session; `None` for
+/// what names no chat (`folder:<id>`).
+fn folder_order_chat(key : String) -> Option[(String,String)] {
+  if key.starts_with("folder:") { return None }
+  let parts = key.split("/")
+  if parts.length() < 3 { return None }
+  let station = parts[0] + "/" + parts[1]
+  let session = key.slice(station.length()+1,key.length())
+  if session == "" { None } else { Some((station,session)) }
+}
+
+fn folder_order_lists(order : b::Json) -> Array[Array[b::Json]] {
+  let out = [present::cj_arr(order,"top")]
+  if shared_field(order,"byFolder") is Obj(rows) { for pair in rows { out.push(present::cj_arr_of(pair.1)) } }
+  out
+}
+
+/// Whether `named` holds the chat at a station it went to after `station`: it was put there by hand since, so what is
+/// kept of it at `station` is older.
+fn ClientCore::folder_order_put_since(self : ClientCore,named : Map[String,Bool],station : String,session : String) -> Bool {
+  let seen : Map[String,Bool] = Map::new()
+  let mut at = station
+  while !seen.contains(at) {
+    seen.set(at,true)
+    guard store::get_moved(self.db,at,session) is sql::SqlResult::Ok(Some(to)) else { return false }
+    at = to.station
+    if at != station && named.contains(at + "/" + session) { return true }
+  }
+  false
+}
+
+/// `ws`'s folders' record (`folder_doc`) with each chat its order names at the station it is on now (`moved`), in the
+/// place it was put: what lists show and a drag starts from. The kept record stays as it was written, and is what is
+/// merged with the stations'. The very `folder_doc` where nothing named in it moved, and the same value while neither
+/// the record nor `moved` changed, so what is made of it is told the same by reference.
+fn ClientCore::folder_doc_now(self : ClientCore,ws : String) -> b::Json {
+  let doc = self.folder_doc(ws)
+  let kept = self.chats_windows.folder_docs_now
+  let holds = kept.settle(self.db)
+  if holds { if kept.get(ws) is Some((of,made)) { if physical_equal(of,doc) { return made } } }
+  let failed = [false]
+  let made = self.folder_doc_at_now(doc,failed)
+  if holds && !failed[0] && kept.is_current(self.db) { kept.put(ws,(doc,made)) }
+  made
+}
+
+fn ClientCore::folder_doc_at_now(self : ClientCore,doc : b::Json,failed : Array[Bool]) -> b::Json {
+  let order = shared_field(doc,"order")
+  let named : Map[String,Bool] = Map::new()
+  let origins : Array[(String,String)] = []
+  for list in folder_order_lists(order) {
+    for item in list {
+      if item is Str(k) {
+        named.set(k,true)
+        if folder_order_chat(k) is Some(pair) { origins.push(pair) }
+      }
+    }
+  }
+  let moved = self.moved_stations_cached(origins,failed=Some(failed))
+  if failed[0] || moved.is_empty() { return doc }
+  let placed = fn(list : Array[b::Json]) -> b::Json {
+    let out : Array[b::Json] = []
+    let put : Map[String,Bool] = Map::new()
+    for item in list {
+      guard item is Str(k) else { out.push(item); continue }
+      let mut key = k
+      if folder_order_chat(k) is Some((station,session)) {
+        if moved.get(station + "\u{1}" + session) is Some(at) {
+          if self.folder_order_put_since(named,station,session) { continue }
+          key = at + "/" + session
+        }
+      }
+      if put.contains(key) { continue }
+      put.set(key,true)
+      out.push(if key == k { item } else { b::json_str(key) })
+    }
+    b::json_arr(out)
+  }
+  let mut now = order
+  if j_has(order,"top") { now = j_set_field(now,"top",placed(present::cj_arr(order,"top"))) }
+  if shared_field(order,"byFolder") is Obj(rows) {
+    let groups : Array[(String,b::Json)] = []
+    for pair in rows { groups.push((pair.0,if pair.1 is Arr(list) { placed(list) } else { pair.1 })) }
+    now = j_set_field(now,"byFolder",b::json_obj(groups))
+  }
+  j_set_field(doc,"order",now)
+}
+
 fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json, defer_commit : Bool = false) -> Option[b::Json] {
   if !self.choose_ws_held(ws) { return None }
   let old = self.folder_doc(ws)
