@@ -18,16 +18,11 @@ import "view"
 /// its words) on `side` of it, 6 off, lined up with its start, 220 wide at least, the one `chosen()` checked; a choice
 /// chosen closes it, then `choose` is given its value; Escape, back and a press outside close it alone. Read out a
 /// button named by its words, expanded while its menu is open. `card_words`: in a card's foot corner, its words where
-/// the card's begin (button_node's). `disabled`: while true, no press nor the focus, never lit, its menu closed
-/// (chooser_node's). `lined`: a hairline round it at rest and no ground nor shadow (still.fail's own look the theme's
-/// line, Comma's its trigger's): a choice among buttons in a card's foot, seen as a control without a fill standing
-/// out of the card. The node.
+/// the card's begin (button_node's). The node.
 
-pub fn chooser_button_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, side? : view::Side, card_words? : Bool, disabled? : () -> Bool, lined? : Bool, loc~ : String = "") -> view::View {
+pub fn chooser_button_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, side? : view::Side, card_words? : Bool, loc~ : String = "") -> view::View {
   let side = match side { Some(x) => x, None => .Bottom }
   let card_words = match card_words { Some(x) => x, None => false }
-  let disabled = match disabled { Some(x) => x, None => fn() { false } }
-  let lined = match lined { Some(x) => x, None => false }
 
   let menu = ChooserMenu::new(parent)
   let open = menu.open
@@ -44,15 +39,13 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
   let ground = fn() {
     let t = theme()
     if comma_made && comma_look() {
-      comma_ui::chooser_trigger_ground(hand.shown(parent), rest=if lined { alpha(t.p.canvas, 0.0) } else { t.p.canvas }, lit_bg=if t.dark { t.p.raised } else { t.p.paper })
+      comma_ui::chooser_trigger_ground(hand.shown(parent), rest=t.p.canvas, lit_bg=if t.dark { t.p.raised } else { t.p.paper })
     } else {
       alpha(t.p.hover, hand.shown(parent))
     }
   }
   let body = fn(v : view::View, _d : headless::Disclosure) {
-    let lit = fn() { !disabled() && (lit_node(v) || open.get()) }
-    // (disabled while its menu is open: closed, as chooser_node's)
-    v.reacts(disabled, fn(off) { if off { open.set(false) } })
+    let lit = fn() { lit_node(v) || open.get() }
     if signals::untracked(lit) && !open.untracked() { hand.put(1.0) }
     v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chooser_button_node.pion@ui") })
     let ink = fn() { if lit() { theme().p.text } else { theme().p.muted } }
@@ -66,11 +59,8 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
       .radius(.Is(1.0e6), loc="src/controls/chooser_button_node.pion@ui")
       .ground(.By(ground), loc="src/controls/chooser_button_node.pion@ui")
       |> ignore
-      if lined {
-        v.edge(.By(fn() { (1.0, theme().p.line) }), loc="src/controls/chooser_button_node.pion@ui") |> ignore
-      }
     }
-    menu.keys(v, fn() { !signals::untracked(disabled) }, fn() {
+    menu.keys(v, fn() { true }, fn() {
       by_key.v = true
       open.set(true)
     })
@@ -100,14 +90,14 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
     m.moves_with(lead, centered=true)
   }
   let b = if comma_made {
-    comma_ui::dropdown_trigger_node(parent, words, fn() { open.get() }, toggle, disabled=disabled, padding=padding, gap=0.0,
+    comma_ui::dropdown_trigger_node(parent, words, fn() { open.get() }, toggle, padding=padding, gap=0.0,
       radius=comma_control_corner, ground=ground, edge=fn() { surface_outline(width=comma_control_edge_w) },
-      shadow=if lined { fn() { (0.0, 0.0, 0L) } } else { control_shadow }, cursor=false, focus_ring=false, loc=loc, body)
+      shadow=control_shadow, cursor=false, focus_ring=false, loc=loc, body)
   } else {
-    headless::disclosure(made_for=loc, parent, words, fn() { open.get() }, toggle, body, disabled=disabled, loc="src/controls/chooser_button_node.pion@ui")
+    headless::disclosure(made_for=loc, parent, words, fn() { open.get() }, toggle, body, loc="src/controls/chooser_button_node.pion@ui")
   }
   // (its menu made as it opens, in the layer, living as long as the choice does: ChooserMenu::menu)
-  menu_drag_button(b, side=side, presented=false, count=fn() { choices().length() }, can=fn() { !disabled() }) |> ignore
+  menu_drag_button(b, side=side, presented=false, count=fn() { choices().length() }) |> ignore
   menu.menu(b, choices, chosen, choose, side, true, loc=loc)
   b
 }
