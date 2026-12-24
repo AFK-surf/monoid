@@ -3911,7 +3911,7 @@ jobs:
           for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
               if line.startswith('{"ok":'):
                   d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 26, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  assert d.get("ok") is True and d.get("total", 0) >= 29, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
                   t = d.get("timings") or {}
                   print(f"[host-sessions-guards] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
                   found = True
@@ -4348,9 +4348,10 @@ jobs:
           wait "$test_pid" || rc=$?
           test_pid=
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Static source-scanning tests across host_upkeep and host_plugins always run on affected PR / merge_group
-          # runs that skipped any test in those packages, so cross-package invariants are never skipped. When affected-v1
-          # already ran every candidate in host_upkeep and host_plugins (skipped == 0), skip the duplicate pass even if
+          # Static source-scanning test in host_plugins always runs on affected PR / merge_group runs that skipped
+          # any test in host_plugins, so its invariant is never skipped (host_upkeep's two static source guards moved
+          # to zero-dependency host_static_guards, run unconditionally in Linux station-host-sessions). When
+          # affected-v1 already ran every candidate in host_plugins (skipped == 0), skip the duplicate pass even if
           # other untouched packages were skipped.
           run_guards=0
           if [ "$use_aff" -eq 1 ]; then
@@ -4374,7 +4375,7 @@ jobs:
                   sys.exit(1)
               if not isinstance(pkgs, list) or not pkgs:
                   sys.exit(1)
-              required = {"host_upkeep", "host_plugins"}
+              required = {"host_plugins"}
               names = {p.get("package") for p in pkgs if isinstance(p, dict)}
               if not required.issubset(names):
                   sys.exit(1)
@@ -4401,7 +4402,7 @@ jobs:
                   cand_sum += c
               if guard_seen != required or d.get("total") != sel_sum:
                   sys.exit(1)
-              print(f"[station-host-macos-guards] skipped (affected-v1 ran all host_upkeep/host_plugins, total={sel_sum}/{cand_sum})")
+              print(f"[station-host-macos-guards] skipped (affected-v1 ran all host_plugins, total={sel_sum}/{cand_sum})")
               sys.exit(0)
           sys.exit(1)
           PY
@@ -4412,30 +4413,6 @@ jobs:
             fi
           fi
           if [ "$run_guards" -eq 1 ]; then
-            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
-              --filter "each periodic step has one caller in the station, so none runs twice" \
-              --filter "parity(storage-classes): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST" \
-              > "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" 2>&1 & test_pid=$!
-            grc=0
-            wait "$test_pid" || grc=$?
-            test_pid=
-            if [ "$grc" -ne 0 ]; then
-              tail -n 40 "$RUNNER_TEMP/station-host-macos-guards-upkeep.out"
-              exit "$grc"
-            fi
-            python3 - "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" <<'PY'
-          import json, sys
-          found = False
-          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
-              if line.startswith('{"ok":'):
-                  d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 2, f"bad upkeep guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
-                  t = d.get("timings") or {}
-                  print(f"[station-host-macos-guards:host_upkeep] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
-                  found = True
-                  break
-          assert found, "missing JSON summary line (host_upkeep)"
-          PY
             PION_NO_PROVENANCE=1 pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
               --filter "connect (1): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module" \
               > "$RUNNER_TEMP/station-host-macos-guards-plugins.out" 2>&1 & test_pid=$!

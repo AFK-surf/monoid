@@ -3723,10 +3723,11 @@ jobs:
               bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 ${upkeep_reach_args[@]+"${upkeep_reach_args[@]}"} \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             [ "$rc_u" -eq 0 ] || rm -f "$upkeep_reach_out" "$upkeep_ext_out"
-            # patrol_test and wal_upkeep_test walk sibling .pion trees outside host_upkeep; always run them on affected PR / merge_group runs.
+            # Static upkeep source guards live in zero-dependency host_static_guards and walk sibling .pion trees outside host_upkeep;
+            # always run them on affected PR / merge_group runs.
             if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then
               rc_ug=0
-              bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity(storage-classes): every top-level name" \
+              bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity(storage-classes): every top-level name" \
                 > "$RUNNER_TEMP/upkeep-unit-guards.out" 2>&1 || rc_ug=$?
               if [ "$rc_ug" -ne 0 ]; then
                 echo "[unit-guards] FAILED rc=$rc_ug"
