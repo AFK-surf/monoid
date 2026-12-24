@@ -540,7 +540,8 @@ fn PeerForwardPool::start(
             match base_codec::json_parse(fwd_raw) {
               Ok(fwd) => match plane.ask(Some(forward_ws), dest_station, fwd, None) {
                 Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans.json(), None)))
-                Err(e) => if host_mesh::is_local_unsent_peer_error(e) { req.no_room(e) } else { req.answer(Err(e)) }
+                // (any other failure counts: one too large to send on would fail for good)
+                Err(e) => if e == host_mesh::PEER_TRANSPORT_BUSY { req.no_room(e) } else { req.answer(Err(e)) }
               }
               Err(e) => req.answer(Err(e))
             }
