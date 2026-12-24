@@ -1,8 +1,103 @@
 // Pure lifecycle & concurrency guard for the embedded `monoid.link` runtime.
 // Guarantees:
 // - Zero runtime starts while disabled (default-off zero overhead).
-// - Rapid enable -> disable -> enable -> disable toggles NEVER leave two live runtimes.
-// - Account change & system wake events forward ONLY while a runtime is active.
+// - Rapid enable -> disable -> enable -> disable toggles NEVER leave two live runtimes:
+//   a single sequential worker loop ensures the previous `scope` exits fully before any
+//   newer generation starts, and pre-checks `can_start(gen)` before touching disk/threads/network.
+// - Account `sub` changes (not nickname/email updates) drop pending auth callbacks and forward
+//   only while a runtime is active; stale auth responses for another `sub` are discarded.
+// - System wake events forward ONLY while a runtime is active.
+
+import "collections"
+
+pub enum SerialPop[T] {
+  Run(Int, T)
+  Skip
+  Exit
+}
+
+/// Run queued runtime launches strictly one at a time on a single worker thread.
+/// Guarantees the previous `run_one` (and its `scope`) has fully returned before the next begins.
+pub fn run_serial_worker_loop[S, T](
+  mu : Mutex[S],
+  pop : (S) -> SerialPop[T],
+  run_one : (Int, T) -> Unit,
+  on_stopped : (S, Int) -> Unit,
+) -> Unit {
+  let mut running = true
+  while running {
+    let mut step : SerialPop[T] = SerialPop::Exit
+    mu.with_lock(fn(st : S) -> Unit {
+      step = pop(st)
+    })
+    match step {
+      SerialPop::Run(gen, payload) => {
+        run_one(gen, payload)
+        mu.with_lock(fn(st : S) -> Unit {
+          on_stopped(st, gen)
+        })
+      }
+      SerialPop::Skip => ()
+      SerialPop::Exit => running = false
+    }
+  }
+}
+
+/// Tracks pending `auth.identityToken` callbacks bound to the `sub` that initiated them.
+pub struct AuthCallbackBook[F] {
+  mut next_req_id : Int
+  entries : collections::OrderedMap[Int, (String, F)]
+}
+
+pub fn AuthCallbackBook::new[F]() -> AuthCallbackBook[F] {
+  AuthCallbackBook::{
+    next_req_id: 1,
+    entries: collections::ordered_map_new(),
+  }
+}
+
+pub fn AuthCallbackBook::register[F](self : AuthCallbackBook[F], sub : String, cb : F) -> Int {
+  let req_id = self.next_req_id
+  self.next_req_id = req_id + 1
+  self.entries.set(req_id, (sub, cb))
+  req_id
+}
+
+pub fn AuthCallbackBook::clear[F](self : AuthCallbackBook[F]) -> Unit {
+  self.entries.clear()
+}
+
+pub fn AuthCallbackBook::has_matching[F](self : AuthCallbackBook[F], req_id : Int, current_sub : String) -> Bool {
+  if current_sub == "" {
+    return false
+  }
+  match self.entries.get(req_id) {
+    Some((entry_sub, _)) => entry_sub == current_sub
+    None => false
+  }
+}
+
+/// Remove `req_id` and return its callback ONLY if the plugin is enabled, `expected_sub` is non-empty,
+/// `current_sub == expected_sub`, and the callback was registered for `expected_sub`.
+pub fn AuthCallbackBook::take_if_matching[F](
+  self : AuthCallbackBook[F],
+  req_id : Int,
+  enabled : Bool,
+  current_sub : String,
+  expected_sub : String,
+) -> Option[F] {
+  match self.entries.get(req_id) {
+    Some((entry_sub, cb)) => {
+      let _ = self.entries.remove(req_id)
+      if enabled && expected_sub != "" && current_sub == expected_sub && entry_sub == expected_sub {
+        Some(cb)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
 
 pub struct LinkRuntimeCoordinator {
   pub enabled : Bool
@@ -42,8 +137,24 @@ pub fn LinkRuntimeCoordinator::enable(self : LinkRuntimeCoordinator) -> LinkRunt
   LinkRuntimeCoordinator::{ ..self, enabled: true, gen: self.gen + 1 }
 }
 
+/// Whether a dequeued worker launch for `target_gen` is still valid to start.
+/// Checked BEFORE invoking `start_link_plugin_runtime` so stale launches do zero disk/thread/network work.
+pub fn LinkRuntimeCoordinator::can_start(self : LinkRuntimeCoordinator, target_gen : Int) -> Bool {
+  self.enabled && target_gen == self.gen && self.active_count == 0
+}
+
+/// Seed the initial known account before a runtime has started (does not emit an account-change forward).
+pub fn LinkRuntimeCoordinator::seed_account(
+  self : LinkRuntimeCoordinator,
+  sub : String,
+  label : String,
+  name : String,
+) -> LinkRuntimeCoordinator {
+  LinkRuntimeCoordinator::{ ..self, last_account: (sub, label, name) }
+}
+
 /// Begin launching a runtime when mounted while enabled.
-/// Returns `Some(gen)` if a new worker should be spawned, or `None` if disabled or already starting/running for this epoch.
+/// Returns `Some(gen)` if a new launch should be queued, or `None` if disabled or already starting/running for this epoch.
 pub fn LinkRuntimeCoordinator::begin_mount(self : LinkRuntimeCoordinator) -> (LinkRuntimeCoordinator, Option[Int]) {
   if !self.enabled {
     return (self, None)
@@ -88,7 +199,7 @@ pub fn LinkRuntimeCoordinator::commit_started(self : LinkRuntimeCoordinator, sta
   )
 }
 
-/// Worker thread exited or failed to start for `stopped_gen`.
+/// Worker thread exited or failed/skipped starting for `stopped_gen`.
 pub fn LinkRuntimeCoordinator::mark_stopped(self : LinkRuntimeCoordinator, stopped_gen : Int) -> LinkRuntimeCoordinator {
   let next_starting = if self.starting_gen == stopped_gen { 0 } else { self.starting_gen }
   if self.active_gen == stopped_gen && self.active_count > 0 {
@@ -102,7 +213,7 @@ pub fn LinkRuntimeCoordinator::mark_stopped(self : LinkRuntimeCoordinator, stopp
   LinkRuntimeCoordinator::{ ..self, starting_gen: next_starting }
 }
 
-/// Disable plugin (or exit app): bumps generation so any in-flight starter aborts on commit,
+/// Disable plugin (or exit app): bumps generation so any pending or in-flight starter aborts,
 /// and returns the active runtime generation to shut down (if one was live).
 pub fn LinkRuntimeCoordinator::disable_and_take_active(self : LinkRuntimeCoordinator) -> (LinkRuntimeCoordinator, Option[Int]) {
   let next_gen = self.gen + 1
@@ -132,14 +243,16 @@ pub fn LinkRuntimeCoordinator::disable_and_take_active(self : LinkRuntimeCoordin
   )
 }
 
-/// Record a Monoid account change/logout; returns `true` iff a live runtime must be notified.
+/// Record a Monoid account change/logout; returns `true` iff `sub` actually changed AND a live runtime must be notified.
+/// Updating only nickname/email (`label`/`name`) updates `last_account` without forwarding or dropping auth callbacks.
 pub fn LinkRuntimeCoordinator::note_account_changed(
   self : LinkRuntimeCoordinator,
   sub : String,
   label : String,
   name : String,
 ) -> (LinkRuntimeCoordinator, Bool) {
-  let forward = self.enabled && self.active_count > 0
+  let sub_changed = self.last_account.0 != sub
+  let forward = self.enabled && self.active_count > 0 && sub_changed
   let count = if forward { self.account_forwards + 1 } else { self.account_forwards }
   (
     LinkRuntimeCoordinator::{

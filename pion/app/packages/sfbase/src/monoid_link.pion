@@ -89,26 +89,29 @@ pub fn monoid_link_active_runtimes() -> Int {
   }
 }
 
-/// Read `(sub, label, name)` of the active Monoid account from the `accounts` topic.
-pub fn monoid_link_account_snapshot(src : Source) -> (String, String, String) {
-  let raw = src.topic("accounts", collections::ordered_map_new()).get().value
-  let principal = account_principal_now()
+/// Pick `(sub, label, name)` for `principal` from the raw `accounts` topic value.
+/// When `principal != ""` and no row matches, returns `("", "", "")` (never falls back to another account).
+/// When `principal == ""`, uses the sole row only when `rows.length() == 1`.
+pub fn monoid_link_pick_account(raw : Option[codec::Json], principal : String) -> (String, String, String) {
   match raw {
     Some(codec::Json::Array(rows)) => {
       let mut picked : Option[codec::Json] = Option::None
-      for row in rows {
-        let rsub = settings::text(Some(row), "sub")
-        if principal != "" && rsub == principal {
-          picked = Some(row)
-          break
+      if principal != "" {
+        for row in rows {
+          if settings::text(Some(row), "sub") == principal {
+            picked = Some(row)
+            break
+          }
         }
-        if picked is None {
-          picked = Some(row)
-        }
+      } else if rows.length() == 1 {
+        picked = Some(rows[0])
       }
       match picked {
         Some(row) => {
           let sub = settings::text(Some(row), "sub")
+          if sub == "" {
+            return ("", "", "")
+          }
           let name = settings::text(Some(row), "name")
           let email = settings::text(Some(row), "email")
           let label = if name != "" { name } else { email }
@@ -119,6 +122,14 @@ pub fn monoid_link_account_snapshot(src : Source) -> (String, String, String) {
     }
     _ => ("", "", "")
   }
+}
+
+/// Read `(sub, label, name)` of the active Monoid account from the `accounts` topic,
+/// tracking both `accounts` and `account_principal_sig` so active-account switches re-run callers.
+pub fn monoid_link_account_snapshot(src : Source) -> (String, String, String) {
+  let raw = src.topic("accounts", collections::ordered_map_new()).get().value
+  let principal = account_principal_sig.get()
+  monoid_link_pick_account(raw, principal)
 }
 
 /// Remove any open `Place("monoid-link")` pages when the experimental switch turns off.
