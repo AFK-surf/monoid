@@ -36,6 +36,8 @@ pub enum PlaneMessage {
   ServeOutside(PeerQueue,Int64)
   // Outside reachability or put-grants shrunk: re-check active outside exchanges immediately.
   ReachShrunk
+  // The shares with other workspaces are read and said (outside.pion `reach_said`).
+  ReachSaid
   Roster(Option[String],Reply)
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
