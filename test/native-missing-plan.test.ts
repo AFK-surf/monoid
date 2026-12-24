@@ -3152,6 +3152,7 @@ exit 1
       env: {
         ...process.env,
         MAC_DESKTOP_BUILD: "false",
+        MINI1: "on",
         ...branchEnv,
         PATH: `${bin}:${process.env.PATH}`,
         RUNNER_TEMP: runnerTemp,
