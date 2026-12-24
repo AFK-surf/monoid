@@ -606,7 +606,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
         onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
-        onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()),
+        // (while a deploy rolls out, an account's object may still run the revision before this call: its switches
+        // are left out as those never set are, and come with the next read, rather than fail the whole of `/v1/me`)
+        onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()).catch((error: unknown) => {
+          if (isMissingRpcMethod(error, "experimentalState")) return { experimental: {}, rev: 0 };
+          throw error;
+        }),
         note,
       ]);
       const { classic_rev: dirClassicRev, ...meView } = me;

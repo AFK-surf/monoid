@@ -318,3 +318,29 @@ test("experimental recent_ops keeps 64 recent opIds and evicts the oldest beyond
     await h.close();
   }
 });
+
+test("/v1/me answers without the experimental switches while the account's object runs a revision from before them, and fails for any other fault", async () => {
+  const h = await harness();
+  try {
+    const tokens = await h.login("alice");
+    const alice = h.as(tokens);
+    assert.equal((await alice("PATCH", "/v1/me/experimental", { experimental: { board: true } })).status, 200);
+    const account = await h.object("ACCOUNTS", tokens.subject);
+
+    await account.failExperimentalState("missing");
+    const during = await alice("GET", "/v1/me");
+    assert.equal(during.status, 200);
+    const me = (await during.json()) as Record<string, unknown>;
+    assert.equal("user_experimental" in me, false);
+    assert.ok(Array.isArray(me.workspaces) && Array.isArray(me.invitations), "the rest of the answer is whole");
+
+    await account.failExperimentalState("broken");
+    assert.equal((await alice("GET", "/v1/me")).status, 500);
+
+    await account.failExperimentalState("");
+    const after = (await (await alice("GET", "/v1/me")).json()) as Record<string, unknown>;
+    assert.deepEqual(after.user_experimental, { experimental: { board: true }, rev: 1 });
+  } finally {
+    await h.close();
+  }
+});

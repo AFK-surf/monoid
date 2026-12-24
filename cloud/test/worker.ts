@@ -1393,6 +1393,16 @@ export class Account extends ProductionAccount {
     this.#losing.call();
     return super.signedIn(claims);
   }
+  #experimentalStateFails: "" | "missing" | "broken" = "";
+  /** `experimentalState` fails until told otherwise: `missing`, as on a revision from before it; `broken`, for a reason of its own. */
+  failExperimentalState(how: "" | "missing" | "broken") {
+    this.#experimentalStateFails = how;
+  }
+  override experimentalState() {
+    if (this.#experimentalStateFails === "missing") throw new TypeError('The RPC receiver does not implement the method "experimentalState".');
+    if (this.#experimentalStateFails === "broken") throw new Error("simulated storage failure");
+    return super.experimentalState();
+  }
   async spendQuota(claims: Parameters<ProductionAccount["live"]>[0], times: number) {
     let ok = 0;
     for (let i = 0; i < times; i++) {
