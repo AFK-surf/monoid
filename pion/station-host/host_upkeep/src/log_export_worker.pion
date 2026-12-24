@@ -587,3 +587,33 @@ pub fn station_log_warn(w : World, at : String, message : String, fields : Array
 pub fn station_log_error(w : World, at : String, message : String, fields : Array[(String, base_codec::Json)] = []) -> Unit {
   station_log_emit(w, LogLevel::Error, at, message, fields)
 }
+
+/// The log written by a thread of its own from now on, in `s`, a scope that outlasts all that says a line. Called once
+/// the process has set its signals: the thread takes their mask.
+pub fn start_log_writer(s : Scope) -> Unit {
+  if !host_runtime::begin_log_writer() { return }
+  spawn(s, fn() -> Unit { host_runtime::run_log_writer(log_lines_dropped) })
+}
+
+// Said by the log's writer once it caught up: one warning for all the lines dropped meanwhile.
+fn log_lines_dropped(lines : Int, behind_ms : Int64) -> String {
+  let h = g_station_log.with_lock(fn(current) { current })
+  log_lines_dropped_to(h, host_shim::wall_ms(), lines, behind_ms)
+}
+
+// `station_log_warn` in two halves: the export takes the warning (its queue in memory, never a wait), and the line for
+// stderr goes back to the writer. Through `host_runtime::log_out` it could be dropped itself, and then told again.
+fn log_lines_dropped_to(h : Option[LogExportHandle], now : Int64, lines : Int, behind_ms : Int64) -> String {
+  let line = LogLine::{
+    ms: now,
+    level: LogLevel::Warn,
+    at: "station",
+    message: "the log could not be written in time, lines dropped here",
+    fields: [("lines", base_codec::json_int(lines)), ("behindMs", base_codec::json_int64(behind_ms))],
+  }
+  match h {
+    Some(exporter) => exporter.add(line)
+    None => ()
+  }
+  format_log_stderr_line(line)
+}
