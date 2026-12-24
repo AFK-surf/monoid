@@ -967,12 +967,12 @@ pub fn overage_credits(quota : base_codec::Json) -> Bool {
 }
 
 /// `spentUntil`: when an allowance with a window used up can be run on again; `None` when nothing is used up or
-/// credits cover it (`CH_FOREVER` where no one knows when).
-fn spent_until(quota : base_codec::Json) -> Option[Double] {
+/// credits cover it (`CH_FOREVER` where no one knows when). A window whose time to refill has come (`now`) holds nothing.
+fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
   if cj_string(quota, "state") != Some("ok") || overage_credits(quota) {
     return None
   }
-  let wins = cj_arr(quota, "windows")
+  let wins = cj_arr(quota_known(quota, now), "windows")
   let mut any = false
   let mut max = 0.0
   for i in 0..<wins.length() {

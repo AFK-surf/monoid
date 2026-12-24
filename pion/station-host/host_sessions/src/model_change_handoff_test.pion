@@ -301,8 +301,11 @@ test "model change: active app applies the selected account without pinning or c
     for c in [(NO_ACCOUNT_THERE,true),(NO_SUBSCRIPTION_THERE,true),("else",false)] {
       let (error,code) = c
       let ch : Channel[host_http::Reply] = Channel::new(1)
-      let r = handoff_unmoved(w,s,eng,db,owner,"chat:c-stay",HandoffReply::ManualMove(host_http::Pending::waiting(ch)),None,error)
-      debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && r.body.contains("station.refused.chat.noAccountThere") == code,r.body)
+      // (one asked while a turn ran, made as it ends, is refused in the same words)
+      for pending in [HandoffReply::ManualMove(host_http::Pending::waiting(ch)),DeferredModelChange("{}","local")] {
+        let r = handoff_unmoved(w,s,eng,db,owner,"chat:c-stay",pending,None,error)
+        debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && r.body.contains("station.refused.chat.noAccountThere") == code,r.body)
+      }
     }
     debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"one account")
     for m in ["remote","opus"] {

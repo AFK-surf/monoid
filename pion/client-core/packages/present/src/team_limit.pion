@@ -22,10 +22,10 @@ pub fn team_refuses(p : base_codec::Json, model : String) -> Bool {
   team_refused_till(p, if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }).is_some()
 }
 
-/// `p`'s quota with the model groups Google refuses used up till they are tried again.
+/// `p`'s quota with the model groups Google refuses used up till they are tried again. An account blocked whole stays so.
 pub fn profile_quota(p : base_codec::Json) -> base_codec::Json {
   let quota = cj_at(p, "quota")
-  if !cj_is_obj(cj_at(p, "teamLimit")) { return quota }
+  if !cj_is_obj(cj_at(p, "teamLimit")) || cj_string(quota, "state") == Some("blocked") { return quota }
   let gemini = team_refused_till(p, "gemini")
   let third = team_refused_till(p, "3p")
   if gemini.is_none() && third.is_none() { return quota }
@@ -62,4 +62,18 @@ fn team_window_spent(w : base_codec::Json, at : Double) -> base_codec::Json {
     _ => at
   }
   cj_with(cj_with(w, "usedPercent", base_codec::json_int(100)), "resetsAt", base_codec::json_num(till))
+}
+
+/// `quota` as it is known at `now`: a window used up whose time to refill has come is left out, what is left in it not
+/// known till its station reads it again (a refused account's, of whose quota nothing is to be believed).
+pub fn quota_known(quota : base_codec::Json, now : Int64) -> base_codec::Json {
+  let windows = cj_arr(quota, "windows")
+  let kept : Array[base_codec::Json] = []
+  for w in windows {
+    match (cj_num(w, "usedPercent"), cj_num(w, "resetsAt")) {
+      (Some(u), Some(r)) if u >= 100.0 && r <= now.to_double() => ()
+      _ => kept.push(w)
+    }
+  }
+  if kept.length() == windows.length() { quota } else { cj_with(quota, "windows", base_codec::json_arr(kept)) }
 }

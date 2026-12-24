@@ -12,7 +12,7 @@ fn tl_profile(limit : String, quota : String) -> base_codec::Json {
 let TL_QUOTA : String = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":32,\"resetsAt\":900000},{\"label\":\"week\",\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":990000},{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":900000}]}"
 
 test "team limit: a model group Google refuses is as used up till it is tried again, and no other" {
-  let till = fn(p : base_codec::Json, m : String) -> Option[Double] { spent_until(quota_for(profile_quota(p), Some(m))) }
+  let till = fn(p : base_codec::Json, m : String) -> Option[Double] { spent_until(quota_for(profile_quota(p), Some(m)), 0L) }
   let free = tl_profile("", TL_QUOTA)
   tl_must(base_codec::json_stringify(profile_quota(free)) == base_codec::json_stringify(cj_at(free, "quota")) && !team_refuses(free, "gemini-4-neon"), "none: as it was told")
   let one = tl_profile(",\"teamLimit\":{\"nextTryAt\":500000,\"groups\":{\"gemini\":500000}}", TL_QUOTA)
@@ -24,6 +24,9 @@ test "team limit: a model group Google refuses is as used up till it is tried ag
   // A station from before says no groups: every one. A quota that could not be read is none the better.
   let old = tl_profile(",\"teamLimit\":{\"nextTryAt\":5}", "")
   tl_must(till(old, "gemini-4-neon") == Some(5.0) && till(old, "claude-opus-5-6") == Some(5.0), "every group")
+  // One blocked whole is not made well again for the other group.
+  let shut = tl_profile(",\"teamLimit\":{\"nextTryAt\":5,\"groups\":{\"gemini\":5}}", ",\"quota\":{\"state\":\"blocked\",\"windows\":[{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":20,\"resetsAt\":9}]}")
+  tl_must(cj_string(profile_quota(shut), "state") == Some("blocked"), "still blocked")
 }
 
 test "team limit: the model choices show such an account as used up" {
@@ -37,4 +40,14 @@ test "team limit: the model choices show such an account as used up" {
     let rt = profiles_running(ov, "agy", cj_string(o, "model"), None, 120000L, "en")
     tl_must(base_codec::json_stringify(cj_at(cj_at(o, "accounts"), "agy")) == base_codec::json_stringify(base_codec::json_arr(rt)), "the account's line the same")
   }
+}
+
+test "team limit: tried again, such an account is offered with nothing said of what is left" {
+  let limited = tl_profile(",\"teamLimit\":{\"nextTryAt\":500000,\"groups\":{\"gemini\":500000}}", ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":32,\"resetsAt\":900000},{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":900000}]}")
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([limited]))])
+  let line = fn(m : String) -> base_codec::Json { profiles_running(ov, "agy", Some(m), None, 500001L, "en")[0] }
+  let gemini = line("gemini-4-neon")
+  tl_must(cj_none(cj_at(gemini, "spent")) && cj_none(cj_at(gemini, "quotaLine")) && cj_arr(cj_at(gemini, "quota"), "windows").length() == 0, base_codec::json_stringify(gemini))
+  tl_must(cj_arr(cj_at(line("claude-opus-5-6"), "quota"), "windows").length() == 1, "the other group's as before")
+  for o in station_models(ov, 500001L, "en") { tl_must(cj_none(cj_at(o, "spent")), "offered") }
 }

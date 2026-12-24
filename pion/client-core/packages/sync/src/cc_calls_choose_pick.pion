@@ -1155,7 +1155,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.choose_perform_k("session.settings", op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         match res {
           Ok(answer) => self.reply_later(protocol::CoreEvent::Ok(id, choose_repick_said(lang, answer, was, names), None))
-          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, choose_refused_said(e, lang)))
         }
       })
       None
