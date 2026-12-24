@@ -219,6 +219,7 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
   let p_stale = bvv_video_payload(false, 2L, "p".to_bytes()).to_string()
   let idr2 = bvv_video_payload(true, 3L, "r".to_bytes()).to_string()
   let raw_cap = ScreenCapture::{
+    access: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       step += 1
       if step == 1 { Ok(Some(ScreenVideo::{ config: cfg, payload: idr1 })) }
@@ -492,6 +493,7 @@ test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to J
   let non_key_pkt = bvv_video_payload(false, 14L, "nk".to_bytes()).to_string()
   let mk_cap = fn(next : (Bool, Bool) -> Result[Option[ScreenVideo], String]) -> ScreenCapture {
     ScreenCapture::{
+      access: None,
       next,
       input: fn(_a, _b, _c) { Ok(()) },
       volume: None,
@@ -727,6 +729,7 @@ test "parity(browser-video): browser_h264 startup selection propagates first-fra
   ]))
   let mut cap_calls = 0
   let failing_cap = ScreenCapture::{
+    access: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       cap_calls += 1
       Err("Farview frame port closed before first picture")

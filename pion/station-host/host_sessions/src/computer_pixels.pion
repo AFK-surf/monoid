@@ -236,7 +236,7 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
   if self.screen == "desktop" && operating && self.helper is Some(helper) {
     let access = helper.status(w,self.stop)?
     if host_connects::desktop_grant_state(access,"control") != "granted" {
-      return Err("Accessibility is not granted to still.fail Helper. Your input was not sent. Ask for it with the `permissions` tool (request control).")
+      return Err("Accessibility is not granted on this Mac. Your input was not sent. Ask for it with the `permissions` tool (request control).")
     }
   }
   let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {

@@ -294,7 +294,7 @@ enum Files {
     guard let at = location(path) else { return }
     let state = state(at.grant)
     if state != "granted" {
-      throw FileRefusal(code: "grant", message: "macOS has not let still.fail Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
+      throw FileRefusal(code: "grant", message: "macOS has not let \(Product.name) Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
     }
   }
 

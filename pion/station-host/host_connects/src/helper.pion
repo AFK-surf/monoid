@@ -15,6 +15,7 @@ extern "C" fn hc_helper_symlink(target : Ptr, link_path : Ptr) -> Int
 extern "C" fn hc_helper_file_mode(path : Ptr) -> Int
 
 let HELPER_APP : String = "still.fail Helper.app"
+let HELPER_PROGRAM : String = "/Contents/MacOS/stillfail-helper"
 let HELPER_LOCAL_NETWORK : String = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 let HELPER_CODE_FILES : Array[String] = [
   "Contents/MacOS/stillfail-helper",
@@ -50,9 +51,15 @@ pub fn helper_refusal(code : String, message : String) -> HelperRefusal {
 pub struct DesktopHelper {
   data : String
   source : String
+  /// Where the release's apps are, one of each product's name; "" where `source` alone is meant.
+  release : String
   launching : Mutex[Array[Int64]]
   installed : Mutex[Array[String]]
   requests : Mutex[Map[String, Int64]]
+  /// 1 while its window is wanted for showing and driving this Mac (`ask_screen`).
+  screen_wanted : AtomicInt
+  /// 1 while that window, asked for, is known not to have come up.
+  screen_unshown : AtomicInt
   // Grants cache: [status_json, unanswered_key] and [checked_ms, attempted_ms, has_unanswered, folders_enabled]
   grants_text : Mutex[Array[String]]
   grants_meta : Mutex[Array[Int64]]
@@ -67,11 +74,12 @@ pub fn DesktopHelper::new(w : World, data : String, assets : String) -> Option[D
   if station_sys::os_name() != "darwin" { return None }
   let source = env_get(w, "STILLFAIL_HELPER").unwrap_or("")
   let released = assets + "/" + HELPER_APP
-  let found = if source != "" && fs_exists(w, source + "/Contents/Info.plist") { source }
-  else if fs_exists(w, released + "/Contents/Info.plist") { released }
+  if source != "" && fs_exists(w, source + "/Contents/Info.plist") { return Some(DesktopHelper::with_hooks(data, source)) }
+  let found = if fs_exists(w, released + "/Contents/Info.plist") { released }
   else if fs_exists(w, data + "/helper/" + HELPER_APP + "/Contents/Info.plist") { data + "/helper/" + HELPER_APP }
-  else { return None }
-  Some(DesktopHelper::with_hooks(data, found))
+  else { "" }
+  let helper = DesktopHelper::with_hooks(data, found, release=assets)
+  if helper.bundle(w) == "" { None } else { Some(helper) }
 }
 
 fn DesktopHelper::with_hooks(
@@ -82,13 +90,17 @@ fn DesktopHelper::with_hooks(
   test_launch_mode : Int = 0,
   start_timeout_ms : Int64 = HELPER_START_MS,
   folders_enabled : Bool = true,
+  release : String = "",
 ) -> DesktopHelper {
   DesktopHelper::{
     data,
     source,
+    release,
     launching: Mutex::new([-1000000000L, -1000000000L]),
     installed: Mutex::new(["", ""]),
     requests: Mutex::new(Map::new()),
+    screen_wanted: AtomicInt::new(0),
+    screen_unshown: AtomicInt::new(0),
     grants_text: Mutex::new(["", ""]),
     grants_meta: Mutex::new([-1000000000L, -1000000000L, 0L, if folders_enabled { 1L } else { 0L }]),
     test_port: AtomicInt::new(test_port),
@@ -656,20 +668,30 @@ fn DesktopHelper::ensure_with_launcher(
   launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   on_grace : Option[() -> Unit] = None,
 ) -> Result[Unit, String] {
-  let hello = fn() -> HelperHello { self.hello_probe(w, stop) }
+  let bundle = self.bundle(w)
+  let hello = fn() -> HelperHello { self.hello_probe(w, stop, wanted=drive_base_name(bundle)) }
+  let mut quitting = false
   self.ensure_with_attempt(
     force,
     fn() -> Bool { host_runtime::cancelled(stop) },
     hello,
-    fn() -> Result[HelperInstallResult, String] { install_helper_bundle(w, stop, self.source, self.data + "/helper") },
+    fn() -> Result[HelperInstallResult, String] {
+      let installed = install_helper_bundle(w, stop, bundle, self.data + "/helper")?
+      helper_drop_others(w, self.data + "/helper", installed.path)
+      Ok(installed)
+    },
     fn(_old_pid : Int64) -> Bool {
       if host_runtime::cancelled(stop) { return false }
+      quitting = true
       let sent = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000)
       if sent.is_err() && host_runtime::cancelled(stop) { return false }
       let _ = helper_wait_lock_free(w, stop, self.data + "/helper/helper.lock", 2000L)
       true
     },
-    fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] { self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace) },
+    fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
+      self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=quitting)
+    },
+    wanted=drive_base_name(bundle),
   )
 }
 
@@ -678,6 +700,7 @@ fn DesktopHelper::launch_installed(
   bundle : String, hello : () -> HelperHello, attempt : Array[Int64],
   launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   on_grace : Option[() -> Unit] = None,
+  replacing : Bool = false,
 ) -> Result[Unit, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let mode = self.test_launch_mode.load()
@@ -698,6 +721,7 @@ fn DesktopHelper::launch_installed(
           HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
           HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
           HelloCancelled => return Err("station stopping")
+          HelloOther(_) => break
           HelloDown => ()
         }
         if !saw_busy && helper_lock_state(lock) is LockBusy {
@@ -711,7 +735,7 @@ fn DesktopHelper::launch_installed(
         HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
         HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
         HelloCancelled => return Err("station stopping")
-        HelloDown => ()
+        HelloOther(_) | HelloDown => ()
       }
     }
   }
@@ -725,10 +749,11 @@ fn DesktopHelper::launch_installed(
         sleep_ms(w, 50) // timer: re-probe once before evicting in case the Helper just bound its socket.
         if host_runtime::cancelled(stop) { return Err("station stopping") }
         match hello() {
-          HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
+          // (one being replaced that did not quit still answers: it is ended below, never taken for the new one)
+          HelloUp(_) => if !replacing { attempt[1] = -1000000000L; return Ok(()) }
           HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
           HelloCancelled => return Err("station stopping")
-          HelloDown => ()
+          HelloOther(_) | HelloDown => ()
         }
         helper_evict_orphan(w, stop, self.data)
         if host_runtime::cancelled(stop) { return Err("station stopping") }
@@ -758,7 +783,7 @@ fn DesktopHelper::launch_installed(
     match hello() {
       HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
       HelloCancelled => return Err("station stopping")
-      HelloBusy(_) | HelloDown => ()
+      HelloOther(_) | HelloBusy(_) | HelloDown => ()
     }
     sleep_ms(w, 50) // timer: wait for LaunchServices to publish the external Helper's socket.
   }

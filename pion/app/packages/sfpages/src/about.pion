@@ -185,7 +185,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
             g.show(fn() { size() > 0.0 }, fn(r) {
               sf::link_row_node(r, fn() { sf::t("web-pages.about.perf.share") }, acts=true, fn() {
                 if active_token() > 0 {
-                  hostapi::share("", "still.fail-perf.log", "text/plain", hostapi::perf_read()) |> ignore
+                  hostapi::share("", sf::product() + "-perf.log", "text/plain", hostapi::perf_read()) |> ignore
                 }
               }, loc="src/sfpages/about.pion@stillfail")
             }, loc="src/sfpages/about.pion@stillfail")

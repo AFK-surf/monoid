@@ -191,6 +191,16 @@ int hc_helper_copy_symlink(const char *src, const char *dst) {
     return symlink(target, dst) == 0 ? 0 : -1;
 }
 
+/* Who has the Mac's desktop now (macOS gives /dev/console to them, to root at the login window); -1: not known. */
+int hc_console_owner(void) {
+#ifdef __APPLE__
+    struct stat st;
+    return lstat("/dev/console", &st) == 0 ? (int)st.st_uid : -1;
+#else
+    return -1;
+#endif
+}
+
 int hc_helper_symlink(const char *target, const char *link_path) {
     return symlink(target, link_path) == 0 ? 0 : -1;
 }
@@ -407,6 +417,7 @@ int hc_places_probe_exec(const char *cmd, const char *arg1, const char *arg2, in
 }
 #else
 int hc_helper_copy_symlink(const char *src, const char *dst) { (void)src; (void)dst; return -1; }
+int hc_console_owner(void) { return -1; }
 int hc_helper_symlink(const char *target, const char *link_path) { (void)target; (void)link_path; return -1; }
 int hc_helper_file_mode(const char *path) { (void)path; return -1; }
 int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out_cap, int *out_pid) { (void)path; (void)timeout_ms; (void)out; (void)out_cap; (void)out_pid; return -1; }
