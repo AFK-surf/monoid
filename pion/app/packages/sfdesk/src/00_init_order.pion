@@ -19,6 +19,9 @@ let row_key_side : Double = 24.0
 // origin: archive_side_node.mbt:533:1:36:36
 let archive_side_top_in : Double = 4.0
 
+// monoid-process-global: the process's one size of words (ui::set_font_scale is process-wide)
+let words_zoom : WordsZoom = WordsZoom::{ want: Option::None, said: Option::None, hook: 0, reset_held: false }
+
 // origin: attention.mbt:28:1:29:29
 let attention : Attention = Attention::{ gone: sf::LiveMap::new(), trouble_seen: Option::None, trouble_forgotten: collections::ordered_map_new(), panels_open: signals::signal(0) }
 

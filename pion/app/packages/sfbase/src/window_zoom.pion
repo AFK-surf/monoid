@@ -1,5 +1,14 @@
+import "ui"
+
 // The sizes the window can be set to, shared by its shortcuts and the appearance page. "" is the default.
 
 ///|
 // kept across runs: a table, never written
 // moved to 00_init_order.pion: window_zoom_levels
+
+///|
+/// The least of window_zoom_levels offered here: where the host cannot zoom the window (ui::window_zoom_supported:
+/// a phone's, a browser's, Linux's) they size the app's words alone (sfdesk's words_zoom_follow), none under 80%.
+pub fn window_zoom_least() -> Int {
+  if ui::window_zoom_supported() { 0 } else { 3 }
+}

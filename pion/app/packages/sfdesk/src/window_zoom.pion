@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -8,6 +9,7 @@ import "ui"
 import "view"
 
 // The size of the whole window, kept on this device. The same actions are available from the menu bar and the keys.
+// Where the host cannot zoom the window (a phone's, a browser's, Linux's), the size kept is the words' instead.
 
 ///|
 fn zoom_at(src : sfbase::Source) -> Int {
@@ -34,7 +36,7 @@ fn zoom_do(src : sfbase::Source, action : String, kept? : Bool) -> Unit {
   } else if action == "zoom.in" {
     if at < window_zoom_levels.length() - 1 { at + 1 } else { at }
   } else if action == "zoom.out" {
-    if at > 0 { at - 1 } else { at }
+    if at > sfbase::window_zoom_least() { at - 1 } else { at }
   } else {
     at
   }
@@ -109,7 +111,6 @@ fn install_window_key_handler(src : sfbase::Source) -> Unit {
         if !covered && (sfbase::surface_act(page, sole_only=true) || ui::view_action(page)) {
           return true
         }
-        guard ui::window_zoom_supported() else { return false }
         zoom_do(src, action)
         return true
       }
@@ -121,11 +122,59 @@ fn install_window_key_handler(src : sfbase::Source) -> Unit {
 ///|
 pub fn window_zoom_keys(c : ui::Ctx, src : sfbase::Source) -> Unit {
   install_window_key_handler(src)
-  guard ui::window_zoom_supported() else { return }
   let zoom = sfbase::window_zoom_levels[zoom_at(src)].1
+  guard ui::window_zoom_supported() else {
+    words_zoom_follow(zoom)
+    return
+  }
   if ui::window_zoom() != zoom {
     c.after_build("window-zoom", fn() { ui::set_window_zoom(zoom) })
   }
+}
+
+///|
+/// The words' size followed (words_zoom_follow): what is wanted over the system's and what was last said (None: the
+/// system's alone), the hook saying it as the next frame begins (0: none waiting), and whether a Tester starting anew
+/// forgets them, as it forgets what was said (ui::on_reset).
+struct WordsZoom {
+  mut want : Option[Double]
+  mut said : Option[Double]
+  mut hook : Int
+  mut reset_held : Bool
+}
+
+///|
+// moved to 00_init_order.pion: words_zoom
+
+///|
+/// Where the window cannot be zoomed, the kept size `zoom` is every word's of the app over the system's own size of
+/// words (hostapi::font_scale: Android's fontScale, a browser's root size), as that setting makes them: lengths stay.
+/// Asked each frame (the app's view is), so the system's changed while the app's is kept is followed too; at 100% the
+/// system's alone, as the UI follows it itself. A change is said as the next frame begins, so that frame is built
+/// whole at it (one said after a build leaves a frame painted at two sizes).
+fn words_zoom_follow(zoom : Double) -> Unit {
+  if !words_zoom.reset_held {
+    words_zoom.reset_held = true
+    ui::on_reset(fn() {
+      words_zoom.want = None
+      words_zoom.said = None
+      words_zoom.hook = 0
+    })
+  }
+  words_zoom.want = if zoom == 1.0 {
+    None
+  } else {
+    let system = hostapi::font_scale()
+    Some((if system > 0.0 { system } else { 1.0 }) * zoom)
+  }
+  guard words_zoom.want != words_zoom.said && words_zoom.hook == 0 else { return }
+  words_zoom.hook = ui::on_before_frame(fn() {
+    ui::remove_before_frame(words_zoom.hook)
+    words_zoom.hook = 0
+    words_zoom.said = words_zoom.want
+    ui::set_font_scale(words_zoom.want)
+  }, owner="sfdesk.words_zoom")
+  hostapi::request_frame()
 }
 
 ///|
@@ -138,7 +187,7 @@ pub fn zoom_actions(v : view::View, src : sfbase::Source, kept? : Bool) -> Unit 
 
   for action in ["zoom.in", "zoom.out", "zoom.reset"] {
     v.on_action(action, fn(_) {
-      guard ui::window_zoom_supported() else { return false }
+      guard ui::window_zoom_supported() || kept else { return false }
       zoom_do(src, action, kept=kept)
       true
     })
