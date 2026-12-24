@@ -1387,3 +1387,17 @@ test("round 12: partial jobs.stop failure with plain job + schedule restores pla
   assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
   assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B on retry");
 });
+
+test("Store.goneTo refuses overwriting an existing handed_over row for a different station while staying idempotent for the same station", async () => {
+  const w = world();
+  const a = w.get(A);
+  const { key } = await stillfailChat(a);
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Same-station recovery replay remains idempotent.
+  a.rig.store.goneTo([key], B, { [key]: { thread: 1, there: 10 } });
+  assert.equal(a.rig.store.handedTo(key)?.station, B);
+  // Different target station must throw instead of overwriting B.
+  assert.throws(() => a.rig.store.goneTo([key], "station-c", { [key]: { thread: 1, there: 20 } }), /already handed over/);
+  assert.equal(a.rig.store.handedTo(key)?.station, B, "original target B preserved");
+});

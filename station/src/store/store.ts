@@ -3916,6 +3916,13 @@ export class Store {
           if (row === undefined) continue;
           const ws = (row.ws as string | null) ?? null;
           if (ws?.startsWith(handedWs("")) === true) continue;
+          if (ws?.startsWith("coming:") === true || ws?.startsWith("retired:") === true) {
+            throw new Error(`session ${key} is no longer live (${ws})`);
+          }
+          const existing = this.#one("SELECT station FROM handed_over WHERE session = ?", key);
+          if (existing !== undefined && existing.station !== station) {
+            throw new Error(`session ${key} is already handed over to ${existing.station as string}`);
+          }
           const t = threads[key] ?? { thread: null, there: null };
           this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6", key, station, ws, t.thread, t.there, this.now());
         }

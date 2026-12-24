@@ -523,6 +523,14 @@ fn RoomUses::release_gen(self : RoomUses) -> Int {
   self.release_seq.load()
 }
 
+fn RoomUses::is_exclusive(self : RoomUses,key : String) -> Bool {
+  let excl = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    excl
+  })
+  excl
+}
+
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   let excl = self.counts.with_lock(fn(counts) {
     let excl = counts.get(key) == Some(-1)
@@ -682,12 +690,20 @@ fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
 // an idle room is, so no turn starts until it is let go. Archived chats may be held for move too.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return MoveHoldResult::Busy }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) || owner.failover.handoff_in_flight.contains(key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
   if owner.warm.contains(key) { return MoveHoldResult::Busy }
-  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace, COALESCE(ws,'') AS ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return MoveHoldResult::Missing
+    Err(e) => return MoveHoldResult::Failed(e.message)
+  }
+  if handoff_ws_is_inactive(text_column(row, "ws")) {
+    return MoveHoldResult::Missing
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return MoveHoldResult::Missing
+    Ok(None) => ()
     Err(e) => return MoveHoldResult::Failed(e.message)
   }
   let running = match sql_db::row_val(row, "running") { Num(d, _) => d.to_int64() != 0L; _ => false }

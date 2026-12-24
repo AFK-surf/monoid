@@ -145,3 +145,109 @@ test "POST /move goes light only where files says so, and refuses what a light m
   debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "light-vs-full move mutual exclusion in both orders and non-live hold refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-full-order")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let ws_dir = dir + "/ws-room"
+  debug_assert(station_sys::mkdir_p(ws_dir), "ws dir")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:m1','chat','all','claude','p1',?1,'t1',1,1,'ws-1')", [base_codec::json_str(ws_dir)]).is_ok(), "seed session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:m1')", []).is_ok(), "seed thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:m1','chat',1)", []).is_ok(), "seed thread_session")
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // Order 1: light/zero-file handoff starts first -> full move hold_for_move is refused (Busy).
+  owner.failover.handoff_in_flight.set("chat:m1", 11L)
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Busy, "hold_for_move must refuse while handoff_in_flight")
+  let _ = owner.failover.handoff_in_flight.remove("chat:m1")
+
+  // Order 2: full move acquires hold_for_move first -> zero-file handoff (move_turn=false) is refused, while move_turn=true is permitted.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Held, "full move acquires hold")
+  debug_assert(handoff_check_native_chat_eligibility(db, owner, dir, "chat:m1", "ws-1", allow_pinned_manual=true, move_turn=false).is_err(), "concurrent handoff refused while full move holds room")
+  debug_assert(handoff_check_native_chat_eligibility(db, owner, dir, "chat:m1", "ws-1", allow_pinned_manual=true, move_turn=true).is_ok(), "own light move turn permitted while holding room")
+  owner.rooms.end("chat:m1")
+
+  // Once committed in handed_over or marked handed:/coming:/retired:, hold_for_move refuses with Missing.
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('chat:m1','st-b','ws-1',2)", []).is_ok(), "seed handed_over")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Missing, "hold_for_move refuses chat already in handed_over")
+  debug_assert(db.run("DELETE FROM handed_over WHERE session='chat:m1'", []).is_ok(), "clear handed_over")
+  for inactive in ["handed:ws-1", "coming:ws-1", "retired:ws-1"] {
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='chat:m1'", [base_codec::json_str(inactive)]).is_ok(), "set inactive ws")
+    debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Missing, "hold_for_move refuses inactive ws " + inactive)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknown when unanswered, and detect Phase-1 handed ws in left()" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-cancel-left")
+  let lang = host_upkeep::config_lang(w, dir)
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-live','slack','all','claude','p1','/w','t-live',1,1,'ws-1'),('s-p1','slack','all','claude','p1','/w','t-p1',1,1,'handed:ws-1')", []).is_ok(), "seed")
+  db.close()
+  debug_assert(handover_left_session_here(dir, "s-live"), "live session with no handed_over stayed here")
+  debug_assert(!handover_left_session_here(dir, "s-p1"), "Phase-1 connect chat with ws=handed: and no handed_over row did not stay here")
+
+  // Stop/timeout sends Request::CancelHandoff to actor; unanswered timeout yields Unknown rather than plain Failed.
+  scope(w, fn(s : Scope) -> Unit {
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    let saw_cancel = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      let _ = box.recv_timeout(2000L)
+      match box.recv_timeout(2000L) {
+        Ok(Some(Request::CancelHandoff(k))) if k == "s-live" => saw_cancel.store(1)
+        _ => ()
+      }
+    })
+    let res = send_zero_file_handoff_checked(box, "s-live", "st-b", timeout_ms=40L, grace_ms=40L, poll_ms=10L)
+    debug_assert(res is LightMoveSendResult::Unknown(_), "unanswered timeout returns Unknown")
+    debug_assert(saw_cancel.load() == 1, "timeout must send Request::CancelHandoff")
+  })
+
+  // run_light_move_outcome preserves Unknown when !left(), and settles Moved when left() is true.
+  let out_unknown = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
+    fn() -> Bool { false },
+    fn() -> Unit { () },
+  )
+  debug_assert(out_unknown is LightMoveOutcome::Unknown(_), "unknown stays Unknown when !left()")
+  let out_moved = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
+    fn() -> Bool { true },
+    fn() -> Unit { () },
+  )
+  debug_assert(out_moved is LightMoveOutcome::Moved, "unknown resolves to Moved when left() confirms commit")
+
+  // cancel_in_flight_handoff cancels pre-commit token and is a no-op once cleared post-commit.
+  let owner = wt_test_owner(dir)
+  let ctok = host_runtime::CancelToken::child(owner.stop)
+  owner.failover.handoff_cancels.set("s-live", (7L, ctok))
+  cancel_in_flight_handoff(owner, "s-live")
+  debug_assert(host_runtime::cancelled(ctok), "pre-commit cancel token cancelled")
+  debug_assert(!host_runtime::cancelled(owner.stop), "station owner.stop untouched")
+  let _ = owner.failover.handoff_cancels.remove("s-live")
+  cancel_in_flight_handoff(owner, "s-live")
+  debug_assert(!host_runtime::cancelled(owner.stop), "post-commit cancel is a no-op")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
