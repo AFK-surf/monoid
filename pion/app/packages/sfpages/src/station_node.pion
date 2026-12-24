@@ -810,13 +810,23 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
         sf::button_node(e, fn() { sf::t("web-pages.localStation.start") }, fn() { local_start(core, signals::untracked(stopped)) }, tone=.Ghost, busy=working, disabled=working, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }
-      // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one also asked
-      // to wake, which the core has the Hub do where it sleeps)
+      // tried again now (station_retry's: the core's `client.wake`, scoped to this station; a serverless one retries
+      // every station and is asked to wake, which the core has the Hub do where it sleeps)
       2 => {
-        // (a serverless one busy while its wake is under way, as the core says it; any other while a retry is)
+        // (a serverless one busy while its wake is under way, as the core says it; any other while its own retry is)
         let trying = fn() {
+          let st_id = id()
+          let where_ = here()
+          let asleep = asleep_of(core, where_, st_id)
+          let on : Array[(String, String)] = if asleep != "" {
+            [("asleep", asleep)]
+          } else if where_.workspace != "" && st_id != "" {
+            [("station", where_.workspace + "/" + st_id)]
+          } else {
+            []
+          }
           retrying_now.get() ||
-          settings::is_doing(core, ["client.wake"], [("asleep", asleep_of(core, here(), id()))])
+          settings::is_doing(core, ["client.wake"], on)
         }
         sf::button_node(e, fn() { sf::t("common.retry") }, fn() {
           let where_ = signals::untracked(here)
