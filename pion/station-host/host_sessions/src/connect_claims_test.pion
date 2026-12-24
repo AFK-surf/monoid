@@ -37,7 +37,7 @@ test "connect-directory parity: MoveHandle::exchanged_at enforces 1s/2s/4s/... e
 }
 
 fn test_move_handle() -> MoveHandle {
-  MoveHandle::{
+  MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(4),

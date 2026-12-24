@@ -306,7 +306,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
-    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done)
+    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop))
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
     let grants = WaitPool::new(8,8,name="grants",forwards=waits.forwards)
@@ -2226,7 +2226,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let mut progressed = false
         while true {
           match box.receive() {
-            Some(req) => { drain_stopping_request(owner, req); progressed = true }
+            Some(req) => { drain_stopping_request(Some(w), db, owner, req); progressed = true }
             None => break
           }
         }
