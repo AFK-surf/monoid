@@ -1737,7 +1737,9 @@ export class Hub {
     await Promise.all(ending);
   }
 
+  /// (its drivers told in the step that found it nobody's: none takes it up in between)
   private endRunnerOf(info: RunnerInfo): Promise<unknown> {
+    for (const driver of this.drivers.values()) driver.endingRunner?.(info);
     return this.options.endRunner ? this.options.endRunner(info) : endRunner(this.config().dataDir, info.id, "a runtime process nobody took up", info);
   }
 

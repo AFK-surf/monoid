@@ -1,0 +1,41 @@
+// No thread of the station waits for its log to be written: every line goes to host_runtime's `log_out`, whose one thread
+// writes it. The runtime's `io_eprintln` writes where it is called, so each package saying lines has one of its own that
+// hands them over (`log_line.pion`), which every call in the package then is. A new package saying lines without it, a
+// call past it, or a native write to stderr is refused here.
+
+let LOG_LINE : String = "fn io_eprintln(_w : World, line : String) -> Unit { host_runtime::log_out(line + \"\\n\") }"
+
+test "a station's lines are written by the log's own thread, whichever package says them" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let host = root + "/pion/station-host"
+  let found : Array[String] = []
+  let mut saying = 0
+  for package in match guard_read_dir(w, host) { Some(ns) => ns; None => panic("read_dir") } {
+    if !package.starts_with("host_") || package == "host_static_guards" { continue }
+    let src = host + "/" + package + "/src"
+    let mut calls = 0
+    for name in guard_read_dir(w, src).unwrap_or([]) {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + package + "/" + name) }
+      if name != "log_line.pion" && text.contains("io_eprintln(") { calls += 1 }
+      if package == "host_runtime" && name == "log_out.pion" { continue }
+      for past in ["io_eprint(", "/dev/stderr", "/proc/self/fd/2", "host_write_stderr"] {
+        if text.contains(past) { found.push(package + "/" + name + ": " + past) }
+      }
+    }
+    if calls > 0 {
+      saying += 1
+      if !guard_read_text_or_empty(w, src + "/log_line.pion").contains(LOG_LINE) { found.push(package + ": no `io_eprintln` of its own (log_line.pion)") }
+    }
+    for name in guard_read_dir(w, host + "/" + package + "/native").unwrap_or([]) {
+      // (a command of its own the station starts; the log's writer)
+      if !name.ends_with(".c") || name.ends_with("_test.c") || name == "launch_socket.c" || name == "log_out.c" { continue }
+      let text = guard_read_text_or_empty(w, host + "/" + package + "/native/" + name)
+      for past in ["fprintf(stderr", "fputs(stderr", "perror(", "write(2,", "STD_ERROR_HANDLE"] {
+        if text.contains(past) { found.push(package + "/native/" + name + ": " + past) }
+      }
+    }
+  }
+  debug_assert(saying >= 9, "the packages' sources read: " + saying.to_string())
+  debug_assert(found.length() == 0, "say it with the package's `io_eprintln` or `station_log_*`: " + found.join("; "))
+}

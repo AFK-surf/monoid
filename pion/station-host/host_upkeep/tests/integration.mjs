@@ -268,9 +268,12 @@ test("handover: a chat let be as a restart cut it off is let be there, of the sa
   }));
 });
 
-test("patrol workers open their databases together and report startup errors", async (t) => {
-  const root = await sandbox(t);
-  await runBinary(["patrol-start", root], { ...process.env, TMPDIR: root }, 10000);
+test("starting the patrol waits for no worker's database; one that cannot open its own says so and ends the other, and a stop as they open ends both", async (t) => {
+  await Promise.all(["stop", "rounds", "disk", "both"].map(async (name) => {
+    const root = await sandbox(t);
+    const { stderr } = await runBinary(["patrol-start", root, name], { ...process.env, TMPDIR: root }, 10000);
+    assert.equal(stderr.includes("upkeep patrol failed"), name !== "stop", `${name}: ${stderr}`);
+  }));
 });
 
 test("concurrent runtime checks share one shell PATH probe per mode, including failures", async (t) => {
