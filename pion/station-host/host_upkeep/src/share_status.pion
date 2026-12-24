@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "sql_db"
+import "sqlite_ffi"
 
 // What a shared profile's host knows of its account, its check and allowance, between the stations sharing it
 // (share/index.ts `status`, `statusUpdated`, `share.status`): a borrower asks its host as a person asks or as its copy
@@ -269,6 +270,58 @@ fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::
   answer_json(req,self.status_answer(p,recheck=recheck))
 }
 
+// Lazy read-only handle to `<data>/stillfail.db` owned exclusively by the single `Sharing` actor thread.
+struct StatusDb {
+  path : String
+  fid : Option[String]
+  db : sql_db::Db
+}
+
+fn Sharing::close_status_db(self : Sharing) -> Unit {
+  match self.status_db {
+    Some(s) => s.db.close()
+    None => ()
+  }
+  self.status_db = None
+}
+
+fn Sharing::status_conn(self : Sharing) -> Option[sql_db::Db] {
+  if self.data == "" {
+    self.close_status_db()
+    return None
+  }
+  let path = self.data + "/stillfail.db"
+  let pre_fid = sqlite_ffi::file_id(path)
+  match self.status_db {
+    Some(cur) => {
+      let same_fid = match (cur.fid, pre_fid) {
+        (Some(a), Some(b)) => a == b
+        _ => false
+      }
+      if cur.path == path && !cur.db.is_closed() && cur.db.autocommit() && !cur.db.preempted() && same_fid {
+        return Some(cur.db)
+      }
+      self.close_status_db()
+    }
+    None => ()
+  }
+  let db = match sql_db::Db::attach(path, wait_ms=2000) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  if db.set_query_only(true).is_err() {
+    db.close()
+    return None
+  }
+  let post_fid = sqlite_ffi::file_id(path)
+  let fid = match (pre_fid, post_fid) {
+    (Some(a), Some(b)) if a == b => Some(a)
+    _ => None
+  }
+  self.status_db = Some(StatusDb::{ path, fid, db })
+  Some(db)
+}
+
 // `share.status` of profile `p`, this station's own: its check and allowance as kept now (null where none is).
 // Safe fail-open approximation for `recheck: true`: the share actor answers from cached `profile_status` and
 // stamps `quotaUnanswered: true` when `state == "ok"` instead of triggering a live upstream OAuth/quota probe
@@ -276,9 +329,8 @@ fn Sharing::serve_status(self : Sharing, p : base_codec::Json, req : host_mesh::
 // host `CheckAny` wiring can replace this approximation later).
 fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool = false) -> base_codec::Json {
   let none = base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())])
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => d; Err(_) => return none }
+  let db = match self.status_conn() { Some(d) => d; None => return none }
   let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1",[base_codec::json_str(jstr(p,"id"))])
-  db.close()
   let parsed = fn(r : Map[String,base_codec::Json], k : String) -> base_codec::Json {
     match r.get(k) { Some(Str(t)) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }; _ => base_codec::json_null() }
   }
@@ -292,14 +344,18 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool 
       }
       base_codec::json_obj(fields)
     }
-    _ => none
+    Ok(None) => none
+    Err(_) => {
+      self.close_status_db()
+      none
+    }
   }
 }
 
-fn hosted_models_hashes(data : String, profile_ids : Array[String]) -> Map[String, String] {
+fn Sharing::hosted_models_hashes(self : Sharing, profile_ids : Array[String]) -> Map[String, String] {
   let hashes : Map[String, String] = Map::new()
   if profile_ids.length() == 0 { return hashes }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(_) => return hashes }
+  let db = match self.status_conn() { Some(d) => d; None => return hashes }
   let params : Array[String] = []
   let args : Array[base_codec::Json] = []
   for id in profile_ids {
@@ -307,8 +363,13 @@ fn hosted_models_hashes(data : String, profile_ids : Array[String]) -> Map[Strin
     params.push("?" + args.length().to_string())
   }
   let rows = db.all("SELECT profile, check_json FROM profile_status WHERE profile IN (" + params.join(",") + ")", args)
-  db.close()
-  let records = match rows { Ok(rs) => rs; Err(_) => return hashes }
+  let records = match rows {
+    Ok(rs) => rs
+    Err(_) => {
+      self.close_status_db()
+      return hashes
+    }
+  }
   for row in records {
     if row.get("profile") is Some(Str(id)) && row.get("check_json") is Some(Str(raw)) && base_codec::json_parse(raw) is Ok(check) {
       let hash = check_models_hash(check)
@@ -329,7 +390,7 @@ fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) 
     Some(h) => {
       let v = match version_of(h) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(h,"version",base_codec::json_int((v + 1.0).to_int()))
-      if hosted_models_hashes(self.data, [profile]).get(profile) is Some(hash) {
+      if self.hosted_models_hashes([profile]).get(profile) is Some(hash) {
         base_codec::json_obj_set(h, "modelsHash", base_codec::json_str(hash))
       }
       match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }

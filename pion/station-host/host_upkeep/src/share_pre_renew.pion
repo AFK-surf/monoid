@@ -131,10 +131,18 @@ fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Un
     if !self.lending.lent_active.contains(id) || !self.pre_renew_kept(p) { continue }
     if !db_tried {
       db_tried = true
-      db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+      db = self.status_conn()
     }
     match db {
-      Some(d) => if profile_status_terminal_in(d,id) { continue }
+      Some(d) => {
+        let (term, ok) = profile_status_terminal_checked(d, id)
+        if !ok {
+          self.close_status_db()
+          db = None
+        } else if term {
+          continue
+        }
+      }
       None => ()
     }
     seen.push(id)
@@ -148,7 +156,6 @@ fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Un
     sh_log(w,"share: a shared login lent lately is renewed ahead of its next lend: " + id)
     if rt == "agy" { let _ = self.renew_agy_once(w,id,home_of(self.data,p)) } else { let _ = self.renew_once(w,id) }
   }
-  match db { Some(d) => d.close(); None => () }
   for id in self.lending.lent_active.keys() {
     if !seen.contains(id) {
       let _ = self.lending.lent_active.remove(id)

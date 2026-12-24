@@ -76,7 +76,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     slot_freed: AtomicInt::new(0),
     skill_watch: None,
     watched: Map::new(),
-    sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
+    sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,
   }
   let ev_q = ShareEventQueue::new()
   sharing.lending.events = Some(ev_q)
@@ -197,6 +197,7 @@ test "share.get carries the current check and quota to the local copy only" (w :
   host.serve(None, host_mesh::PeerRequest::local("pool-ws", "st-mate", "{\"method\":\"share.get\",\"id\":\"sh-1234567890\"}", inbox))
   let got = match spc_take_ans(inbox) { Some(Ok(a)) => a.json(); Some(Err(e)) => panic(e); None => panic("no share.get answer") }
   debug_assert(base_codec::json_stringify(jget(got, "status")) == br_host_status(), "host snapshot")
+  host.close_status_db()
   let borrower = sp_sharing(root + "/borrower")
   debug_assert(station_sys::mkdir_p(borrower.data), "borrower")
   let queue : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(1)
@@ -640,4 +641,70 @@ test "share_reachability: handle_heard preserves started_seq, separates local ca
     Ok(_) => ()
     Err(e) => panic(e)
   }
+}
+
+test "share_status: reused status_db sees WAL updates/deletes immediately, leaves checkpoint unblocked, and reconnects on error or replacement" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/stillfail-share-status-db-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let db_path = root + "/stillfail.db"
+  let init_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(init_db.exec("PRAGMA journal_mode=WAL; CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "wal + table")
+  debug_assert(init_db.run("INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m1\"]}', '{\"state\":\"ok\"}')", []).is_ok(), "insert m1")
+  init_db.close()
+
+  let host = sp_sharing(root)
+  let p = share_json("{\"id\":\"sub\"}")
+  let ans1 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans1, "check")).contains("\"m1\""), "initial m1")
+  let tok1 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db opened") }
+
+  let ans2 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans2, "check")).contains("\"m1\""), "repeat m1")
+  let hashes1 = host.hosted_models_hashes(["sub"])
+  debug_assert(hashes1.get("sub").unwrap_or("") != "", "hosted_models_hashes populated")
+  let tok2 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db kept") }
+  debug_assert(tok2 == tok1, "same status_db connection reused")
+
+  let writer = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.run("UPDATE profile_status SET check_json='{\"state\":\"ok\",\"models\":[\"m2\"]}' WHERE profile='sub'", []).is_ok(), "update m2")
+  let ans3 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans3, "check")).contains("\"m2\""), "external update immediately visible")
+  debug_assert(match host.status_db { Some(s) => s.db.conn_token() == tok1; None => false }, "update kept same handle")
+
+  debug_assert(writer.run("DELETE FROM profile_status WHERE profile='sub'", []).is_ok(), "delete row")
+  let ans4 = host.status_answer(p)
+  debug_assert(jget(ans4, "check") is Null && jget(ans4, "quota") is Null, "external delete immediately visible")
+
+  debug_assert(writer.run("INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m3\"]}', '{\"state\":\"ok\"}')", []).is_ok(), "insert m3")
+  let ans5 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans5, "check")).contains("\"m3\""), "re-insert immediately visible")
+  let (ckpt_rc, ckpt_log, ckpt_done) = writer.wal_checkpoint_truncate()
+  debug_assert(ckpt_rc == 0 && ckpt_log == ckpt_done, "reused connection does not block WAL checkpoint")
+
+  debug_assert(writer.exec("DROP TABLE profile_status").is_ok(), "drop table")
+  let ans_err = host.status_answer(p)
+  debug_assert(jget(ans_err, "check") is Null && host.status_db is None, "query error closes and clears status_db")
+  debug_assert(writer.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT); INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m4\"]}', '{\"state\":\"ok\"}')").is_ok(), "recreate m4")
+  let ans6 = host.status_answer(p)
+  debug_assert(base_codec::json_stringify(jget(ans6, "check")).contains("\"m4\""), "reconnected handle sees m4")
+  let tok3 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db reopened") }
+  writer.close()
+
+  let new_path = db_path + ".new"
+  let repl = match sql_db::Db::create(new_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(repl.exec("PRAGMA journal_mode=WAL; CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT); INSERT INTO profile_status VALUES ('sub', '{\"state\":\"ok\",\"models\":[\"m5\"]}', '{\"state\":\"ok\"}')").is_ok(), "new db m5")
+  repl.close()
+  debug_assert(station_sys::rename(new_path, db_path), "replace db file")
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let ans7 = host.status_answer(p)
+  let tok4 = match host.status_db { Some(s) => s.db.conn_token(); None => panic("status_db reopened on replacement") }
+  debug_assert(tok4 != tok3, "inode replacement opened a new handle")
+  debug_assert(base_codec::json_stringify(jget(ans7, "check")).contains("\"m5\""), "inode replacement reopens and sees m5, got " + base_codec::json_stringify(ans7))
+
+  host.close_status_db()
+  debug_assert(host.status_db is None, "close_status_db clears handle")
+  let _ = remove_tree_under_root(tmp, root)
 }

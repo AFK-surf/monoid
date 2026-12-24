@@ -50,7 +50,7 @@ fn ss_make_sharing() -> (Sharing, ShareHandle) {
     slots_view,
     slot_freed,
     skill_watch: None,
-    watched: Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
+    watched: Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,
   }
   let h = ShareHandle::{
     input: Channel::new(1),

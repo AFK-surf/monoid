@@ -354,10 +354,10 @@ test "parity(card-outbox): CardOutcomeWorker asks sqlite_master once per schema 
   debug_assert(master_queries == 1, "expected 1 sqlite_master scan across 5 absent ticks, got " + master_queries.to_string())
 
   // 2. External connection installs outbox: detected on next tick, then cached across idle ticks.
-  // The first empty tick after `set_ready` clears `again` and returns 0L; subsequent empty ticks return IDLE_MS.
+  // Starting at cursor `"0"` with an empty queue clears `again` and sleeps IDLE_MS (no double scan).
   let _ = co_ok(station_store::install_card_outbox(ext), "ext install")
   let d_first_present = worker.tick(db, now, restate_fn, restate_prepared, start_scan_fn)
-  debug_assert(d_first_present == 0L, "first empty tick after set_ready clears again")
+  debug_assert(d_first_present == CARD_OUTBOX_IDLE_MS, "first empty tick at head sleeps IDLE_MS without double scan")
   for _ in 0..<4 {
     let delay = worker.tick(db, now, restate_fn, restate_prepared, start_scan_fn)
     debug_assert(delay == CARD_OUTBOX_IDLE_MS, "present empty idle delay")
@@ -425,6 +425,61 @@ test "parity(card-outbox): CardOutcomeWorker asks sqlite_master once per schema 
 
   db.set_query_observer(None)
   ext.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(card-outbox): empty wake scans once, non-zero cursor wraps on again, steady ticks skip has_card_outbox, and errors reset cache" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-co-p4b-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/store.sqlite"
+  let db = co_ok(sql_db::Db::create(path), "create db")
+  let _ = co_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")
+  let _ = co_ok(station_store::install_card_outbox(db), "install")
+  let mut head_queries = 0
+  let mut meta_queries = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM card_outbox_head") {
+      head_queries = head_queries + 1
+    }
+    if sql.contains("FROM card_outbox_meta") {
+      meta_queries = meta_queries + 1
+    }
+  }))
+  let worker = CardOutcomeWorker::new()
+  worker.set_ready(true, 1000L)
+  let restate_fn = fn(_i : station_store::CardOutcome) -> Result[station_store::RestateResult, sql_db::SqlError] {
+    Ok(station_store::RestateResult::AlreadyDone)
+  }
+  let restate_prepared = fn(_i : station_store::CardOutcome, _p : station_store::CardEditPrepared) -> Result[station_store::RestateResult, sql_db::SqlError] {
+    Ok(station_store::RestateResult::AlreadyDone)
+  }
+  let start_scan_fn = fn(_k : String, _i : station_store::CardOutcome) -> Bool { false }
+
+  let d1 = worker.tick(db, 1000L, restate_fn, restate_prepared, start_scan_fn)
+  debug_assert(d1 == CARD_OUTBOX_IDLE_MS, "empty wake at head sleeps IDLE_MS, got " + d1.to_string())
+  debug_assert(head_queries == 1 && meta_queries == 1 && worker.installed_ok, "first tick checks meta once and heads once")
+
+  worker.wake(2000L)
+  let d2 = worker.tick(db, 2000L, restate_fn, restate_prepared, start_scan_fn)
+  debug_assert(d2 == CARD_OUTBOX_IDLE_MS, "second empty wake sleeps IDLE_MS, got " + d2.to_string())
+  debug_assert(head_queries == 2, "second empty wake scans heads once, got " + head_queries.to_string())
+  debug_assert(meta_queries == 1, "cached installed_ok skips card_outbox_meta version query, got " + meta_queries.to_string())
+
+  worker.cursor = "5"
+  worker.wake(3000L)
+  let d3 = worker.tick(db, 3000L, restate_fn, restate_prepared, start_scan_fn)
+  debug_assert(d3 == 0L && worker.cursor == "0", "non-zero cursor with again wraps to head immediately")
+  let d4 = worker.tick(db, 3000L, restate_fn, restate_prepared, start_scan_fn)
+  debug_assert(d4 == CARD_OUTBOX_IDLE_MS && head_queries == 4 && meta_queries == 1, "wrapped empty scan sleeps IDLE_MS without re-checking meta")
+
+  let _ = co_ok(db.exec("DROP TABLE card_outbox_head"), "drop head")
+  worker.wake(4000L)
+  let d5 = worker.tick(db, 4000L, restate_fn, restate_prepared, start_scan_fn)
+  debug_assert(d5 == CARD_OUTBOX_RETRY_MS && !worker.installed_ok, "error resets installed_ok and retries")
+
+  db.set_query_observer(None)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

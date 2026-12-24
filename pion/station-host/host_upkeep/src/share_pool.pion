@@ -1882,9 +1882,9 @@ fn profile_status_is_terminal(check : base_codec::Json, quota : base_codec::Json
   jstr(check, "state") == "login" || jtrue(check, "codexRevoked") || jstr(quota, "state") == "blocked"
 }
 
-// Reads `profile_status` for profile `id` on an already-open `stillfail.db` connection and reports whether it is
-// terminal (`login`, `codexRevoked`, or `blocked`). Fails open (false) if the row is absent or unreadable.
-fn profile_status_terminal_in(db : sql_db::Db, id : String) -> Bool {
+// Reads `profile_status` for profile `id` on an already-open `stillfail.db` connection and reports `(is_terminal, ok)`.
+// Fails open `(false, true)` if the row is absent, and `(false, false)` on query error so the caller can reconnect.
+fn profile_status_terminal_checked(db : sql_db::Db, id : String) -> (Bool, Bool) {
   let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
   let parsed = fn(r : Map[String, base_codec::Json], k : String) -> base_codec::Json {
     match r.get(k) {
@@ -1893,8 +1893,9 @@ fn profile_status_terminal_in(db : sql_db::Db, id : String) -> Bool {
     }
   }
   match row {
-    Ok(Some(r)) => profile_status_is_terminal(parsed(r, "check_json"), parsed(r, "quota_json"))
-    _ => false
+    Ok(Some(r)) => (profile_status_is_terminal(parsed(r, "check_json"), parsed(r, "quota_json")), true)
+    Ok(None) => (false, true)
+    Err(_) => (false, false)
   }
 }
 
@@ -1933,10 +1934,18 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
     if rt != "claude" && rt != "codex" && rt != "agy" { continue }
     if !db_tried {
       db_tried = true
-      db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+      db = self.status_conn()
     }
     match db {
-      Some(d) => if profile_status_terminal_in(d, id) { continue }
+      Some(d) => {
+        let (term, ok) = profile_status_terminal_checked(d, id)
+        if !ok {
+          self.close_status_db()
+          db = None
+        } else if term {
+          continue
+        }
+      }
       None => ()
     }
     match rt {
@@ -1960,7 +1969,6 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
       _ => ()
     }
   }
-  match db { Some(d) => d.close(); None => () }
 }
 
 // Whether a target's refusal of a `gone` says it keeps nothing of the pool's (pool.ts `POOL_GONE_SETTLED`): any other
