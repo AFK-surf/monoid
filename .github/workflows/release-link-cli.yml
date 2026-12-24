@@ -114,9 +114,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # ziglang.org gives a runner under 0.6 MB/s at times, so it comes last: the others are on its own list of mirrors
+          # (ziglang.org/download/community-mirrors.txt). The SHA-256 is the one ziglang.org publishes, whoever serves it.
           archive="$RUNNER_TEMP/zig.tar.xz"
-          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$archive" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $archive" | sha256sum -c --quiet
+          for from in https://ziglang.freetls.fastly.net https://zig.linus.dev/zig https://pkg.hexops.org/zig https://ziglang.org/download/0.16.0; do
+            if curl -fsSL --connect-timeout 10 --max-time 60 -o "$archive" "$from/zig-x86_64-linux-0.16.0.tar.xz" &&
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $archive" | sha256sum -c --quiet; then
+              echo "zig from $from"
+              break
+            fi
+            rm -f "$archive"
+          done
           tar -xf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
 

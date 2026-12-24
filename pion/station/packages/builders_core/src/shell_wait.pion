@@ -52,16 +52,28 @@ pub struct ShellClient {
   routed : Option[(String, String, Option[Bytes]) -> Result[host_shim::ShellDone,ShellError]]
   mut tmp_seq : Int
   held : Option[HeldEvents]
+  stopped : () -> Bool
 }
 
-pub fn ShellClient::new(routed : Option[(String, String, Option[Bytes]) -> Result[host_shim::ShellDone,ShellError]] = None) -> ShellClient {
-  ShellClient::{ queue: LineQueue::new(), routed: routed, next_id: 0.to_int64(), tmp_seq: 0, held: None }
+/// `stopped`: whether who reads with this client is told to stop, for good once it says so (`ShellClient::going`).
+pub fn ShellClient::new(
+  routed : Option[(String, String, Option[Bytes]) -> Result[host_shim::ShellDone,ShellError]] = None,
+  stopped : () -> Bool = fn() -> Bool { false },
+) -> ShellClient {
+  ShellClient::{ queue: LineQueue::new(), routed: routed, next_id: 0.to_int64(), tmp_seq: 0, held: None, stopped: stopped }
+}
+
+/// An error once this client's reader is told to stop: what a read of a whole transcript asks at each piece, and once
+/// more before it keeps or answers what it read. Many reads here take a refused or failed call for the file's end, and
+/// `routed` sees none of the sync ones, so only this tells a transcript read whole from one a stop cut short.
+pub fn ShellClient::going(self : ShellClient) -> Result[Unit, String] {
+  if (self.stopped)() { Err("station stopping") } else { Ok(()) }
 }
 
 /// A client whose waits run inside an event loop on the same host queue: every event a wait takes that is
 /// not its own answer goes to `held` in order, for the loop, and nothing to this client's `queue`.
 pub fn ShellClient::holding(held : HeldEvents) -> ShellClient {
-  ShellClient::{ queue: LineQueue::new(), routed: None, next_id: HELD_CALL_IDS_FROM, tmp_seq: 0, held: Some(held) }
+  ShellClient::{ queue: LineQueue::new(), routed: None, next_id: HELD_CALL_IDS_FROM, tmp_seq: 0, held: Some(held), stopped: fn() -> Bool { false } }
 }
 
 /// Whether calls go to this process's own shell (no `routed` stand-in).
@@ -73,7 +85,7 @@ pub fn ShellClient::is_local(self : ShellClient) -> Bool {
 }
 
 pub fn ShellClient::from_queue(queue : LineQueue) -> ShellClient {
-  ShellClient::{ queue: queue, routed: None, next_id: 0.to_int64(), tmp_seq: 0, held: None }
+  ShellClient::{ queue: queue, routed: None, next_id: 0.to_int64(), tmp_seq: 0, held: None, stopped: fn() -> Bool { false } }
 }
 
 /// An event a wait took that is not its own answer: held for the loop when this client holds, else

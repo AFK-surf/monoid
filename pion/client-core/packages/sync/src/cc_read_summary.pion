@@ -23,7 +23,8 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
       None => view
     }
   } else { view }
-  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested, pending~, counts_only~) {
+  let reply : Option[Array[Int]] = if pending.is_some() { None } else { Some([]) }
+  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested, pending~, counts_only~, reply~) {
     Some(result) => result
     None => return false
   }

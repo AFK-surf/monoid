@@ -11,18 +11,22 @@ struct SteerQueue {
   enabled : Bool
   numbered : Bool
   codex : Bool
+  // Its agent says as it reads a message (Claude Code).
+  exact : Bool
   mut seq : Int
   mut read : Int
   mut declared_read : Int
   echoes : Map[Int, Bool]
   mut text : String
   mut written : Array[WrittenInput]
+  // The tool calls the turn waits on that a new message may end the wait of (message_first.pion).
+  mut calls : Array[HeldCall]
 }
 
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", seq: 0, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [] }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {

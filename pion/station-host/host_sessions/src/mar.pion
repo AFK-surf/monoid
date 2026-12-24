@@ -228,7 +228,7 @@ fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : Stri
   parser.id = p.session
   let link = MarLink::{p,parser,profile,cwd,revision:json_int64_field(saved,"config_revision"),last:0L,read:0L,
     lease:d::external_credential_lease(profile),settings:field(saved,"settings"),
-    background: fn() -> Bool { !(prop(profile_entry_json(w,first.data,profile),"backgroundOnMessage") is Bool(false)) }}
+    background: fn() -> Bool { message_first(w,first.data,profile) }}
   let expired = fn() -> Bool { d::credential_lease_expired(link.lease,clock_now_ms(w),0L) }
   Ok(WarmAgent::{ idle: None, bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { link.exchange(t,stop,fk) },

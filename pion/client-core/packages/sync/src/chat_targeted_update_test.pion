@@ -404,11 +404,11 @@ test "targeted chat UPDATE: shared messages, exact status changes, title and wat
     for core in [fast, full] {
       core.events.viewer_email = "lin@example.com"
       let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[ChatPut] {
-        if physical_equal(core, fast) { return core.events.upsert_chat_shared_in_burst(tx, payload, hot=true) }
+        if physical_equal(core, fast) { return core.events.upsert_chat_shared_in_burst(tx, payload, ChatWriteSource::Live, hot=true) }
         let known = pcb_ok(core.events.chat_rows_known_in_burst(tx, [payload]))
         let key = hot_key(0, "c-1")
         if known.rows.get(key) is Some(old) { known.rows.set(key, ChatExistingRow::{ ..old, target: None }) }
-        core.events.upsert_chat_shared_in_burst(tx, payload, known=Some(known))
+        core.events.upsert_chat_shared_in_burst(tx, payload, ChatWriteSource::Listed, known=Some(known))
       }))
     }
     ctu_must(ctu_has_insert_chat(ctu_ran_slice(b, reference)), "shared reference uses full upsert")

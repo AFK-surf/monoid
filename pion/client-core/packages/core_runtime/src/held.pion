@@ -84,6 +84,8 @@ struct HeldTurns {
   fg_call_over16_by : Map[String, (Int, Int64)]
   mut fg_call_worst_detail : Option[base_codec::Json]
   mut fg_sent_at : Option[Int64]
+  /// A turn ended with reporting off: both windows, and the shell's meter, are begun again before the next one counted.
+  mut unreported : Bool
 }
 
 fn HeldTurns::new() -> HeldTurns {
@@ -92,7 +94,53 @@ fn HeldTurns::new() -> HeldTurns {
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
     sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
-    fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
+    fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None, unreported: false,
+  }
+}
+
+/// `core.held`'s window begun again, as it was told or is let go of (when the last one was told is kept).
+fn HeldTurns::held_anew(self : HeldTurns) -> Unit {
+  self.rounds = 0
+  self.ms = 0L
+  self.worst_ms = 0L
+  self.worst_holder = ""
+  self.worst_wal = None
+  self.worst_dirty = 0L
+  self.worst_top = base_codec::json_arr([])
+  self.worst_steps = base_codec::json_arr([])
+  self.worst_asked = 0L
+  self.worst_asked_us = 0L
+  self.worst_sqlite_us = None
+  self.worst_cache_miss = None
+  self.worst_cpu_us = None
+  self.rounds_cpu_us = 0L
+  self.rounds_cpu_known = true
+  self.worst_ctx = (false, None)
+  self.worst_faults = None
+  self.worst_sched_wait_us = None
+  self.worst_nice = None
+  self.shown = (0, 0L)
+}
+
+/// `core.fg`'s, the same.
+fn HeldTurns::fg_anew(self : HeldTurns) -> Unit {
+  self.fg_sub_by.clear()
+  self.fg_call_by.clear()
+  self.fg_sub_n = 0
+  self.fg_sub_over_16 = 0
+  self.fg_sub_max_us = 0L
+  self.fg_sub_worst = ""
+  self.fg_sub_over16_by.clear()
+  self.fg_sub_worst_detail = None
+  self.fg_call_n = 0
+  self.fg_call_over_16 = 0
+  self.fg_call_max_us = 0L
+  self.fg_call_worst = ""
+  self.fg_call_over16_by.clear()
+  self.fg_call_worst_detail = None
+  for i in 0..<FG_BUCKETS {
+    self.fg_sub_buckets[i] = 0
+    self.fg_call_buckets[i] = 0
   }
 }
 
@@ -113,7 +161,17 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   let h = sess.held
   slot_dev(sess).telemetry.steps.turn_begin()
   let t = sql::statements(sess.sh)
-  t.mark = if sess.core.client_reporting() == Some(false) { "" } else { "sql.total" }
+  let reporting = sess.core.client_reporting() != Some(false)
+  if reporting && h.unreported {
+    // (what the shell's meter counted meanwhile goes unsaid)
+    let _ = sql::meter(sess.sh, take=true)
+    h.held_anew()
+    h.fg_anew()
+    h.unreported = false
+  }
+  // (a turn begun with reporting off counts for nothing, though it turns it on: the first of all does so)
+  if !reporting { h.unreported = true }
+  t.mark = if reporting { "sql.total" } else { "" }
   t.begin()
   h.asked_from = t.calls
   h.asked_us_from = t.us
@@ -275,57 +333,6 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
   base_codec::json_obj(attrs)
 }
 
-/// Drain and merge `"bucket=rows/bytes"` top-6 write attribution strings across unique account databases.
-fn merge_db_write_top(dbs : Array[sql::Sql], take : (sql::Sql) -> String) -> String {
-  if dbs.length() == 0 { return "" }
-  if dbs.length() == 1 { return take(dbs[0]) }
-  let parts : Array[String] = []
-  for db in dbs {
-    let s = take(db)
-    if s.length() > 0 { parts.push(s) }
-  }
-  if parts.length() == 0 { return "" }
-  if parts.length() == 1 { return parts[0] }
-  let merged : Map[String, (Int64, Int64)] = Map::new()
-  for part in parts {
-    for entry in part.split(",") {
-      let mut eq = -1
-      for i in 0..<entry.length() {
-        if entry.slice(i, i + 1) == "=" { eq = i }
-      }
-      if eq <= 0 { continue }
-      let key = entry.slice(0, eq)
-      let rhs = entry.slice(eq + 1, entry.length())
-      let slash = rhs.index_of("/")
-      if slash <= 0 { continue }
-      let rows = match base_codec::parse_int64_str(rhs.slice(0, slash)) { Some(v) => v; None => continue }
-      let bytes = match base_codec::parse_int64_str(rhs.slice(slash + 1, rhs.length())) { Some(v) => v; None => continue }
-      let cur = merged.get(key).unwrap_or((0L, 0L))
-      merged.set(key, (cur.0 + rows, cur.1 + bytes))
-    }
-  }
-  if merged.length() == 0 { return "" }
-  let items : Array[(String, Int64, Int64)] = []
-  for key in merged.keys() {
-    let (rows, bytes) = merged.get(key).unwrap_or((0L, 0L))
-    let mut i = items.length()
-    items.push((key, rows, bytes))
-    while i > 0 {
-      let (pk, pr, pb) = items[i - 1]
-      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) { break }
-      items[i] = items[i - 1]
-      i -= 1
-    }
-    items[i] = (key, rows, bytes)
-  }
-  let out : Array[String] = []
-  for i in 0..<(if items.length() < 6 { items.length() } else { 6 }) {
-    let (key, rows, bytes) = items[i]
-    out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
-  }
-  out.join(",")
-}
-
 /// A turn that began at `t0_us` (`pion_core_mono_us`, the steps' clock) has ended, handling the app's message `raw` (or
 /// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it
 /// asked of the shell then. A new foreground maximum also asks at 16 ms.
@@ -341,8 +348,11 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   h.sched_wait_us_from = -1L
   let held_us = pion_core_mono_us() - t0_us
   let ms = held_us / 1000L
-  let reporting = sess.core.client_reporting() != Some(false)
-  if !reporting { return }
+  // (a turn begun with reporting off is not counted, though it turned it on)
+  if h.unreported || sess.core.client_reporting() == Some(false) {
+    h.unreported = true
+    return
+  }
   // The native SQL meter consumes the peak commit. Share one snapshot when both spans need it.
   let cpu_end = if ms >= HELD_MS { Some(pion_core_thread_cpu_us()) } else { None }
   let csw_end = if ms >= HELD_MS && csw_from >= 0L { pion_core_thread_csw() } else { -1L }
@@ -401,20 +411,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
         }
         if !dup { cores.push(s.core) }
       }
-      let dbs : Array[sql::Sql] = []
-      let seen_db_ids : Array[Int] = []
-      for c in cores {
-        if !seen_db_ids.contains(c.db.id) {
-          seen_db_ids.push(c.db.id)
-          dbs.push(c.db)
-        }
-      }
-      match sync::take_overview_writes_all(cores) { "" => (); ov_w => attrs.push(("stillfail.overview.write_top", base_codec::json_str(ov_w))) }
-      match sync::take_overview_write_builds_all(cores) { "" => (); ov_b => attrs.push(("stillfail.overview.write_builds", base_codec::json_str(ov_b))) }
-      match sync::take_overview_profile_diffs_all(cores) { "" => (); ov_pd => attrs.push(("stillfail.overview.profile_diff", base_codec::json_str(ov_pd))) }
-      match merge_db_write_top(dbs, store::take_pref_writes) { "" => (); pw => attrs.push(("stillfail.pref.write_top", base_codec::json_str(pw))) }
-      match merge_db_write_top(dbs, store::take_session_summary_diffs) { "" => (); sd => attrs.push(("stillfail.session.summary_diff", base_codec::json_str(sd))) }
-      match sync::take_chat_json_diffs_all(cores) { "" => (); cd => attrs.push(("stillfail.chat.json_diff", base_codec::json_str(cd))) }
+      for said in sync::take_write_stats(cores) { attrs.push((said.0, base_codec::json_str(said.1))) }
       sess.core.client_span("core.held", attrs)
     }
     None => ()
@@ -559,26 +556,7 @@ fn held_count(
   if h.rounds_cpu_known && h.rounds > 0 {
     attrs.push(("stillfail.rounds_cpu_ms", base_codec::json_int64((h.rounds_cpu_us + 500L) / 1000L)))
   }
-  h.rounds = 0
-  h.ms = 0L
-  h.worst_ms = 0L
-  h.worst_holder = ""
-  h.worst_wal = None
-  h.worst_dirty = 0L
-  h.worst_top = base_codec::json_arr([])
-  h.worst_steps = base_codec::json_arr([])
-  h.worst_asked = 0L
-  h.worst_asked_us = 0L
-  h.worst_sqlite_us = None
-  h.worst_cache_miss = None
-  h.worst_cpu_us = None
-  h.rounds_cpu_us = 0L
-  h.rounds_cpu_known = true
-  h.worst_ctx = (false, None)
-  h.worst_faults = None
-  h.worst_sched_wait_us = None
-  h.worst_nice = None
-  h.shown = (0, 0L)
+  h.held_anew()
   h.sent_at = Some(now)
   Some(attrs)
 }
@@ -995,24 +973,7 @@ fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json
       for pair in side.attrs { attrs.push(pair) }
     }
   }
-  h.fg_sub_by.clear()
-  h.fg_call_by.clear()
-  h.fg_sub_n = 0
-  h.fg_sub_over_16 = 0
-  h.fg_sub_max_us = 0L
-  h.fg_sub_worst = ""
-  h.fg_sub_over16_by.clear()
-  h.fg_sub_worst_detail = None
-  h.fg_call_n = 0
-  h.fg_call_over_16 = 0
-  h.fg_call_max_us = 0L
-  h.fg_call_worst = ""
-  h.fg_call_over16_by.clear()
-  h.fg_call_worst_detail = None
-  for i in 0..<FG_BUCKETS {
-    h.fg_sub_buckets[i] = 0
-    h.fg_call_buckets[i] = 0
-  }
+  h.fg_anew()
   h.fg_sent_at = Some(now)
   Some(attrs)
 }

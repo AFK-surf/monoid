@@ -723,6 +723,8 @@ fn StationEvents::write_chat_listing_in_burst(
   first : Array[Bool],
   viewer : Option[SharedViewer] = None,
   skip_unchanged : Option[SharedListingSkip] = None,
+  // (the events heard meanwhile that stand in `chats` for the list's own rows, `retold_shared_rows`)
+  heard : Option[Map[String, Option[base_codec::Json]]] = None,
 ) -> sql::SqlResult[Int] {
   match chats_listed_in_burst(b, self.station) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -750,13 +752,14 @@ fn StationEvents::write_chat_listing_in_burst(
     let id = if skipped.length() > 0 && skipped[i] {
       j_str(item, "id")
     } else {
+      let source = if heard is Some(h) && h.contains(j_str(item, "id")) { ChatWriteSource::Live } else { ChatWriteSource::Listed }
       let put_res = if is_shared_chat_row(item) {
         match held_marks.get(b, self.station, item) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, held_marks=marks, viewer=viewer, known=Some(known))
+          sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, source, held_marks=marks, viewer=viewer, known=Some(known))
         }
       } else {
-        upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns())
+        upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns(), diffs=Some(self.rd.hot_chats), source~)
       }
       match put_res {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -914,9 +917,11 @@ pub fn StationEvents::apply_snapshot(
   }
   let reconcile = authoritative && !waiting
   let rows = if reconcile { self.retold_shared_rows(immediate, watermark=shared_wm) } else { immediate }
+  let heard = if reconcile { Some(self.uncovered_shared_events(shared_wm)) } else { None }
   // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
   let first : Array[Bool] = [false]
   self.rows_told_clear()
+  let reply : Array[Int] = []
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
     if has_chats_arr && (!waiting || rows.length() > 0) {
@@ -937,7 +942,7 @@ pub fn StationEvents::apply_snapshot(
         }
         _ => None
       }
-      match self.write_chat_listing_in_burst(b, rows, changed_chats, first, skip_unchanged=skip) {
+      match self.write_chat_listing_in_burst(b, rows, changed_chats, first, skip_unchanged=skip, heard~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => count += n
       }
@@ -958,7 +963,7 @@ pub fn StationEvents::apply_snapshot(
     match base_codec::json_get(snapshot, "threads") {
       Some(base_codec::Json::Arr(threads)) => {
         for i in 0..<threads.length() {
-          match put_thread_in_burst(b, self.station, threads[i], Some(1)) {
+          match put_thread_in_burst(b, self.station, threads[i], Some(1), reply=Some(reply)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => count += 1
           }
@@ -1098,6 +1103,7 @@ pub fn StationEvents::apply_snapshot(
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(count) => {
+      for th in reply { (self.on_read_partial)(th) }
       if added_entries.length() > 0 {
         let threads : Array[Int] = []
         let numbers : Array[(Int, Int)] = []
@@ -1256,7 +1262,7 @@ fn StationEvents::apply_shared_delta_in_burst(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(m) => m
         }
-        match self.upsert_chat_shared_in_burst(b, newer, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+        match self.upsert_chat_shared_in_burst(b, newer, ChatWriteSource::Live, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(cid, true)
@@ -1287,7 +1293,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(m) => m
     }
-    match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+    match self.upsert_chat_shared_in_burst(b, row, ChatWriteSource::Listed, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         seen.set(cid, true)
@@ -1321,7 +1327,7 @@ fn StationEvents::apply_shared_delta_in_burst(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(m) => m
         }
-        match self.upsert_chat_shared_in_burst(b, row, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
+        match self.upsert_chat_shared_in_burst(b, row, ChatWriteSource::Live, held_marks=marks, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(id, true)

@@ -1,0 +1,142 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+
+fn cjs_row(at : Int) -> base_codec::Json {
+  cue_json("{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d"+at.to_string()+"\",\"thread\":101,\"session\":\"c0\",\"title\":\"Chat c0\",\"lastActiveAt\":1797200001000,\"agents\":[{\"key\":\"private-agent\",\"process\":\"cold\",\"watch\":{\"names\":[\"private-command\"],\"since\":1,\"at\":"+at.to_string()+"}}]}")
+}
+fn cjs_read(c : ClientCore, at : Int, rollback : Bool) -> Unit {
+  let v = SharedViewer::{ me: c.events.viewer_email, selves: [], hidden_known: true, muted_known: true }
+  let b = sql::Burst::new(c.db)
+  let put = c.events.apply_shared_delta_in_burst(b,[cjs_row(at)],[],v,[])
+  w195_must(put is sql::SqlResult::Ok(_),"delta")
+  if rollback { b.rollback() } else { w195_must(b.commit() is sql::SqlResult::Ok(_),"commit") }
+}
+test "chat.json_diff counts nothing while reporting is off, nor says it once it is on again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-off")
+  csb_marks(core,1)
+  cjs_read(core,1,false)
+  let _ = take_chat_json_diffs_all([core])
+  let _ = core.call_client_reports(11L,cue_json("{\"on\":false}"))
+  w195_must(core.client_reporting()==Some(false),"off")
+  cjs_read(core,2,false)
+  let _ = core.call_client_reports(12L,cue_json("{\"on\":true}"))
+  w195_must(core.client_reporting()==Some(true),"on")
+  let said = take_chat_json_diffs_all([core])
+  if said!="" { core.client_span("core.held",[("stillfail.chat.json_diff",base_codec::json_str(said))]) }
+  let spans = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
+  sh.dispose()
+  w195_must(!spans.contains("snapshot:"),"off data in span: "+spans)
+}
+test "chat.json_diff counts the statements that ran, one rolled back after too" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-rollback")
+  csb_marks(core,1)
+  cjs_read(core,1,false)
+  let _ = take_chat_json_diffs_all([core])
+  let prev = r20_text(core.db,"SELECT json FROM chat WHERE id='c0'")
+  cjs_read(core,2,true)
+  let after = r20_text(core.db,"SELECT json FROM chat WHERE id='c0'")
+  let said = take_chat_json_diffs_all([core])
+  sh.dispose()
+  w195_must(prev==after && prev!="","rollback incomplete")
+  w195_must(w195_diff_sum(said).1==1 && said.starts_with("snapshot:agents:watch.at=1/"),"not what is kept but what ran: "+said)
+}
+test "chat.json_diff says the largest first though its label came after 32 others" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-top")
+  let _ = take_chat_json_diffs_all([core])
+  let keys = ["summary","last","last:at","last:text","last:seq","last:ts","last:author","last:files","last:kind","last:body","last:status","agents:order","agents:shape","agents:pending","agents:watch.at","agents:multi"]
+  for k in keys {
+    bump_diff_bucket(core.events.rd.hot_chats.json_diffs,k,1,100L)
+    bump_diff_bucket(core.events.rd.hot_chats.json_diffs,"snapshot:"+k,1,100L)
+  }
+  bump_diff_bucket(core.events.rd.hot_chats.json_diffs,"snapshot:agents:lastTurn.declared",10000,10000000L)
+  let said = take_chat_json_diffs_all([core])
+  sh.dispose()
+  w195_must(w195_diff_sum(said)==(13,10032,10003200L),"wrong total "+said)
+  w195_must(said.starts_with("snapshot:agents:lastTurn.declared=10000/10000000,"),"top missing "+said)
+}
+test "chat.json_diff takes an event held for its marks as an event, and a list's row as the list's" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-sse")
+  csb_marks(core,1)
+  cjs_read(core,1,false)
+  let _ = take_chat_json_diffs_all([core])
+  let ev = core.events
+  ev.marks_pending = true
+  let _ = csb_burst(core,[csb_event(base_codec::json_stringify(cjs_row(2)))])
+  w195_must(ev.shared_events.contains("c0") && take_chat_json_diffs_all([core])=="","event must be buffered")
+  ev.marks_pending = false
+  let v = SharedViewer::{ me: ev.viewer_email, selves: [], hidden_known: true, muted_known: true }
+  let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.apply_retold_shared_rows(b,v,[]) }))
+  let said = take_chat_json_diffs_all([core])
+  sh.dispose()
+  w195_must(said.starts_with("agents:watch.at=1/"),"no list read here: "+said)
+}
+
+// One list read over two rows, one of them told anew by an event it does not cover: that one is the event's.
+test "chat.json_diff keeps the event's row apart in the list or the changes it is written with" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "chat-json-source")
+  csb_marks(core, 2)
+  let ev = core.events
+  let v = SharedViewer::{ me: ev.viewer_email, selves: [], hidden_known: true, muted_known: true }
+  let row = fn(id : String, at : Int) { j_set_field(cjs_row(at), "id", base_codec::json_str(id)) }
+  let put = fn(write : (sql::Burst) -> sql::SqlResult[Int]) -> String {
+    let _ = pcb_ok(sql::Burst::new(core.db).in_tx(write))
+    take_chat_json_diffs_all([core])
+  }
+  let _ = put(fn(b : sql::Burst) { ev.apply_shared_delta_in_burst(b, [row("c0", 1), row("c1", 1)], [], v, []) })
+  let heard : Map[String, Option[base_codec::Json]] = Map::new()
+  heard.set("c1", Some(row("c1", 2)))
+  let delta = put(fn(b : sql::Burst) { ev.apply_shared_delta_in_burst(b, [row("c0", 2), row("c1", 9)], [], v, [], concurrent=Some(heard)) })
+  let left = put(fn(b : sql::Burst) {
+    heard.set("c1", Some(row("c1", 3)))
+    ev.apply_shared_delta_in_burst(b, [row("c0", 3)], [], v, [], concurrent=Some(heard))
+  })
+  let list = put(fn(b : sql::Burst) {
+    heard.set("c1", Some(row("c1", 4)))
+    ev.write_chat_listing_in_burst(b, [row("c0", 4), row("c1", 4)], [], [false], viewer=Some(v), heard=Some(heard))
+  })
+  sh.dispose()
+  for said in [delta, left, list] {
+    w195_must(w195_diff_sum(said).1 == 2 && ("," + said).contains(",agents:watch.at=1/") && said.contains("snapshot:agents:watch.at=1/"), "each by its source: " + said)
+  }
+}
+test "chat.json_diff counts an archive page's rewrites as the archive's" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-archive")
+  let row = fn(s : String) { j_set_field(sabt_archived(1,"A",true,"t"),"summary",base_codec::json_str(s)) }
+  let _ = sabt_put(core,sabt_page([row("a")],false))
+  let _ = take_chat_json_diffs_all([core])
+  let from = sh.ran.length()
+  let _ = sabt_put(core,sabt_page([row("b")],false))
+  let n = w195_count(sh.ran,from,fn(q : String) { q==sql_chat_update_json })
+  let said = take_chat_json_diffs_all([core])
+  sh.dispose()
+  w195_must(n==1,"fixture missed json only write")
+  w195_must(said.starts_with("archived:summary=1/"),"archived SQL writes="+n.to_string()+" measured="+said)
+}
+test "chat.json_diff's bytes are the JSON's, the station's name's and the id's" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt,sh,"review15831-utf")
+  csb_marks(core,1)
+  cjs_read(core,1,false)
+  let _ = take_chat_json_diffs_all([core])
+  cjs_read(core,2,false)
+  let raw = r20_text(core.db,"SELECT json FROM chat WHERE id='c0'")
+  let n = raw.to_bytes().length()
+  let said = take_chat_json_diffs_all([core])
+  sh.dispose()
+  w195_must(w195_diff_sum(said)==(1,1,(n+TS_ST.to_bytes().length()+2).to_int64()),"expected raw+station+id")
+}
