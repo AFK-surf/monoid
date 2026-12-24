@@ -215,7 +215,7 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   t.draw()
   t.finish_all()
   t.draw()
-  let light_want = comma_ui::colors().markdown_icon_primary
+  let light_want = comma_ui::colors().bg_brand_solid
   let light_pics = inks(t)
   if light_pics.is_empty() || light_pics[0] != light_want {
     let got = if light_pics.is_empty() { 0L } else { light_pics[0] }
@@ -225,7 +225,7 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   }
   set_dark(Some(true))
   t.draw()
-  let dark_want = comma_ui::colors().markdown_icon_primary
+  let dark_want = comma_ui::colors().bg_brand_solid
   let dark_pics = inks(t)
   if dark_want == light_want || dark_pics.is_empty() || dark_pics[0] != dark_want {
     let got = if dark_pics.is_empty() { 0L } else { dark_pics[0] }
@@ -334,7 +334,7 @@ test "the states that ask nothing of the viewer share one ink in the Comma look,
   set_comma_look(true)
   let quiet = quiet_state_ink(0x123456FFL)
   let bad : Array[String] = []
-  for kind in ["busy", "waiting", "watch", "offline"] {
+  for kind in ["waiting", "watch", "offline"] {
     let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
     ui::set_view_app(fn(root) { comma_task_status_node(root, kind, 14.0) })
     t.draw()
@@ -345,6 +345,16 @@ test "the states that ask nothing of the viewer share one ink in the Comma look,
     for s in shapes { if s.5 != quiet { bad.push(kind) } }
     t.dispose()
   }
+  let tb = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "busy", 14.0) })
+  tb.draw()
+  tb.finish_all()
+  tb.draw()
+  let busy_want = comma_ui::colors().bg_brand_solid
+  let busy_shapes = tb.drawn_shapes()
+  if busy_shapes.is_empty() { bad.push("busy") }
+  for s in busy_shapes { if s.5 != busy_want || s.5 == quiet { bad.push("busy") } }
+  tb.dispose()
   set_comma_look(saved)
   if plain != 0x123456FFL { panic("the default look lost its own ink: \{plain}") }
   if quiet == 0x123456FFL { panic("the Comma look has no quiet ink of its own") }
