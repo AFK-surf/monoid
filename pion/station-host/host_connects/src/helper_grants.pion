@@ -198,8 +198,22 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
     ("permission_flow.drag.label", translated("dragLabel")),
     ("permission_flow.pane.screen_recording", translated("capture")),
     ("permission_flow.pane.accessibility", translated("control")),
+    // (System Settings' own names for that page: macOS 27.0 to 27.2, then 27.3 on)
+    ("permission_flow.pane.device_control_and_data_access", translated("deviceControl")),
+    ("permission_flow.pane.system_and_app_protection_override", translated("override")),
     ("permission_flow.pane.permission", translated("grant")),
     ("permission_flow.app.this_app", base_codec::json_str(helper_name(words.product))),
+    // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
+    ("permission_flow.picker.screen_recording.title", base_codec::json_str(words.tr(prefix + "pickCaptureTitle", [("app", "%@")]))),
+    ("permission_flow.picker.screen_recording", base_codec::json_str(words.tr(prefix + "pickCapture", [("app", "%@")]))),
+    ("permission_flow.picker.screen_recording.missing", translated("pickCaptureMissing")),
+    ("permission_flow.picker.accessibility.title", base_codec::json_str(words.tr(prefix + "pickControlTitle", [("app", "%@")]))),
+    ("permission_flow.picker.accessibility", base_codec::json_str(words.tr(prefix + "pickControl", [("app", "%@")]))),
+    ("permission_flow.picker.accessibility.missing", translated("pickControlMissing")),
+    ("permission_flow.picker.copy", translated("copyPath")),
+    ("permission_flow.picker.copied", translated("copied")),
+    ("permission_flow.picker.failed", translated("copyFailed")),
+    ("permission_flow.picker.paste", translated("pasteHint")),
   ])))
   base_codec::json_obj(fields)
 }
