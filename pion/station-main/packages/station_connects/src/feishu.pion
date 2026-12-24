@@ -1165,7 +1165,9 @@ pub fn feishu_parse_message_for_app(
       _ => {}
     }
     said = station_common::trim_ascii(sb.to_string())
-    let (sent, missed) = feishu_post_files(content, msg_id)
+    let had : Array[String] = []
+    for f in files { had.push(f.id) }
+    let (sent, missed) = feishu_post_files(content, msg_id, had)
     for f in sent { files.push(f) }
     files_missed = missed
     if missed > 0 { has_non_text_elem = true }

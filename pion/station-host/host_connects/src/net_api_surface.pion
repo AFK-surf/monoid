@@ -892,51 +892,12 @@ pub fn feishu_thread_history(
           let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null())
           let sender_type = j_str(sender, "sender_type")
           let from_bot = sender_type == "app" || sender_type == "bot"
-          let user = j_str(sender, "id")
-          let mtype = j_str(item, "msg_type")
-          let body_str = j_str(base_codec::json_get(item, "body").unwrap_or(base_codec::json_null()), "content")
-          let files : Array[base_codec::Json] = []
-          let text = if mtype == "image" {
-            match base_codec::json_parse(body_str) {
-              Ok(bj) => {
-                let ikey = j_str(bj, "image_key")
-                if ikey != "" {
-                  files.push(base_codec::json_obj([
-                    ("id", base_codec::json_str(ikey)),
-                    ("name", base_codec::json_str("image.png")),
-                    ("size", base_codec::json_int(0)),
-                    ("url", base_codec::json_str("feishu:image:" + mid + ":" + ikey)),
-                  ]))
-                }
-              }
-              Err(_) => ()
-            }
-            ""
-          } else if mtype == "file" || mtype == "media" || mtype == "audio" {
-            match base_codec::json_parse(body_str) {
-              Ok(bj) => {
-                let fkey = j_str(bj, "file_key")
-                let fname = { let n = j_str(bj, "file_name"); if n != "" { n } else { "file" } }
-                if fkey != "" {
-                  files.push(base_codec::json_obj([
-                    ("id", base_codec::json_str(fkey)),
-                    ("name", base_codec::json_str(fname)),
-                    ("size", base_codec::json_int(0)),
-                    ("url", base_codec::json_str("feishu:file:" + mid + ":" + fkey)),
-                  ]))
-                }
-              }
-              Err(_) => ()
-            }
-            ""
-          } else {
-            for img in feishu_extract_post_images(body_str, mid) { files.push(img) }
-            feishu_extract_body_text(body_str)
-          }
+          let m = match feishu_listed_of_anyone(item, cfg.feishu_bot_open_id, cfg.feishu_app_id) { Some(m) => m; None => continue }
+          let files = feishu_files_of(m)
           let fields : Array[(String, base_codec::Json)] = [
             ("ts", base_codec::json_str(mid)),
-            ("user", base_codec::json_str(user)),
-            ("text", base_codec::json_str(text)),
+            ("user", base_codec::json_str(m.user)),
+            ("text", base_codec::json_str(feishu_said(w, data, m))),
             ("fromBot", base_codec::json_bool(from_bot)),
           ]
           if files.length() > 0 {

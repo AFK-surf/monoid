@@ -23,8 +23,18 @@ test "files sent with a Feishu rich text are its files, and those that cannot be
     "\"content_v2\":[[{\"tag\":\"text\",\"text\":\"read it\"}]],\"files\":[{\"file_key\":\"f1\",\"file_name\":\"a.pdf\",\"is_folder\":false}," +
     "{\"file_key\":\"f0\",\"file_name\":\"again.txt\"},{\"file_key\":\"d1\",\"file_name\":\"dir\",\"is_folder\":true},{\"file_name\":\"no key\"}]}",
   )
-  debug_assert(m.text == "read it" && fpf_names(m) == "f0=feishu:file:om_1:f0,a.pdf=feishu:file:om_1:f1", m.text + " | " + fpf_names(m))
+  debug_assert(m.text == "read it" && fpf_names(m) == "a.pdf=feishu:file:om_1:f1,again.txt=feishu:file:om_1:f0", m.text + " | " + fpf_names(m))
   debug_assert(m.files_missed == 2, "missed " + m.files_missed.to_string())
+}
+
+test "a file, a folder or a video a Feishu rich text says twice is one" {
+  let m = fpf_post(
+    "{\"content\":[[{\"tag\":\"media\",\"file_key\":\"v1\"},{\"tag\":\"file\",\"file_key\":\"d1\"},{\"tag\":\"file\",\"file_key\":\"f1\"}]]," +
+    "\"files\":[{\"file_key\":\"v1\",\"file_name\":\"clip.mp4\"},{\"file_key\":\"d1\",\"is_folder\":true},{\"file_key\":\"d1\",\"is_folder\":true}]}",
+  )
+  let urls : Array[String] = []
+  for f in m.files { urls.push(f.url.unwrap_or("")) }
+  debug_assert(urls == ["feishu:file:om_1:v1", "feishu:file:om_1:f1"] && m.files_missed == 1, urls.join(",") + " missed " + m.files_missed.to_string())
 }
 
 test "a rich text of files alone, or in a language level, has its files" {

@@ -1,10 +1,14 @@
 // The files sent with a Feishu rich text (`post`): Feishu lists them in `files` beside `content`, and some clients put
 // `file` elements in it (`station/src/feishu/parse.ts` `postFiles`).
 
-/// Those files, each once, and how many cannot be fetched: a folder, or one with no key.
-pub fn feishu_post_files(content : base_codec::Json, message : String) -> (Array[InboundFile], Int) {
+/// Those files, each once, and how many cannot be fetched: a folder, or one with no key. `had`: the keys its text gave
+/// already (a video).
+pub fn feishu_post_files(content : base_codec::Json, message : String, had : Array[String]) -> (Array[InboundFile], Int) {
   let body = unwrap_post_body(content)
   let named : Array[base_codec::Json] = []
+  // (the list first: it names them, an element often does not)
+  let listed = match base_codec::json_get(body, "files") { Some(l) => Some(l); None => base_codec::json_get(content, "files") }
+  match listed { Some(base_codec::Json::Arr(xs)) => { for x in xs { named.push(x) } }; _ => () }
   match base_codec::json_get(body, "content") {
     Some(base_codec::Json::Arr(lines)) => {
       for line in lines {
@@ -17,16 +21,16 @@ pub fn feishu_post_files(content : base_codec::Json, message : String) -> (Array
     }
     _ => ()
   }
-  let listed = match base_codec::json_get(body, "files") { Some(l) => Some(l); None => base_codec::json_get(content, "files") }
-  match listed { Some(base_codec::Json::Arr(xs)) => { for x in xs { named.push(x) } }; _ => () }
   let files : Array[InboundFile] = []
   let taken : Array[String] = []
+  for key in had { taken.push(key) }
   let mut missed = 0
   for one in named {
     let key = station_common::trim_ascii(json_str_or(one, "file_key"))
-    if key == "" || base_codec::json_get(one, "is_folder") is Some(base_codec::Json::Bool(true)) { missed += 1; continue }
+    if key == "" { missed += 1; continue }
     if taken.contains(key) { continue }
     taken.push(key)
+    if base_codec::json_get(one, "is_folder") is Some(base_codec::Json::Bool(true)) { missed += 1; continue }
     let name = json_str_or(one, "file_name")
     files.push(InboundFile::{
       id: key, name: if name != "" { name } else { key }, size: 0L, url: Some(feishu_resource_url(message, key, "file")),

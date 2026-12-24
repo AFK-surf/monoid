@@ -124,18 +124,23 @@ function postText(content: Json, message: string, bot: string, mentions: Json[])
 }
 
 /// The files sent with a rich text, each once: Feishu lists them in `files` beside `content`, and some clients put `file`
-/// elements in it. And how many cannot be fetched: a folder, or one with no key.
-function postFiles(content: Json, message: string): [InboundFile[], number] {
+/// elements in it. And how many cannot be fetched: a folder, or one with no key. `had`: the keys its text gave already
+/// (a video).
+function postFiles(content: Json, message: string, had: string[]): [InboundFile[], number] {
   const body = postBody(content);
-  const named: Json[] = (Array.isArray(body?.content) ? body.content : []).flat().filter((el: Json) => el?.tag === "file" || el?.tag === "file_v2");
   const listed = body?.files ?? content?.files;
-  if (Array.isArray(listed)) named.push(...listed);
+  // (the list first: it names them, an element often does not)
+  const named: Json[] = Array.isArray(listed) ? [...listed] : [];
+  named.push(...(Array.isArray(body?.content) ? body.content : []).flat().filter((el: Json) => el?.tag === "file" || el?.tag === "file_v2"));
   const files: InboundFile[] = [];
+  const taken = new Set(had);
   let missed = 0;
   for (const one of named) {
     const key = text(one?.file_key).trim();
+    if (key !== "" && taken.has(key)) continue;
+    taken.add(key);
     if (key === "" || one?.is_folder === true) missed++;
-    else if (!files.some((f) => f.id === key)) files.push({ id: key, name: text(one?.file_name) || key, size: 0, url: resourceUrl(message, key, "file") });
+    else files.push({ id: key, name: text(one?.file_name) || key, size: 0, url: resourceUrl(message, key, "file") });
   }
   return [files, missed];
 }
@@ -175,7 +180,7 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
   if (kind === "text") [said, addressed] = withMentions(text(content?.text), mentions, bot);
   else if (kind === "post") {
     const [t, f, a] = postText(content, id, bot, mentions);
-    const [sent, missed] = postFiles(content, id);
+    const [sent, missed] = postFiles(content, id, f.map((x) => x.id));
     said = t;
     files.push(...f, ...sent);
     if (missed > 0) unfetched = tr(stationLang(), "station.feishu.filesMissed", { n: missed });
