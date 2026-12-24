@@ -1,13 +1,58 @@
 import "base_codec"
 import "host_http"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
 import "net"
+import "sql_db"
 
-fn backup_config(w : World, data : String) -> base_codec::Json {
-  match parts_read_json(w,data + "/config.json") {
-    Some(config) => base_codec::json_get(config, "backup").unwrap_or(base_codec::json_null())
-    None => base_codec::json_null()
+struct WatchConfigHooks {
+  read_config : (World, String) -> Option[String]
+  refresh_log : (String) -> Unit
+  set_egress : (host_upkeep::EgressProxy) -> Unit
+  mcp_changed : () -> Unit
+  profiles_changed : () -> Bool
+  refresh_delete_routes : (World, String, Bool) -> Unit
+  backup_changed : () -> Unit
+}
+
+fn read_watch_config_raw(w : World, path : String) -> Option[String] {
+  match host_native::station_text(w, path) {
+    Ok(text) => Some(text)
+    Err(_) => None
+  }
+}
+
+fn parse_watch_config(raw : Option[String]) -> (Option[base_codec::Json], Bool) {
+  match raw {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(Obj(fs)) => (Some(base_codec::json_obj(fs)), true)
+      _ => (None, false)
+    }
+    None => (None, false)
+  }
+}
+
+fn watch_telemetry_logs_enabled(cfg : base_codec::Json) -> Bool {
+  match base_codec::json_get(cfg, "telemetry") {
+    Some(t) => !(base_codec::json_get(t, "logs") is Some(base_codec::Json::Bool(false)))
+    None => true
+  }
+}
+
+fn watch_stat_eq(a : Option[(String, Int64, Int64)], b : Option[(String, Int64, Int64)]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some((id_a, sz_a, mt_a)), Some((id_b, sz_b, mt_b))) => id_a == id_b && sz_a == sz_b && mt_a == mt_b
+    _ => false
+  }
+}
+
+fn watch_raw_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(sa), Some(sb)) => sa == sb
+    _ => false
   }
 }
 
@@ -20,13 +65,53 @@ fn watch_backup_config(w : World, data : String, stop : host_runtime::CancelToke
 }
 
 fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelToken, copies : host_upkeep::CopiesHandle, fd : Int, mcp : Option[host_upkeep::ManagedMcp] = None, sessions : Option[host_runtime::Mailbox[host_sessions::Request]] = None) -> Result[Unit, String] {
+  let hooks = WatchConfigHooks::{
+    read_config: read_watch_config_raw,
+    refresh_log: fn(d : String) -> Unit { host_upkeep::refresh_station_log_config(d) },
+    set_egress: fn(e : host_upkeep::EgressProxy) -> Unit { host_upkeep::set_agent_egress(e) },
+    mcp_changed: fn() -> Unit { match mcp { Some(m) => m.config_changed(); None => () } },
+    profiles_changed: fn() -> Bool {
+      match sessions {
+        Some(sb) => if sb.try_send(host_sessions::Request::ProfilesConfigChanged) { host_sessions::wake(); true } else { false }
+        None => true
+      }
+    },
+    refresh_delete_routes: fn(world : World, d : String, startup : Bool) -> Unit {
+      host_upkeep::refresh_delete_routes(world, d, startup=startup)
+    },
+    backup_changed: fn() -> Unit { copies.config_changed() },
+  }
+  watch_backup_config_fd_with(w, data, stop, fd, hooks)
+}
+
+fn watch_backup_config_fd_with(w : World, data : String, stop : host_runtime::CancelToken, fd : Int, hooks : WatchConfigHooks) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Bool] = host_runtime::Reactor::open(w, stop)?
-  let result = fn() -> Result[Unit,String] {
+  let result = fn() -> Result[Unit, String] {
     if !r.add(w, fd, true, net::EV_READ) { return Err("cannot watch backup settings") }
-    let mut previous = backup_config(w, data)
-    // Read the current settings again once the watch is in place.
-    host_upkeep::refresh_delete_routes(w, data, startup=true)
-    copies.config_changed()
+    let config_path = data + "/config.json"
+    let mesh_cloud_path = data + "/mesh/cloud.json"
+    // Sample stats before reading bytes so a concurrent replacement triggers one extra check instead of being missed.
+    let mut prev_cfg_stat = sql_db::file_stat_of(config_path)
+    let mut prev_mesh_cloud_stat = sql_db::file_stat_of(mesh_cloud_path)
+    let mut prev_raw = (hooks.read_config)(w, config_path)
+    // Clear stat if initial read failed so the next directory event retries even without a stat change.
+    if prev_raw is None { prev_cfg_stat = None }
+    let (init_cfg_opt, init_cfg_valid) = parse_watch_config(prev_raw)
+    let mut prev_cfg_valid = init_cfg_valid
+    let init_cfg = init_cfg_opt.unwrap_or(base_codec::json_null())
+    let mut prev_backup = base_codec::json_get(init_cfg, "backup").unwrap_or(base_codec::json_null())
+    let mut prev_profiles = base_codec::json_get(init_cfg, "profiles").unwrap_or(base_codec::json_null())
+    let mut prev_mcp = base_codec::json_get(init_cfg, "mcpServers").unwrap_or(base_codec::json_null())
+    let mut prev_connects = base_codec::json_get(init_cfg, "connects").unwrap_or(base_codec::json_null())
+    let mut prev_egress = host_sessions::agent_env_egress(init_cfg)
+    let mut prev_telemetry_logs = watch_telemetry_logs_enabled(init_cfg)
+    // Read the current settings again once the watch is in place (covers changes between consumer startup and watch open).
+    (hooks.refresh_delete_routes)(w, data, true)
+    (hooks.backup_changed)()
+    (hooks.refresh_log)(data)
+    (hooks.set_egress)(prev_egress)
+    (hooks.mcp_changed)()
+    let mut profiles_pending = !(hooks.profiles_changed)()
     while !host_runtime::cancelled(stop) {
       let mut watch_failed = false
       for event in r.wait(w, -1)? {
@@ -37,21 +122,66 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
               watch_failed = true
               break
             }
-            host_upkeep::refresh_station_log_config(data)
-            // (config.json's managed MCP servers followed as it changes: managed-mcp.ts `syncConfig`, cheap when the same)
+            let cfg_stat = sql_db::file_stat_of(config_path)
+            let mesh_cloud_stat = sql_db::file_stat_of(mesh_cloud_path)
+            let cfg_stat_changed = !watch_stat_eq(prev_cfg_stat, cfg_stat)
+            let mesh_cloud_changed = !watch_stat_eq(prev_mesh_cloud_stat, mesh_cloud_stat)
+            if !cfg_stat_changed && !mesh_cloud_changed && !profiles_pending { continue }
+            prev_mesh_cloud_stat = mesh_cloud_stat
+            let mut need_log_refresh = mesh_cloud_changed
+            let mut need_egress = false
+            // ManagedMcp::config_changed also runs sync_garden, which reads mesh/cloud.json.
+            let mut need_mcp = mesh_cloud_changed
+            let mut need_profiles = mesh_cloud_changed
+            let mut need_delete_routes = mesh_cloud_changed
+            let mut need_backup = false
+            if cfg_stat_changed {
+              let next_raw = (hooks.read_config)(w, config_path)
+              prev_cfg_stat = if next_raw is None { None } else { cfg_stat }
+              if !watch_raw_eq(prev_raw, next_raw) {
+                prev_raw = next_raw
+                let (next_cfg_opt, next_cfg_valid) = parse_watch_config(next_raw)
+                let next_cfg = next_cfg_opt.unwrap_or(base_codec::json_null())
+                let next_telemetry_logs = watch_telemetry_logs_enabled(next_cfg)
+                if next_telemetry_logs != prev_telemetry_logs {
+                  prev_telemetry_logs = next_telemetry_logs
+                  need_log_refresh = true
+                }
+                let next_egress = host_sessions::agent_env_egress(next_cfg)
+                if next_egress.proxy != prev_egress.proxy || next_egress.no_proxy != prev_egress.no_proxy {
+                  prev_egress = next_egress
+                  need_egress = true
+                }
+                let next_mcp = base_codec::json_get(next_cfg, "mcpServers").unwrap_or(base_codec::json_null())
+                let next_connects = base_codec::json_get(next_cfg, "connects").unwrap_or(base_codec::json_null())
+                // Notify managed MCP on config error/absence transitions, mcpServers, or connects changes.
+                if !prev_cfg_valid || !next_cfg_valid || !base_codec::json_eq(prev_mcp, next_mcp) || !base_codec::json_eq(prev_connects, next_connects) {
+                  need_mcp = true
+                }
+                prev_cfg_valid = next_cfg_valid
+                prev_mcp = next_mcp
+                prev_connects = next_connects
+                let next_profiles = base_codec::json_get(next_cfg, "profiles").unwrap_or(base_codec::json_null())
+                if !base_codec::json_eq(prev_profiles, next_profiles) {
+                  prev_profiles = next_profiles
+                  need_profiles = true
+                }
+                let next_backup = base_codec::json_get(next_cfg, "backup").unwrap_or(base_codec::json_null())
+                if !base_codec::json_eq(prev_backup, next_backup) {
+                  prev_backup = next_backup
+                  need_delete_routes = true
+                  need_backup = true
+                }
+              }
+            }
+            if need_log_refresh { (hooks.refresh_log)(data) }
             // (agentEnv's proxy too, which what the station asks for itself goes through)
-            host_upkeep::set_agent_egress(host_sessions::agent_env_egress(parts_read_json(w,data + "/config.json").unwrap_or(base_codec::json_null())))
-            match mcp { Some(m) => m.config_changed(); None => () }
-            match sessions {
-              Some(sb) => if sb.try_send(host_sessions::Request::ProfilesConfigChanged) { host_sessions::wake() }
-              None => ()
-            }
-            let next = backup_config(w, data)
-            if !base_codec::json_eq(previous, next) {
-              previous = next
-              host_upkeep::refresh_delete_routes(w, data)
-              copies.config_changed()
-            }
+            if need_egress { (hooks.set_egress)(prev_egress) }
+            // (config.json's managed MCP servers followed as it changes: managed-mcp.ts `syncConfig`, cheap when the same)
+            if need_mcp { (hooks.mcp_changed)() }
+            if need_profiles || profiles_pending { profiles_pending = !(hooks.profiles_changed)() }
+            if need_delete_routes { (hooks.refresh_delete_routes)(w, data, false) }
+            if need_backup { (hooks.backup_changed)() }
           }
           _ => ()
         }

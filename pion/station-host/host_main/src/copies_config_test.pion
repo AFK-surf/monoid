@@ -1,0 +1,438 @@
+// Deterministic regression tests for Wave P4g `copies_config.pion`:
+// - Unrelated files in `<data>` (stillfail.db-wal, tmp.lock, etc.) cause 0 config reads, 0 MCP syncs, 0 ProfilesConfigChanged.
+// - Identical-bytes atomic rewrite reads config.json once and triggers 0 downstream consumers.
+// - Selective dispatch for backup, profiles, telemetry.logs, agentEnv, mcpServers, connects, mesh/cloud.json.
+// - Startup replays all consumers once; transient read failures clear stat for retry; full-mailbox profiles_changed retries on next event.
+// - Deleting, breaking, replacing with non-object JSON or a directory still notifies managed MCP.
+// - Uses atomic replaces and fresh kick filenames so macOS kqueue (directory vnode watch) observes every trigger.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_sessions"
+import "host_upkeep"
+import "station_sys"
+
+struct CcProbe {
+  reads : AtomicInt
+  log_refreshes : AtomicInt
+  egress_sets : AtomicInt
+  mcp_syncs : AtomicInt
+  profile_wakes : AtomicInt
+  delete_routes : AtomicInt
+  delete_routes_startup : AtomicInt
+  backups : AtomicInt
+  fail_reads : AtomicInt
+  fail_profiles : AtomicInt
+  last_proxy : Mutex[String]
+  events : Channel[String]
+}
+
+fn cc_probe_new() -> CcProbe {
+  CcProbe::{
+    reads: AtomicInt::new(0),
+    log_refreshes: AtomicInt::new(0),
+    egress_sets: AtomicInt::new(0),
+    mcp_syncs: AtomicInt::new(0),
+    profile_wakes: AtomicInt::new(0),
+    delete_routes: AtomicInt::new(0),
+    delete_routes_startup: AtomicInt::new(0),
+    backups: AtomicInt::new(0),
+    fail_reads: AtomicInt::new(0),
+    fail_profiles: AtomicInt::new(0),
+    last_proxy: Mutex::new(""),
+    events: Channel::new(64),
+  }
+}
+
+fn cc_probe_hooks(p : CcProbe) -> WatchConfigHooks {
+  WatchConfigHooks::{
+    read_config: fn(w : World, path : String) -> Option[String] {
+      let _ = p.reads.fetch_add(1)
+      if p.fail_reads.load() == 1 { return None }
+      read_watch_config_raw(w, path)
+    },
+    refresh_log: fn(_d : String) -> Unit {
+      let _ = p.log_refreshes.fetch_add(1)
+      let _ = p.events.send("log")
+    },
+    set_egress: fn(e : host_upkeep::EgressProxy) -> Unit {
+      let _ = p.egress_sets.fetch_add(1)
+      p.last_proxy.with_lock(fn(_) { p.last_proxy.set(e.proxy) })
+      let _ = p.events.send("egress")
+    },
+    mcp_changed: fn() -> Unit {
+      let _ = p.mcp_syncs.fetch_add(1)
+      let _ = p.events.send("mcp")
+    },
+    profiles_changed: fn() -> Bool {
+      let _ = p.profile_wakes.fetch_add(1)
+      if p.fail_profiles.load() == 1 {
+        let _ = p.events.send("profiles:retry")
+        return false
+      }
+      let _ = p.events.send("profiles")
+      true
+    },
+    refresh_delete_routes: fn(_w : World, _d : String, startup : Bool) -> Unit {
+      let _ = p.delete_routes.fetch_add(1)
+      if startup { let _ = p.delete_routes_startup.fetch_add(1) }
+      let _ = p.events.send(if startup { "routes:startup" } else { "routes" })
+    },
+    backup_changed: fn() -> Unit {
+      let _ = p.backups.fetch_add(1)
+      let _ = p.events.send("backup")
+    },
+  }
+}
+
+fn cc_wait_event(p : CcProbe, want : String) -> Unit {
+  match p.events.recv_timeout(5000L) {
+    Ok(Some(got)) => debug_assert(got == want, "expected event " + want + ", got " + got)
+    _ => panic("timed out waiting for event " + want)
+  }
+}
+
+// One atomic write is two directory events (temp file, rename), so a refused send may be retried before the next step:
+// refusals last until the test lifts them, and any number of them may stand before the one that is taken.
+fn cc_wait_profiles_taken(p : CcProbe) -> Unit {
+  for _ in 0..<64 {
+    match p.events.recv_timeout(5000L) {
+      Ok(Some(got)) => if got == "profiles" { return } else { debug_assert(got == "profiles:retry", "expected profiles, got " + got) }
+      _ => panic("timed out waiting for profiles")
+    }
+  }
+  panic("profiles never taken")
+}
+
+fn cc_drain_none(p : CcProbe) -> Unit {
+  match p.events.try_recv() {
+    Ok(None) => ()
+    Ok(Some(ev)) => panic("unexpected extra event: " + ev)
+    Err(_) => ()
+  }
+}
+
+fn cc_reset(p : CcProbe) -> Unit {
+  p.reads.store(0)
+  p.log_refreshes.store(0)
+  p.egress_sets.store(0)
+  p.mcp_syncs.store(0)
+  p.profile_wakes.store(0)
+  p.delete_routes.store(0)
+  p.delete_routes_startup.store(0)
+  p.backups.store(0)
+}
+
+fn cc_rm_all(dir : String) -> Unit {
+  let _ = station_sys::unlink(dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(dir + "/tmp.lock")
+  let _ = station_sys::unlink(dir + "/kick-mesh-create.tmp")
+  let _ = station_sys::unlink(dir + "/kick-mesh-modify.tmp")
+  let _ = station_sys::unlink(dir + "/kick-mesh-delete.tmp")
+  let _ = station_sys::unlink(dir + "/kick-b2.tmp")
+  let _ = station_sys::unlink(dir + "/kick-b2-after.tmp")
+  let _ = station_sys::unlink(dir + "/kick-b3-1.tmp")
+  let _ = station_sys::unlink(dir + "/kick-b3-2.tmp")
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::rmdir(dir + "/config.json")
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "copies_config: WAL storm triggers zero wakes/reads, selective dispatch works, and config errors/delete still notify MCP" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-copies-cfg-t1-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir dir/mesh")
+  let cfg_path = dir + "/config.json"
+  let initial = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true}],\"backup\":{\"stations\":\"auto\"},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":true},\"agentEnv\":{\"HTTPS_PROXY\":\"http://startup.example:8080\"}}"
+  debug_assert(station_sys::write_file_atomic(cfg_path, initial.to_bytes()), "seed config.json")
+
+  let stop = host_runtime::CancelToken::new()
+  let fd = host_watch_dir(dir.as_cstr())
+  debug_assert(fd >= 0, "host_watch_dir")
+  let probe = cc_probe_new()
+  let done : Channel[Result[Unit, String]] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let hooks = cc_probe_hooks(probe)
+      let _ = done.send(watch_backup_config_fd_with(w, dir, stop, fd, hooks))
+    })
+
+    // B1: Startup sequence replays all consumers once after taking baseline (covers startup window changes).
+    cc_wait_event(probe, "routes:startup")
+    cc_wait_event(probe, "backup")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "egress")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_drain_none(probe)
+    let startup_proxy = probe.last_proxy.with_lock(fn(v) { v })
+    debug_assert(
+      probe.reads.load() == 1 && probe.delete_routes_startup.load() == 1 && probe.backups.load() == 1 && probe.log_refreshes.load() == 1 && probe.egress_sets.load() == 1 && startup_proxy == "http://startup.example:8080" && probe.mcp_syncs.load() == 1 && probe.profile_wakes.load() == 1,
+      "startup must read once and replay all consumers with baseline values",
+    )
+    cc_reset(probe)
+
+    // 1. WAL storm: 200 alternating unrelated file writes + deletes, followed by a sentinel backup change.
+    for i in 0..<200 {
+      let name = if (i % 3) == 0 {
+        dir + "/stillfail.db-wal"
+      } else if (i % 3) == 1 {
+        dir + "/stillfail.db-shm"
+      } else {
+        dir + "/tmp.lock"
+      }
+      debug_assert(station_sys::write_file_mode(name, ("frame-" + i.to_string()).to_bytes(), 420, false), "write unrelated")
+      if (i % 10) == 9 { let _ = station_sys::unlink(name) }
+    }
+    let sentinel1 = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true}],\"backup\":{\"stations\":[\"st-1\"]},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":true},\"agentEnv\":{\"HTTPS_PROXY\":\"http://startup.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, sentinel1.to_bytes()), "write backup sentinel")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1, "200 unrelated files must cause 0 config reads; only sentinel read: " + probe.reads.load().to_string())
+    debug_assert(probe.profile_wakes.load() == 0 && probe.mcp_syncs.load() == 0 && probe.log_refreshes.load() == 0 && probe.egress_sets.load() == 0, "backup-only sentinel must not wake profiles/mcp/log/egress")
+    debug_assert(probe.delete_routes.load() == 1 && probe.backups.load() == 1, "backup change triggers routes + backup")
+    cc_reset(probe)
+
+    // 2. Identical-bytes atomic rewrite (changes inode) + backup sentinel -> 1 extra read, 0 downstream from duplicate.
+    debug_assert(station_sys::write_file_atomic(cfg_path, sentinel1.to_bytes()), "rewrite identical config")
+    let sentinel2 = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":true},\"agentEnv\":{\"HTTPS_PROXY\":\"http://startup.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, sentinel2.to_bytes()), "write sentinel2")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() >= 1 && probe.profile_wakes.load() == 0 && probe.mcp_syncs.load() == 0, "identical rewrite triggers no downstream")
+    debug_assert(probe.backups.load() == 1 && probe.delete_routes.load() == 1, "only sentinel2 fires backup")
+    cc_reset(probe)
+
+    // 3. Profiles change via atomic replace.
+    let prof_atomic = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":false}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":true},\"agentEnv\":{\"HTTPS_PROXY\":\"http://startup.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, prof_atomic.to_bytes()), "atomic profile change")
+    cc_wait_event(probe, "profiles")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.profile_wakes.load() == 1 && probe.mcp_syncs.load() == 0 && probe.backups.load() == 0, "atomic profile change wakes profiles only")
+    cc_reset(probe)
+
+    // 4. Profiles change with different byte length via atomic replace (cross-platform: macOS kqueue watches dir vnodes).
+    let prof_len = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true,\"note\":\"x\"}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":true},\"agentEnv\":{\"HTTPS_PROXY\":\"http://startup.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, prof_len.to_bytes()), "length-changing profile change")
+    cc_wait_event(probe, "profiles")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.profile_wakes.load() == 1 && probe.mcp_syncs.load() == 0 && probe.backups.load() == 0, "length-changing profile change wakes profiles only")
+    cc_reset(probe)
+
+    // 5. telemetry.logs and agentEnv change trigger only log + egress.
+    let log_egress = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true,\"note\":\"x\"}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s1\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://proxy.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, log_egress.to_bytes()), "log + egress change")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "egress")
+    cc_drain_none(probe)
+    let got_proxy = probe.last_proxy.with_lock(fn(v) { v })
+    debug_assert(probe.reads.load() == 1 && got_proxy == "http://proxy.example:8080" && probe.profile_wakes.load() == 0 && probe.mcp_syncs.load() == 0 && probe.backups.load() == 0, "log + egress updated without waking profiles/mcp/backup")
+    cc_reset(probe)
+
+    // 6. mcpServers change triggers only mcp.
+    let mcp_chg = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true,\"note\":\"x\"}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s2\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://proxy.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, mcp_chg.to_bytes()), "mcp change")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.mcp_syncs.load() == 1 && probe.profile_wakes.load() == 0 && probe.backups.load() == 0, "mcp change notifies mcp only")
+    cc_reset(probe)
+
+    // B4: connects add + remove notify mcp only (ManagedMcp::reconcile calls prune_unconfigured_snapshots).
+    let connects_add = "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true,\"note\":\"x\"}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s2\":{\"command\":\"/usr/bin/env\"}},\"connects\":[{\"id\":\"c1\"}],\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://proxy.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, connects_add.to_bytes()), "connects add")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.mcp_syncs.load() == 1 && probe.profile_wakes.load() == 0 && probe.backups.load() == 0 && probe.egress_sets.load() == 0 && probe.log_refreshes.load() == 0, "connects add notifies mcp only")
+    cc_reset(probe)
+
+    debug_assert(station_sys::write_file_atomic(cfg_path, mcp_chg.to_bytes()), "connects remove")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.mcp_syncs.load() == 1 && probe.profile_wakes.load() == 0 && probe.backups.load() == 0 && probe.egress_sets.load() == 0 && probe.log_refreshes.load() == 0, "connects remove notifies mcp only")
+    cc_reset(probe)
+
+    // B2: Transient read failure clears prev_cfg_stat so a later unrelated dir event retries the same stat and recovers.
+    let b2_cfg = "{\"profiles\":[{\"id\":\"p2\",\"enabled\":true}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s2\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://b2.example:8080\"}}"
+    probe.fail_reads.store(1)
+    debug_assert(station_sys::write_file_atomic(cfg_path, b2_cfg.to_bytes()), "write b2 config with transient read failure")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "egress")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    let proxy_after_fail = probe.last_proxy.with_lock(fn(v) { v })
+    debug_assert(probe.reads.load() >= 1 && proxy_after_fail == "", "transient read failure resets egress before retry")
+    cc_reset(probe)
+    probe.fail_reads.store(0)
+    // Fresh kick filename guarantees macOS kqueue emits a directory event without altering config.json's stat.
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-b2.tmp", "retry".to_bytes()), "kick retry after transient read failure")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "egress")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    let proxy_recovered = probe.last_proxy.with_lock(fn(v) { v })
+    debug_assert(proxy_recovered == "http://b2.example:8080", "same-stat retry recovers config and updates egress")
+    cc_reset(probe)
+
+    // B3: Full-mailbox profiles_changed returning false keeps profiles_pending=true and retries on next unrelated event.
+    let b3_cfg = "{\"profiles\":[{\"id\":\"p2\",\"enabled\":false}],\"backup\":{\"stations\":[\"st-2\"]},\"mcpServers\":{\"s2\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://b2.example:8080\"}}"
+    probe.fail_profiles.store(1)
+    debug_assert(station_sys::write_file_atomic(cfg_path, b3_cfg.to_bytes()), "write b3 profile change with full mailbox")
+    cc_wait_event(probe, "profiles:retry")
+    debug_assert(probe.reads.load() == 1, "one read for the profile change")
+    cc_reset(probe)
+    probe.fail_profiles.store(0)
+
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-b3-1.tmp", "retry-prof".to_bytes()), "kick profiles retry")
+    cc_wait_profiles_taken(probe)
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 0, "profiles_pending retries without re-reading config.json")
+    cc_reset(probe)
+
+    // Confirm profiles_pending cleared: unrelated kick + backup sentinel triggers no extra profiles wake.
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-b3-2.tmp", "quiet".to_bytes()), "kick after retry succeeded")
+    let b3_sentinel = "{\"profiles\":[{\"id\":\"p2\",\"enabled\":false}],\"backup\":{\"stations\":[\"st-3\"]},\"mcpServers\":{\"s2\":{\"command\":\"/usr/bin/env\"}},\"telemetry\":{\"logs\":false},\"agentEnv\":{\"HTTPS_PROXY\":\"http://b2.example:8080\"}}"
+    debug_assert(station_sys::write_file_atomic(cfg_path, b3_sentinel.to_bytes()), "sentinel after profiles retry cleared")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 1 && probe.profile_wakes.load() == 0, "cleared profiles_pending must not wake profiles on unrelated events")
+    cc_reset(probe)
+
+    // 7. mesh/cloud.json create + modify + delete piggybacking on fresh dir events trigger log + mcp + profiles + routes (not config read / backup / egress).
+    let mesh_cloud_path = dir + "/mesh/cloud.json"
+    debug_assert(station_sys::write_file_atomic(mesh_cloud_path, "{\"workspace\":\"ws1\"}".to_bytes()), "create mesh/cloud.json")
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-mesh-create.tmp", "kick".to_bytes()), "kick watcher after mesh/cloud.json create")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 0 && probe.mcp_syncs.load() == 1 && probe.backups.load() == 0 && probe.egress_sets.load() == 0, "mesh/cloud.json create notifies mcp/log/profiles/routes without reading config.json or waking backup/egress")
+    cc_reset(probe)
+
+    debug_assert(station_sys::write_file_atomic(mesh_cloud_path, "{\"workspace\":\"ws2\"}".to_bytes()), "modify mesh/cloud.json")
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-mesh-modify.tmp", "kick".to_bytes()), "kick watcher after mesh/cloud.json modify")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 0 && probe.mcp_syncs.load() == 1 && probe.backups.load() == 0 && probe.egress_sets.load() == 0, "mesh/cloud.json modify notifies mcp/log/profiles/routes without reading config.json or waking backup/egress")
+    cc_reset(probe)
+
+    debug_assert(station_sys::unlink(mesh_cloud_path), "delete mesh/cloud.json")
+    debug_assert(station_sys::write_file_atomic(dir + "/kick-mesh-delete.tmp", "kick".to_bytes()), "kick watcher after mesh/cloud.json delete")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_drain_none(probe)
+    debug_assert(probe.reads.load() == 0 && probe.mcp_syncs.load() == 1 && probe.backups.load() == 0 && probe.egress_sets.load() == 0, "mesh/cloud.json delete notifies mcp/log/profiles/routes without reading config.json or waking backup/egress")
+    cc_reset(probe)
+
+    // 8. Broken JSON -> notifies mcp (plus log/egress/profiles/backup resetting from valid config).
+    debug_assert(station_sys::write_file_atomic(cfg_path, "{broken".to_bytes()), "write broken config")
+    cc_wait_event(probe, "log")
+    cc_wait_event(probe, "egress")
+    cc_wait_event(probe, "mcp")
+    cc_wait_event(probe, "profiles")
+    cc_wait_event(probe, "routes")
+    cc_wait_event(probe, "backup")
+    cc_drain_none(probe)
+    debug_assert(probe.mcp_syncs.load() == 1, "broken config must notify mcp")
+    cc_reset(probe)
+
+    // 9. Delete broken config.json -> still notifies mcp (managed_mcp clears static slots on absence, not broken).
+    debug_assert(station_sys::unlink(cfg_path), "delete broken config")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.mcp_syncs.load() == 1 && probe.profile_wakes.load() == 0, "deleting broken config still notifies mcp")
+    cc_reset(probe)
+
+    // 10. Valid non-object JSON ("null") -> still notifies mcp.
+    debug_assert(station_sys::write_file_atomic(cfg_path, "null".to_bytes()), "write null config")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.mcp_syncs.load() == 1, "non-object config notifies mcp")
+    cc_reset(probe)
+
+    // 11. Replace config.json with a directory (unreadable) -> still notifies mcp.
+    debug_assert(station_sys::unlink(cfg_path) && station_sys::mkdir_p(cfg_path), "replace config.json with dir")
+    cc_wait_event(probe, "mcp")
+    cc_drain_none(probe)
+    debug_assert(probe.mcp_syncs.load() == 1, "directory-at-config notifies mcp")
+
+    host_runtime::cancel(stop)
+    match done.recv_timeout(5000L) {
+      Ok(Some(Ok(()))) => ()
+      other => panic("watcher shutdown failed: " + (match other { Ok(Some(Err(e))) => e; _ => "timeout" }))
+    }
+  })
+
+  tcp_close(w, fd)
+  cc_rm_all(dir)
+}
+
+test "copies_config: real watch_backup_config_fd with CopiesHandle and Mailbox suppresses WAL storm" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-copies-cfg-live-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let cfg_path = dir + "/config.json"
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"profiles\":[{\"id\":\"p1\",\"enabled\":true}],\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "seed config.json")
+
+  let stop = host_runtime::CancelToken::new()
+  let fd = host_watch_dir(dir.as_cstr())
+  debug_assert(fd >= 0, "host_watch_dir")
+  let mb_r : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
+  let mb = match mb_r { Ok(b) => b; Err(e) => panic(e) }
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(4)
+  let done : Channel[Bool] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let copies = host_upkeep::CopiesHandle::start(w, s, dir, plane, exports)
+    spawn(s, fn() -> Unit {
+      let _ = watch_backup_config_fd(w, dir, stop, copies, fd, mcp=None, sessions=Some(mb))
+      let _ = done.send(true)
+    })
+    // Wait for the startup replay before writing unrelated files (eliminates startup baseline race).
+    match mb.recv_timeout(5000L) {
+      Ok(Some(host_sessions::Request::ProfilesConfigChanged)) => ()
+      _ => panic("expected startup ProfilesConfigChanged once watcher is ready")
+    }
+    for i in 0..<50 {
+      let name = if (i % 2) == 0 { dir + "/stillfail.db-wal" } else { dir + "/tmp.lock" }
+      debug_assert(station_sys::write_file_atomic(name, ("w-" + i.to_string()).to_bytes()), "write wal")
+    }
+    debug_assert(station_sys::write_file_atomic(cfg_path, "{\"profiles\":[{\"id\":\"p1\",\"enabled\":false}],\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "update profiles")
+    match mb.recv_timeout(5000L) {
+      Ok(Some(host_sessions::Request::ProfilesConfigChanged)) => ()
+      _ => panic("expected exactly one ProfilesConfigChanged for sentinel")
+    }
+    match mb.try_recv() {
+      Err(()) | Ok(None) => ()
+      Ok(Some(_)) => panic("expected no spurious ProfilesConfigChanged from 50 unrelated writes")
+    }
+    host_runtime::cancel(stop)
+    let _ = done.recv_timeout(5000L)
+    exports.close()
+    copies.stop()
+  })
+
+  mb.release(w)
+  tcp_close(w, fd)
+  cc_rm_all(dir)
+}
