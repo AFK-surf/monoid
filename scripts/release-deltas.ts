@@ -280,14 +280,18 @@ public final class DeltaBatch {
         while ((line = in.readLine()) != null) {
             if (line.isEmpty()) continue;
             String[] parts = line.split("\\t", -1);
-            if (parts.length != 3) {
+            if (parts.length != 2 && parts.length != 3) {
                 System.out.println("ERR bad request");
                 System.out.flush();
                 continue;
             }
             try {
-                File out = new File(parts[2]).getAbsoluteFile();
-                Delta.apply(new File(parts[0]), new File(parts[1]), out, out.getParentFile());
+                if (parts.length == 2) {
+                    Delta.repack(new File(parts[0]), new File(parts[1]));
+                } else {
+                    File out = new File(parts[2]).getAbsoluteFile();
+                    Delta.apply(new File(parts[0]), new File(parts[1]), out, out.getParentFile());
+                }
                 System.out.println("OK");
             } catch (Throwable e) {
                 String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -560,7 +564,13 @@ export function compileDeltaJava(work: string): string {
   mkdirSync(dirname(batchSrc), { recursive: true });
   writeFileSync(batchSrc, DELTA_BATCH_JAVA);
   const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
-  const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs], { encoding: "utf8" });
+  // This compiler exits before optimizing its own hot methods pays off. Try TieredStopAtLevel=1
+  // directly without a separate `javac -version` probe; fall back on non-HotSpot VMs that reject it.
+  const base = ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs];
+  let r = spawnSync("javac", ["-J-XX:TieredStopAtLevel=1", ...base], { encoding: "utf8" });
+  if (r.status !== 0 && /Unrecognized|TieredStopAtLevel/.test(r.stderr ?? "")) {
+    r = spawnSync("javac", base, { encoding: "utf8" });
+  }
   if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
   return out;
 }
@@ -1214,6 +1224,20 @@ export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: s
   return { lines: run.lines, warnings: run.warnings };
 }
 
+export function parsePlatforms(args: string[]): string[] | null {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "--platform") continue;
+    const v = args[++i];
+    if (v === undefined) return null;
+    for (const p of v.split(",")) {
+      if (!STATION_PLATFORMS.includes(p)) return null;
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const usage = (): never => {
@@ -1255,8 +1279,7 @@ if (import.meta.main) {
     process.exit(0);
   }
   const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? (args[i + 1] ?? usage()) : undefined; };
-  const platforms = args.flatMap((arg, i) => arg === "--platform" ? (args[i + 1] ?? usage()).split(",") : []);
-  if (platforms.some((p) => !STATION_PLATFORMS.includes(p))) usage();
+  const platforms = parsePlatforms(args) ?? usage();
   const dir = args[0] && !args[0].startsWith("--") ? args[0] : usage();
   const number = (name: string, fallback: number | null) => {
     const v = flag(name);
