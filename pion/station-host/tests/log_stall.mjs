@@ -154,7 +154,8 @@ const cases = {
     await writeFile(join(s.data, "stall"), "");
     void s.get("/admin-api/overview").catch(() => {});
     const [code] = await within(15000, "the watch ending the process", s.ended);
-    assert.equal(code, 1);
+    // (the code by which the launcher knows a stall: `STALL_EXIT`, actor_watch.pion)
+    assert.equal(code, 75);
   },
   async stop(s) {
     s.fill();
