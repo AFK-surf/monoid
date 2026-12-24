@@ -32,6 +32,7 @@ enum Status {
     [
       "capture": CGPreflightScreenCaptureAccess(),
       "control": inputAllowed(),
+      "microphone": Files.microphone(),
       "responsible": responsible(),
       "display": display(CGMainDisplayID()),
       "app": Bundle.main.bundlePath,

@@ -412,12 +412,37 @@ test "actorWatch names each part of the profiles step and of borrow_wake, and wh
   debug_assert(watch.phase.load() == 0 && label() == "waiting", "cleared as the next step begins")
 }
 
+test "actorWatch names each part of the aux_events step, and what the accounts' summary was on" {
+  let watch = ActorWatch::new()
+  let label = fn() -> String { step_label(watch.step.load(), watch.request(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  let parts = [
+    (SUB_AUX_TERMINALS, "aux_events:terminals"),
+    (SUB_AUX_PASSWORDS, "aux_events:passwords"),
+    (SUB_AUX_VAULT, "aux_events:vault"),
+    (SUB_AUX_PLUGINS, "aux_events:plugins"),
+    (SUB_AUX_DEVICES, "aux_events:devices"),
+    (SUB_AUX_RIGS, "aux_events:rigs"),
+    (SUB_AUX_SCREENS, "aux_events:screens"),
+    (SUB_AUX_SUMMARY, "aux_events:account_summary"),
+  ]
+  for part in parts {
+    watch.at_sub(part.0)
+    debug_assert(label() == step_name(STEP_ROUND) + " (" + part.1 + ")", label())
+    debug_assert(sub_step_name(STEP_MESH, part.0) == "" && sub_step_name(STEP_STOPPING, part.0) == "", "said on the round alone: " + part.1)
+  }
+  watch.at_phase(PHASE_SUMMARY_WORKSPACES)
+  debug_assert(label() == step_name(STEP_ROUND) + " (aux_events:account_summary:workspaces)", label())
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+}
+
 test "every phase has a name of its own" {
   let seen : Map[String, Bool] = Map::new()
-  for p in 1..=PHASE_BORROW_REPLAY {
+  for p in 1..=PHASE_SUMMARY_WORKSPACES {
     let name = phase_name(p)
     debug_assert(name != "" && !seen.contains(name), "phase " + p.to_string() + ": " + name)
     seen.set(name, true)
   }
-  debug_assert(phase_name(0) == "" && phase_name(PHASE_BORROW_REPLAY + 1) == "", "none past the last")
+  debug_assert(phase_name(0) == "" && phase_name(PHASE_SUMMARY_WORKSPACES + 1) == "", "none past the last")
 }

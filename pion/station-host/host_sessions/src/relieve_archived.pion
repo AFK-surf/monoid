@@ -12,9 +12,14 @@ import "station_sys"
 let ARCHIVE_RETRY_MS : Int64 = 5000L
 let ARCHIVE_CLEARED_RECONCILE_MS : Int64 = 21600000L
 
-fn relieve_disk_is_low(probe : () -> Option[(Int64, Int64)]) -> Bool {
+fn not_paused() -> Bool { false }
+
+// Under the low mark, or under the resume mark while the station is `paused` for low disk. The pause is read only
+// between the two marks.
+fn relieve_disk_is_low(probe : () -> Option[(Int64, Int64)], paused~ : () -> Bool = not_paused) -> Bool {
   match probe() {
-    Some((free, total)) => total > 0L && free < station_ops::disk_low(total)
+    Some((free, total)) => total > 0L && (free < station_ops::disk_relief_mark(total, false) ||
+      (free < station_ops::disk_relief_mark(total, true) && paused()))
     None => false
   }
 }
@@ -80,10 +85,11 @@ fn ArchiveSweep::page(
   stop : host_runtime::CancelToken,
   probe : () -> Option[(Int64, Int64)],
   visit : (String, Int64, String, Bool) -> Bool,
+  paused~ : () -> Bool = not_paused,
 ) -> ArchiveStep {
   self.page_classified(db, stop, probe, fn(key : String, at : Int64, ws : String, emergency : Bool) -> ArchiveVisit {
     if visit(key, at, ws, emergency) { ArchiveVisit::YieldBlocked } else { ArchiveVisit::Skipped }
-  })
+  }, paused=paused)
 }
 
 fn ArchiveSweep::page_classified(
@@ -92,6 +98,7 @@ fn ArchiveSweep::page_classified(
   stop : host_runtime::CancelToken,
   probe : () -> Option[(Int64, Int64)],
   visit : (String, Int64, String, Bool) -> ArchiveVisit,
+  paused~ : () -> Bool = not_paused,
 ) -> ArchiveStep {
   if self.age <= 0L || host_runtime::cancelled(stop) { return ArchiveStep::Done(None) }
   let idx = if db.has_schema("index", "sessions_put_away").unwrap_or(false) {
@@ -123,7 +130,7 @@ fn ArchiveSweep::page_classified(
         return self.next_due(db, idx)
       }
     }
-    let low = last > self.cutoff && relieve_disk_is_low(probe)
+    let low = last > self.cutoff && relieve_disk_is_low(probe, paused=paused)
     if !low {
       if let Some((at, _)) = self.after {
         if at > self.cutoff {
@@ -164,7 +171,7 @@ fn ArchiveSweep::page_classified(
       return ArchiveStep::Done(None)
     }
     let emergency = at > self.cutoff
-    if emergency && !relieve_disk_is_low(probe) {
+    if emergency && !relieve_disk_is_low(probe, paused=paused) {
       self.prefix_open = false
       return self.next_due(db, idx)
     }
@@ -336,11 +343,12 @@ fn visit_archive(
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Unit,
   age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
+  paused~ : () -> Bool = not_paused,
 ) -> Bool {
   match visit_archive_classified(
     db, stop, data, key, at, ws, emergency, probe, contents, lease, release,
     fn(k : String, r : String, path : String) -> Bool { empty(k, r, path); true },
-    age, policy_changed, cache=cache,
+    age, policy_changed, cache=cache, paused=paused,
   ) {
     ArchiveVisit::Cleared => true
     ArchiveVisit::Empty | ArchiveVisit::Skipped | ArchiveVisit::YieldBlocked => false
@@ -356,12 +364,13 @@ fn visit_archive_classified(
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Bool,
   age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
+  paused~ : () -> Bool = not_paused,
 ) -> ArchiveVisit {
   if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
   let room = match archived_room(data, ws) { Some(p) => p; None => return ArchiveVisit::Empty }
   if !contents(key, room) { return ArchiveVisit::Empty }
   if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
-  if emergency && !relieve_disk_is_low(probe) { return ArchiveVisit::Skipped }
+  if emergency && !relieve_disk_is_low(probe, paused=paused) { return ArchiveVisit::Skipped }
   let paths = match lease(key, at, ws, room) { Some(p) => p; None => return ArchiveVisit::Skipped }
   // A transfer can use this room as its destination while closing a different key.
   // Never wait for the other room or the actor while holding this lock.
@@ -375,7 +384,7 @@ fn visit_archive_classified(
     if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if !archive_policy_current(data, age) { policy_changed(); return ArchiveVisit::YieldBlocked }
     if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
-    if archived_room(data, ws) != Some(room) || (emergency && !relieve_disk_is_low(probe)) ||
+    if archived_room(data, ws) != Some(room) || (emergency && !relieve_disk_is_low(probe, paused=paused)) ||
     !archive_matches(db, key, at, ws) || host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if empty(key, room, ws) { ArchiveVisit::Cleared } else { ArchiveVisit::YieldBlocked }
   }
@@ -519,6 +528,7 @@ fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key :
 
 fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {
   let disk = fn() -> Option[(Int64, Int64)] { host_upkeep::disk_space(self.data) }
+  let paused = fn() -> Bool { host_upkeep::read_disk_low_paused(self.data) }
   let holds = fn(_key : String, room : String) -> Bool { host_upkeep::holds_more(room) }
   let mut retry = false
   let lease = fn(key : String, at : Int64, ws : String, room : String) -> Option[ImmArray[String]] {
@@ -551,9 +561,9 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
   let paths_cache = SessionPathsCache::new()
   let result = scan.page_classified(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> ArchiveVisit {
     let outcome = visit_archive_classified(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
-      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache))
+      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache), paused=paused)
     if changed || retry { ArchiveVisit::YieldBlocked } else { outcome }
-  })
+  }, paused=paused)
   // Discard this page and its cutoff before recomputing the policy.
   if changed { return (ArchiveStep::Done(Some(clock_now_ms(w) + ARCHIVE_RETRY_MS)), true) }
   if retry { (ArchiveStep::Retry, false) } else { (result, false) }

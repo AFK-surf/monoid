@@ -894,7 +894,7 @@ fn Remoting::remote_upkeep(self : Remoting, task : host_upkeep::RemoteMaintenanc
     Relieve(now, total, critical, _) => {
       let soft = station_ops::disk_soft(total)
       if critical {
-        self.relieve(now, station_ops::disk_low(total), Some(MIRROR_LOW_RECENT_MS), true, fn(res : Result[base_codec::Json, String]) -> Unit {
+        self.relieve(now, station_ops::disk_relief_mark(total, host_upkeep::read_disk_low_paused(self.data)), Some(MIRROR_LOW_RECENT_MS), true, fn(res : Result[base_codec::Json, String]) -> Unit {
           if res.is_ok() && !host_runtime::cancelled(self.stop_tok) {
             self.note_upkeep_progress()
             self.relieve((self.now_fn)(), soft, None, false, finish)

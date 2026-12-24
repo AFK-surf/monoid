@@ -247,7 +247,10 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
     None => match text {
       // A refusal said by the key of its words (`station.files.notFound`…): in the reader's words where the catalog has
       // it; any other key-shaped text as `i18n::tr` says it, as the TypeScript core's `t(e)` does (R6).
-      Some(e) => if is_station_error_key(e) {
+      Some(e) => if e == "no usable account on target station" || e == "no usable subscription account on target station" {
+        // (a station from before this refusal had a code)
+        i18n::tr(lang, "station.refused.chat.noAccountThere")
+      } else if is_station_error_key(e) {
         let as_key = base_codec::json_obj([("key", base_codec::json_str(e))])
         if i18n::code_valid(as_key) { i18n::code_said(as_key, lang, origin) } else { i18n::tr(lang, e) }
       } else {

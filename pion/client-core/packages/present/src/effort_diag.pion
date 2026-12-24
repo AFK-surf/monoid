@@ -15,6 +15,7 @@ fn effort_line(label : String, value : String) -> base_codec::Json {
 struct EffortReport {
   name : String
   host : String
+  from : String
   check : base_codec::Json
   levels : Option[Array[String]]
   error : String
@@ -65,6 +66,7 @@ pub fn pick_effort_diag(
   let mut not_listed = false
   let mut unchecked = false
   let mut common_host = ""
+  let mut common_from = ""
   for account in accounts {
     let id = cj_string(account, "id")
     if !allowed(id) { continue }
@@ -89,9 +91,10 @@ pub fn pick_effort_diag(
     if state == "failed" || state == "login" || state == "needs_login" { check_failed = true }
     let share = cj_at(profile, "share")
     let host = if cj_string(share, "role") == Some("user") { cj_text(share, "host").unwrap_or("") } else { "" }
-    if reports.is_empty() { common_host = host } else if common_host != host { common_host = "" }
+    let from = if host == "" { "" } else if ps_pooled(share) { ps_pool_name(share) } else { effort_station_name(stations, host, if host.length() > 8 { host.slice(0, 8) } else { host }) }
+    if reports.is_empty() { common_host = host; common_from = from } else if common_host != host || common_from != from { common_host = "" }
     let name = cj_text(account, "name").unwrap_or(profile_name_of(profile))
-    reports.push(EffortReport::{ name, host, check, levels, error, count })
+    reports.push(EffortReport::{ name, host, from, check, levels, error, count })
   }
   let n = reports.length()
   if n == 0 { return ("", []) }
@@ -117,14 +120,14 @@ pub fn pick_effort_diag(
   } else {
     i18n::tr(lang, "core-logic.choose.effort_why.unreported", args=args)
   }
-  let borrowed = fn(name : String, host : String) {
-    i18n::tr(lang, "core-logic.choose.effort_why.borrowed", args=[("name", name), ("host", effort_station_name(stations, host, ""))])
+  let borrowed = fn(name : String, from : String) {
+    i18n::tr(lang, "core-logic.choose.effort_why.borrowed", args=[("name", name), ("host", from)])
   }
   let here = effort_station_name(stations, station, cj_text(cj_at(overview, "station"), "name").unwrap_or(""))
   let where = if here == "" { tool } else { here + " · " + tool }
   let shared = common_host != "" && (n > 1 || unsupported)
   let rows = [
-    effort_line(i18n::tr(lang, "core-logic.choose.effort_why.station"), if shared { borrowed(where, common_host) } else { where }),
+    effort_line(i18n::tr(lang, "core-logic.choose.effort_why.station"), if shared { borrowed(where, common_from) } else { where }),
   ]
   if model_id != "" { rows.push(effort_line(i18n::tr(lang, "core-logic.choose.effort_why.model"), model_id)) }
   if unsupported {
@@ -134,7 +137,7 @@ pub fn pick_effort_diag(
   for i in 0..<n {
     if i == 3 { break }
     let r = reports[i]
-    let name = if !shared && r.host != "" { borrowed(r.name, r.host) } else { r.name }
+    let name = if !shared && r.host != "" { borrowed(r.name, r.from) } else { r.name }
     let evidence = effort_evidence(r, lang, tool, conflict)
     if n == 1 {
       rows.push(effort_line(i18n::tr(lang, "core-logic.choose.account"), name))

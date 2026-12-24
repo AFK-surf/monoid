@@ -825,3 +825,32 @@ test "toast_foot_room: rows added below a page at rest in the kept room let the 
   }
   t.dispose()
 }
+
+///|
+test "toaster_node: a toast come under another moves it from where it is, the 8 between them opening with it" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let toasts = signals::signal([toast("t1", "已保存到相册")])
+    let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:under@ui")
+    ui::set_view_app(fn(root) {
+      toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-under-test", loc="src/controls/toast_node_wbtest_test.pion:under-node@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.run_for(ui::move_most_ms)
+    let top = fn() {
+      for w in t.words() {
+        if w.0 == "已保存到相册" { return w.2 }
+      }
+      panic("comma=\{comma}: the first toast is gone")
+    }
+    let rest = top()
+    toasts.set([toast("t1", "已保存到相册"), toast("t2", "已复制")])
+    // (the frame it comes in: none of its way gone yet)
+    t.draw()
+    if (top() - rest).abs() > 0.5 { panic("comma=\{comma}: from \{rest} to \{top()} at once") }
+    t.run_for(ui::move_most_ms)
+    if rest - top() < 8.0 + 20.0 { panic("comma=\{comma}: from \{rest} to \{top()} in the end") }
+    t.dispose()
+  }
+  set_comma_look(false)
+}

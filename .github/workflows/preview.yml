@@ -520,10 +520,10 @@ jobs:
         run: |
           have=yes
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            missing=$(node scripts/native.ts missing shell-apple:ios-arm64)
+            missing=$(node scripts/native.ts missing --prebuilt | grep -Fx shell-apple:ios-arm64 || true)
             if [ -n "$missing" ]; then
               have=no
-              echo "::notice::No iOS app for this push: its shell ($missing, key $(node scripts/native.ts key shell-apple ios-arm64)) is not published yet (main's pipeline, the natives job). The next push that finds it builds one."
+              echo "::notice::No iOS app for this push: its shell ($missing, key $(node scripts/native.ts key shell-apple ios-arm64)) is not prebuilt (run the prebuild workflow). The next push that finds it builds one."
             fi
           fi
           echo "have=$have" >> "$GITHUB_OUTPUT"

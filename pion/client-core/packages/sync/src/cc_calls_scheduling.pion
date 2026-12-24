@@ -145,19 +145,19 @@ fn ClientCore::sched_ask(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
   }
   let st = ask.stations[i]
   let lang = self.lang
-  let got = fn(g : StationGot) -> Unit { self.sched_got(ask, i, failed, g) }
+  let got = fn(g : StationReply) -> Unit { self.sched_got(ask, i, failed, g) }
   // (what it was asked under gone meanwhile: its answer dropped)
   let dropped = fn() -> Unit { self.reply_later(protocol::CoreEvent::Err(ask.id, self.auth_stale_err())) }
   let sent = if ask.operation == SchedulingOperation::ReadStation {
-    self.station_get_k(st, "/scheduling/station", "scheduling-station", got, on_drop=dropped, require_json=true)
+    self.station_get_reply_k(st, "/scheduling/station", "scheduling-station", got, on_drop=dropped, require_json=true)
   } else if ask.operation == SchedulingOperation::SetStation {
-    self.station_send_k(st, "PUT", "/scheduling/station", ask.body, "scheduling-set-station", got, on_drop=dropped, require_json=true)
+    self.station_send_reply_k(st, "PUT", "/scheduling/station", ask.body, "scheduling-set-station", got, on_drop=dropped, require_json=true)
   } else if ask.operation == SchedulingOperation::SetPolicy {
-    self.station_send_k(st, "PUT", "/scheduling/policy", ask.body, "scheduling-set-policy", got, on_drop=dropped, require_json=true)
+    self.station_send_reply_k(st, "PUT", "/scheduling/policy", ask.body, "scheduling-set-policy", got, on_drop=dropped, require_json=true)
   } else if ask.operation == SchedulingOperation::Explain {
-    self.station_send_k(st, "POST", "/scheduling/explain", ask.body, "scheduling-explain", got, on_drop=dropped, reads=true, require_json=true)
+    self.station_send_reply_k(st, "POST", "/scheduling/explain", ask.body, "scheduling-explain", got, on_drop=dropped, reads=true, require_json=true)
   } else {
-    self.station_get_k(st, "/scheduling/policy", "scheduling-policy", got, on_drop=dropped, require_json=true)
+    self.station_get_reply_k(st, "/scheduling/policy", "scheduling-policy", got, on_drop=dropped, require_json=true)
   }
   if !sent {
     // (not reached: another may serve it)
@@ -167,14 +167,14 @@ fn ClientCore::sched_ask(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
 }
 
 /// What station `i` said: its answer, else the next asked.
-fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Option[protocol::CoreError], g : StationGot) -> Unit {
+fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Option[protocol::CoreError], g : StationReply) -> Unit {
   if self.auth.workspace_auth_gen(ask.ws) != ask.gen {
     self.reply_later(protocol::CoreEvent::Err(ask.id, self.auth_stale_err()))
     return
   }
   let st = ask.stations[i]
   let e = match g {
-    StationGot::Answered(status, said) => {
+    StationReply::Answered(status, said) => {
       if status >= 200 && status < 300 {
         if ask.operation == SchedulingOperation::ReadStation || ask.operation == SchedulingOperation::SetStation {
           let scheduling = match base_codec::json_get(said, "scheduling") {
@@ -213,9 +213,10 @@ fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
       }
       e
     }
+    StationReply::Refused(ce) => ce
     // (an answer that is no JSON: `requests.call`'s `bad_response`)
-    StationGot::NotAnswered("bad_response") => protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
-    StationGot::NotAnswered(why) => protocol::CoreError::{ code: "offline", message: why }
+    StationReply::NotAnswered("bad_response") => protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
+    StationReply::NotAnswered(why) => protocol::CoreError::{ code: "offline", message: why }
   }
   // (another of them may serve it: the first failure said only where none did)
   self.sched_ask(ask, i + 1, match failed { Some(f) => Some(f); None => Some(e) })

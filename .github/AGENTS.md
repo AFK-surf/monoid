@@ -21,21 +21,20 @@
   restrict its org Runner Group to `AFK-surf/monoid` and only those two workflows + require external fork PR approval
   (workflow expressions are not a fork boundary), and pass a `workflow_dispatch` canary (incl. `pion-main-unit` TSan).
   The pipeline builds only missing parts. `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows) split
-  heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
-  `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
-  `shell-station` rebuilds so cold builds stay under 5m (and alone on branches when only `linux-x64` readers miss). Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
+  heavy Rust builds (`mesh`, `rescue`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
+  `workflows/native-cargo-cache.yml`). `client/shell` changes seldom and its fat LTO takes minutes: `workflows/prebuild.yml`
+  alone builds it for every target (run it on the branch that changes it), other jobs only fetch it. Web and bundle wait on `natives-build-wasm` (`wasm32`), Android on
   `natives-build-android` (`android-arm64`). `check-linux` needs Wasm and Linux x64 builds and readers.
   Main jobs bypass the `natives` join used by other workflows and `gate`; queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
-  `natives-readers-linux`, `natives-linux-readers`, and `natives-win-reader` take their static shell
-  from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
+  `natives-readers-linux` keeps pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Run Apple jobs on Macs. Queue `check-mac`, `station-host-macos*` and `desktop-build` on
   `macos-26` (main uses `macos-ci` unless `vars.MINI1 = 'off'`). Keep stable R2 `--hand` on hosted Macs.
   Only `workflows/macos-pion-cache.yml` may save hosted CAS on `release/*` after a manual warm.
-  Keep `natives-mac*` separate for the 5m cap, one hosted VM per heavy Rust part. Match hosted `shell-apple`
+  Keep `natives-mac*` separate for the 5m cap, one hosted VM per heavy Rust part. Match hosted
   cache keys, paths and cleanup to `warm-mac`. Use `--publish` on main's hosted Macs. With the production token,
   use `--publish-store` on main's self-hosted Macs and stable's `station-natives-*` for faster uploads and reruns. Build Android on `ubuntu-24.04` and sign Mac builds on `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
@@ -113,10 +112,10 @@
   cross-built on `windows-2025` (`STILLFAIL_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
   `aarch64-pc-windows-msvc-clang`); its native shell (`shell`:
   `win32-arm64`) is built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
-  Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,
+  Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `pion-reader`,
   `station-pion`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
   `aarch64-windows-gnu`), and the queue runs changed station parts on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
-  new target needs initial shell-station and mesh archives in `native-artifacts` by key before CI can meet 5m.
+  new target needs initial static-shell and mesh archives in `native-artifacts` by key before CI can meet 5m.
   Give it its own pionc CAS slot
   (`desktop-win-arm64`, `preview-win-arm64`): an x64 object never passes for an ARM64 one.
 - GitHub's Windows images fill C: lazily from remote storage: a file's first read runs at 2-3 MB/s across small

@@ -47,7 +47,7 @@ let SUB_CARDS_SHOWN : Int = 7
 let SUB_PROFILES : Int = 8
 let SUB_AWAKE_PROCS : Int = 9
 let SUB_ARCHIVE : Int = 10
-let SUB_AUX_EVENTS : Int = 11
+let SUB_AUX_TERMINALS : Int = 11
 let SUB_TIMERS : Int = 12
 let SUB_PROFILES_HANDOFF : Int = 13
 let SUB_PROFILES_LEASES : Int = 14
@@ -83,8 +83,15 @@ let SUB_STOP_POOLS_EVENTS_DRAIN : Int = 47
 let SUB_STOP_POOLS_EVENTS_WRITE : Int = 48
 let SUB_STOP_POOLS_WORKERS : Int = 49
 let SUB_STOP_POOLS_JOBS_TRACES : Int = 50
+let SUB_AUX_PASSWORDS : Int = 51
+let SUB_AUX_VAULT : Int = 52
+let SUB_AUX_PLUGINS : Int = 53
+let SUB_AUX_DEVICES : Int = 54
+let SUB_AUX_RIGS : Int = 55
+let SUB_AUX_SCREENS : Int = 56
+let SUB_AUX_SUMMARY : Int = 57
 
-// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent).
+// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary).
 let PHASE_PUBLISH_FLUSH : Int = 1
 let PHASE_PUBLISH_FILES : Int = 2
 let PHASE_PUBLISH_STORE : Int = 3
@@ -102,6 +109,9 @@ let PHASE_BORROW_STATUSES : Int = 14
 let PHASE_BORROW_EVENTS : Int = 15
 let PHASE_BORROW_DRAIN : Int = 16
 let PHASE_BORROW_REPLAY : Int = 17
+let PHASE_SUMMARY_CONFIG : Int = 18
+let PHASE_SUMMARY_ACCOUNTS : Int = 19
+let PHASE_SUMMARY_WORKSPACES : Int = 20
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
@@ -159,7 +169,14 @@ fn sub_step_name(step : Int, sub : Int) -> String {
     if sub == SUB_PROFILES_KIMI { return "profiles:kimi_renew" }
     if sub == SUB_AWAKE_PROCS { return "awake_procs" }
     if sub == SUB_ARCHIVE { return "archive" }
-    if sub == SUB_AUX_EVENTS { return "aux_events" }
+    if sub == SUB_AUX_TERMINALS { return "aux_events:terminals" }
+    if sub == SUB_AUX_PASSWORDS { return "aux_events:passwords" }
+    if sub == SUB_AUX_VAULT { return "aux_events:vault" }
+    if sub == SUB_AUX_PLUGINS { return "aux_events:plugins" }
+    if sub == SUB_AUX_DEVICES { return "aux_events:devices" }
+    if sub == SUB_AUX_RIGS { return "aux_events:rigs" }
+    if sub == SUB_AUX_SCREENS { return "aux_events:screens" }
+    if sub == SUB_AUX_SUMMARY { return "aux_events:account_summary" }
     if sub == SUB_TIMERS { return "timers" }
   } else if step == STEP_MESH {
     if sub == SUB_REMOTING_DRAIN { return "remoting_drain" }
@@ -210,6 +227,9 @@ fn phase_name(phase : Int) -> String {
   else if phase == PHASE_BORROW_EVENTS { "events" }
   else if phase == PHASE_BORROW_DRAIN { "drain" }
   else if phase == PHASE_BORROW_REPLAY { "replay" }
+  else if phase == PHASE_SUMMARY_CONFIG { "config" }
+  else if phase == PHASE_SUMMARY_ACCOUNTS { "accounts" }
+  else if phase == PHASE_SUMMARY_WORKSPACES { "workspaces" }
   else { "" }
 }
 

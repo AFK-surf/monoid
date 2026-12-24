@@ -32,9 +32,10 @@ login tool) and `jq`.
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's
   sessions share is what the other `gh` commands need. Do not poll with `gh pr checks` or `gh run view` yourself.
 - Every session of the workspace shares the token's GraphQL quota (5000 points an hour) and REST quota (5000 calls an
-  hour). The quota left is what GraphQL's own `rateLimit { remaining resetAt }` field (or the `X-RateLimit-Remaining`
-  header of its answer) says. Do not trust the `graphql` figure of `gh api rate_limit`: it said 4798 left while
-  GraphQL refused every query with 0 left.
+  hour). The quota left is what GraphQL's own `rateLimit { remaining resetAt }` field (or a response's own
+  `X-RateLimit-Remaining` / `X-RateLimit-Reset` headers) says. Do not trust `gh api rate_limit`: its `graphql` figure
+  said 4798 left while GraphQL refused every query with 0 left, and its `core` figure can disagree with the REST
+  endpoint that hit 0 (one token can hold separate `core` counters across endpoints).
 - When a quota is spent, a waiter does not fail and does not ask REST in its place. It says once on stdout
   `GitHub's GraphQL quota is spent until <time> (UTC): waiting until then (this is not a failure)` (or REST's), waits
   until then, and goes on. These looks do not count toward the unread limit, so they never end it with 2. Do not

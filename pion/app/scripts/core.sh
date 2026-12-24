@@ -25,13 +25,13 @@ since() { python3 -c "print(round($(now)-$1,2))"; }
 shell() {
   local target=${1:-aarch64-apple-darwin}
   local t0=$(now)
-  (cd "$SF_SRC/client/shell" && cargo rustc --release --lib --crate-type staticlib --target $target \
+  (cd "$SF_SRC/client/shell" && cargo rustc --profile release-client --lib --crate-type staticlib --target $target \
       -- --print native-static-libs 2> >(tee $OUT/shell-$target.log >&2))
   # (rustc prints it only when it builds: a fresh build keeps the last one)
   local libs=$(grep -o 'native-static-libs: .*' $OUT/shell-$target.log | tail -1 | sed 's/native-static-libs: //')
   [ -n "$libs" ] && echo "$libs" > $OUT/shell-$target.libs
   mkdir -p $OUT/$target
-  cp $CARGO_TARGET_DIR/$target/release/libstillfail_shell.a $OUT/$target/
+  cp $CARGO_TARGET_DIR/$target/release-client/libstillfail_shell.a $OUT/$target/
   echo "shell $target in $(since $t0) s: $(stat -f %z $OUT/$target/libstillfail_shell.a) bytes; links: $(libs $target)"
 }
 

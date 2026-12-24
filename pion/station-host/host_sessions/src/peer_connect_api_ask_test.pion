@@ -1,0 +1,40 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// The steps of a platform call another station makes, one after the other, with what that station would answer.
+
+fn peer_connect_api_with(
+  data : String,
+  session : String,
+  workspace_dir : String,
+  connect_id : String,
+  want_ws : String,
+  is_slack : Bool,
+  method_arg : String,
+  params : base_codec::Json,
+  here : String,
+  ask : (base_codec::Json) -> Result[host_mesh::PeerAnswer, String],
+) -> Result[String, String] {
+  peer_api_told(data, session, workspace_dir, is_slack, ask(peer_api_request(connect_id, here, want_ws, method_arg, params, "api", base_codec::json_arr([])))?)
+}
+
+fn peer_feishu_multipart_api_with(
+  data : String,
+  session : String,
+  workspace_dir : String,
+  connect_id : String,
+  want_ws : String,
+  method_arg : String,
+  params : base_codec::Json,
+  file_path : String,
+  file_field : String,
+  file_name : String,
+  mime : String,
+  here : String,
+  upload : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[host_mesh::PeerAnswer, String],
+  ask : (base_codec::Json) -> Result[host_mesh::PeerAnswer, String],
+) -> Result[String, String] {
+  let (request, file, left) = peer_multipart_open(data, session, workspace_dir, connect_id, want_ws, method_arg, params, file_path, file_field, file_name, mime, here)?
+  peer_connect_api_with(data, session, workspace_dir, connect_id, want_ws, false, method_arg, peer_multipart_params(left, upload(request, file)?)?, here, ask)
+}

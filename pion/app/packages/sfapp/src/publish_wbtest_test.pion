@@ -226,7 +226,8 @@ test "分享图片 on an iPhone Duo: the system's tabs put away, its way back an
     }
     // 保存到相册 chosen there: the picture kept in the photo album
     t.post(hostapi::system_channel, "{\"nav\":\"over/act\"}")
-    t.run_for(motion::presence_in_ms)
+    // (till what it says is at rest: it is said once the picture is kept, so it comes in a frame or more after the press)
+    t.run_for(ui::move_most_ms)
     if !(collections::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }) == [("still.fail.png", "Photos")]) { panic("assert_eq failed at publish_wbtest.mbt:207") }
     // 复制图片 chosen there: the picture on the clipboard, nothing more in the album, 已复制 there a moment
     t.post(hostapi::system_channel, "{\"nav\":\"over/copy\"}")

@@ -46,6 +46,9 @@ attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
 a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
 A rerun can warm main caches but cannot prove that tests passed for a later push.
+A group that main runs only to refresh its caches, and whose tests the merge queue passed at HEAD's own tree, also
+gets `<group>_build_only=true` (BUILD_ONLY_GROUPS): its jobs then build the UI tests and run none. A missing or other
+value runs the tests, so only `--main` ever says it.
 Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shadow`, log the plan and run all.
 """
 from __future__ import annotations
@@ -800,6 +803,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
 
 # --- A push to main ---------------------------------------------------------------------------------------------------
+# Groups whose jobs can build their tests for main's caches without running them.
+BUILD_ONLY_GROUPS = ("ui_smoke", "ui_suites")
 
 WORKFLOW = ".github/workflows/pion-ui.yml"
 # (runs looked through for the last that was given its jobs: one a newer push cancelled while it waited never was)
@@ -2144,6 +2149,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
             cache_seed_dirty = {g: "(no verified main baseline)" for g in MAIN_CACHE_SEED_INPUTS}
 
     head_disqualified: set[str] = set()
+    build_only: set[str] = set()
     if mg_run is not None:
         for k in ALL_KEYS:
             if k in mg_passed:
@@ -2154,6 +2160,8 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         f"merge_group does not save main caches"
                     )
                     head_disqualified.add(k)
+                    if k in BUILD_ONLY_GROUPS:
+                        build_only.add(k)
                 else:
                     out[k] = False
                     why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
@@ -2195,6 +2203,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
 
     for k in ALL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
+    for k in BUILD_ONLY_GROUPS:
+        out[f"{k}_build_only"] = k in build_only
+        if k in build_only:
+            log(f"{k}: build only, its tests passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}")
     return out
 
 
@@ -2363,7 +2375,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.shadow:
             log("shadow: " + " ".join(f"{k}={'true' if res[k] else 'false'}" for k in ALL_KEYS) + "; running all")
             res = {k: True for k in ALL_KEYS}
-        for k in ALL_KEYS:
+        for k in res:
             print(f"{k}={'true' if res[k] else 'false'}")
         return 0
 
