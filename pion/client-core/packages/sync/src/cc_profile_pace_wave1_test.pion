@@ -211,3 +211,59 @@ test "w1 pace: stale pace read finishing after reconnect does not release replac
   w1p_must(core.pace_slots.out.get(addr).is_none(), "R2 completion releases the pace slot")
   core.stop()
 }
+
+test "w1 pace: dropping workspace holding pace slots pumps waiting station of another workspace" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, st) = pow_open_on(rt, s, MAX_CONCURRENT_PACE, 1)
+
+  // Register a second workspace with a station that will queue behind OPS_WS's pace reads.
+  let ws2 = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+  let addr_wait = ws2 + "/st-wait"
+  let st_wait = FileStation::new()
+  let ws2_doc = base_codec::json_obj([
+    ("id", base_codec::json_str(ws2)),
+    ("name", base_codec::json_str("W2")),
+    ("rev", base_codec::json_int(1)),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    (
+      "stations",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("st-wait")),
+          ("name", base_codec::json_str("Wait")),
+          ("online", base_codec::json_bool(true)),
+          ("joined", base_codec::json_bool(true)),
+        ]),
+      ]),
+    ),
+  ])
+  let _ = store::upsert_workspace(core.db, ws2, base_codec::json_stringify(ws2_doc), confirmed=Some(1000L))
+  core.attach_station_transport(addr_wait, st_wait.transport(), workspace=ws2)
+  core.note_station_link(addr_wait, ConnectionState::Connected)
+
+  // Fill all pace slots with stations from OPS_WS.
+  for i in 1..<(MAX_CONCURRENT_PACE + 1) {
+    let sub_id = (10 + i).to_string()
+    let _ = core.handle_wire("{\"id\":" + sub_id + ",\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + pow_address(i) + "\"}}")
+  }
+  let _ = rt.run_ready()
+  w1p_must(st.held.length() == MAX_CONCURRENT_PACE, "OPS_WS fills all pace slots")
+
+  // Subscribe to addr_wait: must wait because all pace slots are held by OPS_WS.
+  let _ = core.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + addr_wait + "\"}}")
+  let _ = rt.run_ready()
+  w1p_must(st_wait.held.length() == 0, "other workspace station waits while OPS_WS holds all slots")
+
+  // Drop OPS_WS and let one of its stale in-flight requests settle via on_drop -> finish -> pace_pump.
+  match core.drop_workspace(OPS_WS) {
+    Ok(_) => ()
+    Err(e) => panic("drop_workspace failed: " + e)
+  }
+  let _ = rt.run_ready()
+  (st.held[0])(effect::Exit::Failed("workspace dropped"))
+  let _ = rt.run_ready()
+  w1p_must(st_wait.held.length() == 1, "waiting station in other workspace must be read once stale read settles")
+  core.stop()
+}
