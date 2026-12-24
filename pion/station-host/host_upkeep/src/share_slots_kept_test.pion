@@ -129,7 +129,26 @@ test "a host started again is told what is held once no claim is under way, and 
   debug_assert(said.length() == 1 && jstr(said[0].2, "method") == "share.slotRenew", "one renewal")
   debug_assert((match jget(said[0].2, "active") { Arr(xs) => xs.length(); _ => 0 }) == 2, "both are held")
 
+  // The renewal due every SLOT_RENEW_MS waits for a claim as well, but not for good.
+  let beat = s.slots.next_renew_at
+  let asked = claim(beat - 1L, "s4")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat)
+  debug_assert(spc_drain_asks(s).length() == 0, "a renewal due would leave out what the host may have granted")
+  s.slots.pending_claims[asked].replied = true
+  s.slots_due(beat + 1L)
+  debug_assert(spc_drain_asks(s).length() == 1, "said once it is settled")
+  let _ = claim(beat + SLOT_RENEW_MS, "s5")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat + SLOT_RENEW_MS)
+  let _ = claim(beat + SLOT_RENEW_MS + SLOT_RENEW_PUT_OFF_MS, "s6")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat + SLOT_RENEW_MS + SLOT_RENEW_PUT_OFF_MS)
+  debug_assert(spc_drain_asks(s).length() == 1, "one put off for long is said all the same")
+  s.slots.pending_claims.clear()
+
   // A turn not begun whose claim was given up on (an account that starts none without its host's word).
+  s.slots.borrowed_held.clear()
   s.adopt_borrowed_slots(2000L, [("sub-b", "s3", "", true)].to_imm())
   let late = claim(2000L, "s3")
   s.slots.pending_claims[late].replied = true
@@ -137,6 +156,6 @@ test "a host started again is told what is held once no claim is under way, and 
   s.slot_claim_answered_ok(6000L, late, granted)
   let after = spc_drain_asks(s)
   debug_assert(after.length() == 1 && jstr(after[0].2, "method") == "share.slotRelease" && jstr(after[0].2, "session") == "s3", "its slot is given back")
-  debug_assert(!s.slots.borrowed_held.contains("s3") && s.slots.borrowed_held.length() == 2, "and named in no later renewal")
+  debug_assert(!s.slots.borrowed_held.contains("s3"), "and named in no later renewal")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }

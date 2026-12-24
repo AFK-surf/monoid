@@ -9,6 +9,7 @@ import "host_mesh"
 let SLOT_LEASE_MS : Int64 = 300000L
 let SLOT_RENEW_MS : Int64 = 120000L
 let SLOT_CLAIM_WAIT_MS : Int64 = 3000L
+let SLOT_RENEW_PUT_OFF_MS : Int64 = 30000L
 
 struct PendingSlotClaim {
   closed : Bool
@@ -79,8 +80,9 @@ pub struct SlotBook {
   unsupported_hosts : Map[String, Bool]
   pending_claims : Map[Int64, PendingSlotClaim]
   mut next_renew_at : Int64
-  // Hosts heard to have started again, to be told what is held here once no claim of them is under way (`slots_due`).
-  renew_hosts : Map[String, Bool]
+  // Hosts to be told what is held here (a renewal due, or one started again) once no claim of them is under way, each
+  // with when it is told all the same (0: not put off yet; `slots_due`).
+  renew_hosts : Map[String, Int64]
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
@@ -600,7 +602,7 @@ fn Sharing::note_host_slot_epoch(self : Sharing, host : String, epoch : String) 
   let _ = self.slots.unsupported_hosts.remove(host)
   match prev {
     // (holding none too: the host started again with the slots it had granted, one let go of meanwhile among them)
-    Some(p) if p != epoch => self.slots.renew_hosts.set(host, true)
+    Some(p) if p != epoch => self.slots.renew_hosts.set(host, 0L)
     _ => ()
   }
 }
@@ -919,18 +921,6 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
       self.wake_sessions()
     }
   }
-  // (not while a claim is under way: the host may have granted it, and one from before, reading no `kept`, would let go
-  // of a slot this renewal does not name as held)
-  for host in self.slots.renew_hosts.keys() {
-    let mut asking = false
-    for tok in self.slots.pending_claims.keys() {
-      let c = self.slots.pending_claims[tok]
-      if c.host == host && !c.replied { asking = true; break }
-    }
-    if asking { continue }
-    let _ = self.slots.renew_hosts.remove(host)
-    self.renew_borrowed_slots_for_host(host, empty=true)
-  }
   if self.slots.next_renew_at >= 0L && self.slots.next_renew_at <= now && self.slots.borrowed_held.length() > 0 {
     self.slots.next_renew_at = now + SLOT_RENEW_MS
     let hosts : Map[String, Bool] = Map::new()
@@ -941,6 +931,19 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
       if h.kept_until > 0L && h.kept_until <= now { let _ = self.slots.borrowed_held.remove(s) }
     }
     if self.slots.borrowed_held.length() == 0 { self.slots.next_renew_at = -1L }
-    for host in hosts.keys() { self.renew_borrowed_slots_for_host(host, empty=true) }
+    for host in hosts.keys() { if !self.slots.renew_hosts.contains(host) { self.slots.renew_hosts.set(host, 0L) } }
+  }
+  // Never while a claim is under way: the host may have granted it, and one from before, reading no `kept`, would let go
+  // of a slot this renewal does not name as held. Put off that way no longer than SLOT_RENEW_PUT_OFF_MS.
+  for host in self.slots.renew_hosts.keys() {
+    if self.slots.renew_hosts[host] == 0L { self.slots.renew_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS) }
+    let mut asking = false
+    for tok in self.slots.pending_claims.keys() {
+      let c = self.slots.pending_claims[tok]
+      if c.host == host && !c.replied { asking = true; break }
+    }
+    if asking && now < self.slots.renew_hosts[host] { continue }
+    let _ = self.slots.renew_hosts.remove(host)
+    self.renew_borrowed_slots_for_host(host, empty=true)
   }
 }
