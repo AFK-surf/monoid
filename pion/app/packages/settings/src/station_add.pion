@@ -16,17 +16,16 @@ import "view"
 // person's own lock), which any member adds, as theirs.
 
 ///|
-/// What the adding has come to: the sheet's as it goes on.
+/// Per-panel / per-page station onboarding state so concurrent windows never share mutable drafts or selections.
 struct Adding {
-  workspace : signals::Signal[String]
-  existing : signals::Signal[Bool]
-  tasks : sf::LiveMap[String, Bool]
+  id : Int
+  workspace : String
+  known : Array[String]
+  tasks : signals::Signal[Bool]
   made : signals::Signal[Option[(String, String, String, String)]]
   run_tab : signals::Signal[String]
   error : signals::Signal[String]
   own_step : signals::Signal[Bool]
-  here_error : signals::Signal[String]
-  known : signals::Signal[Array[String]]
   took : sf::LiveArray[codec::Json]
   order : sf::LiveMap[String, Int]
   picked : signals::Signal[String]
@@ -37,42 +36,42 @@ struct Adding {
   manual : signals::Signal[Bool]
   // the other ways shown
   ways : signals::Signal[Bool]
-  // what the machine that asks to be let in will be called, as each window (pair_holder) has it typed
-  pair_names : sf::LiveMap[String, String]
+  // what the machine that asks to be let in will be called
+  pair_name : signals::Signal[String]
+  // pre-mutation sheet reshape hook bound by the active panel body
+  reshape : signals::Ref[() -> Unit]
 }
 
 ///|
-// moved to 00_init_order.pion: adding
-
-///|
-/// Whether the one added only runs tasks, as this window (pair_holder) has it chosen: another's panel opened chooses
-/// nothing here.
-fn adding_tasks() -> Bool {
-  adding.tasks.get(pair_holder()) == Some(true)
-}
-
-///|
-/// As before anything was asked.
-fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool, workspace? : String) -> Unit {
-  let tasks = match tasks { Some(v) => v, None => false }
-  let workspace = match workspace { Some(v) => v, None => "" }
-
-  adding.workspace.set(workspace)
-  adding.existing.set(existing)
-  adding.tasks.set(pair_holder(), tasks)
-  adding.made.set(Option::None)
-  adding.run_tab.set("")
-  adding.error.set("")
-  adding.own_step.set(false)
-  adding.here_error.set("")
-  adding.known.set(known)
-  adding.took.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
-  adding.order.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
-  adding.picked.set("")
-  adding.others.set(false)
-  adding.manual.set(false)
-  adding.ways.set(false)
-  adding.serial.set(adding.serial.untracked() + 1)
+/// Creates an isolated onboarding state instance with a unique input key ID.
+fn adding_new(
+  known : Array[String],
+  tasks? : Bool,
+  workspace? : String,
+  manual? : Bool,
+  ways? : Bool,
+  made? : (String, String, String, String),
+) -> Adding {
+  adding_seq.v = adding_seq.v + 1
+  Adding::{
+    id: adding_seq.v,
+    workspace: workspace.unwrap_or(""),
+    known: known,
+    tasks: signals::signal(tasks.unwrap_or(false), same=fn(a, b) { a == b }),
+    made: signals::signal(made),
+    run_tab: signals::signal("", same=fn(a, b) { a == b }),
+    error: signals::signal("", same=fn(a, b) { a == b }),
+    own_step: signals::signal(false, same=fn(a, b) { a == b }),
+    took: sf::LiveArray::new(),
+    order: sf::LiveMap::new(),
+    picked: signals::signal("", same=fn(a, b) { a == b }),
+    serial: signals::signal(0, same=fn(a, b) { a == b }),
+    others: signals::signal(false, same=fn(a, b) { a == b }),
+    manual: signals::signal(manual.unwrap_or(false), same=fn(a, b) { a == b }),
+    ways: signals::signal(ways.unwrap_or(false), same=fn(a, b) { a == b }),
+    pair_name: signals::signal("", same=fn(a, b) { a == b }),
+    reshape: signals::ref_new(fn() { () }),
+  }
 }
 
 ///|
@@ -139,20 +138,69 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
 /// offer), then that one's steps: the library's panel opened `from` what was pressed (a form: a sheet on 小屏, a dialog
 /// in the window's middle on 中屏 and 大屏), what it holds at its own sides. What it holds and its foot are nodes of the
 /// window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core and the adding say now.
-fn open_add_station(core : Core, here : Here, known : Array[String], existing? : Bool, tasks? : Bool, from? : sf::Anchor) -> Unit {
+fn open_add_station(core : Core, here : Here, known : Array[String], existing? : Bool, manual? : Bool, tasks? : Bool, from? : sf::Anchor, ways? : Bool, made? : (String, String, String, String)) -> Unit {
   let existing = match existing { Some(x) => x, None => false }
+  let manual = match manual { Some(x) => x, None => false }
   let tasks = match tasks { Some(x) => x, None => false }
   let from = match from { Some(x) => x, None => .Unanchored }
+  let ways = match ways { Some(x) => x, None => false }
 
   let known = ({ let at = []; for e in known { at.push(e) }; for item in collections::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { at.push(item) }; at })
-  adding_reset(known, existing, tasks=tasks, workspace=here.workspace)
   let manager = manager_of(core, here) == Some(true)
-  sf::panel_nodes(tr("android-settings.station.add"), fn(v, close) { add_station_body(v, core, here, manager, close) }, from=from, tall=0.72, form=true, foot=fn(v, close) { add_station_foot(v, core, here, manager, close) })
+  if existing {
+    let flow = adding_new(known, tasks=tasks, workspace=here.workspace)
+    let now = adding_now(flow, core, here)
+    let fence = fn() { flow.serial.set(flow.serial.untracked() + 1) }
+    sf::panel_nodes(
+      tr("android-settings.station.add"),
+      fn(v, close) {
+        v.owns(fence) |> ignore
+        join_existing_node(v, core, here, manager, flow, now.rows, close)
+      },
+      from=from,
+      tall=0.72,
+      form=true,
+      steps=true,
+      gone=fence,
+      foot=fn(v, close) { join_existing_foot(v, core, here, manager, flow, now, close) },
+    )
+  } else if manual {
+    let flow = adding_new(known, tasks=tasks, workspace=here.workspace, manual=true, made?=made)
+    let fence = fn() { flow.serial.set(flow.serial.untracked() + 1) }
+    sf::panel_nodes(
+      tr("android-settings.station.add"),
+      fn(v, close) {
+        v.owns(fence) |> ignore
+        manual_station_body(v, core, here, manager, flow, close)
+      },
+      from=from,
+      tall=0.72,
+      form=true,
+      gone=fence,
+      foot=fn(v, close) { manual_station_foot(v, core, here, flow, close) },
+    )
+  } else {
+    let flow = adding_new(known, tasks=tasks, workspace=here.workspace, ways=ways)
+    let fence = fn() { flow.serial.set(flow.serial.untracked() + 1) }
+    sf::panel_nodes(
+      tr("android-settings.station.add"),
+      fn(v, close) {
+        v.owns(fence) |> ignore
+        add_station_body(v, core, here, manager, flow, close)
+      },
+      from=from,
+      tall=0.72,
+      form=true,
+      steps=true,
+      gone=fence,
+      foot=fn(v, close) { add_station_foot(v, core, here, manager, flow, close) },
+    )
+  }
 }
 
 ///|
 /// What the adding offers now: the joinable stations to show (joinable_rows), whether another workspace's are offered,
-/// whether that side is the one chosen, and whether a command is made.
+/// and whether no command is made yet.
 struct AddingNow {
   rows : () -> Array[codec::Json]
   offered : () -> Bool
@@ -160,11 +208,11 @@ struct AddingNow {
 }
 
 ///|
-fn adding_now(core : Core, here : Here) -> AddingNow {
+fn adding_now(flow : Adding, core : Core, here : Here) -> AddingNow {
   let joinable = fn() { (core.topic)("joinable", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let rows = fn() { joinable_rows(joinable()) }
+  let rows = fn() { joinable_rows(flow, joinable()) }
   let offered = fn() { flag(joinable(), "offered") && rows().length() > 0 }
-  AddingNow::{ rows: rows, offered: offered, joining: fn() { offered() && adding.existing.get() && adding.made.get() is Option::None } }
+  AddingNow::{ rows: rows, offered: offered, joining: fn() { offered() && flow.made.get() is Option::None } }
 }
 
 ///|
@@ -177,89 +225,151 @@ fn joinable_can_full(s : codec::Json) -> Bool {
 /// 添加 station's body in node `v`: what most come for, with nothing to choose first: the code for
 /// a new machine (this one is added on 本机 Station's page, or as the first). What few come for is said in a line each under it: one of
 /// another workspace's while there is one, the one-time command.
-fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, close : () -> Unit) -> Unit {
-  let now = adding_now(core, here)
-  // (the order the joinable ones came in, kept as the core lists another: those joined from here stay where they were)
+/// Keep the order joinable items first arrived in so rows joined here stay in place.
+fn keep_join_order(v : view::View, flow : Adding, core : Core, here : Here) -> Unit {
   v.reacts(fn() { collections::arr_map(items((core.topic)("joinable", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "items"), fn(s) { text(Some(s), "station") }) }, fn(ids) {
     for id in ids {
-      if !adding.order.contains(id) {
-        adding.order.put(id, adding.order.length())
+      if !flow.order.contains(id) {
+        flow.order.put(id, flow.order.length())
       }
     }
   })
-  let made = fn() { adding.made.get() is Some(_) || pair_met(core, here) }
-  // Save the current height before step switches (0 -> 2 -> 1) so the sheet animates to its new height.
-  // (`made` read first and always, not only where a step reads it: what is told of a change goes in the order it began
-  // to be read, and this must be told before the way back under it goes)
-  v.reacts(at_start=false, fn() { (adding.made.get() is Some(_), add_step(core, here), pair_stage(core, here), adding.manual.get(), adding_tasks(), adding.existing.get(), adding.ways.get()) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
-  // (pressed: as tall as it is seen before what it shows changes, which the press does at once)
-  let step_back = fn() {
-    sf::panel_reshaped_node(v)
-    adding.ways.set(false)
-    adding.error.set("")
-    adding.own_step.set(false)
-    adding.here_error.set("")
-  }
-  // (in one of the other ways, the way back over it)
-  v.show(fn() { !made() && ((now.joining)() || adding.manual.get()) }, fn(l) {
-    sf::style_node(l, fn() { sf::panel_words_in_node(l).then(ways_back_line()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::link_node(l, fn() { tr("android-settings.station.waysBack") }, fn() {
-      step_back()
-      adding.manual.set(false)
-      adding.existing.set(false)
-      if manager { adding.tasks.set(pair_holder(), false) }
-    }, icon="arrow-left", style=fn() { other_way_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfapp/settings/station_add.pion@stillfail")
+}
+
+///|
+fn clear_way_state(flow : Adding) -> Unit {
+  flow.error.set("")
+  flow.own_step.set(false)
+}
+
+///|
+/// Unattended one-time command step body (used both as a standalone root panel and pushed via `sf::panel_go_nodes`).
+fn manual_station_body(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, close : () -> Unit) -> Unit {
+  flow.reshape.v = fn() { sf::panel_reshaped_node(v) }
+  v.owns(fn() { flow.reshape.v = fn() { () } }) |> ignore
+  v.reacts(at_start=false, fn() { station_joined(core, here, flow) is Some(_) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
+  v.show(fn() {
+    if !flow.tasks.get() { return false }
+    let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
+    text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
+  }, fn(n) {
+    sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    second_device_node(n, core, fn() { here.sub }, close=close)
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  v.box(fn(n) {
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::fold_part_node(n, fn() { !flow.tasks.get() }, fn(p) {
+      sf::words_node(p, fn() { fill("android-settings.station.addNote", [("app", sf::product())]) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::fold_part_node(n, fn() { flow.tasks.get() }, fn(p) {
+      sf::words_node(p, fn() { tr("web-pages.rigs.add.lead") }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  |> ignore
+  v.box(fn(s) {
+    sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    if manager {
+      s.show(fn() { flow.made.get() is Option::None }, fn(m) {
+        sf::style_node(m, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        add_choice_node(m, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
+          if flow.error.untracked() != "" || flow.own_step.untracked() {
+            sf::panel_reshaped_node(m)
+          }
+          flow.error.set("")
+          flow.own_step.set(false)
+          flow.tasks.set(i == 1)
+        })
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }
+    add_station_steps_node(s, core, here, flow, close=close)
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// 添加 station's root pairing-code step body in node `v`: shows the pairing code first, and pushes other ways via
+/// `sf::panel_go_nodes` so native top-bar `<` back navigation handles returning cleanly.
+fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, close : () -> Unit) -> Unit {
+  let now = adding_now(flow, core, here)
+  keep_join_order(v, flow, core, here)
+  let pair_active = signals::signal(true)
+  let made = fn() { flow.made.get() is Some(_) || pair_met(core, here) }
+  v.show(fn() {
+    if !flow.tasks.get() { return false }
+    let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
+    text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
+  }, fn(n) {
+    sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    second_device_node(n, core, fn() { here.sub }, close=close)
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  v.show(fn() { flow.tasks.get() && !pair_met(core, here) }, fn(n) {
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::words_node(n, fn() { tr("web-pages.rigs.add.lead") }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  v.pick(now.joining, fn(b, joining) {
-    if joining {
-      join_existing_node(b, core, here, manager, now.rows, close)
-    } else {
-      b.show(fn() {
-        if !adding_tasks() { return false }
-        let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
-        text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
-      }, fn(n) {
-        sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        second_device_node(n, core, fn() { here.sub }, close=close)
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      // (what one that only runs tasks is, and the one-time command's steps)
-      b.show(fn() { adding.manual.get() || (adding_tasks() && !pair_met(core, here)) }, fn(n) {
-        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        sf::words_node(n, fn() { if adding_tasks() { tr("web-pages.rigs.add.lead") } else { fill("android-settings.station.addNote", [("app", sf::product())]) } }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      b.box(fn(s) {
-        sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        // (the one-time command is made for one or the other, its managers' to choose)
-        if manager {
-          s.show(fn() { adding.manual.get() && adding.made.get() is Option::None }, fn(m) {
-            sf::style_node(m, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            add_choice_node(m, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding_tasks() { 1 } else { 0 } }, fn(i) {
-              adding.error.set("")
-              adding.own_step.set(false)
-              adding.tasks.set(pair_holder(), i == 1)
-            })
-          }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        }
-        add_ways_node(s, core, here, close, foot=true, fn(m) { add_station_steps_node(m, core, here, close=close) })
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      |> ignore
-    }
+  v.box(fn(s) {
+    sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    pair_steps_node(s, core, here, flow, close, true, active=fn() { pair_active.get() })
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  // the rest, after what most come for, once asked for (pair_code_node's 其他方式): each said for what it is
-  v.show(fn() { adding.ways.get() && !made() && !(now.joining)() && !adding.manual.get() }, fn(r) {
+  |> ignore
+  let last_stage : signals::Ref[String] = signals::ref_new("")
+  flow.reshape.v = fn() { sf::panel_reshaped_node(v) }
+  v.owns(fn() { flow.reshape.v = fn() { () } }) |> ignore
+  v.reacts(at_start=false, fn() {
+    let stage = if pair_active.get() {
+      let s = pair_stage(core, here)
+      last_stage.v = s
+      s
+    } else {
+      last_stage.v
+    }
+    (station_joined(core, here, flow) is Some(_), stage)
+  }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
+  // the rest, after what most come for, once asked for (pair_code_node's 其他方式): each pushed as a native step
+  v.show(fn() { flow.ways.get() && !made() }, fn(r) {
     sf::style_node(r, fn() { sf::panel_words_in_node(r).then(other_ways_column()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     r.show(now.offered, fn(l) {
       add_way_node(l, "android-settings.station.wayExisting", "", fn() {
-        step_back()
-        adding.existing.set(true)
+        pair_active.set(false)
+        let jflow = adding_new(flow.known, tasks=flow.tasks.untracked(), workspace=here.workspace)
+        let jnow = adding_now(jflow, core, here)
+        let fence = fn() { jflow.serial.set(jflow.serial.untracked() + 1) }
+        sf::panel_go_nodes(
+          tr("android-settings.station.add"),
+          fn(pv, pclose) {
+            pv.owns(fence) |> ignore
+            join_existing_node(pv, core, here, manager, jflow, jnow.rows, pclose)
+          },
+          foot=fn(pv, pclose) { join_existing_foot(pv, core, here, manager, jflow, jnow, pclose) },
+          left=fn() {
+            fence()
+            clear_way_state(flow)
+            pair_active.set(true)
+          },
+        )
       })
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     r.box(fn(l) {
       add_way_node(l, "android-settings.station.otherWays", "android-settings.station.otherWaysNote", fn() {
-        step_back()
-        adding.manual.set(true)
+        pair_active.set(false)
+        let mflow = adding_new(flow.known, tasks=flow.tasks.untracked(), workspace=here.workspace, manual=true)
+        let fence = fn() { mflow.serial.set(mflow.serial.untracked() + 1) }
+        sf::panel_go_nodes(
+          tr("android-settings.station.add"),
+          fn(pv, pclose) {
+            pv.owns(fence) |> ignore
+            manual_station_body(pv, core, here, manager, mflow, pclose)
+          },
+          foot=fn(pv, pclose) { manual_station_foot(pv, core, here, mflow, pclose) },
+          left=fn() {
+            fence()
+            clear_way_state(flow)
+            pair_active.set(true)
+          },
+        )
       })
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
@@ -290,21 +400,26 @@ fn way_line() -> ui::Style {
 }
 
 ///|
-/// The code's steps in node `s`, or, 其他方式 pressed, `manual`'s (the one-time command's); which, at their end (the
-/// panel's says it itself, `foot`), until a machine came or the command is made.
-fn add_ways_node(s : view::View, core : Core, here : Here, close : () -> Unit, foot~ : Bool, manual : (view::View) -> Unit) -> Unit {
+/// The code's steps in node `s`, or, 其他方式 pressed, `manual`'s (the one-time command's); uses a caller-local
+/// toggle so opening or cancelling another dialog never perturbs this instance's pairing lifecycle.
+fn add_ways_node(s : view::View, core : Core, here : Here, flow : Adding, close : () -> Unit, foot~ : Bool, manual : (view::View) -> Unit) -> Unit {
+  let is_manual = fn() { flow.manual.get() || flow.made.get() is Some(_) }
   sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  s.pick(fn() { adding.manual.get() }, fn(m, other) {
+  s.pick(is_manual, fn(m, other) {
     sf::style_node(m, fn() { full_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    if other { manual(m) } else { pair_steps_node(m, core, here, close, foot) }
+    if other { manual(m) } else { pair_steps_node(m, core, here, flow, close, foot) }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   if foot { return }
-  s.show(fn() { adding.made.get() is Option::None && !pair_met(core, here) }, fn(r) {
+  s.show(fn() { flow.made.get() is Option::None && !pair_met(core, here) }, fn(r) {
     sf::style_node(r, fn() { own_step_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::button_node(r, fn() { tr(if adding.manual.get() { "android-settings.station.waysBack" } else { "android-settings.station.otherWays" }) }, fn() {
-      adding.error.set("")
-      adding.own_step.set(false)
-      adding.manual.set(!adding.manual.untracked())
+    sf::button_node(r, fn() { tr(if flow.manual.get() { "android-settings.station.waysBack" } else { "android-settings.station.otherWays" }) }, fn() {
+      let was_manual = flow.manual.untracked()
+      if was_manual {
+        flow.serial.set(flow.serial.untracked() + 1)
+      }
+      flow.error.set("")
+      flow.own_step.set(false)
+      flow.manual.set(!was_manual)
     }, tone=.Ghost, pad_x=0.0, min_width=0.0, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -335,33 +450,16 @@ fn add_choice_node(b : view::View, labels : () -> Array[String], chosen : () -> 
 // moved to 00_init_order.pion: add_note_words
 
 ///|
-/// 添加 station's foot in node `v`: joining one of another workspace, 取消 (完成 once one is joined) and 添加到此
-/// workspace; a new machine's, its step's (add_station_buttons').
-fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, close : () -> Unit) -> Unit {
-  let now = adding_now(core, here)
-  let step = fn() { add_step(core, here) }
-  // 取消 (joining, 完成 once one is joined), but where the machine has joined
-  sf::foot_place_node(v, fn() { (now.joining)() || step() == 0 }, fn(p) {
-    sf::button_node(p, fn() { tr(if (now.joining)() && adding.took.length() > 0 { "common.done" } else { "common.cancel" }) }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 2 }, fn(p) {
-    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() {
-    !(now.joining)() && !adding.manual.get() && match pair_stage(core, here) { "asking" | "over" | "failed" => true; s => s == "" && adding.error.get() != "" }
-  }, fn(p) { pair_act_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 0 }, fn(p) {
+fn joined_foot_nodes(v : view::View, core : Core, here : Here, flow : Adding, close : () -> Unit, active : () -> Bool) -> Unit {
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 0 }, fn(p) {
     sf::button_node(p, fn() { tr("common.done") }, fn() { close() }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   // (joined, not in safe mode: 跳过 beside the step that protects it, joined_foot_kind)
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) > 0 }, fn(p) {
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) > 0 }, fn(p) {
     sf::button_node(p, fn() { tr("android-settings.station.protectSkip") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 2 }, fn(p) {
-    let s = fn() { station_joined(core, here) }
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 2 }, fn(p) {
+    let s = fn() { station_joined(core, here, flow) }
     let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", text(s(), "id"))]) }
     sf::button_node(p, fn() { tr("web-pages.security.joinShort") }, fn() {
       let now = signals::untracked(s)
@@ -369,33 +467,77 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
     }, tone=.Primary, busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 && joined_foot_kind(core, here) == 1 }, fn(p) {
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 1 }, fn(p) {
     sf::button_node(p, fn() { sf::t("web-pages.stations.unprotected.toSecurity") }, fn() {
       close()
       (core.push)(.Security)
     }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  sf::foot_place_node(v, now.joining, fn(p) {
-    let chosen = fn() { join_chosen(core, here, (now.rows)()) }
-    sf::button_node(p, fn() { tr("web-pages.settings.stations.joinAction") }, fn() { join_station(core, here, manager, signals::untracked(chosen).0) }, tone=.Primary, busy=fn() { chosen().1 }, disabled=fn() { chosen().0 is Option::None }, loc="src/sfapp/settings/station_add.pion@stillfail")
+}
+
+///|
+fn join_existing_foot(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, now : AddingNow, close : () -> Unit) -> Unit {
+  let has_primary = fn() { join_chosen(flow, core, here, (now.rows)()).0 is Some(_) }
+  let dismiss_label = fn() { tr(if flow.took.length() > 0 { "common.done" } else { "common.cancel" }) }
+  sf::foot_place_node(v, has_primary, fn(p) {
+    sf::button_node(p, dismiss_label, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !has_primary() }, fn(p) {
+    sf::button_node(p, dismiss_label, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, has_primary, fn(p) {
+    let chosen = fn() { join_chosen(flow, core, here, (now.rows)()) }
+    sf::button_node(p, fn() { tr("web-pages.settings.stations.joinAction") }, fn() { join_station(flow, core, here, manager, signals::untracked(chosen).0) }, tone=.Primary, busy=fn() { chosen().1 }, disabled=fn() { chosen().0 is Option::None }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
+fn manual_station_foot(v : view::View, core : Core, here : Here, flow : Adding, close : () -> Unit) -> Unit {
+  let step = fn() { add_step(core, here, flow) }
+  sf::foot_place_node(v, fn() { step() == 0 }, fn(p) {
+    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { step() == 2 }, fn(p) {
+    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { step() == 0 }, fn(p) { make_command_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  joined_foot_nodes(v, core, here, flow, close, fn() { step() == 1 })
+}
+
+///|
+/// 添加 station's root pairing-code foot in node `v`.
+fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, close : () -> Unit) -> Unit {
+  let _ = manager
+  let step = fn() { add_step(core, here, flow) }
+  sf::foot_place_node(v, fn() { step() == 2 }, fn(p) {
+    sf::button_node(p, fn() { tr("common.cancel") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() {
+    match pair_stage(core, here) { "asking" | "over" | "failed" => true; s => s == "" && flow.error.get() != "" }
+  }, fn(p) { pair_act_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  joined_foot_nodes(v, core, here, flow, close, fn() { step() == 1 })
+}
+
+///|
 /// 生成命令 in node `p`: the command for the machine named in the field made, pressed (disabled while none is named,
 /// but where its name is `defaulted`: the first station's, first_default_name's where none is typed).
-fn make_command_node(p : view::View, core : Core, here : Here, defaulted? : Bool) -> Unit {
+fn make_command_node(p : view::View, core : Core, here : Here, flow : Adding, defaulted? : Bool) -> Unit {
   // (none typed: the first station's is the name its field offers, first_default_name; another's must be typed)
   let first = defaulted.unwrap_or(false)
-  let tasks = fn() { adding_tasks() }
-  let name = fn() { utf16::trim(station_name_field().text(), chars=" \t\n") }
+  let tasks = fn() { flow.tasks.get() }
+  let name = fn() { utf16::trim(station_name_field(flow).text(), chars=" \t\n") }
   sf::button_node(p, fn() { tr("android-settings.station.make") }, fn() {
     // (the keys and the keyboard let go of, as the field is done with)
     p.focus_let_go()
     let typed = signals::untracked(name)
-    make_station_command(core, here, signals::untracked(tasks), if typed == "" && first { first_default_name(core, here) } else { typed })
+    make_station_command(core, here, flow, signals::untracked(tasks), if typed == "" && first { first_default_name(core, here) } else { typed })
   }, tone=.Primary, busy=fn() { add_making(core, here, tasks()) }, disabled=fn() { name() == "" && !first }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
@@ -410,15 +552,14 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 /// Offer the local installer on desktop and an existing station on mobile when available.
 /// Keep the command visible until the station joins, even if the other options change.
 pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Unit {
-  if !signals::untracked(sf::presenting) && (adding.workspace.untracked() != here.workspace || adding.known.untracked().length() > 0) {
-    adding_reset([], false, workspace=here.workspace)
-  }
+  let flow = adding_new([], tasks=false, workspace=here.workspace)
+  v.owns(fn() { flow.serial.set(flow.serial.untracked() + 1) }) |> ignore
   let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) && station_byod_here(core, here) })
   let relay = station_relay()
-  let now = adding_now(core, here)
+  let now = adding_now(flow, core, here)
   v.box(fn(col) {
     sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    let choosing = fn() { adding.made.get() is Option::None && !pair_met(core, here) }
+    let choosing = fn() { flow.made.get() is Option::None && !pair_met(core, here) }
     let reuse = fn(p : view::View, primary : Bool) {
       sf::button_node(p, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
         open_add_station(core, here, [], existing=true)
@@ -428,21 +569,36 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
     if here_addable || relay == 1 {
       let command = fn(p : view::View, primary : Bool) {
         sf::button_node(p, fn() { tr(if here_addable { "android-settings.station.addOther" } else { "android-settings.station.byCommand" }) }, fn() {
-          adding.others.set(!adding.others.untracked())
+          flow.others.set(!flow.others.untracked())
         }, tone=if primary { .Primary } else { .Plain }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
       }
       col.show(choosing, fn(h) {
         sf::style_node(h, fn() { first_relay_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         if here_addable {
+          let quiet_alts = fn() { local_here_join_state(core, here).1 && join_lock_has_actions(core, here, local_blocked_rows(core, here)) }
           add_this_machine_node(h, core, here)
-          h.box(fn(row) {
-            sf::style_node(row, fn() { first_desktop_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          h.pick(quiet_alts, fn(row, quiet) {
+            if quiet {
+              sf::style_node(row, fn() { ui::css("row w=Full gap=S4 justify=JCenter align=ACenter") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            } else {
+              sf::style_node(row, fn() { first_desktop_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }
             row.wraps(.Is(Some(8.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            command(row, false)
-            row.show(now.offered, fn(r) { reuse(r, false) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            let alt_tone : sf::Tone = if quiet { .Ghost } else { .Plain }
+            let alt_pad : Option[Double] = if quiet { Some(8.0) } else { Option::None }
+            let alt_min : Option[Double] = if quiet { Some(0.0) } else { Option::None }
+            sf::button_node(row, fn() { tr("android-settings.station.addOther") }, fn() {
+              flow.others.set(!flow.others.untracked())
+            }, tone=alt_tone, pad_x?=alt_pad, min_width?=alt_min, loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+            row.show(now.offered, fn(r) {
+              sf::button_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                open_add_station(core, here, [], existing=true)
+              }, tone=alt_tone, pad_x?=alt_pad, min_width?=alt_min, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          |> ignore
         } else {
           h.pick(now.offered, fn(actions, offered) {
             sf::style_node(actions, fn() { first_phone_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -451,9 +607,9 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::fold_part_node(col, fn() { adding.others.get() || adding.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
+      sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
         sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        first_command_steps_node(s, core, here)
+        first_command_steps_node(s, core, here, flow)
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
       if !here_addable {
         col.show(choosing, fn(card) { phone_desktop_tip_node(card, core) }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -462,7 +618,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       if relay == 2 {
         relay_card_node(col, here)
       }
-      first_command_steps_node(col, core, here)
+      first_command_steps_node(col, core, here, flow)
       col.show(fn() { choosing() && now.offered() }, fn(r) {
         sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         reuse(r, false)
@@ -474,20 +630,20 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
 
 ///|
 /// The first station's steps in node `v` (another machine's): by a code, or 其他方式.
-fn first_command_steps_node(v : view::View, core : Core, here : Here) -> Unit {
-  add_ways_node(v, core, here, fn() { }, foot=false, fn(m) {
+fn first_command_steps_node(v : view::View, core : Core, here : Here, flow : Adding) -> Unit {
+  add_ways_node(v, core, here, flow, fn() { }, foot=false, fn(m) {
     sf::style_node(m, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    first_manual_steps_node(m, core, here)
+    first_manual_steps_node(m, core, here, flow)
   })
 }
 
 ///|
 /// The one-time command's steps on the first station's page: its name's field, 生成命令 under it.
-fn first_manual_steps_node(v : view::View, core : Core, here : Here) -> Unit {
-  add_station_steps_node(v, core, here, label=signals::untracked(fn() { tr("android-settings.station.firstName") }), placeholder=signals::untracked(fn() { first_name_placeholder(core, here) }))
-  v.show(fn() { add_step(core, here) == 0 }, fn(r) {
+fn first_manual_steps_node(v : view::View, core : Core, here : Here, flow : Adding) -> Unit {
+  add_station_steps_node(v, core, here, flow, label=signals::untracked(fn() { tr("android-settings.station.firstName") }), placeholder=signals::untracked(fn() { first_name_placeholder(core, here) }))
+  v.show(fn() { add_step(core, here, flow) == 0 }, fn(r) {
     sf::style_node(r, fn() { first_make_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    make_command_node(r, core, here, defaulted=true)
+    make_command_node(r, core, here, flow, defaulted=true)
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
@@ -570,44 +726,274 @@ fn first_default_name(core : Core, here : Here) -> String {
 
 ///|
 /// The joinable stations to show (the core's `joinable`, with those joined from here kept where they were, in the order
-/// they came in: adding.order).
-fn joinable_rows(joinable : Option[codec::Json]) -> Array[codec::Json] {
+/// they came in: `flow.order`).
+fn joinable_rows(flow : Adding, joinable : Option[codec::Json]) -> Array[codec::Json] {
   let items_now = items(joinable, "items")
-  let rows = collections::arr_filter(items_now, fn(s) { !took_it(s) })
-  { let it = (adding.took).iter(); while true { match (it.next)() { Some(t) => {
+  let rows = collections::arr_filter(items_now, fn(s) { !took_it(flow, s) })
+  { let it = (flow.took).iter(); while true { match (it.next)() { Some(t) => {
     rows.push(t)
   }, None => break } } }
   // (each row's place worked out once, then the rows sorted by it)
-  let placed = collections::arr_map(rows, fn(s) { (adding.order.get(text(Some(s), "station")).unwrap_or(0), s) })
+  let placed = collections::arr_map(rows, fn(s) { (flow.order.get(text(Some(s), "station")).unwrap_or(0), s) })
   collections::arr_sort_by_key(placed, fn(p) { p.0 })
   collections::arr_map(placed, fn(p) { p.1 })
 }
 
 ///|
-/// Whether a station of another workspace was joined from here.
-fn took_it(s : codec::Json) -> Bool {
+/// Whether a station of another workspace was joined from this flow instance.
+fn took_it(flow : Adding, s : codec::Json) -> Bool {
   let station = text(Some(s), "station")
-  for i in 0..<adding.took.length() {
-    if text(Some(adding.took.at(i)), "station") == station {
+  for i in 0..<flow.took.length() {
+    if text(Some(flow.took.at(i)), "station") == station {
       return true
     }
   }
   false
 }
 
+/// Deduplicated lock source workspaces blocking items in `rows` (skipping already-joined items when `flow` is given).
+/// Merges all entries from `lockedWorkspaces` while preserving first-seen order; if any entry marks
+/// `owner == true` for the same workspace ID, that workspace is treated as owner-manageable.
+/// Falls back to `workspace`/`workspaceName` for older fixtures without `lockedWorkspaces`.
+fn join_lock_sources(rows : Array[codec::Json], flow? : Adding) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = []
+  let index_by_id : Map[String, Int] = Map::new()
+  let add = fn(ws_id : String, ws_name : String, is_owner : Bool) {
+    if ws_id == "" {
+      return
+    }
+    let name = if ws_name == "" { ws_id } else { ws_name }
+    match index_by_id.get(ws_id) {
+      Some(i) =>
+      if is_owner && !out[i].2 {
+        out[i] = (out[i].0, out[i].1, true)
+      }
+      Option::None => {
+        index_by_id.set(ws_id, out.length())
+        out.push((ws_id, name, is_owner))
+      }
+    }
+  }
+  for s in rows {
+    let taken = match flow { Some(f) => took_it(f, s), None => false }
+    if taken || !flag(Some(s), "needsLock") {
+      continue
+    }
+    let locked_list = items(Some(s), "lockedWorkspaces")
+    if !locked_list.is_empty() {
+      for lw in locked_list {
+        add(text(Some(lw), "id"), text(Some(lw), "name"), flag(Some(lw), "owner"))
+      }
+    } else {
+      add(text(Some(s), "workspace"), text(Some(s), "workspaceName"), false)
+    }
+  }
+  out
+}
+
+/// Whether the viewer can turn on security mode in the current workspace (owner and not org-managed).
+fn here_can_open_security(core : Core, here : Here) -> Bool {
+  let w = workspace_view(core, here).value
+  text(w, "role") == "owner" && text(field(w, "org"), "name") == ""
+}
+
+/// Whether any direct security action button will be shown for `rows`.
+fn join_lock_has_actions(core : Core, here : Here, rows : Array[codec::Json], flow? : Adding) -> Bool {
+  let list = join_lock_sources(rows, flow?=flow)
+  if list.is_empty() { return false }
+  here_can_open_security(core, here) || collections::arr_iter(list).any(fn(s) { s.2 })
+}
+
+///|
+fn local_blocked_rows(core : Core, here : Here) -> Array[codec::Json] {
+  match local_here_join_blocked_item(core, here) {
+    Some(j) => [j]
+    Option::None => []
+  }
+}
+
+///|
+fn here_workspace_name(here : Here) -> String {
+  if here.name != "" { here.name } else { here.workspace }
+}
+
+///|
+fn join_lock_names(xs : Array[(String, String, Bool)]) -> String {
+  let sep = tr("web-pages.settings.stations.lockNameSep")
+  let names : Array[String] = []
+  for s in xs {
+    names.push(s.1)
+  }
+  names.join(sep)
+}
+
+///|
+/// Shared security-mode mismatch hint text for `list`.
+fn join_lock_hint_text(list : Array[(String, String, Bool)], open : Bool, here_name : String) -> String {
+  if list.is_empty() { return "" }
+  if list.length() == 1 {
+    let (_, ws_name, src_owner) = list[0]
+    if src_owner && open {
+      fill("web-pages.settings.stations.lockHintBoth", [("workspace", ws_name), ("here", here_name)])
+    } else if src_owner {
+      fill("web-pages.settings.stations.lockHintClose", [("workspace", ws_name)])
+    } else if open {
+      fill("web-pages.settings.stations.lockHintOpen", [("workspace", ws_name), ("here", here_name)])
+    } else {
+      fill("web-pages.settings.stations.lockHintAskOne", [("workspace", ws_name)])
+    }
+  } else {
+    let owners = collections::arr_filter(list, fn(s) { s.2 })
+    let non_owners = collections::arr_filter(list, fn(s) { !s.2 })
+    if owners.is_empty() && !open {
+      fill("web-pages.settings.stations.lockHintAskOne", [("workspace", join_lock_names(non_owners))])
+    } else if !non_owners.is_empty() {
+      fill("web-pages.settings.stations.lockHintMultiAsk", [("workspaces", join_lock_names(non_owners))])
+    } else {
+      tr("web-pages.settings.stations.lockHintMulti")
+    }
+  }
+}
+
+///|
+/// Shared security-mode mismatch hint strip with direct action buttons (used by blocked local add).
+fn join_lock_hint_node(v : view::View, core : Core, here : Here, rows : () -> Array[codec::Json], close : () -> Unit, bare? : Bool, centered? : Bool) -> Unit {
+  let bare = bare.unwrap_or(false)
+  let centered = centered.unwrap_or(false)
+  let here_name = here_workspace_name(here)
+  let sources = fn() { join_lock_sources(rows()) }
+  let has_sources = fn() { !sources().is_empty() }
+  v.show(has_sources, fn(box) {
+    let can_open = fn() { here_can_open_security(core, here) }
+    let owner_sources = fn() { collections::arr_filter(sources(), fn(s) { s.2 }) }
+    let hint_text = fn() -> String { join_lock_hint_text(sources(), can_open(), here_name) }
+    let show_open = fn() { can_open() }
+    if bare {
+      box.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(12.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    } else {
+      box.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(8.0), loc="src/sfapp/settings/station_add.pion@stillfail").ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.04) }), loc="src/sfapp/settings/station_add.pion@stillfail").radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }
+    if centered {
+      box.lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }
+    let words_look = if centered { join_soft_words.then(ui::text_style(center=true, w=.Full)) } else { join_soft_words }
+    sf::words_node(box, hint_text, fn() { words_look }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    box.show(fn() { !owner_sources().is_empty() || show_open() }, fn(actions) {
+      if centered {
+        sf::style_node(actions, fn() { ui::css("row w=Full gap=S2 justify=JCenter align=ACenter") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      } else {
+        actions.row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(8.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }
+      actions.wraps(.Is(Some(8.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      actions.each(owner_sources, fn(s) { s.0 }, fn(slot, item) {
+        let ws_id = item.untracked().0
+        sf::button_node(slot, fn() { fill("web-pages.settings.stations.lockGoClose", [("workspace", item.get().1)]) }, fn() {
+          close()
+          (core.open_security)(ws_id)
+        }, tone=.Plain, compact=true, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      actions.show(show_open, fn(slot) {
+        sf::button_node(slot, fn() { fill("web-pages.settings.stations.lockGoOpen", [("here", here_name)]) }, fn() {
+          close()
+          (core.open_security)(here.workspace)
+        }, tone=.Plain, compact=true, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+}
+
+///|
+/// Explanation sentence for matching security mode inside `open_lock_resolve_dialog`.
+fn lock_resolve_body_text(station_name : String, src_list : Array[(String, String, Bool)], here_name : String, can_open : Bool) -> String {
+  let owners = collections::arr_filter(src_list, fn(x) { x.2 })
+  let non_owners = collections::arr_filter(src_list, fn(x) { !x.2 })
+  let sources = join_lock_names(src_list)
+  if !owners.is_empty() && can_open && non_owners.is_empty() {
+    let key = if src_list.length() > 1 { "web-pages.settings.stations.lockDialogBodyBothMulti" } else { "web-pages.settings.stations.lockDialogBodyBoth" }
+    fill(key, [("station", station_name), ("sources", sources), ("here", here_name)])
+  } else if !owners.is_empty() && !can_open && non_owners.is_empty() {
+    let key = if src_list.length() > 1 { "web-pages.settings.stations.lockDialogBodyCloseMulti" } else { "web-pages.settings.stations.lockDialogBodyClose" }
+    fill(key, [("station", station_name), ("sources", sources), ("here", here_name)])
+  } else if owners.is_empty() && can_open {
+    fill("web-pages.settings.stations.lockDialogBodyOpen", [("station", station_name), ("sources", sources), ("here", here_name)])
+  } else {
+    fill("web-pages.settings.stations.lockDialogBodyMultiAsk", [("station", station_name), ("sources", sources), ("here", here_name), ("ask", join_lock_names(non_owners))])
+  }
+}
+
+///|
+/// Explicit chooser dialog for resolving a station's security-mode mismatch: lists each owner-manageable source
+/// workspace to turn off and (when permitted) the destination workspace by name to turn on.
+fn open_lock_resolve_dialog(core : Core, here : Here, station_item : codec::Json, close_parent : () -> Unit) -> Unit {
+  let here_name = here_workspace_name(here)
+  let station_name = text(Some(station_item), "name")
+  let src_list = join_lock_sources([station_item])
+  let owner_sources = collections::arr_filter(src_list, fn(x) { x.2 })
+  let can_open = fn() { here_can_open_security(core, here) }
+  let use_go = signals::untracked(sf::presenting)
+  let body = fn(v : view::View, pclose : () -> Unit) {
+    let finish = fn() {
+      pclose()
+      if !use_go { close_parent() }
+    }
+    sf::sheet_column_node(v, fn(col) {
+      col.box(fn(l) {
+        sf::style_node(l, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::words_node(l, fn() { lock_resolve_body_text(station_name, src_list, here_name, can_open()) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+      sf::group_node(col, fn(g) {
+        g.each(fn() { owner_sources }, fn(x) { x.0 }, fn(slot, item) {
+          let ws_id = item.untracked().0
+          let go_note = fn() { fill("web-pages.settings.stations.lockDialogGoSecurity", [("workspace", item.get().1)]) }
+          sf::link_row_node(slot, fn() { fill("web-pages.settings.stations.lockDialogClose", [("workspace", item.get().1)]) }, fn() {
+            finish()
+            (core.open_security)(ws_id)
+          }, note=go_note, wide_note=go_note, chevron=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        g.show(can_open, fn(slot) {
+          let go_note = fn() { fill("web-pages.settings.stations.lockDialogGoSecurity", [("workspace", here_name)]) }
+          sf::link_row_node(slot, fn() { fill("web-pages.settings.stations.lockDialogOpen", [("workspace", here_name)]) }, fn() {
+            finish()
+            (core.open_security)(here.workspace)
+          }, note=go_note, wide_note=go_note, chevron=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }
+  let foot = fn(v : view::View, pclose : () -> Unit) {
+    sf::foot_place_node(v, fn() { true }, fn(p) {
+      sf::button_node(p, fn() { tr("common.cancel") }, fn() { pclose() }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }
+  let title = tr("web-pages.settings.stations.lockDialogTitle")
+  if use_go {
+    sf::panel_go_nodes(title, body, foot=foot)
+  } else {
+    sf::panel_nodes(title, body, from=.Unanchored, tall=0.55, form=true, foot=foot)
+  }
+}
+
 ///|
 /// A station of another workspace the viewer manages picked and added here as it is (JoinStation: `station.join`), in
 /// node `v`: what that shares of the machine said under the list, why it was refused in red; joined, it stays in its
-/// place, said so, and the next one open is picked. In the sheet's column, its rows reaching out across its sides
-/// (@sf.sheet_column_node).
-fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, rows : () -> Array[codec::Json], close : () -> Unit) -> Unit {
+/// place, said so, and the next one open is picked. Rows blocked by security mode render inline with `item_row_node`
+/// (uncheckable, no shield badge, explicit mismatch reason and a single `Change` button opening the chooser dialog).
+/// In the sheet's column, its rows reaching out across its sides (@sf.sheet_column_node).
+fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, rows : () -> Array[codec::Json], close : () -> Unit) -> Unit {
+  keep_join_order(v, flow, core, here)
+  flow.reshape.v = fn() { sf::panel_reshaped_node(v) }
+  v.owns(fn() { flow.reshape.v = fn() { () } }) |> ignore
+  let here_name = here_workspace_name(here)
+  let has_chosen = fn() { join_chosen(flow, core, here, rows()).0 is Some(_) }
   let chosen_can_full = fn() {
-    match join_chosen(core, here, rows()).0 {
+    match join_chosen(flow, core, here, rows()).0 {
       Some(s) => joinable_can_full(s)
       Option::None => false
     }
   }
-  let join_as_tasks = fn() { !manager || adding_tasks() || !chosen_can_full() }
+  let join_as_tasks = fn() { !manager || flow.tasks.get() || !chosen_can_full() }
   sf::sheet_column_node(v, fn(col) {
     col.box(fn(l) {
       sf::style_node(l, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -617,67 +1003,102 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
     |> ignore
     sf::group_node(col, fn(g) {
       g.each(rows, fn(s) { text(Some(s), "station") }, fn(r, s) {
-        // (a box of its own: what comes and goes, the whole row)
-        r.box(fn(row) {
-          let id = text(Some(s.untracked()), "station")
-          let took = fn() { took_it(s.get()) }
-          let st = fn() { Some(s.get()) }
-          let marked = sf::has_station_mark(text(Some(s.untracked()), "emoji"), text(Some(s.untracked()), "icon"))
-          let is_rig = flag(Some(s.untracked()), "rig")
-          let row_disabled = fn() { !took() && (join_chosen(core, here, rows()).1 || flag(st(), "needsLock")) }
-          sf::choice_row_node(row, fn() { text(st(), "name") }, fn() { took() || collections::opt_map(join_chosen(core, here, rows()).0, fn(ch) { text(Some(ch), "station") == id }).unwrap_or(false) }, press=fn() {
-            if !signals::untracked(took) {
-              adding.picked.set(id)
-              adding.error.set("")
-              adding.own_step.set(false)
-              adding.here_error.set("")
-            }
-          }, note=fn() { if took() { tr("web-pages.settings.stations.joinedRow") } else { text(st(), "line") } }, lead=fn(m) {
-            if marked {
-              m.alpha(.By(fn() { if row_disabled() { 0.45 } else { 1.0 } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-              station_mark_node_of(m, st, 15.0)
-            } else {
-              let icon = if is_rig { "boxes" } else { "server" }
-              sf::icon_node(m, icon, 15.0, .By(fn() { if row_disabled() { sf::theme().p.subtle } else { sf::theme().p.muted } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            }
-          }, trail?=if flag(Some(s.untracked()), "needsLock") {
-            Some(fn(e) {
-              e.show(fn() { !took() && flag(st(), "needsLock") }, at_once=true, fn(k) {
-                k.row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-                sf::icon_node(k, "shield-check", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        let id = text(Some(s.untracked()), "station")
+        let took = fn() { took_it(flow, s.get()) }
+        let st = fn() { Some(s.get()) }
+        let marked = sf::has_station_mark(text(Some(s.untracked()), "emoji"), text(Some(s.untracked()), "icon"))
+        let is_rig = flag(Some(s.untracked()), "rig")
+        let is_locked = fn() { !took() && flag(st(), "needsLock") }
+        let row_disabled = fn() { !took() && join_chosen(flow, core, here, rows()).1 }
+        r.pick(is_locked, fn(slot, locked) {
+          if locked {
+            sf::item_row_node(slot, fn(row) {
+              row.lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              let narrow = sf::look_node(row) is .Narrow
+              let item_sources = fn() { join_lock_sources([s.get()], flow=flow) }
+              let can_open = fn() { here_can_open_security(core, here) }
+              let has_actions = fn() {
+                can_open() || collections::arr_iter(item_sources()).any(fn(x) { x.2 })
+              }
+              let locked_names = fn() {
+                let names = join_lock_names(item_sources())
+                if names != "" { names } else { text(st(), "workspaceName") }
+              }
+              if marked {
+                row.box(fn(m) {
+                  m.shrink(.Is(0.0), loc="src/sfapp/settings/station_add.pion@stillfail").alpha(.Is(0.45), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                  station_mark_node_of(m, st, 15.0)
+                }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              } else {
+                let icon = if is_rig { "boxes" } else { "server" }
+                sf::icon_node(row, icon, 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }
+              row.box(fn(w) {
+                w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                if !narrow {
+                  w.gap(.Is(ui::Space::S0_5.px()), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                }
+                sf::words_node(w, fn() { text(st(), "name") }, fn() { if narrow { sf::pg_row_title } else { sf::desk_list_title } }, loc="src/sfapp/settings/station_add.pion@stillfail")
+                .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                let note_style = fn() { if narrow { sf::pg_link_note } else { sf::wide_list_note } }
+                sf::words_node(w, fn() {
+                  fill(if has_actions() { "web-pages.settings.stations.lockRowMismatch" } else { "web-pages.settings.stations.lockRowMismatchAsk" }, [("sources", locked_names()), ("here", here_name)])
+                }, note_style, loc="src/sfapp/settings/station_add.pion@stillfail")
+                .ink(.By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              row.show(has_actions, fn(act) {
+                act.shrink(.Is(0.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                sf::button_node(act, fn() { tr("web-pages.settings.stations.lockEdit") }, fn() {
+                  open_lock_resolve_dialog(core, here, s.untracked(), close)
+                }, tone=.Plain, compact=true, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
               }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            })
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
           } else {
-            Option::None
-          }, disabled=row_disabled, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::choice_row_node(slot, fn() { text(st(), "name") }, fn() { took() || collections::opt_map(join_chosen(flow, core, here, rows()).0, fn(ch) { text(Some(ch), "station") == id }).unwrap_or(false) }, press=fn() {
+              if !signals::untracked(took) {
+                sf::panel_reshaped_node(v)
+                flow.picked.set(id)
+                flow.error.set("")
+                flow.own_step.set(false)
+              }
+            }, note=fn() { if took() { tr("web-pages.settings.stations.joinedRow") } else { text(st(), "line") } }, lead=fn(m) {
+              if marked {
+                m.alpha(.By(fn() { if row_disabled() { 0.45 } else { 1.0 } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                station_mark_node_of(m, st, 15.0)
+              } else {
+                let icon = if is_rig { "boxes" } else { "server" }
+                sf::icon_node(m, icon, 15.0, .By(fn() { if row_disabled() { sf::theme().p.subtle } else { sf::theme().p.muted } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }
+            }, disabled=row_disabled, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     if manager {
       col.show(chosen_can_full, fn(b) {
         sf::style_node(b, fn() { join_mode_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         sf::words_node(b, fn() { tr("web-pages.settings.stations.joinMode") }, fn() { join_mode_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        add_choice_node(b, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding_tasks() { 1 } else { 0 } }, fn(i) {
-          if (i == 1) != signals::untracked(adding_tasks) {
-            adding.error.set("")
-            adding.own_step.set(false)
-            adding.here_error.set("")
+        add_choice_node(b, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
+          if (i == 1) != flow.tasks.untracked() {
+            sf::panel_reshaped_node(b)
+            flow.error.set("")
+            flow.own_step.set(false)
           }
-          adding.tasks.set(pair_holder(), i == 1)
+          flow.tasks.set(i == 1)
         })
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
-    col.box(fn(f) {
+    col.show(fn() { has_chosen() || flow.error.get() != "" }, fn(f) {
       sf::style_node(f, fn() { join_foot_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::words_node(f, fn() { tr(if join_as_tasks() { "web-pages.settings.stations.joinTasksOnlyNote" } else { "web-pages.settings.stations.softIsolation" }) }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      |> ignore
-      f.show(fn() { adding.error.get() != "" }, fn(e) {
-        sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      f.show(has_chosen, fn(note) {
+        sf::words_node(note, fn() { tr(if join_as_tasks() { "web-pages.settings.stations.joinTasksOnlyNote" } else { "web-pages.settings.stations.softIsolation" }) }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        |> ignore
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      own_step_node(f, core, close)
+      f.show(fn() { flow.error.get() != "" }, fn(e) {
+        sf::words_node(e, fn() { flow.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      own_step_node(f, core, flow, close)
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
@@ -714,14 +1135,18 @@ fn station_mark_node_of(m : view::View, s : () -> Option[codec::Json], size : Do
 
 ///|
 /// The one picked joined (`station.join`): kept where it was, as the station calls it; why not, said under the list.
-fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[codec::Json]) -> Unit {
+fn join_station(flow : Adding, core : Core, here : Here, manager : Bool, chosen : Option[codec::Json]) -> Unit {
   guard chosen is Some(s) else { return }
-  adding.error.set("")
-  adding.own_step.set(false)
-  adding.here_error.set("")
+  if flow.error.untracked() != "" || flow.own_step.untracked() {
+    (flow.reshape.v)()
+  }
+  flow.error.set("")
+  flow.own_step.set(false)
+  let gen = flow.serial.untracked()
   let station = text(Some(s), "station")
-  let mode = if !manager || !joinable_can_full(s) || signals::untracked(adding_tasks) { "tasks" } else { "full" }
+  let mode = if !manager || !joinable_can_full(s) || flow.tasks.untracked() { "tasks" } else { "full" }
   (core.call)("station.join", obj([("station", str(station)), ("workspace", str(here.workspace)), ("mode", str(mode))]), fn(r) {
+    if flow.serial.untracked() != gen { return }
     match r {
       Ok(v) => {
         // as it is called here, when the station says
@@ -737,24 +1162,27 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[codec:
           }
           other => other
         }
-        adding.took.push(kept, loc="src/sfapp/settings/station_add.pion@stillfail")
+        (flow.reshape.v)()
+        flow.took.push(kept, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
       Err(e) => {
-        adding.error.set(error_text(e))
-        adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
+        (flow.reshape.v)()
+        flow.error.set(error_text(e))
+        flow.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
       }
     }
   })
 }
 
 ///|
-/// Which joinable station is picked (the one picked, else the first open: one whose home's security mode keeps it
-/// out is shown, not picked) and whether it is being joined.
-fn join_chosen(core : Core, here : Here, rows : Array[codec::Json]) -> (Option[codec::Json], Bool) {
-  let open = collections::arr_filter(rows, fn(s) { !flag(Some(s), "needsLock") && !took_it(s) })
+/// Which joinable station is picked (the one picked, else the first open: one blocked by security mode is shown inline
+/// and never selected) and whether it is being joined.
+fn join_chosen(flow : Adding, core : Core, here : Here, rows : Array[codec::Json]) -> (Option[codec::Json], Bool) {
+  let open = collections::arr_filter(rows, fn(s) { !flag(Some(s), "needsLock") && !took_it(flow, s) })
   let mut chosen = collections::arr_get(open, 0)
+  let picked = flow.picked.get()
   for i in 0..<open.length() {
-    if text(Some(open[i]), "station") == adding.picked.get() {
+    if text(Some(open[i]), "station") == picked {
       chosen = Some(open[i])
       break
     }
@@ -768,11 +1196,12 @@ fn join_chosen(core : Core, here : Here, rows : Array[codec::Json]) -> (Option[c
 
 ///|
 /// Where the steps are: 0 before a command is made, 1 the machine joined, 2 waiting for it (by a code: from the first).
-fn add_step(core : Core, here : Here) -> Int {
-  if !adding.manual.get() {
+fn add_step(core : Core, here : Here, flow : Adding) -> Int {
+  let is_manual = flow.manual.get() || flow.made.get() is Some(_)
+  if !is_manual {
     return if pair_stage(core, here) == "joined" { 1 } else { 2 }
   }
-  match (adding.made.get(), station_joined(core, here)) {
+  match (flow.made.get(), station_joined(core, here, flow)) {
     (None, _) => 0
     (Some(_), Some(_)) => 1
     (Some(_), None) => 2
@@ -792,24 +1221,29 @@ fn add_making(core : Core, here : Here, tasks : Bool) -> Bool {
 ///|
 /// The command made from `name` (生成命令): `rig.add` for one that only runs tasks, else `workspace.enroll`; why not, said
 /// under the name.
-fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -> Unit {
-  adding.workspace.set(here.workspace)
-  let gen = adding.serial.untracked()
-  adding.error.set("")
-  adding.own_step.set(false)
-  adding.here_error.set("")
+fn make_station_command(core : Core, here : Here, flow : Adding, tasks : Bool, name : String) -> Unit {
+  let gen = flow.serial.untracked()
+  if flow.error.untracked() != "" || flow.own_step.untracked() {
+    (flow.reshape.v)()
+  }
+  flow.error.set("")
+  flow.own_step.set(false)
   (core.call)(
     if tasks { "rig.add" } else { "workspace.enroll" },
     if tasks { obj([("workspace", str(here.workspace)), ("name", str(name))]) } else { obj([("workspace", str(here.workspace)), ("name", str(name)), ("account", str(here.sub))]) },
     fn(r) {
-      if adding.serial.untracked() != gen || adding.workspace.untracked() != here.workspace {
+      if flow.serial.untracked() != gen || flow.workspace != here.workspace {
         return
       }
       match r {
-        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
+        Ok(v) => {
+          (flow.reshape.v)()
+          flow.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
+        }
         Err(e) => {
-          adding.error.set(error_text(e))
-          adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
+          (flow.reshape.v)()
+          flow.error.set(error_text(e))
+          flow.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
         }
       }
     },
@@ -821,13 +1255,13 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
 /// (`placeholder` in it while it is empty) and why the command could not be made; joined, said in green; else one
 /// copyable command behind a platform switcher (macOS/Linux, Windows, Docker, and Token where the cloud gave them,
 /// defaulting to Windows on Windows and macOS/Linux elsewhere), and the wait.
-fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
+fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Adding, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
   let label = match label { Some(x) => x, None => signals::untracked(fn() { tr("android-settings.station.name") }) }
   let placeholder = match placeholder { Some(x) => x, None => signals::untracked(fn() { tr("android-settings.station.namePlaceholder") }) }
   let close = match close { Some(x) => x, None => fn() { } }
 
-  let field = station_name_field()
-  v.pick(fn() { add_step(core, here) }, fn(b, step) {
+  let field = station_name_field(flow)
+  v.pick(fn() { add_step(core, here, flow) }, fn(b, step) {
     sf::style_node(b, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     match step {
       0 => {
@@ -836,22 +1270,22 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         if ui::platform() == 3 {
           sf::words_node(b, fn() { tr("android-settings.station.runWindowsNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }
-        b.show(fn() { adding.error.get() != "" }, fn(e) {
-          sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        b.show(fn() { flow.error.get() != "" }, fn(e) {
+          sf::words_node(e, fn() { flow.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        own_step_node(b, core, close)
+        own_step_node(b, core, flow, close)
       }
       1 => {
-        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { !adding_tasks() && flag(station_joined(core, here), "unprotected") })
-        joined_safe_node(b, core, here)
-        b.show(fn() { joined_is_windows(station_joined(core, here)) }, fn(n) {
+        joined_line_node(b, fn() { text(station_joined(core, here, flow), "name") }, bare=fn() { !flow.tasks.get() && flag(station_joined(core, here, flow), "unprotected") })
+        joined_safe_node(b, core, here, flow)
+        b.show(fn() { joined_is_windows(flow, station_joined(core, here, flow)) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
       _ => {
         sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         let tabs = fn() -> Array[(String, String, String, String, String)] {
-          match adding.made.get() {
+          match flow.made.get() {
             Some((install, win, docker, token)) => {
               let out : Array[(String, String, String, String, String)] = [("unix", tr("android-settings.station.runUnix"), "$", install, "")]
               if win != "" {
@@ -870,7 +1304,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         }
         let chosen = fn() -> Int {
           let list = tabs()
-          let picked = adding.run_tab.get()
+          let picked = flow.run_tab.get()
           let want = if picked != "" {
             picked
           } else if ui::platform() == 3 {
@@ -885,7 +1319,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
           }
           0
         }
-        sf::command_tabs_node(b, tabs, chosen, fn(id) { adding.run_tab.set(id) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::command_tabs_node(b, tabs, chosen, fn(id) { flow.run_tab.set(id) }, loc="src/sfapp/settings/station_add.pion@stillfail")
         sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
         sf::wait_line_node(b, fn() { tr("android-settings.station.waiting") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -897,19 +1331,19 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
 ///|
 /// The station joined since 添加 station opened, where the workspace is in safe mode and does not name it (its row's
 /// `unprotected`; one too old for it is told to update on its own page), and not one that only runs tasks.
-fn joined_unprotected(core : Core, here : Here) -> Option[codec::Json] {
-  if adding_tasks() {
+fn joined_unprotected(core : Core, here : Here, flow : Adding) -> Option[codec::Json] {
+  if flow.tasks.get() {
     return Option::None
   }
-  let s = station_joined(core, here)
+  let s = station_joined(core, here, flow)
   if flag(s, "unprotected") && text(field(s, "safeModeBlock"), "reason") != "tooOld" { s } else { Option::None }
 }
 
 ///|
 /// Under 「name」已加入, while it is not in safe mode (joined_unprotected): what that means, as its page says it (sfpages'
 /// station_unprotected_node); what to do is the foot's (add_station_foot). Gone once it is protected.
-fn joined_safe_node(b : view::View, core : Core, here : Here) -> Unit {
-  let s = fn() { joined_unprotected(core, here) }
+fn joined_safe_node(b : view::View, core : Core, here : Here, flow : Adding) -> Unit {
+  let s = fn() { joined_unprotected(core, here, flow) }
   b.show(fn() { s() is Some(_) }, fn(c) {
     sf::words_node(c, fn() {
       let name = text(s(), "name")
@@ -932,8 +1366,8 @@ fn joined_safe_node(b : view::View, core : Core, here : Here) -> Unit {
 /// What the foot offers once the machine joined: 完成; or, while it is not in safe mode and the viewer is an owner,
 /// 跳过 beside the step that protects it, the primary: 加入安全模式 (`lock.joinStation`, its confirm) on a device that
 /// signs, else 前往设置 › 安全. 2, 1 and 0 as these.
-fn joined_foot_kind(core : Core, here : Here) -> Int {
-  match joined_unprotected(core, here) {
+fn joined_foot_kind(core : Core, here : Here, flow : Adding) -> Int {
+  match joined_unprotected(core, here, flow) {
     Some(s) if flag(Some(s), "protect") => 2
     Some(_) if text(workspace_view(core, here).value, "role") == "owner" => 1
     _ => 0
@@ -942,9 +1376,9 @@ fn joined_foot_kind(core : Core, here : Here) -> Int {
 
 ///|
 /// Under why the command was made or the station joined by none, where the person's own lock this device is off
-/// refused it (`adding.own_step`): 去安全设置, where the step that joins it is, the panel closed first (FB-99).
-fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
-  b.show(fn() { adding.error.get() != "" && adding.own_step.get() }, fn(o) {
+/// refused it (`flow.own_step`): 去安全设置, where the step that joins it is, the panel closed first (FB-99).
+fn own_step_node(b : view::View, core : Core, flow : Adding, close : () -> Unit) -> Unit {
+  b.show(fn() { flow.error.get() != "" && flow.own_step.get() }, fn(o) {
     sf::style_node(o, fn() { own_step_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(o, fn() { tr("web-pages.vault.toSecurity") }, fn() {
       close()
@@ -989,8 +1423,8 @@ fn is_windows_os_text(s : String) -> Bool {
 ///|
 /// Whether the newly joined station or rig is Windows: by the Windows command tab, by being on Windows with no tab
 /// switch, or by the joined machine's reported OS / host identity.
-fn joined_is_windows(joined : Option[codec::Json]) -> Bool {
-  let picked = adding.run_tab.get()
+fn joined_is_windows(flow : Adding, joined : Option[codec::Json]) -> Bool {
+  let picked = flow.run_tab.get()
   if picked == "windows" || (picked == "" && ui::platform() == 3) {
     return true
   }
@@ -1046,52 +1480,52 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here) -> Unit {
       Option::None => false
     }
   }
+  let here_error = signals::signal("", same=fn(a, b) { a == b })
+  let alive = signals::ref_new(true)
+  v.owns(fn() { alive.v = false }) |> ignore
   v.box(fn(b) {
     sf::style_node(b, fn() { here_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    b.show(fn() { state().2 != "" }, fn(w) {
-      sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    b.show(fn() { state().1 }, fn(w) {
+      join_lock_hint_node(w, core, here, fn() { local_blocked_rows(core, here) }, fn() { }, bare=true, centered=true)
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    // (a capsule as wide as its words, in the middle under them)
-    let button = fn(p : view::View) {
-      sf::button_node(p, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
-        let join_addr = signals::untracked(fn() { state().0 })
-        press_add_here(core, here, join_addr, true, fn() { })
-      }, tone=.Primary, icon="plus", busy=joining, disabled=fn() { state().1 || joining() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      |> ignore
-    }
-    b.box(fn(r) {
+    // (hide the disabled primary button while blocked by security mode so the jump actions take its place cleanly)
+    b.show(fn() { !state().1 }, fn(r) {
       sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      button(r)
+      sf::button_node(r, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
+        let join_addr = signals::untracked(fn() { state().0 })
+        press_add_here(core, here, join_addr, true, fn() { }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
+      }, tone=.Primary, icon="plus", busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-    b.show(fn() { adding.here_error.get() != "" }, fn(e) {
-      sf::words_node(e, fn() { adding.here_error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    b.show(fn() { here_error.get() != "" }, fn(e) {
+      sf::words_node(e, fn() { here_error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
 ///|
-/// The field a new station's name is typed in, this time 添加 station opened.
-fn station_name_field() -> ui::Field {
-  field_of(signals::untracked(station_name_key))
+/// The field a new station's name is typed in, scoped to this onboarding instance.
+fn station_name_field(flow : Adding) -> ui::Field {
+  field_of(station_name_key(flow))
 }
 
 ///|
-/// The field a new station's name is typed in, this time 添加 station opened.
-fn station_name_key() -> String {
-  "station-name/" + adding.serial.get().to_string()
+/// The field key a new station's name is typed in, scoped to this onboarding instance.
+fn station_name_key(flow : Adding) -> String {
+  "station-name/" + flow.id.to_string()
 }
 
 ///|
 /// The station joined since 添加 station opened (one not among those there when it opened), once its command is made.
-fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
-  if !adding.manual.get() {
+fn station_joined(core : Core, here : Here, flow : Adding) -> Option[codec::Json] {
+  let is_manual = flow.manual.get() || flow.made.get() is Some(_)
+  if !is_manual {
     // (the one that proved the code, once the workspace lists it)
     let p = pair_now(core, here)
     if text(p, "stage") != "joined" { return Option::None }
     let id = text(p, "station")
-    if adding_tasks() {
+    if flow.tasks.get() {
       return collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { text(Some(r), "id") == id })
     }
     return match stations_of(core, here).value {
@@ -1099,11 +1533,11 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
       _ => Option::None
     }
   }
-  match adding.made.get() {
+  match flow.made.get() {
     // (one that only runs tasks joins the workspace's rigs, not its stations)
     // (one that only runs tasks joins the workspace's rigs, not its stations)
-    Some(_) if adding_tasks() => {
-      let known = adding.known.get()
+    Some(_) if flow.tasks.get() => {
+      let known = flow.known
       let mut found : Option[codec::Json] = Option::None
       for r in rigs_listed(core, here) {
         if !known.contains(text(Some(r), "id")) {
@@ -1118,7 +1552,7 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
       Some(codec::Json::Array(a)) => {
         let mut fresh = None
         for i in 0..<a.length() {
-          if !adding.known.get().contains(text(Some(a[i]), "id")) {
+          if !flow.known.contains(text(Some(a[i]), "id")) {
             fresh = Some(a[i])
             break
           }

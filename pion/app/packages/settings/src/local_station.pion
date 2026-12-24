@@ -153,6 +153,15 @@ fn local_here_join_state(core : Core, here : Here) -> (Option[String], Bool, Str
 }
 
 ///|
+/// Returns the blocking joinable item when adding this machine is refused by `needsLock`.
+fn local_here_join_blocked_item(core : Core, here : Here) -> Option[codec::Json] {
+  match local_joinable_item(core, here, local_station_json()) {
+    Some(j) if flag(Some(j), "needsLock") => Some(j)
+    _ => Option::None
+  }
+}
+
+///|
 /// local_here_join_state, of what the host said (`s`, read once by its caller).
 fn local_here_join_state_of(core : Core, here : Here, s : Option[codec::Json]) -> (Option[String], Bool, String) {
   let running = text(s, "runner") != "none"
@@ -168,18 +177,25 @@ fn local_here_join_state_of(core : Core, here : Here, s : Option[codec::Json]) -
 /// its button; else the installer run with this workspace's token (`local_install`), `then` told first (a panel closed)
 /// and `open_local` after (本机 Station's page, where how far it is shows: pushed in the settings' stack unless the
 /// caller opens it its own way).
-fn press_add_here(core : Core, here : Here, join_station : Option[String], close_on_join : Bool, then : () -> Unit, open_local? : () -> Unit) -> Unit {
+fn press_add_here(core : Core, here : Here, join_station : Option[String], close_on_join : Bool, then : () -> Unit, open_local? : () -> Unit, on_error? : (String) -> Unit) -> Unit {
   match join_station {
     Some(station) => {
-      adding.here_error.set("")
+      match on_error {
+        Some(set_err) => set_err("")
+        Option::None => add_here_error_sig.set("")
+      }
       (core.call)("station.join", obj([("station", str(station)), ("workspace", str(here.workspace))]), fn(r) {
         match r {
           Ok(_) => if close_on_join { then() }
           Err(e) => {
-            adding.here_error.set(error_text(e))
+            let msg = error_text(e)
+            match on_error {
+              Some(set_err) => set_err(msg)
+              Option::None => add_here_error_sig.set(msg)
+            }
             // (pressed where nothing under it says why: said, never dropped)
             if open_local is Some(_) {
-              (core.say)(error_text(e))
+              (core.say)(msg)
             }
           }
         }
@@ -237,15 +253,15 @@ pub fn add_here_busy(core : Core, here : Here) -> Bool {
 ///|
 /// 添加这台 Mac pressed outside the stations' page (add_here_offered): as on that page (press_add_here), 本机 Station
 /// opened by `open_local` as the installer starts.
-pub fn add_here_now(core : Core, here : Here, open_local : () -> Unit) -> Unit {
+pub fn add_here_now(core : Core, here : Here, open_local : () -> Unit, on_error? : (String) -> Unit) -> Unit {
   let join_addr = signals::untracked(fn() { local_here_join_state(core, here).0 })
-  press_add_here(core, here, join_addr, false, fn() { }, open_local=open_local)
+  press_add_here(core, here, join_addr, false, fn() { }, open_local=open_local, on_error?=on_error)
 }
 
 ///|
 /// Why this machine could not be joined to `here`'s workspace over the mesh, as it was last pressed ("" none).
 pub fn add_here_error() -> String {
-  adding.here_error.get()
+  add_here_error_sig.get()
 }
 
 ///|
