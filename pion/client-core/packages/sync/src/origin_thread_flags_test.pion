@@ -64,3 +64,48 @@ test "whole marks reach chats named by their origin thread" {
   }
   s.dispose()
 }
+
+// Marks naming thread 77 as hidden and muted, or none.
+fn otf_marks(on : Bool) -> base_codec::Json {
+  let list = if on { "[77]" } else { "[]" }
+  cue_json("{\"reads\":{},\"pins\":{},\"kept\":[],\"dismissed\":[],\"hidden\":" + list + ",\"muted\":" + list + "}")
+}
+
+fn otf_both(core : ClientCore, want : String, what : String) -> Unit {
+  for kind in ["hidden", "muted"] { cue_must(otf_flags(core, kind) == want, what + ", " + kind + ": " + otf_flags(core, kind)) }
+}
+
+test "a shared row named by its origin thread keeps hidden and muted as it is made again, the index made or not" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "origin-shared")
+  let ev = core.events
+  ev.viewer_email = "lin@example.com"
+  let rows = [otf_row(1, Some(5), None), otf_row(2, None, Some(77)), otf_row(3, None, Some(78))]
+  cm_stage(ev, rows)
+  let _ = cm_answer(ev, otf_marks(false))
+  cue_must(sql::col_text(pcb_ok(core.db.all("SELECT CAST(count(*) AS TEXT) FROM shared_sidecar"))[0], 0) == "3", "all shared")
+  otf_both(core, "", "before")
+  for made in [true, false] {
+    if !made {
+      cue_raw(core, "DROP INDEX chat_origin_thread")
+      core.db.indexes_later.set("chat_origin_thread", true)
+    }
+    cm_stage(ev, rows)
+    let _ = cm_answer(ev, otf_marks(true))
+    otf_both(core, "c-2", "the marks")
+    // The row told anew is made of the marks kept, read by its own keys.
+    let title = if made { "renamed" } else { "renamed again" }
+    let again = j_set_field(j_set_field(rows[1], "title", base_codec::json_str(title)), "digest", base_codec::json_str(title))
+    let told = ev.prepare_sse_chunk_parsed([wire::Event::{ name: "chat-shared", id: None, data: base_codec::json_stringify(again) }])
+    cue_must(ev.apply_sse_batch_parsed(told, already_coalesced=true) is sql::SqlResult::Ok(_), "told anew")
+    cue_must(sql::col_text(pcb_ok(core.db.all("SELECT json FROM chat WHERE id = 'c-2'"))[0], 0).contains("\"" + title + "\""), "made anew")
+    otf_both(core, "c-2", "made anew")
+    for kind in ["hidden", "muted"] { otf_say(core, kind, false) }
+    otf_both(core, "", "told off")
+    cm_stage(ev, rows)
+    let _ = cm_answer(ev, otf_marks(false))
+    otf_both(core, "", "no marks")
+  }
+  s.dispose()
+}
