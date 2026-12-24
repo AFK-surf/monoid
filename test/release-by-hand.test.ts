@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 // A station released by hand (scripts/release.sh with no RELEASE_DIR, and its promote) puts in the bucket itself, not
 // through scripts/release-put.sh's put: its feed only goes forward all the same, and what is refused leaves the
-// packages of the release that is out as they were.
+// packages of the release that is out as they were. So does the rescue daemon's (release.sh rescue).
 
 const COMMIT = "c0ffee";
 const feed = (build: unknown, commit = COMMIT) => JSON.stringify({ version: `0.1.${build}`, build, commit });
@@ -44,15 +44,25 @@ esac
   write("bin/sleep", "#!/bin/sh\nexit 0\n");
   write("bin/git", `#!/bin/sh\ncase "$*" in *rev-parse*) echo ${COMMIT} ;; esac\n`);
   write("bin/uname", '#!/bin/sh\nif [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n');
-  write("scripts/native.ts", "");
+  // (native.ts file <part> <platform>: its path)
+  write("scripts/native.ts", `import { writeFileSync } from "node:fs";
+const [, , verb, part, platform] = process.argv;
+if (verb === "file") {
+  const path = process.env.HOME + "/" + part + "-" + platform;
+  writeFileSync(path, "made " + platform);
+  console.log(path);
+}
+`);
   // (FAKE_MEANWHILE: a newer feed that goes out while this release's deltas are made)
   write("scripts/release-deltas.ts", `import { writeFileSync } from "node:fs";
 const e = process.env;
 if (e.FAKE_MEANWHILE) writeFileSync(e.FAKE_BUCKET + "/station.json", e.FAKE_MEANWHILE);
 `);
   write("scripts/release-sign.ts", `import { writeFileSync } from "node:fs";
-const a = process.argv, of = (f: string) => a[a.indexOf(f) + 1]!;
+const a = process.argv, e = process.env, of = (f: string) => a[a.indexOf(f) + 1]!;
 writeFileSync(a[3]!, JSON.stringify({ version: "0.1." + of("--build"), build: Number(of("--build")), commit: of("--commit") }));
+// (a newer rescue feed that goes out while this one's files are put)
+if (a[2] === "rescue" && e.FAKE_MEANWHILE) writeFileSync(e.FAKE_BUCKET + "/rescue.json", e.FAKE_MEANWHILE);
 `);
   write("scripts/station-bundle.sh", 'echo "$2" >> "$FAKE_BUILT"\nmkdir -p "$1/stillfail"\necho "$STILLFAIL_BUILD $2" > "$1/stillfail/build"\n');
   return {
@@ -61,6 +71,10 @@ writeFileSync(a[3]!, JSON.stringify({ version: "0.1." + of("--build"), build: Nu
       cwd: root, encoding: "utf8",
       env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log,
         FAKE_BUILT: join(root, "built.log"), RELEASES: "", ...env },
+    }),
+    put: (dir: string) => spawnSync("sh", [join(root, "scripts/release-put.sh"), dir], {
+      cwd: root, encoding: "utf8",
+      env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log },
     }),
     object: (name: string) => (existsSync(join(bucket, name)) ? readFileSync(join(bucket, name), "utf8") : null),
     changes: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
@@ -132,7 +146,65 @@ test("a newer release out while promote copied: its feed stays, and what to do i
   assert.equal(b.object("station.json"), feed(100));
 });
 
-test("--check-feed takes the station's two feeds alone", () => {
+const rescueFiles = (build: number) => ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64.exe", "win32-arm64.exe"]
+  .map((p) => `rescue/stillfail-rescue-0.1.${build}-${p}`);
+const rescue = (b: Hand, build: number, env = {}) => b.release(["rescue"], { STILLFAIL_BUILD: `${build}`, ...env });
+
+test("release.sh rescue: the first, a newer build and the same release again are put, the feed last", (t) => {
+  const b = byHand(t);
+  for (const build of [99, 100, 100]) {
+    const before = b.changes().length;
+    const r = rescue(b, build);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(b.object("rescue.json"), feed(build));
+    assert.deepEqual(b.changes().slice(before), [...rescueFiles(build), "rescue.json"]);
+  }
+});
+
+for (const [what, there, why, env] of [
+  ["an older build", feed(100), /rescue\.json not put: build 99 is older than build 100/],
+  ["the same build of another commit", feed(99, "other"), /rescue\.json not put: build 99 is out from commit other/],
+  ["the feed in the bucket not read", feed(98), /could not read rescue\.json in the bucket \(try 3\)/, { FAKE_UNREAD: "rescue.json" }],
+  ["the feed in the bucket not JSON", "not json", /rescue\.json not put: the feed in the bucket is not JSON/],
+  ...[0, -1, 1.5, "98", null].map((n) => [`the feed in the bucket of build ${JSON.stringify(n)}`, feed(n), /the feed in the bucket says no build/] as const),
+] as [string, string, RegExp, Record<string, string>?][]) {
+  test(`release.sh rescue: ${what} is refused before its files are put`, (t) => {
+    const b = byHand(t);
+    b.has({ "rescue.json": there, ...Object.fromEntries(rescueFiles(99).map((n) => [n, "out"])) });
+    const r = rescue(b, 99, env);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, why);
+    assert.deepEqual(b.changes(), []);
+    assert.deepEqual(rescueFiles(99).map((n) => b.object(n)), rescueFiles(99).map(() => "out"));
+    assert.equal(b.object("rescue.json"), there);
+  });
+}
+
+test("a newer rescue out while this one's files were put: its feed stays", (t) => {
+  const b = byHand(t);
+  b.has({ "rescue.json": feed(98) });
+  const r = rescue(b, 99, { FAKE_MEANWHILE: feed(100) });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /build 99 is older than build 100/);
+  assert.deepEqual(b.changes(), rescueFiles(99));
+  assert.equal(b.object("rescue.json"), feed(100));
+});
+
+test("release.sh rescue into RELEASE_DIR asks the bucket nothing: release-put.sh looks", (t) => {
+  const b = byHand(t);
+  b.has({ "rescue.json": feed(100) });
+  const dir = mkdtempSync(join(tmpdir(), "release-dir-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = rescue(b, 99, { RELEASE_DIR: dir });
+  assert.equal(r.status, 0, r.stderr);
+  for (const name of [...rescueFiles(99), "rescue.json"]) assert.ok(existsSync(join(dir, name)), name);
+  const put = b.put(dir);
+  assert.equal(put.status, 2, put.stderr);
+  assert.match(put.stderr, /rescue\.json not put: build 99 is older than build 100/);
+  assert.deepEqual(b.changes(), []);
+});
+
+test("--check-feed takes the station's two feeds and the rescue daemon's alone", () => {
   const script = new URL("../scripts/release-put.sh", import.meta.url).pathname;
   for (const args of [["mac/latest.json", "x"], ["station.json"], []]) {
     const r = spawnSync("sh", [script, "--check-feed", ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
