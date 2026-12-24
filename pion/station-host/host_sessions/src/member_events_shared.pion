@@ -288,7 +288,7 @@ fn shared_event_key(id : String, ws : base_codec::Json) -> String {
 }
 
 // Match station/src/api/events.ts. A different reader can change rows without a store write.
-let SHARED_ROW_VERSION : Int = 4
+let SHARED_ROW_VERSION : Int = 5
 
 fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Bool)] {
   let sh = match base_codec::json_get(handed, "shared") {
@@ -405,6 +405,34 @@ fn MemberEvents::queue_shared_dirty(self : MemberEvents, sessions : Array[String
       self.shared.pending_threads.push(t)
     }
   }
+}
+
+/// The chat rows of the sessions whose process began or stopped running, read again: a row says how many messages wait
+/// only while it does not run, and nothing in the store need change as it stops.
+fn MemberEvents::tell_run_moved(self : MemberEvents) -> Unit {
+  let keys = match self.status_procs { Some(sp) => sp.take_run_moved(); None => return }
+  if keys.length() > 0 && (self.shared.told.is_some() || self.shared.reading) { self.queue_shared_dirty(keys, [], false) }
+}
+
+/// Once the sessions of the process before are taken up: the rows it told as running, read again, as a session not
+/// running here never moved here.
+fn MemberEvents::recheck_running_rows(self : MemberEvents) -> Unit {
+  let told = match self.shared.told { Some(m) => m; None => return }
+  let keys : Array[String] = []
+  for id in told.keys() {
+    let text = told[id]
+    if !text.contains("\"process\":\"running\"") { continue }
+    let row = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => continue }
+    match base_codec::json_get(row, "agents") {
+      Some(base_codec::Json::Arr(agents)) => {
+        for a in agents {
+          if field(a, "process") == "running" { keys.push(field(a, "key")) }
+        }
+      }
+      _ => ()
+    }
+  }
+  if keys.length() > 0 { self.queue_shared_dirty(keys, [], false) }
 }
 
 // Drains pending and in-flight off-actor `SharedOfJob` completions before `hand_over()`

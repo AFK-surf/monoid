@@ -1193,6 +1193,7 @@ export const AgentsLive = (control: Control) =>
       // The readers say what runs, and which chats clients made: the hub's.
       readers.processes = () => hub.readProcesses();
       readers.clientKeys = () => hub.clientKeys();
+      hub.onRunMoved = (key) => events.runMoved(key);
       events.follow({
         live: (key, from, last, send, brief) => {
           const id = hub.live.subscribe(key, from, last, send, brief);
@@ -1411,6 +1412,7 @@ export const AgentsLive = (control: Control) =>
         try {
           await hub.takeUp();
         } finally {
+          events.sessionsTakenUp();
           takenUp.resolve();
         }
         // Every session of before taken up: a model server none of them is on is kept warm from here, then ended.

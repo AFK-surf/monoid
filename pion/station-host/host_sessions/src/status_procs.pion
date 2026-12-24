@@ -11,6 +11,9 @@ pub struct StatusProcesses {
   taken_up : AtomicInt
   handing_over : AtomicInt
   owned_runners : Mutex[Map[String, Bool]]
+  // The sessions whose process began or stopped running since `take_run_moved`: their chat rows say it, and how many
+  // messages wait only while it does not run, so they are read again whatever else changed (member_events_shared.pion).
+  run_moved : Mutex[Array[String]]
 }
 
 pub fn StatusProcesses::new() -> StatusProcesses {
@@ -21,6 +24,7 @@ pub fn StatusProcesses::new() -> StatusProcesses {
     taken_up: AtomicInt::new(0),
     handing_over: AtomicInt::new(0),
     owned_runners: Mutex::new(Map::new()),
+    run_moved: Mutex::new([]),
   }
 }
 
@@ -360,15 +364,32 @@ fn StatusProcesses::sync_read_states(self : StatusProcesses, active : Map[String
   for k in warm.keys() { next.set(k, "warm") }
   for k in failed.keys() { next.set(k, if warm.contains(k) { "warmFailed" } else { "coldFailed" }) }
   for k in active.keys() { next.set(k, "running") }
-  self.read_inner.with_lock(fn(cur) {
+  let moved : Array[String] = []
+  let changed = self.read_inner.with_lock(fn(cur) {
     let mut changed = cur.length() != next.length()
     for pair in cur { if next.get(pair.0) != Some(pair.1) { changed = true; break } }
     if changed {
+      let ran : Map[String, Bool] = Map::new()
+      for pair in cur { if pair.1 == "running" { ran.set(pair.0, true) } }
+      for k in ran.keys() { if !active.contains(k) { moved.push(k) } }
+      for k in active.keys() { if !ran.contains(k) { moved.push(k) } }
       cur.clear()
       for k in next.keys() { cur.push((k, next[k])) }
     }
     changed
   })
+  if moved.length() > 0 { self.run_moved.with_lock(fn(all) { for k in moved { all.push(own_str(k)) } }) }
+  changed
+}
+
+/// The sessions whose process began or stopped running since this was last asked.
+fn StatusProcesses::take_run_moved(self : StatusProcesses) -> Array[String] {
+  let out : Array[String] = []
+  self.run_moved.with_lock(fn(all) {
+    for k in all { out.push(own_str(k)) }
+    all.clear()
+  })
+  out
 }
 
 fn sync_owner_read_procs(owner : TurnOwner) -> Unit {
