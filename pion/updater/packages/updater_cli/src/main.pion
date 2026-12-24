@@ -3277,9 +3277,7 @@ fn cmd_recover(args : Array[String]) -> Int {
         match confirm_health(wst, r, updater_sys::wall_unix()) {
           Ok(ns) => if save_state(state_dir, ns) {
             let _ = save_lkg(state_dir, ns.current_build)
-            if wst.backup_path.length() > 0 && updater_sys::exists(wst.backup_path) {
-              let _ = updater_sys::rm_rf(wst.backup_path)
-            }
+            forget_bundle(wst.backup_path)
           } else {
             wrc = 1
           }
@@ -3502,7 +3500,7 @@ fn cmd_recover(args : Array[String]) -> Int {
               Ok(ns) => {
                 if save_state(state_dir, ns) {
                   let _ = save_lkg(state_dir, ns.current_build)
-                  if backup_exists { let _ = updater_sys::rm_rf(st.backup_path) }
+                  forget_bundle(st.backup_path)
                   log_msg(state_dir, "recover: committed verified trial build=" + ns.current_build.to_string())
                 } else {
                   log_msg(state_dir, "recover: failed to persist committed trial; retaining backup")
