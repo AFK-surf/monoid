@@ -234,7 +234,8 @@ fn ChatListWork::beside(self : ChatListWork, filed : Int) -> Unit {
 
 /// How a personal Arc list read its filed chats, as it is told, the later the more it says of a refresh of several:
 /// `other` no such list; `none` none filed; `narrow` those that can be shown and those their columns leave open alone;
-/// all of them whole for a `filter`, before the folders' `index` is made, or since a `stub` came to be shown.
+/// all of them whole for a `filter`, before the folders' `index` is made or their
+/// columns are known to say what the records do, or since a `stub` came to be shown.
 let CHATS_PATHS : Array[String] = ["other", "none", "narrow", "filter", "index", "stub"]
 
 /// A list of the refresh read its filed chats by `path`.

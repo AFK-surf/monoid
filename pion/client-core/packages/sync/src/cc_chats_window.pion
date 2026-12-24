@@ -56,8 +56,8 @@ struct ChatsWindows {
   arc_made : views::PersonalArcMemo
   /// Every filed chat read whole: what a list that reads fewer is checked against. Only tests set it.
   mut filed_whole : Bool
-  /// The lists' bodies their runtimes were looked up in last, by reference (`arc_known`).
-  known : Array[(base_codec::Json, base_codec::Json, Array[String])]
+  /// The lists whose runtimes were looked up last, by reference (`list_known`).
+  known : Array[ListKnown]
   /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
   mut top_named : Option[ArcTopNamed]
 }

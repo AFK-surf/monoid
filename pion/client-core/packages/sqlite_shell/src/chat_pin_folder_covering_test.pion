@@ -107,7 +107,7 @@ fn cpf_format_raw_18(rows : Array[Array[base_codec::Json]]) -> String {
 fn cpf_assert_matches_full_scan(db : sql::Sql, stations : Array[String], label : String) -> Unit {
   let q_idx = store::sql_personal_folder_rows(db)
   cpf_must(q_idx.contains("INDEXED BY chat_pin_folder"), label + ": expected INDEXED BY chat_pin_folder")
-  let q_scan = q_idx.replace(" INDEXED BY chat_pin_folder", "").replace(" INDEXED BY chat_marks", "")
+  let q_scan = q_idx.replace(" INDEXED BY chat_pin_folder", "").replace(" INDEXED BY chat_marks", "").replace(" INDEXED BY chat_unmade", "")
   let p = [cpf_stations_param(stations)]
   let r_idx = cpf_ok(db.all(q_idx, params=p), label + " indexed")
   let r_scan = cpf_ok(db.all(q_scan, params=p), label + " full scan")

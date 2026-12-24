@@ -597,8 +597,7 @@ pub fn project_chats(
   tag_changes : Array[TagChange] = [],
   out_working : Array[String] = [],
   moves : base_codec::Json = base_codec::Json::Null,
-  prepare_body : Option[(base_codec::Json) -> (base_codec::Json, Array[String])] = None,
-  out_unknown_runtimes : Array[String] = [],
+  prepare_body : Option[(base_codec::Json) -> base_codec::Json] = None,
   fails_gone_by_station : Map[String, Array[String]] = Map::new(),
   paging : Option[GroupPaging] = None,
   folder_order : String = "",
@@ -675,7 +674,6 @@ pub fn project_chats(
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
         list.open_take(open_reader)
         emit_personal_loose(out_personal_loose, list.personal_loose)
-        for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
@@ -683,10 +681,9 @@ pub fn project_chats(
         list.clear_told()
         list.open_take(open_reader)
         emit_personal_loose(out_personal_loose, list.personal_loose)
-        for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
       }
-      (_, Some(_)) if outbox_empty => match list.body_again(db, station_addrs, marks, row_openers, prepare_body, out_unknown_runtimes) {
+      (_, Some(_)) if outbox_empty => match list.body_again(db, station_addrs, marks, row_openers, prepare_body) {
         Some(body) => { if changed_keys.is_none() { list.group_window = previous }; list.open_take(open_reader); emit_personal_loose(out_personal_loose, list.personal_loose); return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length())) }
         None => ()
       }
@@ -1461,7 +1458,7 @@ pub fn project_chats(
     view_fields.push(("more", base_codec::json_int(more)))
   }
   let raw = base_codec::json_obj(view_fields)
-  let (body, unknown) = match prepare_body { Some(prepare) => prepare(raw); None => (raw, []) }
+  let body = match prepare_body { Some(prepare) => prepare(raw); None => raw }
   list.group_window = next_groups
   list.has_moved_apart = sides.apart.length() > 0
   list.arc_threads = arc_apart.0.copy()
@@ -1484,8 +1481,6 @@ pub fn project_chats(
   list.asking = asking
   list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
-  list.unknown_runtimes = unknown
-  for runtime in unknown { out_unknown_runtimes.push(runtime) }
   list.expires = 0L
   for row in day_rows {
     let expiry = row.last_active + 86400000L

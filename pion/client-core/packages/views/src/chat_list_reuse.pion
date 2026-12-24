@@ -101,8 +101,7 @@ fn ListReads::body_again(
   stations : Array[String],
   marks : ViewerMarks,
   row_openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]],
-  prepare_body : Option[(base_codec::Json) -> (base_codec::Json, Array[String])],
-  out_unknown_runtimes : Array[String],
+  prepare_body : Option[(base_codec::Json) -> base_codec::Json],
 ) -> Option[base_codec::Json] {
   let made = match self.made { Some(m) => m; None => return None }
   if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) || !physical_equal(made.db, db) || made.losses != db.soon_rollback_count() {
@@ -118,12 +117,10 @@ fn ListReads::body_again(
       if !physical_equal(again[i], made.opener_out[i]) && !base_codec::json_eq(again[i], made.opener_out[i]) { return None }
     }
   }
-  let (body, unknown) = match prepare_body { Some(prepare) => prepare(made.raw); None => (made.raw, []) }
+  let body = match prepare_body { Some(prepare) => prepare(made.raw); None => made.raw }
   self.body = Some(body)
-  self.unknown_runtimes = unknown
   self.clear_told()
   self.adv_gen_from = -1L
-  for runtime in unknown { out_unknown_runtimes.push(runtime) }
   Some(body)
 }
 

@@ -44,7 +44,6 @@ struct ListReads {
   mut arc_sessions : Array[String]
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
-  mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut group_by_project : Bool
   mut personal_collapsed : Bool
@@ -109,7 +108,6 @@ fn ListReads::new() -> ListReads {
     moved: Map::new(),
     has_moved_apart: false,
     moves: base_codec::Json::Null,
-    unknown_runtimes: [],
     expires: 0L,
     group_by_project: false,
     personal_collapsed: false,

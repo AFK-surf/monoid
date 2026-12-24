@@ -13,15 +13,24 @@ import "store"
 let FILED_STUB : String = "~filed"
 
 /// What a personal Arc list's filed chats are chosen by: its folders' rows as read (`rows`, one array while they stand),
-/// the folders' record (`doc`) and the rows its window shows.
+/// the folders' record (`doc`), the rows its window shows, and which rows the list keeps at all (`mine`, `hidden`,
+/// `watching` as `store::ChatWindowQuery` says them).
 pub struct FiledAsk {
   rows : Array[store::ArcApartRow]
   doc : b::Json
   window : Int
+  keeps : store::ChatWindowQuery
 }
 
-pub fn FiledAsk::new(rows : Array[store::ArcApartRow], doc : b::Json, window : Int) -> FiledAsk {
-  FiledAsk::{ rows, doc, window }
+pub fn FiledAsk::new(rows : Array[store::ArcApartRow], doc : b::Json, window : Int, mine : Bool, hidden : Int, watching : Bool) -> FiledAsk {
+  let keeps = store::ChatWindowQuery::{ stations: [], mine, hidden, watching, apart_threads: [], apart_sessions: [], limit: 0 }
+  FiledAsk::{ rows, doc, window, keeps }
+}
+
+/// Whether `self` is asked of the very rows and record `other` was, for as many rows and of the same ones.
+fn FiledAsk::same(self : FiledAsk, other : FiledAsk) -> Bool {
+  physical_equal(self.rows, other.rows) && physical_equal(self.doc, other.doc) && self.window == other.window &&
+  self.keeps.mine == other.keeps.mine && self.keeps.hidden == other.keeps.hidden && self.keeps.watching == other.keeps.watching
 }
 
 /// Which rows of a `FiledAsk` are stubs: each by its `memo_key`, its place among the rows.
@@ -161,7 +170,7 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   let kept = self.filed
   let plain = marks.pins.length() == 0 && over.none()
   let paging = personal_arc_paging(pg)
-  if plain && kept.asked is Some(a) && kept.picked is Some(p) && physical_equal(a.rows, ask.rows) && physical_equal(a.doc, ask.doc) && a.window == ask.window && kept.paging == paging {
+  if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
     return sql::SqlResult::Ok(p)
   }
   let by_state = store::folder_sort_parse(pg.folder_sort) is Status(_)
@@ -174,8 +183,9 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
       Some(l) => l
       None => { let l = folder_is_live(folders, r.folder); live.set(r.folder, l); l }
     }
-    // (one of a folder gone is the time list's, made whole)
-    if !shown { continue }
+    // (one of a folder gone is the time list's, made whole; one the list leaves out, hidden or led, is read of its
+    // columns by the same test and takes no place among those shown)
+    if !shown || !store::arc_overlaid_keeps(r, ask.keeps) { continue }
     if r.whole || (by_state && r.run != 0) || filed_opens(r, pg) || (!plain && filed_changed(r, marks, over)) {
       continue
     }
@@ -232,8 +242,9 @@ struct FiledChoice {
 
 /// Take out the rows that can be among those shown. The list shows its first rows, folder by folder as `arc_groups`
 /// puts them, at most `window` and the share of the groups just opened (`personal_arc_made`'s `first_made`). A row put
-/// before one of these or left out of the list only makes it show fewer of them, and the order among them is the
-/// same whatever else is there. So the first that many of them, none of a folder folded, hold every one shown.
+/// before one of these only makes it show fewer of them, and the order among them is the same whatever else is there.
+/// One the list leaves out is not among them (`filed_pick`): counted, it would keep the place of one that is shown. So
+/// the first that many of them, none of a folder folded, hold every one shown.
 fn FiledChoice::page(self : FiledChoice, db : sql::Sql, named : store::DbKeyedCache[Array[String]], ask : FiledAsk, folders : b::Json, pg : GroupPaging) -> sql::SqlResult[Unit] {
   let order = b::json_get(ask.doc, "order").unwrap_or(b::json_obj([]))
   let manual = b::json_get(order, "byFolder").unwrap_or(b::json_obj([]))

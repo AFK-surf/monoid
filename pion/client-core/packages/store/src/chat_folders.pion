@@ -1,0 +1,106 @@
+// Whether every chat's `pin_folder` column says what its record does, and the task that puts right those that do not
+// (`chat.folders`, maintenance.json). Each write of this core sets the column with the record, and a record written
+// alone makes it again (`chat_made_set`). An app from before the column knows neither: opened on a database that has it
+// (an app put back to an older version), it makes that trigger again as it knew it and writes records whose column stays
+// as it was; and the rows such an app kept before the column was added were given none. So the column is taken at its
+// word only once the rows were looked through (`folder_columns_ready`), and looked through again after such an app.
+import "base_codec"
+import "sql"
+
+/// `meta`'s key of `chat.folders`: `"1"` once every row was looked at, else `r` and the `rowid` its last step reached.
+pub let CHAT_FOLDERS_KEY : String = "chat_folders"
+
+/// The task's name, and what an open notes of it on the handle (`Sql::verified_tables`).
+pub let CHAT_FOLDERS_TASK : String = "chat.folders"
+
+/// Whether the `pin_folder` column of every row of `db` can be taken for its record's: known as the database opens
+/// (`ensure_open_schema`) and as the task ends, asked of nothing here.
+pub fn folder_columns_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.get(CHAT_FOLDERS_TASK) == Some(true)
+}
+
+/// Whether `chat.folders` has rows left to look at.
+pub fn maint_chat_folders_pending(db : sql::Sql) -> Bool {
+  !db.is_read_only() && !folder_columns_ready(db)
+}
+
+/// Whether an open that makes trigger `chat_made_set` again finds rows to look through: it was there as an app from
+/// before `pin_folder` makes it, or not at all.
+fn folder_columns_left(was : Option[String]) -> Bool {
+  match was { Some(q) => !q.contains("pin_folder"); None => true }
+}
+
+/// What the open does of it, in its transaction: nothing to look through where `chat` is empty, all of it where an app
+/// from before the column was here (`left`). Answers whether the column can be taken at its word.
+fn folder_columns_open(db : sql::Sql, b : sql::Burst, left : Bool, empty : Bool) -> sql::SqlResult[Bool] {
+  if empty {
+    if !folder_columns_ready(db) {
+      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str("1")]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    return sql::SqlResult::Ok(true)
+  }
+  if !left { return sql::SqlResult::Ok(folder_columns_ready(db)) }
+  match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_FOLDERS_KEY)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(false)
+  }
+}
+
+/// One step of `chat.folders`: the next `n` rows by `rowid`, those whose column is not their record's put right (a
+/// record that is no JSON left as it is). Nothing of `chat` is written where all of them are. Beside it, whether any
+/// was not.
+pub fn maint_chat_folders(db : sql::Sql, b : Option[sql::Budget], n : Int) -> (MaintStepped, Bool) {
+  let limit = if n < 1 { 1 } else { n }
+  let mut wrong = 0
+  let w = maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let burst = sql::Burst::in_step(d)
+    wrong = 0
+    let from = match burst.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_FOLDERS_KEY)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+        let kept = sql::col_text(rows[0], 0)
+        if kept == "1" { return sql::SqlResult::Ok(false) }
+        base_codec::parse_int64_str(if kept.starts_with("r") { kept.slice(1, kept.length()) } else { "0" }).unwrap_or(0L)
+      }
+      sql::SqlResult::Ok(_) => 0L
+    }
+    let ids : Array[base_codec::Json] = []
+    let mut seen = 0
+    let mut last = from
+    let folder = chat_column_of("pin_folder", "c.json")
+    match burst.query_each(
+      "SELECT c.rowid, (CASE WHEN json_valid(c.json) THEN c.pin_folder IS NOT " + folder + " ELSE 0 END) FROM chat AS c WHERE c.rowid > ?1 ORDER BY c.rowid LIMIT ?2",
+      [sql::SqlParam::Int64(from), sql::SqlParam::Int(limit)],
+      fn(r : sql::SqlRow) -> Bool {
+        seen += 1
+        last = r.col_int64(0)
+        if r.col_int(1) != 0 { ids.push(base_codec::json_int64(last)) }
+        true
+      },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if ids.length() > 0 {
+      match burst.run(
+        "UPDATE chat SET pin_folder = " + chat_column_of("pin_folder", "chat.json") + " WHERE rowid IN (SELECT value FROM json_each(?))",
+        params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      wrong = ids.length()
+    }
+    let more = seen == limit
+    match burst.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_FOLDERS_KEY), base_codec::json_str(if more { "r" + last.to_string() } else { "1" })]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(more)
+    }
+  })
+  let step = maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+  if step is MaintStepped::More(false) { db.verified_tables.set(CHAT_FOLDERS_TASK, true) }
+  (step, step is MaintStepped::More(_) && wrong > 0)
+}
