@@ -617,12 +617,12 @@ fn beta_account_over(s : sfbase::Source) -> sfbase::Source {
 ///|
 test "关于's 下载测试版 on monoid's released build, for an account let into the test channel: under the version's rows, opening this platform's test version (mac, Windows x64 and ARM64, Android, the web's app.monoid.zone, iOS's TestFlight)" {
   let cases : Array[(Double, Int, Array[(String, String)], String, String)] = [
-    (1280.0, 0, [], "https://app.monoid.build/releases/latest/mac-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录。"),
-    (390.0, 2, [], "https://app.monoid.build/releases/latest/android-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录。"),
-    (1280.0, 3, [], "https://app.monoid.build/releases/latest/win-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录。"),
-    (1280.0, 3, [("STILLFAIL_UPDATE_FEED", "win-arm64")], "https://app.monoid.build/releases/latest/win-arm64-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录。"),
-    (1280.0, 4, [], "https://app.monoid.zone", "测试版是单独的应用，可与正式版并存，用同一账号登录。"),
-    (390.0, 1, [], "itms-beta://", "在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留。"),
+    (1280.0, 0, [], "https://app.monoid.build/releases/latest/mac-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 2, [], "https://app.monoid.build/releases/latest/android-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [], "https://app.monoid.build/releases/latest/win-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 3, [("STILLFAIL_UPDATE_FEED", "win-arm64")], "https://app.monoid.build/releases/latest/win-arm64-beta", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (1280.0, 4, [], "https://app.monoid.zone", "测试版是单独的应用，可与正式版并存，用同一账号登录"),
+    (390.0, 1, [], "itms-beta://", "在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留"),
   ]
   for case in cases {
     let (w, platform, extra, url, note) = case
@@ -633,6 +633,7 @@ test "关于's 下载测试版 on monoid's released build, for an account let in
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("下载测试版") is Some(_)) { panic("下载测试版 missing at " + at) }
     if !(t.find(note) is Some(_)) { panic("its note missing at " + at + ": " + note) }
+    if t.find(note + "。") is Some(_) { panic("its note ends with 。 at " + at + ", unlike the page's other notes") }
     t.tap_text("下载测试版")
     if !(t.opened().contains(url)) { panic("下载测试版 at " + at + " opened " + t.opened().join(",") + ", not " + url) }
   }
