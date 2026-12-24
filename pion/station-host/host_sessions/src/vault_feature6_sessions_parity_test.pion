@@ -71,7 +71,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
       ("code", base_codec::json_int(0)), ("out", base_codec::json_str(token)), ("raw", base_codec::json_str("dG9r")),
       ("err", base_codec::json_str("")), ("timedOut", base_codec::json_bool(false)), ("tooLong", base_codec::json_bool(false)),
     ])
-    let _ = a.done.send(base_codec::json_stringify(reply))
+    a.done.tell(Ok(host_mesh::PeerAnswer::of(reply, None)))
     Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
   }, fake_save), "remote save_secret_non_browser succeeds")
   debug_assert(card.request_id == "r_cap1", "returned mutation card")
@@ -100,7 +100,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     capture_elsewhere_on(away, stopped, "ws1", "s1", "st-orchard", "orchard", "printf ok", kind, fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       let id = field(req, "id")
       let a = match taken_from(away, id, "st-orchard", "ws1", true) { Some(v) => v; None => panic("expected away") }
-      let _ = a.done.send(base_codec::json_stringify(reply_json))
+      a.done.tell(Ok(host_mesh::PeerAnswer::of(reply_json, None)))
       Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
     })
   }

@@ -137,6 +137,7 @@ fn run_incoming_vault(
   job : IncomingGrant,
   stop : host_runtime::CancelToken,
   door : Option[host_vault::VaultDoor],
+  forwards~ : Option[PeerForwards] = None,
 ) -> Unit {
   let request = match base_codec::json_parse(job.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let id = field(request,"id")
@@ -144,26 +145,31 @@ fn run_incoming_vault(
   let held = sent.with_lock(fn(pending) { match pending.get(key) { Some(s) => s.until; None => Mutex::new(0L) } })
   match plane {
     Some(p) => {
-      let tell = fn(method : String, extra : Array[(String,base_codec::Json)]) -> Result[host_mesh::PeerAnswer,String] {
+      let said = fn(method : String, extra : Array[(String,base_codec::Json)]) -> base_codec::Json {
         extra.push(("method",base_codec::json_str(method)))
         extra.push(("workspace",base_codec::json_str(job.workspace)))
         extra.push(("id",base_codec::json_str(id)))
-        p.ask(Some(job.workspace),job.peer,base_codec::json_obj(extra),None)
+        base_codec::json_obj(extra)
+      }
+      let ended = fn(result : base_codec::Json) -> Unit {
+        let request = said("vault.done",[("result",result)])
+        let kept = KeptTold("vault: a command's end not told to its station")
+        match forwards {
+          Some(f) => f.ask(w,p,job.peer,job.workspace,request,kept)
+          None => kept.told(w,p.ask(Some(job.workspace),job.peer,request,None))
+        }
       }
       if field(request, "method") == "vault.capture" {
         let cap = execute_incoming_capture(w, request, job.work, held, stop, fn(r : base_codec::Json) -> Bool { job.authorize.allows(r) })
         // Atomically arbitrate under `sent` lock against `vault.revoke`:
         // either already revoked (skip `vault.done`) or committed & removed before releasing the lock.
         if claim_capture_delivery(sent, key, clock_now_ms(w) / 1000L) {
-          match tell("vault.done", [("result", cap.to_json())]) {
-            Err(e) => io_eprintln(w, "vault: a command's end not told to its station: " + e)
-            Ok(_) => ()
-          }
+          ended(cap.to_json())
         }
         return
       }
       let ran = execute_incoming_vault(w,request,job.work,held,stop,door,fn() -> Result[host_mesh::PeerAnswer,String] {
-        tell("vault.used",[])
+        p.ask(Some(job.workspace),job.peer,said("vault.used",[]),None)
       },fn(r : base_codec::Json) -> Bool { job.authorize.allows(r) })
       let result = match ran {
         Ok(r) => match r.to_json() {
@@ -172,10 +178,7 @@ fn run_incoming_vault(
         }
         Err(e) => host_vault::Ran::{code:None,signal:"",output:e,cut:false,timed_out:false}.to_json()
       }
-      match tell("vault.done",[("result",result)]) {
-        Err(e) => io_eprintln(w,"vault: a command's end not told to its station: " + e)
-        Ok(_) => ()
-      }
+      ended(result)
     }
     None => ()
   }

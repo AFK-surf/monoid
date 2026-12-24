@@ -71,14 +71,8 @@ struct PeerConnectForward {
 fn PeerConnectForward::run(self : PeerConnectForward, w : World, forwards : PeerForwards) -> Unit {
   if host_runtime::cancelled(self.stop) { self.done(false,"err"); return }
   let request = match base_codec::json_parse(self.request) { Ok(v) => v; Err(_) => base_codec::json_null() }
-  if self.target != station_mesh::HUB_PEER {
-    forwards.ask(w,self.plane,self.target,self.workspace,request,KeptConnect(self))
-    return
-  }
-  match forwards.keep(KeptConnect(self)) {
-    Some(to) => if !self.plane.connector_ask_to(self.workspace,"connect.call",request,to) { to.tell(Err("station mesh stopped")) }
-    None => self.done(false,"err")
-  }
+  if self.target == station_mesh::HUB_PEER { forwards.ask_hub(w,self.plane,self.workspace,request,KeptConnect(self)) }
+  else { forwards.ask(w,self.plane,self.target,self.workspace,request,KeptConnect(self)) }
 }
 
 fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String) -> Unit {

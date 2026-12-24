@@ -12,6 +12,23 @@ import "host_runtime"
 import "sql_db"
 import "station_sys"
 
+// `job` looked up with `ask` answering in place of its station.
+fn run_remote_meta_lookup_job_with(
+  job : RemoteMetaLookupJob,
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  now_ms : Int64 = host_shim::wall_ms(),
+) -> Unit {
+  let mut rpc_ok = false
+  let wrapped_ask = fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match ask(st, req) {
+      Ok(v) => { rpc_ok = true; Ok(v) }
+      Err(e) => Err(e)
+    }
+  }
+  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, wrapped_ask, expected_gen=Some(job.gen))
+  remote_meta_settle(job, got, rpc_ok, now_ms)
+}
+
 test "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("remote-username-resilience")
@@ -296,7 +313,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
     Ok(Some(Job::RemoteMetaLookup(j))) => j
     _ => panic("expected third queued RemoteMetaLookup job")
   }
-  run_remote_meta_lookup_job(job3)
+  run_remote_meta_lookup_job(w, job3, pool.forwards)
   match box.try_recv() {
     Ok(Some(_)) => ()
     _ => panic("expected wake on cancelled plane lookup")
