@@ -62,6 +62,17 @@ pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : Str
 }
 
 ///|
+/// Where this platform's test version (monoid.zone) is got, for 关于's 下载测试版: iOS's TestFlight (the same app,
+/// `itms-beta://`), else what the monoid hint gives on the test channel (the download of its own app beside this
+/// one's: mac, Windows' x64 or ARM64, Android; the web's app.monoid.zone; the site elsewhere).
+pub fn beta_download_target(platform : Int, update_feed : String) -> String {
+  if platform == 1 {
+    return "itms-beta://"
+  }
+  monoid_hint_target(platform, true, update_feed).2
+}
+
+///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
 /// STILLFAIL_APP_BETA=1 and INVAR_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {

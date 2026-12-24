@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -36,6 +36,15 @@ const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "stillfail-updates-")
 async function until(_what: string, f: () => boolean, signal: AbortSignal) {
   signal.throwIfAborted();
   while (!f()) await sleep(20, undefined, { signal });
+}
+/// Once `f` holds of the files in `dir`: asked again as the system tells of a change there, never by the wall.
+async function heard(dir: string, f: () => boolean, signal: AbortSignal) {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const watcher = watch(dir, { signal }, () => f() && resolve());
+  watcher.on("error", reject);
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  if (f()) resolve();
+  await promise.finally(() => watcher.close());
 }
 /// An executable script at `path` (a shell one by the launcher the stand-ins share: see accounts-fakes.ts).
 const script = (path: string, text: string) => {
@@ -299,12 +308,41 @@ describe("updates", { concurrency: true }, () => {
     assert.deepEqual([station(updates).state, station(updates).done], ["idle", "已更新到 0.1.1300，agent 未中断"], "not followed again from what was read");
   });
 
+  test("the installer of an update given up on, ending after the next one's, leaves that one's exit and log as they are", { skip: WINDOWS && "install.sh is macOS's and Linux's" }, async (t) => {
+    const dir = temp();
+    const runDir = join(dir, "run");
+    mkdirSync(runDir, { recursive: true });
+    const hold = join(dir, "hold");
+    execFileSync("mkfifo", [hold]);
+    const [first, next] = [join(dir, "first.sh"), join(dir, "next.sh")];
+    writeFileSync(first, `echo "of the first"\nread -r _ < "${hold}"\necho "of the first, late"\nexit 1\n`);
+    writeFileSync(next, `echo "of the next"\nexit 0\n`);
+    const begin = async (at: number, script: string) => {
+      writeFileSync(join(runDir, "update.started"), JSON.stringify({ at, from: "0.1.1299", run: String(at) }));
+      assert.ok(await machine.startInstaller(script, runDir, { PATH: "/usr/bin:/bin", STILLFAIL_UPDATE_RUN: String(at) }, join(dir, "app")));
+    };
+    const read = (f: string) => readFileSync(join(runDir, f), "utf8");
+    await begin(1, first);
+    await heard(runDir, () => existsSync(join(runDir, "update.log")) && read("update.log") !== "", t.signal);
+    await begin(2, next);
+    await heard(runDir, () => existsSync(join(runDir, "update.exit")), t.signal);
+    const [exit, words] = [read("update.exit"), read("update.log")];
+    assert.deepEqual([exit, words], ["0\n", "of the next\n"]);
+    // Let on now, by the test alone.
+    writeFileSync(hold, "\n");
+    await heard(runDir, () => !readdirSync(runDir).some((f) => f.includes("writing")) && (existsSync(join(runDir, "update.exit.1")) || read("update.exit") !== exit), t.signal);
+    assert.deepEqual([read("update.exit"), read("update.log")], [exit, words]);
+    assert.equal(read("update.exit.2"), "0\n");
+    assert.equal(read("update.exit.1"), "1\n");
+  });
+
   test("an update started too long ago is not followed", async (t) => {
     const dir = temp();
     const runDir = join(dir, "run");
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, "update.started"), JSON.stringify({ at: Date.now() - 21 * 60_000, from: "0.1.1299" }));
     writeFileSync(join(runDir, "update.step"), "drain\n");
+    utimesSync(join(runDir, "update.step"), 0, 0);
     const updates = installed(dir, "1300", null);
     t.after(() => updates.close());
     await updates.followStarted();
@@ -695,10 +733,10 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const [origin, server] = await cloudWithRelease("0.1.1310", "1310");
     t.after(() => server.close());
     // Started and ended at once: the next BUILD in place, its handover step and exit written as it starts.
-    const startInstaller = async (_script: string, runDir: string) => {
+    const startInstaller = async (_script: string, runDir: string, env: Record<string, string>) => {
       writeFileSync(join(dir, "app", "BUILD"), "1310\n");
       writeFileSync(join(runDir, "update.step"), "handoff\n");
-      writeFileSync(join(runDir, "update.exit"), "0\n");
+      for (const f of ["update.exit", `update.exit.${env.STILLFAIL_UPDATE_RUN}`]) writeFileSync(join(runDir, f), "0\n");
       return true;
     };
     const updates = installed(dir, "1300", null, { origin: () => origin, startInstaller }, "#!/bin/sh\n");

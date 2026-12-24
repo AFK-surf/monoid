@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,6 +76,7 @@ test("a failed automatic update gets one delayed retry, still waiting for vault 
   await time.adjust(60_000);
   await settle();
   rmSync(join(run, "update.exit"));
+  utimesSync(join(run, "update.log"), 0, 0);
   await updates.follow({ at: time.clock.currentTimeMillisUnsafe() - 20 * 60_000 - 1, from: "0.1.1300" });
   await settle();
   assert.equal(updates.get()[0]!.state, "failed");
@@ -131,4 +132,34 @@ test("a retry survives an unavailable release feed before the installer starts",
   await time.adjust(15 * 60_000);
   await settle();
   assert.equal(started, 1, "the installer is started at most once again");
+});
+
+test("a slow download is followed for as long as it goes on, and an update another took the place of ends unsaid", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "updates-slow-"));
+  const app = join(data, "app"), run = join(data, "run");
+  mkdirSync(app);
+  mkdirSync(run);
+  writeFileSync(join(app, "BUILD"), "1300\n");
+  const time = testClock();
+  const updates = new Updates({ app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", stationOnly: true, clock: time.clock });
+  t.after(async () => { await updates.close(); rmSync(data, { recursive: true, force: true }); });
+  const at = time.clock.currentTimeMillisUnsafe() + 1;
+  await time.adjust(3 * 3600_000);
+  const say = (f: string, text: string) => writeFileSync(join(run, f), text);
+  say("update.started", JSON.stringify({ at, from: "0.1.1299", run: String(at) }));
+  say("update.step", "download\n");
+  say("update.log", "\r### 12.4%");
+  // Another's exit: not this one's.
+  say("update.exit", "1\n");
+  const station = () => updates.get("zh")[0]!;
+  await updates.followStarted();
+  await settle();
+  assert.deepEqual([station().state, station().percent], ["updating", 12]);
+  updates.tried = "0.1.1310";
+  say("update.step", "superseded\n");
+  say(`update.exit.${at}`, "0\n");
+  await time.adjust(60_000);
+  await settle();
+  assert.deepEqual([station().state, station().done, updates.tried], ["idle", undefined, null]);
+  assert.ok(!existsSync(join(run, `update.exit.${at}`)));
 });

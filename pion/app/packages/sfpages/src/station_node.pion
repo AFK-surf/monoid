@@ -550,6 +550,9 @@ fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool)
       if o.context is Some(_) {
         out.push("context")
       }
+      if online && o.network is Some(_) {
+        out.push("network")
+      }
       if online && (match o.copies { Some(c) => c.offers.length() > 0; Option::None => false }) {
         out.push("copies")
       }
@@ -2104,6 +2107,23 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
         sf::select_node(c, fn() { match network() { Some(n) => n.congestion; Option::None => "" } }, fn() { collections::arr_map(["cubic", "bbr"], fn(algorithm) { (algorithm, sf::t("web-pages.stations.network." + algorithm)) }) }, fn(algorithm) {
           settings::act(core, sf::t("web-pages.stations.network.what"), "network.setCongestion", settings::obj([("station", settings::str(address)), ("congestion", settings::str(algorithm))]), done=sf::t("web-pages.stations.network.saved"))
         }, label=fn() { sf::t("web-pages.stations.network.algorithm") }, disabled=fn() { !can_edit() || busy() }, whole=true, row_end=true, loc="src/sfpages/station_node.pion@stillfail")
+      }, loc="src/sfpages/station_node.pion@stillfail")
+      o.show(fn() { match network() { Some(n) => n.dht is Some(_); Option::None => false } }, fn(d) {
+        let dht_busy = fn() { settings::is_doing(core, ["network.setDht"], [("station", address)]) }
+        let dht_env_off = fn() { match network() { Some(n) => n.dht_env_off.unwrap_or(false); Option::None => false } }
+        sf::switch_row_node(d, fn() { sf::t("web-pages.stations.network.dht") }, fn() { match network() { Some(n) => n.dht.unwrap_or(false); Option::None => false } }, fn(to) {
+          settings::act(core, sf::t("web-pages.stations.network.dhtWhat"), "network.setDht", settings::obj([("station", settings::str(address)), ("dht", if to { codec::Json::True } else { codec::Json::False })]), done=sf::t("web-pages.stations.network.dhtSaved"))
+        }, note=fn() {
+          if dht_env_off() {
+            sf::t("web-pages.stations.network.dhtNoteEnvOff")
+          } else if manager && !can_edit() {
+            sf::t("web-pages.stations.network.orgManaged")
+          } else if (match network() { Some(n) => n.dht_default is Some(false); Option::None => false }) {
+            sf::t("web-pages.stations.network.dhtNoteSingle")
+          } else {
+            sf::t("web-pages.stations.network.dhtNote")
+          }
+        }, disabled=fn() { !can_edit() || dht_env_off() || dht_busy() }, busy=dht_busy, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")

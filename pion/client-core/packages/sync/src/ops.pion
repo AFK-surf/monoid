@@ -848,6 +848,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "network.setCongestion" {
     return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["congestion"])), OpEffect::Overview)
   }
+  if op == "network.setDht" {
+    return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["dht"])), OpEffect::Overview)
+  }
   if op == "copies.compact" {
     return make_station_op(params, "POST", "/copies/compact", Some(base_codec::json_obj([])), OpEffect::None)
   }

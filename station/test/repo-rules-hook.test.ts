@@ -3,8 +3,8 @@
 // the shell too, once per session and per subagent, again when a file changed (not to the tool that changed it) and
 // after a compaction; nothing outside a repository.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -232,16 +232,8 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
     }).toString();
   // As agy runs it: `sh -c`, with the station's Node (no native program beside a checkout's hook).
   const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
-  // (its input a file: the shell answers without reading it, and a pipe still being written then is an EPIPE here)
-  const postInvocation = (conversationId: string) => {
-    writeFileSync(join(gate, "input.json"), payload(conversationId, { hookEventName: "PostInvocation" }));
-    const input = openSync(join(gate, "input.json"), "r");
-    try {
-      return JSON.parse(execFileSync("sh", ["-c", command], { stdio: [input, "pipe", "inherit"], env }).toString());
-    } finally {
-      closeSync(input);
-    }
-  };
+  const postInvocation = (conversationId: string) =>
+    JSON.parse(execFileSync("sh", ["-c", command], { input: payload(conversationId, { hookEventName: "PostInvocation" }), env }).toString());
 
   // Nothing queued anywhere: `{}` from the shell, the hook not started.
   assert.deepEqual(postInvocation("c-gate"), {});
@@ -262,6 +254,18 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
   writeFileSync(join(marks, "agy-c-other-main"), "");
   assert.deepEqual(postInvocation("c-gate"), {});
   rmSync(gate, { recursive: true, force: true });
+});
+
+test("Antigravity CLI's PostInvocation reads its input to the end with nothing queued", { skip: process.platform === "win32" && "cmd /c starts the hook every time" }, () => {
+  const none = mkdtempSync(join(tmpdir(), "repo-rules-none-"));
+  const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
+  // More than a pipe holds, with no newline at its end: a shell that leaves it unread always fails its writer (EPIPE).
+  const input = JSON.stringify({ conversationId: "c-none", hookEventName: "PostInvocation", lastUserInput: "x".repeat(200_000) });
+  const ran = spawnSync("sh", ["-c", command], { input, env: { ...process.env, TMPDIR: none, TEMP: none, TMP: none } });
+  assert.equal(ran.error, undefined);
+  assert.equal(ran.status, 0);
+  assert.equal(ran.stdout.toString(), "{}");
+  rmSync(none, { recursive: true, force: true });
 });
 
 test("the same rules in another worktree are told as one line naming the first; words a file is known to say not again", () => {

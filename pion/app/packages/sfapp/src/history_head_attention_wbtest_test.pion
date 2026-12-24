@@ -297,6 +297,7 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
 
 ///|
 test "wide: an account warning keeps room and expands when excess quota chips drop in the history header" {
+  new_run()
   for comma in [false, true] {
     let acc : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
       ("kind", codec::Json::String("account")),
