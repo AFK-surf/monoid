@@ -637,13 +637,6 @@ fn handle_ask_station_use_for_mcp(
         }
       }
       let for_child = del_opt.is_some()
-      // (rigs/module.ts `ask`: one that takes every chat needs no card, unless this chat has a request of its own there)
-      if dev_id.is_none() && rig_reqs.reqs.of(session, rid, None, target_station=want_station).length() == 0 {
-        match open_rig_answer(rig_reqs.outbox, workspace, rid, target.name, for_child) {
-          Some(words) => { let _ = reply.send(Ok(StationUseSaid::{ said: words, notice: None })); return }
-          None => ()
-        }
-      }
       rig_reqs.notice[0] = None
       let asked = rig_reqs.reqs.ask(session, target, workspace, reason.trim(), Some(to), dev_t, delegate=del_opt)
       let notice = rig_reqs.notice[0]

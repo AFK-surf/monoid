@@ -1,28 +1,22 @@
-// What a chat may do now on the workspace's task-only stations: for station_list (rigs/module.ts `setRigs`) and for
-// station_use of one that takes every chat (`ask`'s 免批准 answer, which posts no card).
+// What a chat may do now on the workspace's task-only stations (rigs/module.ts `setRigs`, `ask`): whether each takes every
+// chat (免批准), and the chat's own grant or request there.
 import "base_codec"
 import "station_rig"
 
-// Whether the rig last said it takes every chat (免批准); none where it said nothing yet.
-fn RigOutboxState::rig_said_open(self : RigOutboxState, ws : String, rig_id : String) -> Option[Bool] {
-  let heard = self.heard.get(rig_pair_key(ws, rig_id))?
-  let said = match base_codec::json_parse(heard.describe_json) { Ok(j) => j; Err(_) => return None }
-  let rig = match base_codec::json_get(said, "rig") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => said }
-  match rig {
-    Obj(fs) if fs.length() > 0 => Some(base_codec::json_get(rig, "open") is Some(Bool(true)))
-    _ => None
+/// Whether a rig says in its `rig.describe` answer (or `rig.hello`) that it takes every chat (免批准); none where it does
+/// not say.
+pub fn rig_describe_open(said : base_codec::Json) -> Option[Bool] {
+  match base_codec::json_get(said, "rig") {
+    Some(rig) => match base_codec::json_get(rig, "open") { Some(Bool(open)) => Some(open); _ => None }
+    None => None
   }
 }
 
-// What station_use answers with no card, for a rig open to every chat; none where a card is needed as ever.
-fn open_rig_answer(outbox : RigOutboxState, ws : String, rig_id : String, name : String, for_child : Bool) -> Option[String] {
-  guard outbox.rig_said_open(ws, rig_id) == Some(true) else { return None }
-  Some(if for_child {
-    "The station " + name + " takes every chat of this workspace with no grant (open access is on): your child chat can use it directly by its name."
-  } else {
-    // non-ui: tool text an agent reads (the app's setting name)
-    "The station " + name + " takes every chat of this workspace with no grant (免批准 is on): use it as any station, by its name, with station_task, station_file, peer_forward and secret_use's station."
-  })
+// What the rig said last; none where it said nothing yet, or did not answer when it was asked last.
+fn RigOutboxState::rig_said_open(self : RigOutboxState, ws : String, rig_id : String) -> Option[Bool] {
+  let heard = self.heard.get(rig_pair_key(ws, rig_id))?
+  guard heard.reached else { return None }
+  match base_codec::json_parse(heard.describe_json) { Ok(said) => rig_describe_open(said); Err(_) => None }
 }
 
 fn grant_words(reqs : Array[station_rig::RigRequest]) -> Option[String] {
@@ -39,20 +33,23 @@ fn grant_words(reqs : Array[station_rig::RigRequest]) -> Option[String] {
 }
 
 // `{<rig>: {open?, grant?}}`: `open` as the rig last said (left out until it said), `grant` the chat's own, in words.
-fn rig_access_json(reqs : station_rig::RigRequests, outbox : RigOutboxState, ws : String, session : String, rig_ids_csv : String) -> String {
+fn rig_access_json(reqs : station_rig::RigRequests, outbox : RigOutboxState, ws : String, session : String, rig_ids_csv : String, target_station : Option[String]) -> String {
   let out : Array[(String, base_codec::Json)] = []
   for rid in rig_ids_csv.split(",") {
     if rid == "" { continue }
     let fields : Array[(String, base_codec::Json)] = []
     match outbox.rig_said_open(ws, rid) { Some(open) => fields.push(("open", base_codec::json_bool(open))); None => () }
-    match grant_words(reqs.of(session, rid, None)) { Some(words) => fields.push(("grant", base_codec::json_str(words))); None => () }
+    let own : Array[station_rig::RigRequest] = []
+    for r in reqs.of(session, rid, None, target_station=target_station) { if r.ws == ws { own.push(r) } }
+    match grant_words(own) { Some(words) => fields.push(("grant", base_codec::json_str(words))); None => () }
     out.push((rid, base_codec::json_obj(fields)))
   }
   base_codec::json_stringify(base_codec::json_obj(out))
 }
 
-pub fn DevicesService::rig_access(self : DevicesService, workspace : String, session : String, rig_ids : Array[String]) -> Result[String, String] {
+/// `target_station`: the station of a child chat elsewhere, whose requests are kept here.
+pub fn DevicesService::rig_access(self : DevicesService, workspace : String, session : String, rig_ids : Array[String], target_station : Option[String] = None) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::RigAccess(workspace, session, rig_ids.join(","), reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::RigAccess(workspace, session, rig_ids.join(","), target_station, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
