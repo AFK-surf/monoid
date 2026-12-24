@@ -87,7 +87,15 @@ class MonoidLinkDeployTests(unittest.TestCase):
             self.assertNotIn('"account_id"', output)
             self.assertIn("env.USERS (UserDO)", output)
             self.assertIn("env.CLI_ASSETS", output)
+            self.assertIn("env.CONNECT_RATE_LIMITER", output)
+            self.assertIn("env.PAIR_RATE_LIMITER", output)
             self.assertIn("--dry-run: exiting now.", output)
+
+            rendered_header = "=== Rendered Wrangler config (dry-run, no account_id) ===\n"
+            wrangler_header = "\n=== Running pinned wrangler deploy --dry-run ==="
+            rendered_raw = output.split(rendered_header, 1)[1].split(wrangler_header, 1)[0]
+            rendered_cfg = json.loads(rendered_raw)
+            self.assertTrue(deploy.strict_equal(rendered_cfg.get("ratelimits"), deploy.EXPECTED_RATELIMITS))
 
     def test_dict_manifest_and_empty_assets_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,13 +156,136 @@ class MonoidLinkDeployTests(unittest.TestCase):
         bool_int_confusion["workers_dev"] = 0
         mutations.append(("bool/int confusion on workers_dev", bool_int_confusion))
 
+        missing_ratelimits = copy.deepcopy(base)
+        del missing_ratelimits["ratelimits"]
+        mutations.append(("missing ratelimits", missing_ratelimits))
+
+        extra_ratelimit = copy.deepcopy(base)
+        extra_ratelimit["ratelimits"].append(
+            {"name": "EXTRA_RATE_LIMITER", "namespace_id": "1003", "simple": {"limit": 10, "period": 60}}
+        )
+        mutations.append(("extra ratelimit binding", extra_ratelimit))
+
+        fewer_ratelimits = copy.deepcopy(base)
+        fewer_ratelimits["ratelimits"] = fewer_ratelimits["ratelimits"][:1]
+        mutations.append(("missing second ratelimit binding", fewer_ratelimits))
+
+        reordered_ratelimits = copy.deepcopy(base)
+        reordered_ratelimits["ratelimits"] = list(reversed(reordered_ratelimits["ratelimits"]))
+        mutations.append(("reordered ratelimits", reordered_ratelimits))
+
+        extra_ratelimit_key = copy.deepcopy(base)
+        extra_ratelimit_key["ratelimits"][0]["extra"] = "bad"
+        mutations.append(("extra key in ratelimit binding", extra_ratelimit_key))
+
+        missing_simple_key = copy.deepcopy(base)
+        del missing_simple_key["ratelimits"][0]["simple"]
+        mutations.append(("missing simple in ratelimit binding", missing_simple_key))
+
+        extra_simple_key = copy.deepcopy(base)
+        extra_simple_key["ratelimits"][0]["simple"]["burst"] = 10
+        mutations.append(("extra key in ratelimit simple", extra_simple_key))
+
+        tampered_ratelimit_name = copy.deepcopy(base)
+        tampered_ratelimit_name["ratelimits"][0]["name"] = "OTHER_RATE_LIMITER"
+        mutations.append(("tampered ratelimit name", tampered_ratelimit_name))
+
+        tampered_namespace_id = copy.deepcopy(base)
+        tampered_namespace_id["ratelimits"][0]["namespace_id"] = "9999"
+        mutations.append(("tampered ratelimit namespace_id", tampered_namespace_id))
+
+        int_namespace_id = copy.deepcopy(base)
+        int_namespace_id["ratelimits"][0]["namespace_id"] = 1001
+        mutations.append(("int ratelimit namespace_id", int_namespace_id))
+
+        tampered_limit = copy.deepcopy(base)
+        tampered_limit["ratelimits"][0]["simple"]["limit"] = 121
+        mutations.append(("tampered ratelimit limit", tampered_limit))
+
+        tampered_period = copy.deepcopy(base)
+        tampered_period["ratelimits"][1]["simple"]["period"] = 10
+        mutations.append(("tampered ratelimit period", tampered_period))
+
+        for field, bad_val in (
+            ("limit", True),
+            ("limit", False),
+            ("period", True),
+            ("period", False),
+            ("limit", 120.0),
+            ("period", 60.0),
+        ):
+            mutated = copy.deepcopy(base)
+            mutated["ratelimits"][0]["simple"][field] = bad_val
+            mutations.append((f"ratelimit simple.{field}={bad_val!r}", mutated))
+
         for label, mutated in mutations:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 bundle = make_bundle(root, with_cli_asset=False)
                 tpl = write_template(root, mutated)
-                with self.assertRaises(SystemExit):
-                    deploy.main(["--bundle-dir", str(bundle), "--config-template", str(tpl), "--dry-run"])
+                stderr = io.StringIO()
+                with mock.patch("sys.stderr", stderr):
+                    with self.assertRaises(SystemExit):
+                        deploy.main(["--bundle-dir", str(bundle), "--config-template", str(tpl), "--dry-run"])
+                if "ratelimit" in label:
+                    self.assertIn("ratelimits", stderr.getvalue())
+
+        # Also exercise rendered-config allowlist checks directly for ratelimits.
+        rendered_base = {
+            **base,
+            "main": "/tmp/staged/dist/index.js",
+            "assets": {**base["assets"], "directory": "/tmp/staged/assets"},
+        }
+        for label, mutated in (
+            ("rendered missing ratelimits", {k: v for k, v in rendered_base.items() if k != "ratelimits"}),
+            (
+                "rendered extra ratelimit",
+                {
+                    **rendered_base,
+                    "ratelimits": [
+                        *copy.deepcopy(rendered_base["ratelimits"]),
+                        {"name": "EXTRA", "namespace_id": "1003", "simple": {"limit": 1, "period": 60}},
+                    ],
+                },
+            ),
+            (
+                "rendered bool limit",
+                {
+                    **rendered_base,
+                    "ratelimits": [
+                        {
+                            **rendered_base["ratelimits"][0],
+                            "simple": {"limit": True, "period": 60},
+                        },
+                        copy.deepcopy(rendered_base["ratelimits"][1]),
+                    ],
+                },
+            ),
+            (
+                "rendered bool period",
+                {
+                    **rendered_base,
+                    "ratelimits": [
+                        copy.deepcopy(rendered_base["ratelimits"][0]),
+                        {
+                            **rendered_base["ratelimits"][1],
+                            "simple": {"limit": 20, "period": False},
+                        },
+                    ],
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                stderr = io.StringIO()
+                with mock.patch("sys.stderr", stderr):
+                    with self.assertRaises(SystemExit):
+                        deploy.assert_exact_rendered_config(
+                            mutated,
+                            expected_main="/tmp/staged/dist/index.js",
+                            expected_assets_dir="/tmp/staged/assets",
+                            account_id=None,
+                        )
+                self.assertIn("ratelimits", stderr.getvalue())
 
     def test_second_line_collision_scan_independently_rejects(self):
         existing_names, existing_hosts = deploy.scan_existing_monoid_cloud(deploy.CLOUD_DIR)

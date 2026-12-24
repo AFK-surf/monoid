@@ -59,6 +59,19 @@ EXPECTED_MIGRATIONS = [
     },
 ]
 
+EXPECTED_RATELIMITS = [
+    {
+        "name": "CONNECT_RATE_LIMITER",
+        "namespace_id": "1001",
+        "simple": {"limit": 120, "period": 60},
+    },
+    {
+        "name": "PAIR_RATE_LIMITER",
+        "namespace_id": "1002",
+        "simple": {"limit": 20, "period": 60},
+    },
+]
+
 EXPECTED_VARS = {
     "MONOID_CLOUD_ORIGIN": "https://app.monoid.build",
     "MONOID_JWKS_URL": "https://app.monoid.build/.well-known/stillfail-grant-keys",
@@ -90,6 +103,7 @@ TEMPLATE_BASE_CONFIG: dict[str, Any] = {
         "binding": "CLI_ASSETS",
         "run_worker_first": True,
     },
+    "ratelimits": EXPECTED_RATELIMITS,
     "vars": EXPECTED_VARS,
 }
 
