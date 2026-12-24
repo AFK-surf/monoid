@@ -4538,6 +4538,18 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "profiles" if fx_no_station(mode) =>
     Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
     "profiles" if mode == "settings-skydive-picker-many" => {
+      let ok_q = fn(ws : Array[codec::Json]) -> codec::Json {
+        obj([("state", str("ok")), ("windows", codec::Json::Array(ws)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("2 分钟前"))]))])
+      }
+      let quota_at = fn(i : Int) -> codec::Json {
+        match i % 5 {
+          0 => ok_q([fx_window("5 小时", "5H", 92, "4 小时后恢复", ""), fx_window("每周", "W", 78, "3 天后恢复", "")])
+          1 => ok_q([fx_window("5 小时", "5H", 24, "2 小时后恢复", ""), fx_window("每周", "W", 61, "4 天后恢复", "")])
+          2 => ok_q([fx_window("5 小时", "5H", 0, "2 小时后恢复", "", short="2h"), fx_window("每周", "W", 45, "5 天后恢复", "")])
+          3 => codec::Json::Null
+          _ => obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])
+        }
+      }
       let names = [
         "lin", "alex", "mira", "noah", "sana", "omar", "tessa",
         "dev", "hana", "ravi", "chloe", "yuto", "nadia", "ben",
@@ -4565,6 +4577,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str(email)),
             ("runtime", str("codex")),
             ("planText", str(plan)),
+            ("quota", quota_at(i)),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([
@@ -4603,6 +4616,15 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str("lin@example.com")),
             ("runtime", str("codex")),
             ("planText", str("Pro")),
+            ("quota", obj([
+              ("state", str("ok")),
+              ("windows", codec::Json::Array([
+                fx_window("5 小时", "5H", 92, "4 小时后恢复", ""),
+                fx_window("每周", "W", 78, "3 天后恢复", ""),
+              ])),
+              ("checkedAt", codec::Json::Number(0.0, Option::None)),
+              ("time", obj([("checkedAt", stamp_of("2 分钟前"))])),
+            ])),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([
@@ -4630,6 +4652,15 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str("alex@example.com")),
             ("runtime", str("codex")),
             ("planText", str("Plus")),
+            ("quota", obj([
+              ("state", str("ok")),
+              ("windows", codec::Json::Array([
+                fx_window("5 小时", "5H", 24, "2 小时后恢复", ""),
+                fx_window("每周", "W", 61, "4 天后恢复", ""),
+              ])),
+              ("checkedAt", codec::Json::Number(0.0, Option::None)),
+              ("time", obj([("checkedAt", stamp_of("2 分钟前"))])),
+            ])),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([

@@ -253,6 +253,8 @@ pub struct SkydiveProfileChoice {
   pub plan : String
   pub station_name : String
   pub role : String
+  pub quota : Option[codec::Json]
+  pub reauth_text : String
 }
 
 ///|
@@ -654,6 +656,8 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
       plan: plan,
       station_name: best_station_name,
       role: best_role,
+      quota: field(prof, "quota"),
+      reauth_text: text(prof, "reauthText"),
     }
     match key_index.get(item_key) {
       Some(idx) => {
