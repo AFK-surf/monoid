@@ -668,6 +668,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
       Err(e) => return fail(w, e)
     }
+    if let Err(e) = run_e2e_step(w, "terminal_hub_wait_ends_by_quiet_alone", test_terminal_hub_wait_ends_by_quiet_alone(w)) { return fail(w, e) }
     match test_terminal_hub_typist_behind_told_the_end(w, base) {
       Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
       Err(e) => return fail(w, e)
