@@ -7,6 +7,7 @@ import { usageRoutes } from "../src/api/routes/usage.ts";
 import { json, Refused, type Request, type Answer } from "../src/api/request.ts";
 import type { Tools } from "../src/api/admin.ts";
 import { Store } from "../src/store/store.ts";
+import { wall } from "../src/ops/fibers.ts";
 
 function req(
   query: [string, string][],
@@ -39,6 +40,11 @@ test("GET /usage/recap validates year, clamps tz, isolates viewer ETags, and 304
   fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ v: 1 }));
   const store = Store.open(path.join(dir, "station.db"));
   t.after(() => store.close());
+
+  // Fix station wall clock so this test never crosses fileSig's 50ms mtime window (h: -> m:)
+  // between the initial request and the immediate If-None-Match 304 revalidation.
+  const now = wall.now();
+  t.mock.method(wall, "now", () => now);
 
   let readCalls = 0;
   const seenArgs: Array<Record<string, unknown>> = [];

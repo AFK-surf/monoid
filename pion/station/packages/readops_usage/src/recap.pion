@@ -1,7 +1,8 @@
 // Personal full-year usage recap readop (`usageRecap`, GET /usage/recap?year=<Y>&tz=<min>).
 // Aggregates strictly the authenticated viewer's own usage across the full civil year in a single pass
 // over `readops_local::usage_groups` (which hits `usage_groups_cache`), resolving only the top 32
-// candidate thread IDs for `chats`.
+// candidate thread IDs for `chats`, and scanning person message timestamps across all matched threads
+// via `entries_people_by_n` for optional `earliestPromptMin` / `latestPromptMin`.
 
 import "base_codec"
 import "js_json"
@@ -530,6 +531,143 @@ fn recap_empty_response(
   base_codec::json_obj(fields)
 }
 
+fn recap_slack_ref_parts(r : String) -> Option[(String, String)] {
+  if !r.starts_with("slack:") {
+    return None
+  }
+  let rest = r.slice(6, r.length())
+  let colon = rest.index_of(":")
+  if colon <= 0 || colon >= rest.length() - 1 {
+    return None
+  }
+  let user = jscase::trim(rest.slice(colon + 1, rest.length()))
+  if user == "" {
+    return None
+  }
+  Some((rest.slice(0, colon), user))
+}
+
+fn resolve_recap_prompt_times(
+  db : sql_db::Db,
+  matched_threads : Array[base_codec::Json],
+  matched_im_users : Map[String, Bool],
+  from : Int64,
+  to : Int64,
+  tz : Int64,
+  matches_viewer_ref : (String) -> Result[Bool, readops_core::ReadError],
+) -> Result[(Option[Int], Option[Int]), readops_core::ReadError] {
+  if matched_threads.length() == 0 {
+    return Ok((None, None))
+  }
+  let has_entries = match readops_local::table_installed(db, "entries") {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  if !has_entries {
+    return Ok((None, None))
+  }
+  let (has_letter, has_from_bot) = match db.has_columns([("entries", "letter"), ("entries", "from_bot")]) {
+    Ok(got) => (got[0], got[1])
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let has_people_idx = match db.has_schema("index", "entries_people_by_n") {
+    Ok(b) => b
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+
+  let tz_ms = tz * 60000L
+  let tz_ms_json = readops_local::i64_json(tz_ms)
+  let from_json = readops_local::i64_json(from)
+  let to_json = readops_local::i64_json(to)
+  let idx_clause = if has_people_idx { " INDEXED BY entries_people_by_n" } else { "" }
+  let letter_clause = if has_letter { " AND (e.letter IS NULL OR e.letter = '')" } else { "" }
+  let bot_clause = if has_from_bot { " AND COALESCE(e.from_bot, 0) = 0" } else { "" }
+
+  let mut earliest_shifted = -1
+  let mut latest_shifted = -1
+  let chunk_size = 500
+  let mut off = 0
+  while off < matched_threads.length() {
+    let end = if off + chunk_size < matched_threads.length() { off + chunk_size } else { matched_threads.length() }
+    let chunk_len = end - off
+    let params : Array[base_codec::Json] = [tz_ms_json, tz_ms_json]
+    for j in off..<end {
+      params.push(matched_threads[j])
+    }
+    params.push(from_json)
+    params.push(to_json)
+    // Shift local minutes so 05:00 -> 0 (earliest) and next-day 04:59 -> 1439 (latest).
+    // `year >= 2000` and `tz >= -1440` guarantee `e.at + tz_ms > 0`, so `+ 1140` is exact.
+    let sql = "SELECT e.thread AS thread, e.author AS author, t.surface AS surface, MIN(((((e.at + ?) / 60000) % 1440) + 1140) % 1440) AS min_shifted, MAX(((((e.at + ?) / 60000) % 1440) + 1140) % 1440) AS max_shifted FROM threads t JOIN entries e" +
+    idx_clause +
+    " ON e.thread = t.id WHERE t.id IN (" +
+    sql_in_placeholders(chunk_len) +
+    ") AND e.kind = 'message' AND e.author_kind = 'person' AND e.at >= ? AND e.at < ? AND e.author IS NOT NULL AND e.author != '' AND e.author != 'system:auto'" +
+    letter_clause +
+    bot_clause +
+    " GROUP BY e.thread, e.author, t.surface"
+    let rows = match db.all(sql, params) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for j in 0..<rows.length() {
+      let r = rows[j]
+      let author = match readops_core::field(r, "author") {
+        base_codec::Json::Str(s) => jscase::trim(s)
+        _ => ""
+      }
+      if author == "" || author == "system:auto" {
+        continue
+      }
+      if author.starts_with("plugin:") || author.starts_with("channel:") || author.starts_with("system:") {
+        continue
+      }
+      let surface = match readops_core::field(r, "surface") {
+        base_codec::Json::Str(s) => s
+        _ => ""
+      }
+      let thread_key = readops_core::js_text(readops_core::field(r, "thread"))
+      // Native chat and already-complete identities (email / `slack:<connect>:<user>`) check `matches_viewer_ref`.
+      // Bare platform user IDs on external IM surfaces only match if `(thread, user)` was already verified via
+      // a viewer-matched `slack:<connect>:<user>` usage reference on the same thread.
+      let is_complete_id = author.contains("@") || author.starts_with("slack:")
+      let matched = if is_complete_id || surface == "" || surface == "chat" {
+        match matches_viewer_ref(author) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+      } else {
+        thread_key != "" && matched_im_users.contains(thread_key + "\u{0}" + author)
+      }
+      if !matched {
+        continue
+      }
+      match readops_core::field(r, "min_shifted") {
+        base_codec::Json::Num(d, _) if js_json::is_safe_integer(d) => {
+          let v = d.to_int()
+          if v >= 0 && v < 1440 && (earliest_shifted < 0 || v < earliest_shifted) {
+            earliest_shifted = v
+          }
+        }
+        _ => ()
+      }
+      match readops_core::field(r, "max_shifted") {
+        base_codec::Json::Num(d, _) if js_json::is_safe_integer(d) => {
+          let v = d.to_int()
+          if v >= 0 && v < 1440 && (latest_shifted < 0 || v > latest_shifted) {
+            latest_shifted = v
+          }
+        }
+        _ => ()
+      }
+    }
+    off = end
+  }
+  let earliest_min = if earliest_shifted >= 0 { Some((earliest_shifted + 300) % 1440) } else { None }
+  let latest_min = if latest_shifted >= 0 { Some((latest_shifted + 300) % 1440) } else { None }
+  Ok((earliest_min, latest_min))
+}
+
 pub fn usage_recap_json(
   db : sql_db::Db,
   state : readops_core::ReaderState,
@@ -705,6 +843,9 @@ pub fn usage_recap_json(
   let model_keys : Array[String] = []
   let chats_map : Map[String, RecapChatAgg] = Map::new()
   let chat_keys : Array[String] = []
+  let matched_thread_ids : Array[base_codec::Json] = []
+  let seen_matched_tid : Map[String, Bool] = Map::new()
+  let matched_im_users : Map[String, Bool] = Map::new()
 
   for i in 0..<visible.length() {
     let g = visible[i]
@@ -724,6 +865,20 @@ pub fn usage_recap_json(
     }
     if !matched {
       continue
+    }
+    match g.thread {
+      base_codec::Json::Num(d, _) if js_json::is_safe_integer(d) && d > 0.0 => {
+        let tk = d.to_int64().to_string()
+        if !seen_matched_tid.contains(tk) {
+          seen_matched_tid.set(tk, true)
+          matched_thread_ids.push(g.thread)
+        }
+        match recap_slack_ref_parts(eff_ref) {
+          Some((_, user)) => matched_im_users.set(tk + "\u{0}" + user, true)
+          None => ()
+        }
+      }
+      _ => ()
     }
     let cost_val = readops_local::cost_cached(state, price_cache, g)
     let (cost_nano, is_priced) = match cost_val {
@@ -973,6 +1128,19 @@ pub fn usage_recap_json(
     }
   }
 
+  let (earliest_prompt_min, latest_prompt_min) = match resolve_recap_prompt_times(
+    db,
+    matched_thread_ids,
+    matched_im_users,
+    from,
+    to,
+    tz,
+    matches_viewer_ref,
+  ) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("year", base_codec::json_int(year)),
     ("from", readops_local::i64_json(from)),
@@ -985,6 +1153,14 @@ pub fn usage_recap_json(
     _ => fields.push(("detailSince", detail))
   }
   fields.push(("reading", base_codec::json_bool(reading)))
+  match earliest_prompt_min {
+    Some(em) => fields.push(("earliestPromptMin", base_codec::json_int(em)))
+    None => ()
+  }
+  match latest_prompt_min {
+    Some(lm) => fields.push(("latestPromptMin", base_codec::json_int(lm)))
+    None => ()
+  }
   fields.push(
     (
       "total",

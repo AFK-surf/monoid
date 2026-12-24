@@ -249,6 +249,9 @@ pub fn recap_poster_canvas_node(
   let (_, win_h) = parent.window()
   let narrow = !export_mode && eff_w > 0.0 && eff_w < 340.0
   let compact_v = !export_mode && (narrow || (win_h > 0.0 && win_h < 620.0))
+  let show_earliest = s.earliest_prompt != ""
+  let show_latest = s.latest_prompt != ""
+  let tight_pt = compact_v && (show_earliest || show_latest) && win_h > 0.0 && win_h < 620.0
 
   parent.box(fn(canvas) {
     if export_mode {
@@ -276,7 +279,7 @@ pub fn recap_poster_canvas_node(
     canvas.box(fn(shell) {
       shell
       .width(.Is(Some(480.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
-      .padding(.Is((0.0, if compact_v { 4.0 } else { 8.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .padding(.Is((0.0, if tight_pt { 2.0 } else if compact_v { 4.0 } else { 8.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
       |> ignore
       if !export_mode {
         shell
@@ -290,7 +293,7 @@ pub fn recap_poster_canvas_node(
       let card_pad = if compact_v { 8.0 } else { 12.0 }
       let card_radius = if compact_v { 18.0 } else { 24.0 }
       let inner_r = if compact_v { 10.0 } else { 12.0 }
-      let card_gap = if compact_v { 6.0 } else { 12.0 }
+      let card_gap = if tight_pt { 3.5 } else if compact_v { 6.0 } else { 12.0 }
       let win_in_sub = s.has_usage && compact_v
       shell.box(fn(card) {
         card
@@ -697,9 +700,87 @@ pub fn recap_poster_canvas_node(
             |> ignore
           }
 
+          // 3b. Compact paired prompt-time strip (Earliest / Latest HH:MM, omitted when absent)
+          if show_earliest || show_latest {
+            let pt_pad_x = if compact_v { 6.0 } else { 12.0 }
+            let pt_pad_y = if tight_pt { 3.0 } else if compact_v { 4.0 } else { 8.0 }
+            let pt_sz = if compact_v { 8.5 } else { 11.5 }
+            let pt_ln = if compact_v { 11.5 } else { 15.0 }
+            let pt_gap = if compact_v { 6.0 } else { 12.0 }
+            card.box(fn(pt_well) {
+              pt_well
+              .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .ground(.Is(poster_well_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .border(poster_well_border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail")
+              .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .padding(.Is((pt_pad_x, pt_pad_y, pt_pad_x, pt_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(pt_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              if frost {
+                snow_frost_card(pt_well, "prompt_times", radius=inner_r, lane=ws_lane_recap)
+              }
+              let add_prompt_slot = fn(label_key : String, time_val : String) {
+                pt_well.box(fn(slot) {
+                  slot
+                  .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  slot.box(fn(lbl) {
+                    lbl
+                    .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .words(
+                      .By(fn() { sf::t(label_key) }),
+                      ink=poster_muted_ink,
+                      look=view::WordsLook::{ ..view::words_plain, size: pt_sz, weight: 600, line: pt_ln, wrap: false },
+                      loc="src/sfnoel/recap_poster.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  slot.box(fn(tv) {
+                    tv
+                    .words(
+                      .Is(time_val),
+                      ink=poster_title_ink,
+                      look=view::WordsLook::{ ..view::words_plain, size: pt_sz, weight: 700, line: pt_ln, wrap: false },
+                      loc="src/sfnoel/recap_poster.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+              if show_earliest {
+                add_prompt_slot("web-main.recap.earliestPrompt", s.earliest_prompt)
+              }
+              if show_earliest && show_latest {
+                pt_well.box(fn(div) {
+                  div
+                  .width(.Is(Some(1.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .height(.Is(Some(if compact_v { 10.0 } else { 14.0 })), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .ground(.Is(poster_hairline), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+              if show_latest {
+                add_prompt_slot("web-main.recap.latestPrompt", s.latest_prompt)
+              }
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }
+
           // 4. Recessed Data Well 1: Model Distribution Stacked Bar + Top-3 Breakdown with Cost
           let well_pad_x = if compact_v { 8.0 } else { 12.0 }
-          let well_pad_y = if compact_v { 4.0 } else { 12.0 }
+          let well_pad_y = if tight_pt { 3.0 } else if compact_v { 4.0 } else { 12.0 }
+          let well_gap = if tight_pt { 2.0 } else if compact_v { 4.0 } else { 8.0 }
+          let well_item_gap = if tight_pt { 1.0 } else if compact_v { 2.0 } else { 6.0 }
           let well_row_sz = if compact_v { 10.5 } else { 12.0 }
           let well_row_ln = if compact_v { 13.5 } else { 16.0 }
           if !s.models.is_empty() {
@@ -710,7 +791,7 @@ pub fn recap_poster_canvas_node(
               .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
               .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
               .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
-              .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(well_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
               |> ignore
               if frost {
                 snow_frost_card(well1, "well1", radius=inner_r, lane=ws_lane_recap)
@@ -775,7 +856,7 @@ pub fn recap_poster_canvas_node(
               // Top-3 model rows with percentage + cost breakdown
               well1.box(fn(rows) {
                 rows
-                .gap(.Is(if compact_v { 2.0 } else { 6.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .gap(.Is(well_item_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
                 |> ignore
                 let mut idx = 0
                 for m in s.models {
@@ -873,7 +954,7 @@ pub fn recap_poster_canvas_node(
               .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
               .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
               .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
-              .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(well_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
               |> ignore
               if frost {
                 snow_frost_card(well2, "well2", radius=inner_r, lane=ws_lane_recap)
@@ -884,7 +965,7 @@ pub fn recap_poster_canvas_node(
               if !s.top_chats.is_empty() {
                 well2.box(fn(chats_sec) {
                   chats_sec
-                  .gap(.Is(if compact_v { 2.0 } else { 6.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .gap(.Is(well_item_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
                   |> ignore
                   chats_sec.box(fn(ch) {
                     ch

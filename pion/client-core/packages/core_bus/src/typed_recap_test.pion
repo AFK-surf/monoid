@@ -69,4 +69,25 @@ test "typed usage recap extracts arrays and compares head and NaN safely" {
   if typed_usage_recap_same(a, changed) {
     panic("head change must differ")
   }
+  let with_prompts = typed_usage_recap_from_base(base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(false)),
+    ("costText", base_codec::json_str("$14,820")),
+    ("earliestPrompt", base_codec::json_str("05:12")),
+    ("latestPrompt", base_codec::json_str("03:45")),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([])),
+    ("topChats", base_codec::json_arr([])),
+  ]))
+  let prompts_head_expected = from_base(base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(false)),
+    ("costText", base_codec::json_str("$14,820")),
+    ("earliestPrompt", base_codec::json_str("05:12")),
+    ("latestPrompt", base_codec::json_str("03:45")),
+  ]))
+  if !bus_json_equal(with_prompts.head, prompts_head_expected) {
+    panic("recap head must keep optional earliestPrompt and latestPrompt")
+  }
 }
