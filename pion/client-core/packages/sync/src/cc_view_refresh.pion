@@ -45,6 +45,8 @@ struct ViewRoundSpent {
   mut shape : Int64
   mut send : Int64
   mut pick_make : Int64
+  mut archive_limit : Int
+  mut archive_rows : Int
 }
 
 fn ViewRoundSpent::new(now : () -> Int64) -> ViewRoundSpent {
@@ -53,7 +55,7 @@ fn ViewRoundSpent::new(now : () -> Int64) -> ViewRoundSpent {
     elapsed: 0L,
     shape: 0L,
     send: 0L,
-    pick_make: 0L,
+    pick_make: 0L, archive_limit: 0, archive_rows: 0,
   }
 }
 
@@ -74,7 +76,27 @@ struct ViewFlushSample {
   counts : Array[(String, base_codec::Json)]
 }
 
+struct ArchiveActivity {
+  mut reconnect : Int
+  mut writes : Int
+  mut bad : Int
+  mut confirm : Int
+  mut pages : Int
+  mut limit : Int
+  mut rows : Int
+}
+
+fn ArchiveActivity::new() -> ArchiveActivity {
+  ArchiveActivity::{ reconnect: 0, writes: 0, bad: 0, confirm: 0, pages: 0, limit: 0, rows: 0 }
+}
+
+fn ArchiveActivity::shown(self : ArchiveActivity, limit : Int, total : Int) -> Unit {
+  self.limit = limit
+  self.rows = if total >= 10000 { 10000 } else if total >= 1000 { 1000 } else if total >= 100 { 100 } else { 0 }
+}
+
 struct ViewFlushReports {
+  mut archive : ArchiveActivity
   mut sent_at : Option[Int64]
   mut rounds : Int
   mut elapsed : Int64
@@ -118,11 +140,17 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
   for count in worst.counts {
     attrs.push(("stillfail." + count.0, count.1))
   }
+  if worst.slowest == "archive" {
+    let a = summary.archive
+    attrs.push(("stillfail.archive.reconnect", base_codec::json_int(a.reconnect)))
+    attrs.push(("stillfail.archive.writes", base_codec::json_int(a.writes)))
+    attrs.push(("stillfail.archive.bad_response", base_codec::json_int(a.bad)))
+    attrs.push(("stillfail.archive.confirm", base_codec::json_int(a.confirm)))
+    attrs.push(("stillfail.archive.pages", base_codec::json_int(a.pages)))
+  }
   self.client_span("core.flush", attrs)
   summary.sent_at = Some(now)
-  summary.rounds = 0
-  summary.elapsed = 0L
-  summary.worst = None
+  summary.reset()
 }
 
 /// The parts a chat's page is made again by (`report_chat_update`), in this order.
@@ -343,11 +371,19 @@ fn ViewRefresh::new() -> ViewRefresh {
     spent: ViewRoundSpent::new(fn() -> Int64 { 0L }),
     idle_profiles: Map::new(),
     idle_profile_rows: Map::new(),
-    reports: ViewFlushReports::{ sent_at: None, rounds: 0, elapsed: 0L, worst: None },
+    reports: ViewFlushReports::{ archive: ArchiveActivity::new(), sent_at: None, rounds: 0, elapsed: 0L, worst: None },
   }
 }
 
+fn ViewFlushReports::reset(self : ViewFlushReports) -> Unit {
+  self.archive = ArchiveActivity::new()
+  self.worst = None
+  self.rounds = 0
+  self.elapsed = 0L
+}
+
 fn ViewRefresh::clear(self : ViewRefresh) -> Unit {
+  self.reports.reset()
   for ws in self.idle_profiles.keys() {
     self.cancel_profiles_eviction(ws)
   }
@@ -581,10 +617,13 @@ fn ClientCore::view_round_step(self : ClientCore, round : Int, done : (effect::E
 fn ClientCore::view_round_told(self : ClientCore) -> Unit {
   let spent = self.view_refresh.spent
   let timing = spent.timing
+  let counts = if timing.slowest == "archive" {
+    [("archive.limit", base_codec::json_int(spent.archive_limit)), ("archive.rows_bucket", base_codec::json_int(spent.archive_rows))]
+  } else { [] }
   self.report_view_flush(ViewFlushSample::{
     elapsed: spent.elapsed, compute: timing.compute, diff: timing.diff, topics: timing.topics,
     slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape: spent.shape, send: spent.send, chats_rows: 0L,
-    pick_make: spent.pick_make, parts: [], counts: [],
+    pick_make: spent.pick_make, parts: [], counts,
   })
 }
 
@@ -593,9 +632,14 @@ fn ClientCore::view_round_told(self : ClientCore) -> Unit {
 fn ClientCore::view_make_key(self : ClientCore, key : String, gens : (Int64, Int64), spent : ViewRoundSpent) -> Unit {
   let start = self.rt.now()
   let before_pick_make = self.spent_part_ms("pick.make")
+  let prior = spent.timing.slowest_ms
   let made = self.router.refresh_lazy_key(key, fn(t : protocol::Topic) -> Bool {
     (self.auth.auth_gen_of(t).to_int64(), self.auth.vault_gen_of(t).to_int64()) == gens
   }, timing=Some(spent.timing))
+  if spent.timing.slowest == "archive" && spent.timing.slowest_ms > prior {
+    spent.archive_limit = self.view_refresh.reports.archive.limit
+    spent.archive_rows = self.view_refresh.reports.archive.rows
+  }
   for entry in made {
     let (topic, event) = entry
     // (shaped and sent in one: a frame handed on as a value is never written, `emit_sub_out`)

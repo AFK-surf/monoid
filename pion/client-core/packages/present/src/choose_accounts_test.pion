@@ -177,4 +177,16 @@ test "NewChatView, ModelOption and NewChatPickModel omit accounts while keeping 
   rb_must(!has_field(ncpm, "accounts"), "NewChatPickModel must not have accounts")
   rb_must(has_field(ncv, "model") && has_field(ncv, "pick"), "NewChatView keeps model and pick")
   rb_must(has_field(ncp, "valueOption"), "NewChatPick keeps valueOption")
+  rb_must(has_field(mo, "profiles"), "ModelOption exposes profiles for By-Model search")
+}
+
+test "pick_option_view emits deduplicated profile names from accounts and borrow metadata" {
+  let raw = rbj("{\"model\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"ids\":[\"claude-opus-5-5\"],\"runtimes\":[\"claude\",\"codex\"],\"accounts\":{\"claude\":[{\"id\":\"p1\",\"name\":\"Work Max\"},{\"id\":\"p2\",\"name\":\"Shared Relay\"}],\"codex\":[{\"id\":\"p2\",\"name\":\"Shared Relay\"},{\"id\":\"p3\",\"name\":\"Codex Key\"}]}}")
+  let view = pick_option_view(raw, extra=Some((base_codec::Json::Null, None, None, false)))
+  rb_must(ch_strings(cj_arr(view, "profiles")) == ["Work Max", "Shared Relay", "Codex Key"], "deduplicated profile names across runtimes")
+  let borrowed = rbj("{\"model\":\"gpt-6-sol\",\"name\":\"GPT-6 Sol\",\"ids\":[\"gpt-6-sol\"],\"runtimes\":[\"codex\"],\"accounts\":{\"codex\":[]},\"borrow\":{\"profileName\":\"Remote Pool\"}}")
+  let bview = pick_option_view(borrowed, extra=Some((base_codec::Json::Null, None, None, false)))
+  rb_must(ch_strings(cj_arr(bview, "profiles")) == ["Remote Pool"], "borrowable option includes borrow.profileName")
+  let val_only = pick_option_view(raw)
+  rb_must(cj_get(val_only, "profiles").is_none(), "valueOption without extra omits profiles")
 }

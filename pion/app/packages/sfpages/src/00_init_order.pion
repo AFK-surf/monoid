@@ -9945,6 +9945,8 @@ let settings_words_usage : String = "费用 开销 花费 账单 统计 Token �
 let settings_words_appearance : String = "深色 浅色 暗色 亮色 夜间 界面 样式 动效 玻璃 appearance dark light mode look ui style"
 
 // origin: settings_list.mbt:857:1:45:45
+let settings_words_permissions : String = "系统权限 通知权限 授权 允许 录屏 屏幕录制 辅助功能 麦克风 文件夹 permission screen recording accessibility microphone privacy" // non-ui: search words
+
 let settings_words_notifications : String = "消息提醒 推送 横幅 角标 声音 勿扰 notification push banner badge sound alert"
 
 // origin: settings_list.mbt:860:1:36:36
@@ -17253,11 +17255,6 @@ let sw_failed : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Dan
 // origin: station_cards.mbt:219:1:38:38
 let sw_failed_line : ui::TextStyle = sw_failed.then(ui::text_style(wrap=true, w=ui::Len::Full))
 
-// origin: station_cards.mbt:224:1:27:27
-fn sw_foot() -> ui::Style {
-  css_kept("row w=Full px=S3 pt=S2 gap=S3 align=ACenter")
-}
-
 // origin: station_cards.mbt:228:1:37:37
 let sw_foot_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
@@ -17474,7 +17471,7 @@ let init_station_node : Unit = {
         let r = role_of(core, here)
         r == "owner" || r == "admin"
       }
-      station_part_asks(core, here, address, Some(s), manager, part)
+      station_part_asks(core, here, address, sfbase::station_view_of(Some(s)), manager, part)
     })
   }
 }

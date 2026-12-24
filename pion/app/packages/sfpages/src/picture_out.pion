@@ -21,7 +21,7 @@ pub fn picture_out_now(png : Option[Bytes], copy_said? : Bool, copy? : Bool) -> 
       false
     }
     Some(png) if album => {
-      sfbase::keep_bytes_now("still.fail.png", "image/png", png, way=.Photos)
+      sfbase::keep_bytes_now(sf::product() + ".png", "image/png", png, way=.Photos)
       true
     }
     Some(png) => {

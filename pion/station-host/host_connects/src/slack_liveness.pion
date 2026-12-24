@@ -245,14 +245,14 @@ fn SlackUpgradeTracker::spawn_for_config(
     Some(k) => k
     None => return false
   }
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("slack_upgrade", fn() -> Unit {
     let res = if host_runtime::cancelled(stop) {
       Err("cancelled")
     } else {
       invoke_slack_status_upgrade_hook(w, data, connect_id, stop)
     }
     self.finish(connect_id, key, res)
-  })
+  }) })
   true
 }
 

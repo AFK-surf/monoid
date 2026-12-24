@@ -170,6 +170,7 @@ test "real SQLite: history entries coalesce via in_soon_tx, invalidate on rollba
   // - Optimized (SAVEPOINT merged Burst + coalesced history batch): 21 COMMITs (-65%).
   let base_start = sh.ran.length()
   for i in 1..=20 {
+    heard_elapsed(core, 60000)
     heard_event(core.events, i, "workload")
     let _ = core.db.flush_soon()
     let b = sql::Burst::new(core.db)
@@ -190,6 +191,7 @@ test "real SQLite: history entries coalesce via in_soon_tx, invalidate on rollba
 
   let mix_start = sh.ran.length()
   for i in 21..=40 {
+    heard_elapsed(core, 60000)
     heard_event(core.events, i, "workload")
     let b = sql::Burst::new(core.db)
     let _ = match b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {

@@ -711,6 +711,7 @@ pub fn project_archive(
   include_subchats : Bool = false,
   tag_changes : Array[TagChange] = [],
   mine_only : Bool = false,
+  window_topic : String = "",
 ) -> sql::SqlResult[base_codec::Json] {
   let mine = mine_only
   let search_cache = if (tag.is_some() && tag_changes.length() > 0) || mine { None } else { search_cache }
@@ -791,9 +792,29 @@ pub fn project_archive(
       }
     }
   }
+  // A full unsearched window cannot gain a row from strictly older writes. Its counters still move.
+  let offset = offset_at(now_ms)
+  let mut reusable = window_topic != "" && !mine && !filtered && words.length() == 0 && limit > 0
+  let parts = [window_topic, lang, offset.to_string(), local_day(now_ms, offset).to_string(), named.to_string()]
+  for b in read {
+    let keys = restoring_of(b.address)
+    if keys.0.length() > 0 || keys.1.length() > 0 { reusable = false }
+    for field in [b.address, b.name, b.emoji.unwrap_or(""), b.icon.unwrap_or("")] {
+      parts.push(field.length().to_string() + ":" + field)
+    }
+    parts.push(b.emoji.is_some().to_string() + b.icon.is_some().to_string())
+  }
+  let window_key = parts.join("\u{1}")
+  let held = match filters_cache {
+    Some(c) if reusable => match c.window {
+      Some(w) if w.key == window_key && w.window_guard.is_current(db) => Some(w.days)
+      _ => None
+    }
+    _ => None
+  }
   let items : Array[base_codec::Json] = []
   let mut matched_total = 0
-  if read.length() > 0 {
+  if held.is_none() && read.length() > 0 {
     let searching = words.length() > 0
     let cap = if searching || limit <= 0 { -1 } else { limit }
     // (each station's window, then merged: newest first, then the stations' order, place and id)
@@ -814,7 +835,43 @@ pub fn project_archive(
           None => None
         }
         match cached {
-          Some(rs) => windows.push(rs)
+          Some(rs) => {
+            let changes = match filters_cache { Some(c) => c.search_changes.get(b.address); None => None }
+            match changes {
+              None => windows.push(rs)
+              Some(ids) => {
+                // Use the same indexed lookup and filters as remote hits. Keep only candidates for this SQL key.
+                let hits : Map[String, String] = Map::new()
+                for id in ids.keys() { hits.set("c:" + id, "") }
+                let fresh = match archive_found_rows(db, b.address, [], hits, project~, tag~, include_subchats~, tag_changes~, mine~) {
+                  sql::SqlResult::Ok(rows) => rows
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                }
+                let merged : Array[ArchivedRow] = []
+                let mut i = 0
+                for row in fresh {
+                  let title = search_fold(row.title.unwrap_or(""))
+                  let last = search_fold(row.last.unwrap_or(""))
+                  let mut keep = true
+                  for word in [p1, p2, p3] {
+                    if word != "" && !title.contains(word) && !last.contains(word) { keep = false }
+                  }
+                  if !keep { continue }
+                  while i < rs.length() && archive_row_before(rs[i], row) {
+                    if !ids.contains(rs[i].id) { merged.push(rs[i]) }
+                    i += 1
+                  }
+                  merged.push(row)
+                }
+                while i < rs.length() {
+                  if !ids.contains(rs[i].id) { merged.push(rs[i]) }
+                  i += 1
+                }
+                match search_cache { Some(sc) => sc.set(b.address, (ckey, merged)); None => () }
+                windows.push(merged)
+              }
+            }
+          }
           None => {
             let res = if filtered {
               match tag {
@@ -859,6 +916,7 @@ pub fn project_archive(
             }
           }
         }
+        if search_cache.is_some() { match filters_cache { Some(c) => c.search_changes.remove(b.address); None => () } }
         // (what its station found in a message the rows here do not say: read by its id or thread, `stationArchivedByIds`
         // / `ByThreads`, constrained by the active project/tag filter)
         if use_sql_filter {
@@ -1001,11 +1059,10 @@ pub fn project_archive(
     }
   }
   let total = if words.length() == 0 { available } else { matched_total }
-  let shown_n = items.length()
-  let offset = offset_at(now_ms)
+  let shown_n = if held.is_some() { limit } else { items.length() }
   let day_labels : Array[String] = []
   let day_items : Array[Array[base_codec::Json]] = []
-  for i in 0..<shown_n {
+  for i in 0..<items.length() {
     let item = items[i]
     let label = archive_day_label_ssv(j_opt_int64(item, "at").unwrap_or(0L), now_ms, offset, lang)
     if day_labels.length() > 0 && day_labels[day_labels.length() - 1] == label {
@@ -1015,9 +1072,17 @@ pub fn project_archive(
       day_items.push([item])
     }
   }
-  let days_out : Array[base_codec::Json] = []
+  let days_out : Array[base_codec::Json] = held.unwrap_or([])
   for i in 0..<day_labels.length() {
     days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
+  }
+  match filters_cache {
+    Some(c) if reusable && items.length() == limit => {
+      let window_guard = store::DbGuard::new(["chat"], require_trusted=false)
+      let _ = window_guard.settle(db)
+      c.window = Some(ArchiveWindow::{ topic: window_topic, key: window_key, window_guard, oldest: j_opt_int64(items[limit - 1], "at").unwrap_or(0L), days: days_out })
+    }
+    _ => ()
   }
   let kept_names : Array[String] = []
   for b in kept {

@@ -859,7 +859,21 @@ fn ov_same_cycle(a : Double, b : Double) -> Bool {
   (a - b).abs() < 3.0
 }
 
-/// `pastOf`: `w` (its long window, or its gate) counted against by what was spent of `scope`.
+/// The readings of a cycle about hour `t`, `cur` the first of them not before it: the one after (or at) it and the one
+/// before (or at) it.
+fn ov_around(mine : Array[OvPoint], cur : Int, t : Double) -> (Option[OvPoint], Option[OvPoint]) {
+  let newer : Option[OvPoint] = if cur < mine.length() { Some(mine[cur]) } else { None }
+  let older : Option[OvPoint] = match newer {
+    Some(n) => if n.t == t { Some(n) } else if cur > 0 { Some(mine[cur - 1]) } else { None }
+    None => if cur > 0 { Some(mine[cur - 1]) } else { None }
+  }
+  (newer, older)
+}
+
+/// `pastOf`: `w` (its long window, or its gate) counted against by what was spent of `scope`. Unlike the TypeScript
+/// core's, an hour before the first one on record (`first_seen`) used nothing as far as the pace goes (`burn` 0, and
+/// `known` counts from it alone): what an account used before monoid first read it is never put on the hours
+/// around its first reading. Spend shares out a span only where the spend kept reaches back to its start.
 fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvPast {
   let hh = OV_HISTORY_HOURS
   let used : Array[Double] = Array::make(hh + 1, 0.0)
@@ -903,19 +917,8 @@ fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvP
     }
   }
   let of_cycle : Map[Int64, OvCycle] = Map::new()
-  let start0 = end_of(0.0) - cycle
-  let spent_now = spent.between(start0, 0.0)
-  let per_dollar : Option[Double] = if spent_now > 0.0 { Some(w.used / spent_now) } else { None }
-  let per_hour = w.used / ov_max(1.0, 0.0 - start0)
-  let along = fn(a : Double, b : Double, t : Double) -> Double {
-    let all = spent.between(a, b)
-    if all > 0.0 { spent.between(a, t) / all } else if b > a { (t - a) / (b - a) } else { 1.0 }
-  }
-  for k in 0..=hh {
-    let t = 0.0 - k.to_double()
-    let end = end_of(t)
-    let start = end - cycle
-    let entry = match of_cycle.get(ov_key(end)) {
+  let cycle_at = fn(end : Double) -> OvCycle {
+    match of_cycle.get(ov_key(end)) {
       Some(e) => e
       None => {
         let mine : Array[OvPoint] = []
@@ -934,43 +937,114 @@ fn ov_past_of(s : OvSlot, now : Double, w0 : Option[OvWin], sco : String) -> OvP
         made
       }
     }
+  }
+  // Where the spend kept begins, in hours from now (infinite: none kept). An hour before it has no spend on record,
+  // so what was used then is never shared out by spend.
+  let mut spend_first = 1.0 / 0.0
+  match spend {
+    Some(sp) => {
+      for hour in sp.keys {
+        spend_first = ov_min(spend_first, hour - now_hour_f)
+      }
+    }
+    None => ()
+  }
+  let spend_from = spend_first
+  let covered = fn(a : Double) -> Bool { spend_from <= a }
+  let start0 = end_of(0.0) - cycle
+  let spent_now = spent.between(start0, 0.0)
+  let per_dollar : Option[Double] = if spent_now > 0.0 && covered(start0) { Some(w.used / spent_now) } else { None }
+  let per_hour = w.used / ov_max(1.0, 0.0 - start0)
+  let pace = fn(a : Double, t : Double) -> Double {
+    match per_dollar {
+      Some(pd) if covered(a) => pd * spent.between(a, t)
+      _ => per_hour * (t - a)
+    }
+  }
+  let along = fn(a : Double, b : Double, t : Double) -> Double {
+    let all = spent.between(a, b)
+    if all > 0.0 && covered(a) { spent.between(a, t) / all } else if b > a { (t - a) / (b - a) } else { 1.0 }
+  }
+  // The first reading kept, its cycle and the least of that cycle's readings (what its later ones allow it).
+  let snapped = points.length() > 1
+  let snap_t = if snapped { points[0].t } else { 0.0 }
+  let snap_end = points[0].end
+  let mut snap_used = 1.0 / 0.0
+  for p in points {
+    if ov_same_cycle(p.end, snap_end) {
+      snap_used = ov_min(snap_used, p.used)
+    }
+  }
+  let snap_start = snap_end - cycle
+  let since = spent.between(snap_t, 0.0)
+  // Percent a dollar as the readings since the first one tell, for the spend kept before it.
+  let per_dollar_seen : Option[Double] = if snapped && ov_same_cycle(snap_end, end_of(0.0)) && spend_from < snap_t && since > 0.0 {
+    Some(ov_max(0.0, w.used - snap_used) / since)
+  } else {
+    None
+  }
+  // The first hour on record: the first reading, or the first spend where the readings tell what it was of. Before
+  // it nothing was seen: the first reading is only where the window stood, never what those hours used.
+  let first_seen = if snapped {
+    if covered(snap_start) || per_dollar_seen is Some(_) { spend_from } else { snap_t }
+  } else if covered(start0) {
+    spend_from
+  } else {
+    0.0
+  }
+  let u_of = fn(newer : Option[OvPoint], older : Option[OvPoint], t : Double, start : Double, u0 : Double) -> Double {
+    match (newer, older) {
+      (Some(n), Some(o)) => if n.t == o.t { n.used } else { o.used + (n.used - o.used) * along(o.t, n.t, t) }
+      (Some(n), None) =>
+      match per_dollar_seen {
+        Some(pd) if n.t == snap_t =>
+        if t >= first_seen { ov_max(0.0, n.used - pd * spent.between(t, n.t)) } else { u0 * along(start, first_seen, t) }
+        _ => n.used * along(start, n.t, t)
+      }
+      (None, Some(o)) => o.used + pace(o.t, t)
+      (None, None) => pace(start, t)
+    }
+  }
+  // Where the window stood at the first hour on record.
+  let u0 = if 0.0 - first_seen <= hh.to_double() {
+    let end = end_of(first_seen)
+    let mine = cycle_at(end).mine
+    let mut c = mine.length()
+    while c > 0 && mine[c - 1].t >= first_seen {
+      c -= 1
+    }
+    let (newer, older) = ov_around(mine, c, first_seen)
+    ov_clamp(u_of(newer, older, first_seen, end - cycle, 0.0), 0.0, 100.0)
+  } else {
+    0.0
+  }
+  for k in 0..=hh {
+    let t = 0.0 - k.to_double()
+    let end = end_of(t)
+    let entry = cycle_at(end)
     let mine = entry.mine
     let mut cur = entry.cur
     while cur > 0 && mine[cur - 1].t >= t {
       cur -= 1
     }
     entry.cur = cur
-    let newer : Option[OvPoint] = if cur < mine.length() { Some(mine[cur]) } else { None }
-    let older : Option[OvPoint] = match newer {
-      Some(n) => if n.t == t { Some(n) } else if cur > 0 { Some(mine[cur - 1]) } else { None }
-      None => if cur > 0 { Some(mine[cur - 1]) } else { None }
-    }
-    let u = match (newer, older) {
-      (Some(n), Some(o)) => if n.t == o.t { n.used } else { o.used + (n.used - o.used) * along(o.t, n.t, t) }
-      (Some(n), None) => n.used * along(start, n.t, t)
-      (None, Some(o)) => {
-        let more = match per_dollar { Some(pd) => pd * spent.between(o.t, t); None => per_hour * (t - o.t) }
-        o.used + more
-      }
-      (None, None) => match per_dollar { Some(pd) => pd * spent.between(start, t); None => per_hour * (t - start) }
-    }
-    used[k] = ov_clamp(u, 0.0, 100.0)
+    let (newer, older) = ov_around(mine, cur, t)
+    used[k] = ov_clamp(u_of(newer, older, t, end - cycle, u0), 0.0, 100.0)
   }
   for k in 1..=hh {
     let reset = !ov_same_cycle(end_of(0.0 - k.to_double()), end_of(0.0 - (k - 1).to_double()))
-    burn[k - 1] = ov_max(0.0, if reset { used[k - 1] } else { used[k - 1] - used[k] })
-  }
-  let first_snap = if points.length() > 1 { 0.0 - points[0].t } else { 0.0 }
-  let mut first_spend = 0.0
-  match spend {
-    Some(sp) => {
-      for hour in sp.keys {
-        first_spend = ov_max(first_spend, now_hour_f - hour)
-      }
+    let top = 0.0 - (k - 1).to_double()
+    burn[k - 1] = if top <= first_seen {
+      0.0
+    } else if top - 1.0 < first_seen {
+      // (the hour of the first reading: what came after it, from where it stood if no reset came between, else from
+      // the reset)
+      ov_max(0.0, if ov_same_cycle(end_of(first_seen), end_of(top)) { used[k - 1] - u0 } else { used[k - 1] })
+    } else {
+      ov_max(0.0, if reset { used[k - 1] } else { used[k - 1] - used[k] })
     }
-    None => ()
   }
-  let known = ov_min(hh.to_double(), ov_max(ov_max(first_snap, first_spend), if w.used > 0.0 { 0.0 - start0 } else { 0.0 }))
+  let known = ov_clamp(0.0 - first_seen, 0.0, hh.to_double())
   OvPast::{ used, burn, known }
 }
 

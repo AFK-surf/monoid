@@ -1,0 +1,33 @@
+// Ports and devices of a controlled station brought to a controller's (org one-way control): who may, and which station
+// a forward marked `controlled` names. The rest of a forward is forward_plane.pion's, whoever asks.
+import "base_codec"
+import "station_cloud"
+import "station_common"
+
+/// Whether a forwarded port or device tunnel of `ws` goes between a controller and a station it controls: `served`, on
+/// the controlled station (B), of its controller `id`; else on the controller (A), to the controlled station `id`.
+/// B refuses the other direction, as it lists no controlled workspace and A lists no controller.
+fn controller_forward(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, served : Bool) -> Bool {
+  if ws == "" { return false }
+  if served { inbound_controller_peer(store, ws, id, secs).is_some() } else { controlled_target_peer(store, Some(ws), id, secs).is_some() }
+}
+
+// Whether a tunnel to a device goes between this station and `peer` in `ws` (`served`: to one of this station's).
+fn device_tunnel_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
+  eligible_peer_http(store, ws, peer, secs).is_some() || controller_forward(store, ws, peer, secs, served)
+}
+
+// The station a forward asks for, its id and name: one of `ws`, or with `controlled` one of a workspace this station's
+// controls. Only org_control asks so: a forward of the session's own workspace never finds a controlled station.
+fn Plane::forward_target(self : Plane, ws : String, station : String, controlled : Bool, secs : Int64) -> Result[(String, String), String] {
+  if controlled {
+    if ws == "" { return Err("a controlled workspace is required") }
+    return match controlled_target_peer(self.client.store, Some(ws), station, secs) {
+      Some((_, row)) => Ok((station, station_common::json_str_field(row, "name").unwrap_or(station)))
+      None => Err("that station is not in an admitted controlled workspace")
+    }
+  }
+  let row = decoded(directory(self.client.store, self.client.key.id, Some(ws), station, secs)?)
+  let id = station_common::json_str_field(row, "id").unwrap_or("")
+  Ok((id, station_common::json_str_field(row, "name").unwrap_or(id)))
+}

@@ -1887,7 +1887,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
         let list = signals::untracked(words)
         if !list.is_empty() {
           let content = list.join(" ") + "\n"
-          sfbase::keep_bytes_now("stillfail-vault-recovery-words.txt", "text/plain; charset=utf-8", utf16::encode_utf8(content), way=.Downloads)
+          sfbase::keep_bytes_now(sf::branded("stillfail") + "-vault-recovery-words.txt", "text/plain; charset=utf-8", utf16::encode_utf8(content), way=.Downloads)
         }
       }, tone=.Plain, icon="download", loc="src/sfpages/vault.pion@stillfail")
       |> ignore

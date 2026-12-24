@@ -611,7 +611,7 @@ fn close_runner_sock_done(w : World, sk : RunnerSocket) -> Unit {
 // A runner left by a station before (or just started) supervised: watched on a thread of its own on `s`.
 fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, info : ModelRunnerInfo) -> ServerProcess {
   let sup = SupHandle::new(SupDeps::Runner(info, stop))
-  spawn(s, fn() -> Unit { sup.watch(Some(w)) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_server_watch", fn() -> Unit { sup.watch(Some(w)) }) })
   sup.process(Some(w))
 }
 

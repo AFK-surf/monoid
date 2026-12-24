@@ -614,9 +614,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::station_node(p, core, src, here, address, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, stint=stint, bar_actions=acts, clear_bar_actions=clear_acts)
     })
     .Setting(.Permissions) =>
-    made("permissions", fn(p, core, _here, _stint, told, _acts) {
+    made("permissions", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
-      sfpages::permissions_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::permissions_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Me) =>
     made("me", fn(p, core, here, stint, told, _acts) {

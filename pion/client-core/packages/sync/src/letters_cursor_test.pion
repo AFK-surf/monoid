@@ -84,6 +84,7 @@ test "letters cursor: immediate commit includes letters even if the next batch i
   let thread = wire::Event::{ id: Some("af.0"), name: "thread", data: "{\"id\":42,\"entries\":[{\"n\":1,\"thread\":42,\"kind\":\"message\",\"text\":\"out\"}]}" }
   let _ = batch_ok(core.events.apply_sse_batch([thread, lc_event(11, 1)]))
   cws_must(heard_reopen(sh, "lc-now") == Some("af.1"), "cursor already durable")
+  heard_elapsed(core, 60000)
   heard_event(core.events, 2, "workload")
   core.db.rollback_soon()
   let disk = prb_open(sh, "lc-now")

@@ -152,6 +152,38 @@ pub fn lock_acp_account(runtime : Option[String], entry : Option[base_codec::Jso
   (p, None)
 }
 
+fn option_profile_names(opt : base_codec::Json) -> Array[String] {
+  let names : Array[String] = []
+  match cj_get(opt, "accounts") {
+    Some(base_codec::Json::Obj(by_rt)) => {
+      for pair in by_rt {
+        match pair.1 {
+          base_codec::Json::Arr(accts) => {
+            for a in accts {
+              match cj_string(a, "name") {
+                Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match cj_string(cj_at(opt, "borrow"), "profileName") {
+    Some(nm) if nm.length() > 0 && !ch_has(names, nm) => names.push(nm)
+    _ => ()
+  }
+  if names.length() == 0 {
+    for nm in ch_strings(cj_arr(opt, "profiles")) {
+      if nm.length() > 0 && !ch_has(names, nm) { names.push(nm) }
+    }
+  }
+  names
+}
+
 /// Project an internal model option to only the `ModelOption` fields exposed by `PickView`.
 pub fn pick_option_view(
   opt : base_codec::Json,
@@ -177,6 +209,8 @@ pub fn pick_option_view(
       if usual_text.is_some() { fs.push(("usualText", cj_opt_str(usual_text))) }
       if usual_most.is_some() { fs.push(("usualMost", cj_opt_str(usual_most))) }
       fs.push(("liked", base_codec::json_bool(liked)))
+      let profiles = option_profile_names(opt)
+      if profiles.length() > 0 { fs.push(("profiles", ch_str_arr(profiles))) }
     }
     None => ()
   }

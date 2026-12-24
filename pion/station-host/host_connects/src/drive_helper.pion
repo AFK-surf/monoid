@@ -241,7 +241,7 @@ fn helper_drive_read(
   }
   let want = if length == 0L { HELPER_MAX_READ } else { length }
   let (bytes, total, mtime) = hf.fs_read(backend, place.found, offset, want, [place.root_scope], prot, words)?
-  Ok((bytes, total, mtime, mime_for_name(drive_base_name(place.found))))
+  Ok((bytes, total, mtime, station_common::mime_for_name(drive_base_name(place.found))))
 }
 
 fn helper_drive_upload(

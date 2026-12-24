@@ -28,18 +28,19 @@ import "view"
 ///|
 /// Station `address`'s 迁移 (its ⋯'s 迁移到另一台 station) made once in node `v`, as wide as `width` gives it.
 pub fn station_move_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  let s = fn() { settings::station_of(core, here(), address) }
+  let s_now = signals::computed(fn(_) { sfbase::station_view_of(settings::station_of(core, here(), address)) }, same=sfbase::opt_station_same, loc="src/sfpages/station_move_node.pion@stillfail")
+  let s = fn() { s_now.get() }
   // (where the station says it takes no moves (its overview's `move.offered`: a stable one from before moving graduated),
   // as a link opened of one, the page goes back to where it was opened from, never one of a turn that would be refused)
-  v.reacts(fn() { (core.move_on)() && (s() is Option::None || settings::move_said(s())) }, fn(on) {
+  v.reacts(fn() { (core.move_on)() && (s() is Option::None || sfbase::move_said_t(s())) }, fn(on) {
     if !on {
       on_back()
     }
   })
   let title = fn() {
-    match settings::text(s(), "name") {
-      "" => sf::t("web-pages.stations.move.title")
-      name => sf::t("web-pages.stations.move.title") + " · " + name
+    match s() {
+      Some(sv) if sv.name != "" => sf::t("web-pages.stations.move.title") + " · " + sv.name
+      _ => sf::t("web-pages.stations.move.title")
     }
   }
   // (the station it goes to, as chosen on this device; what moves of it to there, its modules closed)
@@ -103,7 +104,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
     pressed.set(Some(if now == id { "" } else { id }))
   }
   let blocks = fn() {
-    if !settings::flag(s(), "online") {
+    if !(match s() { Some(sv) => sv.online; Option::None => false }) {
       return ["offline"]
     }
     match view() {
@@ -205,10 +206,10 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       }, loc="src/sfpages/station_move_node.pion@stillfail")
       "to" =>
       station_move_to_node(b, core, address, to, targets, fn() { if chosen() { view() } else { Option::None } }, fn() {
-        { let subject = (signals::untracked(s)); match subject {
-          Option::Some(_) => { let st = subject; station_remove_ask(core, signals::untracked(here), st) }
+        match signals::untracked(s) {
+          Some(_) => station_remove_ask(core, signals::untracked(here), signals::untracked(s))
           Option::None => ()
-        } }
+        }
       })
       "now" =>
       station_move_now_node(b, fn() { settings::field(view(), "moving") }, fn() { settings::flag(view(), "canMove") }, fn(op) { call(op, []) }, fn(op) { settings::is_doing(core, [op], [("station", address)]) })
@@ -223,7 +224,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
             module_act(id, action)
           }, fn() { settings::is_doing(core, calls, module_on(id)) }, fn() { settings::failed_of(core, calls, module_on(id)) })
           if id == "chats" {
-            card.show(fn() { settings::station_switches_chats(s()) }, at_once=true, fn(row) {
+            card.show(fn() { sfbase::station_switches_chats_t(s()) }, at_once=true, fn(row) {
               sf::link_row_node(row, fn() { sf::t("web-main.station.batchChats.menu") }, fn() {
                 open_station_chats_batch_panel(core, address, initial_to=signals::untracked(to))
               }, goes=true, loc="src/sfpages/station_move_node.pion@stillfail")
@@ -590,8 +591,10 @@ fn station_move_section(b : view::View, core : settings::Core, address : String)
 
 ///|
 /// Its ⋯'s 迁移到另一台 station (station_menu_items'), while it is online and offers moving; None otherwise.
-fn station_move_item(core : settings::Core, s : Option[codec::Json]) -> Option[sf::MenuItem] {
-  guard (core.move_on)() && settings::move_offered(s) else { return Option::None }
-  let address = settings::text(s, "station")
-  Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, fn() { (core.push)(.StationMove(address)) }))
+fn station_move_item(core : settings::Core, s : Option[core_bus::TypedStationView]) -> Option[sf::MenuItem] {
+  guard (core.move_on)() && sfbase::move_offered_t(s) else { return Option::None }
+  match s {
+    Some(sv) => Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, fn() { (core.push)(.StationMove(sv.station)) }))
+    Option::None => Option::None
+  }
 }

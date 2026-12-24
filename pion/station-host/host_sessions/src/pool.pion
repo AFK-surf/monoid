@@ -449,6 +449,8 @@ struct WaitLazyState {
 }
 
 struct WaitPool {
+  // What its workers are called as they run (`sessions_thread`).
+  name : String
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
@@ -471,7 +473,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -566,7 +568,8 @@ fn WaitPool::run_worker(
       break
     }
     lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
-    match next_job {
+    let kind = match next_job { Some(job) => job_kind(job); None => "" }
+    host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
       None => ()
       Some(job) if stopped.load() != 0 => refuse_wait_job(job)
       Some(PeerRead(job)) => job.run(w, put_fwd, read_conn=Some(search_conn))
@@ -704,7 +707,7 @@ fn WaitPool::run_worker(
       Some(StateWriteRetry(job)) => job.run(w)
       Some(RemoteJobsEnds(job)) => job.run()
       Some(AccountLeaseFetch(job)) => job.run(w)
-    }
+    } })
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
     if take_wake_flag(wake_on_free) { wake() }
@@ -737,7 +740,7 @@ fn WaitPool::start(
       for _ in 0..<self.threads {
         let pool = self
         let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
-        spawn(s, fn() -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) })
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(pool.name, fn() -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) }) })
       }
     }
   }

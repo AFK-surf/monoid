@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "motion"
 import "settings"
@@ -185,7 +186,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
             g.show(fn() { size() > 0.0 }, fn(r) {
               sf::link_row_node(r, fn() { sf::t("web-pages.about.perf.share") }, acts=true, fn() {
                 if active_token() > 0 {
-                  hostapi::share("", "still.fail-perf.log", "text/plain", hostapi::perf_read()) |> ignore
+                  hostapi::share("", sf::product() + "-perf.log", "text/plain", hostapi::perf_read()) |> ignore
                 }
               }, loc="src/sfpages/about.pion@stillfail")
             }, loc="src/sfpages/about.pion@stillfail")
@@ -353,14 +354,16 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its own software, while it is up)
-  let own = fn(address : String) -> Option[codec::Json] {
+  let own_now = signals::computed(fn(_) -> Option[core_bus::TypedSoftwareVersion] {
+    let address = cur_address()
     guard here(address) is Some(h) else { return Option::None }
     guard settings::flag(row(address), "online") else { return Option::None }
-    match settings::station_part(core, h, address, "updates") {
-      Some(codec::Json::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
-      _ => Option::None
+    match sfbase::station_part_updates_of(settings::station_part(core, h, address, "updates")) {
+      Some(updates) => collections::arr_iter(updates.to_array()).find_first(fn(u) { u.id == "station" })
+      Option::None => Option::None
     }
-  }
+  }, same=sfbase::opt_software_same, loc="src/sfpages/about.pion@stillfail")
+  let own = fn() -> Option[core_bus::TypedSoftwareVersion] { own_now.get() }
   // (its workspace's owners and admins: theirs to turn its 自动更新, as on its page)
   let manager = fn(address : String) {
     guard here(address) is Some(h) else { return false }
@@ -369,7 +372,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   }
   g.pick(fn() {
     let address = cur_address()
-    let up = own(address) is Some(_)
+    let up = own() is Some(_)
     (address, up, up && manager(address))
   }, fn(r, k) {
     let (address, up, is_mgr) = k
@@ -380,12 +383,12 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         let allowed = active_token() > 0 &&
         address != "" &&
         sfbase::same_machine(live_local_station_address(managed), address) &&
-        signals::untracked(fn() { own(address) is Some(_) && manager(address) })
+        signals::untracked(fn() { sfbase::same_machine(cur_address(), address) && own() is Some(_) && manager(address) })
         if allowed {
           (core.call)(name, params, done)
         }
       } }
-      software_row_node(r, guarded_core, address, fn() { own(address) }, is_mgr, fn() {
+      software_row_node(r, guarded_core, address, own, is_mgr, fn() {
         settings::is_doing(core, ["software.updateAll"], [("station", address)]) ||
         settings::is_doing(core, ["software.update"], [("station", address), ("id", "station")])
       }, fn() { false }, fn() { true }, tips, active_token=active_token)
@@ -409,9 +412,10 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }, loc="src/sfpages/about.pion@stillfail")
   // (why an update asked here failed, under it: as under its page's software)
-  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/about.pion@stillfail")
-    sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(f) {
+    sw_foot_row_node(f, fn(foot) {
+      sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+    })
   }, loc="src/sfpages/about.pion@stillfail")
 }
 

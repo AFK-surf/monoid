@@ -231,6 +231,7 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
     version: "0.1.1000",
     pid: Some(4242),
     at: Some(1795091426000L),
+    still_running: [],
   })
   if station_sys::os_name() != "win32" {
     match station_sys::stat_raw_err(data + "/run/node-crash.json") {
@@ -251,7 +252,7 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
 
   // Fresh dir without run/ uses current pid and clock.
   let fresh = data + "/fresh"
-  host_upkeep::record_node_crash(fresh, host_upkeep::NodeCrash::{ origin: "fiberExit", error: "Exit.die", version: "0.1.2", pid: None, at: None })
+  host_upkeep::record_node_crash(fresh, host_upkeep::NodeCrash::{ origin: "fiberExit", error: "Exit.die", version: "0.1.2", pid: None, at: None, still_running: [] })
   got = []
   le_assert(report_node_crash(fresh, fn(f : base_codec::Json) -> Unit { got.push(f) }), "fresh reported")
   le_assert(station_common::json_int64_field(got[0], "pid") == Some(host_shim::pid().to_int64()), "defaults to current pid")
@@ -269,7 +270,7 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
   // 4000-char cap.
   let sb = StringBuilder::new()
   for _ in 0..<10000 { sb.write_char('x') }
-  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{ origin: "uncaughtException", error: sb.to_string(), version: "0.1.4", pid: Some(1), at: Some(1L) })
+  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{ origin: "uncaughtException", error: sb.to_string(), version: "0.1.4", pid: Some(1), at: Some(1L), still_running: [] })
   got = []
   le_assert(report_node_crash(data, fn(f : base_codec::Json) -> Unit { got.push(f) }), "long crash reported")
   match base_codec::json_get(got[0], "error") {
@@ -295,7 +296,7 @@ test "actorWatch crash survives the next startup with its step and private mode"
   for _ in 0..<4001 { sb.write_char('x') }
   let msg = sb.to_string()
   host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
-    origin: "actorWatch", error: msg, version: "0.1.2", pid: None, at: None,
+    origin: "actorWatch", error: msg, version: "0.1.2", pid: None, at: None, still_running: ["model_servers", "waits:PeerRead=2"],
   })
   if station_sys::os_name() != "win32" {
     match station_sys::stat_raw_err(data + "/run/node-crash.json") {
@@ -309,6 +310,7 @@ test "actorWatch crash survives the next startup with its step and private mode"
     le_assert(station_common::json_str_field(f, "error") == Some(msg.slice(0, 4000)), "step and cap")
     le_assert(station_common::json_int64_field(f, "pid") == Some(host_shim::pid().to_int64()), "pid")
     le_assert(station_common::json_int64_field(f, "at").unwrap_or(0L) > 0L, "timestamp")
+    le_assert(base_codec::json_stringify(base_codec::json_get(f, "stillRunning").unwrap_or(base_codec::json_null())) == "[\"model_servers\",\"waits:PeerRead=2\"]", "the threads its stop waited for")
   }), "startup parsed actor crash")
   le_cleanup(data)
 }

@@ -1061,7 +1061,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     self.db, ws_scope, briefs, self.choose_now(),
     tag_changes=self.tag_changes(ws_scope),
     counts=if mine_only { Map::new() } else { self.rows_memo.archive_counts }, search_cache=if mine_only { None } else { Some(self.rows_memo.archive_search) },
-    filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, mine_only~, query=q, limit=lim,
+    filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, mine_only~, query=q, limit=lim, window_topic=protocol::topic_key(topic),
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
     archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
@@ -1084,7 +1084,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
       _ => false
     },
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => {
+      self.view_refresh.reports.archive.shown(lim, j_int(j, "total"))
+      return Some(protocol::CoreEvent::Value(id, j, None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

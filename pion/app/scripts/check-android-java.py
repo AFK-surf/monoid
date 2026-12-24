@@ -21,6 +21,8 @@ nothing of Hermes's Java (`com.facebook.*`, `NativeLoader`, fbjni) is staged int
 5. Refuses any staged Java source, R8 rule or `apk.lock` line naming Hermes's Java (`check_zero_facebook`).
 6. Refuses a staged Java source using a system service the manifest's `<queries>` do not name (`check_queries`):
    Android 11+ shows an app no service it did not query, so it would quietly find none.
+7. Refuses an `<intent-filter>` a browser may open without `android.intent.category.DEFAULT`, and a `<category>` named
+   as an action (`check_link_filters`): Android opens the app with no such link, and `aapt2` takes both.
 """
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 DEFAULT_REPOS = (
@@ -640,6 +643,30 @@ def check_queries(stage_dir: Path, cfg: dict) -> None:
         raise GateError("the manifest queries no service the app's Java looks for:\n  " + "\n  ".join(bad))
 
 
+ANDROID_NAME = "{http://schemas.android.com/apk/res/android}name"
+
+
+def check_link_filters(stage_dir: Path) -> None:
+    """Every `<intent-filter>` a browser may open is one an implicit intent finds, and no `<category>` is an action."""
+    root = ET.parse(stage_dir / "AndroidManifest.xml").getroot()
+    bad = [
+        f'<category android:name="{c.get(ANDROID_NAME)}"/> names an action'
+        for c in root.iter("category")
+        if "intent.action." in (c.get(ANDROID_NAME) or "")
+    ]
+    for owner in root.iter():
+        for f in owner.findall("intent-filter"):
+            names = {c.get(ANDROID_NAME) for c in f.findall("category")}
+            if "android.intent.category.BROWSABLE" in names and "android.intent.category.DEFAULT" not in names:
+                data = [" ".join(d.attrib.values()) for d in f.findall("data")]
+                bad.append(
+                    f"{owner.get(ANDROID_NAME)}: a BROWSABLE <intent-filter> without android.intent.category.DEFAULT "
+                    f"({'; '.join(data[:2])})"
+                )
+    if bad:
+        raise GateError("the manifest's links open no app:\n  " + "\n  ".join(bad))
+
+
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
@@ -668,6 +695,7 @@ def run_gate(args: argparse.Namespace) -> None:
         for mode in modes:
             check_zero_facebook(staged[mode][0], staged[mode][1])
             check_queries(staged[mode][0], staged[mode][1])
+            check_link_filters(staged[mode][0])
 
         # Primary config supplies compileSdk/variants/res.
         primary_mode = modes[0]

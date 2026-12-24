@@ -337,7 +337,7 @@ test "org_control: boundary wrapper sanitization, disk gate, anti-injection, for
         ("station", base_codec::json_str("st_b")),
         ("method", base_codec::json_str(raw_m)),
       ])) {
-        Err(e) => debug_assert(e.contains("use the file action"), "rpc refused raw upload " + raw_m + ": " + e)
+        Err(e) => debug_assert(e.contains(raw_m + " carries "), "rpc refused raw upload " + raw_m + ": " + e)
         Ok(_) => panic("rpc must refuse raw upload " + raw_m)
       }
     }

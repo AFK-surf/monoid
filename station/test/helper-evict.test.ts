@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,13 +9,15 @@ import {
   HELPER_APP,
   HelperApp,
   evictOrphanHelper,
+  helperApp,
   helperProcessMatches,
   parseLockPid,
   waitHelperExit,
 } from "../src/helper/app.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 
-function makeBundle(base: string, code: string): string {
-  const app = join(base, "release", HELPER_APP);
+function makeBundle(base: string, code: string, name = HELPER_APP): string {
+  const app = join(base, "release", name);
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(join(app, "Contents/_CodeSignature"), { recursive: true });
   writeFileSync(join(app, "Contents/MacOS/stillfail-helper"), code);
@@ -349,4 +351,71 @@ test("HelperApp respects still-held lock, connected hello busy, #pendingRestart,
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("the Helper is the station's product's: monoid's installs monoid Helper in still.fail Helper's place", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "helper-named-")));
+  t.after(() => {
+    setStationCloud(null);
+    rmSync(base, { recursive: true, force: true });
+  });
+  const release = join(base, "release");
+  const dir = join(base, "helper");
+  makeBundle(base, "code");
+  setStationCloud("https://app.monoid.build");
+  // A release from before there was one a product: its only one.
+  assert.equal(helperApp({}, release)!(), join(release, HELPER_APP));
+  makeBundle(base, "code", "monoid Helper.app");
+  setStationCloud(null);
+  const events: string[] = [];
+  const servers: net.Server[] = [];
+  const answering = async (socket: string, app: string) => {
+    const pid = 5000 + servers.length;
+    const srv = net.createServer((s) => {
+      s.on("error", () => {});
+      s.on("data", (d) => {
+        const op = JSON.parse(d.toString().split("\n")[0]!).op;
+        if (op === "quit") events.push(`quit:${pid}`);
+        s.write(`${JSON.stringify({ ok: true, pid, app })}\n`);
+        if (op !== "watch") s.end();
+      });
+    });
+    servers.push(srv);
+    await new Promise<void>((done) => srv.listen(socket, done));
+  };
+  let fail = false;
+  const station = () => new HelperApp({
+    app: helperApp({}, release)!,
+    dir,
+    evict: async () => "clear",
+    waitExit: async (pid) => void events.push(`exit:${pid}`),
+    launch: async (app, env) => {
+      events.push(app);
+      if (fail) throw new Error("no one is signed in");
+      await answering(env.STILLFAIL_HELPER_SOCKET!, app);
+    },
+  });
+  const before = station();
+  await before.ensure();
+  assert.deepEqual(events, [join(dir, HELPER_APP)]);
+  // What a person keeps beside it, a copy of it under another name too, is theirs.
+  cpSync(join(dir, HELPER_APP), join(dir, "Backup.app"), { recursive: true });
+  // In monoid's cloud since: the other one asked to quit, but the station ends before its own is up.
+  setStationCloud("https://app.monoid.build");
+  fail = true;
+  await assert.rejects(before.ensure(), /no one is signed in/);
+  await answering(join(dir, "helper.sock"), join(dir, HELPER_APP));
+  // The next station finds the other one still up, which says whose it is.
+  fail = false;
+  events.length = 0;
+  const helper = station();
+  await helper.ensure();
+  assert.deepEqual(events, ["quit:5001", "exit:5001", join(dir, "monoid Helper.app")]);
+  assert.ok(!existsSync(join(dir, HELPER_APP)) && existsSync(join(dir, "monoid Helper.app")));
+  assert.ok(existsSync(join(dir, "Backup.app")));
+  await helper.ensure();
+  assert.equal(events.length, 3);
+  await helper.quit();
+  await before.quit();
+  for (const srv of servers) srv.close();
 });

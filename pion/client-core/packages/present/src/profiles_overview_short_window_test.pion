@@ -1,0 +1,85 @@
+import "base_codec"
+
+// A pool's run-out hour is its weeks' alone; a five hours' window filling first is said apart, as a pause and when it
+// ends (`shortFullHours`, `shortBackHours`). One Ultra account read every hour of its cycle so far.
+
+let SW_H : Double = 3600000.0
+let SW_NOW : Double = 1800000000000.0
+
+fn sw_week(used : Double, reset_in_h : Double) -> OvWin {
+  OvWin::{ label: "Weekly · Gemini", sco: "gemini", used, resets_at: Some(SW_NOW + reset_in_h * SW_H), minutes: Some(10080.0), mark: "", raw_kind: "weekly", long: true }
+}
+
+fn sw_short(used : Double, reset_in_h : Double) -> OvWin {
+  OvWin::{ label: "5h · Gemini", sco: "gemini", used, resets_at: Some(SW_NOW + reset_in_h * SW_H), minutes: Some(300.0), mark: "", raw_kind: "rolling", long: false }
+}
+
+/// Read every hour of the 96 hours of the cycle so far, `used` reached at `burst` of it in its last three hours.
+fn sw_slot(used : Double, burst : Double, short : Option[OvWin]) -> OvSlot {
+  let week = sw_week(used, 72.0)
+  let snaps : Array[OvSnap] = []
+  let mut k = 96
+  while k >= 1 {
+    let t = 96 - k
+    let base = used - burst
+    let u = if t <= 93 { base * t.to_double() / 93.0 } else { base + burst * (t - 93).to_double() / 3.0 }
+    snaps.push(OvSnap::{ at: SW_NOW - k.to_double() * SW_H, windows: [OvWin::{ ..week, used: u }] })
+    k -= 1
+  }
+  OvSlot::{ weight: 5.0, plan: "Google AI Ultra", broken: false, ready: true, long: Some(week), short, locked_hours: 0.0, gate: None, sco: "gemini", hours: OvHours::{ snaps, spend: Map::new() } }
+}
+
+fn sw_pool(slot : OvSlot) -> base_codec::Json {
+  ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, SW_NOW, 480)
+}
+
+fn sw_says(j : base_codec::Json, want : Array[(String, String)]) -> Unit {
+  for p in want {
+    let (k, v) = p
+    let got = match base_codec::json_get(j, k) { Some(x) => base_codec::json_stringify(x); None => "-" }
+    if got != v {
+      panic(k + " " + got + ", want " + v + ": " + base_codec::json_stringify(j))
+    }
+  }
+}
+
+test "a week running out is said as ever, with no pause where no five hours' window holds it" {
+  sw_says(sw_pool(sw_slot(51.0, 10.0, None)), [("exhaustHours", "67"), ("shortFullHours", "null"), ("shortBackHours", "null")])
+}
+
+test "a five hours' window filling is a pause said apart, not the pool run out" {
+  // its week far from spent, its five hours all but full till they renew in 4 hours
+  let j = sw_pool(sw_slot(20.0, 0.6, Some(sw_short(99.0, 4.0))))
+  sw_says(j, [("exhaustHours", "null"), ("shortFullHours", "1"), ("shortBackHours", "4")])
+  // the same week with no such window says neither
+  sw_says(sw_pool(sw_slot(20.0, 0.6, None)), [("exhaustHours", "null"), ("shortFullHours", "null"), ("shortBackHours", "null")])
+}
+
+test "a week running out and a window filling before it are each said" {
+  let j = sw_pool(sw_slot(51.0, 10.0, Some(sw_short(90.0, 3.0))))
+  sw_says(j, [("exhaustHours", "67"), ("shortFullHours", "1"), ("shortBackHours", "3")])
+  // a window full now pauses it now
+  let full = sw_pool(sw_slot(51.0, 10.0, Some(sw_short(100.0, 3.0))))
+  sw_says(full, [("shortFullHours", "0"), ("shortBackHours", "3")])
+}
+
+/// Read every hour of the 96 hours of the cycle so far at `used`, nothing used in them.
+fn sw_still(used : Double, short : Option[OvWin]) -> OvSlot {
+  let week = sw_week(used, 72.0)
+  let snaps : Array[OvSnap] = []
+  let mut k = 96
+  while k >= 1 {
+    snaps.push(OvSnap::{ at: SW_NOW - k.to_double() * SW_H, windows: [week] })
+    k -= 1
+  }
+  OvSlot::{ weight: 5.0, plan: "Google AI Ultra", broken: false, ready: true, long: Some(week), short, locked_hours: 0.0, gate: None, sco: "gemini", hours: OvHours::{ snaps, spend: Map::new() } }
+}
+
+test "a five hours' window full now is a pause however still the pace, back only where its renewal is said" {
+  // nothing used of late, its week far from spent, its five hours full till they renew in 3 hours
+  let j = sw_pool(sw_still(20.0, Some(sw_short(100.0, 3.0))))
+  sw_says(j, [("exhaustHours", "null"), ("shortFullHours", "0"), ("shortBackHours", "3")])
+  // full, its station not saying when it renews: paused, and no hour it ends
+  let untold = sw_pool(sw_still(20.0, Some(OvWin::{ ..sw_short(100.0, 3.0), resets_at: None })))
+  sw_says(untold, [("exhaustHours", "null"), ("shortFullHours", "0"), ("shortBackHours", "null")])
+}

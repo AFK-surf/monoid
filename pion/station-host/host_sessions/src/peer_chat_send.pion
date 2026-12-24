@@ -17,7 +17,17 @@ fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sen
   let files : Array[base_codec::Json] = []
   for file in attached {
     let given = match file { Str(s) if s!="" => s; _ => return Err("give files by path") }
-    files.push(send_peer_file(plane,target,sender,room,given)?)
+    files.push(send_peer_file(target.key,target.workspace,sender,room,given,fn(ask : Array[(String,base_codec::Json)], file : station_sys::ReadOnlyFile) -> host_mesh::PeerReply {
+      // (to a chat of another workspace, the shared way: index.ts `address`)
+      let (asked,ws) = match target.xshare {
+        Some(x) if target.as_ws != target.workspace => {
+          ask.push(("workspace",base_codec::json_str(target.as_ws)))
+          x.address(target.station,base_codec::json_obj(ask))
+        }
+        _ => (base_codec::json_obj(ask),None)
+      }
+      plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file)
+    })?)
   }
   let ask = base_codec::json_obj([
     ("method",base_codec::json_str("session.message")),("session",base_codec::json_str(sender)),
@@ -27,7 +37,15 @@ fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sen
   Ok(peer_ask(plane,target.xshare,target.as_ws,target.station,ask)?.json())
 }
 
-fn send_peer_file(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender : String, room : String, given : String) -> Result[base_codec::Json,String] {
+// A file of the sender's put to chat `key` of `workspace` by `put`, before the message that names it.
+fn send_peer_file(
+  key : String,
+  workspace : String,
+  sender : String,
+  room : String,
+  given : String,
+  put : (Array[(String,base_codec::Json)], station_sys::ReadOnlyFile) -> host_mesh::PeerReply,
+) -> Result[base_codec::Json,String] {
   let sep = peer_path_sep()
   let path = if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[room,given]) }
   let source = match station_sys::realpath(path) { Some(p) => p; None => return Err("no such file: "+given) }
@@ -40,19 +58,11 @@ fn send_peer_file(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender
   if file.size > MAX_UPLOAD.to_int64() { let _ = file.close(); return Err("too large (over 50 MB): "+given) }
   let ask : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str("session.put")),("session",base_codec::json_str(sender)),
-    ("to",base_codec::json_str(target.key)),("toWorkspace",base_codec::json_str(target.workspace)),
+    ("to",base_codec::json_str(key)),("toWorkspace",base_codec::json_str(workspace)),
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),("size",base_codec::json_int64(file.size)),
   ]
   let size = file.size
-  // (to a chat of another workspace, the shared way: index.ts `address`)
-  let (asked,ws) = match target.xshare {
-    Some(x) if target.as_ws != target.workspace => {
-      ask.push(("workspace",base_codec::json_str(target.as_ws)))
-      x.address(target.station,base_codec::json_obj(ask))
-    }
-    _ => (base_codec::json_obj(ask),None)
-  }
-  let sent = plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file)
+  let sent = put(ask,file)
   match sent.result {
     Ok(answer) if station_common::json_strict_int64_field(answer.json(),"bytes")==Some(size) => ()
     Ok(_) => return Err("the file did not all come: "+given)

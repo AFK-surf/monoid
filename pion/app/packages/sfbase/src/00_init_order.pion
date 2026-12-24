@@ -2536,6 +2536,11 @@ let chats_typed_last : signals::Ref[Array[TypedRowMemo]] = signals::ref_new([])
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
 
+/// What a `station` or `stationPart` value said as JSON is read typed by, once a value and what it is read as (the app's
+/// host: `core::json_read_once`); read each time where no host keeps any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let json_read_once : signals::Ref[(codec::Json, String, () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_, _, read) { read() })
+
 /// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
 /// where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads
@@ -2982,6 +2987,8 @@ let init_app_frame : Unit = {
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // what the system lets the app do may have changed (the app back in front, a prompt answered)
+  ui::on_message("permissions", fn(_, _) { settings::grants_posted() })
   // a folder of this machine picked in the system's panel, for this device's own new chat (local_space.pion)
   ui::on_message("local_folder", fn(path, _) { if path != "" { local_folder_pick(path) } })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
@@ -6946,6 +6953,10 @@ let words_keys : String =
 "web-pages.profiles.overview.prefixLost\u{1e}" +
 "web-pages.profiles.overview.quotaTitle\u{1e}" +
 "web-pages.profiles.overview.resent\u{1e}" +
+"web-pages.profiles.overview.shortIn\u{1e}" +
+"web-pages.profiles.overview.shortInOnly\u{1e}" +
+"web-pages.profiles.overview.shortNow\u{1e}" +
+"web-pages.profiles.overview.shortNowOnly\u{1e}" +
 "web-pages.profiles.overview.span24h\u{1e}" +
 "web-pages.profiles.overview.span6h\u{1e}" +
 "web-pages.profiles.overview.span7d\u{1e}" +
@@ -12506,6 +12517,10 @@ let en_packed : String =
 "Prefix lost\u{1e}" +
 "Quota\u{1e}" +
 "Re-sent\u{1e}" +
+"5-hour limit full in about {full}, back in {back}\u{1e}" +
+"5-hour limit full in about {full}\u{1e}" +
+"5-hour limit full, back in {back}\u{1e}" +
+"5-hour limit full\u{1e}" +
 "24 hours\u{1e}" +
 "6 hours\u{1e}" +
 "7 days\u{1e}" +
@@ -18054,6 +18069,10 @@ let ja_packed : String =
 "破棄率\u{1e}" +
 "利用枠と回復\u{1e}" +
 "再計算\u{1e}" +
+"5 時間枠は約 {full}後に上限、{back}後に回復\u{1e}" +
+"5 時間枠は約 {full}後に上限\u{1e}" +
+"5 時間枠は上限、{back}後に回復\u{1e}" +
+"5 時間枠は上限\u{1e}" +
 "24時間\u{1e}" +
 "6時間\u{1e}" +
 "7日間\u{1e}" +
@@ -23602,6 +23621,10 @@ let ko_packed : String =
 "폐기율\u{1e}" +
 "한도 및 회복\u{1e}" +
 "재계산\u{1e}" +
+"5시간 한도 약 {full} 후 소진, {back} 후 회복\u{1e}" +
+"5시간 한도 약 {full} 후 소진\u{1e}" +
+"5시간 한도 소진, {back} 후 회복\u{1e}" +
+"5시간 한도 소진\u{1e}" +
 "24시간\u{1e}" +
 "6시간\u{1e}" +
 "7일\u{1e}" +
@@ -29150,6 +29173,10 @@ let zh_packed : String =
 "丢弃率\u{1e}" +
 "额度与恢复\u{1e}" +
 "重算\u{1e}" +
+"5 小时额度约 {full}后用满，{back}后恢复\u{1e}" +
+"5 小时额度约 {full}后用满\u{1e}" +
+"5 小时额度已用满，{back}后恢复\u{1e}" +
+"5 小时额度已用满\u{1e}" +
 "24小时\u{1e}" +
 "6小时\u{1e}" +
 "7天\u{1e}" +
@@ -34698,6 +34725,10 @@ let zh_tw_packed : String =
 "丟棄率\u{1e}" +
 "額度與恢復\u{1e}" +
 "重算\u{1e}" +
+"5 小時額度約 {full}後用滿，{back}後恢復\u{1e}" +
+"5 小時額度約 {full}後用滿\u{1e}" +
+"5 小時額度已用滿，{back}後恢復\u{1e}" +
+"5 小時額度已用滿\u{1e}" +
 "24小時\u{1e}" +
 "6小時\u{1e}" +
 "7天\u{1e}" +
@@ -39430,3 +39461,8 @@ let folder_sort_gen : signals::Ref[Int] = signals::ref_new(0)
 // origin: folder_order.pion
 // monoid-process-global: the generations of list_compact_said
 let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
+
+// (settings' own readers of a station and its sign-ins read them so where they come typed: station_json.pion)
+let init_station_json : Unit = {
+  settings::typed_said.v = station_said_json
+}

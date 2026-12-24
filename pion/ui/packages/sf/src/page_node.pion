@@ -1241,8 +1241,9 @@ pub fn row_tag_node(parent : view::View, words : () -> String, loc~ : String = "
 /// says what is not as it should be. `control`: what is done at its end, last (a button, a switch: what is done here, no
 /// chevron), on its first line where lines are under it, as high as that line (wide under a finger, by the whole row's
 /// side: a wide row's first line is too low for a finger's least room, and the row is wide enough for its lines beside
-/// it); `face`: its `lead` a round picture (a person's), which stands across the row's middle, in no corner of the row
-/// (on its first line it would stand in the row's top corner, not concentric with it: the corner rule's).
+/// it), or with `by_side` by the whole row's side in every frame, so rows with and without one are as high (a list of
+/// what is allowed, a button at some rows' ends); `face`: its `lead` a round picture (a person's), which stands across
+/// the row's middle, in no corner of the row (on its first line it would stand in the row's top corner, not concentric with it: the corner rule's).
 /// `title_cut`, `value_cut`: its title, what it says, a summary cut short on its line where it has less room;
 /// `value_wraps`: what it says, where it goes under its title and has not the room even on a line of its own there,
 /// taking more lines under it, never cut (a narrow row's: what a moved item waits for, its whole name);
@@ -1252,7 +1253,7 @@ pub fn row_tag_node(parent : view::View, words : () -> String, loc~ : String = "
 /// note, what is wrong, below) starts where the lead does, not where its title does: the room of the lead's line more
 /// for them (an account's row: its allowance's chips each said whole, as #6417 laid it out).
 
-pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, by_side? : Bool, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let value = match value { Some(v) => v, None => fn() { "" } }
   let value_bad = match value_bad { Some(v) => v, None => fn() { false } }
   let value_warn = match value_warn { Some(v) => v, None => fn() { false } }
@@ -1281,7 +1282,7 @@ pub fn link_row_node(parent : view::View, title : () -> String, press : () -> Un
   let chevron_room = match chevron_room { Some(v) => v, None => false }
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
 
-  link_row_made(loc=loc, parent, title, fn(_) { press }, value=value, value_bad=value_bad, value_warn=value_warn, value_dot=value_dot, value_lit=value_lit, note=note, wide_note?=wide_note, trouble=trouble, strong=strong, danger=danger, lacks=lacks, lead=lead, face=face, goes=goes, chevron=chevron, out=out, acts=acts, below?=below, below_open=below_open, note_cut=note_cut, note_own_width=note_own_width, title_after?=title_after, title_after_shown=title_after_shown, title_after_baseline?=title_after_baseline, title_after_cuts?=title_after_cuts, folds?=folds, tail?=tail, tail_shown=tail_shown, control?=control, adds=adds, wide_title?=wide_title, title_cut=title_cut, value_cut=value_cut, value_wraps=value_wraps, chevron_room=chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, busy?=busy)
+  link_row_made(loc=loc, parent, title, fn(_) { press }, value=value, value_bad=value_bad, value_warn=value_warn, value_dot=value_dot, value_lit=value_lit, note=note, wide_note?=wide_note, trouble=trouble, strong=strong, danger=danger, lacks=lacks, lead=lead, face=face, goes=goes, chevron=chevron, out=out, acts=acts, below?=below, below_open=below_open, note_cut=note_cut, note_own_width=note_own_width, title_after?=title_after, title_after_shown=title_after_shown, title_after_baseline?=title_after_baseline, title_after_cuts?=title_after_cuts, folds?=folds, tail?=tail, tail_shown=tail_shown, control?=control, by_side?=by_side, adds=adds, wide_title?=wide_title, title_cut=title_cut, value_cut=value_cut, value_wraps=value_wraps, chevron_room=chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, busy?=busy)
 }
 
 ///|
@@ -1324,7 +1325,7 @@ pub fn link_row_opens_node(parent : view::View, title : () -> String, opens : (v
 ///|
 /// link_row_node's and link_row_opens_node's one making: `pressed_by`, what is done as the row (given it) is pressed.
 
-fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
+fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, title_after_cuts? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, by_side? : Bool, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
   let said_role = said_role.unwrap_or(view::Role::Link)
   let said_value = said_value.unwrap_or(false)
   let value = match value { Some(v) => v, None => fn() { "" } }
@@ -1357,6 +1358,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let chevron_room = match chevron_room { Some(v) => v, None => false }
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
 
+  // (`by_side`: its control across the whole row's middle in every frame)
+  let by_row = by_side.unwrap_or(false) && control is Some(_) && !lines_from_lead
   // (`busy` / `disabled`: a spinner for `busy` where nothing else is there, pressed none, lit none)
   let off = match (busy, disabled) {
     (Some(b), Some(d)) => fn() { b() || d() }
@@ -1404,9 +1407,10 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // (wide under a finger, a control with lines under its first by the whole row's side: a wide row's first line is
     // too low for a finger's least room, and the row is wide enough for its lines beside it; its words cut short where
     // the control leaves them less, and the row laid out across its middle, as a face's)
-    let by_side = control is Some(_) && native_input() is .Finger
-    let note_cut = fn() { note_cut || (by_side && under()) }
-    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, title_after_cuts=title_after_cuts, busy=off, said_role=said_role, said_value=said_value, loc="src/controls/page_node.pion@ui")
+    let fingered = control is Some(_) && native_input() is .Finger
+    let by_side = fingered || by_row
+    let note_cut = fn() { note_cut || (fingered && !by_row && under()) }
+    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || (fingered && !by_row), by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, title_after_cuts=title_after_cuts, busy=off, said_role=said_role, said_value=said_value, loc="src/controls/page_node.pion@ui")
     return
   }
   let note_cut_now = fn() { note_cut }
@@ -1438,7 +1442,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   // (on a card drawn as Comma's, a button taller than the first line it stands on is over that line's top by half of
   // what it is taller: as much more room over the line, so the button stands text_in under the row's top as it does in
   // from its end, its lead and its title across its middle still and its note as near under them)
-  let stands_off = control is Some(_) && list_row_flush(parent) && !face && !(lead is .LeadTile(_))
+  let stands_off = control is Some(_) && !by_row && list_row_flush(parent) && !face && !(lead is .LeadTile(_))
   let tall = signals::signal(0.0)
   let tall_held : signals::Ref[Array[Double]] = signals::ref_new([])
   let control_over = fn(v : view::View) {
@@ -1452,7 +1456,16 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_node.pion@ui")
     .radius(.Is(drawn), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
-    .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
+    .lines_up(.By(fn() {
+      if !under() || lead is .LeadTile(_) || face {
+        Some(view::Along::Middle)
+      } else if by_row {
+        // (as high as the row, its control across its middle: its lead and its words from the top still)
+        Option::None
+      } else {
+        Some(.Start)
+      }
+    }), loc="src/controls/page_node.pion@ui")
     |> ignore
     if stands_off {
       r.padding(.By(fn() { (side, text_in + control_over(r), side, text_in) }), loc="src/controls/page_node.pion@ui") |> ignore
@@ -1507,7 +1520,12 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     }
     match lead {
       .NoLead => ()
-      .LeadIcon(_) | .LeadLine(_) => if !lines_from_lead { lead_line(r) }
+      .LeadIcon(_) | .LeadLine(_) =>
+      if by_row {
+        r.box(fn(at) { lead_line(at) }, loc="src/controls/page_node.pion@ui") |> ignore
+      } else if !lines_from_lead {
+        lead_line(r)
+      }
       .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_node.pion@ui") |> ignore
       .LeadTile(f) => r.box(fn(l) { l.margin(.Is((corner_inset - text_in, 0.0, 0.0, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore; f(l) }, loc="src/controls/page_node.pion@ui") |> ignore
     }
@@ -1647,7 +1665,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
         let on_line : Option[(view::View) -> Unit] = if stands_off { Some(fn(e) {
           e.lends(control_tall_lent, (tall, tall_held)) |> ignore
         }) } else { None }
-        row_control_node(first, control, under, false, false, on_line?=on_line)
+        row_control_node(first, control, under, by_row, false, on_line?=on_line)
       }, loc="src/controls/page_node.pion@ui")
       |> ignore
       words.show(fn() { note() != "" }, fn(n) {
@@ -1673,6 +1691,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       }
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
+    if by_row { row_control_node(r, control, under, true, true) }
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
 }

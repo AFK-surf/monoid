@@ -26,8 +26,8 @@
 // driving asking it gone takes it away unlocked). The Mac's own person ending it (Esc twice) is told on the helper's
 // watch, and heard by `watchCurtain`.
 import { hostname } from "node:os";
-import type { HelperApp } from "../helper/app.ts";
-import { HelperGrants } from "../helper/grants.ts";
+import { type HelperApp, helperName } from "../helper/app.ts";
+import { HelperGrants, screenWindowUp } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -74,8 +74,22 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.drag.label": w("dragLabel"),
       "permission_flow.pane.screen_recording": w("capture"),
       "permission_flow.pane.accessibility": w("control"),
+      // (System Settings' own names for that page: macOS 27.0 to 27.2, then 27.3 on)
+      "permission_flow.pane.device_control_and_data_access": w("deviceControl"),
+      "permission_flow.pane.system_and_app_protection_override": w("override"),
       "permission_flow.pane.permission": w("grant"),
-      "permission_flow.app.this_app": "still.fail Helper",
+      "permission_flow.app.this_app": helperName(),
+      // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
+      "permission_flow.picker.screen_recording.title": w("pickCaptureTitle", { app: "%@" }),
+      "permission_flow.picker.screen_recording": w("pickCapture", { app: "%@" }),
+      "permission_flow.picker.screen_recording.missing": w("pickCaptureMissing"),
+      "permission_flow.picker.accessibility.title": w("pickControlTitle", { app: "%@" }),
+      "permission_flow.picker.accessibility": w("pickControl", { app: "%@" }),
+      "permission_flow.picker.accessibility.missing": w("pickControlMissing"),
+      "permission_flow.picker.copy": w("copyPath"),
+      "permission_flow.picker.copied": w("copied"),
+      "permission_flow.picker.failed": w("copyFailed"),
+      "permission_flow.picker.paste": w("pasteHint"),
     },
   };
 }
@@ -92,6 +106,8 @@ export class Desktop implements ScreenSource {
   readonly #views = new Set<HelperView>();
   /// Its window was put up for grants not all taken yet: up again when the helper comes back still lacking one.
   #wanted = false;
+  /// Why that window, asked for, did not come up (null: it did, or was not asked for).
+  #unshown: "signedOut" | "byHand" | null = null;
   /// The display's mode before a view first changed it (its size, and its id where the helper said it), put back once
   /// the last view ends; null while unchanged.
   #originalMode: { width: number; height: number; modeID?: number } | null = null;
@@ -141,7 +157,7 @@ export class Desktop implements ScreenSource {
     // Not looked at yet: nothing said.
     if (s === null) return { capture: true, control: true };
     const who = s.responsible?.path ? { app: s.responsible.name, path: s.responsible.path } : {};
-    return { capture: s.capture, control: s.control, ...who, ...(s.asking ? { asking: true } : {}) };
+    return { capture: s.capture, control: s.control, ...who, ...(screenWindowUp(s) ? { asking: true } : this.#unshown !== null && !(s.capture && s.control) ? { unshown: this.#unshown } : {}) };
   }
 
   /// The grants and the display as macOS has them now (at most a moment old, unless `force`); the helper started for it.
@@ -164,7 +180,7 @@ export class Desktop implements ScreenSource {
     const optimistic = fresh && (synthetic || (cached !== null && cached.capture && cached.control));
     if (!optimistic) {
       await this.refresh(true);
-      if (!synthetic && this.#status === null) throw new ScreenRefused(503, "station.screen.failed", { said: "still.fail Helper did not answer" });
+      if (!synthetic && this.#status === null) throw (await this.#grants?.signedOut()) ? new ScreenRefused(503, "station.permissions.signedOut") : new ScreenRefused(503, "station.permissions.silent", { app: helperName() });
       if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
       if (!synthetic && this.#status?.capture !== true) throw this.#refused();
     }
@@ -225,7 +241,7 @@ export class Desktop implements ScreenSource {
 
   #refused(): ScreenRefused {
     const access = this.access();
-    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || "still.fail Helper" }, access);
+    return new ScreenRefused(503, "station.screen.captureOff", { app: access.app || helperName() }, access);
   }
 
   /// The helper came back after it ended by itself (macOS's Quit & Reopen after a grant, a crash): its window again,
@@ -250,6 +266,9 @@ export class Desktop implements ScreenSource {
     } catch (error) {
       log.warn("screens", "still.fail Helper's window did not show", { error: (error as Error).message });
     }
+    const s = this.#status;
+    const up = s !== null && (screenWindowUp(s) || (s.capture && s.control));
+    this.#unshown = up ? null : (await this.#grants?.signedOut()) ? "signedOut" : "byHand";
   }
 
   /// Its apps' accessibility trees: agent-desktop in still.fail Helper, with the helper's Accessibility (screens/ui.ts).

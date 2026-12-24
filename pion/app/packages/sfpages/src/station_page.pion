@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -37,94 +38,81 @@ fn station_page_reset() -> Unit {
 // moved to 00_init_order.pion: station_part_names
 
 ///|
-fn station_head_facts(s : Option[codec::Json]) -> String {
-  let host = settings::field(s, "host")
-  let uptime = settings::text(host, "uptimeText")
-  let facts = [settings::text(host, "identity")]
-  if uptime != "" {
-    facts.push(uptime)
-  } else if settings::text(s, "version") != "" {
-    facts.push("Station " + settings::text(s, "version"))
+fn station_head_facts(s : Option[core_bus::TypedStationView]) -> String {
+  match s {
+    Option::None => ""
+    Some(sv) => {
+      let identity = match sv.host { Some(h) => h.identity; Option::None => "" }
+      let uptime = match sv.host { Some(h) => h.uptime_text; Option::None => "" }
+      let facts = [identity]
+      if uptime != "" {
+        facts.push(uptime)
+      } else {
+        match sv.version {
+          Some(ver) if ver != "" => facts.push("Station " + ver)
+          _ => ()
+        }
+      }
+      facts.push(joined_text(s))
+      settings::join(facts, " · ")
+    }
   }
-  facts.push(joined_text(s))
-  settings::join(facts, " · ")
-}
-
-///|
-fn station_env_summary(env : Array[codec::Json]) -> String {
-  if env.length() == 0 {
-    return sf::t("web-pages.stations.agentEnvNone")
-  }
-  let keys = collections::arr_filter(collections::arr_map(env, fn(e) { settings::text(Some(e), "key") }), fn(k) { k != "" })
-  settings::join(keys, ", ") + " · " + sf::t("web-pages.stations.agentEnvCount", args=[("n", env.length().to_string())])
-}
-
-///|
-/// The viewer's role in the workspace in view.
-fn role_of(core : settings::Core, here : settings::Here) -> String {
-  settings::text(settings::workspace_view(core, here).value, "role")
-}
-
-///|
-/// A station made up, for what its page shows while the stations are read (station_view_node in its bones): its head, the
-/// machine's figures, a few profiles.
-fn station_sample() -> codec::Json {
-  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
-  let meter = fn(left : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("big", w(2)), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String("ok")), ("title", w(4)), ("total", w(5))])) }
-  let profile = fn(i : Int, n : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", w(n)), ("modelsText", w(12))])) }
-  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", w(5)), ("online", codec::Json::True), ("version", w(4)), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", w(10)), ("meters", codec::Json::Array([meter(70), meter(40), meter(60)]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("profiles", codec::Json::Array([profile(0, 7), profile(1, 9), profile(2, 6)]))]))), ("profileGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("claude")), ("title", w(6)), ("profiles", codec::Json::Array([codec::Json::String("sample0"), codec::Json::String("sample1"), codec::Json::String("sample2")])), ("attention", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
 }
 
 ///|
 /// Where a station another workspace lent is from: its home workspace's name, else that
 /// it is another's; "" for one whose home is here.
-fn joined_text(s : Option[codec::Json]) -> String {
-  if !settings::flag(s, "joined") {
-    return ""
+fn joined_text(s : Option[core_bus::TypedStationView]) -> String {
+  match s {
+    Some(sv) if sv.joined =>
+    match sv.home {
+      Some(h) => sf::t("web-pages.stations.joinedFrom", args=[("name", h)])
+      Option::None => sf::t("web-pages.stations.joinedElsewhere")
+    }
+    _ => ""
   }
-  match settings::opt_text(s, "home") {
-    Some(h) => sf::t("web-pages.stations.joinedFrom", args=[("name", h)])
-    Option::None => sf::t("web-pages.stations.joinedElsewhere")
+}
+
+///|
+fn station_env_summary(env : ImmArray[core_bus::TypedEnvVar]) -> String {
+  if env.length() == 0 {
+    return sf::t("web-pages.stations.agentEnvNone")
   }
+  let keys = collections::arr_filter(collections::arr_map(env.to_array(), fn(e) { e.key }), fn(k) { k != "" })
+  settings::join(keys, ", ") + " · " + sf::t("web-pages.stations.agentEnvCount", args=[("n", env.length().to_string())])
 }
 
 ///|
 /// Its name asked anew (RenameStationDialog), kept when it changed (`workspace.renameStation`).
-fn station_rename(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
-  let name = settings::text(s, "name")
-  if settings::flag(s, "online") {
-    station_rename_ask(core, here, settings::text(s, "id"), name)
-  } else { settings::mark_offline(core, name) }
-}
-
-///|
-/// Station `id`'s new name asked for, `name` in the field at first: a whole station's (station_rename), or that of one that
-/// only runs tasks, whose name is the cloud's, changed whether or not it is reached (station_rig.pion).
-fn station_rename_ask(core : settings::Core, here : settings::Here, id : String, name : String) -> Unit {
-  settings::ask(sf::t("web-pages.settings.stations.rename"), name, sf::t("web-pages.settings.stations.namePrompt"), sf::t("common.save"), fn(line) {
-    let to = utf16::trim(line, chars=" \t\n")
-    if to != "" && to != name {
-      settings::act(core, sf::t("android-settings.station.renameWhat"), "workspace.renameStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(id)), ("name", settings::str(to)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.renamed"))
+fn station_rename(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView]) -> Unit {
+  match s {
+    Some(sv) =>
+    if sv.online {
+      station_rename_ask(core, here, sv.id, sv.name)
+    } else {
+      settings::mark_offline(core, sv.name)
     }
-  })
+    Option::None => ()
+  }
 }
 
 ///|
 /// Whether station `s`'s ⋯ holds anything at all (station_menu_items'): its button shown only then.
-fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[codec::Json], manager~ : Bool = true) -> Bool {
+fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView], manager~ : Bool = true) -> Bool {
   collections::arr_iter(station_menu_items(core, here, s, manager=manager)).any(fn(x) { x is Some(_) })
 }
 
 ///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, batch switch & unlock for
-/// native chats (any workspace member, an online non-tasks station that can: `settings::station_switches_chats`), its
+/// native chats (any workspace member, an online station that can: `settings::station_switches_chats`), its
 /// things moved to another station (station_move_item's), its chats moved away and it taken out (station_retire_item's),
 /// removing it (asked first); of one its workspace's org owns, restarting and batch switching/unlocking alone.
 /// Non-managers see only batch switch.
-fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json], manager~ : Bool = true) -> Array[Option[sf::MenuItem]] {
-  let address = settings::text(s, "station")
-  let online = settings::flag(s, "online")
-  let batches = online && settings::text(s, "mode") != "tasks" && settings::station_switches_chats(s)
+fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView], manager~ : Bool = true) -> Array[Option[sf::MenuItem]] {
+  guard s is Some(sv) else { return [] }
+  let address = sv.station
+  let online = sv.online
+  let batches = online && sfbase::station_switches_chats_t(s)
   let batch_item = fn() -> sf::MenuItem {
     sf::menu_item_of(sf::t("web-main.station.batchChats.menu"), icon="move", further=true, fn() {
       open_station_chats_batch_panel(core, address)
@@ -135,7 +123,7 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
   }
   let remove = fn() { station_remove_ask(core, here, s) }
   // (one its workspace's org owns is named, run, retired and taken out from the org's console: only what uses it here)
-  let org = settings::text(s, "managed") == "org" || settings::station_org_managed(core, here, settings::text(s, "id"))
+  let org = settings::station_org_managed(core, here, sv.id)
   // (what is done with it, those it offers now; a line; then what takes it away)
   let items : Array[Option[sf::MenuItem]] = if org { [] } else { [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))] }
   if online {
@@ -155,13 +143,15 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
   // made one that only runs tasks by who added it or a workspace owner or admin, whose rig it then is (`mine`: the
   // core says, false for a plain member's view of a station another added; asked first, with how many chats it holds
   // go out of sight): its own station asked, so only while it is up (a joined workspace can switch to tasks-only too)
-  if settings::flag(s, "mine") && settings::flag(s, "online") {
-    items.push(// (not again while it is under way: the station and the cloud asked once)
-      Some(sf::menu_item_of(sf::t("web-pages.rigs.toTasks"), icon="boxes", disabled=settings::is_doing(core, ["rig.setMode"], [("station", settings::text(s, "id"))]), fn() {
-        let chats = settings::number(settings::field(settings::field(s, "overview"), "counts"), "sessions").to_int()
-        settings::confirm(sf::t("web-pages.rigs.toTasksAsk"), if chats > 0 { sf::t("web-pages.rigs.toTasksNote", args=[("n", chats.to_string())]) } else { sf::t("web-pages.rigs.toTasksNoteNone") }, sf::t("web-pages.rigs.toTasks"), facts=[(sf::t("common.confirmFact.station"), settings::text(s, "name"))], fn() {
-          settings::act(core, sf::t("web-pages.rigs.toTasks"), "rig.setMode", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(settings::text(s, "id"))), ("mode", settings::str("tasks"))]), done=sf::t("web-pages.rigs.toTasksDone"))
-        })
+  if sv.mine && sv.online {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.rigs.toTasks"), icon="boxes", disabled=settings::is_doing(core, ["rig.setMode"], [("station", sv.id)]), fn() {
+      let chats = match sv.overview {
+        Some(ov) => match ov.counts { Some(c) => c.sessions.to_int(); Option::None => 0 }
+        Option::None => 0
+      }
+      settings::confirm(sf::t("web-pages.rigs.toTasksAsk"), if chats > 0 { sf::t("web-pages.rigs.toTasksNote", args=[("n", chats.to_string())]) } else { sf::t("web-pages.rigs.toTasksNoteNone") }, sf::t("web-pages.rigs.toTasks"), facts=[(sf::t("common.confirmFact.station"), sv.name)], fn() {
+        settings::act(core, sf::t("web-pages.rigs.toTasks"), "rig.setMode", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(sv.id)), ("mode", settings::str("tasks"))]), done=sf::t("web-pages.rigs.toTasksDone"))
+      })
     })))
   }
   match station_move_item(core, s) {
@@ -180,6 +170,63 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
   }
   items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.remove"), icon="trash", danger=true, remove)))
   items
+}
+
+///|
+/// Taking a station out of the workspace, asked first (its ⋯'s 移出, and 移出 workspace once its chats were moved
+/// away, station_retire_node.mbt): back to the list at once (the page of a station going has nothing to show), its answer said there.
+fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[core_bus::TypedStationView]) -> Unit {
+  guard s is Some(sv) else { return }
+  let address = sv.station
+  // (a serverless station is deleted, its L4ES sandbox with it: workspace_l4es.pion)
+  match managed_station(core, here, sv.id) {
+    Some(m) => {
+      serverless_delete_ask(core, here, m, then=fn() { sfbase::close_page(.Setting(settings::Route::Station(address))) |> ignore })
+      return
+    }
+    None => ()
+  }
+  settings::confirm(sf::t("web-pages.settings.stations.removeConfirm"), sf::t("web-pages.settings.stations.removeConfirmBody", args=[("name", sf::product())]), sf::t("web-pages.settings.stations.removeAction"), danger=true, facts=[(sf::t("common.confirmFact.station"), sv.name)], fn() {
+    // closed where its page (or its move page) was pushed on the stack; in the stations' place it stays on the place,
+    // which moves on to the first left once the list drops it (places.mbt place_route)
+    if !sfbase::close_page(.Setting(settings::Route::Station(address))) {
+      sfbase::close_page(.Setting(settings::Route::StationMove(address))) |> ignore
+    }
+    settings::act(core, sf::t("web-pages.settings.stations.remove"), "workspace.removeStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(sv.id)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.station.removed"), then=fn(_) {
+      let key = sfbase::place_key(here.workspace, "stations")
+      if sfbase::place_pick.get(key) == Some(settings::Route::Station(address)) {
+        sfbase::place_pick.remove(key, loc="src/sfpages/station_page.pion@stillfail")
+      }
+    })
+  })
+}
+
+///|
+/// The viewer's role in the workspace in view.
+fn role_of(core : settings::Core, here : settings::Here) -> String {
+  settings::text(settings::workspace_view(core, here).value, "role")
+}
+
+///|
+/// A station made up, for what its page shows while the stations are read (station_view_node in its bones): its head, the
+/// machine's figures, a few profiles.
+fn station_sample() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+  let meter = fn(left : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("big", w(2)), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String("ok")), ("title", w(4)), ("total", w(5))])) }
+  let profile = fn(i : Int, n : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", w(n)), ("modelsText", w(12))])) }
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", w(5)), ("online", codec::Json::True), ("version", w(4)), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", w(10)), ("meters", codec::Json::Array([meter(70), meter(40), meter(60)]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("profiles", codec::Json::Array([profile(0, 7), profile(1, 9), profile(2, 6)]))]))), ("profileGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("claude")), ("title", w(6)), ("profiles", codec::Json::Array([codec::Json::String("sample0"), codec::Json::String("sample1"), codec::Json::String("sample2")])), ("attention", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+}
+
+///|
+/// Station `id`'s new name asked for, `name` in the field at first: a whole station's (station_rename), or that of one that
+/// only runs tasks, whose name is the cloud's, changed whether or not it is reached (station_rig.pion).
+fn station_rename_ask(core : settings::Core, here : settings::Here, id : String, name : String) -> Unit {
+  settings::ask(sf::t("web-pages.settings.stations.rename"), name, sf::t("web-pages.settings.stations.namePrompt"), sf::t("common.save"), fn(line) {
+    let to = utf16::trim(line, chars=" \t\n")
+    if to != "" && to != name {
+      settings::act(core, sf::t("android-settings.station.renameWhat"), "workspace.renameStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(id)), ("name", settings::str(to)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.renamed"))
+    }
+  })
 }
 
 ///|
@@ -203,10 +250,18 @@ fn station_profiles_panel(core : settings::Core, here : settings::Here, address 
 /// gone; while the station is not said yet, or never said the kind, it stays.
 fn station_kind_node(v : view::View, core : settings::Core, here : settings::Here, address : String, kind : String, many : Bool, close : () -> Unit) -> Unit {
   let query = ui::Field::new()
-  let group_in = fn(s : Option[codec::Json]) { collections::arr_iter(settings::items(s, "profileGroups")).find_first(fn(g) { settings::text(Some(g), "group") == kind }) }
-  let said = fn() { settings::station_of(core, here, address) }
+  let group_in = fn(s : Option[core_bus::TypedStationView]) -> Option[core_bus::TypedStationProfileGroup] {
+    match s {
+      Some(sv) => match sv.profile_groups { Some(gs) => collections::arr_iter(gs.to_array()).find_first(fn(g) { g.group == kind }); Option::None => Option::None }
+      Option::None => Option::None
+    }
+  }
+  let said_now = signals::computed(fn(_) {
+    sfbase::station_view_of(settings::station_of(core, here, address))
+  }, same=sfbase::opt_station_same, loc="src/sfpages/station_page.pion@stillfail")
+  let said = fn() { said_now.get() }
   // (the kind gone: the panel closes, what it showed last kept as it goes, not emptied under it)
-  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[core_bus::TypedStationView]] = signals::ref_new(Option::None)
   let now = fn() {
     let s = said()
     match s {
@@ -235,21 +290,31 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
       close()
     }
   })
-  let ids = fn() { settings::strings(group_in(now()), "profiles") }
+  let ids = fn() -> Array[String] {
+    match group_in(now()) {
+      Some(g) => g.profiles.to_array()
+      Option::None => []
+    }
+  }
   let searched = fn() { ids().length() >= sf::pick_search_from || query.text() != "" }
+  let profiles_of = fn(s : Option[core_bus::TypedStationView]) -> Array[core_bus::TypedStationProfile] {
+    match s {
+      Some(sv) => match sv.overview { Some(ov) => ov.profiles.to_array(); Option::None => [] }
+      Option::None => []
+    }
+  }
   // (its accounts it lists that the station has, in its order, those the search's words are in; pre-lowercased + cached)
   let profile_index_c = signals::computed_by(fn(_) -> Array[(String, String)] {
-    let profiles : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-    for p in settings::items(settings::field(now(), "overview"), "profiles") {
-      let id = settings::text(Some(p), "id")
-      if !collections::ordered_map_contains_mapkey(profiles, id) {
-        profiles.set(id, p)
+    let profiles : collections::OrderedMap[String, core_bus::TypedStationProfile] = collections::ordered_map_new()
+    for p in profiles_of(now()) {
+      if !collections::ordered_map_contains_mapkey(profiles, p.id) {
+        profiles.set(p.id, p)
       }
     }
     let out : Array[(String, String)] = []
     for id in ids() {
       match collections::ordered_map_get_mapkey(profiles, id) {
-        Some(p) => out.push((id, utf16::to_lower(settings::text(Some(p), "name") + "\n" + settings::text(Some(p), "email"))))
+        Some(p) => out.push((id, utf16::to_lower(p.name + "\n" + p.email.unwrap_or(""))))
         Option::None => ()
       }
     }
@@ -267,15 +332,15 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
   }, same=fn(a, b) { a == b }, loc="src/sfpages/station_page.pion@stillfail")
   let found = fn() { found_c.get() }
   // (each account and how its check stands kept by its id once, so a row is told only as its own changes: View::keyed_by)
-  let profiles_by = v.keyed_by(fn() { settings::items(settings::field(now(), "overview"), "profiles") }, fn(p) { settings::text(Some(p), "id") })
+  let profiles_by = v.keyed_by(fn() { profiles_of(now()) }, fn(p) { p.id })
   let states_by = v.keyed_by(fn() {
-    match settings::field(now(), "profileStates") {
-      Some(codec::Json::Object(m)) => m.to_array()
-      _ => []
+    match now() {
+      Some(sv) => collections::opt_map(sv.profile_states, fn(xs) { xs.to_array() }).unwrap_or([])
+      Option::None => []
     }
-  }, fn(e) { e.0 })
+  }, fn(e) { e.id })
   let profile = fn(id : String) { profiles_by.get(id) }
-  let state = fn(id : String) { collections::opt_map(states_by.get(id), fn(e) { e.1 }) }
+  let state = fn(id : String) { collections::opt_map(states_by.get(id), fn(e) { e.state }) }
   let row = fn(b : view::View, id : String) {
     station_profile_row_node(b, core, address, id, fn() { profile(id) }, fn() { state(id) }, close)
   }
@@ -304,36 +369,56 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
 /// and how many use it, its maker's mark before them; its allowance's chips under them while the core can say it; a
 /// pill at its end where its check (or the station's word on it) is not well. Pressed, the panel closes (`close`) for
 /// its page.
-fn station_profile_row_node(b : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], state : () -> Option[codec::Json], close : () -> Unit) -> Unit {
+fn station_profile_row_node(b : view::View, core : settings::Core, address : String, id : String, p : () -> Option[core_bus::TypedStationProfile], state : () -> Option[core_bus::TypedProfileState], close : () -> Unit) -> Unit {
   let facts = fn() {
-    let used = settings::items(p(), "usedBy").length()
-    let facts = [settings::text(p(), "modelsText")]
-    if used > 0 {
-      facts.push(sf::t("web-pages.settings.profiles.usedBy", args=[("n", used.to_string())]))
+    match p() {
+      Option::None => ""
+      Some(pv) => {
+        let used = pv.used_by.length()
+        let out = [pv.models_text]
+        if used > 0 {
+          out.push(sf::t("web-pages.settings.profiles.usedBy", args=[("n", used.to_string())]))
+        }
+        settings::join(out, " · ")
+      }
     }
-    settings::join(facts, " · ")
   }
   // (its check's words and tone, the station's own where it says any)
   let check = fn() {
-    let st = state()
-    if settings::text(st, "text") != "" {
-      (settings::text(st, "text"), settings::text(st, "tone"))
-    } else {
-      (settings::text(p(), "checkText"), settings::text(p(), "checkTone"))
+    match state() {
+      Some(st) if st.text != "" => (st.text, st.tone)
+      _ => match p() { Some(pv) => (pv.check_text, pv.check_tone); Option::None => ("", "") }
     }
   }
-  sf::link_row_node(b, fn() { settings::text(p(), "name") }, fn() {
+  let quota_c = signals::computed(fn(_) {
+    match p() {
+      Some(pv) => sfbase::profile_quota_to_json(pv.quota)
+      Option::None => Option::None
+    }
+  }, same=json_opt_same, loc="src/sfpages/station_page.pion@stillfail")
+  let quota_json = fn() { quota_c.get() }
+  sf::link_row_node(b, fn() { match p() { Some(pv) => pv.name; Option::None => "" } }, fn() {
     close()
     (core.push)(.Profile(address, id))
   }, note=facts, lead=.LeadLine(fn(l) {
     l.box(fn(m) {
       sf::style_node(m, fn() { st_profile_mark().then(sf::row_lead_out_node(m)) }, loc="src/sfpages/station_page.pion@stillfail")
-      m.pick(fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(k, mk) {
+      m.pick(fn() {
+        match p() {
+          Some(pv) => (pv.runtime.unwrap_or(""), match pv.access { Some(a) => a.kind; Option::None => "" }, pv.provider_mark.unwrap_or(""))
+          Option::None => ("", "", "")
+        }
+      }, fn(k, mk) {
         sf::provider_logo_node(k, mk.0, mk.1, st_profile_glyph, mk.2, loc="src/sfpages/station_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_page.pion@stillfail")
     }, loc="src/sfpages/station_page.pion@stillfail")
     |> ignore
-  }), below=fn(q) { sfbase::quota_lines_node(q, fn() { settings::field(p(), "quota") }, small=true, in_row=true, loc="src/sfpages/station_page.pion@stillfail") }, below_open=fn() { if settings::text(settings::field(p(), "quota"), "state") == "ok" { 1.0 } else { 0.0 } }, tail=fn(e) {
+  }), below=fn(q) { sfbase::quota_lines_node(q, quota_json, small=true, in_row=true, loc="src/sfpages/station_page.pion@stillfail") }, below_open=fn() {
+    match p() {
+      Some(pv) => match pv.quota { Some(q) if q.state == "ok" => 1.0; _ => 0.0 }
+      Option::None => 0.0
+    }
+  }, tail=fn(e) {
     e.pick(check, fn(k, c) {
       sf::pill_node(k, fn() { c.0 }, tone=match c.1 {
         "red" => .Red
@@ -369,7 +454,7 @@ fn station_profile_row_node(b : view::View, core : settings::Core, address : Str
 fn grant_icon(id : String) -> String {
   match id {
     "capture" => "monitor"
-    "control" => "cursor"
+    "control" => "pointer"
     "documents" => "file-text"
     "downloads" => "download"
     "removable" => "disk"
@@ -683,31 +768,3 @@ fn station_compactions_custom(core : settings::Core, address : String, current :
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: st_diag_way_name
-
-///|
-/// Taking a station out of the workspace, asked first (its ⋯'s 移出, and 移出 workspace once its chats were moved
-/// away, station_retire_node.mbt): back to the list at once (the page of a station going has nothing to show), its answer said there.
-fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
-  let address = settings::text(s, "station")
-  // (a serverless station is deleted, its L4ES sandbox with it: workspace_l4es.pion)
-  match managed_station(core, here, settings::text(s, "id")) {
-    Some(m) => {
-      serverless_delete_ask(core, here, m, then=fn() { sfbase::close_page(.Setting(settings::Route::Station(address))) |> ignore })
-      return
-    }
-    None => ()
-  }
-  settings::confirm(sf::t("web-pages.settings.stations.removeConfirm"), sf::t("web-pages.settings.stations.removeConfirmBody", args=[("name", sf::product())]), sf::t("web-pages.settings.stations.removeAction"), danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(s, "name"))], // closed where its page (or its move page) was pushed on the stack; in the stations' place it stays on the place,
-    // which moves on to the first left once the list drops it (places.mbt place_route)
-    fn() {
-      if !sfbase::close_page(.Setting(settings::Route::Station(address))) {
-        sfbase::close_page(.Setting(settings::Route::StationMove(address))) |> ignore
-      }
-      settings::act(core, sf::t("web-pages.settings.stations.remove"), "workspace.removeStation", settings::obj([("workspace", settings::str(here.workspace)), ("station", settings::str(settings::text(s, "id"))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.station.removed"), then=fn(_) {
-        let key = sfbase::place_key(here.workspace, "stations")
-        if sfbase::place_pick.get(key) == Some(settings::Route::Station(address)) {
-          sfbase::place_pick.remove(key, loc="src/sfpages/station_page.pion@stillfail")
-        }
-      })
-  })
-}

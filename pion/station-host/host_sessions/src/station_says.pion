@@ -370,8 +370,7 @@ fn station_said_post_entry(
             None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
           }
           let label = w_i18n.tr("station.slack.viewSession", [])
-          let own_key = p.connect_id + ":" + p.channel + ":" + p.thread_ts
-          let page_opt = if p.session == own_key {
+          let page_opt = if thread_own_session(db, owner.data, p, thread) {
             session_page_for(owner.data, db, p.session, (now_ms / 1000L).to_double())
           } else {
             None
@@ -399,6 +398,26 @@ fn station_said_post_entry(
       }
     }
     None => None
+  }
+}
+
+// Whether `p.session` is the platform thread's own, so that thread may be told its page: begun by the thread, or that chat
+// handed here by another station (`handoff:`, under a key of its own), of this thread alone. A chat bound to a
+// single-session connect, or one also in other threads, can lead elsewhere.
+fn thread_own_session(db : sql_db::Db, data : String, p : StationSaysOnly, thread : Int64) -> Bool {
+  if p.session == p.connect_id + ":" + p.channel + ":" + p.thread_ts { return true }
+  if !p.session.starts_with("handoff:") || connect_mode_of(data, p.connect_id) == "single-session" { return false }
+  match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 2", [base_codec::json_str(p.session)]) {
+    Ok(rows) => rows.length() == 1 && int_column(rows[0], "thread") == thread
+    Err(_) => false
+  }
+}
+
+// How connect `id` binds its chats, as this station's config or the station (or Hub) holding it says; "" where neither does.
+fn connect_mode_of(data : String, id : String) -> String {
+  match local_connect_entry(data, id) {
+    Some(c) => c.mode
+    None => match remote_connect_of(data, id) { Some((_, desc)) => field(desc, "mode"); None => "" }
   }
 }
 
@@ -809,8 +828,8 @@ fn say_session_failed(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_c
 
 // Where a new chat of a connect not of one session is followed, said first in its thread (hub.ts: in Slack's link
 // form, WeChat's own; Feishu, Comma and group say none).
-fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, desc : base_codec::Json, ev : host_connects::ConnectInboundEvent, made : Array[String], now : Int64) -> Unit {
-  if made.length() == 0 || field(desc, "mode") == "single-session" { return }
+fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, mode : String, ev : host_connects::ConnectInboundEvent, made : Array[String], now : Int64) -> Unit {
+  if made.length() == 0 || mode == "single-session" { return }
   let slack = ev.surface.starts_with("slack:")
   if !slack && !ev.surface.starts_with("weixin:") { return }
   let label = host_upkeep::config_lang(w, owner.data).tr("station.slack.viewSession", [])

@@ -441,7 +441,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
           return
         }
       }
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("resources_sse", fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
           ("cache-control", "no-store"),
@@ -475,7 +475,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         }
         h.unfollow(tok)
         if opened { let _ = ask.more("", true) }
-      })
+      }) })
     }
     _ => {
       let tok = ask.token()
@@ -483,7 +483,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
       sse_cancels.with_lock(fn(m) {
         m.set(tok, gone_ch)
       })
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("resources_sse_once", fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
           ("cache-control", "no-store"),
@@ -512,7 +512,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         sse_cancels.with_lock(fn(m2) {
           let _ = m2.remove(tok)
         })
-      })
+      }) })
     }
   }
 }

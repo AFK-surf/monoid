@@ -23,6 +23,7 @@ struct MirrorSoon {
   mut soon_commits : Int64
   mut soon_losses : Int64
   mut pending_commit : Bool
+  mut heard_saved : Option[(store::EventCursor, Int64)]
   mut should_flush_soon : () -> Bool
   mut on_stream_sql_fail : Option[() -> Unit]
 }
@@ -35,6 +36,7 @@ fn MirrorSoon::new(db : sql::Sql) -> MirrorSoon {
     soon_commits: db.soon_commit_count(),
     soon_losses: db.soon_rollback_count(),
     pending_commit: false,
+    heard_saved: None,
     should_flush_soon: fn() -> Bool { false },
     on_stream_sql_fail: None,
   }
@@ -98,6 +100,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Bool {
     return false
   }
   self.mirror.soon_losses = losses
+  self.mirror.heard_saved = None
   self.clear_overview_baselines(clear_disk=false)
   self.rd.let_go_kept()
   self.replay_reset_from_sqlite()
@@ -233,11 +236,12 @@ fn StationEvents::mirror_in_tx_held[T](
 /// by each burst. A burst nested in another's savepoint writes it in that one.
 struct HeardStaged {
   nested : Bool
+  mut wrote_position : Bool
   mut id : Option[String]
 }
 
 fn HeardStaged::new(db : sql::Sql) -> HeardStaged {
-  HeardStaged::{ nested: db.in_savepoint(), id: None }
+  HeardStaged::{ nested: db.in_savepoint(), wrote_position: false, id: None }
 }
 
 /// The position a burst writes down with what its events changed: held (`staged`) where it can be, else written in
@@ -279,7 +283,7 @@ pub fn StationEvents::set_heard_commit_timer(self : StationEvents, timer : (() -
 
 fn StationEvents::heard_sync_soon_losses(self : StationEvents) -> Unit {
   if self.heard_pending_commit && self.db.soon_rollback_count() != self.heard_soon_losses {
-    self.cursor.forget_kept()
+    self.heard_forget_kept()
     self.heard_pending_commit = false
   }
 }
@@ -368,6 +372,7 @@ pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
   }
   self.heard_readings.clear()
   self.heard_pending_commit = false
+  self.mirror.heard_saved = None
   self.cursor.reading()
   self.cursor.restored = false
   self.handoff.restored_shared_pending = false
@@ -445,10 +450,10 @@ fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Un
   match keep {
     Some(id) =>
     if self.heard_held() {
-      self.cursor.forget_kept()
+      self.heard_forget_kept()
     } else {
       match self.heard_store(id) {
-        sql::SqlResult::Err(_) => self.cursor.forget_kept()
+        sql::SqlResult::Err(_) => self.heard_forget_kept()
         sql::SqlResult::Ok(_) => ()
       }
     }
@@ -456,8 +461,29 @@ fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Un
   }
 }
 
+fn StationEvents::heard_forget_kept(self : StationEvents) -> Unit {
+  self.mirror.heard_saved = None
+  self.cursor.forget_kept()
+}
+
+// A database switch replaces the cursor. Its first position must be saved even at the same clock tick.
+fn StationEvents::heard_can_skip(self : StationEvents) -> Bool {
+  if self.db.has_soon_open() { return false }
+  match self.mirror.heard_saved {
+    Some((cursor, at)) if physical_equal(cursor, self.cursor) => {
+      let elapsed = self.db.shell.rt.now() - at
+      elapsed >= 0L && elapsed < 60000L
+    }
+    _ => false
+  }
+}
+
+fn StationEvents::heard_saved_now(self : StationEvents) -> Unit {
+  self.mirror.heard_saved = Some((self.cursor, self.db.shell.rt.now()))
+}
+
 fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResult[Unit] {
-  match self.heard_commit_timer {
+  let result = match self.heard_commit_timer {
     None => store::heard_put(self.db, self.workspace, self.heard_address(), id)
     Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -468,4 +494,6 @@ fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResu
       }
     }
   }
+  if result is sql::SqlResult::Ok(_) { self.heard_saved_now() }
+  result
 }

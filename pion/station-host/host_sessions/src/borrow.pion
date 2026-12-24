@@ -647,7 +647,7 @@ fn spawn_claude_lend_renewal(
   share : Option[host_upkeep::ShareHandle],
   out : Option[Channel[(String, String)]],
 ) -> Unit {
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("claude_lend_renewal", fn() -> Unit {
     let why = match claude_oauth_token_detailed(w, stop, claude_url, cred_dir, is_machine, rejected, "", data=data, margin=CLAUDE_LEND_RENEW_MARGIN_MS, profile_id=profile) {
       Ok(_) => ""
       Err(RenewRefused(_, msg)) => "the host's login has expired: " + msg
@@ -655,7 +655,7 @@ fn spawn_claude_lend_renewal(
     }
     match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile, why)) }; None => () }
     match out { Some(ch) => { let _ = ch.send((profile, why)) }; None => () }
-  })
+  }) })
 }
 
 fn split_renewal_item(raw : String) -> (String, String) {
@@ -686,10 +686,10 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
             if !serving {
               let stop = owner.stop
               let vibe_home = vibe_lend_profile_home(data, profile)
-              spawn(s,fn() -> Unit {
+              spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_lend_renewal", fn() -> Unit {
                 let why = match vibe_home { Some(vh) => vibe_oauth_renew(w,stop,data,vh,profile_id=profile); None => renew_unhosted_codex(w,stop,data,profile) }
                 let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
-              })
+              }) })
             }
           }
         }
