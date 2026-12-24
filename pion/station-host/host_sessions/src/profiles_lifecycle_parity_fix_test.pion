@@ -552,7 +552,7 @@ test "B5 F-24: Codex quota prefers warm app-server account/rateLimits/read and f
   codex_rate_limits_register(dir, "cx-loop", 78, account.rate_limits, account.draining)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let state = CodexState::{ profile: "cx-loop", sessions: sbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+      let state = CodexState::{ profile: "cx-loop", sessions: sbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
       let io = AgentIo::{
         pid: 0,
         write: fn(line : String) -> Result[Unit, String] {
@@ -633,7 +633,7 @@ test "B5 F-24: Codex quota prefers warm app-server account/rateLimits/read and f
   codex_rate_limits_register(dir, "cx-timeout", 81, taccount.rate_limits, taccount.draining)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let tstate = CodexState::{ profile: "cx-timeout", sessions: tsbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+      let tstate = CodexState::{ profile: "cx-timeout", sessions: tsbox, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
       let mut count = 0
       let tio = AgentIo::{
         pid: 0,

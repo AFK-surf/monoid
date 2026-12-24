@@ -35,7 +35,7 @@ fn rv_m338(outgoing : Bool) -> codec::Json {
   if outgoing {
     extra.set("outgoing", codec::Json::String("out-1"))
   }
-  sffixture::msg(338, "person", sffixture::by_person("左子健"), rk_reply, "刚刚", extra)
+  sffixture::msg(338, "person", sffixture::by_person("周知远"), rk_reply, "刚刚", extra)
 }
 
 ///|

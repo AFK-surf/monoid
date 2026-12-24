@@ -881,6 +881,9 @@ typedef struct stq_budget {
 #define STQ_BY_YIELD 3
 #define STQ_BY_STOP  4
 #define STQ_EVERY    1000
+// How often a budget that only gives way is looked at (a whole index build, a VACUUM): each row such a statement passes
+// may be a page read of the disk, so 1000 steps, some 300 rows, can keep who waits for hundreds of milliseconds.
+#define STQ_YIELD_EVERY 50
 #define STQ_DBSTATUS_CACHE_USED  1
 #define STQ_DBSTATUS_SCHEMA_USED 2
 #define STQ_DBSTATUS_STMT_USED   3
@@ -1162,6 +1165,9 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->give_way = give_way != 0;
     // A small step budget is looked at more often, so it is kept to within an eighth of itself.
     b->every = steps >= 0 ? (steps / 8 < 1 ? 1 : (steps / 8 > STQ_EVERY ? STQ_EVERY : steps / 8)) : STQ_EVERY;
+    if (steps < 0 && ms < 0 && give_way != 0) {
+        b->every = STQ_YIELD_EVERY;
+    }
     b->looks = 0;
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);

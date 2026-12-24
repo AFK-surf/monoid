@@ -14,7 +14,7 @@ import "view"
 // short of Large). It offers the channels and groups of every one of the station's connects' bots, each once (public
 // channels none is in where one may join them), those relayed to before first, found by typing; one picked, who replies
 // there under it (the chat's own bot where it is in it), 换一个 showing the bots of its workspace and where each stands
-// (pengxiao, 2026-11-16: the place first, the bot a step after it); with a note if wanted, 接力 has the station start
+// (2026-11-16: the place first, the bot a step after it); with a note if wanted, 接力 has the station start
 // the conversation there (its bot joining it first where it is to) and the chat's agent go on in it too, and the panel goes with a
 // toast saying where. A Slack message's link typed (pasted) into the search offers that message's thread instead. What
 // it offers, and in what order, is the core's (sfbase relay.mbt, relay-pick.ts), asked as what it is asked by changes
@@ -122,7 +122,7 @@ fn relay_body(v : view::View, src : sfbase::Source) -> Unit {
 /// What is shown while no place is picked, in column `col`: the search (also taking a Slack message's link; the keys
 /// its as it opens where the keyboard is at hand, and again as what was picked is let go of), the places of every bot
 /// or what stands in their place, the note once a link is typed. Which bot replies is a step after the place
-/// (relay_picked; pengxiao, 2026-11-16: 「应该频道选择更重要吧」).
+/// (relay_picked; 2026-11-16: 「应该频道选择更重要吧」).
 fn relay_picking(col : view::View, src : sfbase::Source, shown : () -> RelayShown) -> Unit {
   let link = fn() { settings::opt_text(shown().view, "link") }
   let f = sf::input_node(col, sfbase::relaying.query, placeholder=sf::t("web-main.relay.searchOrLink"))

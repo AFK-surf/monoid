@@ -277,7 +277,7 @@ test("decide: the same outcome, record and merged content of every kind of two r
   NAMES[B] = "x".repeat(300);
   await bothDecide("skills/p/SKILL.md", rec(mine, A, 2), rec(theirs, B, 3), c(theirs), c(mine));
   NAMES[B] = "Mini 1";
-  // Hypershell-style 8x repeated sections in MEMORY.md (with unique rules spread across copies + code fence) -> folded to 1x
+  // Exampleorg-style 8x repeated sections in MEMORY.md (with unique rules spread across copies + code fence) -> folded to 1x
   const hsBase = "# Global\n- shared A\n- shared B\n";
   const hsMine = [
     ...Array.from({ length: 4 }, (_, i) => `# Global\n- shared A\n- shared B\n- unique mine ${i}\n`),

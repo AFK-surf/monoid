@@ -18,6 +18,7 @@ import "protocol"
 import "shell"
 import "signals"
 import "sql"
+import "sqlite_shell"
 import "store"
 import "sync"
 
@@ -1155,4 +1156,154 @@ test "E2E pion/app <-> pion/client-core: prefs written fast while a finger drags
   decode_clock_override.v = None
   serve_end()
   client.reset()
+}
+
+///|
+// A chat a press read ahead of its page, on real SQLite, then read by something that says nothing of showing it (no
+// `client.focus`, no call of its own): it is still caught up with its station.
+let CAP_WS : String = "ws"
+let CAP_ST : String = "ws/s1"
+
+fn cap_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("pion_client_core_e2e_test failed: " + why) }
+}
+
+fn cap_entry(n : Int) -> String {
+  let n = n.to_string()
+  "{\"n\":" + n + ",\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"msg-" + n + "\",\"at\":1700000000000}"
+}
+
+fn cap_json(text : String) -> base_codec::Json {
+  guard base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(j) else { panic("bad json: " + text) }
+  j
+}
+
+struct CapPair {
+  rt : effect::Runtime
+  core : sync::ClientCore
+  client : Client
+  shell : sqlite_shell::SqliteShell
+  gets : Array[String]
+  sent : Array[String]
+}
+
+/// Chat 7 with entries 1..`held` kept of `last`; what is read of its entries at the station told in `gets`.
+fn CapPair::new(name : String, held : Int, last : Int) -> CapPair {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let gets : Array[String] = []
+  let summary = "{\"id\":7,\"title\":\"Thread 7\",\"surface\":\"chat\",\"last\":" + last.to_string() + ",\"read\":" + last.to_string() + ",\"unread\":0,\"createdAt\":1700000000000,\"updatedAt\":1700000010000,\"people\":[],\"lastMessage\":null}"
+  let ok = fn(k : (effect::Exit[sync::HttpReply]) -> Unit, body : String) -> Unit {
+    k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+  }
+  let station = sync::StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") {
+        gets.push(path)
+        let rows : Array[String] = []
+        for n in (if path.contains("after=") { held + 1 } else { 1 })..<(last + 1) { rows.push(cap_entry(n)) }
+        ok(k, "{\"entries\":[" + rows.join(",") + "],\"last\":" + last.to_string() + "}")
+        return
+      }
+      if path.starts_with("/threads/7") { ok(k, summary); return }
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      // (the background sweep held, so what is read of the chat is its opening's)
+      if path == "/threads?archived=0&page=" { return }
+      ok(k, if path.starts_with("/chats?marks=1") { "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}" } else { "[]" })
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let _ = store::upsert_workspace(db, CAP_WS, "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}", confirmed=Some(1000L))
+  let core = sync::ClientCore::new(CAP_WS, CAP_ST, rt, db, station, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.attach_station_transport(CAP_ST, station, workspace=CAP_WS)
+  let _ = core.events.put_threads_listed([cap_json(summary)])
+  for n in 1..<(held + 1) {
+    match db.run(sync::sql_entry_put(), params=[base_codec::json_str(CAP_ST), base_codec::json_int(7), base_codec::json_int(n), base_codec::json_str(cap_entry(n))]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let sent : Array[String] = []
+  let client_at : Array[Client] = []
+  let deliver = fn(text : String, bytes : Option[Bytes]) -> Unit {
+    guard parse_wire_json(text) is Some(msg) else { panic("bad frame: " + text) }
+    for c in client_at { c.receive_json(msg, bytes=bytes) }
+  }
+  let client = Client::new(fn(text) {
+    sent.push(text)
+    // (as `core_runtime` takes a subscription, read ahead or not)
+    let msg = cap_json(text)
+    if base_codec::json_get(msg, "subscribe") is Some(_) && base_codec::json_get(msg, "id") is Some(base_codec::Json::Num(n, _)) {
+      let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CAP_ST)), ("thread", base_codec::json_int(7))] }
+      if base_codec::json_get(msg, "ahead") is Some(_) { core.chat_ahead_began(n.to_int64()) } else { core.note_fresh_chat_subscribe(topic) }
+    }
+    match core.handle_wire(text) { Some((reply, bytes)) => deliver(reply, bytes); None => () }
+  })
+  client_at.push(client)
+  core.set_wire_sink(deliver)
+  let _ = core.emit_auth_handshake()
+  core.start()
+  let p = CapPair::{ rt, core, client, shell, gets, sent }
+  p.pump(200)
+  gets.clear()
+  p
+}
+
+fn CapPair::pump(self : CapPair, ms : Int) -> Unit {
+  let _ = self.rt.run_ready()
+  for _ in 0..<(ms / 50) {
+    self.rt.advance(50)
+    let _ = self.rt.run_ready()
+  }
+}
+
+/// A reader of the chat, as a source's is: a press's, ahead of its page, or any other's.
+fn CapPair::reader(self : CapPair, ahead : Bool) -> signals::Watch {
+  let params = collections::ordered_map_from_array([("station", codec::Json::String(CAP_ST)), ("thread", codec::Json::Number(7.0, None))])
+  let read = fn() { self.client.follow_topic("chat", params=params) |> ignore }
+  let w = signals::watch(fn() { })
+  w.read(fn() { if ahead { self.client.reading_ahead(read) } else { read() } }) |> ignore
+  w
+}
+
+fn CapPair::shown(self : CapPair) -> Int {
+  collections::arr_filter(self.sent, fn(s) { s.contains("\"shown\":true") }).length()
+}
+
+///|
+/// Read ahead for a while (nothing of the station's), then by a reader that says nothing: caught up, once.
+fn cap_worst_case(name : String, held : Int, asks : String) -> Unit {
+  let p = CapPair::new(name, held, 45)
+  let press = p.reader(true)
+  p.pump(5000)
+  cap_must(p.gets.length() == 0 && p.shown() == 0, name + ": a press reads nothing of the station: " + p.gets.join(" "))
+  let page = p.reader(false)
+  let other = p.reader(false)
+  press.stop()
+  p.pump(5000)
+  cap_must(p.shown() == 1, name + ": told once: " + p.sent.join(" "))
+  cap_must(p.gets.length() == 1 && p.gets[0].contains(asks), name + ": what it lacks is read, once: " + p.gets.join(" "))
+  cap_must(p.core.chat_held(CAP_ST, 7).2, name + ": its history is caught up")
+  page.stop()
+  other.stop()
+  p.core.stop()
+  p.shell.dispose()
+}
+
+///|
+test "a chat a press read ahead and nothing says shows is caught up, some of it kept" {
+  cap_worst_case("cap-some", 20, "after=20")
+}
+
+///|
+test "a chat a press read ahead and nothing says shows is caught up, none of it kept" {
+  cap_worst_case("cap-none", 0, "limit=")
 }

@@ -710,9 +710,11 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
 }
 
 ///|
-/// An account's allowance (allowance_line's, as a node) in `v`, `quota` as it is now: its chips on a line of its own
+/// An account's allowance (allowance_line's, as a node) in `v`, as it is `said` now: its chips on a line of its own
 /// under what names it, 4 under it; nothing where it says none.
-fn allowance_node(v : view::View, quota : () -> Option[codec::Json]) -> Unit {
+fn allowance_node(v : view::View, said : () -> Option[codec::Json]) -> Unit {
+  let read = signals::computed(fn(_) { sfbase::profile_quota_of(said()) }, loc="src/sfapp/sheets.pion@stillfail")
+  let quota = fn() { read.get() }
   v.show(fn() { sfbase::has_quota(quota()) }, fn(b) {
     sf::style_node(b, fn() { allowance_box() }, loc="src/sfapp/sheets.pion@stillfail")
     sfbase::quota_chips_node(b, quota)
@@ -987,7 +989,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         } else {
           sfbase::fill("android-chat.agent.account.auto", [("name", name)])
         }
-      }, label_w, tag=plan, under=fn(w) { allowance_node(w, fn() { settings::field(account(), "quota") }) }, said=fn() { settings::join([plan(), sfbase::quota_chips_said(settings::field(account(), "quota"))], " ") }, fn() {
+      }, label_w, tag=plan, under=fn(w) { allowance_node(w, fn() { settings::field(account(), "quota") }) }, said=fn() { settings::join([plan(), sfbase::quota_chips_said(sfbase::profile_quota_of(settings::field(account(), "quota")))], " ") }, fn() {
         close()
         sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
       })

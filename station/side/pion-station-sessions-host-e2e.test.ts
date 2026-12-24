@@ -1512,7 +1512,10 @@ rl.on("line", async (line) => {
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "codex-ok" });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "codex turn ok" });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "cx-thread-1", turn: { id: tid, status: "completed" } } }) + "\\n");
+    return;
   }
+  // (whatever else is asked, its MCP servers' state among it: Codex answers every request)
+  if (msg.id !== undefined && msg.method) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
 });
 `,
     { mode: 0o755 },

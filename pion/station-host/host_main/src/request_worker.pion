@@ -1,55 +1,75 @@
 // Even a rename of a missing request can wait for a filesystem commit on run/.
 // The supervisor only signals this worker. One scan covers all pending notifications.
+// What the launcher asks that needs the disk is answered here too: its `hup`, and whether anything is under way.
 
 import "host_runtime"
+import "host_sessions"
+import "host_upkeep"
 
 val struct RequestPending {
   has : Bool
+  hup : Bool
+  idle : Bool
   stopped : Bool
 }
 
 struct RequestWorker {
   pending : Mutex[RequestPending]
   wake : host_runtime::BoundedChan[Int]
+  // Nothing is under way in the store, as last asked (`look_idle`): said to the launcher once.
+  idle : AtomicInt
 }
+
+let NO_REQUEST : RequestPending = RequestPending::{ has: false, hup: false, idle: false, stopped: false }
 
 fn RequestWorker::new() -> RequestWorker {
-  RequestWorker::{
-    pending: Mutex::new(RequestPending::{ has: false, stopped: false }),
-    wake: host_runtime::BoundedChan::new(1),
-  }
+  RequestWorker::{ pending: Mutex::new(NO_REQUEST), wake: host_runtime::BoundedChan::new(1), idle: AtomicInt::new(0) }
 }
 
-fn RequestWorker::kick(self : RequestWorker) -> Bool {
+fn RequestWorker::ask(self : RequestWorker, hup : Bool, idle : Bool) -> Bool {
   let cur = self.pending.lock()
   if cur.stopped {
     self.pending.unlock()
     return false
   }
-  self.pending.unlock(RequestPending::{ has: true, stopped: false })
+  self.pending.unlock(RequestPending::{ has: true, hup: cur.hup || hup, idle: cur.idle || idle, stopped: false })
   let _ = self.wake.try_send(0)
   true
 }
 
-fn RequestWorker::take(self : RequestWorker) -> Bool {
+fn RequestWorker::kick(self : RequestWorker) -> Bool { self.ask(false, false) }
+
+/// The launcher's `hup`: what lies in run/ answered, and the updates told to look there too.
+fn RequestWorker::hup(self : RequestWorker) -> Unit { let _ = self.ask(true, false) }
+
+/// Asks whether anything begun here is under way; `take_idle` says so once the store told that nothing is.
+fn RequestWorker::look_idle(self : RequestWorker) -> Unit { let _ = self.ask(false, true) }
+
+fn RequestWorker::take_idle(self : RequestWorker) -> Bool {
+  if self.idle.load() == 0 { return false }
+  self.idle.store(0)
+  true
+}
+
+fn RequestWorker::take(self : RequestWorker) -> Option[RequestPending] {
   let cur = self.pending.lock()
   if cur.stopped || !cur.has {
     self.pending.unlock()
-    return false
+    return None
   }
-  self.pending.unlock(RequestPending::{ has: false, stopped: false })
-  true
+  self.pending.unlock(NO_REQUEST)
+  Some(cur)
 }
 
 fn RequestWorker::stop(self : RequestWorker) -> Unit {
   let _ = self.pending.lock()
-  self.pending.unlock(RequestPending::{ has: false, stopped: true })
+  self.pending.unlock(RequestPending::{ ..NO_REQUEST, stopped: true })
   self.wake.close()
 }
 
-fn RequestWorker::run_next(self : RequestWorker, answer_fn : () -> Unit) -> Bool {
+fn RequestWorker::run_next(self : RequestWorker, answer_fn : (RequestPending) -> Unit) -> Bool {
   if self.wake.recv().is_none() { return false }
-  if self.take() { answer_fn() }
+  match self.take() { Some(asked) => answer_fn(asked); None => () }
   true
 }
 
@@ -57,8 +77,16 @@ fn run_request_worker(
   w : World,
   requests : RequestWorker,
   dir : String,
+  data : String = "",
+  updates : Option[host_upkeep::UpdatesDoor] = None,
   cpu_profile : CpuProfileCoordinator = g_cpu_profile,
 ) -> Unit {
-  let answer = fn() -> Unit { answer_requests(w, dir, cpu_profile=cpu_profile) }
+  let answer = fn(asked : RequestPending) -> Unit {
+    answer_requests(w, dir, cpu_profile=cpu_profile)
+    if asked.hup { match updates { Some(u) => u.hup(); None => () } }
+    if asked.idle {
+      requests.idle.store(if data != "" && host_sessions::store_needs_hold(data, clock_now_ms(w)) { 0 } else { 1 })
+    }
+  }
   while requests.run_next(answer) { () }
 }

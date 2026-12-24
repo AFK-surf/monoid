@@ -135,6 +135,7 @@ cases() {
   c "station enroll, its stdin" FAKE_STDIN=1 -- "$sf" station enroll https://cloud.example.test -
   c "lock status" -- "$sf" lock status
   c "lock reset" -- "$sf" lock reset --workspace "w 1"
+  c "engine" -- "$sf" engine
   c "heap" -- "$sf" heap
   c "heap --json" -- "$sf" heap --json
   # worktree: the Pion station, else Node.

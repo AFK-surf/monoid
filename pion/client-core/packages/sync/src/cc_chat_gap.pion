@@ -203,6 +203,7 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
 /// `probe`: asked whatever the summary says, till the station answers (`pending_after_probe`). Both kept on the slot
 /// till had, so a read asked again after a failure asks for as much.
 fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int, after_seq : Int, min_target : Int = 0, probe : Bool = false) -> Unit {
+  if self.chat_only_ahead(st, th) { return }
   let slot = self.chat_open_slot_for(st, th)
   if min_target > slot.pending_after_target { slot.pending_after_target = min_target }
   if probe { slot.pending_after_probe = true }

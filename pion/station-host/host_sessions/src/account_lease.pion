@@ -744,8 +744,8 @@ fn fetch_lease_credential_worker(
     if !sh.send(host_upkeep::ShareMsg::SlotClaim(profile_id, slot_key, ws, false, ch, team_group)) {
       return AccountLeaseFetchOutcome::Failed("station stopping", false)
     }
-    match ch.recv_timeout(15000L) {
-      Ok(Some(Ok(ans_text))) => {
+    match host_runtime::wait_until(ch, stop, 15000L) {
+      Got(Ok(ans_text)) => {
         match base_codec::json_parse(ans_text) {
           Ok(ans) if prop(ans, "ok") is Bool(true) => { slot_claimed = true }
           Ok(ans) if (prop(ans, "ok") is Bool(false)) && (prop(ans, "capped") is Bool(true)) => return AccountLeaseFetchOutcome::SlotCapped
@@ -756,9 +756,9 @@ fn fetch_lease_credential_worker(
           Err(_) => return AccountLeaseFetchOutcome::Failed("invalid slot claim response", false)
         }
       }
-      Ok(Some(Err(e))) => return AccountLeaseFetchOutcome::Failed(e, false)
-      Ok(None) => return AccountLeaseFetchOutcome::Failed("station stopping", false)
-      Err(_) => return AccountLeaseFetchOutcome::Failed("slot claim timed out", false)
+      Got(Err(e)) => return AccountLeaseFetchOutcome::Failed(e, false)
+      Closed | Stopped => return AccountLeaseFetchOutcome::Failed("station stopping", false)
+      Late => return AccountLeaseFetchOutcome::Failed("slot claim timed out", false)
     }
   }
 
@@ -775,8 +775,8 @@ fn fetch_lease_credential_worker(
       if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, reply)) {
         return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
       }
-      match rq.recv_timeout(25000L) {
-        Ok(Some(ans)) => match ans.result {
+      match rq.recv_until(stop, 25000L) {
+        Got(ans) => match ans.result {
           Ok(pa) => {
             let j = pa.json()
             let tok = field(j, "token")
@@ -786,8 +786,8 @@ fn fetch_lease_credential_worker(
           }
           Err(e) => AccountLeaseFetchOutcome::Failed(e, slot_claimed)
         }
-        Ok(None) => AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
-        Err(_) => AccountLeaseFetchOutcome::Failed("borrowed claude lend timed out", slot_claimed)
+        Closed | Stopped => AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+        Late => AccountLeaseFetchOutcome::Failed("borrowed claude lend timed out", slot_claimed)
       }
     } else {
       match claude_oauth_token(w, stop, abs_home, false, rejected, "", data=data, profile_id=profile_id) {
@@ -813,13 +813,13 @@ fn fetch_lease_credential_worker(
       if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, reply)) {
         return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
       }
-      match rq.recv_timeout(30000L) {
-        Ok(Some(ans)) => match ans.result {
+      match rq.recv_until(stop, 30000L) {
+        Got(ans) => match ans.result {
           Ok(_) => ()
           Err(e) => return AccountLeaseFetchOutcome::Failed(e, slot_claimed)
         }
-        Ok(None) => return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
-        Err(_) => return AccountLeaseFetchOutcome::Failed("borrowed agy lend timed out", slot_claimed)
+        Closed | Stopped => return AccountLeaseFetchOutcome::Failed("station stopping", slot_claimed)
+        Late => return AccountLeaseFetchOutcome::Failed("borrowed agy lend timed out", slot_claimed)
       }
     } else {
       let cur_exp = match station_sys::read_file_strict(host_upkeep::agy_token_file(abs_home)) {

@@ -1,0 +1,231 @@
+// A conversation's messages as chat_history, chat_read and another station's read give them (conversations.ts
+// `threadHistory`, instructions.ts `formatHistory`): each with its files, quotes and card, people by name.
+
+import "base_codec"
+import "host_connects"
+import "readops_core"
+import "sql_db"
+import "station_drivers"
+
+// Formats unresolved `deferred_files` for a single message entry, matching Node `instructions.ts`
+// so agents see usable `file_id`s both in initial turn prompts and in `chat_history({to})`.
+fn format_unfetched_files_for_entry(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  entry_n : base_codec::Json,
+  address : String,
+) -> String {
+  let rows = match db.all(
+    "SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND n=?2 AND resolved_at IS NULL ORDER BY ord ASC, rowid ASC",
+    [thread, entry_n],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return ""
+  }
+  if rows.length() == 0 { return "" }
+  let how = if address != "" {
+    " (call chat_history with to=\"" + address + "\" and fetch=[\"<id>\"] to download what you need)"
+  } else {
+    ""
+  }
+  let sb = StringBuilder()
+  sb.write_string("Unfetched files" + how + ":")
+  for r in rows {
+    let fid = text_column(r, "file_id")
+    let fname = text_column(r, "name")
+    let sz = match sql_db::row_val(r, "size") { Num(d, _) => d.to_int64(); _ => 0L }
+    let size_str = if sz > 0L { ", " + sz.to_string() + " bytes" } else { "" }
+    let note = if sz > 52428800L { ", over 50 MB limit" } else { "" }
+    sb.write_string("\n- id=" + fid + " (" + fname + size_str + note + ")")
+  }
+  sb.to_string()
+}
+
+fn history_via(surface : String) -> String {
+  if surface == "chat" {
+    "web"
+  } else if surface.starts_with("feishu:") {
+    "feishu"
+  } else if surface.starts_with("comma:") {
+    "comma"
+  } else if surface.starts_with("group:") {
+    "group"
+  } else if surface.starts_with("weixin:") {
+    "weixin"
+  } else if surface.starts_with("telegram:") {
+    "telegram"
+  } else {
+    "slack"
+  }
+}
+
+// People and those who chose on a card by the name their connect knows them by (`Alice (U1)`), the id alone where it
+// knows none.
+fn history_person(connect : String, author : String, surface : String, data : String, people : Option[host_connects::PeopleNames], handles~ : Bool = true) -> String {
+  if connect == "" { return author }
+  let telegram = surface.starts_with("telegram:")
+  match person_name_in(connect, author, data, people, telegram~, surface~) {
+    Some(name) => {
+      let handle = if telegram && handles { host_connects::telegram_handle_of(connect, author) } else { None }
+      name + " (" + handle.unwrap_or(author) + ")"
+    }
+    None => author
+  }
+}
+
+// The facts of a card an agent may need again, in Node's order (`formatHistory`).
+fn history_card_facts(card_raw : String, options_raw : String) -> String {
+  let card = match base_codec::json_parse(card_raw) {
+    Ok(j) if card_raw != "" && j is Obj(_) => j
+    _ => match base_codec::json_parse(options_raw) {
+      Ok(o) => base_codec::json_obj([("type", base_codec::json_str("options")), ("options", o)])
+      Err(_) => base_codec::json_obj([])
+    }
+  }
+  let facts : Array[(String, base_codec::Json)] = []
+  let add = fn(name : String, value : base_codec::Json) -> Unit { if value is Str(_) { facts.push((name, value)) } }
+  match prop(card, "type") { Null => (); t => facts.push(("type", t)) }
+  match prop(card, "options") { Arr(xs) => facts.push(("options", base_codec::json_arr(xs))); _ => () }
+  add("placeholder", prop(card, "placeholder"))
+  add("request", prop(prop(card, "vault"), "request"))
+  add("phoneRequest", prop(prop(card, "adb"), "request"))
+  add("site", prop(prop(card, "signin"), "site"))
+  add("login", prop(card, "login"))
+  add("station", prop(card, "station"))
+  base_codec::json_stringify(base_codec::json_obj(facts))
+}
+
+// The page's messages by their number, each with its last edit's words, files and quotes. Empty where the edits of an
+// old store are not prepared yet: the messages are then said as first written.
+fn history_edited(db : sql_db::Db, th : base_codec::Json, from : base_codec::Json, count : base_codec::Json) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let before = match from { Null => readops_core::as_integer(base_codec::json_str(readops_core::I64_MAX_STR)); n => n }
+  match readops_core::messages_before(db, th, before, Some(count)) {
+    Ok(Arr(ms)) => {
+      for m in ms { out.set(base_codec::json_stringify(prop(m, "n")), m) }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "", data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, files~ : Array[base_codec::Json] = []) -> Result[String,sql_db::SqlError] {
+  let lines = StringBuilder()
+  let from = thread_before(db,th,before,reference)?
+  let (surface, address) = match db.first("SELECT surface, channel, thread_ts FROM threads WHERE id=?1", [th])? {
+    Some(tr) => {
+      let surf = text_column(tr, "surface")
+      let ch = text_column(tr, "channel")
+      let tts = text_column(tr, "thread_ts")
+      let addr = if ch != "" && tts != "" { ch + "/" + tts } else { reference }
+      (surf, addr)
+    }
+    None => ("", reference)
+  }
+  let rows = db.all("SELECT n,ts,author,author_kind,text,attachments,quotes,card,options,at,client,COALESCE(from_bot,0) AS from_bot FROM (SELECT n,ts,author,author_kind,text,attachments,quotes,card,options,at,client,from_bot FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  if rows.length() == 0 { return Ok("No earlier messages.") }
+  let edited = history_edited(db, th, from, count)
+  // (the connect its people are named through: the asking session's own way into the conversation, else its first agent's)
+  let connect = match db.first("SELECT connect FROM thread_sessions WHERE thread=?1 ORDER BY session=?2 DESC, joined_at, rowid LIMIT 1", [th, base_codec::json_str(self_key)])? {
+    Some(m) => text_column(m, "connect")
+    None => ""
+  }
+  let mut has_card = false
+  for r in rows {
+    if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
+  }
+  let pending_n : Option[Int64] = if has_card {
+    match readops_core::pending_card_number(db, th) {
+      Ok(Num(d, repr)) => Some(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
+      _ => None
+    }
+  } else { None }
+  let via = history_via(surface)
+  for r in rows {
+    let (text, attachments, quotes) = match edited.get(base_codec::json_stringify(sql_db::row_val(r, "n"))) {
+      Some(m) => (field(m, "text"), base_codec::json_stringify(prop(m, "attachments")), base_codec::json_stringify(prop(m, "quotes")))
+      None => (text_column(r, "text"), text_column(r, "attachments"), text_column(r, "quotes"))
+    }
+    for a in values(readops_core::json_list(base_codec::json_str(attachments), readops_core::parse_attachment)) { files.push(a) }
+    let body = format_incoming_message(text, attachments, quotes)
+    let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
+    let card_raw = text_column(r, "card")
+    let opts_raw = text_column(r, "options")
+    let card_note = if card_raw != "" || opts_raw != "" {
+      let n_val = row_id(r, "n").unwrap_or(-1L)
+      // Every system card still waiting is pending too: several wait at once (store/card-kinds.ts), by pending_system_cards' key.
+      let waits = pending_n == Some(n_val) || (match db.first("SELECT 1 AS x FROM pending_system_cards s WHERE s.thread=?1 AND s.n=?2 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=s.thread AND c.n=s.n)", [th, sql_db::row_val(r, "n")]) {
+        Ok(Some(_)) => true
+        _ => false
+      })
+      // (closed by a choice that sent no message: nothing else in the conversation says what was chosen)
+      let chose = match db.first("SELECT viewer,option FROM card_choices WHERE thread=?1 AND n=?2", [th, sql_db::row_val(r, "n")]) {
+        Ok(Some(c)) => "; " + history_person(connect, text_column(c, "viewer"), surface, data, people, handles=false) + " chose " + base_codec::json_stringify(sql_db::row_val(c, "option")) + ", which closed it without a message"
+        _ => ""
+      }
+      "\n[Answer card: " + (if waits { "pending" } else { "no longer pending" }) + chose + "; " + history_card_facts(card_raw, opts_raw) + "]"
+    } else { "" }
+    let full = (if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }) + card_note
+    let ts = text_column(r, "ts")
+    let at_ms = int_column(r, "at")
+    let time_attr = message_time_attr(surface, ts, at_ms)
+    let author = text_column(r, "author")
+    let author_kind = text_column(r, "author_kind")
+    let is_station = author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
+    let is_agent = author_kind == "agent"
+    let from_name = if is_agent && self_key != "" && author == self_key {
+      "you"
+    } else if is_station {
+      "station"
+    } else if author_kind == "person" {
+      history_person(connect, author, surface, data, people)
+    } else {
+      author
+    }
+    let from_bot = int_column(r, "from_bot") > 0L
+    let bot_attr = if (is_station || is_agent || from_bot) && from_name != "you" { " bot" } else { "" }
+    let client = text_column(r, "client")
+    let client_attr = if client != "" { " client=\"" + station_drivers::escape_attr(client) + "\"" } else { "" }
+    lines.write_string(
+      "<message via=\"" + via + "\" thread=\"" + address + "\"" + time_attr + " from=\"" + station_drivers::escape_attr(from_name) + "\"" + bot_attr + client_attr + " ts=\"" + ts + "\">\n" + full + "\n</message>\n",
+    )
+  }
+  Ok(lines.to_string())
+}
+
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json, self_key~ : String = "", data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, files~ : Array[base_codec::Json] = []) -> Result[String,sql_db::SqlError] {
+  if db.autocommit() {
+    db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
+      thread_lines_in_tx(db, th, before, reference, count, self_key=self_key, data~, people~, files~)
+    })
+  } else {
+    thread_lines_in_tx(db, th, before, reference, count, self_key=self_key, data~, people~, files~)
+  }
+}
+
+// What chat_read says before a conversation's messages (others.ts `chatRead`): which it is, its link, its agents.
+fn read_thread_head(db : sql_db::Db, cloud : base_codec::Json, th : base_codec::Json, ws : String) -> Result[String, sql_db::SqlError] {
+  let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
+    Some(t) => text_column(t, "channel") + "/" + text_column(t, "thread_ts")
+    None => ""
+  }
+  let keys : Array[String] = []
+  for m in db.all("SELECT session FROM thread_sessions WHERE thread=?1 ORDER BY joined_at,rowid", [th])? { keys.push(text_column(m, "session")) }
+  Ok(thread_head_line(cloud, ws, address, keys))
+}
+
+fn thread_head_line(cloud : base_codec::Json, ws : String, address : String, keys : Array[String]) -> String {
+  let link = if keys.length() > 0 { peer_chat_link(cloud, ws, keys[0]) } else { "" }
+  "Conversation " + address + (if link == "" { "" } else { " (" + link + ")" }) + "; its agents: " + (if keys.length() == 0 { "none" } else { keys.join(", ") }) + ".\n"
+}
+
+// The other conversations a session read by its key takes part in (others.ts `chatRead`'s note).
+fn read_others_note(db : sql_db::Db, key : String, th : base_codec::Json) -> Result[String, sql_db::SqlError] {
+  let (threads, more) = threads_told_of(db, key)?
+  let own = json_id(th)?
+  let rest : Array[(Int64, String)] = []
+  for t in threads { if t.0 != own { rest.push(t) } }
+  let others = told_addresses((rest, more))
+  if others.length() == 0 { return Ok("") }
+  Ok("\n(Session " + key + " also takes part in " + others.join(", ") + "; read them with chat_read chat=<address>.)")
+}

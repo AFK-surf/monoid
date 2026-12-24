@@ -1,0 +1,229 @@
+// What makes the `archive` page again where its newest rows are kept (`views::ArchiveFiltersCache`'s window) or were
+// counted before: the rows kept are of what the page shows, whatever it was made of since, and what a chat moved to
+// another station or a deferred commit lost takes back leaves the page shown too.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// Archived chat `a<n>` as its station says it, older the greater `n` is.
+fn awt_row(n : Int, mine : Bool, title : String) -> String {
+  let c = "a" + n.to_string()
+  "{\"id\":\"" + c + "\",\"session\":\"" + c + "\",\"thread\":" + (1000 + n).to_string() + ",\"title\":\"" + title + "\",\"project\":\"p1\",\"mine\":" + mine.to_string() +
+  ",\"archived\":{\"at\":" + (1700000000000L - n.to_int64() * 1000L).to_string() + ",\"by\":\"auto\"}}"
+}
+
+fn awt_station(i : Int) -> String {
+  "ws/st-" + i.to_string()
+}
+
+/// The workspace said anew: its first `stations` stations, each viewer shown their own chats alone or not.
+fn awt_workspace(core : ClientCore, rev : Int, stations : Int, mine_only : Bool) -> Unit {
+  let named : Array[String] = []
+  for i in 0..<stations {
+    let _ = core.membership.bind_station("ws", awt_station(i))
+    named.push("{\"id\":\"st-" + i.to_string() + "\",\"name\":\"Station " + i.to_string() + "\",\"online\":true}")
+  }
+  let extra = if mine_only { ",\"ui_config\":{\"chats_mine_only\":true}" } else { "" }
+  let row = "{\"id\":\"ws\",\"name\":\"W\",\"rev\":" + rev.to_string() + ",\"members\":[],\"stations\":[" + named.join(",") + "]" + extra + "}"
+  let _ = store::upsert_workspace(core.db, "ws", row, confirmed=Some(1000L * rev.to_int64()))
+  let _ = core.membership.note_ui_config("ws", uc_parse(row))
+  core.archive_look()
+}
+
+/// `st`'s archive read whole again, each read answered with `rows`: how many were asked.
+fn awt_sweep(core : ClientCore, rt : effect::Runtime, i : Int, st : ChStation, rows : Array[String]) -> Unit {
+  core.archive_changed(awt_station(i))
+  amr_settle(core, rt)
+  let mut answered = 0
+  for k in 0..<st.asked.length() {
+    if !st.answered[k] && st.asked[k].1.starts_with("/chats?archived=1") {
+      st.answer("GET", st.asked[k].1, 200, "{\"rows\":[" + rows.join(",") + "],\"next\":null}")
+      answered += 1
+    }
+  }
+  amr_must(answered > 0, "station " + i.to_string() + "'s archive asked")
+  amr_settle(core, rt)
+}
+
+/// A core of `stations` empty stations, every chat shown.
+fn awt_core(rt : effect::Runtime, name : String, stations : Int) -> (ClientCore, Array[ChStation]) {
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("archive window: open: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  let core = ClientCore::new("ws", awt_station(0), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { 1790000000000L })
+  awt_workspace(core, 1, stations, false)
+  let out : Array[ChStation] = []
+  for i in 0..<stations {
+    let st = ChStation::new()
+    core.attach_station_transport(awt_station(i), st.transport(), workspace="ws")
+    core.note_station_link(awt_station(i), ConnectionState::Connected)
+    out.push(st)
+  }
+  core.frame_driven = Some(fn() -> Bool { true })
+  (core, out)
+}
+
+fn awt_page(core : ClientCore, rt : effect::Runtime, params : String) -> Unit {
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws\"" + params + "}}")
+  amr_settle(core, rt)
+}
+
+test "archive of a switch to one's own: an older row read anew as another's leaves the page" {
+  let rt = effect::Runtime::new()
+  let (core, sts) = awt_core(rt, "archive-window-flip", 1)
+  awt_page(core, rt, "")
+  let rows : Array[String] = []
+  for n in 0..<55 { rows.push(awt_row(n, n >= 50, (if n >= 50 { "Own " } else { "Other " }) + n.to_string())) }
+  awt_sweep(core, rt, 0, sts[0], rows)
+  amr_must(amr_told(core, 1L).contains("\"total\":55") && !amr_told(core, 1L).contains("Own 50"), "a full page of the others'")
+  awt_workspace(core, 2, 1, true)
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("\"total\":5,") && amr_told(core, 1L).contains("Own 50"), "one's own five")
+  rows[50] = awt_row(50, false, "Own 50")
+  awt_sweep(core, rt, 0, sts[0], rows)
+  amr_must(amr_told(core, 1L).contains("\"total\":4,") && !amr_told(core, 1L).contains("Own 50"), "one's own four: " + amr_told(core, 1L).slice(0, 400))
+}
+
+test "archive of a station gone: a row of the page left short is shown as read anew" {
+  let rt = effect::Runtime::new()
+  let (core, sts) = awt_core(rt, "archive-window-gone", 2)
+  awt_page(core, rt, "")
+  let newer : Array[String] = []
+  for n in 0..<50 { newer.push(awt_row(n, true, "Newer " + n.to_string())) }
+  let older : Array[String] = []
+  for n in 50..<55 { older.push(awt_row(n, true, "Older " + n.to_string())) }
+  awt_sweep(core, rt, 0, sts[0], older)
+  awt_sweep(core, rt, 1, sts[1], newer)
+  amr_must(amr_told(core, 1L).contains("\"total\":55") && !amr_told(core, 1L).contains("Older 50"), "a full page of the newer")
+  awt_workspace(core, 2, 1, false)
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("\"total\":5,") && amr_told(core, 1L).contains("Older 50"), "the five left")
+  older[0] = awt_row(50, true, "Renamed 50")
+  awt_sweep(core, rt, 0, sts[0], older)
+  amr_must(amr_told(core, 1L).contains("Renamed 50"), "its new name: " + amr_told(core, 1L).slice(0, 400))
+}
+
+/// The page of `params`, five chats on it, as one of them leaves its station by `leave`.
+fn awt_leaves(name : String, params : String, leave : (ClientCore) -> Unit) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, sts) = awt_core(rt, name, 2)
+  awt_page(core, rt, params)
+  let rows : Array[String] = []
+  for n in 0..<5 { rows.push(awt_row(n, true, "Lamp " + n.to_string())) }
+  awt_sweep(core, rt, 0, sts[0], rows)
+  amr_must(amr_told(core, 1L).contains("\"total\":5,") && amr_told(core, 1L).contains("Lamp 0"), "its five")
+  leave(core)
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("\"total\":4,") && !amr_told(core, 1L).contains("Lamp 0"), "the four left: " + amr_told(core, 1L).slice(0, 400))
+}
+
+/// `a0` moved to the other station, the pages looked at before the move is told on.
+fn awt_move(core : ClientCore) -> Unit {
+  let to = store::MovedTo::{ station: awt_station(1), thread: Some(1000), there: Some(2000), at: Some(1700000001000L), came: false }
+  amr_must(core.keep_chat_move(awt_station(0), "a0", Some(to)), "moved")
+  core.archive_look()
+}
+
+test "archive of every chat: one moved to another station is counted no more" {
+  awt_leaves("archive-window-moved", ",\"subchats\":true", awt_move)
+}
+
+test "archive of every chat, searched: one moved to another station is found no more" {
+  awt_leaves("archive-window-moved-search", ",\"q\":\"lamp\"", awt_move)
+}
+
+test "archive of every chat: one gone by writes no one can account for is counted no more" {
+  awt_leaves("archive-window-unaccounted", ",\"subchats\":true", fn(core) {
+    amr_run(core, "DELETE FROM chat WHERE station = ? AND id = 'a0'", [base_codec::json_str(awt_station(0))])
+    (core.events.on_rows_untracked)(awt_station(0), None, None, None)
+  })
+}
+
+/// The page shown as a row of a deferred commit comes and is lost with it.
+fn awt_lost(name : String, mine_only : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, name, mine_only)
+  let before = amr_told(core, 1L)
+  amr_event(core, "chat-shared", "{\"id\":\"new\",\"session\":\"new\",\"thread\":9000,\"title\":\"Lost\",\"project\":\"p-lost\",\"tags\":[\"t-lost\"],\"mine\":true,\"archived\":{\"at\":1700000001000,\"by\":\"auto\"}}")
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("\"Lost\""), "shown before its commit")
+  core.db.rollback_soon()
+  core.sync_soon_losses_all()
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L) == before, "the page as before: " + amr_told(core, 1L).slice(0, 400))
+}
+
+test "archive of one's own: a page shown lets go of what a lost commit wrote" {
+  awt_lost("archive-window-lost-mine", true)
+}
+
+test "archive of every chat: a page shown lets go of what a lost commit wrote" {
+  awt_lost("archive-window-lost-all", false)
+}
+
+test "archive of one's own: a station let go of holds nothing, its archive never asked or not" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-window-forget", true)
+  let kept = core.archive_shown.kept
+  let one = kept.rows_held() / AMR_STATIONS
+  amr_must(one > 0 && core.archives.get(amr_station(2)).is_none(), "each station's rows held, none of station 2's asked")
+  core.archive_forget(amr_station(1))
+  amr_must(kept.rows_held() == one * (AMR_STATIONS - 1), "one station's let go of: " + kept.rows_held().to_string())
+  core.archive_forget_where(fn(st) { st == amr_station(2) })
+  amr_must(kept.rows_held() == one * (AMR_STATIONS - 2), "another's: " + kept.rows_held().to_string())
+  core.archive_forget_where(fn(_st) { true })
+  amr_must(kept.rows_held() == 0, "every station's: " + kept.rows_held().to_string())
+}
+
+test "archive of every chat, searched: a row read anew is shown whatever is done here before the page is made" {
+  let rt = effect::Runtime::new()
+  let (core, sts) = awt_core(rt, "archive-window-search", 1)
+  awt_page(core, rt, ",\"q\":\"lamp\"")
+  let rows : Array[String] = []
+  for n in 0..<5 { rows.push(awt_row(n, true, "Lamp " + n.to_string())) }
+  awt_sweep(core, rt, 0, sts[0], rows)
+  amr_must(amr_told(core, 1L).contains("Lamp 3"), "found")
+  rows[3] = awt_row(3, true, "Lamp renamed")
+  core.archive_changed(awt_station(0))
+  amr_settle(core, rt)
+  for k in 0..<sts[0].asked.length() {
+    if !sts[0].answered[k] && sts[0].asked[k].1.starts_with("/chats?archived=1") { sts[0].answer("GET", sts[0].asked[k].1, 200, "{\"rows\":[" + rows.join(",") + "],\"next\":null}") }
+  }
+  let _ = core.handle_wire("{\"id\":50,\"call\":\"chat.pin\",\"params\":{\"station\":\"ws/st-0\",\"session\":\"a1\",\"thread\":1001,\"pinned\":true}}")
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("Lamp renamed"), "its new name: " + amr_told(core, 1L).slice(0, 400))
+}
+
+test "archive of every chat: what is asked here of a live chat counts no archive again" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-window-counts", false)
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws\",\"subchats\":true}}")
+  amr_settle(core, rt)
+  let st = "\"station\":\"" + amr_station(0) + "\""
+  let causes : Array[(String, () -> Unit)] = [
+    ("read up to", fn() { amr_event(core, "read", "{\"thread\":7,\"n\":3}") }),
+    ("a message", fn() { amr_event(core, "thread", "{\"id\":7,\"entries\":[{\"n\":1,\"thread\":7,\"kind\":\"message\",\"at\":1789000001000,\"author\":\"lin@example.com\",\"text\":\"hello\"}]}") }),
+    ("classified", fn() { let _ = core.handle_wire("{\"id\":60,\"call\":\"chat.classify\",\"params\":{" + st + ",\"thread\":7,\"project\":\"p1\"}}") }),
+    ("a new chat asked", fn() { let _ = core.handle_wire("{\"id\":61,\"call\":\"chat.create\",\"params\":{" + st + ",\"text\":\"hello\"}}") }),
+  ]
+  let all : Array[String] = []
+  for cause in causes {
+    let from = shell.ran.length()
+    (cause.1)()
+    amr_settle(core, rt)
+    let _ = core.router.refresh_topic_with_topics("archive")
+    for i in from..<shell.ran.length() {
+      if shell.ran[i].contains("SELECT count(*) FROM chat WHERE station = ? AND archived = 1") { all.push(cause.0) }
+    }
+  }
+  amr_must(all.length() == 0, "counted again: " + all.join(", "))
+}

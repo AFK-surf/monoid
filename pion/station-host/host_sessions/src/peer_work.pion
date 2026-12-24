@@ -41,7 +41,7 @@ enum RemotePosting {
 fn RemotePosting::go_on(self : RemotePosting, w : World, step : RemotePostStep, forwards : Option[PeerForwards]) -> Unit {
   match step {
     RemotePosted(got) => match self {
-      PostedChat(sent) => sent.posted(w, posted_remotely(got))
+      PostedChat(sent) => sent.posted(w, posted_remotely(got), forwards)
       PostedSays(sent) => sent.posted(w, posted_remotely(got))
     }
     RemotePostAsked(post, request, file) => peer_work_ask(w, WorkPosting(post, self), post.stop, post.plane, post.station, post.ws, tool_json(request), file, forwards)

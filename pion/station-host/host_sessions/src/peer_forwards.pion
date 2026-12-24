@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "station_common"
 import "station_sys"
@@ -11,7 +12,7 @@ import "station_sys"
 // own deadlines, and its one thread does it. How many are kept is bounded by what the pools and the mesh take in. Why no
 // thread waits for one: two stations each sending on to the other must never hold what their own chats' letters need, and
 // one slow station held what everything else on its pool waited for. What takes more than that (`KeptWork`, peer_work.pion)
-// is handed back to a pool's worker with the answer.
+// is handed back to a pool's worker with the answer, as is what waits for several stations at once (`PeerGather`).
 
 struct PeerForward {
   req : host_mesh::PeerRequest
@@ -28,7 +29,23 @@ enum PeerKept {
   KeptMeta(RemoteMetaLookupJob)
   KeptCard(FeishuCardEndedJob)
   KeptVaultRun(VaultSent)
+  // (a connect's message handed to a station; whether once more)
+  KeptRoute(PeerConnectRouteJob, Bool)
   KeptWork(PeerWork)
+}
+
+// What goes on once several stations answered, or their time is up.
+enum PeerGather {
+  GatherRoute(PeerConnectRouteJob, RouteAmong)
+}
+
+struct PeerGathering {
+  then : PeerGather
+  // Its first ask's token, the others' following, until when they are waited for, and what came.
+  first : Int64
+  until : Int64
+  got : Array[Option[host_mesh::PeerReply]]
+  mut left : Int
 }
 
 // Told of one not answered in the time it was kept for (`keep`'s `until`).
@@ -40,6 +57,7 @@ struct PeerForwardsHeld {
   asks : Map[Int64,PeerKept]
   // Until when, on the monotonic clock in ms, those are kept that wait for no answer of the mesh's.
   due : Map[Int64,Int64]
+  gathers : Array[PeerGathering]
 }
 
 struct PeerForwards {
@@ -48,10 +66,10 @@ struct PeerForwards {
 }
 
 fn PeerForwards::new() -> PeerForwards {
-  PeerForwards::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(PeerForwardsHeld::{open:false,next:0L,asks:Map::new(),due:Map::new()})}
+  PeerForwards::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(PeerForwardsHeld::{open:false,next:0L,asks:Map::new(),due:Map::new(),gathers:[]})}
 }
 
-fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h) { h.asks.length() }) }
+fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h) { h.asks.length()+h.gathers.length() }) }
 
 // Taken from here on: its thread is about to run.
 fn PeerForwards::open(self : PeerForwards) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
@@ -96,6 +114,52 @@ fn PeerForwards::work(self : PeerForwards, plane : host_mesh::PlaneInbox, statio
   asked
 }
 
+// Asks each of `stations` `request`, and goes on with `then` as they all answered or at `until`; false as `keep`.
+fn PeerForwards::gather(self : PeerForwards, plane : host_mesh::PlaneInbox, stations : ImmArray[String], ws : String, request : base_codec::Json, until : Int64, then : PeerGather) -> Bool {
+  self.held.with_lock(fn(h) {
+    if h.open {
+      let first = h.next+1L
+      h.next += stations.length().to_int64()
+      let got : Array[Option[host_mesh::PeerReply]] = []
+      for _ in stations { got.push(None) }
+      h.gathers.push(PeerGathering::{then,first,until,got,left:stations.length()})
+      host_mesh::Reply::{queue:self.replies,token:0L,wake:0L}.tell(Err(""))
+      for i in 0..<stations.length() {
+        let _ = plane.ask_to(Some(ws),stations[i],request,None,host_mesh::Reply::{queue:self.replies,token:first+i.to_int64(),wake:0L})
+      }
+      true
+    } else { false }
+  })
+}
+
+// An answer to one of several, kept with the others'; false where it is none of them.
+fn PeerForwards::gathers_take(self : PeerForwards, r : host_mesh::PeerReply) -> Bool {
+  self.held.with_lock(fn(h) {
+    let mut found = false
+    for g in h.gathers {
+      let at = r.token-g.first
+      if at < 0L || at >= g.got.length().to_int64() { continue }
+      if g.got[at.to_int()].is_none() { g.got[at.to_int()] = Some(r); g.left -= 1 }
+      found = true
+      break
+    }
+    found
+  })
+}
+
+// Those with nothing more to wait for.
+fn PeerForwards::gathered(self : PeerForwards, now : Int64) -> ImmArray[(PeerGather,ImmArray[Option[host_mesh::PeerReply]])] {
+  self.held.with_lock(fn(h) {
+    let done : Array[(PeerGather,ImmArray[Option[host_mesh::PeerReply]])] = []
+    let mut i = 0
+    while i < h.gathers.length() {
+      let g = h.gathers[i]
+      if g.left <= 0 || g.until <= now { done.push((g.then,g.got.to_imm())); let _ = h.gathers.remove(i) } else { i += 1 }
+    }
+    done.to_imm()
+  })
+}
+
 fn PeerForwards::forward(self : PeerForwards, req : host_mesh::PeerRequest, ask : (host_mesh::Reply) -> Unit) -> Bool {
   let hold = host_runtime::UpdateHold::acquire()
   let kept = self.keep(KeptRequest(PeerForward::{req:req,hold:hold}),ask)
@@ -138,6 +202,7 @@ fn PeerForwards::heard(self : PeerForwards) -> Result[Option[host_mesh::PeerRepl
   let until = self.held.with_lock(fn(h) {
     let mut least = 0L
     for k in h.due.keys() { if least == 0L || h.due[k] < least { least = h.due[k] } }
+    for g in h.gathers { if least == 0L || g.until < least { least = g.until } }
     least
   })
   if until == 0L { return Ok(self.replies.recv()) }
@@ -153,14 +218,19 @@ fn PeerForwards::overdue(self : PeerForwards, now : Int64) -> ImmArray[Int64] {
   })
 }
 
-fn PeerForwards::go_on(self : PeerForwards, w : World, token : Int64, got : Result[host_mesh::PeerAnswer,String], pool : Option[WaitPool]) -> Unit {
-  match self.take(token) {
+fn PeerForwards::go_on(self : PeerForwards, w : World, r : host_mesh::PeerReply, pool : Option[WaitPool]) -> Unit {
+  let got = r.result
+  match self.take(r.token) {
+    Some(KeptRoute(job,again)) => {
+      let taken = match pool { Some(p) => p.submit(Job::PeerRouteAnswered(job,r,again),again=true); None => false }
+      if !taken { job.ended(got.is_ok()) }
+    }
     Some(KeptWork(work)) => {
       let taken = match pool { Some(p) => p.submit(Job::PeerWorked(work,got),again=true); None => false }
       if !taken { work.next(w,got,Some(self)) }
     }
     Some(kept) => kept.told(w,got)
-    None => ()
+    None => { let _ = self.gathers_take(r) }
   }
 }
 
@@ -171,18 +241,29 @@ fn PeerForwards::run(self : PeerForwards, w : World, pool~ : Option[WaitPool] = 
     match self.heard() {
       Ok(None) => break
       Err(_) => ()
-      Ok(Some(r)) => self.go_on(w,r.token,r.result,pool)
+      Ok(Some(r)) => self.go_on(w,r,pool)
     }
-    for token in self.overdue(gather_now()) { self.go_on(w,token,Err(PEER_OVERDUE),pool) }
+    for token in self.overdue(gather_now()) {
+      self.go_on(w,host_mesh::PeerReply::{token,result:Err(PEER_OVERDUE),refused:false,unreached:false,stopped:false,stopping:false,no_bytes:false},pool)
+    }
+    for done in self.gathered(gather_now()) {
+      let (then,got) = done
+      let taken = match pool { Some(p) => p.submit(Job::PeerGathered(then,got),again=true); None => false }
+      if !taken { then.ended() }
+    }
   }
-  let left = self.held.with_lock(fn(h) {
+  let (left,gathers) = self.held.with_lock(fn(h) {
     let left : Array[PeerKept] = []
     for k in h.asks.keys() { left.push(h.asks[k]) }
     h.asks.clear()
     h.due.clear()
-    left.to_imm()
+    let gathers : Array[PeerGather] = []
+    for g in h.gathers { gathers.push(g.then) }
+    h.gathers.clear()
+    (left.to_imm(),gathers.to_imm())
   })
   for kept in left { kept.told(w,Err("station stopping")) }
+  for then in gathers { then.ended() }
 }
 
 fn PeerForwards::close(self : PeerForwards) -> Unit {
@@ -199,10 +280,20 @@ fn PeerKept::told(self : PeerKept, w : World, got : Result[host_mesh::PeerAnswer
     KeptMeta(job) => remote_meta_told(job,got)
     KeptCard(job) => job.told(w,got)
     KeptVaultRun(sent) => sent.told(got)
+    KeptRoute(job,_) => job.ended(got.is_ok())
     // (of the station stopping alone: any other answer is `run`'s to hand on)
     KeptWork(work) => work.next(w,got,None)
     KeptTold(line) => match got { Err(e) => io_eprintln(w,line+": "+e); Ok(_) => () }
   }
+}
+
+fn PeerGather::next(self : PeerGather, w : World, got : ImmArray[Option[host_mesh::PeerReply]], cache : host_plugins::CompiledSchedCache) -> Unit {
+  match self { GatherRoute(job,to) => job.described(w,to,got,cache) }
+}
+
+// The station stopping first.
+fn PeerGather::ended(self : PeerGather) -> Unit {
+  match self { GatherRoute(job,_) => job.undescribed() }
 }
 
 fn PeerForward::told(self : PeerForward, got : Result[host_mesh::PeerAnswer,String]) -> Unit {

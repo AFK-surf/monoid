@@ -605,11 +605,18 @@ int upkeep_child_exited_nowait(int pid) {
     return -1;
 }
 
+int upkeep_reap(int pid, int cancel) {
+    (void)pid;
+    (void)cancel;
+    return 0;
+}
+
 #else
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -663,6 +670,44 @@ static int open_exit_watch(pid_t pid) {
     int fd = (int)syscall(SYS_pidfd_open, pid, 0);
     return fd < 0 && errno == ESRCH ? -2 : fd;
 #endif
+}
+
+// How long a stop waits for a command it killed.
+#define REAP_STOPPED_MS 1000
+
+static void *reap_later(void *arg) {
+    while (waitpid((pid_t)(intptr_t)arg, NULL, 0) < 0 && errno == EINTR) {}
+    return NULL;
+}
+
+/* Waits for a killed child. A killed process ends only once the system call it is in does, which on a crowded disk may
+   take long: once `cancel` reads, only REAP_STOPPED_MS more is waited, and a thread of its own reaps the child
+   thereafter. Returns 1 where the child was left to that thread, else 0. */
+int upkeep_reap(int pid, int cancel) {
+    int exitfd = cancel >= 0 ? open_exit_watch(pid) : -1;
+    int left = 0;
+    if (exitfd >= 0) {
+        struct pollfd fds[] = {{exitfd, POLLIN, 0}, {cancel, POLLIN, 0}};
+        int64_t until = -1;
+        for (;;) {
+            int64_t ms = until < 0 ? -1 : until - mono_ms();
+            if (until >= 0 && ms <= 0) { left = 1; break; }
+            int n = poll(fds, 2, (int)ms);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 || fds[0].revents) break;
+            if (fds[1].revents) { fds[1].fd = -1; until = mono_ms() + REAP_STOPPED_MS; }
+        }
+        close(exitfd);
+    }
+    if (left) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, reap_later, (void *)(intptr_t)pid) == 0) {
+            pthread_detach(t);
+            return 1;
+        }
+    }
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    return 0;
 }
 
 // argv entries are NUL-terminated inside a length-delimited buffer.
@@ -775,7 +820,7 @@ static char *run_command(const char *packed, int len, int argc,
 reap:
     if (pid > 0) {
         kill(-pid,SIGKILL);
-        while (waitpid(pid,NULL,0) < 0 && errno == EINTR) {}
+        upkeep_reap(pid, cancel);
     }
 attr_done:
     posix_spawnattr_destroy(&attr);

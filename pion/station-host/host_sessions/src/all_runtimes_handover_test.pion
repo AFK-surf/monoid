@@ -131,7 +131,7 @@ fn arh_account() -> AccountRunner {
 }
 
 fn arh_codex_state(input : RunnerInput) -> CodexState {
-  CodexState::{profile:"p",sessions:input.sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:false}
+  CodexState::{profile:"p",sessions:input.sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:false,waits:CodexWaits::new()}
 }
 
 test "a Codex app-server taken up with a turn under way: ready already, nothing asked again, the turn followed to its end on its thread" {
@@ -163,7 +163,7 @@ test "a Codex app-server let go as the station stops hands over the turns whose 
   let c = RunnerInput::{ ..warm_input("thr-c"), key: "chat:c", turn: "t-3" }
   let state = arh_codex_state(a)
   let run = CodexRun::{ ..CodexRun::none(), before: fn() -> Int64 { 40L } }
-  let turn_of = fn(i : RunnerInput) -> ThreadTurn { ThreadTurn::{request:CodexTurn::{ input: i, options: "{}", prompt: user_line("hi"), stop: host_runtime::CancelToken::new(), service_tier: "" },turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:i.resume,restarting:false,fresh:false,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()} }
+  let turn_of = fn(i : RunnerInput) -> ThreadTurn { ThreadTurn::{request:CodexTurn::{ input: i, options: "{}", prompt: user_line("hi"), stop: host_runtime::CancelToken::new(), service_tier: "" },turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:i.resume,restarting:false,fresh:false,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new(),wait:CodexWait::new()} }
   let ta = turn_of(a)
   ta.turn_id = "tu-a"
   let tb = turn_of(b)

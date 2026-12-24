@@ -108,6 +108,27 @@ test "a stuck chat's card fits 390, 320, 1.3x and English, its ways on and its d
 }
 
 ///|
+/// Where the words of `t` starting with `says` begin across the page.
+fn stuck_words_x(t : ui::Tester, says : String) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with(says) }) {
+    Some(w) => w.1
+    Option::None => panic("not shown: " + says)
+  }
+}
+
+///|
+test "a stuck chat's card that is a row of its own at the chat's foot stands where its notice's card does" {
+  for wide in [true, false] {
+    let xs = collections::arr_map(["chat-stuck", "chat-switch-station"], fn(mode) {
+      let t = decide_core([], mode, wide=wide)
+      t.run_for(ui::move_most_ms)
+      stuck_words_x(t, "额度已用完")
+    })
+    if (xs[0] - xs[1]).abs() > 0.5 { panic("wide \{wide}: the notice's at \{xs[0]}, its own row's at \{xs[1]}") }
+  }
+}
+
+///|
 fn batch_panel_tester(calls : Array[Made], w : Double, h : Double, platform : Int) -> ui::Tester {
   let core_ref : signals::Ref[Option[settings::Core]] = signals::ref_new(Option::None)
   let t = wide_tester(calls, mode="station-chats-batch", w=w, h=h, platform=platform, before=fn(src) {

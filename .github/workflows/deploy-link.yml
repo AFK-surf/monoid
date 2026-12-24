@@ -97,6 +97,13 @@ jobs:
             exit 1
           fi
 
+      - name: Require the bindings of the source in the deployed config
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --check-source-bindings "$GITHUB_WORKSPACE/monoid-link/workers/server/wrangler.toml"
+
       - name: Check and build workers/server bundle
         working-directory: monoid-link/workers/server
         shell: bash

@@ -108,7 +108,12 @@ final class Permissions {
       DispatchQueue.global().async { _ = CGRequestScreenCaptureAccess() }
     }
     // (the dialog comes a moment after the grant: the look that first finds the grant is too early to miss it)
-    model.isAnswering = { [weak flow] first in flow?.saysSteps == true && (first || Self.settingsHasDialogOpen()) }
+    model.isAnswering = { [weak flow] first in
+      flow?.saysSteps == true && (first || flow?.isFinishing == true || Self.settingsHasDialogOpen())
+    }
+    model.onLooked = { [weak flow] rows, ago in
+      flow?.grantsLooked(at: Dictionary(rows.compactMap { row in row.grant.pane.map { ($0, row.granted) } }) { $1 }, began: ago)
+    }
     model.isGuiding = { [weak flow] in flow?.isGuiding == true }
     model.onAllGranted = { [weak self] in self?.windowController?.window?.performClose(nil) }
 
@@ -225,6 +230,8 @@ final class PermissionsModel: ObservableObject {
   var onRowsShown: (([Row]) -> Void)? {
     didSet { onRowsShown?(rows) }
   }
+  /// Each look at the grants that was answered, and how many seconds ago it began.
+  var onLooked: (([Row], TimeInterval) -> Void)?
   /// A look found a grant given or taken back.
   var onRowsChanged: (([Row]) -> Void)?
   var onAllGranted: (() -> Void)?
@@ -306,16 +313,17 @@ final class PermissionsModel: ObservableObject {
     looks += 1
     let round = looks
     looking = round
+    let began = ProcessInfo.processInfo.systemUptime
     look { [weak self] fresh in
       guard let self, looking == round else { return }
       looking = nil
       // (no answer is no word of the grants: the rows stay, and close nothing)
       guard let fresh else { return stopClosing() }
-      take(fresh)
+      take(fresh, ago: ProcessInfo.processInfo.systemUptime - began)
     }
   }
 
-  private func take(_ fresh: [String: Any]) {
+  private func take(_ fresh: [String: Any], ago: TimeInterval) {
     let next = asked.map { Row(grant: $0, granted: $0.state(in: fresh).granted) }
     denied = Set(asked.filter { $0.state(in: fresh).denied })
     let first = next.contains { $0.granted && !isGranted($0.grant) }
@@ -323,6 +331,7 @@ final class PermissionsModel: ObservableObject {
       rows = next
       onRowsChanged?(next)
     }
+    onLooked?(next, ago)
     if isAnswering(first) { return stopClosing() }
     // The one being granted is: on to the next missing one (a folder's prompt is a person's own click).
     if let active, next.contains(where: { $0.grant == active && $0.granted }) {

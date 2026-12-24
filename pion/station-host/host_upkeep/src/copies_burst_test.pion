@@ -153,3 +153,20 @@ test "W25 copies: a pass answering more goes on at once; only a whole one starts
   debug_assert(c.gather_at == GATHER_MS + EXPORT_BURST_MIN_MS, "then the burst waits")
   let _ = remove_tree_under_root(parent, base)
 }
+
+test "W25 copies: the backup's settings changed while a burst waits go GATHER_MS after" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("settings", 300)
+  let told : Array[base_codec::Json] = []
+  c.told(CB_READ, 0L)
+  cb_pass(c, GATHER_MS, false, told)
+  c.exported = true
+  c.backup_changed(2000L)
+  debug_assert(c.gather_at == 2000L + GATHER_MS, "just after a pass: GATHER_MS")
+  cb_pass(c, c.gather_at, false, told)
+  c.told(CB_READ, 4000L)
+  debug_assert(c.gather_at == 3000L + EXPORT_BURST_MIN_MS, "the store's change waits")
+  c.backup_changed(5000L)
+  debug_assert(c.gather_at == 5000L + GATHER_MS, "the settings bring it forward")
+  let _ = remove_tree_under_root(parent, base)
+}

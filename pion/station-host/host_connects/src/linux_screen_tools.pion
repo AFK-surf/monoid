@@ -24,6 +24,8 @@ struct LinuxToolsWaiter {
 struct LinuxToolsState {
   closed : Bool
   preparing : Bool
+  /// Its last preparation ended without them.
+  failed : Bool
   has_actor : Bool
   next_waiter : Int64
   waiters : Array[LinuxToolsWaiter]
@@ -270,6 +272,7 @@ fn LinuxScreenTools::new(data : String) -> LinuxScreenTools {
     state: Mutex::new(LinuxToolsState::{
       closed: false,
       preparing: false,
+      failed: false,
       has_actor: false,
       next_waiter: 1L,
       waiters: [],
@@ -318,7 +321,7 @@ fn LinuxScreenTools::finish_waiters(self : LinuxScreenTools, res : Result[Unit, 
   let pending : Array[LinuxToolsWaiter] = []
   self.state.update(fn(after) {
     for x in after.waiters { pending.push(x) }
-    LinuxToolsState::{ ..after, preparing: false, waiters: [] }
+    LinuxToolsState::{ ..after, preparing: false, failed: res.is_err(), waiters: [] }
   })
   for waiter in pending { let _ = waiter.done.try_send(res) }
 }

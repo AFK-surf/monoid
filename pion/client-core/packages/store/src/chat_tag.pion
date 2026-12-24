@@ -479,6 +479,7 @@ pub fn sql_chat_tag_ddl() -> String {
   "DROP INDEX IF EXISTS chat_desk;\n" +
   "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator);\n" +
   "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator);\n" +
+  chat_summary_plain_ddl() + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;\n" +
   "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
@@ -544,6 +545,7 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"),
     ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator)"),
     ("chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"),
+    ("chat_summary_plain", "chat", chat_summary_plain_ddl()),
     ("chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"),
     ("chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"),
     ("chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"),
@@ -659,6 +661,7 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_unmade" => spaced(ddl).ends_with("WHERE " + sql_chat_unmade())
     "chat_named_id" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS)
     "chat_session" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS) && chat_session_ordered(ddl)
+    "chat_summary_plain" => ddl == sqlite_kept_ddl(chat_summary_plain_ddl())
     "chat_thread" => chat_index_covers(Some(ddl), CHAT_THREAD_COVERS)
     "chat_archive" => chat_index_covers(Some(ddl), ["station"])
     "chat_tag_archive" => chat_index_covers(Some(ddl), ["archived_mark"])
@@ -730,7 +733,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
 // Only a completed index build makes a deferred window plan available.
 fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
-  if name == "chat_visible" || name == "chat_marks" { db.verified_tables.set(name, true) }
+  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" { db.verified_tables.set(name, true) }
 }
 
 /// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of
@@ -824,7 +827,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread"]
+  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -884,7 +887,7 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
-let CHAT_INDEXES_READ : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
+let CHAT_INDEXES_READ : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
 
 /// What `sql_chat_schema_had` binds, in order: each object whose statement it reads, by name, as SQLite keeps the one
 /// this core makes (`IF NOT EXISTS` and the closing `;` aside): `triggers`, `CHAT_INDEXES_READ` and `chat_counts`.
@@ -1005,6 +1008,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
 
 fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[String], inventory : Option[Map[String, String]]) -> sql::SqlResult[ChatTagMade] {
   db.verified_tables.remove("chat_creator")
+  db.verified_tables.remove("chat_summary_plain")
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => column_names(rows)
@@ -1066,6 +1070,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let named_old = had.contains("chat_named_id") && !chat_index_covers(had.get("chat_named_id"), CHAT_SESSION_COVERS)
   let session_old = had.get("chat_session").is_some() && (!chat_index_covers(had.get("chat_session"), CHAT_SESSION_COVERS) || !chat_session_ordered(had.get("chat_session").unwrap_or("")))
   let thread_old = had.get("chat_thread").is_some() && !chat_index_covers(had.get("chat_thread"), CHAT_THREAD_COVERS)
+  let summary_old = match had.get("chat_summary_plain") { Some(q) => !chat_index_current("chat_summary_plain", q); None => false }
   let archive_old = had.get("chat_archive").is_some() && !chat_index_covers(had.get("chat_archive"), ["station"])
   let tag_archive_old = had.get("chat_tag_archive").is_some() && !chat_index_covers(had.get("chat_tag_archive"), ["archived_mark"])
   let counts_old = had.contains("chat_counts") && !had.get("chat_counts").unwrap_or("").contains("active INTEGER")
@@ -1086,7 +1091,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       tags_changed = true
     }
   }
-  let mut idx_ok = !pin_folder_old && !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !archive_old && !tag_archive_old
+  let mut idx_ok = !pin_folder_old && !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !summary_old && !archive_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
   let read_chat_made = fn() -> Option[String] {
@@ -1107,6 +1112,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
         if !pending { db.verified_tables.set("chat_counts", true) }
         db.verified_tables.set("chat_creator", true)
+        db.verified_tables.set("chat_summary_plain", true)
         return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
       }
     }
@@ -1209,6 +1215,9 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       if thread_old {
         match b.exec("DROP INDEX chat_thread") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
+      if summary_old {
+        match b.exec("DROP INDEX chat_summary_plain") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
       if archive_old {
         match b.exec("DROP INDEX chat_archive") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
@@ -1231,6 +1240,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       if named_old { outdated.set("chat_named_id", true) }
       if session_old { outdated.set("chat_session", true) }
       if thread_old { outdated.set("chat_thread", true) }
+      if summary_old { outdated.set("chat_summary_plain", true) }
       if archive_old { outdated.set("chat_archive", true) }
       match ensure_chat_indexes_later(db, chat_index_of_tag, outdated=Some(outdated)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1346,6 +1356,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     sql::SqlResult::Ok(_) => {
       if ready { db.verified_tables.set("chat_creator", true) }
       db.verified_tables.set(CHAT_FOLDERS_TASK, folders_ready)
+      if !db.indexes_later.contains("chat_summary_plain") { db.verified_tables.set("chat_summary_plain", true) }
       if !pending { db.verified_tables.set("chat_counts", true) }
     }
     _ => ()

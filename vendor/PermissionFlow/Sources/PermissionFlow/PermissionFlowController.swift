@@ -33,6 +33,11 @@ public final class PermissionFlowController: ObservableObject {
     /// Read-only permission results supplied by the owning authorization window.
     @Published public var guidanceSteps: [(pane: PermissionFlowPane, granted: Bool)] = []
 
+    /// stillfail: how far the 27.3 steps are.
+    @Published private(set) var progress = GuideProgress(pane: .accessibility)
+    /// stillfail: the time the steps are followed by; a test's own.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
     /// Drives the header icon animation while the app card is being dragged.
     @Published var isDraggingApp = false
 
@@ -57,6 +62,40 @@ public final class PermissionFlowController: ObservableObject {
 
     /// stillfail: whether the guide is up (or about to be, System Settings still opening): not once the person closed it.
     public var isGuiding: Bool { isFlowActive }
+
+    /// stillfail: whether the grant of the pane guided is had, and its steps are not shown done for a beat yet.
+    public var isFinishing: Bool { saysSteps && progress.isFinishing(at: now()) }
+
+    /// stillfail: the host looked at the grants as a new process has them: whether the pane guided has its own, by a look
+    /// that began `ago` seconds ago.
+    public func grantsLooked(at granted: [PermissionFlowPane: Bool], began ago: TimeInterval) {
+        guard let currentPane, let granted = granted[currentPane] else { return }
+        advance { $0.looked(granted: granted, began: now() - ago) }
+    }
+
+    /// stillfail: the steps from the start, System Settings and the panel left alone.
+    func guideForTest() {
+        isFlowActive = true
+        if let currentPane { progress = GuideProgress(pane: currentPane) }
+    }
+
+    /// stillfail: the person goes to a step by hand.
+    func chooseStep(_ step: Int) {
+        advance { $0.choose(step) }
+    }
+
+    /// stillfail: what is on screen, each time it is looked at.
+    func follow(_ windows: [GuideWindow]) {
+        guard saysSteps else { return }
+        advance { $0.follow(windows, at: now()) }
+    }
+
+    /// (told only of a change: the windows are looked at 30 times a second)
+    private func advance(_ change: (inout GuideProgress) -> Void) {
+        var next = progress
+        change(&next)
+        if next != progress { progress = next }
+    }
 
     /// Drives the locale environment used by the floating SwiftUI panel.
     @Published public private(set) var localeIdentifier: String?
@@ -146,6 +185,7 @@ public final class PermissionFlowController: ObservableObject {
 
         rememberPreviousFrontmostApplication()
         currentPane = pane
+        progress = GuideProgress(pane: pane)
         pendingLaunchSourceFrame = sourceFrameInScreen
         mergeDroppedApps(with: suggestedAppURLs)
         SystemSettings.open(url: pane.settingsURL)
@@ -274,6 +314,7 @@ public final class PermissionFlowController: ObservableObject {
                 self.presentPanel(for: frame)
             }
         }
+        tracker.onWindows = { [weak self] in self?.follow($0) }
         tracker.onTrackingEnded = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.closePanel()
@@ -363,6 +404,7 @@ public final class PermissionFlowController: ObservableObject {
         cancelRequest = scheduleFallback(Self.requestDelay) { [weak self] in
             guard let self, self.isFlowActive, self.currentPane == pane else { return }
             self.cancelRequest = nil
+            self.advance { $0.asked(at: self.now()) }
             self.requestAccess?(pane)
         }
     }

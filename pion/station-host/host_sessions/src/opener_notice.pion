@@ -32,6 +32,16 @@ fn opener_state(declared : String, error : Option[String], need : String, kind~ 
   }
 }
 
+// Who tells the opener of the turn ending now in `key`: one given up in the words its chat was told, one that asks as
+// before nothing, told already (actor_run_turn.pion `give_up_k`, `settled` with a `kept_wait`).
+fn opener_of_end(owner : TurnOwner, key : String, turn : String, asked_before : Bool) -> Option[(String,String,String,String) -> Unit] {
+  if asked_before { return None }
+  match (owner.opener,gave_up_words(owner,key,turn)) {
+    (Some(tell),Some(said)) => Some(fn(t : String, k : String, state : String, _words : String) -> Unit { tell(t,k,state,said) })
+    (opener,_) => opener
+  }
+}
+
 // What the opener of a chat is told of a turn stopped in it: the state it had said, else that it was stopped
 // (actor_run_turn.pion `ended`).
 fn stopped_opener_state(db : sql_db::Db, key : String, turn : String) -> (String,String) {

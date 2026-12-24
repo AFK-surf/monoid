@@ -143,10 +143,10 @@ test "circuit: an upstream failure is a provider's 5xx or overload, never a limi
   for kind in [TurnFailKind::RateLimit, TurnFailKind::Auth, TurnFailKind::ModelUnsupported] { sched_must(!upstream_failed(kind, "503"), "a driver that said otherwise") }
 }
 
-test "circuit: Codex says a limit and a 5xx apart from a model's failure, its words generic as ever" {
+test "circuit: Codex says a limit and a 5xx apart from a model's failure, each in its own words" {
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let sessions = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  let state = CodexState::{ profile: "cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+  let state = CodexState::{ profile: "cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
   let cases = [
     ("\"usageLimitExceeded\"", "limit", "rate_limit"), ("\"serverOverloaded\"", "busy", "overloaded"), ("{\"httpConnectionFailed\":{\"httpStatusCode\":503}}", "failed", "overloaded"),
     ("null", "Internal server error", "overloaded"), ("null", "bad tool call", "model"),
@@ -157,7 +157,7 @@ test "circuit: Codex says a limit and a 5xx apart from a model's failure, its wo
     state.turns.set("s", hc_make_turn("s", "t", "thr", false, sessions))
     codex_turn_completed(state, sched_j("{\"threadId\":\"thr\",\"turn\":{\"id\":\"t\",\"status\":\"failed\",\"error\":{\"message\":\"" + c.1 + "\",\"codexErrorInfo\":" + c.0 + "}}}"))
     let got = match sessions.try_recv() {
-      Ok(Some(Request::Ended(_, _, Some("Codex turn failed"), kind))) => match kind { RateLimit => "rate_limit"; Overloaded => "overloaded"; Model => "model"; _ => "other" }
+      Ok(Some(Request::Ended(_, _, Some(said), kind))) if said == c.1 => match kind { RateLimit => "rate_limit"; Overloaded => "overloaded"; Model => "model"; _ => "other" }
       _ => "no end"
     }
     sched_must(got == c.2, c.0 + " " + c.1 + ": " + got)

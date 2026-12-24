@@ -1,0 +1,69 @@
+// station/src/weixin/surface.ts `working` (`sendTypingBestEffort`): the person's chat shows "typing" while an agent works
+// there and no longer once it is over, by the ticket WeChat gave for it, asked once.
+
+import "base_codec"
+import "host_shim"
+import "station_common"
+import "station_sys"
+
+// Answers `reqs` requests of the iLink API; what each asked: its path, and for a "typing" its ticket and status.
+fn wty_serve(w : World, lfd : Int, reqs : Int, heard : Mutex[Array[String]]) -> Unit {
+  for _ in 0..<reqs {
+    let fd = tcp_accept(w, lfd)
+    if fd < 0 { return }
+    let mut got = ""
+    let mut need = -1
+    while need < 0 || got.length() < need {
+      let chunk = tcp_read(w, fd, 8192)
+      if chunk == "" { break }
+      got = got + chunk
+      let head_end = got.index_of("\r\n\r\n")
+      if need < 0 && head_end >= 0 {
+        need = head_end + 4
+        for line in got.slice(0, head_end).split("\r\n") {
+          let colon = line.index_of(":")
+          if colon > 0 && station_common::ascii_lower(line.slice(0, colon)) == "content-length" {
+            need = need + base_codec::parse_int64_str(line.slice(colon + 1, line.length()).trim()).unwrap_or(0L).to_int()
+          }
+        }
+      }
+    }
+    let path = got.split(" ")[1]
+    let body = match base_codec::json_parse(got.slice(got.index_of("\r\n\r\n") + 4, got.length())) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    let status = match base_codec::json_get(body, "status") { Some(n) => " " + base_codec::json_stringify(n); None => "" }
+    let line = (path + " " + j_str(body, "ilink_user_id") + (if path == "/ilink/bot/sendtyping" { " " + j_str(body, "typing_ticket") + status } else { "" }))
+    heard.with_lock(fn(h : Array[String]) { h.push(line) })
+    let answer = if path == "/ilink/bot/getconfig" { "{\"ret\":0,\"typing_ticket\":\"tk-9\"}" } else { "{\"ret\":0}" }
+    let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + answer.length().to_string() + "\r\nConnection: close\r\n\r\n" + answer)
+    tcp_close(w, fd)
+  }
+}
+
+test "weixin typing: shown while an agent works in the chat and taken off after, its ticket asked once" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let data = make_temp_dir("wx-typing")
+  let user = "u1@im.wechat"
+  debug_assert(write_atomic_bytes(data + "/config.json", "{\"connects\":[{\"id\":\"wx-t\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"weixin\":{\"botToken\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\"}}]}".to_bytes()), "config")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let before = station_sys::env_get("STILLFAIL_WEIXIN_BASE_URL")
+  let _ = setenv("STILLFAIL_WEIXIN_BASE_URL".as_cstr(), ("http://127.0.0.1:" + tcp_local_port(w, lfd).to_string()).as_cstr(), 1)
+  let heard : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { wty_serve(w, lfd, 3, heard) })
+    debug_assert(weixin_typing_want("wx-t", user, "Thinking…"), "the first word of it asks for a run")
+    debug_assert(!weixin_typing_want("wx-t", user, "Running command…"), "one asked for already takes the next along")
+    weixin_typing_run(data, "wx-t", user, user)
+    debug_assert(weixin_typing_want("wx-t", user, ""), "over: a run of its own")
+    weixin_typing_run(data, "wx-t", user, user)
+  })
+  tcp_close(w, lfd)
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_WEIXIN_BASE_URL".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_WEIXIN_BASE_URL".as_cstr()) }
+  }
+  let said = heard.with_lock(fn(h : Array[String]) -> String { h.join(" | ") })
+  debug_assert(said == (["/ilink/bot/getconfig " + user, "/ilink/bot/sendtyping " + user + " tk-9 1", "/ilink/bot/sendtyping " + user + " tk-9 2"]).join(" | "), said)
+  debug_assert(remove_path_tree_strict(data, []).is_ok(), "cleanup")
+}

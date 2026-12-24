@@ -49,10 +49,17 @@ pub fn ArchiveFiltersCache::invalidate_tags(self : ArchiveFiltersCache, station 
   }
 }
 
+/// `station`'s counts and the window let go of. The rows a search kept of it has yet to read again (`search_changes`)
+/// stand until it reads them: it is kept apart, and would show them as they were.
 pub fn ArchiveFiltersCache::remove(self : ArchiveFiltersCache, station : String) -> Unit {
   self.window = None
-  self.search_changes.remove(station)
   self.entries.remove(station)
+}
+
+/// Everything of `station` let go of, what its search has yet to read again too.
+pub fn ArchiveFiltersCache::forget(self : ArchiveFiltersCache, station : String) -> Unit {
+  self.remove(station)
+  self.search_changes.remove(station)
 }
 
 pub fn ArchiveFiltersCache::clear(self : ArchiveFiltersCache) -> Unit {
@@ -244,6 +251,16 @@ pub fn ArchiveFiltersCache::apply_page(self : ArchiveFiltersCache, db : sql::Sql
     Some(w) if delta.newest < w.oldest && w.window_guard.advance(db, [before], [after]) => Some(w.topic)
     _ => { self.window = None; None }
   }
+}
+
+/// The page of key `topic` shows its window no more.
+fn ArchiveFiltersCache::forget_window(self : ArchiveFiltersCache, topic : String) -> Unit {
+  if self.window is Some(w) && w.topic == topic { self.window = None }
+}
+
+/// The writes that moved `chat` from `before` to `after` were of no archived row: the window as read stands.
+pub fn ArchiveFiltersCache::carry(self : ArchiveFiltersCache, db : sql::Sql, before : Int64, after : Int64) -> Unit {
+  match self.window { Some(w) => { let _ = w.window_guard.advance(db, [before], [after]) }; None => () }
 }
 
 pub fn ArchiveFiltersCache::search_changed(self : ArchiveFiltersCache, station : String, delta : ArchiveDelta) -> Bool {

@@ -712,3 +712,57 @@ test "hub regain G3: a Hub that loses each read as it comes back is asked again 
   hub_must(r.ends.length() == HUB_REGAIN_MOST && out.length() == 0, "each dial but the last let go of, the last waited on alone")
   r.h.stop()
 }
+
+test "hub request within: given up at JSON_IDLE_MS on the Hub and on the P2P link it fell back to, both let go of" {
+  let within = fn(h : FakeHub, station : Transport, out : Array[effect::Exit[HttpReply]]) -> Unit {
+    let tr = station.transport()
+    let _ = h.rt.fork_quiet_named("within", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      tr.request_within_k("GET", "/inbox-state", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+  }
+  let given_up = fn(out : Array[effect::Exit[HttpReply]]) -> Bool {
+    out.length() == 1 && (match out[0] { effect::Exit::Failed(e) => effect_error_text(e).contains(IDLE_TIMEOUT); _ => false })
+  }
+  // (the Hub down: on the P2P link, its dial hung)
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  within(r.h, r.station, out)
+  hub_must(r.dials.length() == 1, "on the P2P link")
+  r.h.rt.advance(JSON_IDLE_MS)
+  r.h.drain()
+  hub_must(given_up(out) && r.ends.length() == 1 && r.ends[0] is effect::Exit::Interrupted, "its dial let go of")
+  r.h.stop()
+  // (the Hub serving: its head come late, its body never)
+  let h = FakeHub::new()
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  within(h, h.station, out2)
+  h.welcome()
+  let sid = h.sent[h.sent.length() - 1].sid
+  h.rt.advance(20000)
+  h.drain()
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  // (its keepalive answered, so the Hub itself stays up)
+  let mut pong = ""
+  for _ in 0..<((JSON_IDLE_MS - 20000) / 5000) {
+    hub_must(out2.length() == 0, "waited for till its deadline")
+    h.rt.advance(5000)
+    h.drain()
+    let last = h.text[h.text.length() - 1]
+    let id = j_str(last, "id")
+    if j_str(last, "type") == "ping" && id != pong {
+      h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+      h.drain()
+      pong = id
+    }
+  }
+  hub_must(given_up(out2), "given up on the Hub")
+  let mut resets = 0
+  for f in h.sent { if f.kind == HUB_RST && f.sid == sid { resets += 1 } }
+  hub_must(resets == 1, "its stream on the Hub reset")
+  hub_must(h.fallback.length() == 0, "asked no other way after")
+  h.stop()
+}

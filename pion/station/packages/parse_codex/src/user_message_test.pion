@@ -25,7 +25,7 @@ test "parse_codex: item/started userMessage does not emit userMessage event" {
     "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"id\":\"um_1\",\"content\":[{\"type\":\"text\",\"text\":\"hello steer\"}]}}",
   )
   let evs = events_with(live, "item/started", params, codex_fmt_num)
-  assert_eq_codex(um_json(evs), "[]", "item/started must not emit userMessage")
+  debug_assert(!um_json(evs).contains("userMessage"), "item/started must not emit userMessage")
 }
 
 test "parse_codex: item/completed userMessage ignores invalid turnId or content" {

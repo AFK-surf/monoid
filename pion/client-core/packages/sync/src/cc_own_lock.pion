@@ -330,7 +330,7 @@ fn ClientCore::own_lock_go(self : ClientCore, sub : String) -> Unit {
 /// One try of `ownLockOnce` for `sub`; `k` with its failure, None where it ended otherwise.
 fn ClientCore::own_lock_once_k(self : ClientCore, sub : String, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
   let fence = self.personal_fence()
-  let signer = match self.device_sign_key {
+  let signer = match self.personal_effective_sign_key() {
     Some(s) => s
     None => {
       k(None)
@@ -904,7 +904,7 @@ fn ClientCore::personal_add_approved_step(
     own.push(locks[i].1)
   }
   let base = if self.device_id.length() > 0 { Some(self.device_id) } else { None }
-  let approved = views::approved_in(own, sub, base, self.device_sign_key, signers, signed, ever_ids, ever_keys)
+  let approved = views::approved_in(own, sub, base, self.personal_effective_sign_key(), signers, signed, ever_ids, ever_keys)
   let mut pick : Option[views::ApprovedDevice] = None
   for i in 0..<approved.length() {
     let d = approved[i]

@@ -187,13 +187,14 @@ fn PeerConnectRouteJob::place_by_policy(
   w : World,
   policy : base_codec::Json,
   raw_pool : Array[String],
-  pool : Array[String],
+  among : Array[String],
+  described : Map[Int, base_codec::Json],
   cache : host_plugins::CompiledSchedCache,
 ) -> Unit {
   // (the workspace's schedule plugins, loaded once on this thread for every ask of this run's placement, let go as it
   // ends; a run handing a station the chat that then says no loads them again as it asks again)
   let plugins = sched_plugins_live(w, self.plugins, self.ws, cache)
-  self.place_with(w, policy, raw_pool, pool, plugins)
+  self.place_with(w, policy, raw_pool, among, described, plugins)
   sched_plugins_done(w, plugins)
 }
 
@@ -202,13 +203,10 @@ fn PeerConnectRouteJob::place_with(
   w : World,
   policy : base_codec::Json,
   raw_pool : Array[String],
-  pool : Array[String],
+  among : Array[String],
+  described : Map[Int, base_codec::Json],
   plugins : Option[host_plugins::SchedPlugins],
 ) -> Unit {
-  // (a one-station list whose station left the workspace or only runs tasks is the connect's own station's, as it is
-  // with no policy)
-  let among = if !self.auto_mode && raw_pool.length() == 1 && pool.length() == 0 { [self.here] } else { pool }
-  let described = describe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, among)
   let left : Array[(String, base_codec::Json)] = []
   for idx in 0..<among.length() {
     let station = among[idx]
@@ -241,7 +239,7 @@ fn PeerConnectRouteJob::place_among(
   while iters < left.length() + 1 {
     iters += 1
     if host_runtime::cancelled(self.stop) {
-      self.told(w, false, false)
+      self.told(false, false)
       self.settle(None, None, None)
       return
     }
@@ -283,6 +281,6 @@ fn PeerConnectRouteJob::place_among(
   for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
   let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
   post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-  self.told(w, false, false)
+  self.told(false, false)
   self.settle(None, self.drop_of(), None)
 }

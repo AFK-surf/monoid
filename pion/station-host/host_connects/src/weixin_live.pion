@@ -181,13 +181,21 @@ pub fn weixin_process_poll_batch_checked(
     Some(Arr(xs)) => xs
     _ => []
   }
+  let mut told = false
   for msg in msgs {
     if !is_current() {
       return Err("weixin binding was replaced")
     }
     let parsed = match station_connects::parse_weixin_inbound(msg, cfg.weixin_bot_id, allowed_user) {
       Some(p) => p
-      None => continue
+      None => {
+        // (one with neither words nor files still says what a reply must echo: weixin/surface.ts `handleInbound`)
+        if station_connects::weixin_from_bound_user(msg, cfg.weixin_bot_id, allowed_user) {
+          let next = weixin_state_with_context(cur_st, allowed_user, j_str(msg, "context_token").trim())
+          if weixin_context_of(next, allowed_user) != weixin_context_of(cur_st, allowed_user) { cur_st = next; told = true }
+        }
+        continue
+      }
     }
     if weixin_state_has_seen(cur_st, parsed.ts) { continue }
     if data != "" && parsed.user != "" {
@@ -270,7 +278,7 @@ pub fn weixin_process_poll_batch_checked(
     if !save_weixin_state(data, cfg, cur_st) {
       return Err("weixin state persistence failed")
     }
-  } else if delivered > 0 {
+  } else if delivered > 0 || told {
     if !save_weixin_state(data, cfg, cur_st) {
       return Err("weixin state persistence failed")
     }
@@ -328,6 +336,9 @@ pub fn run_weixin_worker(
       }
     }
   }
+  let start_fd = host_runtime::subscribe(stop)
+  if is_current() { weixin_notify(cfg, base_url, true, start_fd) }
+  if start_fd >= 0 { host_runtime::unsubscribe(w, stop, start_fd) }
   let mut poll_timeout_ms = WEIXIN_DEFAULT_POLL_TIMEOUT_MS
   let mut marked_connected = false
   while is_current() {
@@ -424,6 +435,7 @@ pub fn run_weixin_worker(
       }
     }
   }
+  weixin_notify(cfg, base_url, false, -1)
   if weixin_binding_still_current(w, data, cfg, expected_fp) {
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.try_send(true)

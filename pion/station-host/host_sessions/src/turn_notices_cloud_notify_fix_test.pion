@@ -163,7 +163,7 @@ test "F-26: Codex turn/completed frames propagate auth+profile, context, and ove
 
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let sessions = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  let state = CodexState::{ profile: "prof-cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+  let state = CodexState::{ profile: "prof-cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
 
   let cases = [
     ("t-cx-auth", "\"unauthorized\"", "401 token expired", "station.notice.auth", true),
@@ -180,7 +180,7 @@ test "F-26: Codex turn/completed frames propagate auth+profile, context, and ove
       Ok(Some(Request::Ended(_, _, why, kind))) => (why, kind)
       _ => panic("expected Request::Ended for " + tid)
     }
-    debug_assert(why_opt == Some("Codex turn failed"), tid + " preserves sanitized Codex message")
+    debug_assert(why_opt == Some(err_msg), tid + " keeps Codex's own words")
     debug_assert(finish_turn_core(engine, db, "s-cx", tid, why_opt, ts + 1L, fail_kind=fk, words=Some(words)).is_ok(), "finish " + tid)
     let row = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='" + tid + "'")
     let j = match base_codec::json_parse(text_column(row, "notice")) { Ok(v) => v; Err(e) => panic(e) }
@@ -443,7 +443,7 @@ test "F-26: dual-account actor_handle_ended_with does not misclassify Exited/Con
   let cx_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
   let cx_box = match cx_box_r { Ok(m) => m; Err(e) => panic(e) }
   let acct = AccountRunner::new(cx_box, host_runtime::CancelToken::new(), Channel::new(1), slot=1)
-  let cx_state = CodexState::{ profile: "cx1", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+  let cx_state = CodexState::{ profile: "cx1", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
   cx_state.turns.set("s-cx-exit", hc_make_turn("s-cx-exit", "t-cx-exit", "thr-exit", false, sessions))
   codex_actor_cleanup(acct, cx_state, result=Err("exited: Codex app-server exited (code 137)"))
   let (cx_why, cx_fk) = match sessions.try_recv() {

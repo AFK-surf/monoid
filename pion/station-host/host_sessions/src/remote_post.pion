@@ -82,7 +82,7 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
     connect: base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
     card: base_codec::json_stringify(card),
     text, title, edit_ts: edit_ts.unwrap_or(""), session, idempotency_key,
-    root_dir: "", files: [].to_imm(), staged: [].to_imm(), asked: AskedPost,
+    root_dir: "", files: ImmArray::new(), staged: ImmArray::new(), asked: AskedPost,
   }
   if post.edit_ts != "" {
     if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_edit(remote_hub_wire_id(data, local)))) }

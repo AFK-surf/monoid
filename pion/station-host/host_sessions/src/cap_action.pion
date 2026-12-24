@@ -4,6 +4,7 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_jobs"
 
@@ -223,6 +224,7 @@ fn settle_unstarted_resume_cleanup_tx(
   result_turn_id : String,
   fail_reason : String,
   now : Int64,
+  language~ : Option[host_upkeep::Words] = None,
 ) -> Result[Unit, String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if result_turn_id != "" {
@@ -237,7 +239,7 @@ fn settle_unstarted_resume_cleanup_tx(
       [base_codec::json_str(key)],
     )?
     if fail_reason != "" {
-      post_retry_failure_notice_in_tx(t, key, about_thread, fail_reason, now)?
+      post_retry_failure_notice_in_tx(t, key, about_thread, fail_reason, now, language~)?
     }
     station_store::hub_inbox_mark_action_status_tx(t, act_key, "done", now, seq_idx~)?
     Ok(())
@@ -855,6 +857,7 @@ fn replay_pending_hub_inbox_actions(
         act.result_turn_id,
         act.fail_reason,
         now,
+        language=Some(host_upkeep::config_lang(w, owner.data)),
       ) {
         io_eprintln(w, "hub inbox action replay cleanup failed: " + e)
         left_pending = true

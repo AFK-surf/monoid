@@ -126,7 +126,7 @@ decide() {
   # JS in pion/app/web, the files it carries), the Wasm VM its mini-programs run on (pion-packages' wasm_vm, pinned
   # in pion/app's pion.toml and pion.lock, every app's too) and the pionc it is built with (pion/app/TOOLCHAIN) are
   # what it is made of)
-  if [ ${#static[@]} = 0 ] && { has_but '^(web/|client/)' '^(web/(admin/|src/(admin|annotate)/)|client/shell/)' || has '^(libs/mesh-transport/|vendor/(iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat|guests|hsts)\.ts)$|pion/app/TOOLCHAIN(_SEED)?$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/(client-core|base|rules|plugin_sdk|plugin_registry)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; }; then static+=(web-beta); fi
+  if [ ${#static[@]} = 0 ] && { has_but '^(web/|client/)' '^(web/(admin/|src/(admin|annotate)/)|client/shell/)' || has '^(libs/mesh-transport/|vendor/(iroh-mainline-address-lookup|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat|guests|hsts)\.ts)$|pion/app/TOOLCHAIN(_SEED)?$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/(client-core|base|rules|plugin_sdk|plugin_registry)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; }; then static+=(web-beta); fi
   # (the operator's console, vite's cloud-admin build: web/admin, the web's pages and styles it shares, web/ui, the
   # client's words (every catalog: web/admin-build.ts) and helpers, web/public but the app's build in public/mbui; and its Worker,
   # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
@@ -151,7 +151,7 @@ decide() {
   # deploy.py --dry-run (pipeline.yml's bundle) bundles neither pion/app nor pion/ui: skip it for pure-Pion changes,
   # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
   bundle=false
-  if [ "$api" = true ] || has '^(docs/releases/|web/|client/|libs/mesh-transport/|vendor/(iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/|website/|\.github/deploy\.sh$)'; then bundle=true; fi
+  if [ "$api" = true ] || has '^(docs/releases/|web/|client/|libs/mesh-transport/|vendor/(iroh-mainline-address-lookup|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/(brotli-cache|whitespace)\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/|website/|\.github/deploy\.sh$)'; then bundle=true; fi
   relay=false
   if has '^(cloud/(src/(relay|relay-worker|limits|auth)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
   station=false
@@ -167,7 +167,7 @@ decide() {
   # The TUI's standalone client, its local Pion dependencies (by path or inherited from a workspace's manifest:
   # scripts/plan-covers.ts walks both), Shell archives, toolchain and release scripts.
   tui=false
-  if has_but '^(pion/(tui/|app/(packages/core/|native/electron_sealed\.h$|TOOLCHAIN(_SEED)?$|pion\.toml$)|client-core/|base/|rules/packages/|plugin_registry/(packages/plugin_registry/|pion\.toml$)|plugin_sdk/packages/plugin_proto/|station/(scripts/ensure-pionc\.sh$|packages/sqlite_ffi/))|client/(shell/|Cargo\.(toml|lock)$)|libs/mesh-transport/(src/|Cargo\.toml$)|vendor/(iroh|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery|libadb)/|scripts/(tui-release\.ts|release-sign\.ts|release-put\.sh|native\.ts)$|shared/release-(signed|keys)\.ts$|\.github/(sign-station\.sh$|workflows/pipeline\.yml$|actions/(pion-ui|setup-native-linux)/))' '(/(tests?|docs)/|\.md$|[._-]test\.[^/]+$|^pion/tui/(packages/(demo|tuitest)/|scripts/test-)|'"${pion_nonshipped_core}"')'; then tui=true; fi
+  if has_but '^(pion/(tui/|app/(packages/core/|native/electron_sealed\.h$|TOOLCHAIN(_SEED)?$|pion\.toml$)|client-core/|base/|rules/packages/|plugin_registry/(packages/plugin_registry/|pion\.toml$)|plugin_sdk/packages/plugin_proto/|station/(scripts/ensure-pionc\.sh$|packages/sqlite_ffi/))|client/(shell/|Cargo\.(toml|lock)$)|libs/mesh-transport/(src/|Cargo\.toml$)|vendor/(iroh|iroh-mainline-address-lookup|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery|libadb)/|scripts/(tui-release\.ts|release-sign\.ts|release-put\.sh|native\.ts)$|shared/release-(signed|keys)\.ts$|\.github/(sign-station\.sh$|workflows/pipeline\.yml$|actions/(pion-ui|setup-native-linux)/))' '(/(tests?|docs)/|\.md$|[._-]test\.[^/]+$|^pion/tui/(packages/(demo|tuitest)/|scripts/test-)|'"${pion_nonshipped_core}"')'; then tui=true; fi
   # The beta Android app: pion/app's in the Kotlin one's place (scripts/release.sh --beta android), released for a
   # change to what its beta is made of (pion/app/scripts/beta.sh APP_SRC: its code, its Android host's Java, JZlib
   # among it, the client's shell, words and the core_api.h headers, media's, vendor's), to the tool that packs and

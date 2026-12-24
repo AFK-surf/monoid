@@ -44,6 +44,75 @@ fn crr_job(
   }
 }
 
+// The job run, and what it asked of other stations taken in as they answer, until nothing is left of it.
+fn crr_run(w : World, job : PeerConnectRouteJob, cache : host_plugins::CompiledSchedCache) -> Unit {
+  let forwards = PeerForwards::new()
+  forwards.open()
+  job.run(w, forwards, cache)
+  while forwards.waiting() > 0 {
+    let r = match forwards.replies.recv() { Some(r) => r; None => panic("closed") }
+    match forwards.take(r.token) {
+      Some(KeptRoute(job, again)) => job.answered(w, r, again, forwards, cache)
+      Some(_) => panic("not a route's")
+      None => { let _ = forwards.gathers_take(r) }
+    }
+    for done in forwards.gathered(gather_now()) { done.0.next(w, done.1, cache) }
+  }
+}
+
+test "a connect's messages for other stations hold no worker, handed to one or placed among several" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-one-worker")
+  let plane = host_mesh::PlaneInbox::new()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let pool = WaitPool::new(1, 8, name="crr")
+  let asked = fn(station : String) -> host_mesh::Reply {
+    match plane.input.recv() { Some(host_mesh::PlaneMessage::Ask(_, to, _, _, _, reply)) if to == station => reply; _ => panic("not asked: " + station) }
+  }
+  let handed = fn(thread : String) -> Channel[Bool] {
+    let ack : Channel[Bool] = Channel::new(2)
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event(thread, "claude"), ack: Some(ack) }
+    debug_assert(pool.submit(Job::PeerConnectRoute(crr_job(plane, box, dir, ev, "", ["station-a"], "claude", hand_to="station-a", attempt=1))), "taken " + thread)
+    ack
+  }
+  let answer : Result[host_mesh::PeerAnswer, String] = Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None))
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_forwards=true)
+    let first = handed("700.1")
+    let first_to = asked("station-a")
+    let second = handed("700.2")
+    let second_to = asked("station-a")
+    let left = handed("700.3")
+    let _ = asked("station-a")
+    // (one placed among two, both asked at once what they say of themselves)
+    let job = crr_job(plane, box, dir, crr_event("700.4", "claude"), "", ["station-a", "station-b"], "claude")
+    let among : ImmArray[String] = ["station-a", "station-b"].to_imm()
+    job.describe(w, RouteAmong::{ raw_pool: among, pool: among, among }, pool.forwards, host_plugins::CompiledSchedCache::new())
+    let (a_to, b_to) = (asked("station-a"), asked("station-b"))
+    debug_assert(pool.forwards.waiting() == 4, "all out, none answered")
+    second_to.tell(answer)
+    debug_assert(second.recv() == Some(true), "the second is taken")
+    // (a station handing itself over is handed the message once more)
+    let _ = first_to.queue.send(host_mesh::PeerReply::{ token: first_to.token, result: Err("stopping"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false })
+    let first_to = asked("station-a")
+    a_to.tell(Err("gone"))
+    b_to.tell(match base_codec::json_parse("{\"sessions\":true,\"runtimes\":[\"claude\"],\"load\":{\"running\":{\"turns\":1}}}") { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+    first_to.tell(answer)
+    debug_assert(first.recv() == Some(true), "taken the second time")
+    // (placed by the one worker before that)
+    let mut chosen = ""
+    while chosen == "" {
+      match box.try_recv() { Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => chosen = st; Ok(Some(_)) => (); _ => panic("not placed") }
+    }
+    debug_assert(chosen == "station-b", "the one that answered: " + chosen)
+    let _ = take_route_chosen_job(job.route_key)
+    pool.stop()
+    debug_assert(left.recv() == Some(false), "one left as the station stops is not taken: it comes again")
+  })
+  debug_assert(pool.forwards.waiting() == 0, "none kept")
+}
+
 test "enabled_runtimes_in filters disabled, disabledRuntimes, withheld, and borrowed workspaces" {
   let cfg = match base_codec::json_parse("{\"disabledRuntimes\":[\"pi\"],\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"apiKey\":\"sk-1\"}},{\"id\":\"p-disabled\",\"runtime\":\"codex\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-withheld\",\"runtime\":\"agy\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-borrowed\",\"runtime\":\"codex\",\"share\":{\"borrowed\":true,\"workspaces\":[\"ws2\"]},\"access\":{\"kind\":\"subscription\"}}]}") {
     Ok(v) => v
@@ -200,7 +269,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     // (a) Multi-station Ranked: station-a (idle, claude-only) skipped; chooses station-b (busy, has codex).
     let box1 = mk_box()
     let ev1 = crr_event("600.1", "codex")
-    crr_job(plane, box1, dir, ev1, "", ["station-a", "station-b"], "codex").run(w, cache)
+    crr_run(w, crr_job(plane, box1, dir, ev1, "", ["station-a", "station-b"], "codex"), cache)
     match box1.try_recv() {
       Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "expected station-b, got: " + st)
       _ => panic("expected ConnectRouteChosen for station-b")
@@ -210,7 +279,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     // (b) P1-2: Single-station manual allowlist receiving CONNECT_REFUSED refuses local fallback.
     let box2 = mk_box()
     let ev2 = crr_event("600.2", "codex")
-    crr_job(plane, box2, dir, ev2, "", ["station-a"], "codex", hand_to="station-a", next=RouteNext::Single, attempt=1).run(w, cache)
+    crr_run(w, crr_job(plane, box2, dir, ev2, "", ["station-a"], "codex", hand_to="station-a", next=RouteNext::Single, attempt=1), cache)
     let rkey2 = thread_route_key("gpt", "oc_1", "600.2")
     match box2.try_recv() {
       Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, should_drop, _))) => {
@@ -224,7 +293,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     let box3 = mk_box()
     let ack3 : Channel[Bool] = Channel::new(2)
     let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3) }
-    crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false).run(w, cache)
+    crr_run(w, crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false), cache)
     let rkey3 = thread_route_key("gpt", "oc_1", "600.3")
     match box3.try_recv() {
       Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, should_drop, _))) => {
@@ -238,7 +307,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     // (c2) Unconfirmed pin (unconfirmed: true) on station-a receiving CONNECT_REFUSED: drops pin and reroutes to station-b.
     let box3b = mk_box()
     let ev3b = crr_event("600.3b", "codex", mention=true)
-    crr_job(plane, box3b, dir, ev3b, "station-a", ["station-a", "station-b"], "codex", unconfirmed=true).run(w, cache)
+    crr_run(w, crr_job(plane, box3b, dir, ev3b, "station-a", ["station-a", "station-b"], "codex", unconfirmed=true), cache)
     match box3b.try_recv() {
       Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "unconfirmed pin must reroute to station-b, got: " + st)
       _ => panic("expected ConnectRouteChosen for unconfirmed pin reroute")
@@ -248,7 +317,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     // (d) All reachable stations (including here) lack codex -> refuses local fallback.
     let box4 = mk_box()
     let ev4 = crr_event("600.4", "codex")
-    crr_job(plane, box4, dir, ev4, "", ["station-h", "station-a"], "codex").run(w, cache)
+    crr_run(w, crr_job(plane, box4, dir, ev4, "", ["station-h", "station-a"], "codex"), cache)
     let rkey4 = thread_route_key("gpt", "oc_1", "600.4")
     match box4.try_recv() {
       Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, _, _))) => {
@@ -271,7 +340,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteChosen(_,_,_,_,"station-full",_))),"try the peer once")
     let chosen = match take_route_chosen_job(job.route_key) { Some(j) => j; None => panic("missing peer") }
     debug_assert(chosen.next is Policy(_,_,ids) && ids.to_array() == ["station-h"],"local refusal carried")
-    chosen.hand_off(w,cache)
+    crr_run(w,chosen,cache)
     debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteSettled(_,_,_,_,"",_,_))) && take_route_chosen_job(job.route_key).is_none(),"both full: stop")
     let auto_base = crr_job(plane,events,dir,crr_event("600.6","claude"),"",[],"claude")
     let auto_job = PeerConnectRouteJob::{..auto_base,auto_mode:true,policy,plugins:Some(tools)}
@@ -279,7 +348,7 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     for expected in ["station-full","station-full-2"] {
       debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteChosen(_,_,_,_,id,_))) && id == expected,"auto placement: " + expected)
       let next = match take_route_chosen_job(auto_job.route_key) { Some(j) => j; None => panic("missing auto peer") }
-      next.hand_off(w,cache)
+      crr_run(w,next,cache)
     }
     debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteSettled(_,_,_,_,"",_,_))) && take_route_chosen_job(auto_job.route_key).is_none(),"auto: both peers full")
     debug_assert(sp.done().length() == 0,"router freed")

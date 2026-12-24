@@ -35,7 +35,31 @@ pub fn pending_act_text(act : String, name : String, role : String, lang : Strin
   }
 }
 
+/// The devices still on this device's old key, named where any has a name.
+fn old_device_text(names : Array[String], lang : String) -> String {
+  if names.length() == 0 {
+    return i18n::tr(lang, "core-misc.lock.sharedSignerOldDevice")
+  }
+  if names.length() == 1 {
+    return i18n::tr(lang, "core-misc.lock.sharedSignerOldDeviceNamed", [("name", names[0])])
+  }
+  let quoted : Array[String] = []
+  for name in names {
+    quoted.push(i18n::tr(lang, "core-misc.lock.sharedSignerOldDeviceQuoted", [("name", name)]))
+  }
+  i18n::tr(lang, "core-misc.lock.sharedSignerOldDevicesNamed", [("names", quoted.join(i18n::tr(lang, "core-views.list_separator")))])
+}
+
 pub fn pending_row_json(p : PendingLockEntry, lang : String) -> base_codec::Json {
+  if p.act == "sharedSignerOldDevice" {
+    return base_codec::json_obj([
+      ("id", base_codec::json_str(p.id)),
+      ("state", base_codec::json_str(p.state)),
+      ("text", base_codec::json_str(old_device_text(p.names, lang))),
+      ("stations", base_codec::json_arr([])),
+      ("dismissText", base_codec::json_str(i18n::tr(lang, "core-misc.lock.pending.dismiss"))),
+    ])
+  }
   let pf : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(p.id)), ("state", base_codec::json_str(p.state))]
   let action = pending_act_text(p.act, p.name, p.role, lang)
   match p.why {
