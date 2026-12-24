@@ -2115,7 +2115,7 @@ test "F-37 Wave1: P0-1 dual-session process gate, P0-2 rig detach/held revocatio
     let dead_stop = host_runtime::CancelToken::new()
     host_runtime::cancel(dead_stop)
     let tunnels = LocalDeviceTunnels::new()
-    let fail_res = tunnels.open(w, s, dead_stop, None, data, root, "sess-a", "ws-w1", "dev-dead", "Dead", "tcp", "127.0.0.1:9", 0, [].to_imm())
+    let fail_res = tunnels.open(w, s, dead_stop, None, data, root, "sess-a", "ws-w1", "dev-dead", "Dead", "tcp", "127.0.0.1:9", 0, ImmArray::new())
     debug_assert(fail_res.is_err(), "cancelled stop must fail LocalDeviceTunnels::open")
     debug_assert(tunnels.port("sess-a", "dev-dead").is_none(), "failed open must not publish port")
 
@@ -2304,7 +2304,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     })
     let whole_body = "{\"id\":\"dev-whole-tcp\",\"name\":\"Lab TCP\",\"kind\":\"tcp\",\"target\":\"127.0.0.1:" + echo_port.to_string() + "\",\"owner\":\"lin\"}"
     debug_assert(db.run("INSERT INTO devices(id, ws, body) VALUES('dev-whole-tcp', 'ws-w2', ?1)", [base_codec::json_str(whole_body)]).is_ok(), "insert whole tcp")
-    let whole_port = match tunnels.open(w, s, tok, None, data, root, "sess-w2", "ws-w2", "dev-whole-tcp", "Lab TCP", "tcp", "127.0.0.1:" + echo_port.to_string(), 0, [].to_imm(), svc=Some(svc), check_process_owner=false) {
+    let whole_port = match tunnels.open(w, s, tok, None, data, root, "sess-w2", "ws-w2", "dev-whole-tcp", "Lab TCP", "tcp", "127.0.0.1:" + echo_port.to_string(), 0, ImmArray::new(), svc=Some(svc), check_process_owner=false) {
       Ok(p) => p
       Err(e) => panic("open whole tcp tunnel: " + e)
     }
@@ -2327,7 +2327,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
       tcp_close(w, cfd2)
     }
     debug_assert(
-      tunnels.open(w, s, tok, None, data, root, "sess-w2", "ws-w2", "dev-whole-tcp", "Lab TCP", "tcp", "127.0.0.1:" + echo_port.to_string(), 0, [].to_imm(), svc=Some(svc), check_process_owner=false).is_err(),
+      tunnels.open(w, s, tok, None, data, root, "sess-w2", "ws-w2", "dev-whole-tcp", "Lab TCP", "tcp", "127.0.0.1:" + echo_port.to_string(), 0, ImmArray::new(), svc=Some(svc), check_process_owner=false).is_err(),
       "P0: reopening deleted whole-station device must be refused",
     )
     host_runtime::cancel(echo_stop)
@@ -2398,7 +2398,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     let shot_job = DeviceControlJob::{
       data: data,
       assets: root,
-      device: DeviceControlTarget::AndroidTv("tv-1", "ws-w2", "127.0.0.1:5555", [].to_imm()),
+      device: DeviceControlTarget::AndroidTv("tv-1", "ws-w2", "127.0.0.1:5555", ImmArray::new()),
       directory: shot_dir,
       action: "screenshot",
       payload: "{}",
@@ -2517,7 +2517,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     let open_out : Channel[Result[Int, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let r = tunnels.open(
-        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, [].to_imm(),
+        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, ImmArray::new(),
         check_process_owner=false,
         test_before_publish=Some(fn() -> Unit {
           let _ = entered.send(true)
@@ -2536,7 +2536,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     debug_assert(tunnels.port("sess-barrier", "dev-barrier").is_none(), "P1-4: no orphan port published after archive")
     // Stale expected_gen also rejected immediately.
     debug_assert(
-      tunnels.open(w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, [].to_imm(), check_process_owner=false, expected_gen=Some((0L, 0L))).is_err(),
+      tunnels.open(w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, ImmArray::new(), check_process_owner=false, expected_gen=Some((0L, 0L))).is_err(),
       "P1-4: stale expected_gen refused",
     )
     // close(session, Some(device_id)) during open prevents orphan port.
@@ -2545,7 +2545,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     let open_out_one : Channel[Result[Int, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let r = tunnels.open(
-        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, [].to_imm(),
+        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier", "Barrier", "tcp", "127.0.0.1:9", 0, ImmArray::new(),
         check_process_owner=false,
         test_before_publish=Some(fn() -> Unit {
           let _ = entered_one.send(true)
@@ -2568,7 +2568,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     let open_out_all : Channel[Result[Int, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let r = tunnels.open(
-        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier-all", "BarrierAll", "tcp", "127.0.0.1:9", 0, [].to_imm(),
+        w, s, tok, None, data, root, "sess-barrier", "ws-w2", "dev-barrier-all", "BarrierAll", "tcp", "127.0.0.1:9", 0, ImmArray::new(),
         check_process_owner=false,
         test_before_publish=Some(fn() -> Unit {
           let _ = entered_all.send(true)
@@ -2587,7 +2587,7 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     debug_assert(tunnels.port("sess-barrier", "dev-barrier-all").is_none(), "P1-4: no orphan port after close_all")
 
     // P2-2: Real OS reactor.add failure (EBADF on closed listen_fd) fails cleanly and publishes no port.
-    match tunnels.open(w, s, tok, None, data, root, "sess-ebadf", "ws-w2", "dev-ebadf", "BadFD", "tcp", "127.0.0.1:9", 0, [].to_imm(), check_process_owner=false, test_close_fd_before_add=true) {
+    match tunnels.open(w, s, tok, None, data, root, "sess-ebadf", "ws-w2", "dev-ebadf", "BadFD", "tcp", "127.0.0.1:9", 0, ImmArray::new(), check_process_owner=false, test_close_fd_before_add=true) {
       Err(msg) => debug_assert(msg.contains("reactor add failed"), "P2-2: real reactor.add failure reported: " + msg)
       Ok(_) => panic("P2-2: expected real reactor.add failure")
     }

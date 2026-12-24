@@ -44,10 +44,10 @@ fn empty_typed_connect_view() -> core_bus::TypedConnectView {
     telegram_pairing_qr: Option::None,
     auto: Option::None,
     default_visibility: Option::None,
-    sessions: [].take_imm(),
+    sessions: ImmArray::new(),
     bound: Option::None,
     running: 0L,
-    changes: [].take_imm(),
+    changes: ImmArray::new(),
     head: core_bus::BusJson::Null,
   }
 }
@@ -639,7 +639,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
     let ch = changes()
     let runtimes = match sfbase::station_view_of(settings::station_of(core, here(), station)) {
       Some(sv) => sv.runtimes
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
     !collections::arr_iter(runtimes.to_array())
     .any(fn(r) { (ch || r.runtime == runtime) && r.models.length() > 0 })
@@ -950,7 +950,7 @@ fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv 
   let users = fn() -> ImmArray[core_bus::TypedTelegramUser] {
     match tg() {
       Some(t) => t.users
-      Option::None => [].take_imm()
+      Option::None => ImmArray::new()
     }
   }
   let id = signals::untracked(fn() { cd_cv_str(cv(), fn(c) { c.id }) })
@@ -1784,7 +1784,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
     let asked = settings::connect_candidates_asked(here, station, id)
-    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or(ImmArray::new()) {
       let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
       out.push((s.key, named, s.description))
     }

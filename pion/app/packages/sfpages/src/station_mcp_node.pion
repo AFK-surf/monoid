@@ -239,7 +239,7 @@ fn mcp_served_none(key : String) -> McpServed {
     headers: Option::None,
     status: "",
     tool_count: 0,
-    tools: [].take_imm(),
+    tools: ImmArray::new(),
     tools_truncated: false,
     error: Option::None,
   }

@@ -486,7 +486,7 @@ fn tp_i64s_of(j : base_codec::Json) -> ImmArray[Int64] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -509,7 +509,7 @@ fn tp_str_entries_of(j : base_codec::Json) -> ImmArray[TypedStrEntry] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -523,7 +523,7 @@ fn tp_opt_str_entries(v : Option[base_codec::Json], key : String) -> Option[ImmA
 fn tp_str_entries(v : Option[base_codec::Json], key : String) -> ImmArray[TypedStrEntry] {
   match bfield(v, key) {
     Some(j) => tp_str_entries_of(j)
-    None => [].take_imm()
+    None => ImmArray::new()
   }
 }
 
@@ -582,14 +582,14 @@ fn tp_env_vars_of(j : base_codec::Json) -> ImmArray[TypedEnvVar] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
 fn tp_env_vars(v : Option[base_codec::Json], key : String) -> ImmArray[TypedEnvVar] {
   match bfield(v, key) {
     Some(j) => tp_env_vars_of(j)
-    None => [].take_imm()
+    None => ImmArray::new()
   }
 }
 
@@ -934,7 +934,7 @@ fn tp_makers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMakerEntry] {
       }
       out.take_imm()
     }
-    _ => [].take_imm()
+    _ => ImmArray::new()
   }
 }
 
@@ -1160,15 +1160,15 @@ fn tp_machine_login_of(row : base_codec::Json) -> TypedMachineLogin {
 }
 
 /// The rows of `j`, those the same in `was` taken from `olds`, what `was` was read as (`kept_rows`).
-fn tp_profiles_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedProfile] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedProfile] {
+fn tp_profiles_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedProfile] = ImmArray::new(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedProfile] {
   kept_items_beside(arr_of(j), arr_of(was), olds, "id", tp_profile_of, tp_profile_beside)
 }
 
-fn tp_pending_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedPendingLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedPendingLogin] {
+fn tp_pending_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedPendingLogin] = ImmArray::new(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedPendingLogin] {
   kept_items(arr_of(j), arr_of(was), olds, "id", tp_pending_login_of)
 }
 
-fn tp_machine_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedMachineLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedMachineLogin] {
+fn tp_machine_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedMachineLogin] = ImmArray::new(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedMachineLogin] {
   kept_items(arr_of(j), arr_of(was), olds, "runtime", tp_machine_login_of)
 }
 

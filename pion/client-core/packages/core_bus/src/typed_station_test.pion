@@ -84,16 +84,16 @@ fn tst_whole() -> base_codec::Json {
 test "typed_station decodes full fields, preserves empty string vs absent, and normalizes NaN/-0.0/Inf" {
   let raw = tst_whole()
   let sv = typed_station_from_base(raw)
-  if !bus_json_equal(sv.head, BusJson::Obj([].take_imm())) { panic("station head must be empty obj") }
+  if !bus_json_equal(sv.head, BusJson::Obj(ImmArray::new())) { panic("station head must be empty obj") }
   if sv.emoji != Some("") || sv.icon != None || sv.home != Some("") { panic("empty string vs null") }
   guard sv.link is Some(lnk) && lnk.message == Some("") else { panic("link message empty vs absent") }
   guard sv.overview is Some(ov) else { panic("overview") }
-  if ov.disabled_runtimes != Some([].take_imm()) { panic("disabledRuntimes empty vs absent") }
-  if ov.agent_env != Some([].take_imm()) { panic("agentEnv empty vs absent") }
+  if ov.disabled_runtimes != Some(ImmArray::new()) { panic("disabledRuntimes empty vs absent") }
+  if ov.agent_env != Some(ImmArray::new()) { panic("agentEnv empty vs absent") }
   if ov.connects[0].team != Some("") || ov.connects[0].model_name != None { panic("connect empty vs null") }
   if ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) || ov.profiles[0].serves != Some(false) { panic("profile flags") }
   if ov.profiles[0].makers.length() != 2 || ov.profiles[0].makers[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles[0].makers[1].maker != None { panic("makers null entry") }
-  if ov.mcp_servers[0].args != Some([].take_imm()) || ov.mcp_servers[0].headers != None { panic("mcp args/headers") }
+  if ov.mcp_servers[0].args != Some(ImmArray::new()) || ov.mcp_servers[0].headers != None { panic("mcp args/headers") }
   guard ov.permissions is Some(perm) && perm.note == Some("") else { panic("permissions note") }
   match sv.profile_states {
     Some(states) => if states.length() != 1 || states[0].state.kind != Some("manual") { panic("profileStates") }
@@ -122,10 +122,10 @@ test "typed_station decodes full fields, preserves empty string vs absent, and n
 
 test "typed_station_part handles all 6 known parts, rejects unknown/null/wrong-shape, and sanitizes profiles" {
   let arch = typed_station_part_from_base("archiving", tst_parse("{\"days\":1,\"slackDays\":3,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1],\"slackDaysOffered\":[3],\"daysOfferedText\":[\"1d\"],\"slackDaysOfferedText\":[\"3d\"],\"lineText\":\"idle\",\"modes\":[{\"mode\":\"idle\",\"label\":\"Idle\",\"days\":1}],\"modeNote\":\"n\"}"))
-  guard arch is Some(av) && av.part is TypedStationPart::Archiving(a) && a.days == 1.0 && bus_json_equal(av.head, BusJson::Obj([].take_imm())) && !typed_station_part_is_sensitive(av) else { panic("archiving") }
+  guard arch is Some(av) && av.part is TypedStationPart::Archiving(a) && a.days == 1.0 && bus_json_equal(av.head, BusJson::Obj(ImmArray::new())) && !typed_station_part_is_sensitive(av) else { panic("archiving") }
 
   let profs = typed_station_part_from_base("profiles", tst_parse("[{\"id\":\"p1\",\"name\":\"One\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2},\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"))
-  guard profs is Some(pv) && pv.part is TypedStationPart::Profiles(ps) && ps.length() == 1 && bus_json_equal(pv.head, BusJson::Arr([].take_imm())) else { panic("profiles") }
+  guard profs is Some(pv) && pv.part is TypedStationPart::Profiles(ps) && ps.length() == 1 && bus_json_equal(pv.head, BusJson::Arr(ImmArray::new())) else { panic("profiles") }
   if !typed_station_part_needs_sanitize(pv) || typed_station_part_is_sensitive(pv) { panic("profiles flags") }
   let cpv = typed_station_part_sanitize_kept(pv)
   guard cpv.part is TypedStationPart::Profiles(cps) && cps[0].login is None && ps[0].login is Some(_) && !typed_station_part_needs_sanitize(cpv) else { panic("profiles sanitize") }
@@ -141,7 +141,7 @@ test "typed_station_part handles all 6 known parts, rejects unknown/null/wrong-s
   guard ups is Some(uv) && uv.part is TypedStationPart::Updates(us) && us[0].latest == Some("1.0") && !typed_station_part_is_sensitive(uv) else { panic("updates") }
 
   let cps_v = typed_station_part_from_base("copies", tst_parse("{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"))
-  guard cps_v is Some(cv) && cv.part is TypedStationPart::Copies(c) && c.can_retire && bus_json_equal(cv.head, BusJson::Obj([].take_imm())) else { panic("copies") }
+  guard cps_v is Some(cv) && cv.part is TypedStationPart::Copies(c) && c.can_retire && bus_json_equal(cv.head, BusJson::Obj(ImmArray::new())) else { panic("copies") }
   guard c.backup is Some(cb) && cb.s3.length() == 2 && cb.include_transcripts is None else { panic("copies backup") }
   if cb.s3[0].force_path_style is Some(_) || cb.s3[0].include_transcripts is Some(_) { panic("s3 omitted flags must stay None") }
   if cb.s3[1].force_path_style != Some(false) || cb.s3[1].include_transcripts != Some(false) { panic("s3 explicit false flags") }

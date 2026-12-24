@@ -35,7 +35,7 @@ fn kept_changed(v : Option[base_codec::Json], was : Option[base_codec::Json]) ->
 /// `kept_field` of a list of objects, a list that changed read row by row (`kept_items`).
 fn kept_list[P, T](v : Option[base_codec::Json], was : Option[base_codec::Json], key : String, prev : Option[P], of : (P) -> ImmArray[T], row_key : String, read : (base_codec::Json) -> T) -> ImmArray[T] {
   kept_field(v, was, key, prev, of, fn(j) {
-    kept_items(arr_of(j), arr_of(bfield(was, key)), match prev { Some(p) => of(p); None => [].take_imm() }, row_key, read)
+    kept_items(arr_of(j), arr_of(bfield(was, key)), match prev { Some(p) => of(p); None => ImmArray::new() }, row_key, read)
   })
 }
 

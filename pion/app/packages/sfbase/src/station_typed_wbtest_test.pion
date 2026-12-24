@@ -64,7 +64,7 @@ test "station_view_of matches core_bus decoder and preserves baseline empty-stri
   if !core_bus::typed_station_same(from_core, from_json) { panic("station parity mismatch") }
   // Hardcoded baseline checks (not merely decoder-vs-decoder)
   if from_json.name != "Willow" || from_json.emoji != Some("") || from_json.icon != None || from_json.home != Some("") { panic("hardcoded station fields") }
-  guard from_json.overview is Some(ov) && ov.agent_env == Some([].take_imm()) && ov.disabled_runtimes == Some([].take_imm()) else { panic("hardcoded empty arrays") }
+  guard from_json.overview is Some(ov) && ov.agent_env == Some(ImmArray::new()) && ov.disabled_runtimes == Some(ImmArray::new()) else { panic("hardcoded empty arrays") }
   if ov.connects[0].team != Some("") || ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) { panic("hardcoded nested fields") }
   // Lookup prefers stripped typed head over JSON fallback
   let old_lookup = chats_typed_lookup.v

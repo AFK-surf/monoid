@@ -14,7 +14,7 @@ test "the changelog reads every field its pages read, repeated keys by their las
   let text = tclog_text()
   let a = read(text)
   if !bus_json_equal(a.head, from_base(vi_base("{\"app\":\"android\",\"build\":7,\"more\":3,\"loading\":false}"))) { panic("head") }
-  if a.tabs.length() != 3 || a.tabs[0].part != "android" || a.tabs[0].label != "Android" || a.tabs[1] != TypedChangelogTab::{ part: "", label: "", days: [].take_imm() } { panic("tabs") }
+  if a.tabs.length() != 3 || a.tabs[0].part != "android" || a.tabs[0].label != "Android" || a.tabs[1] != TypedChangelogTab::{ part: "", label: "", days: ImmArray::new() } { panic("tabs") }
   if a.tabs[2].part != "station" || a.tabs[2].days.length() != 0 { panic("odd tab") }
   let ds = a.tabs[0].days
   if ds.length() != 3 || ds[0].day != Some(20) || ds[0].label != "Today" || ds[1].day != None || ds[1].entries.length() != 0 || ds[2].label != "" { panic("days") }
@@ -30,7 +30,7 @@ test "the changelog reads every field its pages read, repeated keys by their las
   for none in ["null", "3", "[]"] {
     if read(text.replace("\"news\":{\"build\"", "\"news\":" + none + ",\"x\":{\"build\"")).news is Some(_) { panic("news " + none) }
   }
-  if read("{\"tabs\":[]}").news is Some(_) || read("{\"news\":{}}").news != Some(TypedChangelogNews::{ build: None, versions: [].take_imm(), lines: [].take_imm() }) { panic("no news") }
+  if read("{\"tabs\":[]}").news is Some(_) || read("{\"news\":{}}").news != Some(TypedChangelogNews::{ build: None, versions: ImmArray::new(), lines: ImmArray::new() }) { panic("no news") }
   guard read("{\"news\":{\"build\":\"\"}}").news is Some(m) && m.build == Some("") else { panic("empty build") }
   // (what no page reads changes no frame; what one reads does)
   for h in [("\"kind\":\"fix\"", "\"kind\":\"improve\""), ("\"has\":true", "\"has\":null"), ("\"mine\":true", "\"mine\":false"), ("\"note\":\"n\"", "\"note\":\"m\"")] {

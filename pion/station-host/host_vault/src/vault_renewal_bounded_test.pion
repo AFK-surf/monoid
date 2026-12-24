@@ -197,7 +197,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       run_on_name: "",
       secret_json: "",
       timeout_json: "",
-      extra_scrub: [].to_imm(),
+      extra_scrub: ImmArray::new(),
     }
     let buse = BrowserUse::{ use: run_grant, caller, home: "current", grant_ws: caller.workspace }
 

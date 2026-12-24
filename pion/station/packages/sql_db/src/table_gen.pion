@@ -814,7 +814,7 @@ pub fn jobs_added_since(since_gen : Int) -> Option[(Int, ImmArray[JobAddedTouch]
   let mut out : Option[(Int, ImmArray[JobAddedTouch])] = None
   SHARED_JOBS_ADDED_RING.with_lock(fn(r : JobsAddedRing) -> Unit {
     if since_gen >= r.gen {
-      out = Some((r.gen, [].to_imm()))
+      out = Some((r.gen, ImmArray::new()))
       return
     }
     if since_gen < r.wipe_gen { return }

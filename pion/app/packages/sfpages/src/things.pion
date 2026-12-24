@@ -533,8 +533,8 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       }
       put("head", .RowHead)
       // (the kind shown alone read out: a width or kind changing copies none of the others)
-      let shown = if k == "media" { [].take_imm() } else { sfbase::chat_things_list_of(v, k) }
-      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, [].take_imm()) }
+      let shown = if k == "media" { ImmArray::new() } else { sfbase::chat_things_list_of(v, k) }
+      let (has_media, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (false, ImmArray::new()) }
       if !has_media && shown.length() == 0 {
         put("none", .RowNoneFound)
       } else if k == "media" {

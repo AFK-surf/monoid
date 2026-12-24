@@ -27,7 +27,7 @@ fn rtst_station_frames(whole : base_codec::Json, stage : String) -> String {
     if core_bus::frame_id(f) != 56L { continue }
     match f.kind {
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Station(v)) => {
-        if !core_bus::bus_json_equal(v.head, core_bus::BusJson::Obj([].take_imm())) { panic(stage + ": station head") }
+        if !core_bus::bus_json_equal(v.head, core_bus::BusJson::Obj(ImmArray::new())) { panic(stage + ": station head") }
         let r = match v.overview { Some(ov) => match ov.counts { Some(c) => c.running.to_int(); None => -1 }; None => -1 }
         out.write_string(v.name + ":" + r.to_string())
       }

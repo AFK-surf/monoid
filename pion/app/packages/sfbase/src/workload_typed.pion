@@ -22,7 +22,7 @@ pub fn workload_bucket_of_json(v : codec::Json) -> core_bus::TypedWorkloadBucket
 }
 
 pub fn workload_buckets_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedWorkloadBucket] {
-  guard v is Some(head) else { return [].take_imm() }
+  guard v is Some(head) else { return ImmArray::new() }
   if workload_typed_of(head) is Some(snap) { return snap.buckets }
   collections::arr_map(settings::items(v, "buckets"), workload_bucket_of_json).take_imm()
 }

@@ -711,13 +711,13 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 light_only: Option::None,
                 line: sf::sample_words(12),
                 level: "ok",
-                keepers: [].take_imm(),
-                offers: [].take_imm(),
+                keepers: ImmArray::new(),
+                offers: ImmArray::new(),
                 can_restore: false,
-                formerly: [].take_imm(),
+                formerly: ImmArray::new(),
                 can_retire: false,
                 retire: Option::None,
-                taking: [].take_imm(),
+                taking: ImmArray::new(),
                 backup: Option::None,
               })) })
             }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/station_copies_node.pion@stillfail")

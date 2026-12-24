@@ -124,7 +124,7 @@ pub fn PresenceTools::new(
     stopping: AtomicInt::new(0),
     inflight: AtomicInt::new(0),
     ws_gen: 0L,
-    pending_mu: Mutex::new(PendingProcsBox::{ shutting_down: false, reserved: 0, items: [].to_imm() }),
+    pending_mu: Mutex::new(PendingProcsBox::{ shutting_down: false, reserved: 0, items: ImmArray::new() }),
     pending_seq: AtomicInt::new(1),
     procs: Map::new(),
     next_id: 1L,
@@ -455,7 +455,7 @@ pub fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
     for i in 0..<box.items.length() {
       drained.push(box.items[i].1)
     }
-    self.pending_mu.set(PendingProcsBox::{ shutting_down: true, reserved: 0, items: [].to_imm() })
+    self.pending_mu.set(PendingProcsBox::{ shutting_down: true, reserved: 0, items: ImmArray::new() })
     self.pending_mu.unlock()
   }
   for p in drained { stop_kept_proc(p) }
@@ -544,7 +544,7 @@ pub fn PresenceTools::dispatch_process_op(
     let started : Channel[Result[Int, String]] = Channel::new(1)
     let stdin_mu = Mutex::new(StdinBox::new())
     let stdin_wake = RosterLatch::new()
-    let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+    let out_mu = Mutex::new(OutSnap::{ chunks: ImmArray::new(), base: 0, total: 0, exited: false, exit_code: None })
     let kill_mu = Mutex::new(false)
     spawn(sc, fn() -> Unit {
       run_presence_proc_worker(w, cmd, cwd, env_keys, env_vals, started, stdin_mu, stdin_wake, out_mu, kill_mu)
@@ -845,7 +845,7 @@ pub fn PresenceTools::handle_async(
       let started : Channel[Result[Int, String]] = Channel::new(1)
       let stdin_mu = Mutex::new(StdinBox::new())
       let stdin_wake = RosterLatch::new()
-      let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+      let out_mu = Mutex::new(OutSnap::{ chunks: ImmArray::new(), base: 0, total: 0, exited: false, exit_code: None })
       let kill_mu = Mutex::new(false)
       spawn(sc, fn() -> Unit {
         run_presence_proc_worker(w, cmd, cwd, env_keys, env_vals, started, stdin_mu, stdin_wake, out_mu, kill_mu)
