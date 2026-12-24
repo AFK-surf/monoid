@@ -1748,11 +1748,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }
                   SessionHandoff(key, body) => {
-                    let to = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
-                      Ok(j) => field(j, "to").trim()
-                      Err(_) => ""
+                    let (to, move_turn) = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+                      Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))
+                      Err(_) => ("", false)
                     }
-                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true) {
+                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
                       Ok(_) => continue
                       Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
                     }

@@ -127,3 +127,7 @@
 - Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
+- A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
+  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
+  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
+  with the full move offered, and nothing ever turns a light move into a full one by itself.

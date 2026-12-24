@@ -3953,8 +3953,9 @@ let words_keys : String =
 "web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
+"web-main.chat.moveFull\u{1e}" +
+"web-main.chat.moveLight\u{1e}" +
 "web-main.chat.moveRequesting\u{1e}" +
-"web-main.chat.moveRetry\u{1e}" +
 "web-main.chat.moveStarted\u{1e}" +
 "web-main.chat.movingReadOnly\u{1e}" +
 "web-main.chat.movingTo\u{1e}" +
@@ -7914,6 +7915,9 @@ let words_keys : String =
 "web-pages.stations.move.allBack\u{1e}" +
 "web-pages.stations.move.back\u{1e}" +
 "web-pages.stations.move.choose\u{1e}" +
+"web-pages.stations.move.full\u{1e}" +
+"web-pages.stations.move.fullNote\u{1e}" +
+"web-pages.stations.move.fullTo\u{1e}" +
 "web-pages.stations.move.menu\u{1e}" +
 "web-pages.stations.move.module.accounts\u{1e}" +
 "web-pages.stations.move.module.chats\u{1e}" +
@@ -9496,8 +9500,9 @@ let en_packed : String =
 "Dismiss migration failure\u{1e}" +
 "Failed to move to “{station}”\u{1e}" +
 "Failed to move to “{station}”: {error}\u{1e}" +
+"Full move\u{1e}" +
+"Light move\u{1e}" +
 "Requesting a move\u{1e}" +
-"Retry\u{1e}" +
 "Moving to “{station}”\u{1e}" +
 "Read-only while moving\u{1e}" +
 "Moving to {station}\u{1e}" +
@@ -13457,6 +13462,9 @@ let en_packed : String =
 "Move everything back\u{1e}" +
 "Move back\u{1e}" +
 "Choose a station\u{1e}" +
+"Full move…\u{1e}" +
+"Takes files, execution history and background jobs too; slower\u{1e}" +
+"Full move to\u{1e}" +
 "Move to another station\u{1e}" +
 "Accounts\u{1e}" +
 "Chats\u{1e}" +
@@ -15027,8 +15035,9 @@ let ja_packed : String =
 "移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
+"完全移行\u{1e}" +
+"軽量移行\u{1e}" +
 "移行をリクエストしています\u{1e}" +
-"再試行\u{1e}" +
 "「{station}」へ移行を開始しました\u{1e}" +
 "移行中は閲覧のみ\u{1e}" +
 "{station} へ移行中\u{1e}" +
@@ -18988,6 +18997,9 @@ let ja_packed : String =
 "すべて戻す\u{1e}" +
 "戻す\u{1e}" +
 "station を選択\u{1e}" +
+"完全移行…\u{1e}" +
+"ファイル、実行履歴、バックグラウンドジョブも移します。時間がかかります\u{1e}" +
+"完全移行の移行先\u{1e}" +
 "別の station へ移行\u{1e}" +
 "アカウント\u{1e}" +
 "チャット\u{1e}" +
@@ -20558,8 +20570,9 @@ let ko_packed : String =
 "이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
+"전체 이전\u{1e}" +
+"가벼운 이전\u{1e}" +
 "이전 요청 중\u{1e}" +
-"다시 시도\u{1e}" +
 "“{station}”(으)로 이전 중\u{1e}" +
 "이전 중 읽기 전용\u{1e}" +
 "{station}(으)로 이전 중\u{1e}" +
@@ -24519,6 +24532,9 @@ let ko_packed : String =
 "모두 되돌리기\u{1e}" +
 "되돌리기\u{1e}" +
 "station 선택\u{1e}" +
+"전체 이전…\u{1e}" +
+"파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"전체 이전 대상\u{1e}" +
 "다른 station으로 이전\u{1e}" +
 "계정\u{1e}" +
 "대화\u{1e}" +
@@ -26089,8 +26105,9 @@ let zh_packed : String =
 "关闭迁移失败提示\u{1e}" +
 "未能迁移到「{station}」\u{1e}" +
 "未能迁移到「{station}」：{error}\u{1e}" +
+"全量迁移\u{1e}" +
+"轻量迁移\u{1e}" +
 "正在请求迁移\u{1e}" +
-"重试\u{1e}" +
 "开始迁移到「{station}」\u{1e}" +
 "迁移期间只读\u{1e}" +
 "迁移到 {station}\u{1e}" +
@@ -30050,6 +30067,9 @@ let zh_packed : String =
 "全部迁回\u{1e}" +
 "迁回\u{1e}" +
 "选择 station\u{1e}" +
+"全量迁移…\u{1e}" +
+"连文件、执行历史和后台任务一起迁，比较慢\u{1e}" +
+"全量迁移到\u{1e}" +
 "迁移到另一台 station\u{1e}" +
 "账号\u{1e}" +
 "聊天\u{1e}" +
@@ -31620,8 +31640,9 @@ let zh_tw_packed : String =
 "關閉遷移失敗提示\u{1e}" +
 "未能遷移到「{station}」\u{1e}" +
 "未能遷移到「{station}」：{error}\u{1e}" +
+"全量遷移\u{1e}" +
+"輕量遷移\u{1e}" +
 "正在請求遷移\u{1e}" +
-"重試\u{1e}" +
 "開始遷移到「{station}」\u{1e}" +
 "遷移期間唯讀\u{1e}" +
 "遷移到 {station}\u{1e}" +
@@ -35581,6 +35602,9 @@ let zh_tw_packed : String =
 "全部遷回\u{1e}" +
 "遷回\u{1e}" +
 "選擇 station\u{1e}" +
+"全量遷移…\u{1e}" +
+"連檔案、執行歷史和背景任務一起遷，比較慢\u{1e}" +
+"全量遷移到\u{1e}" +
 "遷移到另一台 station\u{1e}" +
 "帳號\u{1e}" +
 "聊天\u{1e}" +

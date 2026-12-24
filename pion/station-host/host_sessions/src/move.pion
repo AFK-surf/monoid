@@ -46,8 +46,9 @@ pub enum MoveTurn {
   // Hand items to a station: it, what it is called, the workspace, the module ("chats"|"accounts"|"connects"|"" for whole),
   // the item id ("": every one here), who asked, whether what they need goes first (`withNeeds`),
   // whether one goes ahead without it (`arriveStopped`), optional completion channel for remote `move.tool`,
-  // and history gating (`askHistory`, `history`: "" | "with" | "without").
-  Go(String,String,String,String,String,String,Bool,Bool,Option[Channel[String]],Bool,String,Bool)
+  // history gating (`askHistory`, `history`: "" | "with" | "without"), whether a chat in a turn is waited for (`wait`),
+  // and whether the one chat goes light (`files`: "without", move_zero_file.pion).
+  Go(String,String,String,String,String,String,Bool,Bool,Option[Channel[String]],Bool,String,Bool,Bool)
   // Ask a station to hand an item back: it, what it is called, the workspace, the module, the item id, who asked,
   // withNeeds, optional completion channel, and history gating (`askHistory`, `history`).
   Back(String,String,String,String,String,String,Bool,Option[Channel[String]],Bool,String)
@@ -479,19 +480,20 @@ fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : hos
         return
       }
       let action = field(args,"action").trim()
-      let rest_json = base_codec::json_stringify(strip_station_arg(args))
+      let light = match tool_moves_light(args) { Ok(l) => l; Err(e) => { answer(rid,Err(e),done); return } }
+      let rest_json = base_codec::json_stringify(with_files_said(strip_station_arg(args),light))
       self.spawn_move_tool(w,s,lang,data,plane,box,eff_ws,at_id,at_name,action,rest_json,session,rid,done)
       return
     }
   }
-  // A local move (self-move or zero-file handoff) can wait on its own caller or actor. Release the tool
+  // A local move (self-move or light move) can wait on its own caller or actor. Release the tool
   // and send the outcome off-thread without blocking the front thread.
-  let files_mode = match parse_move_files_mode(args) {
-    Ok(m) => m
+  let light = match tool_moves_light(args) {
+    Ok(l) => l
     Err(e) => { answer(rid,Err(e),done); return }
   }
   let action = field(args,"action").trim()
-  if files_mode == "without" || (action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session) {
+  if light || (action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session) {
     let (_,home) = here_of(plane)
     self.spawn_move_tool(w,s,lang,data,plane,box,if ws == "" { home } else { ws },"","",action,raw,session,rid,done)
     return
@@ -509,7 +511,7 @@ fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, dat
 
 fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, session : String, ws : String, raw : String, wait_outcome : Bool, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[String,String] {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid arguments") }
-  let files_mode = parse_move_files_mode(args)?
+  let light = tool_moves_light(args)?
   let action = field(args,"action").trim()
   let to = field(args,"to").trim()
   let all = match base_codec::json_get(args,"all") { Some(Bool(true)) => true; _ => false }
@@ -525,7 +527,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       if all {
         return Err("moving all of station " + at_name + " is confirmed on a card in a chat on that station: ask from one there (chat_create opens one)")
       }
-      let rest = strip_station_arg(args)
+      let rest = with_files_said(strip_station_arg(args),light)
       probe_remote_zero_file_cap(lang,plane,eff_ws,at_id,at_name,rest)?
       let res = if action == "move" || action == "back" {
         let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
@@ -537,9 +539,6 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       }
       return match res { Ok(ans) => Ok(base_codec::json_stringify(ans)); Err(e) => Err(e) }
     }
-  }
-  if files_mode == "without" {
-    return self.tool_zero_file(lang,data,plane,box,here,home,eff_ws,session,args)
   }
   if action == "move" || action == "back" {
     if all {
@@ -568,6 +567,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
     let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false))),("arriveStopped",base_codec::json_get(args,"arriveStopped").unwrap_or(base_codec::json_bool(false))),("wait",base_codec::json_bool(wait_busy)),("askHistory",base_codec::json_bool(true))]
     let hist = field(args,"history").trim()
     if hist == "with" || hist == "without" { fields.push(("history",base_codec::json_str(hist))) }
+    if light { fields.push(("files",base_codec::json_str("without"))) }
     let done_ch : Option[Channel[String]] = if wait_outcome { Some(Channel::new(1)) } else { None }
     let r = self.begin(w,data,lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),session,wait_done=done_ch)
     if r.status != 202 { return match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
@@ -671,6 +671,11 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
   // (the asker's own workspace, the mesh's or the session's word: a move never reaches another's chats)
   let home = if asked == "" { home0 } else { asked }
   if home == "" { return move_error(404,"this station is in no workspace") }
+  // (said by who asks, never assumed: an app from before says none, and its press moves the files too)
+  let light = match parse_move_files_mode(b) { Ok(m) => m == "without"; Err(e) => return move_error(400,e) }
+  if light {
+    match check_light_move_args(b,back) { Err(e) => return move_error(400,e); Ok(_) => () }
+  }
   let given = field(b,if back { "from" } else { "to" }).trim()
   let (to,name) = match station_of(plane,home,given) { Some(p) => p; None => return move_error(400,move_words(lang,"station.move.noStation",[("station",given)])) }
   if to == here { return move_error(400,move_words(lang,"station.move.self",[])) }
@@ -727,7 +732,7 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
   let sent = if back { self.turns.send(Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history)) } else {
     // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
     let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
-    self.turns.send(Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy))
+    self.turns.send(Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light))
   }
   if !sent {
     self.release_turn()
@@ -999,14 +1004,19 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
+      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
       Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer)
       Some(Pending) | None => ()
     }
     match next {
       None => break
-      Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy)) => {
+      Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)) => {
         let update_hold = host_runtime::UpdateHold::acquire()
+        if light {
+          self.run_light_go(w,data,lang,plane,box,to,name,ws,item,by,wait_done,wait_busy)
+          update_hold.release()
+          continue
+        }
         self.sizes.set_quiet(true)
         let (here_id,home_ws) = here_of(plane)
         let (go_peer_accounts, go_peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)

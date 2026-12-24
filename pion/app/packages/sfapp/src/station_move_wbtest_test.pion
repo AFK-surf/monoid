@@ -369,10 +369,10 @@ test "迁移, 迁回 and 重试 pressed: the core called with the station, where
   move_audit(t, "")
   move_press_on(t, "迁移", "草稿")
   let p = Some(move_calls(calls, "move.start")[1])
-  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k7", true)) { panic("assert_eq failed at station_move_wbtest.mbt:354") }
+  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k7", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:354") }
   move_press_on(t, "重试", "整理设计稿")
   let p = Some(move_calls(calls, "move.start")[2])
-  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k5", true)) { panic("assert_eq failed at station_move_wbtest.mbt:357") }
+  if !((settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("st2", "chats", "k5", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:357") }
   move_press_on(t, "迁回", "整理发布清单")
   let p = Some(move_calls(calls, "move.back")[1])
   if !((settings::text(p, "from"), settings::text(p, "module"), settings::text(p, "item")) == ("st2", "chats", "k1")) { panic("assert_eq failed at station_move_wbtest.mbt:360") }
@@ -529,7 +529,7 @@ test "in English the modules and what they need are said in English, from the ta
 }
 
 ///|
-test "a chat's menu: 迁移到另一台 station to the workspace's owners and admins alone; its stations picked among, the one picked asked of its station (the chat by its session, with what it needs)" {
+test "a chat's menu: 迁移到另一台 station to the workspace's owners and admins alone; its stations picked among, the one picked asked of its station (the chat by its session, light)" {
   // (one who may not move it: no such item)
   let calls : Array[Made] = []
   let t = wide_tester(calls)
@@ -556,7 +556,39 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
   let asked = move_calls(calls, "move.start")
   if !(asked.length() == 1) { panic("assert_eq failed at station_move_wbtest.mbt:539") }
   let p = Some(asked[0])
-  if !((settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) == ("ws1/st1", "st3", "chats", "s-c1", true)) { panic("assert_eq failed at station_move_wbtest.mbt:541") }
+  if !((settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) == ("ws1/st1", "st3", "chats", "s-c1", "without", false)) { panic("assert_eq failed at station_move_wbtest.mbt:541") }
+}
+
+///|
+test "a chat moved whole only where 全量迁移 is chosen first: the stations listed again, the one picked asked with its files and what it needs" {
+  for phone in [false, true] {
+    let calls : Array[Made] = []
+    let t = if phone {
+      wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
+    } else { wide_tester(calls, mode="home-move") }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if phone {
+      t.click(.Button, label=sf::t("web-pages.stations.move.menu"))
+      t.run_for(ui::move_most_ms)
+    } else {
+      let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+      t.right_click(x, y)
+      t.run_for(ui::move_most_ms)
+      move_pick(t, "迁移到另一台 station")
+    }
+    move_audit(t, "light list")
+    if !move_said(t, "全量迁移…") { panic("no way to a full move: " + move_all_words(t)) }
+    move_press(t, "全量迁移…")
+    t.run_for(ui::move_most_ms)
+    move_audit(t, "full list")
+    if move_calls(calls, "move.start").length() != 0 { panic("choosing a full move starts nothing by itself") }
+    move_press(t, "Cedar")
+    let asked = move_calls(calls, "move.start")
+    if asked.length() != 1 { panic("one ask: \{asked.length()} " + move_all_words(t)) }
+    let p = Some(asked[0])
+    if (settings::text(p, "to"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("st3", "s-c1", "with", true) { panic("full: " + asked[0].stringify()) }
+  }
 }
 
 ///|
@@ -1084,7 +1116,7 @@ test "mobile agent sheet offers move row when authorized, keeps label column nar
   let asked = move_calls(calls, "move.start")
   if asked.length() != 1 { panic("expected 1 move.start, got \{asked.length()}") }
   let p = Some(asked[0])
-  if (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) != ("ws1/st1", "st3", "chats", "s-c1", true) {
+  if (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("ws1/st1", "st3", "chats", "s-c1", "without", false) {
     panic("unexpected move.start params: " + asked[0].stringify())
   }
 }
