@@ -201,12 +201,12 @@ test "w1 pace: stale pace read finishing after reconnect does not release replac
   w1p_must(core.pace_slots.out.get(addr).is_some(), "R2 holds a pace slot")
 
   // Stale R1 finishes while R2 is still in flight: R2's slot must remain held.
-  (st.held[0])(effect::Exit::Failed("stale"))
+  (st.held[0])(effect::Exit::Failed(effect::EffectError::Custom("stale")))
   let _ = rt.run_ready()
   w1p_must(core.pace_slots.out.get(addr).is_some(), "stale R1 completion must not release R2's active pace slot")
 
   // Finishing R2 releases the slot cleanly.
-  (st.held[1])(effect::Exit::Failed("done"))
+  (st.held[1])(effect::Exit::Failed(effect::EffectError::Custom("done")))
   let _ = rt.run_ready()
   w1p_must(core.pace_slots.out.get(addr).is_none(), "R2 completion releases the pace slot")
   core.stop()
@@ -262,7 +262,7 @@ test "w1 pace: dropping workspace holding pace slots pumps waiting station of an
     Err(e) => panic("drop_workspace failed: " + e)
   }
   let _ = rt.run_ready()
-  (st.held[0])(effect::Exit::Failed("workspace dropped"))
+  (st.held[0])(effect::Exit::Failed(effect::EffectError::Custom("workspace dropped")))
   let _ = rt.run_ready()
   w1p_must(st_wait.held.length() == 1, "waiting station in other workspace must be read once stale read settles")
   core.stop()
