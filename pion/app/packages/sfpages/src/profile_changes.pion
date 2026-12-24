@@ -481,7 +481,7 @@ fn pb_panel(edit : ProfileEdit, wide : Bool, title : String, body : (view::View,
   let hosts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for r in edit.rows { hosts.set(pb_station(r), true) }
   let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.length().to_string())])
-  sf::panel_nodes(title, body, from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, foot?=foot)
+  sf::panel_nodes(title, body, from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, form=true, steps=true, description=desc, foot?=foot)
 }
 
 fn pb_open(edit : ProfileEdit, wide : Bool, known? : () -> Array[(String, String)]) -> Unit {
@@ -1116,118 +1116,144 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
       v.box(fn(sp) { sp.height(.Is(Some(4.0))) |> ignore }) |> ignore
     }
 
-    // Standalone tags (e.g. vip)
-    v.each(standalone_ids, fn(id) { id }, fn(row, id_sig) {
-      let text = fn() {
-        let _ = rev.get()
-        match item_state.get(id_sig.get()) { Some(x) => x.k, None => "" }
-      }
-      pb_label_pick_row(row, text, text, fn() { item_state_code(id_sig.get()) }, small, fn() {
-        let _ = signals::untracked(fn() { rev.get() })
-        if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, false) }
-      })
-    })
-
-    // Rule only between standalone tags and groups when both are visible
-    v.show(at_once=true, fn() { !standalone_ids().is_empty() && !group_keys().is_empty() }, fn(d) {
-      pb_label_rule(d, small)
-    })
-
-    // Mutually-exclusive label groups (e.g. team -> alpha, beta)
-    v.each(group_keys, fn(gk) { gk }, fn(gbox, gk_sig) {
-      let gk_val = fn() { gk_sig.get() }
-      let hdr_pad_x = if small { 10.0 } else { 8.0 }
-      let hdr_pr = 0.0
-      let hdr_h = if small { 36.0 } else { 24.0 }
-      let add_sz = if small { 36.0 } else { 24.0 }
-      gbox.margin(.Is((0.0, if small { 6.0 } else { 4.0 }, 0.0, 0.0))) |> ignore
-      gbox.box(fn(hdr) {
-        hdr.row(.Is(true)).min_height(.Is(Some(hdr_h))).padding(.Is((hdr_pad_x, 0.0, hdr_pr, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
-        sf::words_node(hdr, gk_val, fn() { proj_picker_section }).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-        pb_invar_icon_button(hdr, "plus", fn() { sf::t("web-pages.labels.addOption") }, fn() {
-          let gk = signals::untracked(gk_val)
-          if adding_group.untracked() == gk {
-            adding_group.set("")
-          } else {
-            option_field.set("")
-            adding_group.set(gk)
-          }
-        }, add_sz, if small { 16.0 } else { 13.0 }, fn() { sf::theme().p.subtle })
-      }) |> ignore
-      gbox.show(at_once=true, fn() { adding_group.get() == gk_val() }, fn(in_row) {
-        let inset = if small { 10.0 } else { 0.0 }
-        in_row.padding(.Is((inset, 2.0, inset, 4.0))) |> ignore
-        in_row.box(fn(well) {
-          let well_h = if small { 38.0 } else { 30.0 }
-          let well_px = if small { 12.0 } else { 8.0 }
-          well.row(.Is(true)).height(.Is(Some(well_h))).padding(.Is((well_px, 0.0, well_px, 0.0))).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
-            sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.08 } else { 0.045 })
-          })) |> ignore
-          let typed = ui::field(well, option_field, placeholder_by=fn() { sf::t("web-pages.labels.addOption") }, max_lines=1, enter_sends=true, leaves=[ui::key_escape], size_by=fn() { sf::theme().t.ui }, line=signals::untracked(fn() { sf::theme().t.ui_line }), colors_by=fn() {
-            let p = sf::theme().p
-            (p.text, p.subtle, p.accent)
-          }, submitted=fn(s) {
-            let val_s = utf16::trim(s, chars=" \t\n")
-            if val_s != "" {
-              create_label((signals::untracked(gk_val), val_s))
-              option_field.set("")
-              adding_group.set("")
-            }
-          })
-          typed.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).on_key(fn(k) {
-            if k.code == ui::key_escape {
-              adding_group.set("")
-              true
-            } else {
-              false
-            }
-          }) |> ignore
-          if !small { typed.ask_focus() |> ignore }
-        }) |> ignore
-      })
-      gbox.each(fn() { group_option_ids(gk_val()) }, fn(id) { id }, fn(row, id_sig) {
+    let make_items = fn(list : view::View) {
+      // Standalone tags (e.g. vip)
+      list.each(standalone_ids, fn(id) { id }, fn(row, id_sig) {
         let text = fn() {
           let _ = rev.get()
-          match item_state.get(id_sig.get()) { Some(x) => x.v, None => "" }
+          match item_state.get(id_sig.get()) { Some(x) => x.k, None => "" }
         }
-        pb_label_pick_row(row, text, gk_val, fn() { item_state_code(id_sig.get()) }, small, fn() {
+        pb_label_pick_row(row, text, text, fn() { item_state_code(id_sig.get()) }, small, fn() {
           let _ = signals::untracked(fn() { rev.get() })
-          if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, true) }
+          if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, false) }
         })
       })
-    })
 
-    // Inline create actions while searching
-    let has_rows = fn() { !standalone_ids().is_empty() || !group_keys().is_empty() }
-    let has_create = fn() { draft_pair.get() is Some(_) || can_new_group() }
-    v.show(at_once=true, fn() { has_rows() && has_create() }, fn(d) {
-      pb_label_rule(d, small)
-    })
-    v.show(at_once=true, fn() { draft_pair.get() is Some(_) }, fn(row) {
-      let label_s = fn() {
-        match draft_pair.get() {
-          Some(pair) => sf::t("web-pages.labels.create", args=[("label", label_text(pair))])
-          None => ""
-        }
-      }
-      pb_label_action_row(row, label_s, small, fn() {
-        match signals::untracked(fn() { draft_pair.get() }) {
-          Some(pair) => create_label(pair)
-          None => ()
-        }
+      // Rule only between standalone tags and groups when both are visible
+      list.show(at_once=true, fn() { !standalone_ids().is_empty() && !group_keys().is_empty() }, fn(d) {
+        pb_label_rule(d, small)
       })
-    })
-    v.show(at_once=true, can_new_group, fn(row) {
-      let label_s = fn() { sf::t("web-pages.labels.newGroup", args=[("label", raw_query.get())]) }
-      pb_label_action_row(row, label_s, small, fn() {
-        create_group(signals::untracked(fn() { raw_query.get() }))
-      })
-    })
 
-    v.show(at_once=true, fn() { error.get() != "" }, fn(e) {
-      e.padding(.Is((if small { 10.0 } else { 8.0 }, 2.0, if small { 10.0 } else { 8.0 }, 2.0))) |> ignore
-      sf::page_said_node(e, fn() { error.get() }, bad=true)
-    })
+      // Mutually-exclusive label groups (e.g. team -> alpha, beta)
+      list.each(group_keys, fn(gk) { gk }, fn(gbox, gk_sig) {
+        let gk_val = fn() { gk_sig.get() }
+        let hdr_pad_x = if small { 10.0 } else { 8.0 }
+        let hdr_pr = 0.0
+        let hdr_h = if small { 36.0 } else { 24.0 }
+        let add_sz = if small { 36.0 } else { 24.0 }
+        gbox.margin(.Is((0.0, if small { 6.0 } else { 4.0 }, 0.0, 0.0))) |> ignore
+        gbox.box(fn(hdr) {
+          hdr.row(.Is(true)).min_height(.Is(Some(hdr_h))).padding(.Is((hdr_pad_x, 0.0, hdr_pr, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+          sf::words_node(hdr, gk_val, fn() { proj_picker_section }).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+          pb_invar_icon_button(hdr, "plus", fn() { sf::t("web-pages.labels.addOption") }, fn() {
+            let gk = signals::untracked(gk_val)
+            if adding_group.untracked() == gk {
+              adding_group.set("")
+            } else {
+              option_field.set("")
+              adding_group.set(gk)
+            }
+          }, add_sz, if small { 16.0 } else { 13.0 }, fn() { sf::theme().p.subtle })
+        }) |> ignore
+        gbox.show(at_once=true, fn() { adding_group.get() == gk_val() }, fn(in_row) {
+          let inset = if small { 10.0 } else { 0.0 }
+          in_row.padding(.Is((inset, 2.0, inset, 4.0))) |> ignore
+          in_row.box(fn(well) {
+            let well_h = if small { 38.0 } else { 30.0 }
+            let well_px = if small { 12.0 } else { 8.0 }
+            well.row(.Is(true)).height(.Is(Some(well_h))).padding(.Is((well_px, 0.0, well_px, 0.0))).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
+              sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.08 } else { 0.045 })
+            })) |> ignore
+            let typed = ui::field(well, option_field, placeholder_by=fn() { sf::t("web-pages.labels.addOption") }, max_lines=1, enter_sends=true, leaves=[ui::key_escape], size_by=fn() { sf::theme().t.ui }, line=signals::untracked(fn() { sf::theme().t.ui_line }), colors_by=fn() {
+              let p = sf::theme().p
+              (p.text, p.subtle, p.accent)
+            }, submitted=fn(s) {
+              let val_s = utf16::trim(s, chars=" \t\n")
+              if val_s != "" {
+                create_label((signals::untracked(gk_val), val_s))
+                option_field.set("")
+                adding_group.set("")
+              }
+            })
+            typed.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).on_key(fn(k) {
+              if k.code == ui::key_escape {
+                adding_group.set("")
+                true
+              } else {
+                false
+              }
+            }) |> ignore
+            if !small { typed.ask_focus() |> ignore }
+          }) |> ignore
+        })
+        gbox.each(fn() { group_option_ids(gk_val()) }, fn(id) { id }, fn(row, id_sig) {
+          let text = fn() {
+            let _ = rev.get()
+            match item_state.get(id_sig.get()) { Some(x) => x.v, None => "" }
+          }
+          pb_label_pick_row(row, text, gk_val, fn() { item_state_code(id_sig.get()) }, small, fn() {
+            let _ = signals::untracked(fn() { rev.get() })
+            if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, true) }
+          })
+        })
+      })
+
+      // Inline create actions while searching
+      let has_rows = fn() { !standalone_ids().is_empty() || !group_keys().is_empty() }
+      let has_create = fn() { draft_pair.get() is Some(_) || can_new_group() }
+      list.show(at_once=true, fn() { has_rows() && has_create() }, fn(d) {
+        pb_label_rule(d, small)
+      })
+      list.show(at_once=true, fn() { draft_pair.get() is Some(_) }, fn(row) {
+        let label_s = fn() {
+          match draft_pair.get() {
+            Some(pair) => sf::t("web-pages.labels.create", args=[("label", label_text(pair))])
+            None => ""
+          }
+        }
+        pb_label_action_row(row, label_s, small, fn() {
+          match signals::untracked(fn() { draft_pair.get() }) {
+            Some(pair) => create_label(pair)
+            None => ()
+          }
+        })
+      })
+      list.show(at_once=true, can_new_group, fn(row) {
+        let label_s = fn() { sf::t("web-pages.labels.newGroup", args=[("label", raw_query.get())]) }
+        pb_label_action_row(row, label_s, small, fn() {
+          create_group(signals::untracked(fn() { raw_query.get() }))
+        })
+      })
+
+      list.show(at_once=true, fn() { error.get() != "" }, fn(e) {
+        e.padding(.Is((if small { 10.0 } else { 8.0 }, 2.0, if small { 10.0 } else { 8.0 }, 2.0))) |> ignore
+        sf::page_said_node(e, fn() { error.get() }, bad=true)
+      })
+    }
+    if direct is Some(false) {
+      let scroll = view::Scroll::new()
+      v.box(fn(room) {
+        let side = sf::panel_sides_at_node(room)
+        sf::style_node(room, fn() { sf::panel_bleed_node(room) }, loc="src/sfpages/profile_changes.pion@stillfail")
+        room
+        .shrink(.Is(1.0), loc="src/sfpages/profile_changes.pion@stillfail")
+        .min_height(.Is(Some(0.0)), loc="src/sfpages/profile_changes.pion@stillfail")
+        |> ignore
+        room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+          if side > 0.0 {
+            s.padding(.Is((side, 0.0, side, 0.0)), loc="src/sfpages/profile_changes.pion@stillfail") |> ignore
+          }
+          s.gap(.Is(if small { 2.0 } else { 1.0 }), loc="src/sfpages/profile_changes.pion@stillfail") |> ignore
+          make_items(s)
+        })
+        .clips(.By(fn() { scroll.goes() }), loc="src/sfpages/profile_changes.pion@stillfail")
+        .bounds_input(.By(fn() { scroll.goes() }), loc="src/sfpages/profile_changes.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/profile_changes.pion@stillfail")
+      |> ignore
+    } else {
+      make_items(v)
+    }
 
     // Linear-clean footer: invisible at rest (avoids duplicating the batch bar's Clear selection button).
     v.show(at_once=true, dirty, fn(foot) {

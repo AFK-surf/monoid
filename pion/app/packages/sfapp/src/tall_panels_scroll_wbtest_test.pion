@@ -1,0 +1,189 @@
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+fn tall_panel_tester(mode : String, w : Double, h : Double, platform : Int, comma : Bool, loc : String) -> ui::Tester {
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() {
+    match src.v {
+      Some(s) => s
+      Option::None => {
+        new_run()
+        sf::set_comma_look(comma)
+        let s = sffixture::fixture(mode)
+        open_fixture_over(mode, s)
+        src.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = [
+    ("STILLFAIL_LOOK", if comma { "comma" } else { "stillfail" }),
+    ("STILLFAIL_LOCALE", "zh"),
+    ("INVAR_REDUCE_MOTION", "1"),
+  ]
+  let t = ui::Tester::new(
+    fn(ctx) { view(ctx, made()) },
+    tree=fn(r) { (app_tree(made()))(r) },
+    w=w,
+    h=h,
+    platform=platform,
+    corners_held=false,
+    env=env,
+    loc=loc,
+  )
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "station-chats-batch scrolls cleanly inside its tall panel on landscape phones without words_over or scroll_faults" {
+  let cases = [
+    ("land-844", 844.0, 390.0, 1),
+    ("land-780", 780.0, 360.0, 1),
+    ("phone", 390.0, 844.0, 1),
+    ("desk", 1280.0, 800.0, 0),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (name, w, h, platform) = c
+      let t = tall_panel_tester("station-chats-batch", w, h, platform, comma, "src/sfapp/tall_panels_scroll_wbtest_test.pion:1@stillfail")
+      let sf_list = t.scroll_faults()
+      if !sf_list.is_empty() {
+        panic("station-chats-batch scroll_faults (\{name}, comma=\{comma}): " + sf_list.join("; "))
+      }
+      let cf_list = t.corner_faults()
+      for f in cf_list {
+        if !(comma && comma_corner_kept(f, mode="station-chats-batch")) {
+          panic("station-chats-batch corner_faults (\{name}, comma=\{comma}): " + f)
+        }
+      }
+      let foot = t.get(.Button, label="批量切换并解锁 (0)").rect
+      if !(foot.1 >= 0.0 && foot.1 + foot.3 <= h) {
+        panic("station-chats-batch footer offscreen (\{name}, comma=\{comma})")
+      }
+      if h <= 390.0 {
+        let dlg = t.get(.Dialog, label="批量切换与解锁对话").rect
+        let before = t.get(.Checkbox, label="正在执行打包任务").rect
+        t.wheel(dlg.0 + dlg.2 / 2.0, dlg.1 + dlg.3 / 2.0, 240.0)
+        t.run_for(ui::move_most_ms)
+        let after = t.get(.Checkbox, label="正在执行打包任务").rect
+        let foot_after = t.get(.Button, label="批量切换并解锁 (0)").rect
+        if !(after.1 < before.1) {
+          panic("station-chats-batch body did not scroll (\{name}, comma=\{comma}): before=\{before.1} after=\{after.1}")
+        }
+        if !((foot_after.1 - foot.1).abs() < 0.5) {
+          panic("station-chats-batch footer moved on scroll (\{name}, comma=\{comma})")
+        }
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "chat-feedback scrolls cleanly inside its tall panel on landscape phones without words_over or scroll_faults" {
+  let cases = [
+    ("land-844", 844.0, 390.0, 1),
+    ("desk", 1280.0, 800.0, 0),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (name, w, h, platform) = c
+      let t = tall_panel_tester("chat-feedback", w, h, platform, comma, "src/sfapp/tall_panels_scroll_wbtest_test.pion:2@stillfail")
+      t.click(.Button, label="查看")
+      t.run_for(ui::move_most_ms)
+      let sf_list = t.scroll_faults()
+      if !sf_list.is_empty() {
+        panic("chat-feedback scroll_faults (\{name}, comma=\{comma}): " + sf_list.join("; "))
+      }
+      let cf_list = t.corner_faults()
+      for f in cf_list {
+        if !(comma && comma_corner_kept(f, mode="chat-feedback")) {
+          panic("chat-feedback corner_faults (\{name}, comma=\{comma}): " + f)
+        }
+      }
+      let send = t.get(.Button, label="回复").rect
+      if !(send.1 >= 0.0 && send.1 + send.3 <= h) {
+        panic("chat-feedback footer offscreen (\{name}, comma=\{comma})")
+      }
+      if h <= 390.0 {
+        let dlg = t.get(.Dialog, label="反馈详情").rect
+        let before = t.get(.Button, label="交给 agent").rect
+        t.wheel(dlg.0 + dlg.2 / 2.0, dlg.1 + 170.0, 220.0)
+        t.run_for(ui::move_most_ms)
+        let after = t.get(.Button, label="交给 agent").rect
+        let send_after = t.get(.Button, label="回复").rect
+        if !(after.1 < before.1) {
+          panic("chat-feedback body did not scroll (\{name}, comma=\{comma}): before=\{before.1} after=\{after.1}")
+        }
+        if !((send_after.1 - send.1).abs() < 0.5) {
+          panic("chat-feedback footer moved on scroll (\{name}, comma=\{comma})")
+        }
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "profiles-manage bulk settings and labels scroll cleanly on landscape and portrait phones" {
+  let cases = [
+    ("land-844", 844.0, 390.0, 1),
+    ("phone", 390.0, 844.0, 1),
+  ]
+  for comma in [true, false] {
+    for c in cases {
+      let (name, w, h, platform) = c
+      // Bulk settings (pb_open)
+      let t1 = tall_panel_tester("profiles-manage", w, h, platform, comma, "src/sfapp/tall_panels_scroll_wbtest_test.pion:3@stillfail")
+      t1.click(.Checkbox, label="全选")
+      t1.run_for(ui::move_most_ms)
+      t1.click(.Button, label="批量设置")
+      t1.run_for(ui::move_most_ms)
+      let sf1 = t1.scroll_faults()
+      if !sf1.is_empty() {
+        panic("pb_open scroll_faults (\{name}, comma=\{comma}): " + sf1.join("; "))
+      }
+      if h <= 390.0 {
+        let dlg = t1.get(.Dialog, label="批量设置").rect
+        let before = t1.get(.Link, label="运行偏好").rect
+        t1.wheel(dlg.0 + dlg.2 / 2.0, dlg.1 + dlg.3 / 2.0, 240.0)
+        t1.run_for(ui::move_most_ms)
+        let after = t1.get(.Link, label="运行偏好").rect
+        if !(after.1 < before.1) {
+          panic("pb_open did not scroll (\{name}, comma=\{comma}): before=\{before.1} after=\{after.1}")
+        }
+      }
+      t1.dispose()
+
+      // Bulk labels (pb_labels)
+      let t2 = tall_panel_tester("profiles-manage", w, h, platform, comma, "src/sfapp/tall_panels_scroll_wbtest_test.pion:4@stillfail")
+      t2.click(.Checkbox, label="全选")
+      t2.run_for(ui::move_most_ms)
+      t2.click(.Button, label="标签")
+      t2.run_for(ui::move_most_ms)
+      let sf2 = t2.scroll_faults()
+      if !sf2.is_empty() {
+        panic("pb_labels scroll_faults (\{name}, comma=\{comma}): " + sf2.join("; "))
+      }
+      if h <= 390.0 {
+        let dlg = t2.get(.Dialog, label="标签").rect
+        let before = t2.get(.Button, label="beta").rect
+        t2.wheel(dlg.0 + dlg.2 / 2.0, dlg.1 + dlg.3 * 0.7, 240.0)
+        t2.run_for(ui::move_most_ms)
+        let after = t2.get(.Button, label="beta").rect
+        if !(after.1 < before.1) {
+          panic("pb_labels did not scroll (\{name}, comma=\{comma}): before=\{before.1} after=\{after.1}")
+        }
+      }
+      t2.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}

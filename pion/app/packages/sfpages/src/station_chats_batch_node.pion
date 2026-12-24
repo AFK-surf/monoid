@@ -280,100 +280,118 @@ fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
     }
     settings::station_name(st.address)
   }
-  v.box(fn(root) {
-    root
-    .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  let scroll = view::Scroll::new()
+  v.box(fn(room) {
+    let side = sf::panel_sides_at_node(room)
+    sf::style_node(room, fn() { sf::panel_bleed_node(room) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    room
+    .grow(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
     |> ignore
-    sf::style_node(root, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    // Top concentric summary card: source station + separate count pills + target chooser
-    root.box(fn(card) {
-      let pad = fn() { sf::dmax(12.0, paint::capsule_in(sf::row_corner, 28.0) + 6.0) }
-      card
-      .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      .padding(.By(fn() { (pad(), pad(), pad(), pad()) }), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      |> ignore
-      sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      card.box(fn(top_row) {
-        top_row
-        .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+      if side > 0.0 {
+        s.padding(.Is((side, 0.0, side, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      }
+      s.box(fn(root) {
+        root
         .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         |> ignore
-        sf::style_node(top_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        sf::words_node(top_row, source_name, fn() { ui::text_style(size=.Body, weight=.Medium, wrap=true) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        sf::words_node(top_row, fn() { sf::t("web-main.station.batchChats.countTotal", args=[("count", st.items.get().length().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        top_row.show(fn() { st.locked_count.get() > 0 }, at_once=true, fn(p) {
-          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countLocked", args=[("count", st.locked_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        sf::style_node(root, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        // Top concentric summary card: source station + separate count pills + target chooser
+        root.box(fn(card) {
+          let pad = fn() { sf::dmax(12.0, paint::capsule_in(sf::row_corner, 28.0) + 6.0) }
+          card
+          .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          .padding(.By(fn() { (pad(), pad(), pad(), pad()) }), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          |> ignore
+          sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          card.box(fn(top_row) {
+            top_row
+            .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .gap(.Is(ui::Space::S3.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            |> ignore
+            sf::style_node(top_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            sf::words_node(top_row, source_name, fn() { ui::text_style(size=.Body, weight=.Medium, wrap=true) }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            sf::words_node(top_row, fn() { sf::t("web-main.station.batchChats.countTotal", args=[("count", st.items.get().length().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            top_row.show(fn() { st.locked_count.get() > 0 }, at_once=true, fn(p) {
+              sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countLocked", args=[("count", st.locked_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            top_row.show(fn() { st.stuck_count.get() > 0 }, at_once=true, fn(p) {
+              sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countStuck", args=[("count", st.stuck_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          card.box(fn(target_row) {
+            target_row
+            .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            |> ignore
+            sf::style_node(target_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            sf::words_node(target_row, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            target_row.show(fn() { peers().length() > 0 }, at_once=true, fn(c) {
+              sf::capsule_chooser_node(c, target_name, choices, target_id, fn(id) { st.target.set(id) }, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+            target_row.show(fn() { peers().length() == 0 }, at_once=true, fn(c) {
+              sf::pill_node(c, fn() { sf::t("web-main.station.batchChats.noTarget") }, tone=.Neutral, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        // One-click multi-select bar (wraps cleanly on 320/390px; button_node honors touch min height >= 44pt)
+        root.box(fn(bar) {
+          bar
+          .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          |> ignore
+          sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectClear") }, fn() { st.selected.set([]) }, tone=.Ghost, compact=true, disabled=fn() { actions_running() || st.selected.get().length() == 0 }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        // Error / loading / empty / checklist
+        root.show(fn() { st.error.get() != "" }, at_once=true, fn(e) {
+          sf::words_node(e, fn() { st.error.get() }, fn() { archived_error_words }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        top_row.show(fn() { st.stuck_count.get() > 0 }, at_once=true, fn(p) {
-          sf::words_node(p, fn() { sf::t("web-main.station.batchChats.countStuck", args=[("count", st.stuck_count.get().to_string())]) }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        root.show(fn() { st.loading.get() && st.items.get().length() == 0 }, at_once=true, fn(l) {
+          l.row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::spinner_node(l, size=sf::spinner_size, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+          sf::words_node(l, fn() { sf::t("web-main.station.batchChats.loading") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        root.show(fn() { !st.loading.get() && st.error.get() == "" && st.items.get().length() == 0 }, at_once=true, fn(emp) {
+          sf::words_node(emp, fn() { sf::t("web-main.station.batchChats.empty") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+        root.show(fn() { st.items.get().length() > 0 }, at_once=true, fn(list_box) {
+          sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+          list_box.each(fn() { collections::arr_map(st.items.get(), fn(r) { r.key }) }, fn(k) { k }, fn(item_v, key_sig) {
+            let row_of = fn() -> Option[BatchChatRow] {
+              let k = key_sig.get()
+              for r in st.items.get() {
+                if r.key == k { return Some(r) }
+              }
+              Option::None
+            }
+            sf::check_row_node(
+              item_v,
+              fn() { match row_of() { Some(r) => r.title, Option::None => key_sig.get() } },
+              fn() { batch_selected_has(st.selected.get(), key_sig.get()) },
+              fn(_) { toggle_key(signals::untracked(fn() { key_sig.get() })) },
+              note=fn() { match row_of() { Some(r) => batch_status_text(r), Option::None => "" } },
+              disabled=fn() { actions_running() || match row_of() { Some(r) => r.running, Option::None => true } },
+              loc="src/sfpages/station_chats_batch_node.pion@stillfail",
+            )
+          }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
         }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
       }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      card.box(fn(target_row) {
-        target_row
-        .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        |> ignore
-        sf::style_node(target_row, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        sf::words_node(target_row, fn() { sf::t("web-main.station.batchChats.target") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        target_row.show(fn() { peers().length() > 0 }, at_once=true, fn(c) {
-          sf::capsule_chooser_node(c, target_name, choices, target_id, fn(id) { st.target.set(id) }, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-        target_row.show(fn() { peers().length() == 0 }, at_once=true, fn(c) {
-          sf::pill_node(c, fn() { sf::t("web-main.station.batchChats.noTarget") }, tone=.Neutral, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-        }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    // One-click multi-select bar (wraps cleanly on 320/390px; button_node honors touch min height >= 44pt)
-    root.box(fn(bar) {
-      bar
-      .row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      |> ignore
-      sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectClear") }, fn() { st.selected.set([]) }, tone=.Ghost, compact=true, disabled=fn() { actions_running() || st.selected.get().length() == 0 }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    // Error / loading / empty / checklist
-    root.show(fn() { st.error.get() != "" }, at_once=true, fn(e) {
-      sf::words_node(e, fn() { st.error.get() }, fn() { archived_error_words }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    root.show(fn() { st.loading.get() && st.items.get().length() == 0 }, at_once=true, fn(l) {
-      l.row(.Is(true), loc="src/sfpages/station_chats_batch_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_chats_batch_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::spinner_node(l, size=sf::spinner_size, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-      sf::words_node(l, fn() { sf::t("web-main.station.batchChats.loading") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    root.show(fn() { !st.loading.get() && st.error.get() == "" && st.items.get().length() == 0 }, at_once=true, fn(emp) {
-      sf::words_node(emp, fn() { sf::t("web-main.station.batchChats.empty") }, fn() { cache_cold_detail }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    root.show(fn() { st.items.get().length() > 0 }, at_once=true, fn(list_box) {
-      sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-      list_box.each(fn() { collections::arr_map(st.items.get(), fn(r) { r.key }) }, fn(k) { k }, fn(item_v, key_sig) {
-        let row_of = fn() -> Option[BatchChatRow] {
-          let k = key_sig.get()
-          for r in st.items.get() {
-            if r.key == k { return Some(r) }
-          }
-          Option::None
-        }
-        sf::check_row_node(
-          item_v,
-          fn() { match row_of() { Some(r) => r.title, Option::None => key_sig.get() } },
-          fn() { batch_selected_has(st.selected.get(), key_sig.get()) },
-          fn(_) { toggle_key(signals::untracked(fn() { key_sig.get() })) },
-          note=fn() { match row_of() { Some(r) => batch_status_text(r), Option::None => "" } },
-          disabled=fn() { actions_running() || match row_of() { Some(r) => r.running, Option::None => true } },
-          loc="src/sfpages/station_chats_batch_node.pion@stillfail",
-        )
-      }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
-    }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    })
+    .clips(.By(fn() { scroll.goes() }), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .bounds_input(.By(fn() { scroll.goes() }), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
 }
 

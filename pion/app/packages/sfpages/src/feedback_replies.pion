@@ -100,10 +100,28 @@ pub fn open_feedback(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> 
     Option::None => ""
   }
   sf::panel_nodes(sf::t("web-main.feedback.detailTitle"), fn(v, close) {
-    if summary != "" {
-      sf::dialog_facts_card_node(v, [("", summary)], loc="src/sfpages/feedback_replies.pion@stillfail")
-    }
-    feedback_body(v, src, r, report, close)
+    let scroll = view::Scroll::new()
+    v.box(fn(room) {
+      let side = sf::panel_sides_at_node(room)
+      sf::style_node(room, fn() { sf::panel_bleed_node(room) }, loc="src/sfpages/feedback_replies.pion@stillfail")
+      room
+      .shrink(.Is(1.0), loc="src/sfpages/feedback_replies.pion@stillfail")
+      .min_height(.Is(Some(0.0)), loc="src/sfpages/feedback_replies.pion@stillfail")
+      |> ignore
+      room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+        if side > 0.0 {
+          s.padding(.Is((side, 0.0, side, 0.0)), loc="src/sfpages/feedback_replies.pion@stillfail") |> ignore
+        }
+        if summary != "" {
+          sf::dialog_facts_card_node(s, [("", summary)], loc="src/sfpages/feedback_replies.pion@stillfail")
+        }
+        feedback_body(s, src, r, report, close)
+      })
+      .clips(.By(fn() { scroll.goes() }), loc="src/sfpages/feedback_replies.pion@stillfail")
+      .bounds_input(.By(fn() { scroll.goes() }), loc="src/sfpages/feedback_replies.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/feedback_replies.pion@stillfail")
+    |> ignore
   }, from=.Unanchored, description=sf::t("web-main.feedback.lead"), foot=fn(v, _) { feedback_foot(v, src, r, id, report) }, tall=0.8, hugs=true)
 }
 
