@@ -98,6 +98,9 @@ test "a struct in text is told from any other message by its topic after the val
     if parse_wire_json(other) != vw_json(other) { panic("read otherwise than its JSON: " + other) }
   }
   if parse_wire_json(text.slice(0, text.length() - 9)) is Some(_) { panic("a cut one read") }
+  // (cut inside its topic: no quote ends it)
+  let topic_cut = text.slice(0, text.index_of("\"view\":\"usage") + 13)
+  if view_wire(topic_cut) is Some(_) || parse_wire_json(topic_cut) is Some(_) { panic("one cut inside its topic read") }
   // (recorded as the core says it, and as JSON to an app that takes no structs: the terminal's)
   tracer.v = Some(fn(_) { })
   let plain = parse_wire_json(text)

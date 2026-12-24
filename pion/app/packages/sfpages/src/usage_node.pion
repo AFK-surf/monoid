@@ -790,7 +790,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
               if usage_chart_only(v()) != "" && !selected() {
                 ui::tree_theme().color(.TintStrong)
               } else {
-                usage_series_ink(match v() { Some(uv) => uv.series.items; Option::None => [].take_imm() }, p.get().0)
+                usage_series_ink(match v() { Some(uv) => uv.series.items; Option::None => ImmArray::new() }, p.get().0)
               }
             }), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
@@ -1092,7 +1092,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
         bar.show(on, fn(parts) {
           // (as high as the bar, its parts sharing it)
           parts.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares.items; Option::None => [].take_imm() } }
+          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares.items; Option::None => ImmArray::new() } }
           parts.show(fn() { shares().length() == 0 }, fn(p) {
             p.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(.Accent) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1112,7 +1112,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
             .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .min_height(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .ground(.By(fn() {
-              let series = match v() { Some(uv) => uv.series.items; Option::None => [].take_imm() }
+              let series = match v() { Some(uv) => uv.series.items; Option::None => ImmArray::new() }
               let only = usage_chart_only(v())
               if only != "" && (p.get().0 >= series.length() || series[p.get().0].key != only) {
                 ui::tree_theme().color(.TintStrong)
@@ -2612,7 +2612,7 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
   let view = fn() { view_c.get() }
   let tables = fn() -> ImmArray[core_bus::TypedUsagePriceTable] {
     match view() {
-      Some(uv) => match uv.prices { Some(ps) => ps.items; Option::None => [].take_imm() }
+      Some(uv) => match uv.prices { Some(ps) => ps.items; Option::None => ImmArray::new() }
       Option::None => [].take_imm()
     }
   }

@@ -34,7 +34,9 @@ fn view_wire(text : String) -> Option[codec::Json] {
   let from = text.index_of("\"value\":") + 8
   let rest = text.slice(at, n)
   let name = text.slice(at + lead.length(), n)
-  let topic = name.slice(0, name.index_of("\""))
+  let end = name.index_of("\"")
+  guard end > 0 else { return Option::None }
+  let topic = name.slice(0, end)
   guard core_bus::view_read_or(topic, text.slice(from, at), fn(field) { view_unread(topic, field) }) is Some(view) else { return Option::None }
   let mark = view_mark()
   match codec::parse_json(text.slice(0, from) + "0" + rest) {
