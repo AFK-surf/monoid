@@ -303,7 +303,7 @@ export class ScreenHub implements Screens {
   }
 
   /// Whether a view `device` opens of `id`, asking to drive, drives it: one person's view drives a screen at a time, any
-  /// number look (pengxiao, 2026-11-12). Its person asking (`taken`) takes it: every person's view on another device that
+  /// number look (2026-11-12). Its person asking (`taken`) takes it: every person's view on another device that
   /// drives it goes on only looking, told it was `by` (an agent's waits as before). Opened again by itself (a link that
   /// went, a resize), it drives only while no such view does, and not soon after it was made to only look (`mayDrive`).
   /// `took`: whose views it took it from.

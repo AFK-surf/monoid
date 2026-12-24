@@ -279,7 +279,10 @@ fn weixin_state_with_context(st : WeixinBindingState, user_id : String, token : 
 }
 
 pub fn weixin_context_token_for(data : String, cfg : LiveConnectConfig, user_id : String) -> String {
-  let st = load_weixin_state(data, cfg)
+  weixin_context_of(load_weixin_state(data, cfg), user_id)
+}
+
+fn weixin_context_of(st : WeixinBindingState, user_id : String) -> String {
   for pair in st.context_tokens {
     if pair.0 == user_id { return pair.1 }
   }

@@ -23,6 +23,7 @@ fn prepare_adopt_stop_intents(
   log_err : (String) -> Unit,
   handed_turns~ : Map[String, String] = Map::new(),
   now~ : Int64 = 0L,
+  language~ : Option[host_upkeep::Words] = None,
 ) -> (Map[String, String], Bool, Bool, Bool) {
   let merged_stop_requested : Map[String, String] = Map::new()
   for sk in handed_stop.keys() {
@@ -52,6 +53,7 @@ fn prepare_adopt_stop_intents(
               act.result_turn_id,
               act.fail_reason,
               now,
+              language~,
             ) {
               log_err("settle cleanup retry intent before adopt: " + e)
               all_ok = false
@@ -477,6 +479,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         fn(msg : String) -> Unit { io_eprintln(w, msg) },
         handed_turns=handed.turns,
         now=owner.wall_ms(w),
+        language=Some(host_upkeep::config_lang(w, owner.data)),
       )
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
@@ -783,10 +786,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
       }
+      // (when the accounts' summary was last counted: `account_summary_take`)
+      let mut summary_at = 0L - ACCOUNT_SUMMARY_REST_MS
       let run_publish_overview = fn(is_serving : Bool, by_person : Bool) -> Unit {
         // Only refresh agent-home skills off-actor when config.json actually changed.
         let _ = skills_sync.maybe_sync(waits, data, owner.assets, app=app)
-        account_summary_due()
+        account_summary_soon()
         if is_serving { if by_person { remoting.events.overviews.person_asked(overview_now()) } else { remoting.events.overviews.asked(overview_now()) }; owner.comma_bridge.push_metadata_all() }
       }
       let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
@@ -993,6 +998,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events,
           dev_ev.drain(),
           on_rigs=if devices.is_some() { Some(fn(ws : String) -> Unit { rigs_refresh.mark_dirty(ws) }) } else { None },
+          on_phones=Some(fn(ws : String) -> Unit { remoting.tell_devices(ws) }),
         )
         if devices.is_some() && rigs_refresh.has_dirty() {
           rigs_refresh.pump(owner.mono_ms(), waits, plane, box)
@@ -1007,7 +1013,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_AUX_SCREENS)
         screens.publish(data,remoting.events,connect_pool)
         watch.at_sub(SUB_AUX_SUMMARY)
-        remoting.account_summary_tick(w,owner,phase~)
+        if remoting.account_summary_tick(w,owner,box.waiting() && owner.mono_ms() - summary_at < ACCOUNT_SUMMARY_REST_MS,phase~) { summary_at = owner.mono_ms() }
         watch.at_sub(SUB_TIMERS)
         settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
@@ -1435,6 +1441,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
+                working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               }
               Some(PlatformIdentityResolved(ev)) => {
@@ -2404,7 +2411,7 @@ fn actor_handle_ended_with(
   owner.unclaim(key)
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
-  let _ = owner.active_progress.remove(key)
+  working_over(db, owner, key, run)
   settle_completed_switch(db, owner, key, turn, error)
   // (a turn a person's afresh stopped that said a state first ends as it said, never as stopped: its wait kept, its
   // context rotated after, `afresh_after_end`; one that said none settles as stopped, `on_stopping`)

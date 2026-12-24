@@ -87,7 +87,7 @@ fn stories_u14() -> Array[Story] {
       let pressed = kept(0)
       settings::summary_mark_card_node(card, fn(m) { sf::icon_node(m, "server", settings::summary_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfstorybook/stories_u14.mbt:114:23-114:111@stillfail") |> ignore }, fn() { "studio" }, fn() { if pressed.get() == 0 { "3 个会话在跑 · 2 个任务排队" } else { "按了 \{pressed.get()} 次" } }, fn() { pressed.set(pressed.get() + 1) }, tag=fn() { "本机" }, body=fn(b) { settings::station_net_line_node(b, fn() { Some(u14_net("直连", "", "38 ms", "ok")) }, loc="src/sfstorybook/stories_u14.mbt:119:28-119:111@stillfail") }, loc="src/sfstorybook/stories_u14.mbt:112:13-120:14@stillfail")
     }), ("设备（长说明折行）", fn(card) {
-      settings::summary_mark_card_node(card, fn(m) { sf::icon_node(m, "boxes", settings::summary_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfstorybook/stories_u14.mbt:128:23-128:110@stillfail") |> ignore }, fn() { "build-runner-tokyo-mac-studio-0" }, fn() { "只跑任务 · 由左子健借给这个工作区，今天还剩 3 小时可用，到期后自动收回" }, fn() { }, loc="src/sfstorybook/stories_u14.mbt:126:13-132:14@stillfail")
+      settings::summary_mark_card_node(card, fn(m) { sf::icon_node(m, "boxes", settings::summary_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfstorybook/stories_u14.mbt:128:23-128:110@stillfail") |> ignore }, fn() { "build-runner-tokyo-mac-studio-0" }, fn() { "只跑任务 · 由周知远借给这个工作区，今天还剩 3 小时可用，到期后自动收回" }, fn() { }, loc="src/sfstorybook/stories_u14.mbt:126:13-132:14@stillfail")
     })],
   }]
 }

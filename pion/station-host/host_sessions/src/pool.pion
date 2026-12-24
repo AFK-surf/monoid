@@ -267,6 +267,7 @@ enum Job {
   LocalFeishuWorking(LocalFeishuWorkingJob)
   LocalSlackLive(LocalSlackLiveJob)
   TelegramShow(TelegramShowJob)
+  WeixinTyping(WeixinTypingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -699,6 +700,7 @@ fn WaitPool::run_worker(
       Some(LocalFeishuWorking(job)) => job.run(w)
       Some(LocalSlackLive(job)) => job.run(w)
       Some(TelegramShow(job)) => job.run(w, stop_tok)
+      Some(WeixinTyping(job)) => job.run()
       Some(ConnectRefused(job)) => job.run(w, stop_tok)
       Some(EmptyWorkspace(j)) => j.run(w)
       Some(JobLogRead(log_path, lines, rid, done)) => {
@@ -964,6 +966,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
+    WeixinTyping(j) => j.refuse()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }

@@ -613,3 +613,86 @@ test "only checked Codex subscriptions advertise Ultrafast, in a separate bucket
   sched_must(profile_ultrafast_models(prof, "codex", reported, Some(["gpt-6-astra"]), ["spent"]) == ["gpt-6-astra"], "intersect the remaining catalog")
   db.close()
 }
+
+// A Codex login's `auth.json` for the account `account` of user-1.
+fn summary_codex_login(dir : String, id : String, account : String) -> Unit {
+  sched_must(station_sys::mkdir_p(dir + "/homes/" + id) && station_sys::write_file_mode(dir + "/homes/" + id + "/auth.json", ("{\"tokens\":{\"account_id\":\"" + account + "\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}").to_bytes(), 384), "write " + id + " auth.json")
+}
+
+test "one enumeration reads each Codex login once; the next reads it again, so a new sign-in is seen by the next summary" (w : World) {
+  station_sys::set_world(w)
+  let entry = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" }
+  let cfg = sched_j("{\"profiles\":[" + entry("cx") + "," + entry("cx2") + "]}")
+  let (db, owner) = summary_station("summary-codex-login", cfg)
+  summary_codex_login(owner.data, "cx", "acct-codex-1")
+  summary_codex_login(owner.data, "cx2", "acct-codex-1")
+  let prof = match parse_profile_config(cfg, owner.data, "cx", "codex") { Ok(p) => p; Err(e) => panic(e) }
+  let snap = ProfileStatusSnapshot::load(db)
+  let first = "[\"acct-codex-1\",\"user-1\"]"
+  sched_must(snap.resolve_account_key(prof) == first, "the login's account: " + snap.resolve_account_key(prof))
+  let told = fn() -> String { match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => base_codec::json_stringify(prop(prop(sched_j(t), "summaries"), "w1")); None => panic("config.json reads") } }
+  sched_must(told().contains("\"usableCount\":1,\"maxConcurrent\":8"), "two profiles of one login are one account: " + told())
+  // Signed in to another account.
+  summary_codex_login(owner.data, "cx", "acct-codex-2")
+  sched_must(snap.resolve_account_key(prof) == first, "the enumeration under way does not read it again")
+  sched_must(ProfileStatusSnapshot::load(db).resolve_account_key(prof) == "[\"acct-codex-2\",\"user-1\"]", "the next one does")
+  sched_must(told().contains("\"usableCount\":2,\"maxConcurrent\":16"), "and the next summary counts two accounts: " + told())
+  // Signed out: the profile stands for itself, and that is not kept either.
+  sched_must(station_sys::unlink(owner.data + "/homes/cx/auth.json"), "signed out")
+  let out = ProfileStatusSnapshot::load(db)
+  sched_must(out.resolve_account_key(prof) == "cx" && out.resolve_account_key(prof) == "cx", "no login: its own id")
+  summary_codex_login(owner.data, "cx", "acct-codex-1")
+  sched_must(told().contains("\"usableCount\":1,\"maxConcurrent\":8"), "signed in again: " + told())
+  db.close()
+}
+
+test "while requests wait the overview's changes are counted together once the rest is over or the last is taken; a turn's, and any with none waiting, at once" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}]}")
+  let (db, owner) = summary_station("summary-rests", cfg)
+  let plane = host_mesh::PlaneInbox::new()
+  let opened : Result[host_runtime::Mailbox[Int], String] = host_runtime::Mailbox::new(8)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  // A round as the actor's: when it was last counted, now, and how often it was.
+  let mut at = 0L - ACCOUNT_SUMMARY_REST_MS
+  let mut counted = 0
+  let round = fn(now : Int64) -> Unit {
+    if account_summary_take(box.waiting() && now - at < ACCOUNT_SUMMARY_REST_MS) {
+      at = now
+      counted += 1
+      match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => { let _ = plane.set_host_account_summary(t) }; None => panic("config.json reads") }
+    }
+  }
+  let cap = fn(n : Int) -> Unit { sched_must(station_sys::write_file_mode(owner.data + "/config.json", base_codec::json_stringify(cfg).replace("\"maxConcurrentSessions\":8", "\"maxConcurrentSessions\":" + n.to_string()).to_bytes(), 384), "config.json") }
+  let says = fn(n : Int) -> Bool { base_codec::json_stringify(own_described(plane, true, ws="w1")).contains("\"maxConcurrent\":" + n.to_string() + ",") }
+  ACCOUNT_SUMMARY_DUE.store(1)
+  ACCOUNT_SUMMARY_SOON.store(0)
+  for i in 0..<4 { sched_must(box.try_send(i), "a request waits") }
+  round(0L)
+  sched_must(counted == 1 && says(8), "the first round says it, whatever waits")
+  // Changes one after another while requests wait: none counted until the rest is over, then all at once.
+  for n in 1..<5 { cap(n); account_summary_soon(); round(n.to_int64() * 200L) }
+  sched_must(counted == 1 && says(8), "held while it rests")
+  round(1000L)
+  sched_must(counted == 2 && says(4), "counted once for them all, as they stand now")
+  // The last change of a burst is never left unsaid: the round after the last request says it.
+  cap(5); account_summary_soon(); round(1100L)
+  sched_must(counted == 2, "held again")
+  while box.waiting() { let _ = box.receive() }
+  round(1101L)
+  sched_must(counted == 3 && says(5), "none waits: said, with no timer")
+  round(1102L)
+  sched_must(counted == 3, "nothing raised, nothing counted")
+  // With none waiting each change is said in its own round.
+  cap(6); account_summary_soon(); round(1103L)
+  cap(7); account_summary_soon(); round(1104L)
+  sched_must(counted == 5 && says(7), "at once when quiet")
+  // New chats one after another, requests waiting: each turn is counted in its own round, so the next chat's placement
+  // reads the one before.
+  sched_must(box.try_send(0), "a request waits")
+  for n in 1..<4 { account_summary_soon(); account_summary_due(); round(1104L + n.to_int64()); sched_must(counted == 5 + n, "a turn's change is never held") }
+  round(1110L)
+  sched_must(counted == 8, "and takes what was held with it")
+  box.release(w)
+  db.close()
+}

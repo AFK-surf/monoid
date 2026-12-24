@@ -917,6 +917,8 @@ fn deliver_pending_with(
   on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64]) -> Bool] = None,
   // (what a person said in a held chat, when: stopped_notice.pion)
   on_stopped~ : Option[(String, Int64) -> Unit] = None,
+  // (a message of a chat given to the turn under way: its thread and ts, working_status.pion)
+  on_steered~ : Option[(String, Int64, String) -> Unit] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   let blocked : Map[String, Bool] = Map::new()
@@ -1060,6 +1062,7 @@ fn deliver_pending_with(
           if batch.deliveries.length() > 0 { r.queue.said = true }
           mark_tags_told(owner, key, tags)
           r.mark_unread_deliveries(batch.deliveries)
+          match (on_steered, batch.live_thread) { (Some(f), Num(d, _)) => f(key, d.to_int64(), batch.trigger_ts); _ => () }
         }
       }
       None => {
@@ -1234,11 +1237,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         }
         Ok(_) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          let trig_ts = optional(batch.trigger_ts)
           owner.active[key].pending = Some(pending)
           owner.active[key].thread_id = tid_live
           owner.active[key].trigger_ts = batch.trigger_ts
-          group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts, data=owner.data, remote_live=owner.remote_live)
+          working_begin(db, owner, key, turn, tid_live, batch.trigger_ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
         }
       }
       Ok(true)
@@ -1261,5 +1263,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
+    on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
+      working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
+    }),
   )
 }

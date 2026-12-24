@@ -83,7 +83,7 @@ pub fn speed_label(speed : Double) -> String {
 ///|
 /// A player for a page (`key` keeps its widgets apart from another's), its waits said once they have waited later_ms;
 /// its controls never fade by themselves for the hand resting or leaving the window: a tap or click alone shows or hides
-/// them (zuozijian, 2026-11-25: the idle auto-fade and the hide on leaving taken out again).
+/// them (2026-11-25: the idle auto-fade and the hide on leaving taken out again).
 pub fn new_media(key : String) -> player::Media {
   player::Media::new(key=key, speeds=player_speeds, wait_ms=later_ms)
 }
@@ -570,7 +570,7 @@ fn where_runs(p : player::Media, fr : Frames, s : player::MediaStatus, playing :
 ///|
 /// How far in from the stage's top and foot a film's picture is fitted (`top`, `foot`): standalone fullscreen video
 /// (`!embedded`) uses the full stage `(0.0, 0.0)` with top and bottom controls overlaid as floating chrome, superseding
-/// the earlier permanent desktop top/bottom margins (zuozijian, 2026-11-25). `embedded`: in a stage of a page's own
+/// the earlier permanent desktop top/bottom margins (2026-11-25). `embedded`: in a stage of a page's own
 /// (a tab beside a chat), no bar over it and nothing of the window's bars: the room over its controls, a phone's
 /// (phone_embedded_foot) or a desktop's, which stand as far up from the stage's foot as a panel's corner is round.
 pub fn player_room(width : Double, embedded? : Bool) -> (Double, Double) {

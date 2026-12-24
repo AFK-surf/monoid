@@ -59,7 +59,7 @@ fn pcs_old_every_one(db : sql_db::Db, id : String) -> String {
       if allowed.length() > 0 && !allowed.contains(level) { None } else { Some(level) }
     }
   }
-  let snap = ProfileStatusSnapshot::{ rows: Map::new() }
+  let snap = ProfileStatusSnapshot::of_rows(Map::new())
   match (check, quota) { (Some(c), Some(q)) => snap.rows.set(id, ProfileStatusRow::{ check_text: c, quota_text: q, parsed: None }); _ => () }
   [
     pcs_opt_json(st.0), pcs_opt_json(st.1), health, pcs_opt_str(account), base_codec::json_stringify(stored),
