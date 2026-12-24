@@ -696,13 +696,12 @@ fn VaultActor::recheck_locked(
   evicted.length()
 }
 
-// Whether chat `session` is archived or gone (secrets.ts `#ended`): only a store with no `sessions` table means
-// not ended; any other read error fails closed so ordinary held grants are dropped.
+// Whether chat `session` is archived, moved away, or gone (secrets.ts `#ended`): only a store with no `sessions` table
+// means not ended; any other read error fails closed so ordinary held grants are dropped.
 fn held_session_ended(db : sql_db::Db, session : String) -> Bool {
   if session == "" { return false }
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
-    Ok(Some(r)) => match r.get("archived_at") { Some(Num(_, _)) => true; _ => false }
-    Ok(None) => true
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
     Err(e) => !e.message.contains("no such table: sessions")
   }
 }

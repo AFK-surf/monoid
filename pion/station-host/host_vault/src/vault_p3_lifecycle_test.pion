@@ -245,3 +245,45 @@ test "p3(vault-uses-index): ready page reads while foreground writer holds lock 
   db1.close()
   p3_wal_cleanup(dir, path)
 }
+
+test "vault treats handed-over chats as ended across authenticate, pending, held, and restart restore, while keeping live and returned chats active" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path) = p3_wal_dir("vault-handed-live")
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  p3_ok_sql(station_store::init_schema(db, wait_ms=1), "init schema")
+  debug_assert(ensure_vault_use_index_schema(db).is_ok(), "vault schema")
+  p3_ok_sql(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s1','claude','p1','/w','tok-1',1,1,'w1')", []), "seed s1")
+  let caller = Caller::{ token: "tok-1", workspace: "w1" }
+
+  // Live (including failed move where no handed_over / handed: was committed): stays live.
+  debug_assert(authenticate(db, caller, "w1") is Ok("s1"), "live chat authenticates")
+  debug_assert(!pending_session_ended(db, true, "s1"), "live chat pending not ended")
+  debug_assert(!held_session_ended(db, "s1"), "live chat held not ended")
+
+  // Committed move (handed_over row written, then ws=handed:w1): treated as ended immediately & after restart.
+  p3_ok_sql(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('s1','st-b','w1',10)", []), "commit handed_over")
+  debug_assert(authenticate(db, caller, "w1") is Err(Refused(401, _)), "handed_over chat rejected by authenticate")
+  debug_assert(pending_session_ended(db, true, "s1"), "handed_over chat pending ended")
+  debug_assert(held_session_ended(db, "s1"), "handed_over chat held ended")
+
+  p3_ok_sql(db.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','i1','alice@x.test',0,?1)", [text("{\"id\":\"i1\",\"owner\":\"alice@x.test\",\"kind\":\"token\",\"name\":\"API\",\"fields\":{\"value\":\"sk_move\"},\"listing\":{\"name\":\"API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[]}}")]), "seed plain item")
+  lc_seed_plain_grant(db, "w1", "g1", "s1", "alice@x.test", "i1", "chat", 9999999999L, 9999999999L, 0L)
+  p3_ok_sql(db.run("UPDATE sessions SET ws='handed:w1' WHERE key='s1'", []), "mark handed ws")
+  db.close()
+
+  // Simulated restart: restore_plain evicts plain grant belonging to moved chat.
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  p3_ok_sql(restore_plain(w, db2, host_runtime::CancelToken::new()), "restore_plain on restart")
+  let left = match db2.first("SELECT 1 FROM vault_grants WHERE ws='w1' AND id='g1'", []) { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(left.is_none(), "restart restore_plain evicts plain grant of moved chat")
+  debug_assert(held_session_ended(db2, "s1"), "after restart moved chat remains ended")
+
+  // Chat returns later: handed_over removed and ws restored -> live again.
+  p3_ok_sql(db2.run("DELETE FROM handed_over WHERE session='s1'", []), "clear handed_over")
+  p3_ok_sql(db2.run("UPDATE sessions SET ws='w1' WHERE key='s1'", []), "restore live ws")
+  debug_assert(authenticate(db2, caller, "w1") is Ok("s1"), "returned chat authenticates again")
+  debug_assert(!pending_session_ended(db2, true, "s1"), "returned chat pending live again")
+  debug_assert(!held_session_ended(db2, "s1"), "returned chat held live again")
+  db2.close()
+  p3_wal_cleanup(dir, path)
+}
