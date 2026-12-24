@@ -103,6 +103,8 @@ interface ActiveBinding {
   ws: string;
   garden: CloudGarden;
   targetKey: string;
+  /** Where the workspace's chats have their pages (`<origin>/o/<ws>/<station>/`), "" where they have none. */
+  pageBase: string;
   pausedUntil: number;
   pausedFailures: number;
   authPausedToken: string | null;
@@ -222,7 +224,7 @@ export class GardenChatSync {
   }
 
   /** Synchronously updates active `(workspace -> CloudGarden)` bindings and aborts removed/replaced targets. */
-  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>): void {
+  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>, pageBase: (ws: string) => string = () => ""): void {
     if (this.#stopped) return;
     this.#homeWs = homeWs;
     const next = new Map<string, ActiveBinding>();
@@ -231,12 +233,20 @@ export class GardenChatSync {
     for (const [ws, g] of bindings) {
       if (isSkippedWorkspace(ws)) continue;
       const targetKey = targetKeyOf(ws, g.origin, g.tenant_slug, g.handle);
+      const base = pageBase(ws);
       const prev = this.#bindings.get(ws);
       if (prev !== undefined && prev.targetKey === targetKey) {
         const tokenChanged = prev.garden.token !== g.token;
         // Another bucket: what the last one took or refused says nothing of it.
         if (prev.garden.bucket?.id !== g.bucket?.id || prev.garden.bucket?.prefix !== g.bucket?.prefix) prev.files.clear();
         prev.garden = g;
+        // Every chat is read again: each names its page.
+        if (prev.pageBase !== base) {
+          prev.pageBase = base;
+          prev.needsTargetUpsert = true;
+          prev.resetBackfillOnUpsert = true;
+          resumedOrAdded = true;
+        }
         // Token rotation clears 401/403 pause immediately without resetting backfill_done.
         if (tokenChanged && prev.authPausedToken !== null) {
           prev.authPausedToken = null;
@@ -251,6 +261,7 @@ export class GardenChatSync {
           ws,
           garden: g,
           targetKey,
+          pageBase: base,
           pausedUntil: 0,
           pausedFailures: 0,
           authPausedToken: null,
@@ -1467,7 +1478,7 @@ export class GardenChatSync {
 
       const parent = this.#store.parentOf(this.#homeWs, b.targetKey, thread);
       const watches = this.#store.activeWatchesFor(thread.id);
-      const { line: metaLine, hash: metaHash } = monoidMetaWireAndHash(thread, parent, watches, this.#maxRecordBytes);
+      const { line: metaLine, hash: metaHash } = monoidMetaWireAndHash(thread, parent, watches, this.#maxRecordBytes, b.pageBase);
       const metaChanged = metaHash !== cursor.meta_hash;
 
       const links = this.#store.linksFor(thread.id);

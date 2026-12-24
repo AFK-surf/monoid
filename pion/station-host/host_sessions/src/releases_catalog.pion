@@ -792,7 +792,7 @@ fn run_catalog_and_feed_watcher(
     let init_state = parse_cloud_state_opt(init_cloud)
     let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
     match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
-      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(garden_chat, init_state)
+      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(data, garden_chat, init_state)
       ReconcileHomeOutcome::Busy => {
         pending_home_change = true
         home_retry_at = clock_monotonic_us() / 1000L + 100L
@@ -904,7 +904,7 @@ fn run_catalog_and_feed_watcher(
           pending_back = next_back
           pending_left = next_left
           last_membership = now_membership
-          publish_garden_chat_from_state(garden_chat, snap_state)
+          publish_garden_chat_from_state(data, garden_chat, snap_state)
           let _ = on_change.send(true)
         }
         ReconcileHomeOutcome::Busy => {
