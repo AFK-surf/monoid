@@ -21,7 +21,8 @@ fn close_orphan_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Resul
       "UPDATE turns SET (started_at,ended_at,outcome,detail,declared,wait_seconds,wait_for,need,about_thread,about_n,about_ts,wait_watch)=" +
       "(SELECT p.ended_at,p.ended_at,p.outcome,p.detail,p.declared,p.wait_seconds,p.wait_for,p.need,p.about_thread,p.about_n,p.about_ts,p.wait_watch" +
       " FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at ORDER BY p.ended_at DESC,p.rowid DESC LIMIT 1)" +
-      " WHERE ended_at IS NULL AND session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1)",
+      " WHERE ended_at IS NULL AND session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1)" +
+      " AND EXISTS (SELECT 1 FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at)",
       [k], key)?
     closed += t.run_outflow_session("UPDATE turns SET ended_at=started_at,outcome='aborted',detail='other: cut off' WHERE session_key=?1 AND ended_at IS NULL", [k], key)?
     Ok(())
