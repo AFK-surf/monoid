@@ -608,6 +608,20 @@ fn fix_shown_models() -> Array[codec::Json] {
 }
 
 ///|
+/// What is picked in the panel is what runs now, as saving it or going to its station has it.
+fn fix_pick_kept() -> Unit {
+  let n = new_fix
+  n.model = n.d_model
+  n.runtime = n.d_runtime
+  n.effort = n.d_effort
+  n.speed = n.d_speed
+  n.context = n.d_context
+  n.tui = n.d_tui
+  n.profile = n.d_profile
+  n.profiles = n.d_profiles.copy()
+}
+
+///|
 /// Maple as a model of its names it (ModelStation); `o`, a model of its.
 fn fix_maple() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop"))]))
@@ -1443,14 +1457,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         let changed = fix_pick_unsaved(p)
         if changed {
           if settings::text(p, "of").starts_with("connect-new:preset") { preset_model_cleared.v = false }
-          n.model = n.d_model
-          n.runtime = n.d_runtime
-          n.effort = n.d_effort
-          n.speed = n.d_speed
-          n.context = n.d_context
-          n.tui = n.d_tui
-          n.profile = n.d_profile
-          n.profiles = n.d_profiles.copy()
+          fix_pick_kept()
         }
         f.changed()
         let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })])
@@ -1471,8 +1478,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
     // (a model of another station gone to: the chat runs it there now)
     "pick.borrow" if n.route != "" => {
       let said = if n.route == "move" { "已迁移到 Maple" } else { "新对话将在 Maple 上运行" }
-      n.model = n.d_model
-      n.runtime = n.d_runtime
+      fix_pick_kept()
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("borrowed", codec::Json::False), ("route", codec::Json::String(n.route)), ("said", codec::Json::String(said))]))))
     }
