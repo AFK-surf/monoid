@@ -36,12 +36,16 @@ export type NormalizedS3Target = {
   includeTranscripts: boolean;
 };
 
+/// An entry of `backup.s3` this build does not read: another kind of target (a newer build's, or the Pion station's
+/// `broker`), or one malformed. Never used and never shown, but written back as it is: it holds the only copy of its keys.
+export type KeptTarget = { readonly kept: unique symbol };
+
 export type BackupConfig = {
   includeAttachments?: boolean;
   includeTranscripts?: boolean;
   stations?: "auto" | string[];
   acceptOthers?: boolean;
-  s3?: S3TargetConfig[];
+  s3?: (S3TargetConfig | KeptTarget)[];
   /// The most every backup upload together may take of the uplink, in megabits a second (0: no limit).
   uploadMbps?: number;
   /// Days a conversation stays archived before its chat, transcripts and uploads leave the disk, once a
@@ -56,6 +60,8 @@ export type NormalizedBackupConfig = {
   stations: string[];
   acceptOthers: boolean;
   s3: NormalizedS3Target[];
+  /// The entries of `backup.s3` this build does not read (`KeptTarget`).
+  unread?: KeptTarget[];
   /// `readBackupConfig` always sets it (DEFAULT_UPLOAD_MBPS unless configured).
   uploadMbps?: number;
   /// `readBackupConfig` always sets it (DEFAULT_EVICT_ARCHIVED_AFTER_DAYS unless configured).
@@ -165,8 +171,13 @@ export function keyFingerprint(encryptionKey: string): string {
   return createHash("sha256").update(Buffer.from(encryptionKey, "hex")).digest("hex").slice(0, 8);
 }
 
+/// A target of another kind than S3 (a Cloud Broker's, which the Pion station uses): this build leaves it alone.
+export const isOtherKind = (raw: Record<string, unknown>): boolean =>
+  raw.kind !== undefined && raw.kind !== null && !(typeof raw.kind === "string" && ["", "s3"].includes(raw.kind.trim()));
+
 export function normalizeS3Target(raw: unknown, index: number): NormalizedS3Target {
   if (!isObject(raw)) throw new Error(`backup.s3[${index}] must be an object`);
+  if (isOtherKind(raw)) throw new Error(`backup.s3[${index}].kind must be "s3"`);
   const id = raw.id;
   if (typeof id !== "string" || !S3_ID.test(id)) throw new Error(`backup.s3[${index}].id must match /^[a-z0-9_-]{1,32}$/`);
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
@@ -221,6 +232,7 @@ export function checkBackupConfig(raw: unknown): void {
     if (!Array.isArray(raw.s3)) throw new Error("backup.s3 must be an array");
     const seen = new Set<string>();
     for (let i = 0; i < raw.s3.length; i++) {
+      if (isObject(raw.s3[i]) && isOtherKind(raw.s3[i])) continue;
       const t = normalizeS3Target(raw.s3[i], i);
       if (seen.has(t.id)) throw new Error(`backup.s3: duplicate target id ${t.id}`);
       seen.add(t.id);
@@ -231,13 +243,14 @@ export function checkBackupConfig(raw: unknown): void {
 /// Reads and normalizes `backup` from a raw config object (tolerating absent or partial fields safely).
 export function readBackupConfig(rawConfig: unknown): NormalizedBackupConfig {
   const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : null;
-  if (b === null) return { includeAttachments: true, includeTranscripts: false, mode: "auto", stations: [], acceptOthers: true, s3: [], uploadMbps: DEFAULT_UPLOAD_MBPS, evictArchivedAfterDays: DEFAULT_EVICT_ARCHIVED_AFTER_DAYS };
+  if (b === null) return { includeAttachments: true, includeTranscripts: false, mode: "auto", stations: [], acceptOthers: true, s3: [], unread: [], uploadMbps: DEFAULT_UPLOAD_MBPS, evictArchivedAfterDays: DEFAULT_EVICT_ARCHIVED_AFTER_DAYS };
   const isManual = Array.isArray(b.stations);
   const stations = isManual
     ? [...new Set((b.stations as unknown[]).filter((s): s is string => typeof s === "string" && STATION.test(s)))]
     : [];
   const acceptOthers = b.acceptOthers !== false;
   const s3: NormalizedS3Target[] = [];
+  const unread: KeptTarget[] = [];
   if (Array.isArray(b.s3)) {
     const seen = new Set<string>();
     for (let i = 0; i < b.s3.length; i++) {
@@ -248,13 +261,14 @@ export function readBackupConfig(rawConfig: unknown): NormalizedBackupConfig {
           s3.push(t);
         }
       } catch {
-        // ignore malformed persisted entry rather than crashing reads
+        // Neither read nor lost: a save writes it back.
+        unread.push(b.s3[i] as KeptTarget);
       }
     }
   }
   const uploadMbps = isMbps(b.uploadMbps) ? b.uploadMbps : DEFAULT_UPLOAD_MBPS;
   const evictArchivedAfterDays = isEvictDays(b.evictArchivedAfterDays) ? b.evictArchivedAfterDays : DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
-  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, uploadMbps, evictArchivedAfterDays };
+  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, unread, uploadMbps, evictArchivedAfterDays };
 }
 
 function checkContent(raw: Record<string, unknown>): void {
@@ -274,6 +288,7 @@ export function applyBackupUpdate(
   checkContent(input);
   const cur = readBackupConfig(existingRawConfig);
   const existingS3 = new Map(cur.s3.map((t) => [t.id, t]));
+  const taken = new Set((cur.unread ?? []).map((t) => (isObject(t) ? (t as Record<string, unknown>).id : undefined)));
 
   let mode: "auto" | "manual" = cur.mode;
   let stations: string[] = cur.stations;
@@ -309,10 +324,10 @@ export function applyBackupUpdate(
   }
 
   const generatedKeys: Record<string, string> = {};
-  let s3: S3TargetConfig[] = cur.s3;
+  let s3: NormalizedS3Target[] = cur.s3;
   if (input.s3 !== undefined) {
     if (!Array.isArray(input.s3)) throw new Error("s3 must be an array");
-    const nextS3: S3TargetConfig[] = [];
+    const nextS3: NormalizedS3Target[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < input.s3.length; i++) {
       const item = input.s3[i];
@@ -321,11 +336,11 @@ export function applyBackupUpdate(
       if (id === "") {
         do {
           id = randomBytes(4).toString("hex");
-        } while (seen.has(id) || existingS3.has(id));
+        } while (seen.has(id) || existingS3.has(id) || taken.has(id));
       } else if (!S3_ID.test(id)) {
         throw new Error(`s3[${i}].id must match /^[a-z0-9_-]{1,32}$/`);
       }
-      if (seen.has(id)) throw new Error(`duplicate s3 target id: ${id}`);
+      if (seen.has(id) || taken.has(id)) throw new Error(`duplicate s3 target id: ${id}`);
       seen.add(id);
 
       const prev = existingS3.get(id);
@@ -369,7 +384,10 @@ export function applyBackupUpdate(
     ...((input.includeTranscripts ?? cur.includeTranscripts) === true ? { includeTranscripts: true } : {}),
     stations: mode === "manual" ? stations : "auto",
     acceptOthers,
-    s3: s3.map(({ includeAttachments, ...target }) => includeAttachments === false ? { ...target, includeAttachments } : target),
+    s3: [
+      ...s3.map(({ includeAttachments, ...target }) => includeAttachments === false ? { ...target, includeAttachments } : target),
+      ...(cur.unread ?? []),
+    ],
     ...(uploadMbps !== DEFAULT_UPLOAD_MBPS ? { uploadMbps } : {}),
     ...(evictArchivedAfterDays !== DEFAULT_EVICT_ARCHIVED_AFTER_DAYS ? { evictArchivedAfterDays } : {}),
   };
@@ -428,10 +446,10 @@ export function buildBackupView(
 
 /// The targets of `before` that `after` removes or points elsewhere (another endpoint, bucket, prefix or key): what a
 /// conversation let go to them could no longer be read back from.
-export function targetsMoved(before: NormalizedBackupConfig, after: BackupConfig): string[] {
-  const now = new Map((after.s3 ?? []).map((t) => [t.id, t]));
+export function targetsMoved(before: NormalizedBackupConfig, after: Pick<NormalizedBackupConfig, "s3">): string[] {
+  const now = new Map(after.s3.map((t) => [t.id, t]));
   return before.s3.filter((t) => {
     const n = now.get(t.id);
-    return n === undefined || validateEndpoint(n.endpoint) !== t.endpoint || n.bucket !== t.bucket || normalizePrefix(n.prefix) !== t.prefix || n.encryptionKey !== t.encryptionKey;
+    return n === undefined || n.endpoint !== t.endpoint || n.bucket !== t.bucket || n.prefix !== t.prefix || n.encryptionKey !== t.encryptionKey;
   }).map((t) => t.id);
 }

@@ -61,6 +61,9 @@ pub struct NormalizedBackupConfig {
   pub stations : Array[String]
   pub accept_others : Bool
   pub s3 : Array[NormalizedS3Target]
+  /// The entries of `backup.s3` this build does not read (another kind of target, a malformed one): never used and
+  /// never shown, but written back as they are, as they hold the only copy of their keys (`KeptTarget`).
+  pub unread : Array[base_codec::Json]
   pub upload_mbps : Double
   pub evict_archived_after_days : Int
 }
@@ -438,6 +441,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
       stations: [],
       accept_others: true,
       s3: [],
+      unread: [],
       upload_mbps: default_upload_mbps,
       evict_archived_after_days: default_evict_archived_after_days,
     }
@@ -469,6 +473,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
   }
   let accept_others = station_common::json_bool_field(b, "acceptOthers").unwrap_or(true)
   let s3 : Array[NormalizedS3Target] = []
+  let unread : Array[base_codec::Json] = []
   match base_codec::json_get(b, "s3") {
     Some(base_codec::Json::Arr(xs)) => {
       let seen : Map[String, Bool] = Map::new()
@@ -482,7 +487,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
               s3.push(t)
             }
           }
-          Err(_) => ()
+          Err(_) => unread.push(xs[i])
         }
       }
     }
@@ -503,6 +508,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
     stations: stations,
     accept_others: accept_others,
     s3: s3,
+    unread: unread,
     upload_mbps: upload_mbps,
     evict_archived_after_days: evict_archived_after_days,
   }
@@ -529,6 +535,10 @@ pub fn apply_backup_update(
   let existing_s3 : Map[String, NormalizedS3Target] = Map::new()
   for i in 0..<cur.s3.length() {
     existing_s3.set(cur.s3[i].id, cur.s3[i])
+  }
+  let taken : Map[String, Bool] = Map::new()
+  for t in cur.unread {
+    if let Some(id) = station_common::json_str_field(t, "id") { taken.set(id, true) }
   }
   let mut mode = cur.mode
   let mut stations = cur.stations
@@ -638,7 +648,7 @@ pub fn apply_backup_update(
               Some(_) => true
               None => false
             }
-            if !clash_seen && !clash_ex {
+            if !clash_seen && !clash_ex && !taken.contains(picked) {
               break
             }
             picked = gen_hex_bytes(4)
@@ -647,6 +657,9 @@ pub fn apply_backup_update(
           id = picked
         } else if !is_s3_id(id) {
           return Err("s3[" + i.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/")
+        }
+        if taken.contains(id) {
+          return Err("duplicate s3 target id: " + id)
         }
         match seen.get(id) {
           Some(_) => return Err("duplicate s3 target id: " + id)
@@ -771,6 +784,7 @@ pub fn apply_backup_update(
         stations: if mode == "manual" { stations } else { [] },
         accept_others: accept_others,
         s3: s3_out,
+        unread: cur.unread,
         upload_mbps: upload_mbps,
         evict_archived_after_days: evict_archived_after_days,
       },

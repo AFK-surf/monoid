@@ -146,6 +146,7 @@ test "backup_config: view redacts brokerToken and encryptionKey and omits broker
     stations: [],
     accept_others: true,
     s3: [brk, s3t],
+    unread: [],
     upload_mbps: 8.0,
     evict_archived_after_days: 7,
   }
@@ -432,7 +433,7 @@ test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed,
 
   let cfg_a = NormalizedBackupConfig::{
     include_attachments: true, include_transcripts: false,
-    mode: "auto", stations: [], accept_others: true, s3: [brk], upload_mbps: 8.0, evict_archived_after_days: 7,
+    mode: "auto", stations: [], accept_others: true, s3: [brk], unread: [], upload_mbps: 8.0, evict_archived_after_days: 7,
   }
   let cfg_b = NormalizedBackupConfig::{ ..cfg_a, s3: [brk_other_domain] }
   let cfg_s3 = NormalizedBackupConfig::{ ..cfg_a, s3: [NormalizedS3Target::{ ..s3t, id: brk.id }] }
@@ -446,4 +447,32 @@ test "station content policy defaults and overrides" {
   debug_assert(def.include_attachments && !def.include_transcripts, "defaults")
   let cfg = read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([("includeAttachments",base_codec::json_bool(false)),("includeTranscripts",base_codec::json_bool(true))]))]))
   debug_assert(!cfg.include_attachments && cfg.include_transcripts, "overrides")
+}
+
+test "backup_config: a target of a kind this build does not read keeps its keys through every save" {
+  let later = base_codec::json_obj([
+    ("id", base_codec::json_str("later1")),
+    ("name", base_codec::json_str("Later")),
+    ("kind", base_codec::json_str("later-kind")),
+    ("bucket", base_codec::json_str("")),
+    ("laterToken", base_codec::json_str("synthetic-token")),
+    ("encryptionKey", base_codec::json_str(bb_key)),
+  ])
+  let raw = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([later, bb_broker_json()]))]))])
+  let read = read_backup_config(raw)
+  assert(read.s3.length() == 1 && read.s3[0].id == "brk1")
+  let want = base_codec::json_stringify(later)
+  for patch in [
+    base_codec::json_obj([("acceptOthers", base_codec::json_bool(false))]),
+    base_codec::json_obj([("s3", base_codec::json_arr([]))]),
+  ] {
+    let next = bb_ok(apply_backup_update(raw, patch, bb_gen_hex)).backup
+    assert(next.unread.length() == 1 && base_codec::json_stringify(next.unread[0]) == want)
+  }
+  // Its id is not given to another target, which would leave two of one id.
+  let taken = base_codec::json_obj([("id", base_codec::json_str("later1")), ("name", base_codec::json_str("Other"))])
+  match apply_backup_update(raw, base_codec::json_obj([("s3", base_codec::json_arr([taken]))]), bb_gen_hex) {
+    Err(e) => assert(e == "duplicate s3 target id: later1")
+    Ok(_) => panic("an id in use was given again")
+  }
 }

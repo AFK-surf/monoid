@@ -36,6 +36,7 @@ pub fn backup_raw(b : station_replica::NormalizedBackupConfig) -> base_codec::Js
   for s in b.stations { stations.push(base_codec::json_str(s)) }
   let s3 : Array[base_codec::Json] = []
   for t in b.s3 { s3.push(s3_target_raw(t)) }
+  for t in b.unread { s3.push(t) }
   let fields : Array[(String,base_codec::Json)] = [
     ("stations",if b.mode == "manual" { base_codec::json_arr(stations) } else { base_codec::json_str("auto") }),
     ("acceptOthers",base_codec::json_bool(b.accept_others)),

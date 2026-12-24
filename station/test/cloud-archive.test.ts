@@ -768,8 +768,8 @@ test("a target holding the only archive of a conversation let go cannot be remov
   at(archivedAt + 16 * DAY_MS);
   await cloud.upkeep(archivedAt + 16 * DAY_MS);
   const before = readBackupConfig(targetConfig());
-  assert.deepEqual(targetsMoved(before, targetConfig().backup), []);
-  assert.deepEqual(targetsMoved(before, targetConfig({ bucket: "elsewhere" }).backup), ["r2"]);
+  assert.deepEqual(targetsMoved(before, readBackupConfig(targetConfig())), []);
+  assert.deepEqual(targetsMoved(before, readBackupConfig(targetConfig({ bucket: "elsewhere" }))), ["r2"]);
   assert.deepEqual(targetsMoved(before, { s3: [] }), ["r2"]);
   assert.equal(r.store.cloudStranded(["r2"]), 1);
   assert.equal(r.store.cloudStranded([]), 0);

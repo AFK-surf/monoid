@@ -29,9 +29,11 @@ import {
   type NormalizedBackupConfig,
   type NormalizedS3Target,
   applyBackupUpdate,
+  buildBackupView,
   checkBackupConfig,
   keyFingerprint,
   readBackupConfig,
+  targetsMoved,
 } from "../src/replica/backup-config.ts";
 import { parseEncryptionKey, sfb1Open, sfb1OpenStream, sfb1Seal, sfb1SealStream } from "../src/replica/crypto.ts";
 import { S3Fence } from "../src/replica/s3-fence.ts";
@@ -992,6 +994,39 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.match(refusedBody.error, /^2 archived conversation\(s\) are kept only in the cloud archive/);
   assert.deepEqual(refusedBody.errorCode, { key: "station.refused.copies.archiveHeld", args: { n: 2 } });
   assert.equal(readBackupConfig(config.raw()).s3.length, 1, "refused: the target stays");
+});
+
+test("Backup settings: a target this build does not read keeps its keys through every save, and is neither used, shown nor refused", () => {
+  const broker = { id: "brk1", name: "Cloud Broker", kind: "broker", endpoint: "https://broker.example.test", brokerDomain: "org-alpha.prod", brokerToken: "synthetic-token", bucket: "", accessKeyId: "", secretAccessKey: "", encryptionKey: TEST_KEY, prefix: "p" };
+  const s3 = { id: "r2", name: "R2", endpoint: "https://s3.example.test", bucket: "kept", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY };
+  // (one half written by hand: a save must not take its key either)
+  const partial = { id: "half", name: "Half", encryptionKey: TEST_KEY };
+  const raw = { backup: { s3: [broker, s3, partial] } };
+
+  const read = readBackupConfig(raw);
+  assert.deepEqual(read.s3.map((t) => t.id), ["r2"]);
+  const shown = JSON.stringify(buildBackupView(read, [], () => ({ to: 0, at: null, error: null, reason: null })));
+  assert.ok(!shown.includes("brk1") && !shown.includes("synthetic-token"));
+
+  // A switch, the targets given back as shown, and the last target it reads taken out: each keeps both as they were.
+  for (const change of [{ acceptOthers: false }, { s3: [{ id: "r2", name: "Renamed", endpoint: s3.endpoint, bucket: s3.bucket }] }, { s3: [] }]) {
+    const saved = JSON.parse(JSON.stringify(applyBackupUpdate(raw, change).backup));
+    const ids = saved.s3.map((t: Json) => t.id);
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "brk1"), broker, JSON.stringify(change));
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "half"), partial, JSON.stringify(change));
+    assert.equal(ids.length, new Set(ids).size);
+    assert.deepEqual(targetsMoved(read, readBackupConfig({ backup: saved })), change.s3?.length === 0 ? ["r2"] : []);
+    // Saved again from there, still the same.
+    assert.deepEqual(JSON.parse(JSON.stringify(applyBackupUpdate({ backup: saved }, {}).backup)).s3, saved.s3);
+  }
+  // Its id is not given to another target, which would leave two of one id.
+  assert.throws(() => applyBackupUpdate(raw, { s3: [{ ...s3, id: "brk1" }] }), /duplicate s3 target id: brk1/);
+
+  checkBackupConfig({ s3: [broker, s3] });
+  assert.throws(() => checkBackupConfig({ s3: [partial] }), /endpoint is required/);
+  // Another kind is no error to the config's own check either (config.json is refused whole where it is).
+  checkConfig({ backup: { s3: [broker, s3] } }, "/data");
+  assert.throws(() => checkConfig({ backup: { s3: [partial] } }, "/data"), /endpoint is required/);
 });
 
 // ── 6. Persistent backup history & GET /copies/history route ──

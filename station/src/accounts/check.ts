@@ -82,6 +82,8 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       for (let i = 0; i < raw.backup.s3.length; i++) {
         const t = raw.backup.s3[i];
         if (!isObject(t)) throw new Error(`backup.s3[${i}] must be an object`);
+        // Another kind of target (the Pion station's Cloud Broker) is left as it is.
+        if (t.kind !== undefined && t.kind !== null && !(typeof t.kind === "string" && ["", "s3"].includes(t.kind.trim()))) continue;
         if (typeof t.id !== "string" || !/^[a-z0-9_-]{1,32}$/.test(t.id)) throw new Error(`backup.s3[${i}].id must match /^[a-z0-9_-]{1,32}$/`);
         if (seen.has(t.id)) throw new Error(`backup.s3: duplicate target id ${t.id}`);
         seen.add(t.id);

@@ -1083,6 +1083,7 @@ fn bpw_backup_cfg(targets : Array[station_replica::NormalizedS3Target], days : I
     stations: [],
     accept_others: true,
     s3: targets,
+    unread: [],
     upload_mbps: 0.0,
     evict_archived_after_days: days,
   }

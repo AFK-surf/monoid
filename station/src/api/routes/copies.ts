@@ -185,8 +185,8 @@ export const routes = ({
           }
           const updated = applyBackupUpdate(raw, changes);
           generatedKeys = updated.generatedKeys;
-          const gone = targetsMoved(before, updated.backup);
           const after = readBackupConfig({ backup: updated.backup });
+          const gone = targetsMoved(before, after);
           // (refused whole, nothing written; the targets given back as they are change nothing and pass)
           if (!editsS3(r.viewer) && (forceRemovePending || s3ConfigVersion(after.s3) !== s3ConfigVersion(before.s3))) throw new S3HomeOnly();
           if (gone.length || forceRemovePending) {
