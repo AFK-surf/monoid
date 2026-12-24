@@ -253,6 +253,7 @@ pub fn project_prefs(
   now_ms : Int64 = 0L,
   own_built_at : Int64 = 0L,
   traced : Bool = false,
+  reports_off : Option[Bool] = None,
   stored_override : Option[base_codec::Json] = None,
   experimental_override : Option[base_codec::Json] = None,
   classic_override : Option[store::ClassicSyncDoc] = None,
@@ -304,8 +305,9 @@ pub fn project_prefs(
     base_codec::json_bool(stale),
     base_codec::json_bool(traced),
     base_codec::json_int(font_storage_gen),
+    match reports_off { Some(off) => base_codec::json_bool(off), None => base_codec::json_null() },
   ]
-  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_experimental_prefs, effective_classic, classic_by_account, newcomer, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
+  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_experimental_prefs, effective_classic, classic_by_account, newcomer, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, reports_off, font_storage_gen) }))
 }
 
 fn project_prefs_of(
@@ -326,6 +328,7 @@ fn project_prefs_of(
   product : String,
   stale : Bool,
   traced : Bool,
+  reports_off : Option[Bool],
   font_storage_gen : Int,
 ) -> base_codec::Json {
   let prefs_m : Map[String, base_codec::Json] = Map::new()
@@ -337,6 +340,12 @@ fn project_prefs_of(
       }
     }
     _ => ()
+  }
+  // (said over what is kept: `sync`'s reports_consent.pion `shown_off`)
+  match reports_off {
+    Some(true) => prefs_m.set("reports", base_codec::json_str("off"))
+    Some(false) => prefs_m.remove("reports")
+    None => ()
   }
   let lang_val = match prefs_m.get("language") {
     Some(base_codec::Json::Str(s)) => store::from_locale_lang(s)

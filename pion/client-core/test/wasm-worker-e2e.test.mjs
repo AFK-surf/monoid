@@ -1,13 +1,13 @@
 // End-to-end Chromium verification of the real `web/src/core/worker.ts` running compiled
 // `pion/client-core` wasm32: startup, OPFS+IDB persistence, multi-tab BroadcastChannel relay,
-// Web Lock leader takeover on tab close, and zero loading of `client/core-ts`.
+// Web Lock leader takeover on tab close, reports held till the device's prefs are read, and zero loading of `client/core-ts`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { chromium } from "playwright-core";
 
 const dir = process.env.PION_CORE_WASM_DIR;
@@ -38,23 +38,151 @@ const files = new Map([
   ["/sqlite3.wasm", ["application/wasm", readFileSync(new URL("sqlite3.wasm", sqlite))]],
 ]);
 
+// The worker with its reads of `device/prefs` held (their IndexedDB transaction kept open till the page says so) and
+// its clock moved on by the page, so a batch's wait passes without waiting for it.
+files.set("/held-worker.js", [js, `{
+let held = true, ahead = 0;
+const now = performance.now.bind(performance), wall = Date.now, set = setTimeout, clear = clearTimeout;
+const timers = new Map();
+performance.now = () => now() + ahead;
+Date.now = () => wall() + ahead;
+globalThis.setTimeout = (run, ms = 0, ...args) => {
+  const fire = () => { clear(id); if (timers.delete(id)) run(...args); };
+  const id = set(fire, ms);
+  timers.set(id, { at: performance.now() + ms, fire });
+  return id;
+};
+globalThis.clearTimeout = id => { timers.delete(id); clear(id); };
+new BroadcastChannel("held-worker").onmessage = e => {
+  if (e.data === "release") { held = false; return; }
+  ahead += e.data;
+  for (const t of [...timers.values()].sort((a, b) => a.at - b.at)) if (t.at <= performance.now()) t.fire();
+};
+const get = IDBObjectStore.prototype.get;
+IDBObjectStore.prototype.get = function (key) {
+  const request = get.call(this, key);
+  if (key === "device/prefs" && held) {
+    const store = this;
+    const wait = () => { if (held) get.call(store, "held").onsuccess = wait; };
+    wait();
+  }
+  return request;
+};
+}
+${workerBundle}`]);
+
+/** What the cloud (this page's own origin) was sent of traces: the spans' names, as they came. */
+const sent = [];
+let heard = () => {};
+
 const server = createServer((req, res) => {
   const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  if (path === "/v1/telemetry/traces") {
+    const chunks = [];
+    req.on("data", c => chunks.push(c)).on("end", () => {
+      for (const r of JSON.parse(Buffer.concat(chunks).toString("utf8")).resourceSpans)
+        for (const s of r.scopeSpans) for (const span of s.spans) sent.push(span.name);
+      res.writeHead(200, { "content-type": "application/json" }).end("{}");
+      heard();
+    });
+    return;
+  }
   const entry = files.get(path);
   if (!entry) return res.writeHead(404).end();
   res.writeHead(200, { "content-type": entry[0], "cache-control": "no-store" }).end(entry[1]);
 });
 
-test("real web/src/core/worker.ts boots Pion wasm32, relays across tabs, and takes over on leader close", async t => {
+const listening = (async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => { server.close(); });
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: process.env.CHROMIUM || undefined,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  return `http://127.0.0.1:${server.address().port}`;
+})();
+after(() => { server.close(); server.closeAllConnections(); });
+const launch = () => chromium.launch({
+  headless: true,
+  executablePath: process.env.CHROMIUM || undefined,
+  args: ["--no-sandbox", "--disable-dev-shm-usage"],
+});
+
+for (const kept of ["off", "none"]) {
+  test(`the web's reports wait for the device's prefs, read late: ${kept}`, { timeout: 60_000 }, async t => {
+    const origin = await listening;
+    const browser = await launch();
+    t.after(() => browser.close());
+    sent.length = 0;
+    const until = name => new Promise(resolve => {
+      heard = () => { if (sent.includes(name)) resolve(); };
+      heard();
+    });
+    const page = await (await browser.newContext()).newPage();
+    await page.goto(origin);
+    // (what an earlier run left: an account signed in, and the device's prefs)
+    await page.evaluate(async prefs => {
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("stillfail-core", 2);
+        open.onupgradeneeded = () => { open.result.createObjectStore("values"); open.result.createObjectStore("records"); };
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const tx = db.transaction("values", "readwrite");
+      const put = (key, value) => tx.objectStore("values").put(new TextEncoder().encode(JSON.stringify(value)), key);
+      put("accounts", [{ sub: "u-lin", email: "lin@example.com", name: "Lin", picture: "", access: "acc", refresh: "ref", access_expires: 2000000000, session: "s-lin" }]);
+      if (prefs === "off") put("device/prefs", { device: { reports: "off" } });
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+      db.close();
+    }, kept);
+    await page.evaluate(url => {
+      const w = new Worker(url, { type: "module" });
+      const seen = [], waiters = new Set();
+      w.onmessage = e => { seen.push(e.data); for (const look of waiters) look(); };
+      const when = pred => new Promise(resolve => {
+        const look = () => { const m = seen.find(pred); if (m) { waiters.delete(look); resolve(m); } };
+        waiters.add(look);
+        look();
+      });
+      let id = 100;
+      globalThis.call = async (call, params) => {
+        const mine = ++id;
+        w.postMessage({ id: mine, call, params });
+        return when(m => m?.id === mine && ("ok" in m || "error" in m));
+      };
+      globalThis.shown = text => when(m => m?.id === 1 && JSON.stringify(m).includes(text));
+      const worker = new BroadcastChannel("held-worker");
+      globalThis.tell = what => worker.postMessage(what);
+      w.postMessage({ id: 1, subscribe: { topic: "prefs" } });
+    }, "/held-worker.js?pionCore=/core.wasm&pionRt=/pion_wasm_rt.mjs&pionDir=e2e-reports-" + kept);
+
+    await page.evaluate(() => shown('"traced":true'));
+    await page.evaluate(() => call("client.reports", { on: true }));
+    await page.evaluate(() => call("client.error", { source: "ui_fault", message: "while unread" }));
+    // (past the wait of a batch, and what it would have sent then heard here)
+    await page.evaluate(() => tell(5000));
+    await page.evaluate(() => call("client.reports", { on: true }));
+    await page.evaluate(() => fetch("/").then(r => r.text()));
+    assert.deepEqual(sent, [], "nothing sent while unread");
+
+    await page.evaluate(() => tell("release"));
+    if (kept === "off") {
+      await page.evaluate(() => shown('"path":["reports"],"set":"off"'));
+      // (said of the prefs shown before the late ones; then the person's switch, as the app presses it)
+      await page.evaluate(() => call("client.reports", { on: true }));
+      await page.evaluate(() => call("client.error", { source: "ui_fault", message: "after off" }));
+      const pressed = await page.evaluate(() => call("prefs.set", { reports: null }));
+      assert.ok("ok" in pressed, JSON.stringify(pressed));
+      await page.evaluate(() => call("client.reports", { on: true }));
+      await page.evaluate(() => call("client.wake", { away: 1 }));
+      await page.evaluate(() => tell(5000));
+      await until("client.wake");
+      assert.ok(!sent.includes("client.error") && !sent.includes("core.start"), "what was held is gone: " + sent);
+    } else {
+      await until("client.error");
+    }
   });
+}
+
+test("real web/src/core/worker.ts boots Pion wasm32, relays across tabs, and takes over on leader close", async t => {
+  const origin = await listening;
+  const browser = await launch();
   t.after(() => browser.close());
 
   for (const file of ["core.wasm", "core.opt.wasm"]) {

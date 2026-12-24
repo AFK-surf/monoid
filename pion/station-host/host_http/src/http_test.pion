@@ -194,3 +194,24 @@ test "an answer being sent keeps its client while it goes, and drops it once not
   debug_assert(answer_deadline(65000000L, 1024, 1024, 80000000L, idle) == 65000000L, "nothing went: as it stood, past")
   debug_assert(answer_deadline(20000000L, -1, 4096, 36000000L, 0L) == 20000000L, "a one-deadline door keeps its own")
 }
+
+test "a call moved to the background outlives its client; one whose client went first is not moved" {
+  let held = fn() -> (Pending, AtomicInt, host_runtime::CancelToken, Channel[Reply]) {
+    let ch : Channel[Reply] = Channel::new(2)
+    let gone = AtomicInt::new(0)
+    let cancel = host_runtime::CancelToken::new()
+    (Pending::{ ..Pending::waiting_with_gone(ch, gone), cancel: Some(cancel) }.followed(host_runtime::WakeBell::new()), gone, cancel, ch)
+  }
+  let (moved, gone, cancel, _) = held()
+  debug_assert(moved.move_on(Reply::{ status: 200, body: "later" }))
+  client_left(Some(gone), Some(cancel))
+  debug_assert(!host_runtime::cancelled(cancel) && !moved.is_gone(), "its work goes on")
+  debug_assert(moved.send(Reply::{ status: 200, body: "done" }) && moved.said_behind() == Some("done") && moved.said_behind() == Some("done"))
+  moved.let_go()
+  debug_assert(host_runtime::cancelled(cancel), "until nobody waits for it")
+  let (left, gone2, cancel2, ch2) = held()
+  client_left(Some(gone2), Some(cancel2))
+  debug_assert(host_runtime::cancelled(cancel2) && left.is_gone())
+  debug_assert(!left.move_on(Reply::{ status: 200, body: "later" }) && left.is_gone())
+  debug_assert(!(ch2.try_recv() is Ok(Some(_))), "it is told nothing")
+}

@@ -202,7 +202,7 @@ open_tests() {
   w=0
   while [ $w -lt 5 ]; do
     answered=1
-    for p in $hung; do [ -e "$STILLFAIL_TEST_HUNG/$p" ] || answered=0; done
+    for p in $hung; do [ -s "$STILLFAIL_TEST_HUNG/$p" ] || answered=0; done
     [ $answered = 0 ] || break
     sleep 0.1
     w=$((w + 1))
@@ -210,7 +210,7 @@ open_tests() {
   for p in $hung; do
     # (One that wrote nothing did not get to the signal: its thread held in a call, or the process ending. Its state
     # and the CPU it takes say which.)
-    [ -e "$STILLFAIL_TEST_HUNG/$p" ] || ps -o pid= -o stat= -o pcpu= -o etime= -p "$p" 2>/dev/null | sed 's/^/    did not answer (pid, state, CPU %, since): /'
+    [ -s "$STILLFAIL_TEST_HUNG/$p" ] || ps -o pid= -o stat= -o pcpu= -o etime= -p "$p" 2>/dev/null | sed 's/^/    did not answer (pid, state, CPU %, since): /'
     sed 's/^/    /' "$STILLFAIL_TEST_HUNG/$p" 2>/dev/null
     for c in $(below "$p"); do ps -o pid= -o etime= -o args= -p "$c" 2>/dev/null | cut -c1-200 | sed 's/^/      under it: /'; done
   done
@@ -1288,6 +1288,15 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   step --inline "station: Windows paths and environment reads" node scripts/station-windows-posix-guard.ts
   if [ $tests_ran = 0 ]; then
     step --inline "station Windows POSIX guard test" node --test test/station-windows-posix-guard.test.ts
+  fi
+fi
+
+# Host-only changes can skip check-linux. When both jobs run, leave the scan to its ts part.
+if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
+   touches '^pion/station-host/|^pion/station-main/packages/|^pion/station/packages/|^station/src/|^client/i18n/catalog/zh/station\.json$|^scripts/(pion-station-(gaps\.(ts|allow)|uncalled\.allow)|lex\.ts)$|^test/pion-station-gaps\.test\.ts$'; then
+  step --inline "station: what the Node station does and the Pion station does not" node scripts/pion-station-gaps.ts
+  if [ $tests_ran = 0 ]; then
+    step --inline "Pion station gaps test" node --test test/pion-station-gaps.test.ts
   fi
 fi
 

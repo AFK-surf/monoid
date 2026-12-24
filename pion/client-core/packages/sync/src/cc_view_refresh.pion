@@ -217,6 +217,8 @@ pub struct ChatListWork {
   /// The most rows a list was asked for, and the most chats in live folders beside them.
   mut window : Int
   mut filed : Int
+  /// How the filed chats of its personal Arc lists were read (`CHATS_PATHS`), as a place in it.
+  mut path : Int
   /// The parts timed (µs) and what the counters stood at as it began; none of a work no core began.
   from : Option[ChatListFrom]
 }
@@ -235,7 +237,7 @@ pub fn ChatListWork::new(now : () -> Int64) -> ChatListWork {
 }
 
 fn ChatListWork::begun(now : () -> Int64, why : String, from : Option[ChatListFrom]) -> ChatListWork {
-  ChatListWork::{ now, started: now(), why, compute: 0L, rows: 0L, rows_from: 0L, topics: 0, makes: 0, window: 0, filed: 0, from }
+  ChatListWork::{ now, started: now(), why, compute: 0L, rows: 0L, rows_from: 0L, topics: 0, makes: 0, window: 0, filed: 0, path: 0, from }
 }
 
 fn ChatListWork::rows_from_here(self : ChatListWork) -> Unit {
@@ -256,6 +258,17 @@ fn ChatListWork::asked(self : ChatListWork, window : Int) -> Unit {
 /// A list of the refresh has `filed` chats in live folders.
 fn ChatListWork::beside(self : ChatListWork, filed : Int) -> Unit {
   if filed > self.filed { self.filed = filed }
+}
+
+/// How a personal Arc list read its filed chats, as it is told, the later the more it says of a refresh of several:
+/// `other` no such list; `none` none filed; `narrow` those that can be shown and those their columns leave open alone;
+/// all of them whole for a `filter`, before the folders' `index` is made or their
+/// columns are known to say what the records do, or since a `stub` came to be shown.
+let CHATS_PATHS : Array[String] = ["other", "none", "narrow", "filter", "index", "stub"]
+
+/// A list of the refresh read its filed chats by `path`.
+fn ChatListWork::took(self : ChatListWork, path : String) -> Unit {
+  for i in 0..<CHATS_PATHS.length() { if CHATS_PATHS[i] == path && i > self.path { self.path = i } }
 }
 
 /// The work of making lists again for `why`, none where this device reports nothing: then no clock is read for it.
@@ -330,6 +343,7 @@ fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(St
     ],
     [
       ("chats.why", base_codec::json_str(w.why)),
+      ("chats.path", base_codec::json_str(CHATS_PATHS[w.path])),
       ("n.chats.sql", base_codec::json_int64(asked.calls - from.sql_calls)),
       ("n.chats.makes", base_codec::json_int(w.makes)),
       ("n.chats.made", grew(memo.rows_made, from.made)),

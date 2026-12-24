@@ -216,19 +216,19 @@ pub fn ClientCore::answer_chats_topic(
   }
   let marks = self.viewer_marks.with_station_slack_users(row_parts).with_member_index(self.live_members_index(ws_scope))
   let working : Array[String] = []
-  let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
   match work { Some(w) => w.rows_from_here(); None => () }
   let paging = self.chats_paging_of(ws_scope, filter, topic, mine_only)
   let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work }
   self.chat_list_laps(work)
-  let made = self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, unknown, paging, window~)
+  let made = self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, paging, window~)
   self.chat_list_lapped(work)
   match made {
     sql::SqlResult::Ok(j) => {
       self.chats_window_fold(topic, ws_scope, paging, for_sub)
+      let (list, unknown) = self.list_known(j)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
-      let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
+      let value = self.with_chats_station(list, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
       if for_sub && paging is Some(pg) {
         self.keep_shown_group(topic, ws_scope, host, pg, value)
       }

@@ -282,9 +282,13 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   char idj[40];
   snprintf(idj, sizeof idj, "{\"id\":%lld}", (long long)id);
   int redirect = rq->follow && rs->status >= 300 && rs->status < 400 && rs->status != 304;
+  kept->len = 0;
+  if (rq->only_2xx_body && !redirect && (rs->status < 200 || rs->status >= 300)) {
+    hn_tell("stream.close", idj);
+    return 1;
+  }
   int ok = 1;
   int64_t got = 0;
-  kept->len = 0;
   while (!redirect && ok) {
     hn_buf r = { 0 };
     hn_puts(&r, "{\"id\":");

@@ -1,0 +1,94 @@
+import "host_runtime"
+import "sql_db"
+
+// How a cloud archive's thread is told the station stops where it cannot look: the store. Every connection it opens
+// (`CloudArchive::open_store`) is stopped on its one word (`sql_db::Db::stop_on`), said as the stop is cancelled: the
+// statement running and any wait for a lock end, and a write under way is rolled back whole. What must follow a change
+// already made in the backup target (its receipts, what a deletion rewrote) is `held`: the word waits for it.
+struct CloudStoreStop {
+  // (`gc_stop_word_addr`: a `Ptr` would keep this from the thread that says it; never freed)
+  word : Int64
+  // how many hold the word back, and whether it is to be said
+  state : Mutex[(Int, Bool)]
+}
+
+fn CloudStoreStop::new() -> CloudStoreStop {
+  CloudStoreStop::{ word: gc_stop_word_addr(sql_db::stop_word()), state: Mutex::new((0, false)) }
+}
+
+// (any thread)
+fn CloudStoreStop::say(self : CloudStoreStop) -> Unit {
+  let (held, _) = self.state.lock()
+  self.state.set((held, true))
+  if held == 0 { sql_db::stop_word_say(gc_stop_word_at(self.word)) }
+  self.state.unlock()
+}
+
+// `f` with the word held back. None, `f` not begun: it was said already.
+fn CloudStoreStop::held[T](self : CloudStoreStop, f : () -> T) -> Option[T] {
+  let (held, said) = self.state.lock()
+  let go = !said || held > 0
+  if go { self.state.set((held + 1, said)) }
+  self.state.unlock()
+  if !go { return None }
+  let out = f()
+  let (now, asked) = self.state.lock()
+  self.state.set((now - 1, asked))
+  if asked && now == 1 { sql_db::stop_word_say(gc_stop_word_at(self.word)) }
+  self.state.unlock()
+  Some(out)
+}
+
+// `f`, a thread's whole work, its store's word said once `stop` is cancelled meanwhile.
+fn with_store_stop(w : World, stop : host_runtime::CancelToken, f : (CloudStoreStop) -> Unit) -> Unit {
+  let store = CloudStoreStop::new()
+  let ended = host_runtime::CancelToken::new()
+  scope(w, fn(s) -> Unit {
+    spawn(s, fn() -> Unit { if !host_runtime::wait_for_done(w, ended, stop) { store.say() } })
+    f(store)
+    host_runtime::cancel(ended)
+  })
+}
+
+// The store, stopped on this archive's word where it has one.
+fn CloudArchive::open_store(self : CloudArchive) -> Result[sql_db::Db, String] {
+  let db = match sql_db::Db::attach(self.cfg.data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  match self.store_stop {
+    Some(s) if !db.stop_on(gc_stop_word_at(s.word)) => {
+      db.close()
+      Err("the connection could not be given its stop word")
+    }
+    _ => Ok(db)
+  }
+}
+
+// `f`: a change published in the target and what the store keeps of it, the second never cut from the first by a stop.
+fn CloudArchive::settled[T](self : CloudArchive, f : () -> Result[T, String]) -> Result[T, String] {
+  match self.store_stop {
+    Some(s) => match s.held(f) { Some(r) => r; None => Err(CLOUD_STOPPED) }
+    None => f()
+  }
+}
+
+/// What a step cut short by the stop answers.
+let CLOUD_STOPPED : String = "Archive cancelled"
+
+fn CloudArchive::going(self : CloudArchive) -> Result[Unit, String] {
+  if self.is_stopping() { Err(CLOUD_STOPPED) } else { Ok(()) }
+}
+
+// `f`, a step of the archive's thread, named so in what a stop waits for (`owner:cloud_back:hash`). `step` is one of a
+// fixed few: never a conversation, a path or a target.
+fn CloudArchive::during[T](self : CloudArchive, step : String, f : () -> T) -> T {
+  match self.threads {
+    Some(t) => {
+      let from = self.thread
+      let to = "cloud_back:" + step
+      self.thread = to
+      let out = t.during(from, to, f)
+      self.thread = from
+      out
+    }
+    None => f()
+  }
+}

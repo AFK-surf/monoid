@@ -16,7 +16,8 @@ import { ConfigFile } from "../src/ops/config.ts";
 import type { Endpoints } from "../src/mesh/endpoint.ts";
 import { loadMesh } from "../src/mesh/native.ts";
 import { type GroupParts, codeHash, makeGroup } from "../src/group/index.ts";
-import { codeOf, groupEntryIn } from "../src/api/routes/group.ts";
+import { codeOf, groupEntryIn, groupRoutes } from "../src/api/routes/group.ts";
+import { tr } from "../src/ops/i18n.ts";
 import { showEnded } from "../src/connects/card-ends.ts";
 import { fingerprint } from "../src/connects/workspace.ts";
 import { canonicalJson, deviceOfKey, directId, eventId, moonOrder, signEvent, signedText, signingKey, stampedOf, verified } from "../src/group/event.ts";
@@ -796,5 +797,32 @@ test("over the mesh addon's own endpoints: joined, a direct space's message hear
     await threads.flushed();
     await rig.close();
     await server.close();
+  }
+});
+
+test("POST /group/connects preserves station.connect.heldElsewhere errorCode in en and zh", async () => {
+  const raw: Json = { connects: [] };
+  const config: any = { raw: () => raw, updateSoon: async (f: (doc: Json) => void) => f(raw) };
+  const viewer = { sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws", device: "d1" };
+  const group = { server: "a".repeat(64), relays: ["https://relay.test"], code: "ABCD-EFGH-JKMN-PQRS", botName: "Bot" };
+  const body = Buffer.from(JSON.stringify({ group, bind: { runtime: "claude" } }));
+  const callRoute = async (deps: Json, lang: "en" | "zh") => {
+    const route = groupRoutes({ config, data: "/tmp", hub: () => undefined, overview: async () => ({}), place: () => ({ origin: "https://c", workspace: "ws", station: "laptop" }), ...deps })[0]!;
+    const res = await route.handle({ method: "POST", path: "/group/connects", query: [], headers: {}, body, viewer, lang }, []);
+    return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
+  };
+  for (const lang of ["en", "zh"] as const) {
+    const byClaim = await callRoute({ claimedElsewhere: () => "desktop" }, lang);
+    assert.equal(byClaim.status, 409);
+    assert.deepEqual(byClaim.body, {
+      error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+      errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+    });
+    const byHeld = await callRoute({ heldBy: async () => "desktop" }, lang);
+    assert.equal(byHeld.status, 409);
+    assert.deepEqual(byHeld.body, {
+      error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+      errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+    });
   }
 });

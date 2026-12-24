@@ -29,7 +29,7 @@ fn overview_change(changes : Map[String, Map[String, OverviewChange]], before : 
     }
   }
   match previous.get(before) { Some(change) => return change; None => () }
-  let change = compare_overview(before, after, now)
+  let change = if overview_stands(before, after, now) { OverviewChange::none(true) } else { compare_overview(before, after, now) }
   previous.set(before, change)
   change
 }
@@ -328,4 +328,28 @@ fn batch_catalog_models(data : String, batch : Option[OverviewBatch]) -> Option[
   let m = catalog_models_in(data)
   match batch { Some(b) => b.catalog_models = Some(m); None => () }
   m
+}
+
+// The batch's index of the catalog, whichever of its two reads of the one file (`batch_cold_catalog_models`,
+// `batch_catalog_models`) `models` came by; none without a batch.
+fn batch_catalog_index(models : base_codec::Json, batch : Option[OverviewBatch]) -> Option[Map[String, base_codec::Json]] {
+  match batch {
+    Some(b) => {
+      if b.catalog_index.is_none() { b.catalog_index = Some(catalog_by_id(models)) }
+      b.catalog_index
+    }
+    None => None
+  }
+}
+
+// The copies depend on the workspace and on whether the viewer manages it, never on who they are.
+fn batch_copies(w : World, data : String, copies : host_upkeep::CopiesHandle, ws : String, manages : Bool, batch : Option[OverviewBatch]) -> base_codec::Json {
+  let key = (if manages { "manager\u{0}" } else { "member\u{0}" }) + ws
+  match batch {
+    Some(b) => match b.copies.get(key) { Some(c) => return c; None => () }
+    None => ()
+  }
+  let c = copies.overview_json(w, data, ws, manages)
+  match batch { Some(b) => b.copies.set(key, c); None => () }
+  c
 }

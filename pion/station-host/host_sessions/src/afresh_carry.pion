@@ -334,6 +334,8 @@ fn resume_rate_limit_switch(
   owner.borrow.sync_local_active(owner)
   let pending = failover_launch(row, run, run.tried, on_start, fallback=station_drivers::GO_ON_AFTER_SPENT)
   let base_prompt = pending.prompt
+  // (the process it leaves is ended with what it had: this prompt says so)
+  let _ = background_ended(owner, key, None)
   let stopped = match owner.failover.stopped_tasks.get(key) {
     Some(tasks) => {
       let _ = owner.failover.stopped_tasks.remove(key)

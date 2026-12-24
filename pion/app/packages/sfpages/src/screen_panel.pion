@@ -250,13 +250,13 @@ fn host_display_summary(s : ScreenSess) -> String {
 }
 
 ///|
-/// Effective gamepad mouse-emulation mode: local toggle if pressed, else host state or device pref.
+/// Effective gamepad mouse-emulation mode: local toggle if pressed, else host state when known, falling back to device pref.
 fn gamepad_mouse_now(s : ScreenSess, src : sfbase::Source) -> Bool {
   match s.gamepad_mouse_set.get() {
     Some(on) => on
     Option::None =>
     match s.gamepad() {
-      Some((_, _, host_mouse)) => host_mouse || screen_gamepad_mouse(src)
+      Some((_, _, host_mouse)) => host_mouse
       Option::None => screen_gamepad_mouse(src)
     }
   }

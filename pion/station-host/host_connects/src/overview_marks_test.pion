@@ -1,0 +1,65 @@
+import "connects_proto"
+import "host_runtime"
+import "station_sys"
+
+// Which of the two marks each part puts for the overview, and that a mark nobody took holds no part.
+
+test "overview marks: Drive's folders and their access are background, a permission a person's" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (background, person) : (host_runtime::BoundedChan[Bool], host_runtime::BoundedChan[Bool]) = (host_runtime::BoundedChan::new(1), host_runtime::BoundedChan::new(1))
+  let stop = host_runtime::CancelToken::new()
+  // (the watch's thread ends at once: only whom each part was given is looked at)
+  host_runtime::cancel(stop)
+  android_answer_handle(w, android_follow_screens(), fn(handle : ConnectsHandle) -> Unit {
+    let helper = DesktopHelper::with_hooks(handle.data_dir, handle.data_dir + "/none.app")
+    scope(w, fn(s : Scope) -> Unit { handle.follow_permissions(w, s, Some(helper), stop, background, person) })
+    let files = match handle.drive.get_helper_files() { Some(f) => f; None => panic("no helper files") }
+    // (each many times with none taken: a part that waited for room would never come back)
+    for part in [fn() -> Unit { handle.drive.notify_dirty() }, fn() -> Unit { files.notify_changed() }] {
+      let _ = background.try_recv()
+      for _ in 0..<100 { part() }
+      debug_assert(background.try_recv() is Ok(Some(true)), "marked")
+      debug_assert(background.try_recv() is Err(_), "one mark for all of them")
+      debug_assert(person.try_recv() is Err(_), "no person did it")
+    }
+    let service = ScreenService::new()
+    service.notify_overview(person)
+    for _ in 0..<100 { service.changed() }
+    debug_assert(person.try_recv() is Ok(Some(true)) && person.try_recv() is Err(_), "the screens' service, once")
+    debug_assert(background.try_recv() is Err(_), "a person's alone")
+  })
+}
+
+test "overview marks: a connect of any kind that stops for good is told as a person's, once, and one trying again is not" (w : World) {
+  station_sys::set_world(w)
+  let person : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  android_answer_handle(w, android_follow_screens(), fn(handle : ConnectsHandle) -> Unit {
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit { connects_actor_loop(w, handle.box, stop, ready) })
+      debug_assert(ready.recv() == Some(true), "the connects' actor runs")
+      handle.tell_stops(person)
+      let kinds : Array[(String, connects_proto::ConnectKind)] = [
+        ("slack", connects_proto::ConnectKind::Slack), ("feishu", connects_proto::ConnectKind::Feishu), ("telegram", connects_proto::ConnectKind::Telegram),
+        ("weixin", connects_proto::ConnectKind::Weixin), ("comma", connects_proto::ConnectKind::Comma), ("group", connects_proto::ConnectKind::Group),
+      ]
+      for k in kinds {
+        let (id, kind) = k
+        handle.register_channel(id, kind, true, "fixture-token", "http://127.0.0.1")
+        debug_assert(handle.apply_socket_event(id, SocketEvent::Opened("bot")), id + " opened")
+        debug_assert(handle.apply_socket_event(id, SocketEvent::TransientError("no answer")), id + " tries again")
+        debug_assert(person.try_recv() is Err(_), id + ": nothing for a person while it tries again")
+        for _ in 0..<2 { debug_assert(!handle.apply_socket_event(id, SocketEvent::AuthFailed("invalid_auth")), id + " stopped") }
+        debug_assert(person.try_recv() is Ok(Some(true)), id + ": told as a person's")
+        // (said when it stopped, not again each time the same stop is heard of)
+        let _ = handle.apply_socket_event(id, SocketEvent::AuthFailed("invalid_auth"))
+        debug_assert(person.try_recv() is Err(_), id + ": once a stop")
+      }
+      debug_assert(!handle.apply_socket_event("gone", SocketEvent::AuthFailed("invalid_auth")) && person.try_recv() is Err(_), "none for a connect not here")
+      host_runtime::cancel(stop)
+      handle.box.stop()
+    })
+  })
+}

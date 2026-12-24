@@ -1,0 +1,37 @@
+// What station_list and station_use are told of a chat's access to a task-only station.
+import "base_codec"
+import "station_sys"
+
+fn rat_heard(state : RigReqHostState, rig : String, reached : Bool = true) -> Unit {
+  record_rig_heard(state.outbox, "ws-a", "rig-1", reached, if reached { "{\"boot\":\"b1\",\"rev\":1,\"rig\":" + rig + "}" } else { "" }, 1L)
+}
+
+fn rat_access(state : RigReqHostState, session : String, ws : String = "ws-a") -> String {
+  rig_access_json(state.reqs, state.outbox, ws, session, "rig-1", None)
+}
+
+test "a chat's access to a rig is what the rig said last and the chat's own request in that workspace" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/sf-rig-access-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+  let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(store.db.exec(RCO_DDL).is_ok(), "chats")
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [1L])
+  debug_assert(rat_access(state, "chat:a") == "{\"rig-1\":{}}", "nothing heard: " + rat_access(state, "chat:a"))
+  rat_heard(state, "{\"owner\":\"pat\",\"open\":true}")
+  debug_assert(rat_access(state, "chat:a") == "{\"rig-1\":{\"open\":true}}", rat_access(state, "chat:a"))
+  rat_heard(state, "", reached=false)
+  debug_assert(rat_access(state, "chat:a") == "{\"rig-1\":{}}", "one that does not answer is not vouched for: " + rat_access(state, "chat:a"))
+  for unsaid in ["null", "{}", "{\"owner\":\"pat\"}"] {
+    rat_heard(state, unsaid)
+    debug_assert(rat_access(state, "chat:a") == "{\"rig-1\":{}}", unsaid + " says neither: " + rat_access(state, "chat:a"))
+  }
+
+  rat_heard(state, "{\"owner\":\"pat\",\"open\":false}")
+  let asked = match rco_ask(store, state, "chat:a", "run the tests") { Ok(s) => s; Err(e) => panic(e) }
+  let id = rco_id(asked)
+  debug_assert(id != "" && rat_access(state, "chat:a").contains("approve request " + id), rat_access(state, "chat:a"))
+  debug_assert(rat_access(state, "chat:b") == "{\"rig-1\":{\"open\":false}}", "another chat's: " + rat_access(state, "chat:b"))
+  debug_assert(rat_access(state, "chat:a", ws="ws-b") == "{\"rig-1\":{}}", "another workspace's: " + rat_access(state, "chat:a", ws="ws-b"))
+  store.close()
+  let _ = station_sys::unlink(path)
+}

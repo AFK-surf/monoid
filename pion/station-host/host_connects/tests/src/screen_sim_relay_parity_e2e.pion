@@ -266,7 +266,7 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   // Part 1: Real ScreenService::run worker thread install & uninstall lifecycle.
   let svc1 = host_connects::ScreenService::new()
   let svc1_w = svc1.clone()
-  let dirty1 : Channel[Bool] = Channel::new(16)
+  let dirty1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   svc1.notify_overview(dirty1)
   let stop1 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
@@ -324,7 +324,7 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
     let _ = fs_write(w, state_file, "0")
     let svc2 = host_connects::ScreenService::new()
     let svc2_w = svc2.clone()
-    let dirty2 : Channel[Bool] = Channel::new(16)
+    let dirty2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     svc2.notify_overview(dirty2)
     let stop2 = host_runtime::CancelToken::new()
     scope(w, fn(s : Scope) -> Unit {

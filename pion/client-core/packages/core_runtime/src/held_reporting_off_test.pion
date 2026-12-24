@@ -162,9 +162,43 @@ test "statements run with reporting off since the start are never told, though t
   let _ = sql::meter(h.sh, take=true)
   let _ = dev.db.run("CREATE TABLE hro_before_on (a)")
   ct_reports(h, dev, true)
+  held_must(dev.core.client_reporting() == Some(false), "the app's word turns on nothing kept off")
+  send(h, dev, "{\"id\":12,\"call\":\"prefs.set\",\"params\":{\"reports\":null}}")
+  held_must(dev.core.client_reporting() == Some(true), "the person's does")
   let _ = dev.db.run("CREATE TABLE hro_after_on (a)")
   let on = hro_turn(h, dev).0
   held_must(on.contains("core.held"), "told once on")
   held_must(!on.contains("hro_before_on"), "statements run while off told: " + on)
   sqlite.dispose()
+}
+
+test "what is written while it is not known whether to report is told only once it is on, and let go of where it is off" {
+  for off in [true, false] {
+    let base = Harness::new()
+    let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+    let h = Harness::{ ..base, sh: sqlite.sh }
+    sqlite.seed_empty_account("account-u-a")
+    let dev = signed_in_db(h, hro_db(h, "account-u-a"), false)
+    let unread = [true]
+    dev.core.init_client_reporting(base_codec::json_obj([]), unread=Some(unread))
+    ct_reports(h, dev, true)
+    held_must(dev.core.client_reporting().is_none() && dev.db.write_stats, "not known: counted here")
+    hro_write(dev.core, dev.core.events, 1)
+    let _ = hro_turn(h, dev)
+    hro_write(dev.core, dev.core.events, 2)
+    unread[0] = false
+    dev.core.reports_consent().keep(off)
+    dev.core.settle_client_reporting()
+    if off {
+      held_must(!dev.db.write_stats && dev.db.pref_writes.length() == 0 && dev.db.session_summary_diffs.length() == 0, "let go of")
+      let (held, fg) = hro_turn(h, dev)
+      held_must(held == "" && fg == "", "told while off")
+      dev.core.reports_consent().keep(false)
+      dev.core.settle_client_reporting()
+      hro_none(hro_turn(h, dev).0, "on again")
+    } else {
+      hro_all(hro_turn(h, dev).0, "written before it was known")
+    }
+    sqlite.dispose()
+  }
 }

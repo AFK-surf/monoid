@@ -135,8 +135,8 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       stop: stop_tok,
     }
     let chat_topics : Map[String, Bool] = Map::new()
-    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", base_codec::json_get(ev_reg_json, "message").unwrap_or(base_codec::json_null()), p_reg), "heard reg")
-    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", base_codec::json_get(ev_topic_json, "message").unwrap_or(base_codec::json_null()), p_topic), "heard topic")
+    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", p_reg), "heard reg")
+    fbm_check(feishu_heard(w, link, cfg, chat_topics, "t1", p_topic), "heard topic")
     // P1-1: flat group inbound carrying thread_id/message_position must leave event fields empty
     let ev_flat_json = match base_codec::json_parse("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\"}},\"message\":{\"chat_id\":\"oc_flat_in\",\"chat_type\":\"group\",\"message_id\":\"om_flat_1\",\"thread_id\":\"omt_flat_sub\",\"message_position\":8,\"message_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"hi\\\"}\",\"create_time\":\"1002\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}]}}") {
       Ok(v) => v
@@ -146,7 +146,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Some(v) => v
       None => panic("parse flat")
     }
-    fbm_check(feishu_heard(w, link, cfg_flat, chat_topics, "t1", base_codec::json_get(ev_flat_json, "message").unwrap_or(base_codec::json_null()), p_flat), "heard flat")
+    fbm_check(feishu_heard(w, link, cfg_flat, chat_topics, "t1", p_flat), "heard flat")
     got.with_lock(fn(xs) {
       fbm_check(xs.length() == 3, "expected 3 inbound events")
       fbm_check(xs[0].thread_ts == "om_reg_1", "reg thread_ts stays root_id: " + xs[0].thread_ts)

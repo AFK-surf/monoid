@@ -1,0 +1,152 @@
+// Whether this device sends reports: the one place it is decided, for every account's core here. Off wins, whoever
+// said it: the app's last word (`ClientReports.on`: the host's own setting beside the prefs it was shown), what is
+// kept, or the person this run. Until the device's own record (`device/prefs`) is read it is not known (None): spans
+// are held in memory (`CLIENT_SPANS_MOST`), none goes out and no station is told to sample, whatever the app says,
+// for however long; a record that could not be read is not known either. A record read is the device's word, over any
+// account's; only where none was ever kept may an account's own off be the device's, and it is not known till each
+// account signed in was read (`undecided`, kept with the record until then: `core_runtime`'s `reports_consent.pion`).
+
+import "base_codec"
+import "sql"
+import "store"
+
+pub struct ReportsConsent {
+  /// `device/prefs` not read yet: the host's own cell (`RuntimeSession.prefs_unread`).
+  mut unread : Array[Bool]
+  /// What is kept says off.
+  mut kept_off : Bool
+  /// Turned off by the person and not kept yet: held to till a choice of theirs is.
+  mut person_off : Bool
+  /// How often the device was turned off, so a core that did not run meanwhile lets go of what it recorded before.
+  mut offs : Int
+  /// The device never kept a choice and the accounts here are not all read: an account's own off is the device's.
+  mut undecided : Bool
+  /// So it is, and an account signed in here has its database yet to be read.
+  mut accounts_unread : Bool
+  /// The accounts read as not off while undecided, each as its documents then stood: not read again till they move.
+  not_off : Map[String, store::DbGuard]
+  /// When what the storage or a database refused of it is tried again (on the monotonic clock: the wall's may be set
+  /// back), and how long that waits: None, nothing refused.
+  mut again_at : Option[Int64]
+  mut again_ms : Int64
+}
+
+let REPORTS_AGAIN_MS : Int64 = 1000L
+let REPORTS_AGAIN_MOST_MS : Int64 = 60000L
+
+/// Refused at `now`: tried again a while later, each time twice as long.
+pub fn ReportsConsent::refused(c : ReportsConsent, now : Int64) -> Unit {
+  let doubled = c.again_ms * 2L
+  c.again_ms = if c.again_ms == 0L { REPORTS_AGAIN_MS } else if doubled > REPORTS_AGAIN_MOST_MS { REPORTS_AGAIN_MOST_MS } else { doubled }
+  c.again_at = Some(now + c.again_ms)
+}
+
+pub fn ReportsConsent::taken(c : ReportsConsent) -> Unit {
+  c.again_at = None
+  c.again_ms = 0L
+}
+
+fn ReportsConsent::new() -> ReportsConsent {
+  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false, not_off: Map::new(), again_at: None, again_ms: 0L }
+}
+
+/// Off as it is kept (or no longer): it stands for the person's own press.
+pub fn ReportsConsent::keep(c : ReportsConsent, off : Bool) -> Unit {
+  if off && !c.kept_off && !c.person_off { c.offs += 1 }
+  c.kept_off = off
+  c.person_off = false
+}
+
+/// The person's own off, before it is kept.
+pub fn ReportsConsent::press_off(c : ReportsConsent) -> Unit {
+  if !c.kept_off && !c.person_off { c.offs += 1 }
+  c.person_off = true
+}
+
+/// Whether kept prefs say off.
+pub fn prefs_reports_off(prefs : base_codec::Json) -> Bool {
+  base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off"))
+}
+
+/// Some once decided, None till it is known.
+fn ClientReports::consent(r : ClientReports) -> Option[Bool] {
+  let c = r.device
+  if r.on == Some(false) || c.kept_off || c.person_off {
+    Some(false)
+  } else if c.unread[0] || c.accounts_unread {
+    None
+  } else {
+    r.on
+  }
+}
+
+pub fn ClientCore::reports_consent(self : ClientCore) -> ReportsConsent {
+  self.client_reports.device
+}
+
+/// What the app is told is kept of it (the prefs' `reports`): off as it is held to, though not written yet; nothing
+/// while the device's record is not read, whatever an account's copy says (the app would turn its host's own setting
+/// off by it for good); None, as kept.
+fn ClientReports::shown_off(r : ClientReports) -> Option[Bool] {
+  let c = r.device
+  if c.kept_off || c.person_off { Some(true) } else if c.unread[0] { Some(false) } else { None }
+}
+
+/// The person's own choice, kept (`prefs.set`'s `reports`): what stands from now on.
+fn ClientCore::reports_choice_kept(self : ClientCore, off : Bool) -> Unit {
+  let c = self.client_reports.device
+  c.keep(off)
+  c.undecided = false
+  c.accounts_unread = false
+  c.taken()
+  self.settle_client_reporting()
+}
+
+/// The person's own off (`prefs.set`'s `reports`) that could not be read for or written: held to at once all the same,
+/// and written later (`core_runtime`'s `note_accounts_unread`). A `fill` is no press.
+fn ClientCore::reports_off_refused(self : ClientCore, params : base_codec::Json, fill : Bool) -> Unit {
+  if fill || !prefs_reports_off(params) { return }
+  self.client_reports.device.press_off()
+  self.settle_client_reporting()
+  self.refresh_prefs_topic()
+}
+
+/// The prefs written again as they stand but with reports off, the device's record first.
+pub fn ClientCore::write_reports_off(self : ClientCore) -> Bool {
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(cur) => self.commit_prefs_doc(j_set_field(cur, "reports", base_codec::json_str("off"))) is Ok(_)
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// This core brought to the decision: turned off (now, or since it last looked), what was recorded and counted is let
+/// go of; on again, what was counted meanwhile. Called as the decision may have moved, and each turn.
+pub fn ClientCore::settle_client_reporting(self : ClientCore) -> Unit {
+  let r = self.client_reports
+  let off = r.consent() == Some(false)
+  let turned_off = (off && !r.settled_off) || r.settled_offs != r.device.offs
+  if turned_off {
+    self.clear_client_spans()
+    r.cancel_station_traces()
+  }
+  if turned_off || off != r.settled_off { self.drop_write_stats() }
+  r.settled_off = off
+  r.settled_offs = r.device.offs
+  self.write_stats_on_db()
+}
+
+/// Whether a write of the prefs is to look at this account's own word first (`keep_unsettled_off`): nothing is read
+/// for it once decided, nor for the person's own choice.
+fn ClientCore::reports_unsettled(self : ClientCore) -> Bool {
+  let c = self.client_reports.device
+  c.undecided && !c.unread[0]
+}
+
+/// `next` as written while reports are undecided: with the off of this account's own prefs (`own`, as just read),
+/// refused where they could not be read.
+fn ClientCore::keep_unsettled_off(self : ClientCore, next : base_codec::Json, own : sql::SqlResult[base_codec::Json]) -> Result[base_codec::Json, String] {
+  match own {
+    sql::SqlResult::Ok(doc) => Ok(if prefs_reports_off(doc) { j_set_field(next, "reports", base_codec::json_str("off")) } else { next })
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
+  }
+}

@@ -1229,6 +1229,35 @@ fn number_at(raw : Bytes, at : Int) -> (Int, Int) {
   (n, end)
 }
 
+/// Whether a model is one of Kimi's K3 family (`k3`, `k3.1-pro`, `moonshotai/Kimi-K3.1-Pro`), whose own API refuses with
+/// HTTP 400 a history where an assistant message lacks its `reasoning_content`, an empty one included: K3.1 Pro may call a
+/// tool with no reasoning at all, and every request after it then fails.
+/// (1:1 with `station/src/agents/profiles.ts` `isKimiK3`).
+pub fn is_kimi_k3(model : String) -> Bool {
+  let parts = station_common::ascii_lower(model).split("/")
+  let last = parts[parts.length() - 1]
+  let name = if station_common::str_has_prefix(last, "kimi-") { last.slice(5, last.length()) } else { last }
+  if !station_common::str_has_prefix(name, "k3") { return false }
+  let raw = name.to_bytes()
+  let mut at = 2
+  if at < raw.length() && (raw[at].to_int() & 0xFF) == 0x2E {
+    let (_, end) = number_at(raw, at + 1)
+    if end == at + 1 { return false }
+    at = end
+  }
+  at == raw.length() || (raw[at].to_int() & 0xFF) == 0x2D
+}
+
+/// What pi-ai (Pi and DeepSeek Harness) is told of a Kimi K3 on Chat Completions, as Pi's own catalog says of it. With no
+/// effort chosen none is sent, and Kimi takes its own.
+fn kimi_k3_compat(effort : Bool) -> Array[(String, base_codec::Json)] {
+  [
+    ("requiresReasoningContentOnAssistantMessages", base_codec::json_bool(true)),
+    ("thinkingFormat", base_codec::json_str("openai")),
+    ("supportsReasoningEffort", base_codec::json_bool(effort)),
+  ]
+}
+
 /// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
 /// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (1:1 with
 /// `station/src/agents/profiles.ts` `thinksAdaptively`).
@@ -1351,10 +1380,12 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       } else {
         station_common::json_str_arr(["text"])
       }
+      let k3 = route.api == "openai-completions" && is_kimi_k3(m)
       let pi_model_fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(m)),
         ("name", base_codec::json_str(m)),
-        ("reasoning", base_codec::json_bool(opt_str_is_some(opts.effort))),
+        // (a K3 always reasons, and pi-ai gives reasoning back only for a model said to)
+        ("reasoning", base_codec::json_bool(opt_str_is_some(opts.effort) || k3)),
         ("input", input_arr),
         (
           "cost",
@@ -1393,6 +1424,9 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       }
       if route.api == "openai-completions" && is_anthropic_model(m) {
         compat_entries.push(("cacheControlFormat", base_codec::json_str("anthropic")))
+      }
+      if k3 {
+        for pair in kimi_k3_compat(opt_str_is_some(opts.effort)) { compat_entries.push(pair) }
       }
       if compat_entries.length() > 0 {
         pi_model_fields.push(("compat", base_codec::json_obj(compat_entries)))
@@ -1670,7 +1704,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
           prov.push(("compat", base_codec::json_obj([("forceAdaptiveThinking", base_codec::json_bool(true))])))
         }
       } else if !is_openai_own(base_url) {
-        prov.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))])))
+        let compat : Array[(String, base_codec::Json)] = [("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))]
+        if api == "openai-completions" && is_kimi_k3(m) {
+          for pair in kimi_k3_compat(reasoning.is_some()) { compat.push(pair) }
+        }
+        prov.push(("compat", base_codec::json_obj(compat)))
       }
       match reasoning {
         Some(r) => prov.push(("reasoning", base_codec::json_str(r)))

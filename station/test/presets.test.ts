@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Presets, RepoIndex, candidates, presetCopyInput, presetCopyOf, presetInput, repoName } from "../src/sessions/presets.ts";
+import { type Clones, NoCloneUrl } from "../src/sessions/clones.ts";
+import { tr } from "../src/ops/i18n.ts";
 import { routes } from "../src/api/routes/presets.ts";
 import { protectedPlace } from "../src/drive/fs.ts";
 import { newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
@@ -299,4 +301,29 @@ test("a preset names folders of several stations: those here checked and given, 
   assert.ok(opened.instructions.includes("/Users/b/Design on station MBA: read it there"), opened.instructions);
   assert.ok(opened.instructions.includes("github.com/acme/app: this station's clone of it"), opened.instructions);
   await r.close();
+});
+
+test("preset clone routes return localized error and structured errorCode in en and zh", async () => {
+  const home = mkdtempSync(join(tmpdir(), "presets-clone-"));
+  const clones = { list: () => [], start: async () => { throw new NoCloneUrl(); }, drop: () => false } as unknown as Clones;
+  const rs = routes({ presets: new Presets(() => home, () => 0), reposDir: () => join(home, "repos"), clones });
+  const callRoute = async (method: string, path: string, body: unknown, role: string, lang: "en" | "zh") => {
+    const route = rs.find((r) => r.method === method && r.pattern.test(path)) ?? assert.fail(`no route ${method} ${path}`);
+    const match = route.pattern.exec(path)!;
+    const res = await route.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: { email: "a@b.c", role, workspace: "" } as never, lang }, match.slice(1));
+    return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
+  };
+  for (const lang of ["en", "zh"] as const) {
+    const postRo = await callRoute("POST", "/presets/clone", { url: "https://example.com/a/b.git" }, "viewer", lang);
+    assert.equal(postRo.status, 403);
+    assert.deepEqual(postRo.body, { error: tr(lang, "station.presets.clone.readOnly"), errorCode: { key: "station.presets.clone.readOnly" } });
+
+    const delRo = await callRoute("DELETE", "/presets/clones/c1", {}, "viewer", lang);
+    assert.equal(delRo.status, 403);
+    assert.deepEqual(delRo.body, { error: tr(lang, "station.presets.clone.readOnly"), errorCode: { key: "station.presets.clone.readOnly" } });
+
+    const badUrl = await callRoute("POST", "/presets/clone", { url: "not-a-url" }, "member", lang);
+    assert.equal(badUrl.status, 400);
+    assert.deepEqual(badUrl.body, { error: tr(lang, "station.presets.clone.invalid"), errorCode: { key: "station.presets.clone.invalid" } });
+  }
 });

@@ -434,6 +434,10 @@ fn project_shared_marks(
           if hidden_known || hidden {
             out = j_set_field(out, "hidden", base_codec::json_bool(hidden))
           }
+          let muted = mark("muted", th.to_string()) == Some("1")
+          if muted_known || muted {
+            out = j_set_field(out, "muted", base_codec::json_bool(muted))
+          }
         }
         None => ()
       }
@@ -617,7 +621,7 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
         }
       }
       None => match j_opt_int64(shared_field(row, "origin"), "thread") {
-        Some(thread) => add("hidden", thread.to_string())
+        Some(thread) => { for kind in ["hidden", "muted"] { add(kind, thread.to_string()) } }
         None => ()
       }
     }
@@ -843,7 +847,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
       " WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2))" +
       " UNION ALL " + cols + " FROM chat c INDEXED BY chat_thread" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))" +
-      " UNION ALL " + cols + " FROM chat c INDEXED BY chat_origin_thread" + sidecar + kept +
+      " UNION ALL " + cols + " FROM chat c" + by_origin_thread(b.db) + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
       [sql::SqlParam::Text(self.station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ts)))],
       take,

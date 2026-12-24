@@ -1,0 +1,32 @@
+import "base_codec"
+
+// The processor time of the sessions actor's long steps, for the line said as a stall ends (actor_watch.pion): one that
+// took ten seconds and hardly any processor time waited (for a disk, memory, a processor, a lock); one that took as much
+// processor time as it lasted worked. Counted by the actor itself as it goes on, read by the watch's thread.
+struct StepCost {
+  // As the step it is on began: the monotonic clock and its thread's processor time, in milliseconds (-1: not known, the
+  // step it starts on).
+  began : Mutex[(Int64, Int64)]
+  // The last step past `STALL_MS` (`ActorWatch.rounds`), and the processor time it took, in milliseconds.
+  round : AtomicInt
+  cpu_ms : AtomicInt
+}
+
+fn StepCost::new() -> StepCost {
+  StepCost::{ began: Mutex::new((-1L, 0L)), round: AtomicInt::new(-1), cpu_ms: AtomicInt::new(0) }
+}
+
+// The actor goes on from `step`, its `round`th.
+fn StepCost::next(self : StepCost, round : Int, step : Int, now : Int64, cpu_ms : Int64) -> Unit {
+  let (from, cpu_from) = self.began.lock()
+  self.began.set((now, cpu_ms))
+  self.began.unlock()
+  if from < 0L || !stalled(step, now - from) { return }
+  self.cpu_ms.store((cpu_ms - cpu_from).to_int())
+  self.round.store(round)
+}
+
+// Said of the actor's step `round`: nothing where it is not known.
+fn StepCost::fields(self : StepCost, round : Int) -> Array[(String, base_codec::Json)] {
+  if self.round.load() == round { [("cpuMs", base_codec::json_int(self.cpu_ms.load()))] } else { [] }
+}

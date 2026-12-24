@@ -322,7 +322,7 @@ fn is_share_not_renewed_error(err : String) -> Bool {
 }
 
 fn is_open_auth_error(err : String) -> Bool {
-  if is_login_over_error(err) || is_kimi_sign_in_again_error(err) { return true }
+  if err == CLAUDE_RUNS_OUT || is_login_over_error(err) || is_kimi_sign_in_again_error(err) { return true }
   let lo = station_common::ascii_lower(err)
   if lo.contains("renewal was refused") || lo.contains("has nothing to renew it with") {
     return true

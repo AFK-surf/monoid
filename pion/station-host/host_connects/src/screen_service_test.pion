@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_upkeep"
 import "station_ops"
+import "host_runtime"
 
 test "screen service quotes its binary and names the requesting Windows user" {
   let path = "C:\\Users\\Lin's files\\stillfail-screen-svc.exe"
@@ -72,7 +73,7 @@ test "parity(screen-service): full install/uninstall/UAC-decline/timeout/mismatc
 
   // 2. Switching on (non-elevated admin): sends -Verb RunAs + --user-sid, enters step=asking, rejects concurrent 409 busy, completes on exit 0 + installed.
   let svc = ScreenService::new()
-  let dirty : Channel[Bool] = Channel::new(8)
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
   svc.notify_overview(dirty)
   svc.set_probe(base_probe,"")
   let _ = dirty.try_recv()

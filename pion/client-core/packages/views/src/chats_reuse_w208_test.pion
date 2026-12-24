@@ -412,7 +412,7 @@ test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switc
 
   // body_again, growing_window, and take_groups must all return None after rollback.
   let g_after = flat_list.count_gen
-  w208_must(flat_list.body_again(db, ["w/s0"], marks, None, None, []).is_none(), "body_again rejected after rollback")
+  w208_must(flat_list.body_again(db, ["w/s0"], marks, None, None).is_none(), "body_again rejected after rollback")
   w208_must(flat_list.growing_window(db, g_after, ["w/s0"], false, 6, ([], [])).is_none(), "growing_window rejected after rollback")
   w208_must(grp_list.take_groups(db, g_after, 0L, -1L, ["w/s0"], false, 0, false, store::chat_list_filter_none()).is_none(), "take_groups rejected after rollback")
 
@@ -435,7 +435,7 @@ test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switc
   let _ = w208_project_flat(db, memo, st0, 4, marks)
   let _ = w208_project_grouped(db, memo, st0, 6, marks, group_paging_of("", None, Map::new()))
   let g_db = flat_list.count_gen
-  w208_must(flat_list.body_again(db2, ["w/s0"], marks, None, None, []).is_none(), "body_again rejected on handle switch")
+  w208_must(flat_list.body_again(db2, ["w/s0"], marks, None, None).is_none(), "body_again rejected on handle switch")
   w208_must(flat_list.growing_window(db2, g_db, ["w/s0"], false, 6, ([], [])).is_none(), "growing_window rejected on handle switch")
   w208_must(grp_list.take_groups(db2, g_db, 0L, -1L, ["w/s0"], false, 0, false, store::chat_list_filter_none()).is_none(), "take_groups rejected on handle switch")
   let sw_out = w208_project_flat(db2, memo, st0, 4, marks)

@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 fn sab_setup() -> (sql_db::Db, TurnOwner, Int64, String) {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -20,7 +21,8 @@ fn sab_setup() -> (sql_db::Db, TurnOwner, Int64, String) {
   (db, wt_test_owner("/tmp/sab-test"), tid, "CHAT/t-1")
 }
 
-test "parity(state-about-bounded): chat_post/chat_state all_done & waiting resolve about without merged view; need_human checks latest edited question text" {
+test "parity(state-about-bounded): chat_post/chat_state all_done & waiting resolve about without merged view; need_human checks latest edited question text" (w : World) {
+  station_sys::set_world(w)
   let cases = [
     (true, "all_done"),
     (false, "all_done"),

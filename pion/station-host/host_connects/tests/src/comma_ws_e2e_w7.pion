@@ -79,7 +79,7 @@ fn test_w7_comma_ws_restart_blocked_build(w : World, base : String) -> Result[Un
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "new-home", "new-home", "new-home") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -201,7 +201,7 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "cm", "ws-stats", "ws-stats") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -373,7 +373,7 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "cm-models", "ws-mod", "ws-mod") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     scope(w, fn(s : Scope) -> Unit {
       let br = bridge.clone()
@@ -538,8 +538,8 @@ fn test_w7_comma_ws_workspace_guard(w : World, base : String) -> Result[Unit, St
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change1 : Channel[Bool] = Channel::new(16)
-    let on_change2 : Channel[Bool] = Channel::new(16)
+    let on_change1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
+    let on_change2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg_home = match host_connects::find_connect_cfg(w, dir, "comma", "home", "home-workspace", "home-workspace") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let cfg_joined = match host_connects::find_connect_cfg(w, dir, "comma", "joined", "joined-workspace", "home-workspace") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)

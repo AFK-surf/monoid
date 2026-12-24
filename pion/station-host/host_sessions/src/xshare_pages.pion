@@ -494,11 +494,21 @@ pub fn XshareHandle::address(self : XshareHandle, station : String, request : ba
   }
 }
 
+fn XshareHandle::addressed(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, Option[String]) {
+  let given = match request { Obj(slots) => { let f : Array[(String, base_codec::Json)] = []; for kv in slots { let (k, _) = kv; if k != "workspace" { f.push(kv) } }; f.push(("workspace", base_codec::json_str(as_ws))); base_codec::json_obj(f) }; _ => request }
+  self.address(station, given, stop~)
+}
+
+// A request of workspace `as_ws` to `station` that is no session's message, as it goes, and the workspace to ask it in.
+pub fn XshareHandle::address_from(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, String) {
+  let (addressed, ws) = self.addressed(as_ws, station, request, stop~)
+  (addressed, ws.unwrap_or(as_ws))
+}
+
 // index.ts `send`: a request to `station` sent the way it goes (`ask`); a session's message to another workspace's chat
 // lets that station answer it for that workspace from then (its grant pending while it goes, kept once taken).
 pub fn XshareHandle::send_to(self : XshareHandle, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, as_ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-  let given = match request { Obj(slots) => { let f : Array[(String, base_codec::Json)] = []; for kv in slots { let (k, _) = kv; if k != "workspace" { f.push(kv) } }; f.push(("workspace", base_codec::json_str(as_ws))); base_codec::json_obj(f) }; _ => request }
-  let (addressed, ws) = self.address(station, given, stop~)
+  let (addressed, ws) = self.addressed(as_ws, station, request, stop~)
   let session = field(addressed, "session")
   let to_ws = field(addressed, "toWorkspace")
   if field(addressed, "method") != "session.message" || session == "" || to_ws == "" || (ws.is_none() && to_ws == as_ws) {

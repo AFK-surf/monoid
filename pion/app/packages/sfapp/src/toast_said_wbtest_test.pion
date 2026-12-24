@@ -82,7 +82,7 @@ fn toast_said(t : ui::Tester, words : String) -> Bool {
 }
 
 ///|
-test "a toast held and moved across slowly: its 撤销 where it is drawn, pressed there, read out there; back as it is let go" {
+test "a toast held and moved across slowly: its 撤销 where it is drawn, pressed there, read out there; going back from there as it is let go" {
   let t = said_tester()
   sfbase::toast_later("已归档「夜里的构建又失败了」", action="撤销")
   t.frame()
@@ -101,6 +101,11 @@ test "a toast held and moved across slowly: its 撤销 where it is drawn, presse
     None => false
   }
   t.release(x + 10.0 + toast_held_by, y + h / 2.0)
+  // (let go short: it goes back from where it was held, not at its place at once, and is at its place in the end)
+  t.frame()
+  let going = collections::opt_unwrap(t.query(.Button, label="撤销")).rect
+  if !(going.0 > at_rest.0 && going.0 <= held.0) { panic("let go at \{held.0}, drawn at \{going.0} just after, its place \{at_rest.0}") }
+  t.run_for(ui::move_most_ms)
   let back = collections::opt_unwrap(t.query(.Button, label="撤销")).rect
   if !((held.0 - at_rest.0, pressed, back == at_rest, t.query(.Status, label="已归档「夜里的构建又失败了」") is Some(_)) == (toast_held_by, true, true, true)) { panic("assert_eq failed at toast_said_wbtest.mbt:96: \{repr_tuple([dmath::format_double_shortest(at_rest.0), dmath::format_double_shortest(at_rest.1), dmath::format_double_shortest(at_rest.2), dmath::format_double_shortest(at_rest.3)])} \{repr_tuple([dmath::format_double_shortest(held.0), dmath::format_double_shortest(held.1), dmath::format_double_shortest(held.2), dmath::format_double_shortest(held.3)])} \{repr_tuple([dmath::format_double_shortest(back.0), dmath::format_double_shortest(back.1), dmath::format_double_shortest(back.2), dmath::format_double_shortest(back.3)])}") }
 }

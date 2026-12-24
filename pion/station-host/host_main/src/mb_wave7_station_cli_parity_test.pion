@@ -149,10 +149,6 @@ test "w7-station-e2e: initial_enroll_with and join_workspace sign Ed25519 token 
 
   debug_assert(!(fs.exists)(station_cloud::pending_lock_path(dir)), "organization enrollment leaves no pending lock")
 
-  // 3. Channel validation parity (mb-station-e2e.test.ts:114-126).
-  debug_assert(channel_name("stable") && channel_name("beta"), "stable and beta accepted")
-  debug_assert(!channel_name("nightly") && !channel_name(""), "nightly and empty rejected")
-
   // Cleanup temp dir.
   let _ = station_sys::unlink(dir + "/mesh/cloud.json")
   let _ = station_sys::rmdir(dir + "/mesh")

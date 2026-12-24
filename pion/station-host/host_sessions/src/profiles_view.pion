@@ -44,6 +44,10 @@ struct OverviewBatch {
   mut feedback : Option[Bool]
   mut cold_catalog_models : Option[Option[base_codec::Json]]
   mut catalog_models : Option[Option[base_codec::Json]]
+  // The catalog's entries by id: a viewer asks for hundreds of models, and `json_get` scans the whole catalog for each.
+  mut catalog_index : Option[Map[String, base_codec::Json]]
+  // The copies as a workspace's managers, or its other members, read them.
+  copies : Map[String, base_codec::Json]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
