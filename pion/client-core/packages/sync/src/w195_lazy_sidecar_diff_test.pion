@@ -151,7 +151,7 @@ test "w195 A2a: 5-tuple shared_sidecar cache skips duplicates, writes on any fie
   sh.dispose()
 }
 
-test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap, survives clear, multi-station drain" {
+test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap with rest, survives clear, multi-station drain" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = csb_core(rt, sh, "w195-diff")
@@ -188,14 +188,62 @@ test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap,
   for i in 0..<40 {
     bump_diff_bucket(hot.json_diffs, "b" + i.to_string(), 1, 10L)
   }
-  w195_must(hot.json_diffs.length() == 32 && hot.json_diffs.contains("other"), "capped at 32 with other")
+  w195_must(hot.json_diffs.length() == 32 && hot.json_diffs.get("rest") == Some((9, 90L)) && !hot.json_diffs.contains("other"), "capped at 32 with rest")
   let ev2 = StationEvents::new(CO_WS, ch_st("st2"), core.db, core.outbox, core.events.transport)
   bump_diff_bucket(ev2.rd.hot_chats.json_diffs, "other", 2, 50L)
   core.extra_events.set(ch_st("st2"), ev2)
   let merged = take_chat_json_diffs_all([core, core])
-  w195_must(merged.starts_with("other=11/140,"), "dedup core + merge extra_events: " + merged)
+  w195_must(merged.starts_with("b0=1/10,") && merged.ends_with(",rest=30/330") && w195_diff_sum(merged) == (13, 42, 450L), "dedup core + merge extra_events: " + merged)
   w195_must(ev2.rd.hot_chats.json_diffs.length() == 0 && hot.json_diffs.length() == 0, "all stations cleared")
   sh.dispose()
+}
+
+/// How many labels a `chat.json_diff` says, and its rows and bytes summed.
+fn w195_diff_sum(said : String) -> (Int, Int, Int64) {
+  let mut labels = 0
+  let mut rows = 0
+  let mut bytes = 0L
+  for part in said.split(",") {
+    let counts = part.split("=")[1].split("/")
+    labels += 1
+    rows += base_codec::parse_int64_str(counts[0]).unwrap_or(-1L).to_int()
+    bytes += base_codec::parse_int64_str(counts[1]).unwrap_or(-1L)
+  }
+  (labels, rows, bytes)
+}
+
+test "chat.json_diff leaves nothing out: what is past its 12 labels is said as rest, across cores and stations" {
+  let rt = effect::Runtime::new()
+  let (sh, sh2) = (sqlite_shell::SqliteShell::new(rt), sqlite_shell::SqliteShell::new(rt))
+  let core = csb_core(rt, sh, "w195-rest")
+  let core2 = csb_core(rt, sh2, "w195-rest2")
+  let _ = take_chat_json_diffs_all([core, core2])
+  let ev2 = StationEvents::new(CO_WS, ch_st("st2"), core.db, core.outbox, core.events.transport)
+  core.extra_events.set(ch_st("st2"), ev2)
+  let (one, other_station, other_core) = (core.events.rd.hot_chats.json_diffs, ev2.rd.hot_chats.json_diffs, core2.events.rd.hot_chats.json_diffs)
+  let put = fn(m : Map[String, (Int, Int64)], from : Int, to : Int) -> Unit {
+    for i in from..<to { bump_diff_bucket(m, "l" + i.to_string(), i + 1, (i.to_int64() + 1L) * 100L) }
+  }
+  // Twelve labels are each said, with no `rest`.
+  put(one, 0, 12)
+  let twelve = take_chat_json_diffs_all([core, core2])
+  w195_must(!twelve.contains("rest") && w195_diff_sum(twelve) == (12, 78, 7800L), "twelve: " + twelve)
+  // One more: the smallest goes to `rest`, said last. A field the program does not name stays `other`.
+  put(one, 0, 12)
+  bump_diff_bucket(one, "other", 3, 5000L)
+  let thirteen = take_chat_json_diffs_all([core, core2])
+  w195_must(thirteen.starts_with("other=3/5000,") && thirteen.ends_with(",rest=1/100") && w195_diff_sum(thirteen) == (13, 81, 12800L), "thirteen: " + thirteen)
+  // Two stations and another core, each past the 32 kept: `rest` is the largest and still last, and all of it is counted.
+  put(one, 0, 60)
+  put(other_station, 20, 80)
+  put(other_core, 40, 100)
+  let mut rows = 0
+  for from in [0, 20, 40] { for i in from..<(from + 60) { rows += i + 1 } }
+  let all = take_chat_json_diffs_all([core, core2, core])
+  w195_must(all.split(",")[12].starts_with("rest=") && w195_diff_sum(all) == (13, rows, rows.to_int64() * 100L), "all: " + all)
+  w195_must(take_chat_json_diffs_all([core, core2]) == "", "each drained")
+  sh.dispose()
+  sh2.dispose()
 }
 
 test "chat.json_diff names the agents' field that moved, never what it holds" {

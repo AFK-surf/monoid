@@ -237,8 +237,11 @@ fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json
     _ => "last"
   }
 }
+// What is past the labels said one by one, or past the 32 kept: apart from `other`, a field the program does not name.
+let CHAT_DIFF_REST : String = "rest"
+
 fn bump_diff_bucket(m : Map[String, (Int, Int64)], raw : String, rows : Int, bytes : Int64) -> Unit {
-  let k = cap_bucket_32(m.contains(raw), m.length(), m.contains("other"), raw)
+  let k = if m.contains(raw) || m.length() < (if m.contains(CHAT_DIFF_REST) { 32 } else { 31 }) { raw } else { CHAT_DIFF_REST }
   let c = m.get(k).unwrap_or((0, 0L))
   m.set(k, (c.0 + rows, c.1 + bytes))
 }
@@ -249,7 +252,8 @@ fn HotChatRows::note_json_diff(self : HotChatRows, db : sql::Sql, prev : Option[
     bump_diff_bucket(self.json_diffs, if live { label } else { "snapshot:" + label }, 1, bytes)
   }
 }
-/// Drain and merge allowlisted `f542a758` (`sql_chat_update_json`) diff buckets across cores and stations (Top-6).
+/// Drain and merge allowlisted `f542a758` (`sql_chat_update_json`) diff buckets across cores and stations (top 12, what is
+/// past them summed as `rest`).
 pub fn take_chat_json_diffs_all(cores : Array[ClientCore]) -> String {
   let merged : Map[String, (Int, Int64)] = Map::new()
   let drain = fn(m : Map[String, (Int, Int64)]) -> Unit {
@@ -265,7 +269,7 @@ pub fn take_chat_json_diffs_all(cores : Array[ClientCore]) -> String {
       if c.extra_events.get(st) is Some(ev) { drain(ev.rd.hot_chats.json_diffs) }
     }
   }
-  store::format_write_top(merged, 6)
+  store::format_write_top(merged, 12, rest=CHAT_DIFF_REST)
 }
 
 fn hot_key(archived : Int, id : String) -> String {
