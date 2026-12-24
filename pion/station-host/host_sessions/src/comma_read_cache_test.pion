@@ -276,7 +276,7 @@ test "comma-read-cache: the keeper's and the builder's store connections read wi
   let dir = occ_dir("rcc-pragmas")
   let writer = rcc_store(dir)
   let conns = BuilderConns::new()
-  let reads = match keeper_reads_attach(dir) { Ok(d) => d; Err(e) => panic(e.message) }
+  let reads = match keeper_reads_attach(dir) { Ok(d) => d; Err(e) => panic(e) }
   for db in [reads, rcc_store_conn(conns, dir)] {
     debug_assert(wr_pragma(db, "cache_size") == "-16384", "a 16 MiB page cache: " + wr_pragma(db, "cache_size"))
     debug_assert(wr_pragma(db, "temp_store") == "2", "temporary b-trees in memory: " + wr_pragma(db, "temp_store"))

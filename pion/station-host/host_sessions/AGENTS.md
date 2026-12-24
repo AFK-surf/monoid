@@ -94,6 +94,11 @@
   lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
   running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
   stopping, never as read.
+- Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
+  `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
+  it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is
+  answered as the station stopping, never as read. Why: one index write is one transaction of up to thousands of
+  statements, and a stop waiting for it ran out its 20 s, was killed and lost it all again.
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
 - A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
