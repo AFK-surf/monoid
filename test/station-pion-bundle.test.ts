@@ -353,6 +353,14 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       env: "STILLFAIL_LAUNCHER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
     },`));
   }
+  // macOS's rescue is stripped whole once linked: only its recipe there says so.
+  let rescueScript = baseScript;
+  if (!source.includes('"ld, strip"')) {
+    const crate = /rescue: \{ \.\.\.(stationCrate\("station\/native\/rescue", .*\])\), targets:/.exec(source)?.[1];
+    assert.ok(crate, "the merge base's rescue is a stationCrate");
+    rescueScript = keying(tmp, "native-base-rescue.ts", source.replace(`rescue: { ...${crate}), targets:`,
+      `rescue: { ...${crate}), recipe: (t) => ({ ...(${crate}).recipe(t) as object), ...(t === "darwin-arm64" ? { strip: "ld, strip" } : {}) }), targets:`));
+  }
   readInputsOffListing();
   const baseModules = new Map<string, { key: typeof key; readInputsOffListing?: () => void }>();
   const loadBase = async (script: string) => {
@@ -365,12 +373,12 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     return mod!;
   };
   for (const [part, target] of KEYED) {
-    const script = part === "pion-reader" ? readerScript : part === "launcher" ? launcherScript : part === "runner" ? runnerScript : baseScript;
+    const script = part === "pion-reader" ? readerScript : part === "launcher" ? launcherScript : part === "runner" ? runnerScript : part === "rescue" ? rescueScript : baseScript;
     const baseKey = (await loadBase(script)).key;
     assert.equal(key(part, target as never), baseKey(part, target as never), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
   // Keep one CLI subprocess smoke check so `native.ts key <part> <target>` stays verified end-to-end.
-  const cliSample = KEYED.find(([part]) => part !== "pion-reader" && part !== "launcher" && part !== "runner")!;
+  const cliSample = KEYED.find(([part]) => part !== "pion-reader" && part !== "launcher" && part !== "runner" && part !== "rescue")!;
   assert.equal(key(cliSample[0], cliSample[1] as never), await keyBy(baseScript, cliSample[0], cliSample[1]), `${cliSample[0]}:${cliSample[1]} CLI cache key changed from the merge base ${base.slice(0, 10)}`);
 });
 
