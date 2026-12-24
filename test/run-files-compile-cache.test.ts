@@ -222,3 +222,266 @@ test("${name}", async () => {
     checkBudget(res.evs, 4, 2);
   }
 });
+
+test("batched worker isolates per-file lifecycle hooks and resets global state", { skip }, t => {
+  const root = mkdtempSync(join(tmpdir(), "batch-scope-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "station");
+  for (const dir of ["scripts", "station/src/ops", "station/src/accounts", "station/test", "tmp"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const f of ["run-files.mjs", "setup-env.mjs", "left-running.ts", "pion-pinned.ts"]) {
+    copyFileSync(join("station/test", f), join(cwd, "test", f));
+  }
+  const write = (file: string, text: string) => writeFileSync(join(cwd, file), text);
+  write("package.json", '{"type":"module"}');
+  writeFileSync(join(root, "scripts/station-slice.sh"), 'long="test/a.test.ts:1 test/b.test.ts:1 test/c.test.ts:1 test/d.test.ts:1 test/e.test.ts:1"\n');
+  write("src/ops/i18n.ts", [
+    'let lang: string | null = "zh";',
+    "let cloud: string | null = null;",
+    'export const setStationLang = (v: string | null | undefined) => { lang = v ?? "zh"; };',
+    "export const stationLang = () => lang;",
+    "export const setStationCloud = (v: string | null | undefined) => { cloud = v ?? null; };",
+    "export const stationCloud = () => cloud;",
+    "",
+  ].join("\n"));
+  write("src/ops/log.ts", [
+    "let listener: ((line: string) => void) | null = null;",
+    "export const hearLines = (f: typeof listener) => { listener = f; };",
+    "export const emitLine = (line: string) => { listener?.(line); };",
+    "",
+  ].join("\n"));
+  write("src/accounts/catalog.ts", [
+    "let models: Record<string, unknown> = {};",
+    "let prov: Record<string, unknown> = {};",
+    "export const learn = (m: Record<string, unknown>) => { models = { ...m }; };",
+    "export const learnProvider = (m: Record<string, unknown>) => { prov = { ...m }; };",
+    "export const clearProviderFacts = () => { prov = {}; };",
+    "export const snapshot = () => ({ models, prov });",
+    "",
+  ].join("\n"));
+  const logFile = join(root, "order.jsonl");
+  const logHelper = `import { appendFileSync } from "node:fs"; const rec = (v: string) => appendFileSync(${JSON.stringify(logFile)}, v + "\\n");`;
+  write("test/a.test.ts", `
+    import { after, before, test } from "node:test";
+    import { setStationCloud, setStationLang } from "../src/ops/i18n.ts";
+    import { hearLines } from "../src/ops/log.ts";
+    import { learn, learnProvider } from "../src/accounts/catalog.ts";
+    ${logHelper}
+    rec("a:toplevel");
+    setStationLang("en");
+    setStationCloud("https://app.monoid.build");
+    hearLines((line) => rec("a:leaked:" + line));
+    learn({ "m-a": { cost: { input: 1, output: 1 } } });
+    learnProvider({ "p-a": { context: 1 } });
+    console.log = () => { rec("a:leaked-console"); };
+    before(() => rec("a:before"));
+    after(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      rec("a:after");
+      setStationLang("ja");
+      console.error = () => { rec("a:leaked-error"); };
+    });
+    test("a1", () => rec("a:t1"));
+  `);
+  write("test/b.test.ts", `
+    import assert from "node:assert/strict";
+    import { after, test } from "node:test";
+    import { stationCloud, stationLang } from "../src/ops/i18n.ts";
+    import { emitLine } from "../src/ops/log.ts";
+    import { snapshot } from "../src/accounts/catalog.ts";
+    ${logHelper}
+    const origLog = console.log;
+    const origErr = console.error;
+    rec("b:toplevel");
+    assert.equal(stationLang(), "zh");
+    assert.equal(stationCloud(), null);
+    assert.deepEqual(snapshot(), { models: {}, prov: {} });
+    emitLine("from-b");
+    after(() => rec("b:after"));
+    test("b1", () => {
+      rec("b:t1");
+      assert.equal(stationLang(), "zh");
+      assert.equal(stationCloud(), null);
+      assert.deepEqual(snapshot(), { models: {}, prov: {} });
+      assert.equal(console.log, origLog);
+      assert.equal(console.error, origErr);
+      console.log("ok");
+      console.error("ok");
+      emitLine("from-b-test");
+    });
+  `);
+  write("test/c.test.ts", `
+    import { after, test } from "node:test";
+    import assert from "node:assert/strict";
+    ${logHelper}
+    after(() => rec("c:after"));
+    test("c1", () => {
+      rec("c:t1");
+      assert.equal(process.env.STILLFAIL_TEST_BATCH, "1");
+    });
+  `);
+  write("test/d.test.ts", `
+    import { test } from "node:test";
+    ${logHelper}
+    test("d1", () => rec("d:t1"));
+  `);
+  write("test/e.test.ts", `
+    import { test } from "node:test";
+    ${logHelper}
+    test("e1", () => rec("e:t1"));
+  `);
+  const runBatch = (files: string[]) => {
+    writeFileSync(logFile, "");
+    const res = spawnSync(process.execPath, ["./test/run-files.mjs", ...files], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: join(root, "tmp"),
+        STILLFAIL_TEST_TMP_BASE: join(root, "tmp"),
+        STILLFAIL_NODE_TEST_JOBS: "1",
+        STILLFAIL_TEST_TIMING: "1",
+      },
+    });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.deepEqual(readdirSync(join(root, "tmp")), [], "no scratch or wrapper left behind");
+    const lines = readFileSync(logFile, "utf8").trim().split("\n");
+    return { lines, out: res.stdout + res.stderr };
+  };
+  const ok = runBatch(["test/a.test.ts", "test/b.test.ts", "test/c.test.ts", "test/d.test.ts", "test/e.test.ts"]);
+  assert.deepEqual(ok.lines, [
+    "a:toplevel", "a:before", "a:t1", "a:after",
+    "b:toplevel", "b:t1", "b:after",
+    "c:t1", "c:after",
+    "d:t1",
+    "e:t1",
+  ]);
+  assert.match(ok.out, /\[timing\] station all: 5 files,/);
+  assert.doesNotMatch(ok.out, /batch-entry-/);
+  assert.ok(!ok.lines.some((l) => l.includes("leaked")), ok.lines.join(","));
+
+  // A file that throws during top-level import fails only itself, runs cleanup, and lets later files pass.
+  write("test/boom.test.ts", `import { test } from "node:test";\n${logHelper}\nrec("boom:toplevel");\nthrow new Error("top-level boom");\ntest("unreachable", () => {});\n`);
+  writeFileSync(logFile, "");
+  const bad = spawnSync(process.execPath, ["./test/run-files.mjs", "test/a.test.ts", "test/boom.test.ts", "test/b.test.ts", "test/d.test.ts", "test/e.test.ts"], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      TMPDIR: join(root, "tmp"),
+      STILLFAIL_TEST_TMP_BASE: join(root, "tmp"),
+      STILLFAIL_NODE_TEST_JOBS: "1",
+      STILLFAIL_TEST_TIMING: "1",
+    },
+  });
+  assert.ifError(bad.error);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.deepEqual(readdirSync(join(root, "tmp")), [], "no scratch or wrapper left behind after failure");
+  assert.deepEqual(readFileSync(logFile, "utf8").trim().split("\n"), [
+    "a:toplevel", "a:before", "a:t1", "a:after",
+    "boom:toplevel",
+    "b:toplevel", "b:t1", "b:after",
+    "d:t1",
+    "e:t1",
+  ]);
+  assert.match(bad.stdout + bad.stderr, /top-level boom/);
+  assert.match(bad.stdout + bad.stderr, /\[timing\] station all: 5 files,/);
+});
+
+test("batched worker cleans shared helpers per file and isolates unknown hook helpers", { skip }, t => {
+  const root = mkdtempSync(join(tmpdir(), "batch-helper-cleanup-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "station");
+  for (const dir of ["scripts", "station/test", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const f of ["run-files.mjs", "setup-env.mjs", "left-running.ts", "pion-pinned.ts"]) {
+    copyFileSync(join("station/test", f), join(cwd, "test", f));
+  }
+  const write = (file: string, text: string) => writeFileSync(join(cwd, file), text);
+  write("package.json", '{"type":"module"}');
+  writeFileSync(join(root, "scripts/station-slice.sh"), 'long="test/h1.test.ts:1 test/h2.test.ts:1 test/h3.test.ts:1 test/h4.test.ts:1 test/plain.test.ts:1 test/plain2.test.ts:1"\n');
+  const logFile = join(root, "cleanup.jsonl");
+  const rec = `import { appendFileSync } from "node:fs"; const rec = (v: string) => appendFileSync(${JSON.stringify(logFile)}, v + "\\n");`;
+  // Mirrors station/test/hub-fakes.ts and station/test/memory-program.ts: top-level `after()` plus exported cleanup.
+  write("test/hub-fakes.ts", `
+    import { after } from "node:test";
+    ${rec}
+    const open: string[] = [];
+    export function openRig(name: string) { open.push(name); rec("rig:open:" + name); }
+    export async function closeOpenRigs() {
+      for (const name of open.splice(0)) rec("rig:close:" + name);
+    }
+    after(closeOpenRigs);
+  `);
+  write("test/memory-program.ts", `
+    import { after } from "node:test";
+    ${rec}
+    let active: string | null = null;
+    export function openMem(name: string) { active = name; rec("mem:open:" + name); }
+    export async function closeMemoryProgram() {
+      if (active === null) return;
+      const cur = active;
+      active = null;
+      rec("mem:close:" + cur);
+    }
+    after(closeMemoryProgram);
+  `);
+  write("test/indirect-rig.ts", 'export { openRig } from "./hub-fakes.ts";\n');
+  write("test/h1.test.ts", `import { test } from "node:test"; import { openRig } from "./hub-fakes.ts"; test("h1", () => openRig("h1"));\n`);
+  write("test/h2.test.ts", `import { test } from "node:test"; import { openRig } from "./indirect-rig.ts"; test("h2", () => openRig("h2"));\n`);
+  write("test/h3.test.ts", `import { test } from "node:test"; import { openMem } from "./memory-program.ts"; test("h3", () => openMem("h3"));\n`);
+  write("test/h4.test.ts", `import { test } from "node:test"; import { openRig } from "./hub-fakes.ts"; ${rec} openRig("h4-top"); rec("h4-throw"); throw new Error("boom-h4"); test("x", () => {});\n`);
+  write("test/plain.test.ts", `import { test } from "node:test"; test("plain", () => {});\n`);
+  write("test/plain2.test.ts", `import { test } from "node:test"; test("plain2", () => {});\n`);
+  write("test/hook-helper.ts", `import { after } from "node:test"; ${rec} export const HOOK = true; after(() => rec("hook:" + process.argv.slice(4).join(",")));\n`);
+  write("test/hook-bridge.ts", `export { HOOK } from "./hook-helper.ts";\n`);
+  write("test/hook-user.test.ts", `import assert from "node:assert/strict"; import { test } from "node:test"; import { HOOK } from "./hook-bridge.ts"; test("isolated", () => { void HOOK; assert.equal(process.env.STILLFAIL_TEST_BATCH, "1"); });\n`);
+
+  const runCase = (files: string[], expectStatus: number) => {
+    writeFileSync(logFile, "");
+    const res = spawnSync(process.execPath, ["./test/run-files.mjs", ...files], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: join(root, "tmp"),
+        STILLFAIL_TEST_TMP_BASE: join(root, "tmp"),
+        STILLFAIL_NODE_TEST_JOBS: "1",
+      },
+    });
+    assert.ifError(res.error);
+    assert.equal(res.status, expectStatus, res.stdout + res.stderr);
+    assert.deepEqual(readdirSync(join(root, "tmp")), []);
+    return { lines: readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean), out: res.stdout + res.stderr };
+  };
+
+  // Shared hub-fakes.ts (direct & transitive) and memory-program.ts close strictly after each file in the same batch worker.
+  const ok = runCase(["test/h1.test.ts", "test/h2.test.ts", "test/h3.test.ts", "test/plain.test.ts", "test/plain2.test.ts"], 0);
+  assert.deepEqual(ok.lines, [
+    "rig:open:h1", "rig:close:h1",
+    "rig:open:h2", "rig:close:h2",
+    "mem:open:h3", "mem:close:h3",
+  ]);
+  assert.match(ok.out, /▶ test\/h1\.test\.ts/);
+
+  // Even when a later file throws at top-level after opening a Rig, its Rig closes before the batch continues.
+  const boom = runCase(["test/h1.test.ts", "test/h4.test.ts", "test/h2.test.ts", "test/h3.test.ts", "test/plain.test.ts"], 1);
+  assert.deepEqual(boom.lines, [
+    "rig:open:h1", "rig:close:h1",
+    "rig:open:h4-top", "h4-throw", "rig:close:h4-top",
+    "rig:open:h2", "rig:close:h2",
+    "mem:open:h3", "mem:close:h3",
+  ]);
+  assert.match(boom.out, /boom-h4/);
+  assert.match(boom.out, /▶ test\/h4\.test\.ts/);
+
+  // Any other helper importing node:test lifecycle hooks keeps its transitive consumers out of the shared batch.
+  const hook = runCase(["test/h1.test.ts", "test/h2.test.ts", "test/h3.test.ts", "test/plain.test.ts", "test/hook-user.test.ts"], 0);
+  assert.deepEqual(hook.lines, [
+    "rig:open:h1", "rig:close:h1",
+    "rig:open:h2", "rig:close:h2",
+    "mem:open:h3", "mem:close:h3",
+    "hook:test/hook-user.test.ts",
+  ]);
+});

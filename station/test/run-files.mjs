@@ -2,25 +2,138 @@
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-// Worker mode: run one isolated file or a batch of pure small files in-process (`isolation: "none"`),
+const LOCAL_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']/g;
+// Shared helpers whose top-level `after()` hooks would otherwise bind to only the first file's
+// `t.test("file")` scope under `--batch` and never run again after hitting the ESM module cache.
+const SHARED_CLEANUP_HELPERS = [
+  ["hub-fakes.ts", "closeOpenRigs"],
+  ["memory-program.ts", "closeMemoryProgram"],
+]
+  .map(([name, fn]) => [resolve(import.meta.dirname, name), fn]);
+const SHARED_CLEANUP_MAP = new Map(SHARED_CLEANUP_HELPERS);
+
+function collectLocalDeps(absFile, src) {
+  const deps = [];
+  for (const m of src.matchAll(LOCAL_IMPORT)) {
+    const dep = resolve(dirname(absFile), m[1]);
+    const depRel = relative(process.cwd(), dep).replaceAll("\\", "/");
+    if (depRel.startsWith("test/")) deps.push(dep);
+  }
+  return deps;
+}
+
+// Worker mode: run one isolated file or a batch of poolable files in-process (`isolation: "none"`),
 // streaming spec output and writing per-file durations to the timing file for the parent's `[timing]` report.
+// Multi-file batches wrap each file in `test(rel)` + nested `t.test("file")` so top-level module evaluation,
+// `before`/`after`/`beforeEach`/`afterEach` hooks, and deterministic global-state resets run strictly per file.
+// Shared cleanup helpers imported transitively by the batch are preloaded at root scope and invoked in each file's `t.after`.
 if (process.argv[2] === "--batch") {
   const timingFile = process.argv[3];
   const files = process.argv.slice(4);
   const fileMs = new Map();
+  const wrapped = files.length > 1;
+  let entryPath = null;
+  let ownTmp = null;
+  let runFiles = files;
+  if (wrapped) {
+    const tmpBase = process.env.STILLFAIL_TEST_TMP || (ownTmp = mkdtempSync(join(tmpdir(), "sfb-")));
+    entryPath = join(tmpBase, `batch-entry-${process.pid}.mjs`);
+    const entries = files.map((f) => [
+      (f.startsWith("/") ? relative(process.cwd(), f) : f).replaceAll("\\", "/"),
+      pathToFileURL(resolve(f)).href,
+    ]);
+    const resetModules = [
+      ["../src/ops/i18n.ts", "(m) => { m.setStationLang(null); m.setStationCloud(null); }"],
+      ["../src/ops/log.ts", "(m) => { m.hearLines(null); }"],
+      ["../src/accounts/catalog.ts", "(m) => { m.learn({}); m.clearProviderFacts(); }"],
+    ]
+      .map(([rel, body]) => [join(import.meta.dirname, rel), body])
+      .filter(([abs]) => existsSync(abs))
+      .map(([abs, body]) => [pathToFileURL(abs).href, body]);
+    const seen = new Set();
+    const queue = files.map((f) => resolve(f));
+    for (const f of queue) seen.add(f);
+    const cleanupModules = [];
+    const foundCleanups = new Set();
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      let src;
+      try { src = readFileSync(cur, "utf8"); } catch { continue; }
+      for (const dep of collectLocalDeps(cur, src)) {
+        const fn = SHARED_CLEANUP_MAP.get(dep);
+        if (fn && !foundCleanups.has(dep) && existsSync(dep)) {
+          foundCleanups.add(dep);
+          cleanupModules.push([pathToFileURL(dep).href, fn]);
+        }
+        if (!seen.has(dep)) {
+          seen.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+    const entrySrc = [
+      'import { test } from "node:test";',
+      "const savedConsole = {",
+      "  log: console.log,",
+      "  info: console.info,",
+      "  warn: console.warn,",
+      "  error: console.error,",
+      "  debug: console.debug,",
+      "};",
+      "const resetters = [];",
+      ...resetModules.map(([url, body], i) => `const __rm${i} = await import(${JSON.stringify(url)}); resetters.push(() => (${body})(__rm${i}));`),
+      "const cleanups = [];",
+      ...cleanupModules.map(([url, fn], i) => `const __cm${i} = await import(${JSON.stringify(url)}); cleanups.push(() => __cm${i}.${fn}());`),
+      "const resetGlobals = () => {",
+      "  Object.assign(console, savedConsole);",
+      "  for (const fn of resetters) fn();",
+      "};",
+      "const teardown = async () => {",
+      "  let firstErr;",
+      "  for (const fn of cleanups) {",
+      "    try { await fn(); } catch (err) { firstErr ??= err; }",
+      "  }",
+      "  resetGlobals();",
+      "  if (firstErr !== undefined) throw firstErr;",
+      "};",
+      `const entries = ${JSON.stringify(entries)};`,
+      "for (const [rel, url] of entries) {",
+      "  test(rel, { concurrency: false }, async (t) => {",
+      "    resetGlobals();",
+      "    t.after(teardown);",
+      '    await t.test("file", { concurrency: false }, async () => {',
+      "      await import(url);",
+      "    });",
+      "  });",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(entryPath, entrySrc);
+    runFiles = [entryPath];
+  }
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (entryPath) try { rmSync(entryPath, { force: true }); } catch {}
+    if (ownTmp) try { rmSync(ownTmp, { recursive: true, force: true }); } catch {}
+  };
+  process.on("exit", cleanup);
   const record = (event) => {
-    const entry = files.length === 1 ? files[0] : (event.entryFile ?? event.file);
-    if (event.nesting !== 0 || typeof entry !== "string") return;
+    if (event.nesting !== 0) return;
+    const entry = wrapped ? event.name : files[0];
+    if (typeof entry !== "string") return;
     const ms = event.details?.duration_ms;
     if (typeof ms !== "number" || !Number.isFinite(ms)) return;
     const rel = (entry.startsWith("/") ? relative(process.cwd(), entry) : entry).replaceAll("\\", "/");
     fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
   };
-  const stream = run({ files, isolation: "none", concurrency: false, timeout: 600000 });
+  const stream = run({ files: runFiles, isolation: "none", concurrency: false, timeout: 600000 });
   stream.on("test:pass", record);
   stream.on("test:fail", (event) => { record(event); process.exitCode = 1; });
   stream.on("error", (error) => { console.error(error); process.exitCode = 1; });
@@ -29,6 +142,7 @@ if (process.argv[2] === "--batch") {
     if (timingFile) {
       try { writeFileSync(timingFile, JSON.stringify([...fileMs])); } catch {}
     }
+    cleanup();
   });
   out.pipe(process.stdout);
 } else {
@@ -80,31 +194,31 @@ if (process.argv[2] === "--batch") {
     coreWeighted = new Set((table.match(/^core_weighted="([^"]*)"/m)?.[1] ?? "").split(/\s+/).filter(Boolean));
   } catch {}
 
-  // Conservative static safety filter for pooling pure small test files into shared worker processes.
-  // Any file that imports node:test lifecycle hooks, mutates process/env/global/console state, spawns
-  // processes/workers/Jobs, mocks modules/timers/clocks, uses memoryMesh/proxy globals, or delegates
-  // test registration to a shared helper stays in its own isolated OS process.
+  // Conservative static safety filter for pooling small test files (`weight < 5`, matching `lightIso` below) into
+  // shared worker processes. Lifecycle hooks (`before`/`after`/`beforeEach`/`afterEach`), child processes (guarded by
+  // left-running at exit), and resettable global state (`setStationLang`, `setStationCloud`, `hearLines`, `catalog`,
+  // `ops/config.ts`, `console.* =`) are isolated and reset per file by the `--batch` wrapper. Files that mutate
+  // process/env/non-reset globals, spawn workers/Jobs, mock modules/timers/clocks, use memoryMesh/proxy globals, or
+  // delegate test registration to a shared helper stay in their own isolated OS process.
   const UNSAFE_FOR_POOL = [
-    /import\s+(?:[\w$]+\s*,\s*)?\{[^}]*\b(before|after|beforeEach|afterEach)\b[^}]*\}\s*from\s*["']node:test["']|import\s+\*\s+as\s+[\w$]+\s+from\s*["']node:test["']/,
     /process\.env\b[^;\n]*=|delete\s+process\.env|Object\.assign\(\s*process\.env/,
     /process\.(chdir|exit|on|once|umask|stdout|stderr|stdin|kill|argv|cwd|setMaxListeners)\b/,
-    /node:child_process|spawnSync|execFileSync|execSync|\bspawn\(|\bexecFile\(/,
     /node:worker_threads|LOCK_FORK_WORKERS/,
     /left-running|STILLFAIL_TEST_FILE|store-template|setup-env|invalidatePionBinaryCache/,
-    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(\s*console\b|ops\/config\.ts/, // ConfigFile calls setStationLang() globally
+    /\b(setLog|globalThis\b)|mock\.method\(\s*console\b/,
     /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
     /memoryMesh|globalAgent|setDefaultResultOrder|HTTP_PROXY|HTTPS_PROXY|NO_PROXY/,
     /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|rules-fork-runner|dirsync-pair)\.ts["']/,
     /\bnew\s+Jobs\b/,
   ];
-  // Global state mutations inside local test/ helper files (e.g. fixture files calling catalog learn())
-  // still leak across files sharing a --batch worker, even when the .test.ts entry file itself looks pure.
-  // Subset of global-state mutators only (not full UNSAFE_FOR_POOL, which would reject read-only process.env checks in helpers).
+  // Non-resettable global state mutations inside local test/ helper files still leak across files sharing a
+  // `--batch` worker, even when the .test.ts entry file itself looks pure. Subset of global-state mutators only
+  // (not full UNSAFE_FOR_POOL, which would reject read-only process.env checks in helpers).
   const UNSAFE_HELPER_STATE = [
-    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(|ops\/config\.ts/,
+    /\b(setLog|globalThis\b)|mock\.method\(/,
     /mock\.module|mock\.timers|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
   ];
-  const LOCAL_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']/g;
+  const UNSAFE_HELPER_HOOK = /import\s*\{[^}]*\b(?:before|after|beforeEach|afterEach)\b[^}]*\}\s*from\s*["']node:test["']/;
   const REGISTERS_OWN_TESTS = /\b(test|it|describe)\s*\(/;
   const USES_FORK_POOL = /from\s+["']\.\/(?:lock-fork-pool|rules-fork-runner)\.ts["']/;
   const helperCache = new Map();
@@ -118,13 +232,9 @@ if (process.argv[2] === "--batch") {
       helperCache.set(absPath, empty);
       return empty;
     }
-    const unsafe = UNSAFE_HELPER_STATE.some((re) => re.test(src));
-    const deps = [];
-    for (const m of src.matchAll(LOCAL_IMPORT)) {
-      const dep = resolve(dirname(absPath), m[1]);
-      const depRel = relative(process.cwd(), dep).replaceAll("\\", "/");
-      if (depRel.startsWith("test/")) deps.push(dep);
-    }
+    const unsafe = UNSAFE_HELPER_STATE.some((re) => re.test(src))
+      || (!SHARED_CLEANUP_MAP.has(absPath) && UNSAFE_HELPER_HOOK.test(src));
+    const deps = collectLocalDeps(absPath, src);
     const info = { unsafe, deps };
     helperCache.set(absPath, info);
     return info;
@@ -133,10 +243,8 @@ if (process.argv[2] === "--batch") {
   function importsUnsafeHelper(entryFile, entrySrc) {
     const seen = new Set([resolve(entryFile)]);
     const queue = [];
-    for (const m of entrySrc.matchAll(LOCAL_IMPORT)) {
-      const dep = resolve(dirname(entryFile), m[1]);
-      const depRel = relative(process.cwd(), dep).replaceAll("\\", "/");
-      if (depRel.startsWith("test/") && !seen.has(dep)) {
+    for (const dep of collectLocalDeps(entryFile, entrySrc)) {
+      if (!seen.has(dep)) {
         seen.add(dep);
         queue.push(dep);
       }
@@ -163,7 +271,7 @@ if (process.argv[2] === "--batch") {
 
   function isPoolSafe(file) {
     const rel = file.replaceAll("\\", "/");
-    if (coreWeighted.has(rel) || (listed.get(rel) ?? 0) >= 12) return false;
+    if (coreWeighted.has(rel) || (listed.get(rel) ?? 0) >= 5) return false;
     let src;
     try { src = readFileSync(file, "utf8"); } catch { return false; }
     if (!REGISTERS_OWN_TESTS.test(src)) return false;
