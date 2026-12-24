@@ -202,7 +202,7 @@ open_tests() {
   w=0
   while [ $w -lt 5 ]; do
     answered=1
-    for p in $hung; do [ -e "$STILLFAIL_TEST_HUNG/$p" ] || answered=0; done
+    for p in $hung; do [ -s "$STILLFAIL_TEST_HUNG/$p" ] || answered=0; done
     [ $answered = 0 ] || break
     sleep 0.1
     w=$((w + 1))
@@ -210,7 +210,7 @@ open_tests() {
   for p in $hung; do
     # (One that wrote nothing did not get to the signal: its thread held in a call, or the process ending. Its state
     # and the CPU it takes say which.)
-    [ -e "$STILLFAIL_TEST_HUNG/$p" ] || ps -o pid= -o stat= -o pcpu= -o etime= -p "$p" 2>/dev/null | sed 's/^/    did not answer (pid, state, CPU %, since): /'
+    [ -s "$STILLFAIL_TEST_HUNG/$p" ] || ps -o pid= -o stat= -o pcpu= -o etime= -p "$p" 2>/dev/null | sed 's/^/    did not answer (pid, state, CPU %, since): /'
     sed 's/^/    /' "$STILLFAIL_TEST_HUNG/$p" 2>/dev/null
     for c in $(below "$p"); do ps -o pid= -o etime= -o args= -p "$c" 2>/dev/null | cut -c1-200 | sed 's/^/      under it: /'; done
   done
