@@ -264,8 +264,9 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
     }
   }
   let plan = fn() { settings::text(account(), "planText") }
-  let quota = fn() { settings::field(settings::field(a(), "account"), "quota") }
-  let windows = fn() { if settings::text(quota(), "state") == "ok" { settings::items(quota(), "windows") } else { [] } }
+  let quota_c = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(settings::field(a(), "account"), "quota")) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+  let quota = fn() { quota_c.get() }
+  let windows = fn() { if sfbase::has_quota(quota()) { sfbase::quota_windows(quota()) } else { [] } }
   sf::panel_content_row_node(p, fn() { settings::text(s(), "agentText") }, fn(_) { runs() }, fn(h) {
     // (its corners concentric with the card's, its ground the small panel's row's: agent_card_head's Inner)
     sf::style_node(h, fn() { agent_card_head().then(agent_card_head_round()) }, loc="src/sfpages/agent_card_node.pion@stillfail")

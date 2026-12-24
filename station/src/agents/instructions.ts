@@ -198,7 +198,7 @@ const PORTABLE_RESERVED = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:
 /// reads), "" for anything that is not one email (`local`, `slack:…`, empty, no `@` or more than one). The email
 /// trimmed and lower-cased is kept as it is when it holds only `[a-z0-9._@-]`, starts with none of `._-`, ends with
 /// neither `.` nor `-`, has no `..`, is not a Windows reserved name and is at most 80 characters
-/// (`kuan.sun@hypershell.tech`). Otherwise it is `_`, what of it may stay cut to 66, `-` and 12 hex digits of its
+/// (`nora.lin@exampleorg.test`). Otherwise it is `_`, what of it may stay cut to 66, `-` and 12 hex digits of its
 /// SHA-256: at most 80 characters, never reserved, never another email's, and never a kept one's (none starts with `_`).
 export function personTag(person: string): string {
   const email = person.trim().toLowerCase();

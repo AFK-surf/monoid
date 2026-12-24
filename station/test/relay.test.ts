@@ -280,7 +280,7 @@ test("a note's @names of the people there are mentioned as the platform mentions
   assert.equal(mentioned("@张三帮看下", people, at), "<@UZS>帮看下", "a name in a script without spaces runs on into the words");
   assert.equal(mentioned("@Annie, @Bo, mail x@Ann.c", people, at), "@Annie, @Bo, mail x@Ann.c", "one going on into more of a word is not theirs; nobody's left as written");
   assert.equal(mentioned("@Ann", [], at), "@Ann");
-  assert.equal(mentioned("@Peng Xiao look", [{ id: "UPX", name: "pengxiao", aka: "Peng Xiao" }], at), "<@UPX> look", "by their other name too");
+  assert.equal(mentioned("@Penn Liao look", [{ id: "UPX", name: "pennliao", aka: "Penn Liao" }], at), "<@UPX> look", "by their other name too");
   // Relayed: the station's first message there mentions them; who is there is asked of the platform only for an @.
   const { r, begun } = relayRig();
   const asked: string[] = [];
@@ -681,12 +681,12 @@ test("Slack: the people in a channel, named as users.list names them, bots and d
     fake.answer("users.list", (seen: { params: Record<string, string> }) =>
       seen.params.cursor === "u2"
         ? { ok: true, members: [{ id: "UBO", real_name: "Bo", profile: { display_name: "", real_name: "Bo" } }, { id: "UBOT", is_bot: true, profile: { real_name: "Bot" } }, { id: "UOLD", deleted: true, profile: { real_name: "Old" } }], response_metadata: { next_cursor: "" } }
-        : { ok: true, members: [{ id: "UANN", profile: { display_name: "ann", real_name: "Ann Lee", image_72: "https://img/ann.png" } }, { id: "UZW", profile: { display_name: "zanwei.guo", real_name: "Zanwei.Guo " } }, { id: "UOUT", profile: { real_name: "Not there" } }], response_metadata: { next_cursor: "u2" } },
+        : { ok: true, members: [{ id: "UANN", profile: { display_name: "ann", real_name: "Ann Lee", image_72: "https://img/ann.png" } }, { id: "UZW", profile: { display_name: "marcus.lin", real_name: "Marcus.Lin " } }, { id: "UOUT", profile: { real_name: "Not there" } }], response_metadata: { next_cursor: "u2" } },
     );
     assert.deepEqual(await surface.peopleIn("C1"), [
       { id: "UANN", name: "ann", aka: "Ann Lee", picture: "https://img/ann.png" },
       { id: "UBO", name: "Bo" },
-      { id: "UZW", name: "zanwei.guo" },
+      { id: "UZW", name: "marcus.lin" },
     ]);
     assert.deepEqual(fake.calls("conversations.members").map((c) => [c.params.channel, c.params.cursor ?? null]), [["C1", null], ["C1", "m2"]]);
     const asked = () => [fake.calls("conversations.members").length, fake.calls("users.list").length];

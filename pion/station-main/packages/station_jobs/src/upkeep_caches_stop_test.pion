@@ -1,0 +1,132 @@
+// The caches held to their bounds: what goes is what always went, whatever the order they are listed in, and a stop is
+// looked at before each file.
+
+// `cap_by_age` as it was: an insertion sort by time alone, over the names in order.
+fn ucs_before(fs : FsPort, dir : String, max_bytes : Int64) -> Array[String] {
+  let names = (fs.read_dir)(dir).unwrap_or([])
+  names.sort()
+  let files : Array[(String, Int64, Int64)] = []
+  let mut total = 0L
+  for n in names {
+    match (fs.lstat)(dir + "/" + n) {
+      Some(st) if st.is_file() && !st.is_symlink() => { total = total + st.size; files.push((n, st.size, st.mtime_ms)) }
+      _ => ()
+    }
+  }
+  let gone : Array[String] = []
+  if total <= max_bytes { return gone }
+  for i in 1..<files.length() {
+    let cur = files[i]
+    let mut j = i - 1
+    while j >= 0 && files[j].2 > cur.2 { files[j + 1] = files[j]; j = j - 1 }
+    files[j + 1] = cur
+  }
+  for f in files {
+    if total <= max_bytes { break }
+    gone.push(f.0)
+    total = total - f.1
+  }
+  gone
+}
+
+test "caches: what a bound lets go is what the sort before it let go, however the directory is listed" {
+  let mut seed = 20261224
+  let next = fn(n : Int) -> Int { seed = (seed * 1103 + 12345) % 1000003; seed % n }
+  let mut ties = 0
+  let mut cut = 0
+  for round in 0..<60 {
+    let m = MemFs::new(50000L)
+    m.put_dir("/t", 1L, 1000L)
+    let count = 1 + next(50)
+    let mut bytes = 0
+    let times : Map[String, Bool] = Map::new()
+    for i in 0..<count {
+      let size = next(40)
+      let mut text = ""
+      for _ in 0..<size { text = text + "x" }
+      // (a few times shared by many)
+      let at = next(12).to_int64() * 7L
+      if times.contains(at.to_string()) { ties = ties + 1 }
+      times.set(at.to_string(), true)
+      m.put_file("/t/f" + ((i * 37) % 101).to_string(), text, at)
+      bytes = bytes + size
+    }
+    let max = next(bytes + 2).to_int64()
+    let base = m.to_port()
+    let want = ucs_before(base, "/t", max)
+    if want.length() > 0 { cut = cut + 1 }
+    let gone : Array[String] = []
+    let fs = FsPort::{ ..base,
+      read_dir: fn(d : String) -> Option[Array[String]] {
+        let ns = (base.read_dir)(d)?
+        let out : Array[String] = []
+        for i in 0..<ns.length() { out.push(ns[if round % 2 == 0 { ns.length() - 1 - i } else { i }]) }
+        Some(out)
+      },
+      remove_file: fn(p : String) -> Bool { gone.push(p.slice(3, p.length())); (base.remove_file)(p) },
+    }
+    let _ = cap_by_age(fs, "/t", max)
+    expect(gone.join(",") == want.join(","), "round " + round.to_string() + ": " + gone.join(",") + " went, not " + want.join(","))
+  }
+  expect(ties > 100 && cut > 20, "times shared and bounds passed: " + ties.to_string() + ", " + cut.to_string())
+}
+
+test "caches stop: the thumbnails are neither looked at nor let go once the station stops" {
+  let run = fn(stop_at : Int) -> (Int, Int) {
+    let m = MemFs::new(50000L)
+    m.put_dir("/t", 1L, 1000L)
+    for i in 0..<6 { m.put_file("/t/" + i.to_string(), "xx", i.to_int64()) }
+    let base = m.to_port()
+    let steps = [0]
+    let gone = [0]
+    let fs = FsPort::{ ..base,
+      lstat: fn(p : String) -> Option[FsStat] { steps[0] = steps[0] + 1; (base.lstat)(p) },
+      remove_file: fn(p : String) -> Bool { steps[0] = steps[0] + 1; gone[0] = gone[0] + 1; (base.remove_file)(p) },
+    }
+    let _ = cap_by_age(fs, "/t", 4L, stop=fn() -> Bool { stop_at >= 0 && steps[0] >= stop_at })
+    (steps[0], gone[0])
+  }
+  expect(run(-1) == (10, 4), "six looked at, four let go")
+  for at in 0..<10 {
+    let (steps, gone) = run(at)
+    expect(steps == at, "stopped after " + at.to_string() + " steps, not " + steps.to_string())
+    expect(gone == (if at > 6 { at - 6 } else { 0 }), "none let go before all are looked at: " + gone.to_string())
+  }
+}
+
+test "caches stop: a build's target is left where the station stops, and the rest goes later" {
+  let now = 1800000000000L
+  let old = now - 30L * DAY_MS
+  let target = "/home/u/.cache/cargo-target-idle"
+  let m = MemFs::new(now)
+  m.put_dir("/data", 1L, now)
+  m.put_dir(target, 1L, old)
+  m.put_file(target + "/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55", old)
+  m.put_file(target + "/.cargo-lock", "", old)
+  m.put_dir(target + "/debug", 1L, old)
+  m.put_dir(target + "/debug/deps", 1L, old)
+  for i in 0..<20 { m.put_file(target + "/debug/deps/o" + i.to_string(), "obj", old) }
+  let base = m.to_port()
+  let gone = [0]
+  let stop_at = [3]
+  let fs = FsPort::{ ..base, remove_file: fn(p : String) -> Bool { gone[0] = gone[0] + 1; (base.remove_file)(p) } }
+  let ports = DedicatedCachePorts::{
+    homedir: fn() -> Option[String] { Some("/home/u") },
+    current_uid: fn() -> Int { 1 },
+    lstat_uid: fn(_ : String) -> Option[Int] { Some(1) },
+    disk_free: fn(_ : String) -> Option[Int64] { Some(1L) },
+    try_flock: fn(_ : String, _ : Bool) -> FlockProbeOutcome { FlockProbeOutcome::Acquired(fn() -> Unit { () }) },
+  }
+  let run = fn(at : Int64) -> Bool {
+    let ng = [0L]
+    let c = match begin_dedicated_mbc_cursor(fs, "/data", true, "low", at, ng, ports, stop=fn() -> Bool { gone[0] >= stop_at[0] }) { Some(c) => c; None => panic("no pass") }
+    for _ in 0..<10 { if step_dedicated_mbc_cursor(fs, "/data", c, ng) is Some(_) { return true } }
+    false
+  }
+  expect(!run(now), "a pass cut short does not end")
+  expect(gone[0] == 3, "three files gone, not " + gone[0].to_string())
+  expect((fs.exists)(target + "/CACHEDIR.TAG") && (fs.exists)(target + "/debug/deps"), "still a build's target")
+  stop_at[0] = 1000
+  expect(run(now + 30L * DAY_MS), "a later pass ends")
+  expect(!(fs.exists)(target + "/debug"), "the rest gone")
+}

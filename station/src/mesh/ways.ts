@@ -175,7 +175,7 @@ const insecure = (cloud: Cloud) => (cloud.state?.origin ?? "").startsWith("http:
 /// still.fail's own relays: every workspace has these. As the control plane says them apart (`stillfail_relays`), else
 /// what its `relay_urls` say but the workspaces' own it puts after them (as it kept them, `waysSaid`): that guess took
 /// one of still.fail's that some workspace of the station's also added as its own for none of them (2026-11-16, 上海's in
-/// Hypershell: `no such way` as it was turned off).
+/// Exampleorg: `no such way` as it was turned off).
 export function stillFails(cloud: Cloud): string[] {
   const said = cloud.state?.stillfail_relays;
   if (said !== undefined && said.length > 0) return said.filter((u) => URL.canParse(u));
@@ -275,7 +275,7 @@ export function setWay(ways: Ways, ws: string, way: string, on: boolean): WaysRe
   const id = relay ?? way;
   return ways.change(ws, (now) => {
     // `ours` on takes back, with it, what the apps of before its one switch turned off alone and the panel no longer
-    // shows: one of still.fail's relays, `lan`, `tailnet`, `direct` (2026-11-16, Hypershell's 北京 and 深圳 off for good)
+    // shows: one of still.fail's relays, `lan`, `tailnet`, `direct` (2026-11-16, Exampleorg's 北京 and 深圳 off for good)
     const legacy = (w: string) => w === "lan" || w === "tailnet" || w === "direct" || ours.some((o) => sameUrl(o) === sameUrl(w));
     const off = now.off.filter((w) => (id === "ours" ? w !== "ours" && !(on && legacy(w)) && !ours.some((o) => sameUrl(o) === sameUrl(w)) : isKind ? w !== id : sameUrl(w) !== sameUrl(id)));
     if (!on) off.push(id);

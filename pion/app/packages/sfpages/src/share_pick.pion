@@ -541,10 +541,10 @@ fn share_station_id(address : String) -> String {
 ///|
 /// What the batch share button says of the shareable accounts `rows`: 开启分享 where none is shared,
 /// 可用 station where all are, 分享与 station where some are.
-pub fn profiles_batch_label(rows : Array[codec::Json]) -> String {
+pub fn profiles_batch_label(rows : Array[ProfileRow]) -> String {
   let mut shared = 0
   for r in rows {
-    if settings::flag(Some(r), "shared") {
+    if r.shared {
       shared += 1
     }
   }
@@ -558,20 +558,12 @@ pub fn profiles_batch_label(rows : Array[codec::Json]) -> String {
 }
 
 ///|
-/// Whether a batch row represents a pool-provided account: workspace rows carry a `pool:` key
-/// (since `RowProfile` strips `profile.share`), while single-station rows carry `profile.share`.
-fn profile_row_is_pooled(row : Option[codec::Json]) -> Bool {
-  profile_key_is_pooled(settings::text(row, "key")) ||
-  profile_share_is_pooled(settings::field(settings::field(row, "profile"), "share"))
-}
-
-///|
 /// Why an account cannot be shared in batch (`batchShareWhy`); "" where it can.
-pub fn profiles_batch_why(row : Option[codec::Json]) -> String {
-  match settings::text(row, "batchShareWhy") {
+pub fn profiles_batch_why(row : ProfileRow) -> String {
+  match row.why {
     "" => ""
     "borrowed" =>
-    if profile_row_is_pooled(row) {
+    if row.pooled {
       profile_pool_label()
     } else {
       sf::t("web-pages.profiles.batch.why.borrowed")
@@ -655,7 +647,7 @@ fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], 
 /// Where some of them have their own list and the batch's `edit` is given, 在现有基础上增减 too: the stations ticked
 /// added to or taken from each such list alone, through `edit`'s plan (pb_make_plan, pb_share_delta), never the list
 /// written whole. `skipped`: the accounts selected that cannot be shared, said in its description.
-pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], sharing : signals::Signal[Bool], waiting : Array[ShareBatch], done : (Array[String]) -> Unit, edit? : ProfileEdit, skipped? : Int, still_here? : () -> Bool, watch? : ProfileWatch, opens_adjusting? : Bool) -> Unit {
+pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], sharing : signals::Signal[Bool], waiting : Array[ShareBatch], done : (Array[String]) -> Unit, edit? : ProfileEdit, skipped? : Int, still_here? : () -> Bool, watch? : ProfileWatch, opens_adjusting? : Bool) -> Unit {
   let skipped = match skipped { Some(x) => x, None => 0 }
   let opens_adjusting = match opens_adjusting { Some(x) => x, None => false }
   let still_here = match still_here { Some(x) => x, None => fn() { true } }
@@ -665,34 +657,25 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
   }
   let hosts : Array[String] = []
   for r in rows {
-    let h = share_station_id(settings::text(Some(r), "station"))
+    let h = share_station_id(r.station)
     if !hosts.contains(h) {
       hosts.push(h)
     }
   }
   let own = if hosts.length() == 1 { hosts[0] } else { "" }
-  let unshared = collections::arr_filter(rows, fn(r) { !settings::flag(Some(r), "shared") })
-  let mut claude = false
-  for r in unshared {
-    let p = settings::field(Some(r), "profile")
-    if settings::text(p, "runtime") == "claude" && settings::text(settings::field(p, "access"), "kind") == "subscription" {
-      claude = true
-      break
-    }
-  }
+  let unshared = collections::arr_filter(rows, fn(r) { !r.shared })
+  let claude = collections::arr_iter(unshared).any(fn(r) { r.mark.0 == "claude" && r.mark.1 == "subscription" })
   let mut auto_ok = true
   let mut rows_all_auto = true
   let mut rows_all_every = true
-  for let mut i = 0; i < rows.length(); i = i + 1 {
-    let rv = Some(rows[i])
-    if !settings::flag(rv, "batchShareAllowAuto") {
+  for r in rows {
+    if !r.allow_auto {
       auto_ok = false
     }
-    let sa = settings::flag(rv, "shareAuto")
-    if !sa {
+    if !r.share_auto {
       rows_all_auto = false
     }
-    if sa || settings::field(rv, "shareStationCount") is Some(_) {
+    if r.share_auto || r.share_stations is Some(_) {
       rows_all_every = false
     }
   }
@@ -739,7 +722,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
   // its stations those some account is not on already)
   let adjusting : ShareAdjust = ShareAdjust::{ add: signals::signal(true), ids: sf::LiveMap::new() }
   let adjust_plan = match edit {
-    Some(e) if collections::arr_iter(rows).any(fn(r) { settings::has(Some(r), "shareStationCount") }) => {
+    Some(e) if collections::arr_iter(rows).any(fn(r) { r.share_stations is Some(_) }) => {
       let (_, changed, apply) = pb_make_plan(e, fn() { pick.mode.get() == Adjust && !adjusting.ids.is_empty() }, fn(r, d) {
         let list = adjusting.ids.copy().keys()
         let current = collections::arr_map((e.stations)(), fn(st) { settings::text(Some(st), "id") })
@@ -754,7 +737,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
   }
   let adjust_stations = collections::arr_filter(pick.stations, fn(st) {
     let id = settings::text(Some(st), "id")
-    id != "" && collections::arr_iter(rows).any(fn(r) { share_station_id(settings::text(Some(r), "station")) != id })
+    id != "" && collections::arr_iter(rows).any(fn(r) { share_station_id(r.station) != id })
   })
   let adjust = match adjust_plan {
     Some(_) => Some((adjusting, adjust_stations))
@@ -805,12 +788,11 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
         return
       }
       let calls = collections::arr_map(rows, fn(r) {
-        let rv = Some(r)
-        let address = settings::text(rv, "station")
+        let address = r.station
         (
-          settings::text(rv, "key"),
+          r.key,
           "profile.share",
-          pick.params(address, settings::text(settings::field(rv, "profile"), "id"), share_station_id(address), settings::flag(rv, "shared")),
+          pick.params(address, r.id, share_station_id(address), r.shared),
         )
       })
       share_batch_go(core, calls, sharing, waiting, done, still_here, watch?=watch)
@@ -832,7 +814,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
 /// 批量管理's 开启分享 for `rows` in workspace `ws` as sfapp's fixture modes show it: edited through a batch of its own
 /// (so 在现有基础上增减 is among the ways where some of them has its own list), that way chosen as it opens where
 /// `adjusting`.
-pub fn pick_stations_many_fixture(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], ws : String, adjusting : Bool) -> Unit {
+pub fn pick_stations_many_fixture(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], ws : String, adjusting : Bool) -> Unit {
   let batch = ProfilesBatch::new()
   let here : settings::Here = settings::Here::{ workspace: ws, name: "", sub: "", email: "", person: "", picture: "" }
   let edit = ProfileEdit::{ core, here, rows, current: fn(_) { Option::None }, stations: fn() { stations }, valid: fn() { true }, batch, done: fn(_) { () } }
@@ -841,10 +823,10 @@ pub fn pick_stations_many_fixture(core : settings::Core, rows : Array[codec::Jso
 
 ///|
 /// Batch 停止分享 for `rows`: confirms once, then stops sharing each shared row.
-pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], sharing : signals::Signal[Bool], waiting : Array[ShareBatch], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn stop_sharing_many(core : settings::Core, rows : Array[ProfileRow], sharing : signals::Signal[Bool], waiting : Array[ShareBatch], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
-  let shared = collections::arr_filter(rows, fn(r) { settings::flag(Some(r), "canBatchShare") && settings::flag(Some(r), "shared") })
+  let shared = collections::arr_filter(rows, fn(r) { r.can_share && r.shared })
   if shared.length() == 0 {
     return
   }
@@ -853,11 +835,10 @@ pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], shari
       return
     }
     let calls = collections::arr_map(shared, fn(r) {
-      let rv = Some(r)
       (
-        settings::text(rv, "key"),
+        r.key,
         "profile.share",
-        settings::obj([("station", settings::str(settings::text(rv, "station"))), ("id", settings::str(settings::text(settings::field(rv, "profile"), "id"))), ("on", codec::Json::False)]),
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id)), ("on", codec::Json::False)]),
       )
     })
     share_batch_go(core, calls, sharing, waiting, done, still_here, watch?=watch)
@@ -867,7 +848,7 @@ pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], shari
 ///|
 /// Batch 迁移到… (`profile.move`) for selected `rows`: picks a target station, explains skipped items (machine logins /
 /// unsupported stations / already on target), confirms, and runs `profile.move` concurrently.
-pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn move_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v2) => v2, None => fn() { true } }
 
   let movable = collections::arr_filter(rows, fn(r) { can_move_row(r, stations=stations) })
@@ -892,7 +873,7 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
           let target_name = settings::text(xv, "name")
           let mut all_here = true
           for r in movable {
-            if settings::text(Some(r), "station") != target_addr {
+            if r.station != target_addr {
               all_here = false
               break
             }
@@ -903,7 +884,7 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
             if !signals::untracked(still_here) {
               return
             }
-            let to_move = collections::arr_filter(movable, fn(r) { settings::text(Some(r), "station") != target_addr })
+            let to_move = collections::arr_filter(movable, fn(r) { r.station != target_addr })
             if to_move.is_empty() {
               (core.say)(sf::t("web-pages.profiles.manage.moveNone", args=[("station", target_name)]))
               return
@@ -919,11 +900,10 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
                 return
               }
               let calls = collections::arr_map(to_move, fn(r) {
-                let rv = Some(r)
                 (
-                  settings::text(rv, "key"),
+                  r.key,
                   "profile.move",
-                  settings::obj([("station", settings::str(settings::text(rv, "station"))), ("id", settings::str(settings::text(settings::field(rv, "profile"), "id"))), ("to", settings::str(target_id))]),
+                  settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id)), ("to", settings::str(target_id))]),
                 )
               })
               busy.set(true)
@@ -955,7 +935,7 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
 ///|
 /// Batch 刷新额度 for selected online `rows`: sends `profile.check` for each row and also `profile.quota` for
 /// subscription/login/quota-bearing profiles.
-pub fn refresh_profiles_many(core : settings::Core, rows : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn refresh_profiles_many(core : settings::Core, rows : Array[ProfileRow], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   if rows.is_empty() || !signals::untracked(still_here) {
@@ -963,13 +943,10 @@ pub fn refresh_profiles_many(core : settings::Core, rows : Array[codec::Json], b
   }
   let calls : Array[(String, String, codec::Json)] = []
   for r in rows {
-    let rv = Some(r)
-    let key = settings::text(rv, "key")
-    let p = settings::field(rv, "profile")
-    let params = settings::obj([("station", settings::str(settings::text(rv, "station"))), ("id", settings::str(settings::text(p, "id")))])
-    calls.push((key, "profile.check", params))
-    if shows_quota(p) && settings::text(settings::field(p, "quota"), "state") != "unsupported" {
-      calls.push((key, "profile.quota", params))
+    let params = settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id))])
+    calls.push((r.key, "profile.check", params))
+    if r.asks_quota {
+      calls.push((r.key, "profile.quota", params))
     }
   }
   let count = rows.length()
@@ -987,19 +964,18 @@ pub fn refresh_profiles_many(core : settings::Core, rows : Array[codec::Json], b
 ///|
 /// Batch 删除 (`profile.delete`) for selected online own `rows` with strong danger confirmation listing account &
 /// host names.
-pub fn delete_profiles_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn delete_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
-  let deletable = collections::arr_filter(rows, fn(r) { !settings::flag(Some(r), "machine") })
+  let deletable = collections::arr_filter(rows, fn(r) { !r.machine })
   if deletable.is_empty() {
     return
   }
   let skipped = rows.length() - deletable.length()
   let preview : Array[String] = []
   for r in deletable {
-    let rv = Some(r)
-    let st = pm_station_name(stations, settings::text(rv, "station"))
-    preview.push(profiles_batch_name(rv) + " (" + st + ")")
+    let st = pm_station_name(stations, r.station)
+    preview.push(r.name + " (" + st + ")")
   }
   let sep = sf::t("web-main.list.separator")
   let list_text = preview.join(sep)
@@ -1013,11 +989,10 @@ pub fn delete_profiles_many(core : settings::Core, rows : Array[codec::Json], st
       return
     }
     let calls = collections::arr_map(deletable, fn(r) {
-      let rv = Some(r)
       (
-        settings::text(rv, "key"),
+        r.key,
         "profile.delete",
-        settings::obj([("station", settings::str(settings::text(rv, "station"))), ("id", settings::str(settings::text(settings::field(rv, "profile"), "id")))]),
+        settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id))]),
       )
     })
     busy.set(true)

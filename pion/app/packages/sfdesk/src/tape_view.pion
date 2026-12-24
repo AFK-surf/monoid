@@ -766,7 +766,7 @@ fn wide_back_left(held : signals::Ref[Option[WideBack]], hint : BackHint, at : D
 ///|
 /// The tape as of `at`, one change at its moment (tape_view's reaction): what the shown chat's side panel and its chat
 /// ask of it (the panel opened beside the same chat as before, its view come: the panel comes over; closed while in use,
-/// the page; another chat shown while a panel was in use: its page, not the panel open in it: pengxiao, 2026-10-25, the
+/// the page; another chat shown while a panel was in use: its page, not the panel open in it: 2026-10-25, the
 /// chat in the middle is what one comes to; a panel shown as its view comes is not one opened), then what was asked
 /// taken (tape_take_ask); with no move set out, where things go changed by what is no cause of a move put there at once.
 fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit {

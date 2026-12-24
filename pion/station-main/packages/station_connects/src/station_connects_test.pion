@@ -2422,7 +2422,7 @@ test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
 }
 
 test "Feishu commands strip mentions with spaces only for addressed human commands" {
-  for name in ["Hypershell Bot","小助 手"] {
+  for name in ["Exampleorg Bot","小助 手"] {
     let mentions = [live_mention("@_user_1","ou_bot",name)]
     let post = live_post([
       live_el([("tag","at"),("user_id","@_user_1"),("user_name",name)]),

@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "settings"
 import "sf"
 import "signals"
 import "ui"
@@ -27,25 +26,16 @@ fn pm_field_title(field : String) -> String {
   }
 }
 
-fn pm_labels(row : codec::Json) -> Option[codec::Json] {
-  settings::field(settings::field(Some(row), "profile"), "labels")
-}
-
-fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Array[(String, String)] {
-  let ev = Some(row)
+fn pm_values(row : ProfileRow, field : String, sts : Array[codec::Json]) -> Array[(String, String)] {
   match field {
     "provider" => {
-      let id = settings::text(ev, "group")
-      let name = settings::text(ev, "groupTitle")
-      [(id, if name == "" { id } else { name })]
+      [(row.group, first_said(row.group_title, row.group))]
     }
     "station" => {
-      let id = pb_station(row)
-      [(id, pm_station_name(sts, id))]
+      [(row.station, pm_station_name(sts, row.station))]
     }
     "plan" => {
-      let plan = settings::text(settings::field(ev, "profile"), "planText")
-      [(plan, if plan == "" { sf::t("web-pages.profiles.manage.noPlan") } else { plan })]
+      [(row.plan, first_said(row.plan, sf::t("web-pages.profiles.manage.noPlan")))]
     }
     "status" => if pm_row_has_issue(row) { [("issue", sf::t("web-pages.profiles.manage.statusIssue"))] } else { [("ok", sf::t("web-pages.profiles.manage.statusOk"))] }
     "sharing" => {
@@ -55,12 +45,12 @@ fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Arr
       [("off", sf::t("web-pages.profiles.sharing.filter.unshared"))]
     }
     "labels" => {
-      let pairs = label_pairs(pm_labels(row))
+      let pairs = label_pairs(row.labels)
       if pairs.is_empty() { return [("", sf::t("web-pages.profiles.manage.unlabelled"))] }
       collections::arr_map(pairs, fn(p) { (p.0.length().to_string() + ":" + p.0 + p.1, label_text(p)) })
     }
     _ => {
-      for pair in label_pairs(pm_labels(row)) {
+      for pair in label_pairs(row.labels) {
         if "label/" + pair.0 == field { return [("v/" + pair.1, if pair.1 == "true" { pair.0 } else { pair.1 })] }
       }
       [("", sf::t("web-pages.profiles.manage.unset"))]
@@ -68,11 +58,10 @@ fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Arr
   }
 }
 
-fn pm_matches(row : codec::Json, query : String, filters : Array[PmFilter], sts : Array[codec::Json]) -> Bool {
+fn pm_matches(row : ProfileRow, query : String, filters : Array[PmFilter], sts : Array[codec::Json]) -> Bool {
   if query != "" {
-    let p = settings::field(Some(row), "profile")
-    let hay = [settings::text(Some(row), "title"), settings::text(p, "name"), settings::text(p, "email"), pm_station_name(sts, pb_station(row))]
-    for pair in label_pairs(pm_labels(row)) {
+    let hay = [row.title, row.name, row.email, pm_station_name(sts, row.station)]
+    for pair in label_pairs(row.labels) {
       hay.push(pair.0 + "=" + pair.1)
       if pair.1 != "true" {
         hay.push(pair.0 + ": " + pair.1)
@@ -205,8 +194,8 @@ fn pm_menu_button(bar : view::View, title : () -> String, items : () -> Array[Op
   }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
 }
 
-fn pm_label_chips(v : view::View, row : () -> Option[codec::Json]) -> Unit {
-  let pairs = fn() { label_pairs(settings::field(settings::field(row(), "profile"), "labels")) }
+fn pm_label_chips(v : view::View, row : () -> ProfileRow) -> Unit {
+  let pairs = fn() { label_pairs(row().labels) }
   v.show(at_once=true, fn() { !pairs().is_empty() }, fn(line) {
     sf::style_node(line, fn() { pf_tags() })
     line.min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
@@ -219,13 +208,13 @@ fn pm_label_chips(v : view::View, row : () -> Option[codec::Json]) -> Unit {
   })
 }
 
-fn pm_label_sections(rows : Array[codec::Json]) -> (Array[(String, String)], Array[(String, Array[(String, String)])]) {
+fn pm_label_sections(rows : Array[ProfileRow]) -> (Array[(String, String)], Array[(String, Array[(String, String)])]) {
   let seen : Map[String, Bool] = Map::new()
   let by_key : Map[String, Array[String]] = Map::new()
   let has_val : Map[String, Bool] = Map::new()
   let keys : Array[String] = []
   for row in rows {
-    for pair in label_pairs(pm_labels(row)) {
+    for pair in label_pairs(row.labels) {
       let id = pb_label_entry_id(pair.0, pair.1)
       if seen.contains(id) { continue }
       seen.set(id, true)

@@ -41,14 +41,6 @@ pub fn opt_profiles_same(a : Option[ImmArray[core_bus::TypedProfile]], b : Optio
   }
 }
 
-pub fn opt_profile_same(a : Option[core_bus::TypedProfile], b : Option[core_bus::TypedProfile]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (Option::None, Option::None) => true
-    _ => false
-  }
-}
-
 pub fn opt_machine_logins_same(a : Option[ImmArray[core_bus::TypedMachineLogin]], b : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
@@ -123,6 +115,13 @@ pub fn station_part_profiles_of(v : Option[codec::Json]) -> Option[ImmArray[core
 pub fn station_part_machine_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
   match station_part_view_of("machineLogins", v) {
     Some(sp) => match sp.part { core_bus::TypedStationPart::MachineLogins(ls) => Some(ls); _ => Option::None }
+    Option::None => Option::None
+  }
+}
+
+pub fn station_part_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]] {
+  match station_part_view_of("logins", v) {
+    Some(sp) => match sp.part { core_bus::TypedStationPart::Logins(ls) => Some(ls); _ => Option::None }
     Option::None => Option::None
   }
 }

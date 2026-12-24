@@ -14,6 +14,7 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   let _ = pcb_ok(store::ensure_slack_who(db))
   for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
   prb_exec(db, store::WS_CHAT_REF_DDL)
+  prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
   db
 }
 
@@ -43,6 +44,7 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "slack_who VALUES(?,'u',1,'who',1)",
     "moved(station,session,there_station) VALUES(?,'s','ws/st2')",
     "chat_opened VALUES(?,'c',0,'[]')",
+    "chat_opened_was VALUES(?,'c',0,'[]')",
     "shared_sidecar(station,id,digest) VALUES(?,'c','d')",
     "thread_digest VALUES(?,1,'d')",
     "shared_meta(station,me,selves,lang) VALUES(?,'me','[]','en')",
