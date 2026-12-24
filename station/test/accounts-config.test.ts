@@ -120,7 +120,13 @@ test("a provider is set up for each runtime from where it speaks", () => {
   const azure = Object.fromEntries(codexOverrides("api-provider", undefined, { provider: "azure-openai", endpoint: "https://r.openai.azure.com/openai/v1/" }));
   assert.equal(azure["model_providers.api.base_url"], '"https://r.openai.azure.com/openai/v1"');
   assert.deepEqual(accessEnv("claude", "api-provider", "k", undefined, { provider: "groq" }), {});
-  assert.equal(codexOverrides("api-provider", undefined, { provider: "groq" }).length, 2);
+  assert.deepEqual(codexOverrides("api-provider", undefined, { provider: "groq" }), [
+    ["apps._default.enabled", "false"],
+    ["apps.connector_openai_audiogen.enabled", "true"],
+    ["apps.connector_openai_video_tool.enabled", "true"],
+    ["features.apps", "true"],
+    ["features.recommended_plugins", "false"],
+  ]);
   assert.equal(accessEnv("codex", "api-provider", "", undefined, { provider: "custom", endpoint: "http://localhost:4000/v1", protocol: "responses" }).STILLFAIL_API_KEY, "none");
   assert.ok(!needsKey("api-provider", "custom") && needsKey("api-provider", "groq") && needsKey("opencode-go", undefined));
 });
@@ -155,7 +161,13 @@ test("opencode go sets up each runtime its own way", () => {
   assert.equal(claude.ANTHROPIC_SMALL_FAST_MODEL, "claude-haiku-5-5");
   assert.equal(accessEnv("codex", "opencode-go", "k", undefined, {}).OPENCODE_SESSION, "stillfail-{route}");
   assert.equal(Object.fromEntries(codexOverrides("opencode-go", "m", {})).model, '"m"');
-  assert.equal(codexOverrides("subscription", undefined, {}).length, 2);
+  assert.deepEqual(codexOverrides("subscription", undefined, {}), [
+    ["apps._default.enabled", "false"],
+    ["apps.connector_openai_audiogen.enabled", "true"],
+    ["apps.connector_openai_video_tool.enabled", "true"],
+    ["features.apps", "true"],
+    ["features.recommended_plugins", "false"],
+  ]);
 });
 
 test("an edit the check refuses is not written", () => {

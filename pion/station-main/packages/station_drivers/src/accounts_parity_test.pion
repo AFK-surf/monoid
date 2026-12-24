@@ -251,6 +251,17 @@ test "accounts-config parity: provider runtime matrix, access_env, codex_overrid
   let og_cx = access_env(RuntimeKind::Codex, AccessKind::OpencodeGo, "k", None, empty_via)
   debug_assert(pair_val(og_cx, "OPENCODE_SESSION") == Some("stillfail-{route}"), "opencode-go codex session")
   debug_assert(pair_val(codex_overrides(AccessKind::OpencodeGo, Some("m"), empty_via), "model") == Some("\"m\""), "opencode-go codex model")
+
+  // Base overrides enable apps solely for Sound and Video Understanding and keep recommended_plugins off.
+  let expected_base : Array[(String, String)] = [
+    ("apps._default.enabled", "false"),
+    ("apps.connector_openai_audiogen.enabled", "true"),
+    ("apps.connector_openai_video_tool.enabled", "true"),
+    ("features.apps", "true"),
+    ("features.recommended_plugins", "false"),
+  ]
+  debug_assert(codex_overrides(AccessKind::Subscription, None, empty_via) == expected_base, "subscription codex base overrides")
+  debug_assert(codex_overrides(AccessKind::ApiProvider, None, via_of("groq")) == expected_base, "groq codex base overrides")
 }
 
 fn check_cfg_err(raw : String) -> String {

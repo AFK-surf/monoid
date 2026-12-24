@@ -676,9 +676,15 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
 }
 
 /// Sorted TOML `-c` overrides for `codex app-server`.
+/// Disable recommended_plugins (lists uninstalled plugins, KBs of prompt) and enable apps only for the allowlisted
+/// Sound and Video Understanding connectors so no other ChatGPT connector is exposed. Text-only threads still set
+/// `features.apps` to `false`.
 pub fn codex_overrides(kind : AccessKind, model : Option[String], via : Via, key_file_path~ : Option[String] = None, os~ : String = "linux") -> Array[(String, String)] {
   let out : Array[(String, String)] = [
-    ("features.apps", "false"),
+    ("apps._default.enabled", "false"),
+    ("apps.connector_openai_audiogen.enabled", "true"),
+    ("apps.connector_openai_video_tool.enabled", "true"),
+    ("features.apps", "true"),
     ("features.recommended_plugins", "false"),
   ]
   if access_kind_eq(kind, AccessKind::ApiProvider) {

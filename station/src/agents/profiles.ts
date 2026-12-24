@@ -169,10 +169,14 @@ function apiEnv(runtime: Runtime, key: string, model: string | undefined, via: V
   return env;
 }
 
-/// Codex features the station's agents have no use for, off for every profile: apps starts the ChatGPT connectors' MCP
-/// server (about 1.5 s of a new thread's start); recommended_plugins lists plugins not installed (KBs of prompt).
-const CODEX_FEATURES_OFF: [string, string][] = [
-  ["features.apps", "false"],
+/// Default Codex overrides for every profile: disable recommended_plugins (lists uninstalled plugins, KBs of prompt)
+/// and enable apps only for the allowlisted Sound and Video Understanding connectors so no other ChatGPT connector
+/// (Slack, Gmail, Linear, etc.) is exposed. Text-only threads still override `features.apps` to `false`.
+const CODEX_BASE_OVERRIDES: [string, string][] = [
+  ["apps._default.enabled", "false"],
+  ["apps.connector_openai_audiogen.enabled", "true"],
+  ["apps.connector_openai_video_tool.enabled", "true"],
+  ["features.apps", "true"],
   ["features.recommended_plugins", "false"],
 ];
 
@@ -187,7 +191,7 @@ export function codexOverrides(
   keyFilePath?: string,
   readFileCmd: (path: string) => { command: string; args: string[] } = (p) => platform.readFileCommand(p),
 ): [string, string][] {
-  const out = new Map<string, string>(CODEX_FEATURES_OFF);
+  const out = new Map<string, string>(CODEX_BASE_OVERRIDES);
   const sorted = () => [...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   if (kind === "api-provider") {
     // Codex keeps its own names for the providers it has built in (openai among them): this one is just `api`.
