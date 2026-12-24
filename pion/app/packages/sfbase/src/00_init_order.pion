@@ -1677,7 +1677,7 @@ let workspace_stations_known : collections::OrderedMap[String, Int] = collection
 // origin: model.mbt:806:5:39:58
 pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
-// model.pion this_machine: the host's words last asked while none was known, and the station they said ("" none)
+// model.pion this_machine: the host's words last asked, and the station they said ("" none)
 // monoid-process-global: what the host says of this machine's station is the process's, the same in every window
 let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 

@@ -5988,7 +5988,7 @@ fn waiting_lock(mode : String) -> codec::Json {
     me.push(("outText", str("Ana 于 11月15日 14:05 将你移出了此 workspace 的安全模式。需要继续使用的话，请联系 Ana 或其他管理员重新添加")))
   }
   if needs_app {
-    me.push(("needsAppText", str("此 workspace 的安全模式要求每位成员至少有一台客户端。请安装桌面或手机客户端并登录，由管理员批准后，再用客户端批准此网页版")))
+    me.push(("needsAppText", str("此 workspace 的安全模式要求每位成员至少有一台已批准的客户端。已经装好并登录了客户端的，请联系管理员批准它；还没有的，请先安装桌面或手机客户端并登录。客户端获批后，再用它批准此网页版")))
   }
   // (the core's words, core-misc.lock.* and android-misc.personal.*)
   match own {

@@ -194,7 +194,7 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
               PStation(_, more) => more
               _ => false
             }
-          }, s.station == here, go)
+          }, sfbase::same_machine(s.station, here), go)
         }
       }, loc="src/sfpages/files_places_node.pion@stillfail")
       |> ignore

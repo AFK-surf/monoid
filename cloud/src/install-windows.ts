@@ -407,7 +407,38 @@ function Download([string]$url, [string]$file) {
   }
 }
 
-$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { Join-Path $env:USERPROFILE ('.' + $product) }
+# Whether a product's own home is, or was, a station's: what the desktop app looks for (local_dir_has_station).
+function HasStation([string]$dir, [string]$name) {
+  $there = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+  if ($there -and ($there.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+  foreach ($at in 'mesh\\cloud.json', 'app', 'uninstalled', 'bundled') { if (Test-Path -LiteralPath (Join-Path $dir $at)) { return $true } }
+  # (its logon task, by the name windows.json keeps, where it runs from this directory)
+  $its = "$name station"
+  try { $kept = (Get-Content -Raw -LiteralPath (Join-Path $dir 'windows.json') -ErrorAction Stop | ConvertFrom-Json).task; if ($kept) { $its = [string]$kept } } catch {}
+  $runs = @()
+  try { $runs = @((Get-ScheduledTask -TaskPath '\\' -TaskName $its -ErrorAction Stop).Actions) } catch {}
+  # (either slash is the other: a path may be written with both)
+  $from = '(^|["\\s=])' + [regex]::Escape($dir.Replace('/', '\\').TrimEnd('\\')) + '($|["\\s\\\\])'
+  foreach ($run in $runs) { foreach ($said in $run.WorkingDirectory, $run.Execute, $run.Arguments) { if (([string]$said).Replace('/', '\\') -match $from) { return $true } } }
+  return $false
+}
+# Whether the station in a directory only runs tasks (its cloud.json's own \`rig\`).
+function OnlyTasks([string]$dir) {
+  try { return [bool](Get-Content -Raw -LiteralPath (Join-Path $dir 'mesh\\cloud.json') -ErrorAction Stop | ConvertFrom-Json).rig } catch { return $false }
+}
+# The data: $env:STILLFAIL_DATA, else the product's own home, or the still.fail station already here where the product
+# has none yet (install.sh's rule: someone come from still.fail keeps their station). A machine that only runs tasks is
+# one apart.
+function StationHome([string]$userHome) {
+  $own = Join-Path $userHome ('.' + $product)
+  $before = Join-Path $userHome '.stillfail'
+  if ($product -ne 'stillfail' -and -not $Rig -and -not (HasStation $own $productName) -and (HasStation $before 'still.fail') -and -not (OnlyTasks $before)) {
+    Say (__SAY(cloud.install.goesOn, dir=$before; own=$own))
+    return $before
+  }
+  return $own
+}
+$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { StationHome $env:USERPROFILE }
 # Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own task, rescue task and CLI command
 # even when updated from another product's cloud (matching cloud/src/install.ts's svc_owner rule).
 $fullData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }

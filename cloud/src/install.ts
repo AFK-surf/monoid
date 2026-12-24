@@ -243,8 +243,45 @@ product=stillfail reverse=fail.still
 case "$origin" in
 __PRODUCTS__
 esac
-# The data: $STILLFAIL_DATA, else ~/.stillfail.
-data="\${STILLFAIL_DATA:-$HOME/.$product}"
+# Whether a product's own home ($1 its id, the rest its services' names) is, or was, a station's: what the desktop app
+# looks for (pion/app/native/station_home.h, local_dir_has_station of its hosts), so the two never pick different homes.
+has_station() {
+  hs_dir="$HOME/.$1" hs_id=$1
+  shift
+  [ ! -L "$hs_dir" ] || return 0
+  for hs_at in mesh/cloud.json uninstalled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+  # (this system's own services alone: a home copied from another machine may hold the other's)
+  if [ "$(uname -s)" = Darwin ]; then
+    for hs_at in app bundled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+    for hs_at in "$@"; do [ ! -e "$HOME/Library/LaunchAgents/$hs_at.station.plist" ] || return 0; done
+  else
+    for hs_at in app bundled; do [ ! -d "$hs_dir/$hs_at" ] || return 0; done
+    [ ! -e "\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$hs_id-station.service" ] || return 0
+  fi
+  return 1
+}
+# Whether the still.fail station here only runs tasks: its cloud.json's own \`rig\`, not one a workspace it joined says
+# further in (written on one line or over many, so read by its strings and brackets alone).
+only_tasks() {
+  [ -f "$HOME/.stillfail/mesh/cloud.json" ] || return 1
+  LC_ALL=C tr '\\t\\r\\n' '   ' < "$HOME/.stillfail/mesh/cloud.json" | LC_ALL=C grep -oE '"([^"\\]|\\\\.)*"( *:)?|[][{}]' | awk '
+    /^[[{]$/ { if (rig) { found = 1; exit } depth++; next }
+    /^[]}]$/ { depth--; rig = 0; next }
+    { rig = (depth == 1 && $0 ~ /^"rig" *:$/) }
+    END { exit !found }'
+}
+# The data: $STILLFAIL_DATA, else the product's own home. Someone come from still.fail keeps the station they have, its
+# chats, accounts and place in the workspace: ~/.stillfail goes on where the product has no home of its own yet, as its
+# app goes on with it, never a second station beside it with none of them. STILLFAIL_DATA=~/.monoid makes one apart; a
+# machine that only runs tasks (rig) is one apart too, whichever of the two it is: neither becomes the other unasked.
+data="\${STILLFAIL_DATA:-}"
+if [ -z "$data" ]; then
+  data="$HOME/.$product"
+  if [ "$product" != stillfail ] && [ -z "$rig" ] && ! has_station "$product" "$reverse" && has_station stillfail fail.still org.3720.ember && ! only_tasks; then
+    echo "${say("cloud.install.goesOn", { dir: "~/.stillfail", own: "\${data}" })}"
+    data="$HOME/.stillfail"
+  fi
+fi
 cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.
