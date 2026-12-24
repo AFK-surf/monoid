@@ -15,6 +15,7 @@ import {
   FENCE, type Fence, JOB_OOM_SCORE, JOBS_SLICE, LIMIT_ALIGN, jobsLimit, killedNote, PROBE_SCRIPT, SLICE_PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits,
   probeFence, type ProbeIo, scopeArgv, sliceArgs,
 } from "../src/jobs/linux-cgroup.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import { OOM_FIRST } from "../src/jobs/memory.ts";
 import { groupAlive } from "../src/ops/group.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -127,6 +128,13 @@ describe("the memory ceiling", () => {
   test("the killed note names all the jobs' ceiling where they have one", () => {
     assert.match(killedNote({ max: GiB, high: null }), /this job's memory ceiling of 1024 MiB$/);
     assert.match(killedNote({ max: GiB, high: null }, 3 * GiB), /this job's memory ceiling of 1024 MiB or at all jobs' together of 3072 MiB$/);
+    assert.match(killedNote({ max: GiB, high: null }), /^\[still\.fail\] killed/);
+    setStationCloud("https://app.monoid.build");
+    try {
+      assert.match(killedNote({ max: GiB, high: null }), /^\[monoid\] killed/, "under the station's own product's name");
+    } finally {
+      setStationCloud(null);
+    }
   });
 
   test("the Pion station's leader script is this one, byte for byte", () => {

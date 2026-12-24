@@ -338,11 +338,11 @@ fn transfer_id_ok(id : String) -> Bool {
   true
 }
 
-fn check_helper_watch_refusal(files : HelperFiles, mounts : Array[String], root : String, clean_rel : String) -> Result[Unit, host_http::Reply] {
+fn check_helper_watch_refusal(product : station_ops::Product, files : HelperFiles, mounts : Array[String], root : String, clean_rel : String) -> Result[Unit, host_http::Reply] {
   let trimmed = root.trim()
   let asked = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
   if files.protected_top_soon(trimmed, mounts).is_some() || files.protected_top_soon(asked, mounts).is_some() {
-    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through the Helper is not watched")))
+    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through " + helper_name(product) + " is not watched")))
   }
   Ok(())
 }
@@ -362,7 +362,7 @@ pub fn resolve_drive_watch_dir(
     // Validate relative path before any mount-table I/O so invalid paths fail fast without helper calls.
     let clean_rel = match validate_rel_http(rel) { Ok(r) => r; Err(e) => return Err(reply_drive_err(e)) }
     let mounts = files.mounts_soon(w, stop)
-    match check_helper_watch_refusal(files, mounts, root, clean_rel) {
+    match check_helper_watch_refusal(host_upkeep::config_lang(w, data).product, files, mounts, root, clean_rel) {
       Ok(()) => ()
       Err(rep) => return Err(rep)
     }

@@ -538,7 +538,7 @@ describe("jobs", { concurrency: true }, () => {
     await until("both are stopped", () => r.state(job.id) === "stopped" && r.state(service.id) === "stopped");
     assert.equal(r.state(done.id), "exited", "what was over stays as it was");
     const log = readFileSync(r.store.getJob(job.id)!.log, "utf8");
-    assert.ok(log.endsWith("[station] stopped: the station was removed from its workspace\n"), log);
+    assert.ok(log.endsWith("[still.fail] stopped: the station was removed from its workspace\n"), log);
     assert.ok(!r.said().some((t) => t.includes("was stopped")), "agents are not woken for it");
   });
 
@@ -554,7 +554,7 @@ describe("jobs", { concurrency: true }, () => {
     assert.ok(!groupAlive(pgid), "its group is ended, not only marked");
     assert.deepEqual(after.store.listProcesses(), [], "and off the record");
     const log = readFileSync(after.store.getJob(job.id)!.log, "utf8");
-    assert.ok(log.endsWith("[station] stopped: the station was removed from its workspace\n"), log);
+    assert.ok(log.endsWith("[still.fail] stopped: the station was removed from its workspace\n"), log);
     assert.deepEqual(after.said(), []);
   });
 

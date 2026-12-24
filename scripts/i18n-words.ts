@@ -38,7 +38,7 @@ export const CJK_RULE: Rule = { hit: (text) => CJK.test(text), mark: "non-ui" };
 /** The product's name written out, where the same code is another product too (client/i18n/brand.ts): still.fail alone,
  *  not in a host, a path, an address, an id or a file's name; or its first word a literal of its own, as a picture that
  *  colours the dot draws it. */
-export const BRAND_RULE: Rule = { hit: (text) => /(?<![\w./@:-])still\.fail(?![\w/:@-]|\.\w)|^\s*still\s*$/i.test(text), mark: "brand" };
+export const BRAND_RULE: Rule = { hit: (text) => /(?<![\w./@:-])still\.fail(?![\w/@-]|:\d|\.\w)|^\s*still\s*$/i.test(text), mark: "brand" };
 
 /** A directory whose literals are held to a list: the files read, the list, and what a failure tells to do instead. */
 export interface Target {
@@ -48,8 +48,10 @@ export interface Target {
   list: string;
   /** What its literals are looked at for (CJK_RULE where none is given). */
   rule?: Rule;
-  /** Read these targets' files instead of `dir`'s, by their names. */
+  /** Read these targets' files instead of `dir`'s, by their names, and `files` with them. */
   parts?: string[];
+  /** Files read beside the `parts`': a directory, and which of its files by their path under it. */
+  files?: { dir: string; reads: (path: string) => boolean }[];
   /** The endings of the files read (never a test, `.test.*` or `_test.pion`, nor a declaration, `.d.ts`). */
   exts: string[];
   /** Directories under `dir` not read: code built elsewhere. */
@@ -106,6 +108,9 @@ const APP_UNSHIPPED = [
   "sfgraphic", "sfkept", "sfplugin_fixture", "sfrealsize", "sfreplay", "sfreplay_flows", "sfscreens", "sfstorybook",
   "stillfail_host_rerecord",
 ];
+
+/// C, Objective-C and Java sources that ship: not a test (`…_test.c`), an e2e's host, nor a build's output.
+const nativeSource = (path: string) => /\.(c|h|m|java)$/.test(path) && !/(_test|_e2e)\.\w+$|(^|\/)(tests?|e2e|build|target|\.pion)\//.test(path);
 
 export const TARGETS: Record<string, Target> = {
   station: {
@@ -252,6 +257,14 @@ export const TARGETS: Record<string, Target> = {
     rule: BRAND_RULE,
     // (web/src is not read: its pages' names are the build's or the deploy's, cloud/deploy.py rebrand_static)
     parts: ["pion-app", "pion-ui", "pion-core", "pion-station-host", "pion-station", "station"],
+    // (the native halves of the app and the Pion station, the Windows installer, and the stations' installers the cloud
+    // serves; the rest of cloud/src says its words by the catalog, branded as they are said)
+    files: [
+      { dir: "pion/app", reads: nativeSource },
+      { dir: "pion/station-host", reads: nativeSource },
+      { dir: "pion/station-main/packages", reads: nativeSource },
+      { dir: "cloud/src", reads: (path) => path === "install.ts" || path === "install-windows.ts" },
+    ],
     exts: [],
     excludeDirs: [],
     message: `the same code is monoid's too: a person reads the product's own name, never still.fail's written out. The app says sf::product() (or sf::branded(…)), the client core i18n::product_of(self.cloud_origin).name (or tr_branded), the Pion station Words' product.name (host_upkeep::config_lang) or station_ops::product_of, the Node station productName(). If no one reads it as this product's name (agent instructions, a log, a wire value, the other product meant), mark the line with "// brand: <reason>" instead of adding to scripts/brand-words.allow.`,
@@ -817,20 +830,51 @@ export function literalsOfTsx(source: string, rule: Rule = CJK_RULE): string[] {
   return unexempted(literals, nonUiComments);
 }
 
+/// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line.
+export function literalsOfC(source: string, rule: Rule = CJK_RULE): string[] {
+  const marked = markComment(rule);
+  const markedBlock = markBlock(rule);
+  const literals: ScannedLiteral[] = [];
+  const comments: NonUiComment[] = [];
+  const lineStarts = buildLineStarts(source);
+  // (a comment, a string, a character: whichever opens first hides the others within it)
+  for (const m of source.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])+'/g)) {
+    const at = m.index;
+    const end = at + m[0].length;
+    const line = lineIndexAt(lineStarts, at);
+    if (m[0][0] === "/") {
+      if ((m[0][1] === "/" ? marked : markedBlock).test(m[0])) {
+        const standalone = source.slice(lineStarts[line]!, at).trim() === "";
+        comments.push({ line: standalone ? lineIndexAt(lineStarts, end - 1) : line, startOffset: at, standalone });
+      }
+    } else if (m[0][0] === '"') {
+      const text = m[0].slice(1, -1);
+      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: rule.hit(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
+    }
+  }
+  return unexempted(literals, comments);
+}
+
 /// Each line of the list: `<file>: <JSON of the literal line>`, sorted, a literal said twice listed twice.
 export function listOf(text: string): string[] {
   return text.split(/\r?\n/).filter((l) => l !== "" && !l.startsWith("#"));
 }
 
-function tree(repoRoot: string, target: Target, rule: Rule = target.rule ?? CJK_RULE): string[] {
-  if (target.parts !== undefined) return target.parts.flatMap((name) => tree(repoRoot, TARGETS[name]!, rule)).sort();
+function tree(repoRoot: string, target: Target, rule: Rule = target.rule ?? CJK_RULE, inParts = false): string[] {
+  if (target.parts !== undefined) {
+    const { list, message, header } = target;
+    const more = (target.files ?? []).map(({ dir, reads }): Target => ({ dir, list, exts: [""], excludeDirs: [], reads, message, header }));
+    return [...target.parts.map((name) => TARGETS[name]!), ...more].flatMap((part) => tree(repoRoot, part, rule, true)).sort();
+  }
   const out: string[] = [];
   const top = join(repoRoot, target.dir);
+  // (a tree without one of a list's directories has nothing there to read; what the list says of it is then stale)
+  if (inParts && !existsSync(top)) return out;
   for (const file of walk(top, target, top, []).sort()) {
     const path = relative(repoRoot, file).split(sep).join("/");
     const read = readFileSync(file, "utf8");
     const source = file.endsWith(".pion") ? (target.generated?.(relative(top, file).split(sep).join("/"), read) ?? read) : read;
-    const found = file.endsWith(".pion") ? literalsOfPion(source, rule) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source, rule) : literalsOf(source, rule);
+    const found = file.endsWith(".pion") ? literalsOfPion(source, rule) : /\.(c|h|m|java)$/.test(file) ? literalsOfC(source, rule) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source, rule) : literalsOf(source, rule);
     for (const lit of found) out.push(`${path}: ${JSON.stringify(lit)}`);
   }
   return out.sort();

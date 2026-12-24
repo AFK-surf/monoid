@@ -812,7 +812,7 @@ fn stop_archived_session_jobs(
       match jobs.stop(j.id, now, true) {
         Ok(_) => {
           stopped_ids.set(j.id, true)
-          let _ = station_sys::write_file_mode(j.log_path, "\n[station] stopped: its chat ended\n".to_bytes(), 384, true)
+          let _ = station_sys::write_file_mode(j.log_path, ("\n"+jobs.note("stopped: its chat ended\n")).to_bytes(), 384, true)
         }
         Err(e) => return Err(reject(e))
       }

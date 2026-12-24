@@ -1,6 +1,6 @@
 // Page hook from station/src/browser/mic.ts. Each driver has its own binding and audio ring.
 let CHROME_MIC_HOOK : String =
-"((BINDING, GLOBAL, owner) => {\n"+
+"((BINDING, GLOBAL, owner, LABEL) => {\n"+
 "  if (Object.prototype.hasOwnProperty.call(window, GLOBAL)) return;\n"+
 "  const md = navigator.mediaDevices;\n"+
 "  if (!md || typeof md.getUserMedia !== \"function\") return;\n"+
@@ -74,7 +74,7 @@ let CHROME_MIC_HOOK : String =
 "  const info = () => {\n"+
 "    const proto = window.MediaDeviceInfo && window.MediaDeviceInfo.prototype;\n"+
 "    const o = proto ? Object.create(proto) : {};\n"+
-"    const v = { deviceId: \"stillfail-mic\", kind: \"audioinput\", label: \"still.fail Microphone\", groupId: \"stillfail-audio\" };\n"+
+"    const v = { deviceId: \"stillfail-mic\", kind: \"audioinput\", label: LABEL, groupId: \"stillfail-audio\" };\n"+
 "    for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: v[k], enumerable: true });\n"+
 "    Object.defineProperty(o, \"toJSON\", { value: () => ({ ...v }) });\n"+
 "    return Object.freeze(o);\n"+

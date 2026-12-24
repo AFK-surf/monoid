@@ -962,7 +962,7 @@ if part ts; then
   fi
   # The same code is still.fail and monoid (client/i18n/brand.ts): no literal of the app, the core or the stations writes
   # still.fail's name out beyond scripts/brand-words.allow, which only falls.
-  if touches '^(station/src|pion/(client-core|station-main|app|ui)/packages|pion/station-host)/|^scripts/i18n-words\.ts$|^scripts/brand-words\.allow$'; then
+  if touches '^(station/src|pion/(client-core|station-main|ui)/packages|pion/(station-host|app))/|^cloud/src/install(-windows)?\.ts$|^scripts/i18n-words\.ts$|^scripts/brand-words\.allow$'; then
     # shellcheck disable=SC2086
     step --inline "product name: no still.fail written out beyond the list that only falls" node scripts/i18n-words.ts --target brand $words_args
   fi

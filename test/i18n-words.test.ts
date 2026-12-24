@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfPion, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
+import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
 
 function initTempGit(dir: string) {
   const env = {
@@ -491,9 +491,25 @@ test("the product's name: held where it stands alone, not in a host, a path or a
     'let k = "中文"',
     'let l = [run("still"), run("."), run("fail")]',
     'let m = "still on its way"',
+    'let n = "still.fail: Sign in"',
+    'let o = "ws://still.fail:8443"',
+    'let p = "[still.fail] stopped"',
   ].join("\n");
-  assert.deepEqual(literalsOfPion(src, BRAND_RULE), ["Sign in to still.fail", "still.fail Helper", "still.fail 的卡片。", "Ask still.fail.", "still.fail", "still"]);
+  assert.deepEqual(literalsOfPion(src, BRAND_RULE), ["Sign in to still.fail", "still.fail Helper", "still.fail 的卡片。", "Ask still.fail.", "still.fail", "still", "still.fail: Sign in", "[still.fail] stopped"]);
   assert.deepEqual(literalsOf("const a = `${x} in still.fail`; const b = 'still.fail'; // brand: a wire value", BRAND_RULE), ["${} in still.fail"]);
+});
+
+test("the product's name in C, Objective-C and Java: strings alone, whatever is before them", () => {
+  const src = [
+    '  reg_str(k, L"Publisher", L"still.fail");',
+    '  NSString *n = @"still.fail Helper"; // still.fail\'s "own" app',
+    '  /* "still.fail" */ char c = \'"\'; f("a \\" still.fail");',
+    '  g("still.fail"); // brand: a thread\'s name',
+    "  // brand: the certificate's",
+    '  h("still.fail");',
+    '  i("https://app.still.fail/x");',
+  ].join("\n");
+  assert.deepEqual(literalsOfC(src, BRAND_RULE), ["still.fail", "still.fail Helper", 'a \\" still.fail']);
 });
 
 test("brand reads the app's, the core's and the stations' files to one list, which only falls", () => {
@@ -518,6 +534,18 @@ test("brand reads the app's, the core's and the stations' files to one list, whi
     write("pion/app/packages/sfpages/src/share.pion", "let mark = sf::product()\n");
     assert.equal(run(["--target", "brand", "--update"], dir).code, 0);
     assert.deepEqual(list(), ['station/src/a.ts: "Use the still.fail app"']);
+    for (const [path, text] of [
+      ["pion/app/windows/setup.c", 'reg_str(k, L"Publisher", L"still.fail");\n'],
+      ["pion/app/packages/stillfail_host/native/speech.c", 'open("still.fail");\n'],
+      ["cloud/src/install.ts", "export const unit = `Description=still.fail station`;\n"],
+    ] as const) {
+      write(path, text);
+      assert.equal(run(["--target", "brand"], dir).code, 1, `${path} is read`);
+      rmSync(join(dir, path));
+    }
+    write("pion/app/packages/stillfail_host/native/speech_test.c", 'open("still.fail");\n');
+    write("cloud/src/api.ts", 'export const a = "still.fail";\n');
+    assert.equal(run(["--target", "brand"], dir).code, 0, "a test and the rest of the cloud are not");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -468,7 +468,7 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   let now = host_shim::wall_ms()
   let ids : Array[base_codec::Json] = []
   let pgids : Array[Int] = []
-  let note = "\n[station] stopped: " + (if why == "" { "station stopped" } else { why }) + "\n"
+  let note = "\n" + jobs.note("stopped: " + (if why == "" { "station stopped" } else { why }) + "\n")
   for j in jobs.list(None) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {
