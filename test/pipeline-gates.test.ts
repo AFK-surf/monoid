@@ -1676,6 +1676,7 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
     "libs/mesh-transport/Cargo.toml",
     "vendor/libadb",
     "vendor/iroh",
+    "vendor/iroh-mainline-address-lookup",
     "vendor/iroh-mdns-address-lookup",
     "vendor/n0-mainline",
     "vendor/netwatch",

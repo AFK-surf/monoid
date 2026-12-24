@@ -1862,3 +1862,92 @@ test "mesh route syncs conn.routes live with ack flag and removes on part" {
   }
   assert(saw_remove)
 }
+
+fn expect_op(env : MockEnv, op : String) -> MockCall {
+  match env.find_last_op(op) {
+    Some(c) => c
+    None => panic("expected " + op)
+  }
+}
+
+/// A client (sock 101) asks its bind `id` with `options`.
+fn ask_bind(env : MockEnv, runner : MeshRunner, id : Int, options : String) -> Unit {
+  let line = "{\"id\":" + id.to_string() + ",\"op\":\"bind\",\"streams\":\"/tmp/s1.sock\",\"key\":\"aa\",\"options\":" + options + "}\n"
+  env.push_done(expect_op(env, "tcp.read").id, "{}", bytes=Some(line.to_bytes()))
+  drain_mesh(runner)
+}
+
+/// The client's bind subscribed and its reply written: whether the reply is an answer, not a refusal.
+fn bind_answered(env : MockEnv, runner : MeshRunner, id : Int) -> Bool {
+  env.push_done(expect_op(env, "iroh.meshSubscribe").id, "{}")
+  drain_mesh(runner)
+  env.push_done(expect_op(env, "tcp.write").id, "{}")
+  drain_mesh(runner)
+  let writes = env.all_writes_text()
+  let last = writes[writes.length() - 1]
+  last.contains("\"id\":" + id.to_string()) && !last.contains("\"error\"")
+}
+
+/// A front whose client bound endpoint 501 with `options`.
+fn front_bound(env : MockEnv, ended : Array[Bool], options : String) -> MeshRunner {
+  let (runner, accept_id) = boot_mesh(env, ended)
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  ask_bind(env, runner, 1, options)
+  env.push_done(expect_op(env, "iroh.bind").id, "{\"id\":501}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 1))
+  runner
+}
+
+test "mesh: a bind with the DHT put on or off changes it on the endpoint there, never binding another" {
+  let env = MockEnv::new()
+  let runner = front_bound(env, [], "{\"discovery\":true,\"dht\":false,\"alpns\":[\"61\"]}")
+
+  // Off to on, a protocol more beside it.
+  ask_bind(env, runner, 2, "{\"discovery\":true,\"alpns\":[\"61\",\"62\"]}")
+  assert(expect_op(env, "iroh.setDht").json == "{\"id\":501,\"on\":true}")
+  env.push_done(expect_op(env, "iroh.setDht").id, "{}")
+  drain_mesh(runner)
+  env.push_done(expect_op(env, "iroh.setAlpns").id, "{}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 2))
+  assert(env.count_op("iroh.setDht") == 1)
+
+  // On as it is: nothing to change.
+  ask_bind(env, runner, 3, "{\"discovery\":true,\"dht\":true,\"alpns\":[\"61\",\"62\"]}")
+  assert(bind_answered(env, runner, 3))
+  assert(env.count_op("iroh.setDht") == 1)
+
+  // On to off, refused: said, the bind answered all the same, and asked again by the next.
+  let off = "{\"discovery\":true,\"dht\":false,\"alpns\":[\"61\",\"62\"]}"
+  ask_bind(env, runner, 4, off)
+  assert(expect_op(env, "iroh.setDht").json == "{\"id\":501,\"on\":false}")
+  env.push_done(expect_op(env, "iroh.setDht").id, "", error="no")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 4))
+  assert(env.notes[env.notes.length() - 1].contains("the DHT not changed: no"))
+  ask_bind(env, runner, 5, off)
+  assert(env.count_op("iroh.setDht") == 3)
+  env.push_done(expect_op(env, "iroh.setDht").id, "{}")
+  drain_mesh(runner)
+  assert(bind_answered(env, runner, 5))
+
+  assert(env.count_op("iroh.bind") == 1)
+  assert(env.count_op("iroh.close") == 0)
+  assert(!runner.bind_lock_busy())
+}
+
+test "mesh: without discovery a change of the DHT does nothing at all" {
+  let env = MockEnv::new()
+  let runner = front_bound(env, [], "{\"discovery\":false,\"dht\":false,\"alpns\":[\"61\"]}")
+  let mut id = 2
+  for options in ["{\"discovery\":false,\"alpns\":[\"61\"]}", "{\"discovery\":false,\"dht\":true,\"alpns\":[\"61\"]}", "{\"discovery\":false,\"dht\":false,\"alpns\":[\"61\"]}"] {
+    ask_bind(env, runner, id, options)
+    assert(bind_answered(env, runner, id))
+    id = id + 1
+  }
+  assert(env.count_op("iroh.setDht") == 0)
+  assert(env.count_op("iroh.bind") == 1)
+  assert(env.count_op("iroh.close") == 0)
+}

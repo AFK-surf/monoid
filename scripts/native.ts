@@ -657,7 +657,7 @@ function withGhosttyVt(part: Part): Part {
   };
 }
 
-const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED];
+const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED];
 const SHELL_INPUTS = [
   ...SHELL_SOURCES,
   ":(exclude,glob)client/shell/src/**/*tests.rs",
