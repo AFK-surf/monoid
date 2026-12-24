@@ -11,7 +11,8 @@ struct SteerQueue {
   enabled : Bool
   numbered : Bool
   codex : Bool
-  // Its agent says as it reads a message (Claude Code).
+  // Its agent says as it reads a message (Claude Code): what was written waits in `written` till then. Of any other, a
+  // message given marks the calls it waits behind (`calls_asked`).
   exact : Bool
   mut seq : Int
   mut read : Int
@@ -109,7 +110,11 @@ fn unpack_steer(raw : String) -> (Int, String) {
 
 fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
   let q = self.queue
-  if !q.numbered { return self.steer(prompt, now) }
+  if !q.numbered {
+    if !self.steer(prompt, now) { return false }
+    q.calls_asked(true)
+    return true
+  }
   let line = inbound_timed_line(prompt, now)
   let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
@@ -119,6 +124,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
   if !self.input.send("seq:" + seq.to_string() + "\n" + line) { return false }
   q.seq = seq
   q.text = text
+  q.calls_asked(true)
   true
 }
 
@@ -155,6 +161,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if seq != q.seq || r.pending.is_none() { return Ok(false) }
       r.pending = None
       r.steerable = false
+      q.calls_asked(false)
       r.refresh_unread()
       return Ok(false)
     }

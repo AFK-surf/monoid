@@ -521,6 +521,7 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
         r.pending = None
         r.clear_unread()
         r.clear_steer_written()
+        r.queue.calls_asked(false)
       }
       r.steerable = false
     }

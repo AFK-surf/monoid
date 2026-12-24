@@ -154,10 +154,10 @@ test "message first: whatever the turn waits on goes to the background, and its 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "message first: a call is left as it is with the setting off, on another runtime, or where it speaks for the turn" (w : World) {
+test "message first: a call is left as it is with the setting off, or where it speaks for the turn" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"off\",\"backgroundOnMessage\":false}]}")
   let owner = wt_test_owner(dir)
-  for c in [("claude", "off", "station_task"), ("codex", "cc", "station_task"), ("claude", "cc", "chat_post"), ("claude", "cc", "chat_state")] {
+  for c in [("claude", "off", "station_task"), ("codex", "off", "station_task"), ("claude", "cc", "chat_post"), ("claude", "cc", "chat_state")] {
     let _ = mf_running(owner, c.0, profile=c.1)
     let (done, ch) = mf_hold(owner, c.2, mf_args("log", "k"))
     debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(ch) == "", c.0 + " " + c.1 + " " + c.2)
@@ -324,5 +324,41 @@ test "message first: a call that ends at once gives its own answer, begun before
   let (_, read) = mf_hold(owner, "station_task", mf_args("log", "k"), since=0L)
   run.queue.written = []
   debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(read) == "", "the message was read")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: every runtime that takes a message into its turn has its calls moved for one" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  let mut n = 0
+  for runtime in ["codex", "agy", "devin", "grok", "vibe", "dsh", "cursor", "copilot", "pi", "mar"] {
+    let run = mf_running(owner, runtime, unread=false)
+    let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": no message")
+    debug_assert(run.send_batch(user_line("one"), 1000L), runtime + ": given")
+    let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+    n = n + 1
+    debug_assert(mf_said(said).contains("background as #" + n.to_string()) && owner.notices.moved.length() == n, runtime + ": moved")
+    // (one begun after the message was read keeps nobody waiting)
+    let (_, later) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(later) == "", runtime + ": a call after it")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a message the turn refused moves nothing, nor does the station's own reminder" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  for runtime in ["codex", "agy"] {
+    let run = mf_running(owner, runtime, unread=false)
+    let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    debug_assert(run.send_batch(user_line("one"), 1000L))
+    handle_turn_steer_rejected(owner, "chat:a", "turn-1")
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": refused")
+    let again = mf_running(owner, runtime, unread=false)
+    let (_, reminded) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    debug_assert(again.steer_direct(user_line("a reminder"), 1000L))
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(reminded) == "", runtime + ": the station's own")
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

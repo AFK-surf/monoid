@@ -9,7 +9,8 @@ import "station_sys"
 // A message that comes while an agent waits on something is read at once (a profile's `backgroundOnMessage`, on unless
 // turned off): Claude Code is asked to move its own commands and subagents to the background (runner.pion), and the
 // station moves the calls of its tools and of the servers it connects itself. Why the second: Claude Code moves no MCP
-// call, so a message waited out a minute of `station_task log` to a slow station.
+// call, so a message waited out a minute of `station_task log` to a slow station. The station's half is every runtime's
+// that takes a message into its running turn: each reads it only once the call it is in was answered.
 
 // Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
 // comes, so a switch turned meanwhile holds for the turn under way. A copy of a pool's subscription has a choice of its
@@ -44,6 +45,14 @@ struct HeldCall {
   done : host_http::Pending
   // The actor's clock as it began.
   since : Int64
+  // A message was given to the turn while it went on, where the agent does not say as it reads one.
+  mut asked : Bool
+}
+
+// A message was given to the turn (or `on` false: refused by it), so its calls keep that message waiting.
+fn SteerQueue::calls_asked(self : SteerQueue, on : Bool) -> Unit {
+  if self.exact { return }
+  for c in self.calls { c.asked = on }
 }
 
 // A call in the background: `n`, the number its agent was told, and the turn that made it.
@@ -62,15 +71,15 @@ let HOLDS_MESSAGE_MS : Int64 = 1000L
 let MOVED_SAYS_MOST : Int = 50000
 
 // Every tool call of a turn, the station's own tool or another server's, as it begins; one answered at once is dropped
-// at the next look. Only Claude Code's: the setting is its own. Not what speaks for the turn: its answer says whether
+// at the next look. Not what speaks for the turn: its answer says whether
 // the turn may end; nor a station_move, which answers before its move ends and tells the rest itself.
 fn hold_call(owner : TurnOwner, session : String, server : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
-  let q = match owner.active.get(session) { Some(r) if r.queue.exact => r.queue; _ => return }
+  let q = match owner.active.get(session) { Some(r) => r.queue; _ => return }
   let name = if name == "station_tool" { field(args, "name").trim() } else { name }
   if !server.starts_with("x:") && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }
-  left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since })
+  left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since, asked: false })
   q.calls = left
 }
 
@@ -82,14 +91,14 @@ fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
   for key in owner.active.keys() {
     let r = owner.active[key]
     let q = r.queue
-    if q.calls.length() == 0 || q.written.length() == 0 { continue }
+    if q.calls.length() == 0 { continue }
     // (a turn told to end ends its calls with it)
     if owner.stopping.get(key) == Some(r.turn) { continue }
     let on = message_first(w, owner.data, r.profile)
     let left : Array[HeldCall] = []
     for c in q.calls {
       if c.done.answered() || c.done.is_gone() { continue }
-      if !on { left.push(c); continue }
+      if !on || (q.written.length() == 0 && !c.asked) { left.push(c); continue }
       let due = c.since + HOLDS_MESSAGE_MS - now
       if due > 0L {
         left.push(c)
