@@ -727,8 +727,13 @@ fn ClientCore::clear_rotated_shared_pref(self : ClientCore, ws : String) -> Unit
 }
 
 fn ClientCore::read_box_reissue_pref(self : ClientCore, ws : String) -> Option[(String, String)] {
+  self.box_reissue_mark(ws).unwrap_or(None)
+}
+
+/// The mark of a certificate to send anew, (the key replaced, the one to sign it with); `Err` where it cannot be read.
+fn ClientCore::box_reissue_mark(self : ClientCore, ws : String) -> Result[Option[(String, String)], String] {
   if self.db.is_closed() || ws.length() == 0 {
-    return None
+    return Ok(None)
   }
   match store::get_workspace_pref(self.db, ws, BOX_REISSUE_PREF) {
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
@@ -739,13 +744,27 @@ fn ClientCore::read_box_reissue_pref(self : ClientCore, ws : String) -> Option[(
         }
         let next_key = match base_codec::json_get(j, "nextKey") {
           Some(base_codec::Json::Str(s)) if s.length() > 0 => s
-          _ => return None
+          _ => return Ok(None)
         }
-        Some((old_key, next_key))
+        Ok(Some((old_key, next_key)))
       }
-      _ => None
+      _ => Ok(None)
     }
-    _ => None
+    sql::SqlResult::Ok(None) => Ok(None)
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// The certificate signed with `key` is out: its mark let go of. False where the mark is for another key by now (its own
+/// certificate is still to go out), or cannot be read: left as it is.
+fn ClientCore::settle_box_reissue(self : ClientCore, ws : String, key : String) -> Bool {
+  match self.box_reissue_mark(ws) {
+    Ok(Some((_, next))) if next != key => false
+    Ok(_) => {
+      self.clear_box_reissue_pref(ws)
+      true
+    }
+    Err(_) => false
   }
 }
 
@@ -754,9 +773,12 @@ fn ClientCore::put_box_reissue_pref(self : ClientCore, ws : String, old_key : St
     return false
   }
   // (none said: the one of a certificate still to go out, whose notice comes after it)
-  let was = match self.read_box_reissue_pref(ws) {
-    Some((kept, _)) if old_key.length() == 0 => kept
-    _ => old_key
+  let was = if old_key.length() > 0 { old_key } else {
+    match self.box_reissue_mark(ws) {
+      Ok(Some((kept, _))) => kept
+      Ok(None) => ""
+      Err(_) => return false
+    }
   }
   let doc = base_codec::json_obj([
     ("oldKey", base_codec::json_str(was)),
@@ -1089,8 +1111,10 @@ fn ClientCore::self_heal_shared_soon(self : ClientCore, my_sk : String) -> Unit 
           let wss = c.workspaces_needing_box_reissue(k2)
           for i in 0..<wss.length() {
             let ws = wss[i]
-            if c.read_box_reissue_pref(ws).is_none() {
-              personal_k2_unmarked.push((c, ws))
+            // (one left for another key says nothing of this one's)
+            match c.read_box_reissue_pref(ws) {
+              Some((_, next)) if next == k2 => ()
+              _ => personal_k2_unmarked.push((c, ws))
             }
           }
         }

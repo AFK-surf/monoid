@@ -130,7 +130,8 @@ fn ClientCore::lock_authorizes_signer(self : ClientCore, ws : String, signer_key
 /// Re-issue and publish `vault-box` cert directly with `signer_key` (bypasses `vault_auto_box`'s existing-vault gate).
 /// Deduplicates per workspace via `box_reissue_busy`, checks `vault_lock_of(ws)` actually authorizes `(device_id,
 /// signer_key)` before signing, retains `vaultBoxReissuePending` on read errors, failures, or unconfirmed certs,
-/// and clears it only on confirmed `Ok(None)`, station-confirmed `PUT /vault/boxes`, or locally stored K2 cert (no stations).
+/// and clears it only on confirmed `Ok(None)`, station-confirmed `PUT /vault/boxes`, or locally stored K2 cert (no stations),
+/// never one marked for another key meanwhile.
 fn ClientCore::self_heal_reissue_box_k(
   self : ClientCore,
   ws : String,
@@ -167,8 +168,9 @@ fn ClientCore::self_heal_reissue_box_k(
       }
       Ok(Some(p)) => p
       Ok(None) => {
-        self.clear_box_reissue_pref(ws)
-        record_notice()
+        if self.settle_box_reissue(ws, signer_key) {
+          record_notice()
+        }
         done(Ok(()))
         return
       }
@@ -220,8 +222,9 @@ fn ClientCore::self_heal_reissue_box_k(
             Ok(took) => {
               let has_stations = self.vault_station_ids(ws).length() > 0
               if (has_stations && took.length() > 0) || (!has_stations && self.box_cert_signed_by_k2(ws, signer_key, want_box=Some(pub_key), min_at=at)) {
-                self.clear_box_reissue_pref(ws)
-                record_notice()
+                if self.settle_box_reissue(ws, signer_key) {
+                  record_notice()
+                }
                 done(Ok(()))
               } else {
                 done(Err("vault box cert unconfirmed"))

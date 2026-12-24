@@ -627,6 +627,61 @@ test "fb246 R3: dual-key per-lock selection, unmounted account gate, unverified 
     " seen=" + st.seen.join("|"))
 }
 
+test "fb246: a mark left for another key, the person's own lock on the next one: marked for that one, its certificate sent" {
+  let rt = effect::Runtime::new()
+  let k = pt_keys()
+  let (k1, k3) = (k.a1_sign, lw_seed(221))
+  let (id1, id2, id3) = (ed25519_key_id(k1), ed25519_key_id(lw_seed(220)), ed25519_key_id(k3))
+  let pseed = lw_seed(222)
+  let ws = "01ARZ3NDEKTSV4RRFFQ69G5FB5"
+  let lwk = LwKeys::{ a1_base: k.a1_base, a1_sign: k1, a2_sign: k.a2_sign, b_sign: k.b_sign, web_id: lw_pub_hex(lw_seed(223)) }
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "sh-left-mark", lwk, Some(k1), st)
+  core.membership.set_role(ws, "owner")
+  core.workspace = ws
+  core.viewer_sub = "u-alice"
+  core.viewer_role = "owner"
+  core.device_kind = "app"
+  core.lock_state = None
+  core.lock_effective = None
+  core.lock_root = None
+  core.lock_kept_entries = []
+  let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"PO\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S1\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(ws + "/" + LW_ST, st.transport(), workspace=ws, persist_bindings=false, refresh_wants=false)
+  let ph = PlHost::new(pseed)
+  ph.id = Some(ed25519_key_id(pseed))
+  core.set_personal_host(ph.host())
+  let g_p = pl_genesis(pseed, Some(id1))
+  let p_k3 = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g_p, native_lock_crypto())), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(id3)),
+  ]))
+  pl_pin(core, [g_p, p_k3])
+  core.lock_writes.personal.loaded = true
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(id1), next_sign_key=Some(Some(id3)))
+  sh_wire_dual_key(core, [k1], [Some(k3)], [id1], [Some(id3)], [0], [false], k3, id3, fn() { [core] })
+  let vh = VtHost::new()
+  let box_pub = match vault_core::box_public(lw_seed(224)) { Ok(p) => p; Err(e) => panic(e) }
+  vh.storage.set(VAULT_BOX_PUB, box_pub.to_bytes())
+  core.set_vault_host(vh.host())
+  sh_must(core.put_box_reissue_pref(ws, id1, id2), "one left for K2")
+  core.self_heal_check_soon()
+  let _ = rt.run_ready()
+  sh_must(core.read_box_reissue_pref(ws) == Some((id1, id3)), "marked for K3")
+  let mut sent = 0
+  while st.next < st.seen.length() {
+    let req = st.seen[st.next]
+    if req.starts_with("PUT /vault/boxes ") {
+      sh_must(req.contains(id3) && !req.contains(id2), "K3's certificate: " + req)
+      sent += 1
+      st.reply_any(200, "{\"box\":" + req.slice(17, req.length()) + "}")
+    } else {
+      st.reply_any(200, "{}")
+    }
+    let _ = rt.run_ready()
+  }
+  sh_must(sent >= 1 && core.read_box_reissue_pref(ws).is_none(), "K3's certificate sent, nothing left marked")
+}
+
 test "fb246 R4: unmigrated bound ws vault_sign+confirm, dual-key return_linear, persist timing, K2 fail guard, cold-start box reissue, P2s" {
   let rt = effect::Runtime::new()
   let k = pt_keys()

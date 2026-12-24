@@ -315,6 +315,87 @@ test "retired key: put on the present one, the notice of a shared key an earlier
   }
 }
 
+/// The stations' requests answered up to the next box certificate put, that one left waiting.
+fn rsk_to_box(rt : effect::Runtime, st : LwStation) -> Unit {
+  let _ = rt.run_ready()
+  while st.next < st.seen.length() && !st.seen[st.next].starts_with("PUT /vault/boxes ") {
+    st.reply_any(200, "{}")
+    let _ = rt.run_ready()
+  }
+}
+
+test "retired key: put on the present one while the one before's certificate is on its way: that one taken leaves the present key's mark, its certificate sent at the next look" {
+  let k = lw_keys()
+  let (k1, k2) = (k.a1_sign, lw_seed(182))
+  let (id1, id2) = (ed25519_key_id(k1), ed25519_key_id(k2))
+  let shared = ed25519_key_id(k.a2_sign)
+  let rt = effect::Runtime::new()
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-onway", k2, SimAccountDb::new(rt))
+  core.device_kind = "app"
+  core.set_lock_signer(Some(sh_sign_with(k1)))
+  core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+    if key == id1 { (sh_sign_with(k1))(bytes) } else { None }
+  }))
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id1), "K1's marked")
+  core.self_heal_reissue_pending_boxes_k(fn() { () })
+  rsk_to_box(rt, st)
+  rsk_must(st.next < st.seen.length() && st.seen[st.next].contains(id1), "K1's certificate on its way: " + st.seen.length().to_string())
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k1, k2)
+  rsk_must(cloud.waiting() == 1 && core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "marked for K2")
+  let req = st.seen[st.next]
+  st.reply_any(200, "{\"box\":" + req.slice(17, req.length()) + "}")
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "K1's taken: K2's mark stays")
+  rsk_must(core.read_rotated_shared_pref(LW_WS).is_none(), "no notice before K2's is out")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_must(b6b2b_bound_device_signer(core, LW_WS, lw_pub_hex(k.a1_base)) == Some(id2), "on K2")
+  rsk_to_box(rt, st)
+  rsk_must(st.next < st.seen.length() && st.seen[st.next].contains(id2), "K2's sent once its lock is written")
+  st.reply_any(503, "{}")
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id2)), "not taken: K2's mark stays")
+  core.self_heal_check_soon()
+  rsk_sent(rt, core, st, shared, k2, "at the next look")
+}
+
+test "retired key: no box key here, a mark for the present key is not let go of for the one before" {
+  let k = lw_keys()
+  let k2 = lw_seed(184)
+  let (id1, id2) = (ed25519_key_id(k.a1_sign), ed25519_key_id(k2))
+  let shared = ed25519_key_id(k.a2_sign)
+  let rt = effect::Runtime::new()
+  let (core, _, _, vh) = rsk_marked_world(rt, "rk-nobox", k2, SimAccountDb::new(rt))
+  let _ = vh.storage.remove(VAULT_BOX_PUB)
+  core.vault.box = None
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id2), "K2's marked")
+  for key in [id1, id2] {
+    let got : Array[Bool] = []
+    core.self_heal_reissue_box_k(LW_WS, shared, key, fn(r : Result[Unit, String]) -> Unit { got.push(r.is_ok()) })
+    let _ = rt.run_ready()
+    rsk_must(got.length() == 1 && got[0], "nothing to send")
+    rsk_must(core.read_box_reissue_pref(LW_WS).is_some() == (key == id1) && core.read_rotated_shared_pref(LW_WS).is_some() == (key == id2), "K2's mark let go of, its notice told, for K2 alone")
+  }
+}
+
+test "retired key: the mark kept cannot be read: not written over, the lock left as it is" {
+  let k = lw_keys()
+  let k2 = lw_seed(183)
+  let shared = ed25519_key_id(k.a2_sign)
+  let id1 = ed25519_key_id(k.a1_sign)
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let (core, cloud, st, _) = rsk_marked_world(rt, "rk-unread", k2, sim)
+  rsk_must(core.put_box_reissue_pref(LW_WS, shared, id1), "one of an earlier replacement")
+  sim.fail_sql_contains = store::sql_pref_get()
+  rsk_must(!core.put_box_reissue_pref(LW_WS, "", ed25519_key_id(k2)), "not written over")
+  let _ = rsk_keys(core, lw_pub_hex(k.a1_base), k.a1_sign, k2)
+  rsk_must(cloud.asked.length() == 0, "the lock as it was")
+  sim.fail_sql_contains = ""
+  rsk_must(core.read_box_reissue_pref(LW_WS) == Some((shared, id1)), "the mark as it was")
+  core.self_heal_check_soon()
+  rsk_must(cloud.waiting() == 1, "written at the next look")
+  cloud.reply(200, base_codec::json_obj([]))
+  rsk_sent(rt, core, st, shared, k2, "read again")
+}
+
 test "retired key: two locks back on it: the first's certificate goes out before the second is written" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
