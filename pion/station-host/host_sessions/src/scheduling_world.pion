@@ -149,7 +149,10 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
           if allowed.length() == 0 { continue }
           let named = live_catalog_of(profile, base_codec::json_null()).models
           // Without a stored check, a discovery-only account can name only its explicit approvals.
-          let runs = if named.length() == 0 { allowed } else { named }
+          // (none turned off here for a pool account: `profile_model_disabled_for`, as the pick reads it)
+          let runs : Array[String] = []
+          for m in if named.length() == 0 { allowed } else { named } { if !station_drivers::profile_model_disabled_for(profile, "", m) { runs.push(m) } }
+          if runs.length() == 0 { continue }
           let fields = sched_account_fields(p,here,auto)
           base_codec::json_obj_set(fields,"models",strs_json(runs))
           fields_drop(fields,"disabledModels")

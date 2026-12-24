@@ -116,5 +116,7 @@ test "an Antigravity account on its own key lists what its CLI offers, and says 
   r.cli("agy", [("initialize", "exit 3")])
   let after = r.check(w, Some(check))
   debug_assert(field(after, "state") == "failed" && field(after, "detail") != "", "not started: " + acat_said(after))
+  // (accounts/index.ts `profileCheckRetryable`: asked again after a while, as any check that failed for now)
+  debug_assert(field(after, "reason") == "transient" && retryable_profile_check(after), "tried again: " + acat_said(after))
   r.end()
 }

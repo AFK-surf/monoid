@@ -460,8 +460,8 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     let among = if named != "" { [named] } else if profiles.is_some() || pool.length() > 0 { pool } else if pinned_now && !moved { [current] } else { [] }
     let checks = profile_checks_from_db(t)
     let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[k])? { Some(r) => text_column(r,"ws"); None => "" }
-    let kept = if connect_serving_profiles(cfg,checks,runtime,model_text,Some(among)).length() > 0 { among } else { [] }
-    let allowed = efforts_here(cfg,checks,runtime,model_text,kept,ws,failover_home_ws(None,data).unwrap_or(""))
+    let home = failover_home_ws(None,data).unwrap_or("")
+    let allowed = efforts_here(cfg,checks,runtime,model_text,accounts_asked(cfg,checks,runtime,model_text,among,ws,home),ws,home)
     if !allowed.contains(e) { return Err(refuse_change(refusals,open_err_coded("station.profile.efforts",args=[("runtime",runtime_title_of(runtime))],lists=[("efforts",allowed)]))) }
   }
   if moved || acp_switch {

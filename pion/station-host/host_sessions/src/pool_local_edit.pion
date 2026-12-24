@@ -1,4 +1,4 @@
-// The settings a home manager keeps on this station for a pool account lent to it (`share.poolLocal`): edited here
+// The settings a manager keeps on this station for a pool account that serves their workspace (`share.poolLocal`): edited here
 // (accounts/index.ts `putPoolLocalSettings`), and what its settings page says of them (`profilesView`'s `poolSettings`,
 // sessions/config.ts `poolBounds`, `poolViewDisabledModels`). How they take effect: host_upkeep `pool_run_profile`.
 
@@ -29,9 +29,10 @@ fn PoolRefusal::reply(self : PoolRefusal, words : host_upkeep::Words) -> host_ht
   said_coded(words, self.status, self.key, args=args)
 }
 
-// Whether `viewer` keeps this station's settings for pool account `p`: a manager of the home workspace, where it serves.
+// Whether `viewer` keeps this station's settings for pool account `p`: a manager of a workspace it serves, home or joined.
 fn pool_local_managed_by(viewer : host_mesh::Viewer, p : base_codec::Json, home : Option[String]) -> Bool {
-  acp_managed_by(viewer) && profile_serves_ws(p, None, Some(home.unwrap_or(viewer.workspace)))
+  let joined = if viewer.home { None } else { Some(viewer.workspace) }
+  viewer.manages() && profile_serves_ws(p, joined, Some(home.unwrap_or(viewer.workspace)))
 }
 
 fn takes_context(p : base_codec::Json) -> Bool {
@@ -133,7 +134,7 @@ fn pool_local_next(p : base_codec::Json, given : base_codec::Json, check : base_
   Ok(if next.length() == 0 { None } else { Some(base_codec::json_obj(next)) })
 }
 
-/// PUT /profiles/:id of a pool account by a home manager: its settings here alone, never what the pool said of it.
+/// PUT /profiles/:id of a pool account by a manager: its settings here alone, never what the pool said of it.
 fn ProfileDoor::edit_pool_local(
   self : ProfileDoor,
   existing : base_codec::Json,
@@ -146,7 +147,7 @@ fn ProfileDoor::edit_pool_local(
 ) -> Option[host_http::Reply] {
   let id = field(existing, "id")
   let home = match home_workspace_from_disk(self.data) { Ok(h) => h; Err(e) => return Some(said_json(500, e)) }
-  let managers_only = pool_refusal(403, "poolHomeManagersOnly")
+  let managers_only = pool_refusal(403, "poolManagersOnly")
   if !pool_local_managed_by(ask.viewer, existing, home) { return Some(managers_only.reply(words)) }
   if base_codec::json_get(given, "claudeArtifacts").is_some() { return Some(pool_refusal(400, "poolArtifactsUnavailable").reply(words)) }
   let keys = match given { Obj(fs) => fs; _ => [] }

@@ -8,7 +8,7 @@ import "station_common"
 import "station_drivers"
 import "station_sessions"
 
-/// Whether a home manager may keep settings of their own for profile `p` here (accounts/index.ts `isPoolEditable`).
+/// Whether a manager may keep settings of their own for profile `p` here (accounts/index.ts `isPoolEditable`).
 pub fn pool_editable(p : base_codec::Json) -> Bool {
   let share = jget(p, "share")
   jtrue(share, "borrowed") && jstr(share, "origin") == "pool" && !jtrue(share, "policyUpgrade") &&

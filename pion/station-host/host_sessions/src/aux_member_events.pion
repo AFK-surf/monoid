@@ -73,13 +73,13 @@ fn tell_device_notices(w : World, s : Scope, engine : SessionEngine, db : sql_db
   }
 }
 
-fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent], on_rigs~ : Option[(String) -> Unit] = None, on_phones~ : Option[(String) -> Unit] = None) -> Bool {
+fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent], on_rigs~ : Option[(String) -> Unit] = None, on_phones~ : Option[(String, Array[base_codec::Json]) -> Unit] = None) -> Bool {
   let seen_rigs_ws : Map[String, Bool] = Map::new()
-  // (the workspaces whose list of devices says a phone lent here otherwise now: said once each, after what changed it)
-  let phones_ws : Array[String] = []
   for ev in items {
-    if (ev.name == "phones" || ev.name == "adb-grant") && ev.workspace != "" && !phones_ws.contains(ev.workspace) { phones_ws.push(ev.workspace) }
-    if ev.name == "phones" { continue }
+    if ev.name == "phones" {
+      match (on_phones, base_codec::json_parse(ev.data_json)) { (Some(told), Ok(Arr(phones))) if ev.workspace != "" => told(ev.workspace, phones); _ => () }
+      continue
+    }
     if ev.name.starts_with("rig.") {
       if ev.workspace != "" && !seen_rigs_ws.contains(ev.workspace) {
         seen_rigs_ws.set(ev.workspace, true)
@@ -101,6 +101,5 @@ fn tell_device_changes(events : MemberEvents, items : Array[host_devices::Device
     if ev.email != "" { to_fields.push(("email", base_codec::json_str(ev.email))) }
     events.tell(ev.name, data_j, base_codec::json_obj(to_fields), Some(ev.key))
   }
-  if let Some(tell) = on_phones { for ws in phones_ws { tell(ws) } }
   items.length() > 0
 }

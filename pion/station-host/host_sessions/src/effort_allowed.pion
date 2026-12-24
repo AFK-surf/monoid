@@ -16,6 +16,19 @@ fn efforts_here(cfg : base_codec::Json, checks : Map[String, base_codec::Json], 
   connect_efforts(serving, checks, runtime, model)
 }
 
+/// The ids of those of `asked` (each an account's id, or its name where one alone has it, as the pick reads it) that run
+/// `model` for workspace `ws` here.
+fn accounts_asked(cfg : base_codec::Json, checks : Map[String, base_codec::Json], runtime : String, model : Option[String], asked : Array[String], ws : String, home : String) -> Array[String] {
+  let ids : Array[String] = []
+  for a in asked { match config_profile_named(cfg, a) { Ok(id) => ids.push(id); Err(_) => () } }
+  if ids.length() == 0 { return ids }
+  let out : Array[String] = []
+  for p in connect_serving_profiles(cfg, checks, runtime, model, Some(ids)) {
+    if profile_serves_ws(p, optional(ws), optional(home)) { out.push(field(p, "id")) }
+  }
+  out
+}
+
 /// Why a new chat is not made with level `effort`, if so.
 fn new_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, among : Array[String], ws : String, home : String) -> Option[String] {
   if effort == "" { return None }
