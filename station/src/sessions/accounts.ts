@@ -26,7 +26,9 @@ export const SPENT_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
 /// How long past cooldown expiry consecutive rate-limit strikes stay remembered for backoff if the next probe fails.
 export const SPENT_STRIKE_DECAY_MS = 24 * 60 * 60 * 1000;
 
-export type SpentEntry = { at: number; untilAt: number; strikes: number };
+/// `admin`: its limit was an administrator-managed plan's (`isAdminLimitMessage`): no quota read clears it or its
+/// strikes, only time, a turn that completes or an explicit reset.
+export type SpentEntry = { at: number; untilAt: number; strikes: number; admin?: boolean };
 
 const MONTHLY_NOUNS = new Set(["allowance", "limit", "quota", "cap", "budget"]);
 const MONTHLY_EXHAUSTED = new Set(["reached", "exceeded", "exhausted", "depleted", "hit"]);
@@ -52,6 +54,11 @@ export function isMonthlyLimitMessage(message: string): boolean {
   }
   return false;
 }
+
+/// Whether a limit's words are an administrator-managed plan's: Antigravity on a Gemini Team account ("Your usage limit
+/// has been reached. Contact your administrator to enable overages."). Google goes on refusing such an account while its
+/// quota API says there is room, so that reading is no word of it (station_drivers `is_admin_limit_message` 1:1).
+export const isAdminLimitMessage = (message: string): boolean => message.toLowerCase().includes("administrator to enable overages");
 
 /// Cooldown duration after a subscription rate limit: accounts with a working quota API keep `SPENT_FOR_MS` (cleared
 /// early by quota polls); accounts without a quota API back off exponentially on repeated hits, starting higher for
@@ -358,7 +365,7 @@ export class Accounts {
     const rows = this.deps.store.listProfileSpent?.(this.deps.clock.currentTimeMillisUnsafe() - SPENT_STRIKE_DECAY_MS);
     if (!rows) return;
     for (const row of rows) {
-      const entry: SpentEntry = { at: row.spentAt, untilAt: row.untilAt, strikes: row.strikes };
+      const entry: SpentEntry = { at: row.spentAt, untilAt: row.untilAt, strikes: row.strikes, admin: row.admin === true };
       if (row.isApi) {
         this.creditSpent.set(row.account, entry);
       } else if (row.scope !== "") {
@@ -377,21 +384,27 @@ export class Accounts {
       untilAt: entry.untilAt,
       strikes: entry.strikes,
       isApi,
+      admin: entry.admin === true,
     });
   }
 
-  private recordSpentEntry(map: Map<string, SpentEntry>, account: string, scope: string, now: number, hasOkQuota: boolean, message: string): void {
+  private recordSpentEntry(map: Map<string, SpentEntry>, account: string, scope: string, now: number, quotaRead: boolean, message: string): void {
     this.ensureSpentLoaded();
     const mapKey = scope === "" ? account : `${account}\0${scope}`;
     const prev = map.get(mapKey);
+    // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words;
+    // that one, maybe a short rate limit, waits the first cooldown and counts no strike)
+    const saidAdmin = isAdminLimitMessage(message);
+    const admin = saidAdmin || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
+    const hasOkQuota = quotaRead && !admin;
     let strikes = 1;
     if (!hasOkQuota && prev !== undefined) {
       if (now <= prev.untilAt) strikes = prev.strikes;
-      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = prev.strikes + 1;
+      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = admin && !saidAdmin ? prev.strikes : prev.strikes + 1;
     }
-    const duration = spentCooldownMs(hasOkQuota, message, strikes);
+    const duration = spentCooldownMs(hasOkQuota, message, admin && !saidAdmin ? 1 : strikes);
     const untilAt = prev !== undefined && now <= prev.untilAt ? Math.max(prev.untilAt, now + duration) : now + duration;
-    const entry: SpentEntry = { at: now, untilAt, strikes };
+    const entry: SpentEntry = { at: now, untilAt, strikes, admin };
     map.set(mapKey, entry);
     this.persistSpent(account, scope, entry, false);
   }
@@ -616,7 +629,7 @@ export class Accounts {
       // that still hits provider rate limits, or an overage-credit account whose base windows remain full); otherwise
       // stay spent until an explicit reset or `untilAt`. Expired entries keep their strike count until decay.
       const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
-      if (typeof checked === "number" && checked > entry.at && hasHeadroom(health.quota, now)) {
+      if (!entry.admin && typeof checked === "number" && checked > entry.at && hasHeadroom(health.quota, now)) {
         this.spent.delete(dbKey);
         this.deps.store.deleteProfileSpent?.(dbKey, "");
       } else if (now <= entry.untilAt) {
@@ -739,7 +752,7 @@ export class Accounts {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
     const scopedQuota = this.quotaForModel(id, health.quota, chosen);
-    if (typeof checked === "number" && checked > entry.at && hasHeadroom(scopedQuota, now)) {
+    if (!entry.admin && typeof checked === "number" && checked > entry.at && hasHeadroom(scopedQuota, now)) {
       this.scopeSpent.delete(k);
       this.deps.store.deleteProfileSpent?.(dbKey, scope);
       return undefined;

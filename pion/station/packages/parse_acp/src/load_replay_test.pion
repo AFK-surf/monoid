@@ -302,6 +302,21 @@ test "parse_acp: agy Verification Required is classified as auth failure even un
     Some("rate_limit"),
     "notice third-party quota reached",
   )
+  for said in [
+    "⚠ Your usage limit has been reached. Contact your administrator to enable overages.",
+    "Checked the build log.\n⚠ Your usage limit has been reached. Contact your administrator to enable overages.\n",
+    "Checked the build log.\n⚠ Quota pool exhausted. Contact your administrator to enable overages.",
+    "Checked the build log.\n⚠ Quota pool exhausted. Contact your administrator to enable overages. Resets in 168h0m0s.",
+  ] {
+    lr_assert_opt_eq(notice_failure(said), Some("rate_limit"), "notice Team plan limit")
+  }
+  for said in [
+    "It said: Contact your administrator to enable overages.",
+    "Its warning, for the docs:\n⚠ Example: Contact your administrator to enable overages.",
+  ] {
+    lr_assert_opt_eq(notice_failure(said), None,
+      "the model's own words are no notice")
+  }
   lr_assert_opt_eq(
     notice_failure("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."),
     Some("refused"),
