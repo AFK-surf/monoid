@@ -947,6 +947,44 @@ test "wide and small: sub-chats that stopped without a state fold into 已完成
 }
 
 ///|
+test "wide: a sub-chat's row in the popover stays lit wherever the pointer is on it, its title and agents' marks too" {
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode="chat-subchats-pop")
+    t.draw()
+    t.click(.Button, label="子会话")
+    t.run_for(ui::move_most_ms)
+    let title = "安卓构建与冒烟测试"
+    let r = t.get(.Button, label=title).rect
+    let lit = fn() {
+      let hover = ui::tree_theme().color(.Hover)
+      collections::arr_iter(t.drawn_rects()).any(fn(d) {
+        d.4 == hover && d.0 <= r.0 + 0.5 && d.1 <= r.1 + 0.5 && d.0 + d.2 >= r.0 + r.2 - 0.5 && d.1 + d.3 >= r.1 + r.3 - 0.5 && d.3 < r.3 + 8.0
+      })
+    }
+    t.leave()
+    t.run_for(ui::move_most_ms)
+    if lit() { panic("comma \{comma}: the row is lit with no pointer on it") }
+    let w = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) {
+      w.0 == title && w.5 > 0.5 && w.2 >= r.1 && w.2 <= r.1 + r.3
+    }))
+    let foot = r.1 + r.3 - 14.0
+    for at in [
+      ("title", w.1 + 20.0, w.2 + w.4 / 2.0),
+      ("second line", w.1 + 20.0, foot),
+      ("agents' marks", r.0 + r.2 - 18.0, foot),
+      ("title again", w.1 + 20.0, w.2 + w.4 / 2.0),
+    ] {
+      t.move_to(at.1, at.2)
+      t.run_for(ui::move_most_ms)
+      if !lit() { panic("comma \{comma}: the row is not lit with the pointer on its \{at.0}") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 head, 3 已完成), 已归档 folded under them" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-subchats-done-only")
