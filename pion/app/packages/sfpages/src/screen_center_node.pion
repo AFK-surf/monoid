@@ -443,7 +443,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
       gamepad_mouse_now(s, src)
     }, fn(on) {
       s.gamepad_mouse_set.set(Some(on))
-      prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
+      prefs_chosen(s, "screenGamepadMouse", if on { "on" } else { "" })
       s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
     }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
   }, loc="src/sfpages/screen_center_node.pion@stillfail")
