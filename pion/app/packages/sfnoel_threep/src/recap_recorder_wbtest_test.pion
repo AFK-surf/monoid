@@ -321,6 +321,48 @@ test "commands name what was made before them, and nothing outlives the scene" {
   recap_check(led.live() == 0 && rec.live_count() == 0, "\{led.live()} objects left")
 }
 
+test "the snow is drawn over the picture, on a screen of one sample and no depth" {
+  let rec = RecapRecorder::new("metal")
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  let pipelines : Map[Int64, RecapPipeline] = Map::new()
+  let mut most = 0
+  let mut deep = false
+  // (at one pixel a point the post's own targets have four samples)
+  for dpr in [1.0, 2.0, 1.0] {
+    resized(s, 64, 40, dpr)
+    for t in [30.0, 30.1] {
+      drawn(s, t)
+      let screen : Array[gpu::RenderPassDesc] = []
+      for c in rec.take() {
+        match c {
+          .CreatePipeline(id, p) => pipelines.set(id, p)
+          .CreateTarget(_, d) => {
+            most = most.max(d.sample_count)
+            deep = deep || d.depth_format is Some(_)
+          }
+          .Pass(target, pass, draws) =>
+          if target == recap_screen_target {
+            screen.push(pass)
+            recap_check(draws.length() > 0, "something is drawn")
+            for d in draws {
+              match pipelines.get(d.pipeline) {
+                Some(p) => recap_check(p.sample_count == 1 && !p.has_depth, "a pipeline for one sample and no depth")
+                None => panic("a draw with no pipeline")
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      recap_check(screen.length() == 2, "the composite, then the snow")
+      recap_check(screen[0].clear_color is Some(_), "the composite begins the picture")
+      recap_check(screen[1].clear_color is None && screen[1].clear_depth is None, "the snow keeps it")
+    }
+  }
+  recap_check(most == 4 && deep, "four samples and depth are the post's own targets'")
+  s.dispose()
+}
+
 test "what never changes is uploaded by the first frame alone" {
   let rec = RecapRecorder::new("metal")
   let s = recorded_scene(rec, 64, 40, 1.0)
@@ -502,6 +544,28 @@ test "a pass that would need an attachment kept is refused" {
   recap_check((back.read_rgba8)(ms) is Err(_), "nothing to read back")
 }
 
+test "for Direct3D 11 every pipeline carries HLSL and none draws points" {
+  let rec = RecapRecorder::new("d3d11")
+  let s = recorded_scene(rec, 64, 40, 1.0)
+  drawn(s, 30.0)
+  let back = rec.backend()
+  let mut seen = 0
+  for c in rec.take() {
+    match c {
+      .CreatePipeline(_, p) => {
+        seen = seen + 1
+        recap_check(p.hlsl is Some(_) && !(p.topology is PointList), "a pipeline Direct3D 11 takes")
+        let (desc, options) = device_pipeline(p)
+        recap_check((back.create_pipeline_with)(gpu::PipelineDesc::{ ..desc, topology: .PointList }, options) is Err(_), "no point list")
+        recap_check((back.create_pipeline_with)(desc, gpu::PipelineOptions::{ ..options, hlsl: None }) is Err(_), "none without HLSL")
+      }
+      _ => ()
+    }
+  }
+  recap_check(seen > 0 && rec.take().length() == 0, "what is refused is not recorded")
+  s.dispose()
+}
+
 test "an attachment's names are let go of one by one, before or after their target" {
   let rec = RecapRecorder::new("metal")
   let back = rec.backend()
@@ -568,18 +632,72 @@ fn recap_frame0() -> sfnoel::Recap3dFrame {
 }
 
 test "a generation is recorded only for the backends that run it" {
-  for b in ["metal", "d3d11", "webgl2"] {
-    recap_check(recap_route(b) is Record(_), b + " is recorded")
+  for b in [("metal", 0), ("metal", 1), ("d3d11", 3), ("webgl2", 4)] {
+    recap_check(recap_route(b.0, b.1) is Record(_), b.0 + " is recorded")
   }
-  for b in ["", "gles3", "webgpu", "Metal"] {
-    recap_check(recap_route(b) is Readback, "'" + b + "' is read back")
+  for b in [("", 0), ("Metal", 0), ("webgpu", 4)] {
+    recap_check(recap_route(b.0, b.1) is Readback, "'" + b.0 + "' is read back")
+  }
+}
+
+test "GLES 3 on Android is read back" {
+  recap_check(recap_route("gles3", 2) is Readback, "read back")
+}
+
+test "GLES 3 on Linux is read back" {
+  recap_check(recap_route("gles3", 5) is Readback, "read back")
+}
+
+///| What the worker answers a generation of `backend` with, and the last picture read back.
+fn worker_said(backend : String, platform : Int) -> (String, Option[Bytes]) {
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let send = fn(c : RecapWorkerCmd) { recap_check(worker.send(c), "sent") }
+  send(.Start(1, true, backend, platform))
+  send(.Render(1, 64, 40, 1.0, 30.0, recap_frame0()))
+  send(.Render(1, 64, 40, 2.0, 30.1, recap_frame0()))
+  worker.close()
+  recap_worker_run(ctx)
+  let mut said = ""
+  let mut last : Option[Bytes] = None
+  for pair in worker.take_events() {
+    match pair.1 {
+      .Frame(_, _, _, _) => said = said + "frame "
+      .Failed(_) => said = said + "failed "
+      .Unavailable(_) => said = said + "unavailable "
+      .Pixels(gen, bw, bh, px) => {
+        recap_check(px.length() == bw * bh * 4, "a whole picture")
+        said = said + "\{gen}:\{bw}x\{bh} "
+        last = Some(px)
+      }
+    }
+  }
+  (said, last)
+}
+
+test "WebGPU, what desktop browsers draw with, gets the pictures read back" {
+  let (said, px) = worker_said("webgpu", 4)
+  let (plain, plain_px) = worker_said("", 4)
+  // (a machine with no device says so, to the start and to each frame)
+  let has_device = match RecapScene::new(16, 16) {
+    Ok(s) => {
+      s.dispose()
+      true
+    }
+    Err(_) => false
+  }
+  recap_check(said == (if has_device { "1:64x40 1:128x80 " } else { "unavailable unavailable unavailable " }), "got " + said)
+  recap_check(said == plain, "as where the UI draws no 3D pass")
+  match (px, plain_px) {
+    (Some(a), Some(b)) => recap_check(a == b, "the same picture")
+    (None, None) => ()
+    _ => panic("one of them alone has a picture")
   }
 }
 
 test "the worker records each generation from nothing, and never reads one back" {
   let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
   let send = fn(c : RecapWorkerCmd) { recap_check(worker.send(c), "sent") }
-  send(.Start(1, true, "metal"))
+  send(.Start(1, true, "metal", 0))
   send(.Render(1, 64, 40, 1.0, 30.0, recap_frame0()))
   send(.Render(1, 64, 40, 2.0, 30.1, recap_frame0()))
   // (a size the renderer refuses: the frame fails, the next is drawn)
@@ -587,7 +705,7 @@ test "the worker records each generation from nothing, and never reads one back"
   send(.Render(1, 64, 40, 1.0, 30.3, recap_frame0()))
   send(.Dispose(1))
   send(.Render(1, 64, 40, 1.0, 30.4, recap_frame0()))
-  send(.Start(2, true, "metal"))
+  send(.Start(2, true, "metal", 0))
   send(.Render(2, 64, 40, 1.0, 30.0, recap_frame0()))
   worker.close()
   recap_worker_run(ctx)

@@ -11,8 +11,9 @@ import "ui"
 
 ///| Commands sent from the UI render thread to the background GPU worker (`Send`).
 pub enum RecapWorkerCmd {
-  ///| (generation, dark, the 3D backend of the UI's own device: `""` where it draws no 3D pass)
-  Start(Int, Bool, String)
+  ///| (generation, dark, the 3D backend of the UI's own device: `""` where it draws no 3D pass, `ui::platform()`, which
+  ///| the render thread alone may read)
+  Start(Int, Bool, String, Int)
   Render(Int, Int, Int, Double, Double, sfnoel::Recap3dFrame)
   Dispose(Int)
 }
@@ -39,11 +40,20 @@ enum RecapRoute {
 ///| `Record` on the backends whose 3D passes the UI's device runs. A recorded generation that fails says `Failed`: it
 ///| never turns to reading back, which would hide it.
 ///|
-///| `Readback`, `RecapWorkerEv::Pixels` and the choice itself go once the pinned invar draws 3D passes on GLES 3 too
-///| (AFK-surf/invar#2583) and every pipeline of the recap is known to compile on Android and Linux.
-fn recap_route(backend : String) -> RecapRoute {
+///| `Readback`, `RecapWorkerEv::Pixels` and the choice itself go once every arm below that reads back has what it waits
+///| for.
+fn recap_route(backend : String, platform : Int) -> RecapRoute {
   match backend {
     "metal" | "d3d11" | "webgl2" => .Record(backend)
+    "gles3" =>
+    match platform {
+      // Android: each 3D call waits for the drawing thread by itself, until invar hands it a frame at a time.
+      2 => .Readback
+      // Linux: until invar compiles pipelines in the background.
+      _ => .Readback
+    }
+    // What desktop browsers draw with by default: until threep writes WGSL.
+    "webgpu" => .Readback
     _ => .Readback
   }
 }
@@ -58,7 +68,7 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
   let mut size = SizeTaken::new()
   ctx.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(gen, dark, backend) => {
+      .Start(gen, dark, backend, platform) => {
         match scene {
           Some(prev) => {
             prev.dispose()
@@ -69,7 +79,7 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
         }
         unavailable_gen = 0
         size = SizeTaken::new()
-        match recap_route(backend) {
+        match recap_route(backend, platform) {
           Record(name) =>
           match RecapScene::record(RecapRecorder::new(name), 16, 16, dark~) {
             Ok(s) => {
@@ -342,7 +352,7 @@ fn recap_threep_async_player_from_state(
             state.unavailable = false
             state.failed = false
             state.first_frame_delivered = false
-            if !worker.send(.Start(gen, dark, "")) {
+            if !worker.send(.Start(gen, dark, "", ui::platform())) {
               return 0
             }
             sfnoel::recap_register_3d_poll(
