@@ -46,13 +46,20 @@ fn rs_item(n : Int, text : String) -> base_codec::Json {
   ])
 }
 
-/// `chats` chats over six stations, each with its thread, 20 entries and 20 transcript items; the one opened (`ws/s1`'s
-/// first) has 400 of each.
-fn rs_fill(db : sql::Sql, chats : Int) -> Unit {
-  let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + chats.to_string() + ")"
+/// How much an account holds: chats, the stations they are spread over, and the entries and transcript items of the chat
+/// opened.
+struct RsSize {
+  chats : Int
+  stations : Int
+  long : Int
+}
+
+/// Every chat with its thread, 20 entries and 20 transcript items; the one opened (`ws/s1`'s first) has `long` of each.
+fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
+  let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + size.chats.to_string() + ")"
   let log = seq + ", k(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM k WHERE n < 20)"
-  let one = "WITH RECURSIVE k(n) AS (VALUES(21) UNION ALL SELECT n + 1 FROM k WHERE n < 400)"
-  let st = "'ws/s' || (i % 6)"
+  let one = "WITH RECURSIVE k(n) AS (VALUES(21) UNION ALL SELECT n + 1 FROM k WHERE n < " + size.long.to_string() + ")"
+  let st = "'ws/s' || (i % " + size.stations.to_string() + ")"
   let pad = "hex(zeroblob(120))"
   for q in [
     seq + " INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, json) SELECT " + st
@@ -80,13 +87,14 @@ fn rs_fill(db : sql::Sql, chats : Int) -> Unit {
   }
 }
 
-fn rs_costs(chats : Int) -> Array[RsCost] {
-  let r = rig(under="-real-" + chats.to_string())
+fn rs_costs(size : RsSize) -> Array[RsCost] {
+  let r = rig(under="-real-" + size.chats.to_string() + "-" + size.stations.to_string() + "-" + size.long.to_string())
   let first = sn_open(r)
-  rs_fill(first, chats)
+  rs_fill(first, size)
   first.close()
   let out : Array[RsCost] = []
-  let said = [400]
+  let said = [size.long]
+  let st = fn(i : Int) -> String { "ws/s" + (i % size.stations).to_string() }
   let took = fn(name : String, f : (sql::Sql) -> Unit) -> Unit {
     let db = sn_open(r)
     let mut pages = 0L
@@ -112,23 +120,25 @@ fn rs_costs(chats : Int) -> Array[RsCost] {
   }
   took("a chat's head", fn(db : sql::Sql) {
     match store::read_chat_open_head(db, "ws/s1", 1, []) {
-      Some((read, last, _)) => must(read.rec is Some(_) && last == 400, "the chat's thread and its last entry")
+      Some((read, last, _)) => must(read.rec is Some(_) && last == size.long, "the chat's thread and its last entry")
       None => panic("the chat's head")
     }
   })
   took("a chat's last entries", fn(db : sql::Sql) {
-    let kept = ok(store::read_chat_entries(store::MdStore::new(db, "ws/s1"), 1, 1000L, rows=50, weighted=false))
-    must(kept.length() >= 50 && kept[kept.length() - 1].0 == 400, "the chat's last entries")
+    let kept = ok(store::read_chat_entries(store::MdStore::new(db, "ws/s1"), 1, 100000L, rows=50, weighted=false))
+    must(kept.length() >= 50 && kept[kept.length() - 1].0 == size.long, "the chat's last entries")
   })
   took("which of 60 chats a person answered", fn(db : sql::Sql) {
     let asked : Array[(String, Int, Int)] = []
-    for i in 1..=60 { asked.push(("ws/s" + (i % 6).to_string(), i, 10)) }
+    for i in 1..=60 { asked.push((st(i), i, 10)) }
     let answered = ok(store::person_said_after_many(db, asked))
     for i in 0..<60 { must(answered.get(i) == Some(true), "chat " + i.to_string() + " was answered") }
   })
   took("the chat list's first 50", fn(db : sql::Sql) {
+    let stations : Array[String] = []
+    for i in 0..<size.stations { stations.push(st(i)) }
     let q = store::ChatWindowQuery::{
-      stations: ["ws/s0", "ws/s1", "ws/s2", "ws/s3", "ws/s4", "ws/s5"],
+      stations,
       mine: false,
       hidden: 0,
       watching: false,
@@ -158,7 +168,7 @@ fn rs_costs(chats : Int) -> Array[RsCost] {
     said[0] += 20
     let rows : Array[(String, Int, Int, String)] = []
     for i in 1..=25 {
-      for n in 0..<20 { rows.push(("ws/s" + (i % 6).to_string(), i, 1000 + said[0] + n, base_codec::json_stringify(rs_item(1000 + said[0] + n, "said")))) }
+      for n in 0..<20 { rows.push((st(i), i, 10000 + said[0] + n, base_codec::json_stringify(rs_item(10000 + said[0] + n, "said")))) }
     }
     let _ = ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::log_put_rows_in_burst(b, "entry", rows) }))
   })
@@ -167,7 +177,7 @@ fn rs_costs(chats : Int) -> Array[RsCost] {
     let _ = ok(store::log_put(db, "entry", "ws/s1", 1, [(said[0], base_codec::json_stringify(rs_item(said[0], "said")))]))
   })
   let db = sn_open(r)
-  let added = ok(db.all("SELECT count(*) FROM entry WHERE station = 'ws/s1' AND thread = 1 AND n > 400"))
+  let added = ok(db.all("SELECT count(*) FROM entry WHERE station = 'ws/s1' AND thread = 1 AND n > " + size.long.to_string()))
   must(sql::col_int64(added[0], 0) == 63L, "each entry added is kept")
   db.close()
   r.done()
@@ -177,15 +187,24 @@ fn rs_costs(chats : Int) -> Array[RsCost] {
 /// A quarter more and a few for what only deepens (a B-tree's level); a table read whole is ten times.
 fn rs_grew(small : Int64, large : Int64, few : Int64) -> Bool { large > small * 5L / 4L + few }
 
-test "real size: a hot statement costs the same in an account ten times as large" {
-  let small = rs_costs(300)
-  let large = rs_costs(3000)
+test "real size: a hot statement costs the same whatever the account holds ten times of" {
+  let base = RsSize::{ chats: 300, stations: 6, long: 400 }
+  let small = rs_costs(base)
   let over : Array[String] = []
-  for i in 0..<small.length() {
-    let a = small[i]
-    let b = large[i]
-    if rs_grew(a.first, b.first, 32L) || rs_grew(a.steps, b.steps, 32L) || rs_grew(a.pages, b.pages, 8L) || rs_grew(a.warm, b.warm, 8L) {
-      over.push(a.name + ": first run " + a.first.to_string() + " -> " + b.first.to_string() + " steps, " + a.pages.to_string() + " -> " + b.pages.to_string() + " pages missed; after it " + a.steps.to_string() + " -> " + b.steps.to_string() + " steps, " + a.warm.to_string() + " -> " + b.warm.to_string() + " pages missed")
+  for grown in [
+    ("chats", RsSize::{ ..base, chats: 3000 }),
+    ("stations", RsSize::{ ..base, stations: 60 }),
+    ("items of the chat opened", RsSize::{ ..base, long: 4000 }),
+  ] {
+    let (what, size) = grown
+    let large = rs_costs(size)
+    for i in 0..<small.length() {
+      let a = small[i]
+      let b = large[i]
+      let said = a.name + ", ten times the " + what + ": first run " + a.first.to_string() + " -> " + b.first.to_string() + " steps, " + a.pages.to_string() + " -> " + b.pages.to_string() + " pages missed; after it " + a.steps.to_string() + " -> " + b.steps.to_string() + " steps, " + a.warm.to_string() + " -> " + b.warm.to_string() + " pages missed"
+      if rs_grew(a.first, b.first, 32L) || rs_grew(a.steps, b.steps, 32L) || rs_grew(a.pages, b.pages, 8L) || rs_grew(a.warm, b.warm, 8L) {
+        over.push(said)
+      }
     }
   }
   must(over.length() == 0, "costs follow what the account holds:\n" + over.join("\n"))

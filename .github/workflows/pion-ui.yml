@@ -69,6 +69,8 @@ on:
       - ".github/actions/linux-linker/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
+      # (the bundled SQLite's version: check-structure.mjs's rule 25)
+      - "client/Cargo.lock"
       - "bin/stillfail.ps1"
       - "client/base64.ts"
       - "client/calendar.ts"

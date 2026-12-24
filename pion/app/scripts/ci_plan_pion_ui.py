@@ -733,6 +733,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             # (the shell's ops: pion-ui-check's shell contract, `pion/client-core/test/shell-contract-parity.test.mjs`,
             # beside net_ops.pion's own core changes above)
             out["ui_check"] = True
+        elif p == "client/Cargo.lock":
+            # (the bundled SQLite's version, which pion-ui-check's check-structure.mjs holds: rule 25)
+            out["ui_check"] = True
         elif p == "scripts/native.ts":
             # (the contract's shell, and the web bundle's ghostty-vt.wasm, which build-stillfail.sh web fetches with it)
             out["client_core_contract"] = True
