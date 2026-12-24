@@ -190,6 +190,22 @@ void pion_rt_test_set_faults(int64_t packed) {
 // The core thread's cumulative run-queue wait time in microseconds, as the test says, else unknown.
 static int64_t g_sched_wait_us = -1;
 
+static int64_t open_samples = -1;
+
+void pion_rt_test_open_samples(int64_t n) { open_samples = n; }
+int64_t pion_rt_test_open_count(void) { return open_samples; }
+
+int64_t pion_core_open_sample(int64_t *out) {
+    if (open_samples < 0) return 0;
+    int64_t n = ++open_samples;
+    out[0] = n * 600;
+    out[1] = n;
+    out[2] = n * 2;
+    out[3] = n == 3 ? -1 : n;
+    out[4] = n >= 4 ? 16384 : 0;
+    return 42;
+}
+
 int64_t pion_core_thread_sched_wait_us(void) {
     return g_sched_wait_us;
 }

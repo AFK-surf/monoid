@@ -118,6 +118,107 @@ fn resolve_reset_account_key(w_opt : Option[World], db : sql_db::Db, data : Stri
   }
 }
 
+// The account key profile `id` is judged by among the accounts of `cfg_opt`, else `known`.
+fn reading_account_key(snap : ProfileStatusSnapshot, cfg_opt : Option[base_codec::Json], data : String, id : String, known : String) -> String {
+  let entry = match cfg_opt { Some(cfg) => profile_entry_of(cfg, id); None => None }
+  match (cfg_opt, entry) {
+    (Some(cfg), Some(p)) => match config_profile_for_refill(cfg, p, data, field(p, "runtime")) {
+      Some(pr) => {
+        let resolved = snap.resolve_account_key(pr)
+        if resolved != "" { resolved } else { known }
+      }
+      None => known
+    }
+    _ => known
+  }
+}
+
+// The turn whose allowance ran out that `key` waits on, which a pause for a slot's notice may stand after.
+fn refill_waited(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Map[String, base_codec::Json]] {
+  let last = match owner.failover.cap_queue.get(key) {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(turn, _)) => Some(turn)
+      _ => None
+    }
+    None => None
+  }
+  let row = match last {
+    Some(turn) => turn
+    None => match db.first("SELECT id, outcome, detail, ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => return None
+    }
+  }
+  if is_rate_limit_refill(row) { Some(row) } else { None }
+}
+
+// When the allowance kept in `quota` was read; 0: none was.
+fn quota_checked_at(quota : Option[base_codec::Json]) -> Int64 {
+  match quota {
+    Some(q) => match prop(q, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    None => 0L
+  }
+}
+
+// An answer about profile `id`'s allowance came, on its own or with a check of its login, whatever way: only where it
+// left a newer reading than `before` (what was kept until then), one that worked, are the waiting looked at
+// (`quota_read_wake_waiting`). One that failed or was dropped leaves the reading before it and asks nothing of them.
+fn ProfileDoor::wake_for_reading(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, before : Option[base_codec::Json]) -> Unit {
+  if owner.waiting.length() == 0 { return }
+  match self.status_of_with_pending(db, id).1 {
+    Some(q) if field(q, "state") == "ok" && quota_checked_at(Some(q)) > quota_checked_at(before) => {
+      let _ = quota_read_wake_waiting(Some(w), db, owner, id, owner.wall_ms(w), owner.mono_ms(), flush=fn() { let _ = self.flush_status_writes(db, owner.mono_ms()) })
+    }
+    _ => ()
+  }
+}
+
+// Profile `id`'s allowance was read (hub.ts `quotaRead`): a session waiting for a refill that could go on with it,
+// where a reading made after its limit has room for its model, is judged again now (`resolve_due_refill`), never sooner
+// after its failure than the backoff its failures ask for, which stands. `flush` keeps the reading first, only where a
+// session waits.
+fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64, now_mono_ms : Int64, flush~ : () -> Unit) -> Int {
+  let waits : Array[(String, Int64)] = []
+  for key in owner.waiting.keys() {
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.waiting[key].due_mono_ms <= now_mono_ms { continue }
+    match refill_waited(db, owner, key) {
+      Some(last) => waits.push((key, int_column(last, "ended_at")))
+      None => ()
+    }
+  }
+  if waits.length() == 0 { return 0 }
+  flush()
+  let cfg_opt = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => Some(c); Err(_) => None }
+  let home = failover_home_ws(w_opt, owner.data)
+  let snap = ProfileStatusSnapshot::load(db)
+  let account = reading_account_key(snap, cfg_opt, owner.data, id, "")
+  let quota = snap.health_at(id, Some(owner), now_ms, account_key=account).quota
+  let read_at = match quota { Some(q) if q.state == "ok" => q.checked_at; _ => return 0 }
+  // (the model a session that names none runs on it)
+  let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => optional(field(p, "model")); None => None }; None => None }
+  let mut woken = 0
+  for item in waits {
+    let (key, ended_at) = item
+    if read_at <= ended_at { continue }
+    let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
+    if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
+    if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
+    // (the count was moved on as this wait was armed)
+    let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
+    let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
+    let wait_ms = if floor > now_ms { floor - now_ms } else { 0L }
+    let timer = owner.waiting[key]
+    if now_mono_ms + wait_ms >= timer.due_mono_ms { continue }
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: timer.seconds })
+    woken += 1
+  }
+  woken
+}
+
 // Wakes rate-limit waiting sessions (`owner.waiting`) and cap-queued sessions (`owner.failover.cap_queue`)
 // that can go on with `id` after an allowance reset (mirroring Node hub.ts `allowanceReset` + `drainCapQueue`):
 // clears refill failure backoff, records the one-shot confirmed-reset turn signal so `fire_due_waiting` skips
@@ -137,27 +238,7 @@ fn allowance_reset_wake_waiting(
     let home = failover_home_ws(w_opt, owner.data)
     let snap = ProfileStatusSnapshot::load(db)
     let now_ms = match w_opt { Some(w) => owner.wall_ms(w); None => 0L }
-    let mut reset_acc = account_key
-    match cfg_opt {
-      Some(cfg) => match prop(cfg, "profiles") {
-        Arr(ps) => {
-          for p in ps {
-            if field(p, "id") == id {
-              match config_profile_for_refill(cfg, p, owner.data, field(p, "runtime")) {
-                Some(pr) => {
-                  let resolved = snap.resolve_account_key(pr)
-                  if resolved != "" { reset_acc = resolved }
-                }
-                None => ()
-              }
-              break
-            }
-          }
-        }
-        _ => ()
-      }
-      None => ()
-    }
+    let reset_acc = reading_account_key(snap, cfg_opt, owner.data, id, account_key)
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)

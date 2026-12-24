@@ -79,6 +79,9 @@ test "agy: a conversation a session went on from goes once left a while, archive
   debug_assert(akf_all(left[0]), "still all there")
   // Left LEFT_PACK_AFTER_MS ago, not yet LEFT_TMP_AFTER_MS: all but the scratch.
   let first = base + 5000L + LEFT_PACK_AFTER_MS
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  debug_assert(drop_left_agy(db, data, "s1", akf_id(1), first, t=stopped) == 0, "a stopping station lets go of none")
   debug_assert(drop_left_agy(db, data, "s1", akf_id(1), first) > 0, "left one let go")
   debug_assert(drop_left_agy(db, data, "s2", akf_id(4), first) > 0, "an archived session's left one let go")
   debug_assert(drop_left_agy(db, data, "s1", akf_id(2), first) == 0, "one another session names stays")

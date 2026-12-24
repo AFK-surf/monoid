@@ -337,8 +337,14 @@ pub fn refills_at_for_candidates(
   on_capped~ : Option[(String) -> Unit] = None,
   own_spent_until~ : Option[Int64] = None,
   spent_until_of~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None },
+  own_model~ : Option[String] = None,
 ) -> Int64 {
-  let mut best = refill_of_profile(own_health, model, now_ms, since_ms, own_spent_until)
+  // (a chat that names no model runs its account's own: accounts.ts `modelQuota`)
+  let own_runs = if model is None { own_model } else { model }
+  let runs_on = fn(p : Profile) -> Option[String] { if model is None { p.model } else { model } }
+  // (its own account read since the limit with room again: refilled, whatever time was expected)
+  let own_read = match own_health.quota { Some(q) => q.state == "ok" && q.checked_at > since_ms; None => false }
+  let mut best = if own_read && !own_health.spent && profile_signs_in(own_health) && profile_can_run_now(own_health, own_runs, now_ms) { now_ms } else { refill_of_profile(own_health, own_runs, now_ms, since_ms, own_spent_until) }
   let is_disabled = fn(rt : String) -> Bool {
     for d in disabled_runtimes {
       if d == rt { return true }
@@ -350,17 +356,17 @@ pub fn refills_at_for_candidates(
   }
   // (one it would not move to for want of room, `room_to_move`, is no account it can go on on now: accounts.ts `refillsAt`)
   let roomy = fn(p : Profile, h : ProfileHealth) -> Bool {
-    billed_per_use(p) || room_to_move(quota_for_model(h.quota, model), (signals.load_fn)(p.id), now_ms)
+    billed_per_use(p) || room_to_move(quota_for_model(h.quota, runs_on(p)), (signals.load_fn)(p.id), now_ms)
   }
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && roomy(p, h)
+    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, runs_on(p), now_ms) && !tools_out(p.id, own_runtime) && roomy(p, h)
     if can_now && is_capped(p) {
       if let Some(note) = on_capped { note(p.id) }
       continue
     }
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
+    let cand = if can_now { now_ms } else { refill_of_profile(h, runs_on(p), now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   for p in across {
@@ -373,12 +379,12 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && roomy(p, h)
+    let can_now = !h.spent && profile_can_run_now(h, runs_on(p), now_ms) && has_rt && roomy(p, h)
     if can_now && is_capped(p) {
       if let Some(note) = on_capped { note(p.id) }
       continue
     }
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
+    let cand = if can_now { now_ms } else { refill_of_profile(h, runs_on(p), now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   best

@@ -44,9 +44,9 @@ fn quota(w : World,data : String,ws : String) -> Result[Unit,String] {
     let previous = fs_read(w,data + "/warned").unwrap_or("")
     fs_write(w,data + "/warned",previous + key + "\n")
   }
-  watch.consider_disk("q",ws,3600000L,active,hook)?
-  watch.consider_disk("q",ws,3600001L,active,hook)?
-  watch.consider_disk("q",ws,7200001L,active,hook)
+  watch.consider_disk("q",ws,3600000L,active,hook,host_runtime::CancelToken::new())?
+  watch.consider_disk("q",ws,3600001L,active,hook,host_runtime::CancelToken::new())?
+  watch.consider_disk("q",ws,7200001L,active,hook,host_runtime::CancelToken::new())
 }
 
 fn profile_change(w : World,data : String) -> Result[Unit,String] {

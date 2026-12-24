@@ -173,25 +173,25 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     (Some(_), Some((sp, slot))) => Some(host_runtime::WorkerPool::start_lazy(sp, slot, 8, 2 * host_mesh::PEER_QUEUED_MOST))
     (Some(_), None) => Some(host_runtime::WorkerPool::start(s, 8, 2 * host_mesh::PEER_QUEUED_MOST,
       fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[PeerWork]) -> Unit {
-        spawn(scope_, fn() -> Unit {
+        spawn(scope_, fn() -> Unit { host_mesh::owner_thread("managed_mcp_refresh", fn() -> Unit {
           worker.run_worker(fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit { base.do_peer_work(w, job) })
-        })
+        }) })
       },
     ))
   }
   let m = ManagedMcp::{ ..base, refresh: refresh }
-  spawn(s, fn() -> Unit { scope(w, fn(workers : Scope) -> Unit { m.run(w, workers) }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp", fn() -> Unit { scope(w, fn(workers : Scope) -> Unit { m.run(w, workers) }) }) })
   match plane {
     Some(p) => {
-      spawn(s, fn() -> Unit { scope(w, fn(callers : Scope) -> Unit { m.serve_peers(w, callers) }) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp_peers", fn() -> Unit { scope(w, fn(callers : Scope) -> Unit { m.serve_peers(w, callers) }) }) })
       let _ = p.serve(["mcp."], base_codec::json_obj([("mcp", base_codec::json_int(1))]), m.peers, 0L)
       let _ = p.watch_rosters_latch(m.roster_latch)
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp_rosters", fn() -> Unit {
         while m.roster_latch.wait() {
           if m.running.load() == 0 { break }
           let _ = m.input.send(McpTold::PeersSync)
         }
-      })
+      }) })
     }
     None => ()
   }

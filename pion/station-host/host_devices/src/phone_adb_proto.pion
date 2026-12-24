@@ -300,7 +300,7 @@ pub fn adb_wire_shell_command(
   adb_wire_open_service_authed(w, fd, 1, "shell:" + shell_cmd, token, timeout_ms)
 }
 
-fn path_is_file(p : String) -> Bool {
+pub fn path_is_file(p : String) -> Bool {
   if p == "" { return false }
   let sz = hd_file_size(p.as_cstr())
   let _ = p.length()

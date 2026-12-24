@@ -35,10 +35,13 @@ export interface Rule {
 }
 /** Words a person reads, written in the code: a Chinese, Japanese or Korean character. */
 export const CJK_RULE: Rule = { hit: (text) => CJK.test(text), mark: "non-ui" };
+const NAME_ALONE = /(?<![\w./@:-])still\.fail(?![\w/@-]|:\d|\.\w)/i;
 /** The product's name written out, where the same code is another product too (client/i18n/brand.ts): still.fail alone,
  *  not in a host, a path, an address, an id or a file's name; or its first word a literal of its own, as a picture that
  *  colours the dot draws it. */
-export const BRAND_RULE: Rule = { hit: (text) => /(?<![\w./@:-])still\.fail(?![\w/@-]|:\d|\.\w)|^\s*still\s*$/i.test(text), mark: "brand" };
+export const BRAND_RULE: Rule = { hit: (text) => NAME_ALONE.test(text) || /^\s*still\s*$/i.test(text), mark: "brand" };
+/** The same where no name is drawn in pieces, and `still` is a word like another (a picture's kind). */
+const BRAND_WHOLE_RULE: Rule = { hit: (text) => NAME_ALONE.test(text), mark: "brand" };
 
 /** A directory whose literals are held to a list: the files read, the list, and what a failure tells to do instead. */
 export interface Target {
@@ -50,8 +53,9 @@ export interface Target {
   rule?: Rule;
   /** Read these targets' files instead of `dir`'s, by their names, and `files` with them. */
   parts?: string[];
-  /** Files read beside the `parts`': a directory, and which of its files by their path under it. */
-  files?: { dir: string; reads: (path: string) => boolean }[];
+  /** Files read beside the `parts`': a directory, and which of its files by their path under it; by a rule
+   *  of their own where they have one. */
+  files?: { dir: string; reads: (path: string) => boolean; rule?: Rule }[];
   /** The endings of the files read (never a test, `.test.*` or `_test.pion`, nor a declaration, `.d.ts`). */
   exts: string[];
   /** Directories under `dir` not read: code built elsewhere. */
@@ -258,12 +262,15 @@ export const TARGETS: Record<string, Target> = {
     // (web/src is not read: its pages' names are the build's or the deploy's, cloud/deploy.py rebrand_static)
     parts: ["pion-app", "pion-ui", "pion-core", "pion-station-host", "pion-station", "station"],
     // (the native halves of the app and the Pion station, the Windows installer, and the stations' installers the cloud
-    // serves; the rest of cloud/src says its words by the catalog, branded as they are said)
+    // serves; the rest of cloud/src says its words by the catalog, branded as they are said; what a Mac and Windows show
+    // of the station's own: the Helper, whose Product.swift holds the one fallback, and the screen service)
     files: [
       { dir: "pion/app", reads: nativeSource },
       { dir: "pion/station-host", reads: nativeSource },
       { dir: "pion/station-main/packages", reads: nativeSource },
       { dir: "cloud/src", reads: (path) => path === "install.ts" || path === "install-windows.ts" },
+      { dir: "station/native/helper/Sources", reads: (path) => path.endsWith(".swift") && path !== "StillfailHelper/Product.swift", rule: BRAND_WHOLE_RULE },
+      { dir: "station/native/screen/src", reads: (path) => path.endsWith(".rs"), rule: BRAND_WHOLE_RULE },
     ],
     exts: [],
     excludeDirs: [],
@@ -830,15 +837,22 @@ export function literalsOfTsx(source: string, rule: Rule = CJK_RULE): string[] {
   return unexempted(literals, nonUiComments);
 }
 
-/// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line.
-export function literalsOfC(source: string, rule: Rule = CJK_RULE): string[] {
+const C_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])+'/g;
+// (a string within a string's `\(…)` is part of it)
+const SWIFT_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|"(?:\\\((?:"(?:\\.|[^"\\\r\n])*"|\([^()\r\n]*\)|[^()"\r\n])*\)|\\[\s\S]|[^"\\\r\n])*"/g;
+// (a character is one, so a lifetime opens none; a string goes on over lines, a raw one ends at its own quote)
+const RUST_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^'\r\n]+|\\'|[^'\\\r\n])'/g;
+
+/// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line. A Swift or
+/// a Rust one by its own tokens, a Rust one's test modules left out.
+export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegExp = C_TOKENS): string[] {
   const marked = markComment(rule);
   const markedBlock = markBlock(rule);
   const literals: ScannedLiteral[] = [];
   const comments: NonUiComment[] = [];
   const lineStarts = buildLineStarts(source);
   // (a comment, a string, a character: whichever opens first hides the others within it)
-  for (const m of source.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])+'/g)) {
+  for (const m of source.matchAll(tokens)) {
     const at = m.index;
     const end = at + m[0].length;
     const line = lineIndexAt(lineStarts, at);
@@ -847,12 +861,29 @@ export function literalsOfC(source: string, rule: Rule = CJK_RULE): string[] {
         const standalone = source.slice(lineStarts[line]!, at).trim() === "";
         comments.push({ line: standalone ? lineIndexAt(lineStarts, end - 1) : line, startOffset: at, standalone });
       }
-    } else if (m[0][0] === '"') {
-      const text = m[0].slice(1, -1);
-      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: rule.hit(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
+    } else if (m[0][0] !== "'") {
+      const text = m[0].replace(/^r?#*(?:"""|")|(?:"""|")#*$/g, "");
+      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: splitLiteralEntries(rule, source, lineStarts, at + m[0].indexOf(text), at + m[0].indexOf(text) + text.length) });
     }
   }
   return unexempted(literals, comments);
+}
+
+export const literalsOfSwift = (source: string, rule: Rule = CJK_RULE): string[] => literalsOfC(source, rule, SWIFT_TOKENS);
+
+export function literalsOfRust(source: string, rule: Rule = CJK_RULE): string[] {
+  // (the braces of the code alone: a string's and a comment's blanked, each in its place)
+  const code = source.replace(RUST_TOKENS, (token) => token.replace(/[^\r\n]/g, " "));
+  let kept = "";
+  let from = 0;
+  for (const m of code.matchAll(/#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g)) {
+    if (m.index < from) continue;
+    let to = m.index + m[0].length;
+    for (let depth = 1; depth > 0 && to < code.length; to++) depth += code[to] === "{" ? 1 : code[to] === "}" ? -1 : 0;
+    kept += source.slice(from, m.index);
+    from = to;
+  }
+  return literalsOfC(kept + source.slice(from), rule, RUST_TOKENS);
 }
 
 /// Each line of the list: `<file>: <JSON of the literal line>`, sorted, a literal said twice listed twice.
@@ -863,8 +894,8 @@ export function listOf(text: string): string[] {
 function tree(repoRoot: string, target: Target, rule: Rule = target.rule ?? CJK_RULE, inParts = false): string[] {
   if (target.parts !== undefined) {
     const { list, message, header } = target;
-    const more = (target.files ?? []).map(({ dir, reads }): Target => ({ dir, list, exts: [""], excludeDirs: [], reads, message, header }));
-    return [...target.parts.map((name) => TARGETS[name]!), ...more].flatMap((part) => tree(repoRoot, part, rule, true)).sort();
+    const more = (target.files ?? []).map(({ dir, reads, rule: own }): Target => ({ dir, ...(own ? { rule: own } : {}), list, exts: [""], excludeDirs: [], reads, message, header }));
+    return [...target.parts.map((name) => TARGETS[name]!), ...more].flatMap((part) => tree(repoRoot, part, part.rule ?? rule, true)).sort();
   }
   const out: string[] = [];
   const top = join(repoRoot, target.dir);
@@ -874,7 +905,7 @@ function tree(repoRoot: string, target: Target, rule: Rule = target.rule ?? CJK_
     const path = relative(repoRoot, file).split(sep).join("/");
     const read = readFileSync(file, "utf8");
     const source = file.endsWith(".pion") ? (target.generated?.(relative(top, file).split(sep).join("/"), read) ?? read) : read;
-    const found = file.endsWith(".pion") ? literalsOfPion(source, rule) : /\.(c|h|m|java)$/.test(file) ? literalsOfC(source, rule) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source, rule) : literalsOf(source, rule);
+    const found = file.endsWith(".pion") ? literalsOfPion(source, rule) : /\.(c|h|m|java)$/.test(file) ? literalsOfC(source, rule) : file.endsWith(".swift") ? literalsOfSwift(source, rule) : file.endsWith(".rs") ? literalsOfRust(source, rule) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source, rule) : literalsOf(source, rule);
     for (const lit of found) out.push(`${path}: ${JSON.stringify(lit)}`);
   }
   return out.sort();
