@@ -10,7 +10,24 @@
 import "base_codec"
 import "effect"
 import "shell"
-import "sqlite_ffi"
+import "sqlite"
+
+let GATE_WORLD : Array[World] = []
+
+pub fn gate_sql_set_world(world : World) -> Unit {
+  if GATE_WORLD.length() == 0 {
+    GATE_WORLD.push(world)
+  } else {
+    GATE_WORLD[0] = world
+  }
+}
+
+pub fn gate_sql_world() -> World {
+  if GATE_WORLD.length() == 0 {
+    panic("core_gate: world not initialized (call gate_sql_set_world)")
+  }
+  GATE_WORLD[0]
+}
 
 let GS_RANKED_SEARCH_MARKER : String = "SELECT station, archived, id, thread, last_active, json FROM chat"
 let GS_CHAT_JSON_MARKER : String = "FROM chat"
@@ -65,9 +82,8 @@ pub fn GateCount::to_json(self : GateCount) -> base_codec::Json {
 }
 
 pub struct GateSql {
-  pub mut db : sqlite_ffi::Db
-  stmts : Map[String, sqlite_ffi::Stmt]
-  len_buf : Ptr
+  pub mut db : sqlite::Db
+  stmts : Map[String, sqlite::Stmt]
   /// The step being measured, if one is.
   pub mut count : Option[GateCount]
   /// Every statement asked while a step was measured, first seen by which step.
@@ -82,15 +98,21 @@ pub struct GateSql {
 }
 
 pub fn GateSql::open(path : String) -> Result[GateSql, String] {
-  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
-  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=5000) {
-    Ok(d) => d
-    Err(e) => return Err("open " + path + ": " + e.message)
+  let db = if path == ":memory:" || path == "" {
+    match sqlite::Db::open_in_memory(busy_timeout_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err("open " + path + ": " + e.message)
+    }
+  } else {
+    let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE
+    match sqlite::Db::open_with_flags(gate_sql_world(), path, flags, busy_timeout_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err("open " + path + ": " + e.message)
+    }
   }
   Ok(GateSql::{
     db,
     stmts: Map::new(),
-    len_buf: sqlite_ffi::alloc_len_buf(),
     count: None,
     seen: Map::new(),
     log: None,
@@ -119,7 +141,6 @@ pub fn GateSql::close(self : GateSql) -> Unit {
   }
   self.closed = true
   self.clear_stmts()
-  sqlite_ffi::free_ptr(self.len_buf)
   let _ = self.db.close()
 }
 
@@ -139,7 +160,7 @@ pub fn GateSql::measured(self : GateSql) -> GateCount {
 }
 
 pub fn GateSql::in_transaction(self : GateSql) -> Bool {
-  !self.db.autocommit()
+  !self.db.autocommit().unwrap_or(true)
 }
 
 fn gs_is_ws(c : Int) -> Bool {
@@ -215,7 +236,7 @@ fn gs_reads_chat_json(norm : String) -> Bool {
 }
 
 /// A parameter bound: a number that is an integer as an `INTEGER`, as the app's own driver binds it.
-fn gs_bind(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
+fn gs_bind(st : sqlite::Stmt, i : Int, p : base_codec::Json) -> Result[Unit, sqlite::SqliteError] {
   match p {
     base_codec::Json::Null => st.bind_null(i)
     base_codec::Json::Bool(b) => st.bind_int64(i, if b { 1L } else { 0L })
@@ -245,18 +266,16 @@ fn gs_bind(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   }
 }
 
-fn GateSql::prepared(self : GateSql, sql : String) -> Result[sqlite_ffi::Stmt, String] {
+fn GateSql::prepared(self : GateSql, sql : String) -> Result[sqlite::Stmt, String] {
   match self.stmts.get(sql) {
     Some(st) => Ok(st)
     None =>
     match self.db.prepare(sql) {
       Ok(st) => {
-        if st.handle != 0L {
-          if self.stmts.length() >= 256 {
-            self.clear_stmts()
-          }
-          self.stmts.set(sql, st)
+        if self.stmts.length() >= 256 {
+          self.clear_stmts()
         }
+        self.stmts.set(sql, st)
         Ok(st)
       }
       Err(e) => Err(e.message)
@@ -264,23 +283,22 @@ fn GateSql::prepared(self : GateSql, sql : String) -> Result[sqlite_ffi::Stmt, S
   }
 }
 
-fn GateSql::bound(self : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[sqlite_ffi::Stmt, String] {
+fn GateSql::bound(self : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[sqlite::Stmt, String] {
   let st = self.prepared(sql)?
-  if st.handle == 0L {
-    return Ok(st)
-  }
   let _ = st.reset()
   let _ = st.clear_bindings()
-  let want = st.bind_parameter_count()
+  let want = st.bind_parameter_count().unwrap_or(0)
   if want != params.length() {
     return Err("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string())
   }
   for i in 0..<params.length() {
-    if gs_bind(st, i + 1, params[i]) != sqlite_ffi::SQLITE_OK {
-      let msg = self.db.errmsg()
-      let _ = st.reset()
-      let _ = st.clear_bindings()
-      return Err(msg)
+    match gs_bind(st, i + 1, params[i]) {
+      Ok(_) => ()
+      Err(e) => {
+        let _ = st.reset()
+        let _ = st.clear_bindings()
+        return Err(e.message)
+      }
     }
   }
   Ok(st)
@@ -289,70 +307,83 @@ fn GateSql::bound(self : GateSql, sql : String, params : Array[base_codec::Json]
 /// `sql` run to its end: the rows it changed.
 pub fn GateSql::run(self : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[Int, String] {
   let st = self.bound(sql, params)?
-  if st.handle == 0L {
-    return Ok(0)
+  let mut err : Option[(Int, String)] = None
+  while true {
+    match st.step() {
+      Ok(sqlite::StepResult::Row) => ()
+      Ok(sqlite::StepResult::Done) => break
+      Err(e) => {
+        err = Some((e.code, e.message))
+        break
+      }
+    }
   }
-  let mut rc = st.step()
-  while rc == sqlite_ffi::SQLITE_ROW {
-    rc = st.step()
-  }
-  let changes = self.db.changes()
+  let changes = self.db.changes().unwrap_or(0L).to_int()
   let _ = st.reset()
   let _ = st.clear_bindings()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    if self.run_errors is Some(errors) { errors.push((rc, sql)) }
-    return Err(self.db.errmsg())
+  match err {
+    Some((code, msg)) => {
+      if self.run_errors is Some(errors) { errors.push((code, sql)) }
+      Err(msg)
+    }
+    None => Ok(changes)
   }
-  Ok(changes)
 }
 
 /// `sql`'s rows, each an array of its columns (a blob an array of its bytes), counted where a step is measured.
 pub fn GateSql::all(self : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
   let st = self.bound(sql, params)?
-  if st.handle == 0L {
-    return Ok([])
-  }
-  let _ = st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true) // SQLITE_STMTSTATUS_VM_STEP, per sql.all, including empty results
-  let ncols = st.column_count()
+  let _ = st.vm_steps(reset=true)
   let rows : Array[base_codec::Json] = []
   let mut total_bytes = 0
   let mut text_bytes = 0
-  let mut rc = st.step()
-  while rc == sqlite_ffi::SQLITE_ROW {
-    let row : Array[base_codec::Json] = []
-    for c in 0..<ncols {
-      let t = st.column_type(c)
-      if t == sqlite_ffi::COL_INTEGER {
-        row.push(base_codec::json_int64(st.column_int64(c)))
-      } else if t == sqlite_ffi::COL_FLOAT {
-        row.push(base_codec::json_num(st.column_double(c)))
-      } else if t == sqlite_ffi::COL_TEXT {
-        let b = st.column_text_bytes_with(c, self.len_buf)
-        total_bytes += b.length()
-        text_bytes += b.length()
-        row.push(base_codec::json_str(b.to_string()))
-      } else if t == sqlite_ffi::COL_BLOB {
-        let b = st.column_blob_with(c, self.len_buf)
-        total_bytes += b.length()
-        let out : Array[base_codec::Json] = []
-        for k in 0..<b.length() {
-          out.push(base_codec::json_int(b[k].to_int()))
+  let mut err : Option[String] = None
+  while true {
+    match st.step() {
+      Ok(sqlite::StepResult::Row) => {
+        let ncols = st.column_count().unwrap_or(0)
+        let row : Array[base_codec::Json] = []
+        for c in 0..<ncols {
+          match st.column_type(c) {
+            Ok(sqlite::ColumnType::Integer) => row.push(base_codec::json_int64(st.column_int64(c).unwrap_or(0L)))
+            Ok(sqlite::ColumnType::Float) => row.push(base_codec::json_num(st.column_double(c).unwrap_or(0.0)))
+            Ok(sqlite::ColumnType::Text) => {
+              let s = st.column_text(c).unwrap_or("")
+              let n = s.to_bytes().length()
+              total_bytes += n
+              text_bytes += n
+              row.push(base_codec::json_str(s))
+            }
+            Ok(sqlite::ColumnType::Blob) => {
+              let b = st.column_blob(c).unwrap_or(Bytes::new(0))
+              total_bytes += b.length()
+              let out : Array[base_codec::Json] = []
+              for k in 0..<b.length() {
+                out.push(base_codec::json_int(b[k].to_int()))
+              }
+              row.push(base_codec::json_arr(out))
+            }
+            _ => row.push(base_codec::json_null())
+          }
         }
-        row.push(base_codec::json_arr(out))
-      } else {
-        row.push(base_codec::json_null())
+        rows.push(base_codec::json_arr(row))
+      }
+      Ok(sqlite::StepResult::Done) => break
+      Err(e) => {
+        err = Some(e.message)
+        break
       }
     }
-    rows.push(base_codec::json_arr(row))
-    rc = st.step()
   }
+  let vm = st.vm_steps(reset=true).to_int()
   let _ = st.reset()
   let _ = st.clear_bindings()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err(self.db.errmsg())
+  match err {
+    Some(msg) => return Err(msg)
+    None => ()
   }
   match self.count {
-    Some(c) => c.vm += st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+    Some(c) => c.vm += vm
     None => ()
   }
   match self.count {
@@ -389,28 +420,35 @@ pub fn GateSql::plan(self : GateSql, sql : String, params : Array[base_codec::Js
     Ok(st) => st
     Err(e) => return Err(e.message)
   }
-  if st.handle == 0L {
-    return Ok([])
-  }
   let out : Array[String] = []
+  let want = st.bind_parameter_count().unwrap_or(0)
   for i in 0..<params.length() {
-    if i < st.bind_parameter_count() && gs_bind(st, i + 1, params[i]) != sqlite_ffi::SQLITE_OK {
-      let msg = self.db.errmsg()
-      let _ = st.finalize()
-      return Err(msg)
+    if i < want {
+      match gs_bind(st, i + 1, params[i]) {
+        Ok(_) => ()
+        Err(e) => {
+          let _ = st.finalize()
+          return Err(e.message)
+        }
+      }
     }
   }
-  let mut rc = st.step()
-  while rc == sqlite_ffi::SQLITE_ROW {
-    out.push(st.column_text_bytes_with(3, self.len_buf).to_string())
-    rc = st.step()
+  let mut err : Option[String] = None
+  while true {
+    match st.step() {
+      Ok(sqlite::StepResult::Row) => out.push(st.column_text(3).unwrap_or(""))
+      Ok(sqlite::StepResult::Done) => break
+      Err(e) => {
+        err = Some(e.message)
+        break
+      }
+    }
   }
-  let msg = if rc != sqlite_ffi::SQLITE_DONE { self.db.errmsg() } else { "" }
   let _ = st.finalize()
-  if msg.length() > 0 {
-    return Err(msg)
+  match err {
+    Some(msg) => Err(msg)
+    None => Ok(out)
   }
-  Ok(out)
 }
 
 fn gs_text_bytes(params : Array[base_codec::Json]) -> Int {

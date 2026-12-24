@@ -20,7 +20,8 @@ test "team limit: over, it is one station's to try, and a refusal or a turn that
   let (s0, _) = ss_make_sharing()
   let s = Sharing::{ ..s0, data: root }
   for id in ["sh-1", "sh-2"] { s.state.hosted.set(id, [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))]) }
-  let team = tlt_json("{\"id\":\"team\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")
+  // (its address is known here, and is no name of its mark)
+  let team = tlt_json("{\"id\":\"team\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"email\":\"lin@example.com\"}}")
   let own = tlt_json("{\"id\":\"own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
   let claim = fn(at : Int64, peer : String, session : String, group : String) -> base_codec::Json {
     let req = tlt_json("{\"session\":\"" + session + "\"" + (if group != "" { ",\"group\":\"" + group + "\"" } else { "" }) + "}")
@@ -50,9 +51,9 @@ test "team limit: over, it is one station's to try, and a refusal or a turn that
 
   // peer-b takes over what it was told, once; its own turn's end is said by it, and ends the limit everywhere.
   let there = TeamLimits::new()
-  if !there.hears(["team"], tlt_json(b), due + 1000L) || there.hears(["team"], tlt_json(b), due + 1100L) { panic("once") }
+  if !there.hears("team", tlt_json(b), due + 1000L) || there.hears("team", tlt_json(b), due + 1100L) { panic("once") }
   match there.get(TLT_KEY) { Some(m) if m.until == due + every => (); _ => panic("until when") }
-  if there.hears(["team"], base_codec::json_null(), due) { panic("a station from before says nothing") }
+  if there.hears("team", base_codec::json_null(), due) { panic("a station from before says nothing") }
   // A word on a turn begun before the refusal ends nothing; one refused puts it off for everyone.
   let told = fn(at : Int64, said : String, ran : Int64) -> Unit { let _ = s.team_told(at, team, tlt_json("{\"group\":\"gemini\",\"said\":\"" + said + "\",\"ranMs\":" + ran.to_string() + "}")) }
   told(due + 5000L, "refused", 0L)
@@ -62,7 +63,7 @@ test "team limit: over, it is one station's to try, and a refusal or a turn that
   told(due + 9000L, "ok", 1000L)
   if s.slots.team.get(TLT_KEY) is Some(_) { panic("well again") }
   let well = tlt_left(claim(due + 9000L, "peer-b", "s3", "gemini"))
-  if well != "[]" || !there.hears(["team"], tlt_json(well), due + 9000L) || there.get(TLT_KEY) is Some(_) { panic("peer-b hears it: " + well) }
+  if well != "[]" || !there.hears("team", tlt_json(well), due + 9000L) || there.get(TLT_KEY) is Some(_) { panic("peer-b hears it: " + well) }
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 

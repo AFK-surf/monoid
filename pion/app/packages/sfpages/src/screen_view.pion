@@ -2032,6 +2032,7 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
 fn keyboard_toggled(pg : ScreenPage) -> Unit {
   let u = pg.u
   screen_panels_close(u)
+  u.tools_open.set(false)
   let on = signals::untracked(fn() { pg.typing_on() })
   match u.catcher {
     Some(k) => ui::key_catcher_focus_set(k, !on)
@@ -2040,6 +2041,21 @@ fn keyboard_toggled(pg : ScreenPage) -> Unit {
   // (upright, the foot is the keyboard's row from now till it is put away again: a key of it pressed takes nothing
   // from it)
   u.typing.set(!on)
+}
+
+///|
+/// Put the soft keyboard away, whether it types into the screen (`u.catcher`) or another field of this page (such as
+/// the remote browser's address bar): releases focus on both and clears `u.typing`.
+fn keyboard_dismiss(pg : ScreenPage) -> Unit {
+  let u = pg.u
+  screen_panels_close(u)
+  u.tools_open.set(false)
+  match u.catcher {
+    Some(k) => ui::key_catcher_focus_set(k, false)
+    Option::None => ()
+  }
+  ui::current().blur()
+  u.typing.set(false)
 }
 
 ///|

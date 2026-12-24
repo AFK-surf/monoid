@@ -100,6 +100,11 @@ fn pm_matches(row : codec::Json, query : String, filters : Array[PmFilter], sts 
   true
 }
 
+fn pm_label_dot_key(title : String) -> String {
+  let idx = title.index_of(": ")
+  if idx >= 0 { title.slice(0, idx) } else { title }
+}
+
 fn pm_filter_parts(f : PmFilter) -> (String, String, String) {
   if f.field == "labels" {
     if f.value == "" {
@@ -108,8 +113,8 @@ fn pm_filter_parts(f : PmFilter) -> (String, String, String) {
     let op = if f.exclude { sf::t("web-pages.profiles.manage.isNot") } else { sf::t("web-pages.profiles.manage.is") }
     let idx = f.title.index_of(": ")
     if idx >= 0 {
-      let k = utf16::slice(f.title, 0, idx)
-      let v = utf16::slice(f.title, idx + 2, f.title.length())
+      let k = f.title.slice(0, idx)
+      let v = f.title.slice(idx + 2, f.title.length())
       return (k, op, v)
     } else {
       return (sf::t("web-pages.labels.title"), op, f.title)
@@ -176,11 +181,7 @@ fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : ()
         let f = f_now()
         f.field == "labels" && f.value != ""
       }, fn(db) {
-        pb_label_dot_node(db, fn() {
-          let f = f_now()
-          let idx = f.title.index_of(": ")
-          if idx >= 0 { utf16::slice(f.title, 0, idx) } else { f.title }
-        }, size=6.0)
+        pb_label_dot_node(db, fn() { pm_label_dot_key(f_now().title) }, size=6.0)
       })
       sf::words_node(btn, fn() { parts().2 }, seg_style) |> ignore
     }) |> ignore

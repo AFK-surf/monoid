@@ -36,6 +36,7 @@ function ports(): BootPorts {
     beta: BETA,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
+    maxTouchPoints: navigator.maxTouchPoints ?? 0,
     historyState: history.state as unknown,
     navType: navigation?.type,
     now: Date.now(),

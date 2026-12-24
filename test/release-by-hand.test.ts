@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { startWarmNodeEval } from "./warm-node-eval.ts";
 
 // A station released by hand (scripts/release.sh with no RELEASE_DIR, and its promote) puts in the bucket itself, not
 // through scripts/release-put.sh's put: its feed only goes forward all the same, and what is refused leaves the
@@ -13,6 +14,8 @@ const COMMIT = "c0ffee";
 const feed = (build: unknown, commit = COMMIT) => JSON.stringify({ version: `0.1.${build}`, build, commit });
 const packages = [...["darwin-arm64", "linux-x64", "linux-arm64"].flatMap((p) => [`${p}.tar.gz`, `${p}.tar.xz`]),
   "win32-x64.zip", "win32-arm64.zip"].map((name) => `stillfail-station-${name}`);
+const warmNode = await startWarmNodeEval();
+after(() => warmNode.close());
 
 /** The two scripts as they are in a tree of their own, on a bucket in a directory behind a fake wrangler. The build, the
  * signer and the deltas are stand-ins. FAKE_UNREAD: the object no read gets. */
@@ -44,20 +47,36 @@ esac
   write("bin/sleep", "#!/bin/sh\nexit 0\n");
   write("bin/git", `#!/bin/sh\ncase "$*" in *rev-parse*) echo ${COMMIT} ;; esac\n`);
   write("bin/uname", '#!/bin/sh\nif [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n');
-  // (native.ts file <part> <platform>: its path)
-  write("scripts/native.ts", `import { writeFileSync } from "node:fs";
-const [, , verb, part, platform] = process.argv;
-if (verb === "file") {
-  const path = process.env.HOME + "/" + part + "-" + platform;
-  writeFileSync(path, "made " + platform);
-  console.log(path);
-}
-`);
-  // (FAKE_MEANWHILE: a newer feed that goes out while this release's deltas are made)
-  write("scripts/release-deltas.ts", `import { writeFileSync } from "node:fs";
-const e = process.env;
-if (e.FAKE_MEANWHILE) writeFileSync(e.FAKE_BUCKET + "/station.json", e.FAKE_MEANWHILE);
-`);
+  // Run the three test-owned stand-in scripts in sh (no cold Node spawn) and route real `node -e` calls through the warm evaluator.
+  write("bin/node", `#!/bin/sh
+case "\${1:-}" in
+  */scripts/native.ts)
+    if [ "\${2:-}" = file ]; then
+      printf 'made %s' "$4" > "$HOME/$3-$4"
+      printf '%s\\n' "$HOME/$3-$4"
+    fi
+    exit 0 ;;
+  */scripts/release-deltas.ts)
+    [ -z "\${FAKE_MEANWHILE:-}" ] || printf '%s' "$FAKE_MEANWHILE" > "$FAKE_BUCKET/station.json"
+    exit 0 ;;
+  */scripts/release-sign.ts)
+    _rs_mode=$2 _rs_out=$3 _rs_build= _rs_commit= _rs_prev=
+    for _rs_a in "$@"; do
+      case "$_rs_prev" in --build) _rs_build=$_rs_a ;; --commit) _rs_commit=$_rs_a ;; esac
+      _rs_prev=$_rs_a
+    done
+    case "$_rs_build" in ''|*[!0-9]*) exec "$WARM_REAL_NODE" "$@" ;; esac
+    case "$_rs_commit" in ''|*[!0-9a-zA-Z._-]*) exec "$WARM_REAL_NODE" "$@" ;; esac
+    printf '{"version":"0.1.%s","build":%s,"commit":"%s"}' "$_rs_build" "$_rs_build" "$_rs_commit" > "$_rs_out"
+    if [ "$_rs_mode" = rescue ] && [ -n "\${FAKE_MEANWHILE:-}" ]; then
+      printf '%s' "$FAKE_MEANWHILE" > "$FAKE_BUCKET/rescue.json"
+    fi
+    exit 0 ;;
+esac
+${warmNode.shimBody}`);
+  // Keep the real stand-in script for fallback invocations when build/commit fail the fast-path guard.
+  write("scripts/native.ts", "// handled by bin/node stand-in\n");
+  write("scripts/release-deltas.ts", "// handled by bin/node stand-in\n");
   write("scripts/release-sign.ts", `import { writeFileSync } from "node:fs";
 const a = process.argv, e = process.env, of = (f: string) => a[a.indexOf(f) + 1]!;
 writeFileSync(a[3]!, JSON.stringify({ version: "0.1." + of("--build"), build: Number(of("--build")), commit: of("--commit") }));
@@ -69,12 +88,12 @@ if (a[2] === "rescue" && e.FAKE_MEANWHILE) writeFileSync(e.FAKE_BUCKET + "/rescu
     has: (files: Record<string, string>) => { for (const [name, body] of Object.entries(files)) write(`bucket/${name}`, body); },
     release: (args: string[], env: Record<string, string> = {}) => spawnSync("sh", [join(root, "scripts/release.sh"), ...args], {
       cwd: root, encoding: "utf8",
-      env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log,
+      env: { ...warmNode.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log,
         FAKE_BUILT: join(root, "built.log"), RELEASES: "", ...env },
     }),
     put: (dir: string) => spawnSync("sh", [join(root, "scripts/release-put.sh"), dir], {
       cwd: root, encoding: "utf8",
-      env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log },
+      env: { ...warmNode.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, FAKE_BUCKET: bucket, FAKE_LOG: log },
     }),
     object: (name: string) => (existsSync(join(bucket, name)) ? readFileSync(join(bucket, name), "utf8") : null),
     changes: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),

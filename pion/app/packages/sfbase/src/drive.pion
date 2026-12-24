@@ -175,8 +175,8 @@ pub fn dv_drive_stations(src : Source, ws : String, here? : String) -> (Option[A
   match all {
     Some(a) => {
       let drives = collections::arr_filter(a, fn(s) { s.drive })
-      let out = collections::arr_filter(drives, fn(s) { here != "" && s.station == here })
-      out.extend(collections::arr_filter(drives, fn(s) { !(here != "" && s.station == here) }))
+      let out = collections::arr_filter(drives, fn(s) { same_machine(s.station, here) })
+      out.extend(collections::arr_filter(drives, fn(s) { !same_machine(s.station, here) }))
 
       (Some(out), error)
     }

@@ -499,7 +499,7 @@ fn login_open(core : settings::Core, url : String, track? : Option[(String, Stri
 /// this device's port taken is said on the card (the core's `relayText`), nothing opened. Asked for as its step is
 /// pressed (told so in an old view), as a confirm's or a ⋯'s item's is chosen.
 fn login_relay_now(core : settings::Core, station : String, id : String, title : String) -> Unit {
-  let here = sfbase::this_machine() == station
+  let here = sfbase::is_this_machine(station)
   logins_here.open_seq = logins_here.open_seq + 1
   let req_seq = logins_here.open_seq
   // the app held up while the core waits for the browser, by a notice saying which login (LoginRelay.kt: its title;

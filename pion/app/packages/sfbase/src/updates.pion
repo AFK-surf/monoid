@@ -143,7 +143,10 @@ pub fn stale_build_kind() -> String {
 pub fn stale_build_action(src : Source) -> Unit {
   match stale_build_kind() {
     "web" => ui::update_apply("")
-    "ios" => ui::open_url("itms-beta://") |> ignore
+    "ios" =>
+    if !ui::open_url("itms-beta://") {
+      ui::open_url("https://still.fail/download") |> ignore
+    }
     "feed" =>
     match update_now() {
       UpdateNow::Coming(_, _) | .Installing(_) => update_dialog(src)

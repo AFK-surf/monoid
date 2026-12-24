@@ -228,8 +228,8 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let rs = rs_table_of(core, here, address)
   // (what the host says of the station here, as it said it last: a signal of that input, read again every few seconds
   // from when it is made, while this page is this machine's station's: it starts, stops and updates on its own time)
-  let host : signals::Signal[String] = signals::signal(if address == sfbase::this_machine() { hostapi::app_said("local_station") } else { "" }, same=fn(a, b) { a == b })
-  if bones is Option::None && address == sfbase::this_machine() {
+  let host : signals::Signal[String] = signals::signal(if sfbase::is_this_machine(address) { hostapi::app_said("local_station") } else { "" }, same=fn(a, b) { a == b })
+  if bones is Option::None && sfbase::is_this_machine(address) {
     p.while_active_every(settings::local_read_ms, fn() {
       let said = hostapi::app_said("local_station")
       host.set(said)
@@ -884,7 +884,7 @@ fn st_mark_node(l : view::View, icon : () -> String) -> Unit {
 /// local relay status fallback), and a local log shortcut when this machine's station stopped.
 fn station_diag_node(b : view::View, core : settings::Core, address : String, station_name : () -> String, stopped : () -> Option[codec::Json]) -> Unit {
   let diag = fn() { station_part_read(core, address, station_diag_ask(address)).value }
-  let is_local_stopped = fn() { address == sfbase::this_machine() && stopped() is Some(_) }
+  let is_local_stopped = fn() { sfbase::is_this_machine(address) && stopped() is Some(_) }
   b.show(fn() { diag() is Some(codec::Json::Object(_)) || is_local_stopped() }, fn(p) {
     st_section_node(p, fn() { sf::t("web-pages.stations.diag.title") }, ends=(fn() { settings::text(diag(), "copyText") != "" }, fn(e) {
       sf::action_node(e, fn() { sf::t("web-pages.stations.diag.copy") }, fn() {

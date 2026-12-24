@@ -1,7 +1,6 @@
 import "base_codec"
 import "effect"
 import "sql"
-import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 
@@ -19,7 +18,7 @@ fn check_empty_account() -> Unit {
   }
   let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
   seed_empty_account(s, "copy")
-  dk_must(sqlite_ffi::waiting_now(), "the caller still controls yielding")
+  dk_must(sqlite_shell::waiting_now(), "the caller still controls yielding")
   let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
   dk_must(s.ran.length() == 0 && s.ran_steps.length() == 0, "seeding recorded statements on the caller")
   match sql::total(s.sh) {

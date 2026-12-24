@@ -6,11 +6,11 @@ version = "0.1.0"
 base_codec = { workspace = true }
 gate_session = { workspace = true }
 
-# (`station_sqlite.c`: the SQLite `gate_sql.pion` opens; `prof_reset.c`: weak fallback when not built `--profile`)
+# (`prof_reset.c`: weak fallback when not built `--profile`; `gate_sql.pion` uses pure-Pion SQLite)
 [link.linux]
-c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/prof_reset.c"]
+libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/prof_reset.c"]
+libs = ["pthread"]

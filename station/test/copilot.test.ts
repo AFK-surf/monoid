@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { callOf, countsOf, ownConfig, refusal, resultOf } from "../assets/agents/copilot-bridge.mjs";
-import { CopilotDriver, NOT_SIGNED_IN, SILENT, chatModels, copilotHome, copilotRules, copilotToken } from "../src/agents/copilot.ts";
+import { CopilotDriver, NOT_SIGNED_IN, SILENT, chatModels, copilotHome, copilotRules, copilotToken, isCopilotAuthError } from "../src/agents/copilot.ts";
 import { CommandMissing } from "../src/agents/runner.ts";
 import type { AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
@@ -188,6 +188,32 @@ describe("the Copilot driver's rules", () => {
     assert.equal(resultOf({ success: false, error: { message: "Denied", code: "denied" } }), "Denied");
     // The runtime counts what the cache read in the input, as OpenAI's API does.
     assert.deepEqual(countsOf({ inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 3, outputTokens: 7 }), { inputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 3, outputTokens: 7 });
+  });
+
+  test("isCopilotAuthError distinguishes 401/403/Not authenticated from transient failures", () => {
+    for (const err of [
+      new Error("GitHub Copilot models: 401"),
+      new Error("GitHub Copilot models: 403"),
+      new Error("GitHub Copilot models: Not authenticated"),
+      new Error('Request models.list failed: {"status": 401}'),
+      new Error('Request models.list failed: {"status":403}'),
+      new Error("lender replied HTTP 401"),
+      new Error("upstream status: 403"),
+    ]) {
+      assert.equal(isCopilotAuthError(err), true, err.message);
+    }
+    for (const err of [
+      new Error("fetch failed"),
+      new Error("connect ETIMEDOUT"),
+      new Error("GitHub Copilot models: 429"),
+      new Error("GitHub Copilot models: 500"),
+      new Error("GitHub Copilot models: 503"),
+      new Error("GitHub Copilot models: 4010"),
+      new Error('Request models.list failed: {"status": 502}'),
+      new Error("The operation was aborted due to timeout"),
+    ]) {
+      assert.equal(isCopilotAuthError(err), false, err.message);
+    }
   });
 });
 

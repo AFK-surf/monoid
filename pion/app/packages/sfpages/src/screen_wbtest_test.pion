@@ -956,11 +956,13 @@ test "the keys row floating on its side: as wide as its keys where they fit, in 
     let stage = collections::opt_unwrap(r.ui().stage_node).rect()
     let rects = collections::arr_map(screen_row_keys(), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
     let last = rects[rects.length() - 1]
+    let dismiss = collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.label == tr("web-pages.terminal.hideKeyboard") && s.role is view::Role::Button })).rect
     { if !(close_to(cx + cw / 2.0, stage.0 + stage.2 / 2.0) && cx >= stage.0 && cx + cw <= stage.0 + stage.2) { panic("not in the middle at \{w}: \{cx}, \{cw}") } }
+    { if !(close_to(dismiss.0 + dismiss.2 + 4.0, cx + cw)) { panic("dismiss key not pinned at trailing edge at \{w}: \{dismiss.0} + \{dismiss.2} vs \{cx} + \{cw}") } }
     if w == 844.0 {
-      { if !(close_to(rects[0].0 - 4.0, cx) && close_to(last.0 + last.2 + 4.0, cx + cw)) { panic("not as wide as its keys: \{cw}") } }
+      { if !(close_to(rects[0].0 - 4.0, cx) && last.0 + last.2 < dismiss.0) { panic("not as wide as its keys: \{cw}") } }
     } else {
-      { if !(last.0 > cx + cw) { panic("it fits at \{w}") } }
+      { if !(last.0 > dismiss.0) { panic("it fits at \{w}") } }
     }
     let from = r.inputs().length()
     r.press_key(tr("android-misc.screen.key.right"))

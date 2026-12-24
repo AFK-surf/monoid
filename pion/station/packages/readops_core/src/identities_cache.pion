@@ -1,0 +1,293 @@
+// Process-level cache of `identities` (`viewer -> slack_user` ordered by `at`) keyed by DB path.
+// Guarded by `sql_db::identities_write_gen()` / `identities_committing()` with a 15-second
+// external-writer recheck window backed by `Db::check_external_stamp` (falling back to
+// `Db::data_version` on the same connection when no external stamp token is available).
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+
+let IDENTITIES_CACHE_MAX : Int = 16
+let IDENTITIES_ROW_LIMIT : Int = 4096
+let IDENTITIES_RECHECK_MS : Int64 = 15000L
+let IDENTITIES_LRU_BUMP_GAP : Int = 4
+
+struct IdentitiesCacheEntry {
+  gen : Int
+  file_key : Option[String]
+  seq : Int
+  checked_at_ms : Int64
+  ext_token : Option[(String, Int)]
+  conn_token : Int
+  dv : Int64
+  overflow : Bool
+  by_viewer : Map[String, Array[String]]
+}
+
+let IDENTITIES_CACHE : Mutex[Map[String, IdentitiesCacheEntry]] = Mutex::new(Map::new())
+let IDENTITIES_SEQ : AtomicInt = AtomicInt::new(0)
+
+/// SQLite `lower()` folds ASCII `A`-`Z` bytes only; match it byte-for-byte without touching UTF-8 multibyte sequences.
+fn identities_ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let sb = StringBuilder::with_capacity(raw.length())
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    sb.write_byte(if c >= 0x41 && c <= 0x5A { (c + 32).to_byte() } else { raw[i] })
+  }
+  sb.to_string()
+}
+
+fn id_own_str(s : String) -> String {
+  let sb = StringBuilder::with_capacity(s.length())
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn id_own_opt_str(s : Option[String]) -> Option[String] {
+  match s {
+    Some(v) => Some(id_own_str(v))
+    None => None
+  }
+}
+
+fn id_own_ext_token(tok : Option[(String, Int)]) -> Option[(String, Int)] {
+  match tok {
+    Some((fk, eg)) => Some((id_own_str(fk), eg))
+    None => None
+  }
+}
+
+fn id_copy_strings(xs : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for x in xs {
+    out.push(id_own_str(x))
+  }
+  out
+}
+
+fn id_lookup_copy(by_viewer : Map[String, Array[String]], key : String) -> Array[String] {
+  match by_viewer.get(key) {
+    Some(arr) => id_copy_strings(arr)
+    None => []
+  }
+}
+
+fn id_direct_sql(db : sql_db::Db, viewer : String) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  db.each_row(
+    "SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at",
+    [base_codec::json_str(viewer)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      out.push(cur.str(0))
+    },
+  )?
+  Ok(out)
+}
+
+fn id_should_bump_lru(map_len : Int, cur_seq : Int, entry_seq : Int) -> Bool {
+  map_len >= IDENTITIES_CACHE_MAX && (cur_seq - entry_seq >= IDENTITIES_LRU_BUMP_GAP || cur_seq < entry_seq)
+}
+
+fn id_cache_put(path : String, entry : IdentitiesCacheEntry) -> Unit {
+  IDENTITIES_CACHE.with_lock(fn(m : Map[String, IdentitiesCacheEntry]) -> Unit {
+    if sql_db::identities_committing() || sql_db::identities_write_gen() != entry.gen {
+      return
+    }
+    match m.get(path) {
+      Some(cur) if cur.gen == entry.gen && cur.file_key == entry.file_key && cur.seq > entry.seq => return
+      _ => ()
+    }
+    if !m.contains(path) && m.length() >= IDENTITIES_CACHE_MAX {
+      let mut victim : Option[(String, Int)] = None
+      for k in m.keys() {
+        let s = m[k].seq
+        match victim {
+          Some((_, vs)) if vs <= s => ()
+          _ => victim = Some((k, s))
+        }
+      }
+      match victim {
+        Some((k, _)) => {
+          let _ = m.remove(k)
+        }
+        None => ()
+      }
+    }
+    m.set(id_own_str(path), entry)
+  })
+}
+
+fn id_cache_renew(
+  path : String,
+  file_key : Option[String],
+  gen : Int,
+  seq : Int,
+  checked_at_ms : Int64,
+  ext_token : Option[(String, Int)],
+) -> Unit {
+  IDENTITIES_CACHE.with_lock(fn(m : Map[String, IdentitiesCacheEntry]) -> Unit {
+    if sql_db::identities_committing() || sql_db::identities_write_gen() != gen {
+      return
+    }
+    match m.get(path) {
+      Some(cur) if cur.gen == gen && cur.file_key == file_key && cur.seq == seq => {
+        m.set(
+          id_own_str(path),
+          IdentitiesCacheEntry::{
+            ..cur,
+            seq: IDENTITIES_SEQ.fetch_add(1),
+            checked_at_ms,
+            ext_token: id_own_ext_token(ext_token),
+          },
+        )
+      }
+      _ => ()
+    }
+  })
+}
+
+/// Returns `slack_user` values linked to `viewer` (ASCII case-insensitive), ordered by `at`.
+/// Uses the process-level cache keyed by `db.path()` when `db` is in autocommit mode or inside a
+/// `sql_db` read snapshot (`read_snapshot_err` / `read_snapshot_within`) on a plain file database
+/// and no write to `identities` is committing. Falls back directly to SQL for write transactions,
+/// `:memory:`/URI stores, closed/dirty handles, committing writers, or tables with more than 4096 rows.
+pub fn viewer_slack_users_at(
+  db : sql_db::Db,
+  viewer : String,
+  now_ms : Int64,
+) -> Result[Array[String], sql_db::SqlError] {
+  let g0 = match db.identities_cache_gen() {
+    Some(g) => g
+    None => return id_direct_sql(db, viewer)
+  }
+  let path = db.path()
+  let file_key = db.opened_file_key()
+  let viewer_key = identities_ascii_lower(viewer)
+  let mut expired : Option[IdentitiesCacheEntry] = None
+  let mut fast_hit : Option[Array[String]] = None
+  let mut fast_overflow = false
+  IDENTITIES_CACHE.with_lock(fn(m : Map[String, IdentitiesCacheEntry]) -> Unit {
+    match m.get(path) {
+      Some(e) if e.gen == g0 && e.file_key == file_key => {
+        let in_window = now_ms >= e.checked_at_ms && now_ms - e.checked_at_ms < IDENTITIES_RECHECK_MS
+        if in_window {
+          if id_should_bump_lru(m.length(), IDENTITIES_SEQ.load(), e.seq) {
+            m.set(
+              id_own_str(path),
+              IdentitiesCacheEntry::{ ..e, seq: IDENTITIES_SEQ.fetch_add(1) },
+            )
+          }
+          if e.overflow {
+            fast_overflow = true
+          } else {
+            fast_hit = Some(id_lookup_copy(e.by_viewer, viewer_key))
+          }
+        } else {
+          expired = Some(e)
+        }
+      }
+      _ => ()
+    }
+  })
+  if fast_overflow {
+    return id_direct_sql(db, viewer)
+  }
+  match fast_hit {
+    Some(rows) => return Ok(rows)
+    None => ()
+  }
+  let conn_tok = db.conn_token()
+  match expired {
+    Some(e) => {
+      let mut valid = false
+      let mut next_ext = e.ext_token
+      match e.ext_token {
+        Some((fk, eg)) => {
+          // Fail closed on both `InFlight` and `Changed` (avoids trusting a cached read-snapshot token).
+          if db.external_unchanged(fk, eg) {
+            valid = true
+          }
+        }
+        None => {
+          // Capture external token before `data_version` so a concurrent external commit between
+          // the two calls cannot stamp a post-write file token onto stale cached rows.
+          let upgraded_ext = db.external_write_token()
+          let dv0 = db.data_version()?
+          if e.conn_token == conn_tok && e.dv == dv0 {
+            valid = true
+            next_ext = upgraded_ext
+          }
+        }
+      }
+      if valid {
+        id_cache_renew(path, e.file_key, e.gen, e.seq, now_ms, next_ext)
+        if e.overflow {
+          return id_direct_sql(db, viewer)
+        }
+        return Ok(id_lookup_copy(e.by_viewer, viewer_key))
+      }
+    }
+    None => ()
+  }
+  // Cache miss or invalidated: reserve fill order and capture external token before reading.
+  let fill_seq = IDENTITIES_SEQ.fetch_add(1)
+  let ext_tok = db.external_write_token()
+  let dv_fill = match ext_tok {
+    Some(_) => 0L
+    None => db.data_version()?
+  }
+  let by_viewer : Map[String, Array[String]] = Map::new()
+  let mut count = 0
+  db.each_row(
+    "SELECT lower(viewer), slack_user FROM identities ORDER BY at LIMIT 4097",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      count = count + 1
+      if count <= IDENTITIES_ROW_LIMIT {
+        let lv = id_own_str(cur.str(0))
+        let su = id_own_str(cur.str(1))
+        match by_viewer.get(lv) {
+          Some(arr) => arr.push(su)
+          None => by_viewer.set(lv, [su])
+        }
+      }
+    },
+  )?
+  let overflow = count > IDENTITIES_ROW_LIMIT
+  // Skip caching inside a read snapshot only when this snapshot's own pre-BEGIN external token
+  // is unavailable or already invalidated, so fresh snapshots after an unrelated external write
+  // refill the cache once instead of bypassing it indefinitely.
+  let skip_snap_put = !db.autocommit() && (match ext_tok {
+    Some((fk, eg)) => !db.external_unchanged(fk, eg)
+    None => true
+  })
+  if !skip_snap_put && db.identities_cache_gen() == Some(g0) {
+    id_cache_put(
+      path,
+      IdentitiesCacheEntry::{
+        gen: g0,
+        file_key: id_own_opt_str(file_key),
+        seq: fill_seq,
+        checked_at_ms: now_ms,
+        ext_token: id_own_ext_token(ext_tok),
+        conn_token: conn_tok,
+        dv: dv_fill,
+        overflow,
+        by_viewer: if overflow { Map::new() } else { by_viewer },
+      },
+    )
+  }
+  if overflow {
+    return id_direct_sql(db, viewer)
+  }
+  Ok(id_lookup_copy(by_viewer, viewer_key))
+}
+
+/// Returns `slack_user` values linked to `viewer` (ASCII case-insensitive), ordered by `at`.
+pub fn viewer_slack_users(
+  db : sql_db::Db,
+  viewer : String,
+) -> Result[Array[String], sql_db::SqlError] {
+  viewer_slack_users_at(db, viewer, host_shim::now_ms())
+}

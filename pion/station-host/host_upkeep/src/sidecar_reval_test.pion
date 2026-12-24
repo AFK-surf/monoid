@@ -1,0 +1,770 @@
+// Real-SQLite tests for unrelated-table commit snapshot immunity across both
+// `entries` sidecar and `jobs` sidecar (`search_docs.pion`, `search_job_window.pion`).
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn srt_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn srt_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-srt-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  srt_must(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn srt_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn srt_init_db(db : sql_db::Db) -> Unit {
+  srt_must(db.set_journal_wal().is_ok(), "wal")
+  srt_must(db.set_synchronous_normal().is_ok(), "sync")
+  srt_must(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  srt_must(station_store::install_attachment_changes(db).is_ok(), "install_attachment_changes")
+  srt_must(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  srt_must(db.run("UPDATE session_list_meta SET complete = 0 WHERE id = 1", []).is_ok(), "incomplete")
+  srt_must(
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS entries_said ON entries(thread, n) WHERE kind = 'message' AND letter IS NULL;" +
+      "CREATE INDEX IF NOT EXISTS entries_letters ON entries(thread, n) WHERE kind = 'message' AND letter IS NOT NULL;" +
+      "CREATE INDEX IF NOT EXISTS entries_edits ON entries(thread, target, n) WHERE target IS NOT NULL;",
+    ).is_ok(),
+    "create message indexes",
+  )
+}
+
+fn srt_build_entries_sc(main_db : sql_db::Db, db_path : String) -> String {
+  srt_must(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "install entries epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  srt_must(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, 1L)
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, db_path) {
+    Ok(d) => d
+    Err(e) => panic("open_sidecar_writer: " + e)
+  }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  while true {
+    match b.step(main_db, sc_w, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("LegacyUnsupported")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("NeedsRebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("Conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("Error: " + e)
+    }
+  }
+  srt_must(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "verify entries sidecar")
+  let _ = sc_w.wal_checkpoint_passive()
+  sc_w.close()
+  builders_search::mark_sidecar_verified(sc_path, sql_db::file_id_of(sc_path).unwrap_or(""))
+  let name = builders_search::sidecar_gen_filename(1L)
+  srt_must(station_sys::write_file_atomic(builders_search::sidecar_current_path(sc_dir), name.to_bytes(), mode=420, sync=true), "write current")
+  sc_path
+}
+
+fn srt_build_jobs_sc(main_db : sql_db::Db, db_path : String) -> String {
+  srt_must(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "install jobs epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  srt_must(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let sc_path = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, db_path) {
+    Ok(d) => d
+    Err(e) => panic("open jobs writer: " + e)
+  }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  while true {
+    match b.step(main_db, sc_w, 64, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("legacy")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("rebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("err: " + e)
+    }
+  }
+  srt_must(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "verify jobs sidecar")
+  let (rc, l, d) = sc_w.wal_checkpoint_truncate()
+  srt_must(rc == 0 && l == d, "ckpt")
+  let sc_fid = sc_w.opened_file_id().unwrap_or("")
+  let meta_crc = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
+  sc_w.close()
+  srt_must(sql_db::fsync_file(sc_path), "fsync")
+  srt_must(builders_search::write_jobs_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
+  builders_search::mark_sidecar_verified(sc_path, sc_fid)
+  let ptr_name = builders_search::jobs_sidecar_gen_filename(1L)
+  srt_must(station_sys::write_file_atomic(builders_search::jobs_sidecar_current_path(sc_dir), ptr_name.to_bytes(), mode=420, sync=true), "write jobs-current")
+  sc_path
+}
+
+// Opens a raw sqlite_ffi handle directly, bypassing sql_db's in-process table_gen
+// and external write stamp cache so the write looks like an external process commit.
+fn srt_run_external_sqlite(db_path : String, sql : String, tag : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE, 5000) {
+    Ok(d) => d
+    Err(e) => panic("open raw sqlite external writer (" + tag + "): " + e.message)
+  }
+  let res = raw.exec(sql)
+  let rc = raw.close()
+  srt_must(res.is_ok(), "external sqlite writer exec (" + tag + ")")
+  srt_must(rc == 0, "external sqlite writer close (" + tag + "): rc=" + rc.to_string())
+}
+
+fn srt_meter_calls_matching(json : String, needle : String) -> Int64 {
+  let mut calls = 0L
+  match base_codec::json_parse(json) {
+    Ok(root) => match base_codec::json_get(root, "entries") {
+      Some(Arr(xs)) => {
+        for e in xs {
+          match base_codec::json_get(e, "text") {
+            Some(Str(text)) if text.contains(needle) => match base_codec::json_get(e, "calls") {
+              Some(Num(v, _)) => calls = calls + v.to_int64()
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => panic("invalid meter json")
+  }
+  calls
+}
+
+fn srt_seed_entries_fixture(db : sql_db::Db, path : String) -> Unit {
+  srt_init_db(db)
+  srt_must(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // Thread 1: 1200 messages (19 blocks), hits on 10 distinct blocks -> multiple P1 yields
+        let _ = t.run(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','LongThread',1,1,'mine')",
+          [],
+        )?
+        let _ = t.run(
+          "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','LongThread',1,'s1')",
+          [],
+        )?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])?
+        for n in 1..<1201 {
+          let b = (n - 1) / 64
+          let hit = (n - 1) % 64 == 7 && b % 2 == 0
+          let txt = if hit { "revalentryneedle hit " + n.to_string() } else { "filler entry line " + n.to_string() }
+          let _ = t.run(
+            "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?1)",
+            [base_codec::json_int(n), base_codec::json_str(txt)],
+          )?
+        }
+        // Thread 2: title matches query (wants_chat=true) while body misses sidecar -> st.prefetched = Some([])
+        let _ = t.run(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s2','ember','thread','claude','cc','/work','s2','revalentryneedle title',1,1,'mine')",
+          [],
+        )?
+        let _ = t.run(
+          "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','','2','revalentryneedle title',1,'s2')",
+          [],
+        )?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','ember',1)", [])?
+        let _ = t.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(2,1,'message','person','lin@example.com','quiet body only','[]',2000)",
+          [],
+        )?
+        // Quiet threads 3..150 (crosses P2 128-thread window)
+        for i in 3..<151 {
+          let s = "sq-" + i.to_string()
+          let _ = t.run(
+            "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/work',?1,'Quiet',1,1,'mine')",
+            [base_codec::json_str(s)],
+          )?
+          let _ = t.run(
+            "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,'Quiet',1,?3)",
+            [base_codec::json_int(i), base_codec::json_str(i.to_string()), base_codec::json_str(s)],
+          )?
+          let _ = t.run(
+            "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",
+            [base_codec::json_int(i), base_codec::json_str(s)],
+          )?
+          let _ = t.run(
+            "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'message','person','lin@example.com','quiet body','[]',?1)",
+            [base_codec::json_int(i)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed entries fixture",
+  )
+  let _ = srt_build_entries_sc(db, path)
+}
+
+fn srt_seed_jobs_fixture(db : sql_db::Db, path : String) -> Unit {
+  srt_init_db(db)
+  srt_must(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for s in 0..<4 {
+          let sk = "js-" + s.to_string()
+          let _ = t.run(
+            "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,'mine')",
+            [base_codec::json_str(sk)],
+          )?
+        }
+        // 400 jobs, 250 matching -> 4 batches of 64 via bounded_jobs_sidecar_batch
+        for i in 1..<401 {
+          let sk = "js-" + (i % 4).to_string()
+          let hit = i <= 250
+          let cmd = if hit { "pnpm revaljobsneedle step " + i.to_string() } else { "echo quiet job " + i.to_string() }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,?3,?4,?5,'/srv',NULL,?6,'exited',?1,'')",
+            [
+              base_codec::json_int(i),
+              base_codec::json_str("jb-" + i.to_string()),
+              base_codec::json_str(sk),
+              base_codec::json_str("job-" + i.to_string()),
+              base_codec::json_str(cmd),
+              base_codec::json_str("tk-" + i.to_string()),
+            ],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed jobs fixture",
+  )
+  let _ = srt_build_jobs_sc(db, path)
+}
+
+fn srt_assert_unique_keys(keys : Array[String], label : String) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    srt_must(!seen.contains(k), label + ": duplicate key " + k)
+    seen.set(k, true)
+  }
+}
+
+fn srt_sorted_keys(keys : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for k in keys { out.push(k) }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && out[j - 1] > cur {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = cur
+  }
+  out
+}
+
+fn srt_entries_run(
+  db : sql_db::Db,
+  dir : String,
+  sc_db : Option[sql_db::Db],
+  fid : Option[String],
+  kinds : Array[String],
+  on_yield : (Int, String) -> Unit,
+  until_ms~ : Option[Int64] = None,
+) -> (String, Array[String], Int) {
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(kinds), asker, false, builders_search::terms("revalentryneedle"), 200, 0,
+    until_ms=until_ms, now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=sc_db, expected_main_file_id=fid,
+  )
+  let mut yields = 0
+  for _ in 0..<500 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => {
+        let keys = sse_hit_keys("[" + st.result_raw().join(",") + "]")
+        return (st.sidecar_telemetry().0, keys, yields)
+      }
+      builders_search::ReadStepResult::Yielded => {
+        yields = yields + 1
+        on_yield(yields, st.sidecar_telemetry().0)
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("entries failed: " + e)
+    }
+  }
+  panic("entries did not finish")
+}
+
+fn srt_jobs_run(
+  db : sql_db::Db,
+  dir : String,
+  jsc_db : Option[sql_db::Db],
+  fid : Option[String],
+  on_yield : (Int, String) -> Unit,
+) -> (String, String, Int) {
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("revaljobsneedle"), 500, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=jsc_db, expected_main_file_id=fid,
+  )
+  let mut yields = 0
+  for _ in 0..<500 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => return (st.jobs_sidecar_telemetry().0, st.result_raw().join("|"), yields)
+      builders_search::ReadStepResult::Yielded => {
+        yields = yields + 1
+        on_yield(yields, st.jobs_sidecar_telemetry().0)
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("jobs failed: " + e)
+    }
+  }
+  panic("jobs did not finish")
+}
+
+fn srt_write_unrelated_entries(ext : sql_db::Db, y : Int) -> Unit {
+  let s = y.to_string()
+  let which = y % 5
+  let res = if which == 0 {
+    ext.run(
+      "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,?2,'s1','claude',10,0,0,0,5)",
+      [base_codec::json_str("u-" + s), base_codec::json_int(y)],
+    )
+  } else if which == 1 {
+    ext.run(
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'s1','ask',?2)",
+      [base_codec::json_str("t-" + s), base_codec::json_int(y)],
+    )
+  } else if which == 2 {
+    ext.run(
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',?2)",
+      [base_codec::json_int(5000 + y), base_codec::json_int(y)],
+    )
+  } else if which == 3 {
+    ext.run(
+      "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at) VALUES('cc','{}',?1)",
+      [base_codec::json_int(y)],
+    )
+  } else {
+    ext.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,'s1','bg','echo ok','/w',NULL,?2,'exited',?3,'')",
+      [base_codec::json_str("bj-" + s), base_codec::json_str("bt-" + s), base_codec::json_int(y)],
+    )
+  }
+  srt_must(res.is_ok(), "unrelated entries write failed at yield " + s)
+}
+
+fn srt_write_unrelated_jobs(ext : sql_db::Db, y : Int) -> Unit {
+  let s = y.to_string()
+  let which = y % 4
+  let res = if which == 0 {
+    ext.run(
+      "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,?2,'js-0','claude',10,0,0,0,5)",
+      [base_codec::json_str("ju-" + s), base_codec::json_int(y)],
+    )
+  } else if which == 1 {
+    ext.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(99,?1,'message','person','lin@example.com','unrelated','[]',?1)",
+      [base_codec::json_int(y)],
+    )
+  } else if which == 2 {
+    ext.run(
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(99,?1,'js-0',?2)",
+      [base_codec::json_int(y), base_codec::json_int(y)],
+    )
+  } else {
+    ext.run(
+      "INSERT OR REPLACE INTO reads(viewer,thread,n,at) VALUES('lin@example.com',99,?1,?1)",
+      [base_codec::json_int(y)],
+    )
+  }
+  srt_must(res.is_ok(), "unrelated jobs write failed at yield " + s)
+}
+
+test "sidecar_reval entries sidecar: unrelated commits keep hit across unbounded and bounded until_ms paths with window_revision preserved" (w : World) {
+  station_sys::set_world(w)
+  let dir = srt_tmp("e-unrel")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  srt_seed_entries_fixture(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // Unbounded message + chat: thread 2 exercises st.prefetched = Some([]), thread 1 P1 blocks, 3..150 cross P2.
+  let (_, ref_keys, _) = srt_entries_run(db, dir, None, fid, ["message", "chat"], fn(_y, _s) { () })
+  let (status, got_keys, yields) = srt_entries_run(db, dir, sc_db, fid, ["message", "chat"], fn(y, _s) {
+    srt_write_unrelated_entries(ext, y)
+  })
+  srt_must(yields >= 5, "expected multi-yield entries search (P1 + P2), got " + yields.to_string())
+  srt_must(status == "hit", "expected hit across unrelated commits, got " + status)
+  srt_assert_unique_keys(got_keys, "entries unrelated")
+  srt_must(srt_sorted_keys(got_keys) == srt_sorted_keys(ref_keys), "entries unrelated parity mismatch")
+
+  // Unbounded message-only (hits thread 1 sidecar_blocks + P2 skip window).
+  let (_, ref_msg, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () })
+  let (st_msg, got_msg, y_msg) = srt_entries_run(db, dir, sc_db, fid, ["message"], fn(y, _s) {
+    srt_write_unrelated_entries(ext, 100 + y)
+  })
+  srt_must(y_msg >= 4, "expected >=4 yields for message-only, got " + y_msg.to_string())
+  srt_must(st_msg == "hit", "expected hit on message-only unrelated commits, got " + st_msg)
+  srt_assert_unique_keys(got_msg, "entries msg-only unrelated")
+  srt_must(srt_sorted_keys(got_msg) == srt_sorted_keys(ref_msg), "entries msg-only parity mismatch")
+
+  // Bounded until_ms message-only: exercises descending ThreadsInThread path and proves
+  // window_revision advances with sc.snap_dv instead of dropping to None (which would force
+  // edited=true / letters=true SQL scans containing entries_edits, merged, or UNION ALL).
+  let bounded_until = Some(9999999999999L)
+  let (_, ref_bnd, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () }, until_ms=bounded_until)
+  let mut reval_epoch_calls = 0L
+  let mut fast_scan_calls = 0L
+  let mut widened_scan_calls = 0L
+  let widened_hits : Array[String] = []
+  let collect_widened = fn(y_tag : String, json : String) -> Unit {
+    // Distinct thread_message_scan widened markers (excludes read_thread_window's entries_edits_window_any_sql).
+    for needle in ["WITH ed AS MATERIALIZED", "LEFT JOIN ed ON", "FROM merged", "UNION ALL"] {
+      let c = srt_meter_calls_matching(json, needle)
+      if c > 0L {
+        widened_scan_calls = widened_scan_calls + c
+        widened_hits.push(y_tag + ":" + needle + "=" + c.to_string())
+      }
+    }
+  }
+  let _ = sqlite_ffi::take_meter_json(take=true)
+  let (st_bnd, got_bnd, y_bnd) = srt_entries_run(
+    db, dir, sc_db, fid, ["message"],
+    fn(y, _s) {
+      let snap = sqlite_ffi::take_meter_json(take=true)
+      if y >= 3 {
+        reval_epoch_calls = reval_epoch_calls + srt_meter_calls_matching(snap, "search_sidecar_epoch")
+        fast_scan_calls = fast_scan_calls + srt_meter_calls_matching(snap, "at AS created_at")
+        collect_widened("y=" + y.to_string(), snap)
+      }
+      srt_write_unrelated_entries(ext, 200 + y)
+      let _ = sqlite_ffi::take_meter_json(take=true)
+    },
+    until_ms=bounded_until,
+  )
+  let tail_snap = sqlite_ffi::take_meter_json(take=true)
+  reval_epoch_calls = reval_epoch_calls + srt_meter_calls_matching(tail_snap, "search_sidecar_epoch")
+  fast_scan_calls = fast_scan_calls + srt_meter_calls_matching(tail_snap, "at AS created_at")
+  collect_widened("tail", tail_snap)
+  srt_must(y_bnd >= 4, "expected >=4 yields for bounded until_ms message-only, got " + y_bnd.to_string())
+  srt_must(st_bnd == "hit", "expected hit on bounded until_ms unrelated commits, got " + st_bnd)
+  srt_must(reval_epoch_calls >= 2L, "expected sidecar revalidation epoch checks in ThreadsInThread, got " + reval_epoch_calls.to_string())
+  srt_must(fast_scan_calls >= 2L, "expected unedited/no-letters fast scan to stay active across unrelated commits, got " + fast_scan_calls.to_string())
+  srt_must(widened_scan_calls == 0L, "window_revision dropped after unrelated commit: " + widened_hits.join(","))
+  srt_assert_unique_keys(got_bnd, "entries bounded until_ms unrelated")
+  srt_must(srt_sorted_keys(got_bnd) == srt_sorted_keys(ref_bnd), "entries bounded until_ms parity mismatch")
+
+  // Bounded until_ms message + chat parity across unrelated commits.
+  let (_, ref_bnd_mc, _) = srt_entries_run(db, dir, None, fid, ["message", "chat"], fn(_y, _s) { () }, until_ms=bounded_until)
+  let (st_bnd_mc, got_bnd_mc, y_bnd_mc) = srt_entries_run(
+    db, dir, sc_db, fid, ["message", "chat"],
+    fn(y, _s) { srt_write_unrelated_entries(ext, 300 + y) },
+    until_ms=bounded_until,
+  )
+  srt_must(y_bnd_mc >= 4, "expected >=4 yields for bounded until_ms message+chat, got " + y_bnd_mc.to_string())
+  srt_must(st_bnd_mc == "hit", "expected hit on bounded until_ms message+chat unrelated commits, got " + st_bnd_mc)
+  srt_assert_unique_keys(got_bnd_mc, "entries bounded until_ms message+chat")
+  srt_must(srt_sorted_keys(got_bnd_mc) == srt_sorted_keys(ref_bnd_mc), "entries bounded until_ms message+chat parity mismatch")
+
+  ext.close()
+  rc.close()
+  db.close()
+  srt_cleanup(dir)
+}
+
+test "sidecar_reval entries sidecar: watched table writes, epoch bump, external sqlite write, stamp clear, tc bump, and non-autocommit init all fail closed" (w : World) {
+  station_sys::set_world(w)
+  let cases = [
+    "insert", "update_text", "update_attachments", "delete",
+    "threads_update", "sessions_update", "epoch",
+    "ext_unrelated", "ext_entries", "stamp_clear", "same_tc",
+  ]
+  for mode in cases {
+    let dir = srt_tmp("e-" + mode)
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+    srt_seed_entries_fixture(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = rc.acquire_sidecar(dir)
+    let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+    let (status, got_keys, yields) = srt_entries_run(db, dir, sc_db, fid, ["message"], fn(y, cur_st) {
+      if y != 1 { return }
+      srt_must(cur_st == "hit", mode + ": expected entries sidecar hit before injection at yield 1, got " + cur_st)
+      if mode == "insert" {
+        srt_must(ext.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1201,'message','person','lin@example.com','revalentryneedle inserted','[]',2001)", []).is_ok(), mode)
+      } else if mode == "update_text" {
+        srt_must(ext.run("UPDATE entries SET text = 'revalentryneedle updated' WHERE thread = 1 AND n = 2", []).is_ok(), mode)
+      } else if mode == "update_attachments" {
+        srt_must(ext.run("UPDATE entries SET attachments = '[{\"name\":\"revalentryneedle.pdf\"}]' WHERE thread = 1 AND n = 3", []).is_ok(), mode)
+      } else if mode == "delete" {
+        srt_must(ext.run("DELETE FROM entries WHERE thread = 1 AND n = 7", []).is_ok(), mode)
+      } else if mode == "threads_update" {
+        srt_must(ext.run("UPDATE threads SET title = 'Renamed Quiet Thread' WHERE id = 3", []).is_ok(), mode)
+      } else if mode == "sessions_update" {
+        srt_must(ext.run("UPDATE sessions SET title = 'Renamed Quiet Session' WHERE key = 'sq-3'", []).is_ok(), mode)
+      } else if mode == "epoch" {
+        srt_must(ext.run("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []).is_ok(), mode)
+      } else if mode == "ext_unrelated" {
+        srt_run_external_sqlite(path, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('ext-u',9,'s1','claude',1,0,0,0,1)", mode)
+      } else if mode == "ext_entries" {
+        srt_run_external_sqlite(path, "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1201,'message','person','lin@example.com','revalentryneedle extproc','[]',2002)", mode)
+      } else if mode == "stamp_clear" {
+        sql_db::clear_file_stamp_cache()
+        srt_write_unrelated_entries(ext, 1)
+      } else if mode == "same_tc" {
+        srt_must(db.run("INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('same-u',9,'s1','claude',1,0,0,0,1)", []).is_ok(), mode)
+      }
+    })
+    srt_must(yields >= 2, mode + ": expected >=2 yields")
+    srt_must(status == "fallback:snapshot_changed", mode + ": expected fallback:snapshot_changed, got " + status)
+    srt_assert_unique_keys(got_keys, "entries " + mode)
+    let (_, ref_keys, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () })
+    // insert/ext_entries add n=1201 past thread 1's original end=1200, so compare against n<=1200.
+    if mode == "insert" || mode == "ext_entries" {
+      let filtered : Array[String] = []
+      for k in ref_keys { if k != "m:1:1201" { filtered.push(k) } }
+      srt_must(srt_sorted_keys(got_keys) == srt_sorted_keys(filtered), mode + ": parity mismatch")
+    } else {
+      srt_must(srt_sorted_keys(got_keys) == srt_sorted_keys(ref_keys), mode + ": parity mismatch")
+    }
+
+    ext.close()
+    rc.close()
+    db.close()
+    srt_cleanup(dir)
+  }
+
+  // Non-autocommit init: with_sidecar_candidates rejects callers inside an outer
+  // transaction via check_db_clean_guard("caller_in_tx") before opening read_snapshot_err
+  // (raw BEGIN), so no sidecar state or reval_guard is created. (The `was_auto` check in
+  // init_sidecar_candidates is defense-in-depth behind those two guards.)
+  let dir = srt_tmp("e-nonauto")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  srt_seed_entries_fixture(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("revalentryneedle"), 200, 0,
+    sidecar_db=sc_db, expected_main_file_id=fid,
+  )
+  srt_must(
+    db.deferred_tx_err(
+      fn(e : sql_db::SqlError) -> String { e.message },
+      fn() -> Result[Unit, String] {
+        srt_must(!db.autocommit(), "expected outer deferred transaction to be non-autocommit")
+        match st.step(db, client) {
+          builders_search::ReadStepResult::Yielded => ()
+          builders_search::ReadStepResult::Finished => panic("entries non-autocommit finished on first step")
+          builders_search::ReadStepResult::Failed(e) => panic("entries non-autocommit step 1 failed: " + e)
+        }
+        let init_status = st.sidecar_telemetry().0
+        srt_must(
+          init_status == "fallback:caller_in_tx",
+          "expected entries non-autocommit init to fail closed with caller_in_tx, got " + init_status,
+        )
+        Ok(())
+      },
+    ).is_ok(),
+    "entries deferred_tx_err",
+  )
+  srt_must(db.autocommit(), "expected autocommit restored after deferred_tx_err")
+  srt_write_unrelated_entries(ext, 1)
+  let mut finished = false
+  for _ in 0..<500 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => {
+        finished = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("entries non-autocommit resume failed: " + e)
+    }
+  }
+  srt_must(finished, "entries non-autocommit did not finish")
+  srt_must(
+    st.sidecar_telemetry().0 == "fallback:caller_in_tx",
+    "entries non-autocommit status must stay fallback:caller_in_tx after unrelated commit, got " + st.sidecar_telemetry().0,
+  )
+  let got_keys = sse_hit_keys("[" + st.result_raw().join(",") + "]")
+  srt_assert_unique_keys(got_keys, "entries non_autocommit")
+  let (_, ref_keys, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () })
+  srt_must(srt_sorted_keys(got_keys) == srt_sorted_keys(ref_keys), "entries non_autocommit parity mismatch")
+  ext.close()
+  rc.close()
+  db.close()
+  srt_cleanup(dir)
+}
+
+test "sidecar_reval jobs sidecar: unrelated commits keep hit and match full scan bit-identically" (w : World) {
+  station_sys::set_world(w)
+  let dir = srt_tmp("j-unrel")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  srt_seed_jobs_fixture(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_dir = builders_search::sidecar_dir_for_db(path)
+  let jsc = match builders_search::open_jobs_sidecar_reader(builders_search::jobs_sidecar_gen_path(sc_dir, 1L), verify=true) { Ok(d) => Some(d); Err(e) => panic(e) }
+  let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  let (_, ref_json, _) = srt_jobs_run(db, dir, None, fid, fn(_y, _s) { () })
+  let (status, got_json, yields) = srt_jobs_run(db, dir, jsc, fid, fn(y, _s) {
+    srt_write_unrelated_jobs(ext, y)
+  })
+  srt_must(yields >= 4, "expected >=4 yields for jobs sidecar, got " + yields.to_string())
+  srt_must(status == "hit", "expected jobs hit across unrelated commits, got " + status)
+  srt_must(got_json == ref_json, "jobs unrelated parity mismatch")
+
+  ext.close()
+  match jsc { Some(d) => d.close(); None => () }
+  db.close()
+  srt_cleanup(dir)
+}
+
+test "sidecar_reval jobs sidecar: watched table writes, epoch bump, external sqlite write, stamp clear, tc bump, and non-autocommit init all fail closed" (w : World) {
+  station_sys::set_world(w)
+  let cases = [
+    "insert", "update", "delete", "sessions_update", "epoch",
+    "ext_unrelated", "ext_jobs", "stamp_clear", "same_tc",
+  ]
+  for mode in cases {
+    let dir = srt_tmp("j-" + mode)
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+    srt_seed_jobs_fixture(db, path)
+    let fid = sql_db::file_id_of(path)
+    let sc_dir = builders_search::sidecar_dir_for_db(path)
+    let jsc = match builders_search::open_jobs_sidecar_reader(builders_search::jobs_sidecar_gen_path(sc_dir, 1L), verify=true) { Ok(d) => Some(d); Err(e) => panic(e) }
+    let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let (_, pre_json, _) = srt_jobs_run(db, dir, None, fid, fn(_y, _s) { () })
+
+    let (status, got_json, yields) = srt_jobs_run(db, dir, jsc, fid, fn(y, cur_st) {
+      if y != 2 { return }
+      srt_must(cur_st == "hit", mode + ": expected jobs sidecar hit before injection at yield 2, got " + cur_st)
+      if mode == "insert" {
+        srt_must(ext.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(401,'jb-401','js-0','job-401','pnpm revaljobsneedle extra','/srv',NULL,'tk-401','exited',401,'')", []).is_ok(), mode)
+      } else if mode == "update" {
+        srt_must(ext.run("UPDATE jobs SET command = 'echo quieted' WHERE rowid = 10", []).is_ok(), mode)
+      } else if mode == "delete" {
+        srt_must(ext.run("DELETE FROM jobs WHERE rowid = 10", []).is_ok(), mode)
+      } else if mode == "sessions_update" {
+        srt_must(ext.run("UPDATE sessions SET title = 'Renamed Job Session' WHERE key = 'js-0'", []).is_ok(), mode)
+      } else if mode == "epoch" {
+        srt_must(ext.run("UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []).is_ok(), mode)
+      } else if mode == "ext_unrelated" {
+        srt_run_external_sqlite(path, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('ext-ju',9,'js-0','claude',1,0,0,0,1)", mode)
+      } else if mode == "ext_jobs" {
+        srt_run_external_sqlite(path, "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(401,'jb-401','js-0','job-401','pnpm revaljobsneedle ext','/srv',NULL,'tk-401','exited',401,'')", mode)
+      } else if mode == "stamp_clear" {
+        sql_db::clear_file_stamp_cache()
+        srt_write_unrelated_jobs(ext, 1)
+      } else if mode == "same_tc" {
+        srt_must(db.run("INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('same-ju',9,'js-0','claude',1,0,0,0,1)", []).is_ok(), mode)
+      }
+    })
+    srt_must(yields >= 2, mode + ": expected >=2 yields, got " + yields.to_string())
+    srt_must(status == "fallback:snapshot_changed", mode + ": expected fallback:snapshot_changed, got " + status)
+    if mode == "insert" || mode == "ext_jobs" {
+      // Bounded walk caps at original end=400, so result equals pre-insert snapshot.
+      srt_must(got_json == pre_json, mode + ": parity mismatch against pre-insert end=400")
+    } else {
+      let (_, post_json, _) = srt_jobs_run(db, dir, None, fid, fn(_y, _s) { () })
+      srt_must(got_json == post_json, mode + ": parity mismatch against post-mutation scan")
+    }
+
+    ext.close()
+    match jsc { Some(d) => d.close(); None => () }
+    db.close()
+    srt_cleanup(dir)
+  }
+
+  // Non-autocommit init: bounded ProfileRun yields once (P9) before JobsStart calls
+  // init_jobs_sidecar_candidates, where check_db_clean_guard("caller_in_tx") rejects
+  // callers inside an outer transaction before opening read_snapshot_err (raw BEGIN).
+  // (The `was_auto` check in init_jobs_sidecar_candidates is defense-in-depth behind them.)
+  let dir = srt_tmp("j-nonauto")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  srt_seed_jobs_fixture(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_dir = builders_search::sidecar_dir_for_db(path)
+  let jsc = match builders_search::open_jobs_sidecar_reader(builders_search::jobs_sidecar_gen_path(sc_dir, 1L), verify=true) { Ok(d) => Some(d); Err(e) => panic(e) }
+  let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("revaljobsneedle"), 500, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=jsc, expected_main_file_id=fid,
+  )
+  srt_must(
+    db.deferred_tx_err(
+      fn(e : sql_db::SqlError) -> String { e.message },
+      fn() -> Result[Unit, String] {
+        srt_must(!db.autocommit(), "expected outer deferred transaction to be non-autocommit")
+        let mut saw_init = false
+        for _ in 0..<4 {
+          match st.step(db, client) {
+            builders_search::ReadStepResult::Yielded => ()
+            builders_search::ReadStepResult::Finished => panic("jobs non-autocommit finished before JobsStart")
+            builders_search::ReadStepResult::Failed(e) => panic("jobs non-autocommit step failed: " + e)
+          }
+          if st.jobs_sidecar_telemetry().0 != "disabled" {
+            saw_init = true
+            break
+          }
+        }
+        srt_must(saw_init, "jobs non-autocommit did not reach init_jobs_sidecar_candidates")
+        let init_status = st.jobs_sidecar_telemetry().0
+        srt_must(
+          init_status == "fallback:caller_in_tx",
+          "expected jobs non-autocommit init to fail closed with caller_in_tx, got " + init_status,
+        )
+        Ok(())
+      },
+    ).is_ok(),
+    "jobs deferred_tx_err",
+  )
+  srt_must(db.autocommit(), "expected autocommit restored after deferred_tx_err")
+  srt_write_unrelated_jobs(ext, 1)
+  let mut finished = false
+  for _ in 0..<500 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => {
+        finished = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("jobs non-autocommit resume failed: " + e)
+    }
+  }
+  srt_must(finished, "jobs non-autocommit did not finish")
+  srt_must(
+    st.jobs_sidecar_telemetry().0 == "fallback:caller_in_tx",
+    "jobs non-autocommit status must stay fallback:caller_in_tx after unrelated commit, got " + st.jobs_sidecar_telemetry().0,
+  )
+  let (_, ref_json, _) = srt_jobs_run(db, dir, None, fid, fn(_y, _s) { () })
+  srt_must(st.result_raw().join("|") == ref_json, "jobs non_autocommit parity mismatch")
+  ext.close()
+  match jsc { Some(d) => d.close(); None => () }
+  db.close()
+  srt_cleanup(dir)
+}

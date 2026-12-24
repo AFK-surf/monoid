@@ -9,7 +9,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "sqlite_shell"
 import "store"
 import "views"
@@ -271,36 +271,37 @@ test "a newer core's database without station_kind_addr_confirmed is read as it 
 // ---- What SQLite reads of its file: the pages a fresh connection reads in (`SQLITE_DBSTATUS_CACHE_MISS`), on a
 // copy of the account's database in SQLite's memory file system (`memdb`), whose connections each read its pages in.
 
-/// A copy of `name`'s database as a file of SQLite's memory file system, its keeper (closed last).
-fn sci_copy(s : sqlite_shell::SqliteShell, name : String, as_name : String) -> sqlite_ffi::Db {
+/// A copy of `name`'s database as an isolated in-memory database whose cache misses can be measured.
+fn sci_copy(s : sqlite_shell::SqliteShell, name : String, _as_name : String) -> sqlite::Db {
   let src = match s.open_beside(name) { Ok(d) => d; Err(e) => panic("station confirmed index: beside: " + e) }
-  let dst = sci_memdb(as_name)
+  let dst = match sqlite::Db::open_in_memory(busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("station confirmed index: memdb: " + e.message)
+  }
   match dst.backup_from(src) {
     Ok(_) => ()
     Err(e) => panic("station confirmed index: backup: " + e.message)
   }
-  let _ = src.close()
   dst
 }
 
-fn sci_memdb(as_name : String) -> sqlite_ffi::Db {
-  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
-  match sqlite_ffi::Db::open("file:/" + as_name + "?vfs=memdb", flags, busy_timeout_ms=0) {
+/// The pages a fresh connection reads in for `stmt` (`params` its texts), and the rows it answers.
+fn sci_misses(src : sqlite::Db, stmt : String, params : Array[String]) -> (Int64, Int) {
+  let conn = match sqlite::Db::open_in_memory(busy_timeout_ms=0) {
     Ok(d) => d
     Err(e) => panic("station confirmed index: memdb: " + e.message)
   }
-}
-
-/// The pages a fresh connection to `as_name` reads in for `stmt` (`params` its texts), and the rows it answers.
-fn sci_misses(as_name : String, stmt : String, params : Array[String]) -> (Int64, Int) {
-  let conn = sci_memdb(as_name)
+  match conn.backup_from(src) {
+    Ok(_) => ()
+    Err(e) => panic("station confirmed index: backup: " + e.message)
+  }
   // (the schema read in first, apart)
   match conn.exec("SELECT count(*) FROM sqlite_master") { Ok(_) => (); Err(e) => panic(e.message) }
   let st = match conn.prepare(stmt) { Ok(st) => st; Err(e) => panic("station confirmed index: prepare: " + e.message) }
   for i in 0..<params.length() { let _ = st.bind_text(i + 1, params[i]) }
   let before = conn.cache_misses()
   let mut rows = 0
-  while st.step() == sqlite_ffi::SQLITE_ROW { rows += 1 }
+  while st.step() is Ok(sqlite::StepResult::Row) { rows += 1 }
   let misses = conn.cache_misses() - before
   let _ = st.finalize()
   let _ = conn.close()
@@ -326,14 +327,14 @@ test "the accounts' rows and the briefs of stations whose parts are kept read no
   let page = sci_count(sci_open(s, "sci-pages"), "PRAGMA page_size")
   let overflow = n * (200000 / page)
   let with_index = sci_copy(s, "sci-pages", "sci-pages-new")
-  let (rows_new, rows_n) = sci_misses("sci-pages-new", rows_stmt[0], [key, "w1/", "w10"])
-  let (brief_new, brief_n) = sci_misses("sci-pages-new", brief_stmt[0], [])
+  let (rows_new, rows_n) = sci_misses(with_index, rows_stmt[0], [key, "w1/", "w10"])
+  let (brief_new, brief_n) = sci_misses(with_index, brief_stmt[0], [])
   sci_must(rows_n == n && brief_n == n, "every station: " + rows_n.to_string() + ", " + brief_n.to_string())
   // (without the index: every overview's pages read to its `confirmed`)
   let without = sci_copy(s, "sci-pages", "sci-pages-old")
   match without.exec("DROP INDEX station_kind_addr_confirmed") { Ok(_) => (); Err(e) => panic(e.message) }
-  let (rows_old, _) = sci_misses("sci-pages-old", rows_stmt[0], [key, "w1/", "w10"])
-  let (brief_old, _) = sci_misses("sci-pages-old", brief_stmt[0], [])
+  let (rows_old, _) = sci_misses(without, rows_stmt[0], [key, "w1/", "w10"])
+  let (brief_old, _) = sci_misses(without, brief_stmt[0], [])
   let said = "pages read: rows " + rows_new.to_string() + " (" + rows_old.to_string() + " without), briefs " + brief_new.to_string() + " (" + brief_old.to_string() + " without), overflow " + overflow.to_string()
   sci_must(rows_old.to_int() >= overflow && brief_old.to_int() >= overflow, "without the index, every overview read: " + said)
   sci_must(rows_new.to_int() * 20 < overflow && brief_new.to_int() * 20 < overflow, "with it, none: " + said)

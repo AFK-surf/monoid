@@ -695,6 +695,13 @@ export interface PrefsView {
 	 */
 	saveTo?: Record<string, string>;
 	/**
+	 * How QCC is set on this device: `on` (`1`), `keys` (its shortcut, none: the default), `dryRun` (`1`), `reasoning`
+	 * (`low` or `high`, none: medium), the account it uses (`source`: `profile`, by `station`, `profile` and `label`, or `standalone`) and
+	 * whether a ChatGPT account is signed in here directly (`direct`: `1`, its `email`). Never a token, and never that unrestricted control
+	 * is on. None: as it comes.
+	 */
+	qcc?: Record<string, string>;
+	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.
 	 */

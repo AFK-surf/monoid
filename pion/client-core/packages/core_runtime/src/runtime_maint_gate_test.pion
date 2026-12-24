@@ -122,8 +122,8 @@ test "runtime: what no frame takes holds the upkeep 30 s at most, and never spin
   mg_must(mg_built(h) == 1, "past them: the upkeep goes on, forced at its third open")
 }
 
-test "runtime: room.trim waits after a foreground request and releases the quiet checkpoint" {
-  let (f, dir) = wc_open_file()
+test "runtime: room.trim waits after a foreground request and releases the quiet checkpoint" (world : World) {
+  let (f, dir) = wc_open_file(world)
   wc_settled(f)
   let core = f.sess.core
   core.maint_add_trim(1L)

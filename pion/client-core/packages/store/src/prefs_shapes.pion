@@ -341,7 +341,7 @@ fn strings_within(v : base_codec::Json, most : Int) -> Bool {
 }
 
 /// The check `set` makes of a map it keeps whole once changed (`remoteTabs`, `previewSizes`, `sidebars`, `trouble`,
-/// `jobsSeen`, `failsGone`, `saveTo`): `Err(field)` for one holding what it may not.
+/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`): `Err(field)` for one holding what it may not.
 pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, String] {
   let each = fn(field : String, ok : (String, base_codec::Json) -> Bool) -> Bool {
     match prefs.get(field) {
@@ -373,6 +373,15 @@ pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, St
     }
     Some(base_codec::Json::Null) | None => ()
     _ => return Err("webPartitions")
+  }
+  match prefs.get("qcc") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 { base_codec::Json::Str(s) if utf16_len(s) <= 512 => (); _ => return Err("qcc") }
+      }
+    }
+    Some(base_codec::Json::Null) | None => ()
+    _ => return Err("qcc")
   }
   if !each("remoteTabs", fn(_k : String, v : base_codec::Json) -> Bool {
     match v {

@@ -12,6 +12,8 @@ import "sql_db"
 // other station is told how long is left. A try refused is a new mark; one that says nothing leaves the next to
 // whoever comes after. Clocks differ between stations: only how long something lasted is ever said.
 // No other account's request or answer carries any of it, and no station from before is told or asked anything new.
+// A mark is kept under the profile's id here, never the account's address: that is the name the sessions actor knows an
+// Antigravity account by (its check names none), and a mark under another is one no pick meets.
 
 pub let TEAM_TRY_MS : Int64 = 900000L
 
@@ -35,7 +37,7 @@ struct TeamSaid {
 }
 
 struct TeamBook {
-  // By account and model group (host_sessions `spent_key`).
+  // By profile and model group (host_sessions `spent_key`).
   marks : Map[String, TeamMark]
   heard : Array[String]
   said : Array[TeamSaid]
@@ -92,7 +94,7 @@ pub fn TeamLimits::begins(self : TeamLimits, key : String, now : Int64) -> Optio
   began
 }
 
-/// A turn of this station's on `account` was refused, or (`ok`) came through having begun `ran_ms` ago: said to the
+/// A turn of this station's on `account` (its profile) was refused, or (`ok`) came through having begun `ran_ms` ago: said to the
 /// station that lends it.
 pub fn TeamLimits::say(self : TeamLimits, account : String, group : String, ok : Bool, ran_ms~ : Int64 = 0L) -> Unit {
   self.book.with_lock(fn(b) { b.said.push(TeamSaid::{ account, group, ok, ran_ms }) })
@@ -114,18 +116,15 @@ fn TeamBook::hear(self : TeamBook, key : String, mark : Option[TeamMark]) -> Uni
   if !self.heard.contains(key) { self.heard.push(key) }
 }
 
-// The marks of `names`, one account's (`team_names`): each model group's, which `peer` is told as `leftMs`; 0: over, or
-// that station's to try.
-fn TeamLimits::left(self : TeamLimits, names : Array[String], peer : String, now : Int64) -> Array[(String, Int64)] {
+// The marks of profile `id`: each model group's, which `peer` is told as `leftMs`; 0: over, or that station's to try.
+fn TeamLimits::left(self : TeamLimits, id : String, peer : String, now : Int64) -> Array[(String, Int64)] {
   let out : Array[(String, Int64)] = []
   self.book.with_lock(fn(b) {
     if b.marks.length() > 0 {
       for group in ["gemini", "3p"] {
-        for name in names {
-          match b.marks.get(team_key(name, group)) {
-            Some(m) => { out.push((group, if m.until <= now || (peer != "" && m.peer == peer) { 0L } else { m.until - now })); break }
-            None => ()
-          }
+        match b.marks.get(team_key(id, group)) {
+          Some(m) => out.push((group, if m.until <= now || (peer != "" && m.peer == peer) { 0L } else { m.until - now }))
+          None => ()
         }
       }
     }
@@ -134,24 +133,20 @@ fn TeamLimits::left(self : TeamLimits, names : Array[String], peer : String, now
 }
 
 // `peer` begins a turn on the account in `group`: the one try where its mark is over.
-fn TeamLimits::tries(self : TeamLimits, names : Array[String], group : String, peer : String, now : Int64) -> Bool {
+fn TeamLimits::tries(self : TeamLimits, id : String, group : String, peer : String, now : Int64) -> Bool {
   let began = self.book.with_lock(fn(b) {
-    let mut began = false
-    for name in names {
-      let key = team_key(name, group)
-      match b.marks.get(key) {
-        Some(m) if m.until <= now => { b.hear(key, Some(TeamMark::{ at: m.at, until: now + TEAM_TRY_MS, peer })); began = true }
-        _ => ()
-      }
+    let key = team_key(id, group)
+    match b.marks.get(key) {
+      Some(m) if m.until <= now => { b.hear(key, Some(TeamMark::{ at: m.at, until: now + TEAM_TRY_MS, peer })); true }
+      _ => false
     }
-    began
   })
   began
 }
 
-/// What the station that lends the account says of it: `limits` (`left`'s), a group it does not name well again. True
+/// What the station that lends borrowed profile `id` says of it: `limits` (`left`'s), a group it does not name well again. True
 // where that changed anything.
-pub fn TeamLimits::hears(self : TeamLimits, names : Array[String], limits : base_codec::Json, now : Int64) -> Bool {
+pub fn TeamLimits::hears(self : TeamLimits, id : String, limits : base_codec::Json, now : Int64) -> Bool {
   let left : Map[String, Int64] = Map::new()
   match limits {
     Arr(items) => {
@@ -167,11 +162,10 @@ pub fn TeamLimits::hears(self : TeamLimits, names : Array[String], limits : base
   let changed = self.book.with_lock(fn(b) {
     let mut changed = false
     for group in ["gemini", "3p"] {
+      let key = team_key(id, group)
       match left.get(group) {
-        None => { for name in names { let key = team_key(name, group); if b.marks.contains(key) { b.hear(key, None); changed = true } } }
+        None => if b.marks.contains(key) { b.hear(key, None); changed = true }
         Some(ms) if ms > 0L => {
-          let mut key = team_key(names[0], group)
-          for name in names { if b.marks.contains(team_key(name, group)) { key = team_key(name, group); break } }
           let until = now + ms
           let same = match b.marks.get(key) { Some(m) => m.until - until < TEAM_SAME_MS && until - m.until < TEAM_SAME_MS; None => false }
           if !same { b.hear(key, Some(TeamMark::{ at: now, until, peer: "" })); changed = true }
@@ -184,13 +178,17 @@ pub fn TeamLimits::hears(self : TeamLimits, names : Array[String], limits : base
   changed
 }
 
-// A borrower's word on a turn of its own: refused, or come through `ran_ms` after it began, which says nothing of a
+/// `hears` for borrowed profile `p`, of its lender's answer `got`.
+pub fn TeamLimits::heard_of(self : TeamLimits, p : base_codec::Json, got : base_codec::Json, now : Int64) -> Bool {
+  self.hears(jstr(p, "id"), jget(got, "limits"), now)
+}
+
+// A borrower's word on a turn of its own on profile `id`: refused, or come through `ran_ms` after it began, which says nothing of a
 // refusal since then. True where that changed anything.
-fn TeamLimits::told(self : TeamLimits, names : Array[String], group : String, ok : Bool, ran_ms : Int64, now : Int64) -> Bool {
+fn TeamLimits::told(self : TeamLimits, id : String, group : String, ok : Bool, ran_ms : Int64, now : Int64) -> Bool {
   if group != "gemini" && group != "3p" { return false }
   let changed = self.book.with_lock(fn(b) {
-    let mut key = team_key(names[0], group)
-    for name in names { if b.marks.contains(team_key(name, group)) { key = team_key(name, group); break } }
+    let key = team_key(id, group)
     if !ok {
       b.hear(key, Some(TeamMark::{ at: now, until: now + TEAM_TRY_MS, peer: "" }))
       true
@@ -208,12 +206,6 @@ fn TeamLimits::take_said(self : TeamLimits) -> Array[TeamSaid] {
   let out : Array[TeamSaid] = []
   self.book.with_lock(fn(b) { for s in b.said { out.push(s) }; b.said.clear() })
   out
-}
-
-// What the sessions actor may know the account of `p` by: its provider's name of it (`account_key`), or the profile.
-fn team_names(account_key : String, p : base_codec::Json) -> Array[String] {
-  let id = jstr(p, "id")
-  if account_key.starts_with("account:") { [account_key.slice(8, account_key.length()), id] } else { [id] }
 }
 
 fn team_limits_json(left : Array[(String, Int64)]) -> base_codec::Json {
@@ -240,14 +232,14 @@ fn Sharing::team_answered(self : Sharing, now : Int64, peer : String, id : Strin
   let group = jstr(request, "group")
   let team = self.slots.team
   let account_key = self.slots.account_key(self.data, p)
-  let names = team_names(account_key, p)
-  if group != "" && jtrue(said, "ok") && team.tries(names, group, peer, now) {
+  let profile = jstr(p, "id")
+  if group != "" && jtrue(said, "ok") && team.tries(profile, group, peer, now) {
     self.wake_sessions()
     let idx = self.build_slot_index()
     idx.count_remote(self.slots, now)
     self.broadcast_slots_for_account(idx, account_key, peer, now~)
   }
-  let left = team.left(names, peer, now)
+  let left = team.left(profile, peer, now)
   if left.length() == 0 && group == "" { return said }
   let tkey = id + "\u{0}" + peer
   match self.slots.last_told.get(tkey) {
@@ -262,7 +254,7 @@ fn Sharing::team_answered(self : Sharing, now : Int64, peer : String, id : Strin
 fn Sharing::team_told(self : Sharing, now : Int64, p : base_codec::Json, request : base_codec::Json) -> base_codec::Json {
   let account_key = self.slots.account_key(self.data, p)
   let ran_ms = match jget(request, "ranMs") { Num(n, _) if n >= 0.0 => n.to_int64(); _ => -1L }
-  if self.slots.team.told(team_names(account_key, p), jstr(request, "group"), jstr(request, "said") == "ok", ran_ms, now) {
+  if self.slots.team.told(jstr(p, "id"), jstr(request, "group"), jstr(request, "said") == "ok", ran_ms, now) {
     self.wake_sessions()
     let idx = self.build_slot_index()
     idx.count_remote(self.slots, now)
@@ -277,7 +269,7 @@ fn Sharing::team_heard(self : Sharing, now : Int64, id : String, got : base_code
   if !(jget(got, "limits") is Arr(_)) { return }
   for p in config_profiles_disk(self.data) {
     if jstr(jget(p, "share"), "id") != id || !borrowed_profile(p) { continue }
-    if self.slots.team.hears(team_names(self.slots.account_key(self.data, p), p), jget(got, "limits"), now) { self.wake_sessions() }
+    if self.slots.team.heard_of(p, got, now) { self.wake_sessions() }
     return
   }
 }
@@ -292,9 +284,8 @@ fn Sharing::team_say(self : Sharing) -> Unit {
     let host = jstr(jget(p, "share"), "host")
     let id = jstr(jget(p, "share"), "id")
     if host == "" || id == "" || self.is_pool_borrowed(id) { continue }
-    let names = team_names(self.slots.account_key(self.data, p), p)
     for s in said {
-      if !names.contains(s.account) { continue }
+      if s.account != jstr(p, "id") { continue }
       self.ask(host, None, base_codec::json_obj([
         ("method", base_codec::json_str("share.teamLimit")),
         ("id", base_codec::json_str(id)),

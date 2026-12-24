@@ -95,15 +95,19 @@ pub enum ReadStepResult {
 
 struct SidecarActiveState {
   candidates : SidecarCandidates
-  snap_dv : Int64
+  mut snap_dv : Int64
   snap_tc : Int64
+  snap_epoch : Int64
+  reval_guard : Option[(Int, String, Int)]
 }
 
 struct JobsSidecarActiveState {
   rowids : Array[Int64]
   mut idx : Int
-  snap_dv : Int64
+  mut snap_dv : Int64
   snap_tc : Int64
+  snap_epoch : Int64
+  reval_guard : Option[(Int, String, Int)]
 }
 
 pub struct ReadingStepper {
@@ -769,8 +773,30 @@ pub fn ReadingStepper::jobs_sidecar_telemetry(self : ReadingStepper) -> (String,
   )
 }
 
+/// Proves `sc.candidates` remains exact under a newer `PRAGMA data_version` at unchanged `total_changes`:
+/// no in-process write touched `entries`/`threads`/`letters`/`thread_sessions`/`sessions`/`handed_over`/`closed_cards`,
+/// `search_sidecar_epoch.epoch` matches `sc.snap_epoch`, and no external write (nor in-flight commit) touched the file.
+fn sidecar_reval_ok(tx : sql_db::Db, sc : SidecarActiveState) -> Bool {
+  let (g0, fk, eg) = match sc.reval_guard {
+    Some(g) => g
+    None => return false
+  }
+  if sql_db::search_threads_committing() || sql_db::search_threads_write_gen() != g0 {
+    return false
+  }
+  match read_sidecar_epoch(tx) {
+    Ok(ep) if ep == sc.snap_epoch => ()
+    _ => return false
+  }
+  if !(tx.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged) {
+    return false
+  }
+  !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
+}
+
 /// Acquires the savepoint's read snapshot and checks whether it matches `sc`.
-/// Returns `Ok(Some((dv, tc)))` on match so callers in the same read-only savepoint can reuse it, or `Ok(None)` on drift/error.
+/// Returns `Ok(Some((dv, tc)))` on match (or proven unrelated-table commit) so callers in the same read-only
+/// savepoint can reuse it, or `Ok(None)` on drift/error.
 fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(Int64, Int64)], String] {
   match tx.each_row("SELECT 1 FROM entries LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
     Ok(_) => ()
@@ -779,7 +805,14 @@ fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(
   match tx.data_version() {
     Ok(v) => {
       let tc = tx.total_changes()
-      if v == sc.snap_dv && tc == sc.snap_tc { Ok(Some((v, tc))) } else { Ok(None) }
+      if v == sc.snap_dv && tc == sc.snap_tc {
+        Ok(Some((v, tc)))
+      } else if tc == sc.snap_tc && sidecar_reval_ok(tx, sc) {
+        sc.snap_dv = v
+        Ok(Some((v, tc)))
+      } else {
+        Ok(None)
+      }
     }
     Err(_) => Ok(None)
   }
@@ -787,12 +820,27 @@ fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(
 
 fn ReadingStepper::sidecar_fresh_with(
   self : ReadingStepper,
+  db : sql_db::Db,
   dv : Result[Int64, sql_db::SqlError],
   tc : Int64,
 ) -> Bool {
   match self.sidecar_state {
     Some(sc) => match dv {
-      Ok(v) => v == sc.snap_dv && tc == sc.snap_tc
+      Ok(v) => {
+        if v == sc.snap_dv && tc == sc.snap_tc {
+          true
+        } else if tc == sc.snap_tc && sidecar_reval_ok(db, sc) {
+          let old_dv = sc.snap_dv
+          sc.snap_dv = v
+          match self.window_revision {
+            Some((wv, wc)) if wv == old_dv && wc == tc => self.window_revision = Some((v, tc))
+            _ => ()
+          }
+          true
+        } else {
+          false
+        }
+      }
       Err(_) => false
     }
     None => false
@@ -800,13 +848,8 @@ fn ReadingStepper::sidecar_fresh_with(
 }
 
 fn ReadingStepper::sidecar_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
-  match self.sidecar_state {
-    Some(sc) => match db.data_version() {
-      Ok(v) => v == sc.snap_dv && db.total_changes() == sc.snap_tc
-      Err(_) => false
-    }
-    None => false
-  }
+  if self.sidecar_state.is_none() { return false }
+  self.sidecar_fresh_with(db, db.data_version(), db.total_changes())
 }
 
 fn ReadingStepper::drop_sidecar_on_drift(self : ReadingStepper) -> Unit {
@@ -828,6 +871,9 @@ fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::D
   if !self.wants("message") || !self.prefilter || self.legacy {
     return
   }
+  let was_auto = db.autocommit()
+  let g0 = sql_db::search_threads_write_gen()
+  let g0_clean = !sql_db::search_threads_committing()
   with_sidecar_candidates(
     db,
     sdb,
@@ -845,7 +891,19 @@ fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::D
           match db.data_version() {
             Ok(dv) => {
               let tc = db.total_changes()
-              self.sidecar_state = Some(SidecarActiveState::{ candidates: cands, snap_dv: dv, snap_tc: tc })
+              let ext_token = db.external_write_token()
+              let g_ok = was_auto && g0_clean && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
+              let reval_guard = match (g_ok, ext_token) {
+                (true, Some((fk, eg))) => Some((g0, own_str(fk), eg))
+                _ => None
+              }
+              self.sidecar_state = Some(SidecarActiveState::{
+                candidates: cands,
+                snap_dv: dv,
+                snap_tc: tc,
+                snap_epoch: cands.snap_epoch,
+                reval_guard,
+              })
               self.idx_status = "hit"
             }
             Err(_) => {
@@ -874,6 +932,9 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
   if !self.wants("job") || !self.bounded || !self.prefilter {
     return
   }
+  let was_auto = db.autocommit()
+  let g0 = sql_db::search_jobs_write_gen()
+  let g0_clean = !sql_db::search_jobs_committing()
   with_jobs_sidecar_candidates(
     db,
     sdb,
@@ -891,11 +952,19 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
           match db.data_version() {
             Ok(dv) => {
               let tc = db.total_changes()
+              let ext_token = db.external_write_token()
+              let g_ok = was_auto && g0_clean && !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == g0
+              let reval_guard = match (g_ok, ext_token) {
+                (true, Some((fk, eg))) => Some((g0, own_str(fk), eg))
+                _ => None
+              }
               self.jobs_sidecar_state = Some(JobsSidecarActiveState::{
                 rowids: cands.rowids,
                 idx: 0,
                 snap_dv: dv,
                 snap_tc: tc,
+                snap_epoch: cands.snap_epoch,
+                reval_guard,
               })
               self.jobs_idx_status = "hit"
             }
@@ -955,9 +1024,20 @@ fn ReadingStepper::step_thread_sidecar_blocks(
   db.savepoint_swallow_err(
     "search_sidecar_blocks",
     fn(tx : sql_db::Db) -> Result[Unit, String] {
-      if pin_snapshot_rev(tx, sc)?.is_none() {
-        drifted = true
-        return Ok(())
+      let prev_dv = sc.snap_dv
+      match pin_snapshot_rev(tx, sc)? {
+        Some((v, tc)) => {
+          if v != prev_dv {
+            match self.window_revision {
+              Some((wv, wc)) if wv == prev_dv && wc == tc => self.window_revision = Some((v, tc))
+              _ => ()
+            }
+          }
+        }
+        None => {
+          drifted = true
+          return Ok(())
+        }
       }
       let mut bi = st.sidecar_block_idx
       while bi < end_bi {
@@ -1644,16 +1724,19 @@ fn ReadingStepper::step_one(
       let mut sc_ok = true
       // Later threads can see edits made during P1, even if the edit is past their original end.
       match self.window_revision {
-        Some((version, changes)) => {
+        Some(_) => {
           let dv = db.data_version()
           let tc = db.total_changes()
-          match dv {
-            Ok(v) if v == version && tc == changes => ()
-            _ => self.window_revision = None
-          }
           if need_sc {
             rev_checked_sc = true
-            sc_ok = self.sidecar_fresh_with(dv, tc)
+            sc_ok = self.sidecar_fresh_with(db, dv, tc)
+          }
+          match self.window_revision {
+            Some((cur_v, cur_c)) => match dv {
+              Ok(v) if v == cur_v && tc == cur_c => ()
+              _ => self.window_revision = None
+            }
+            None => ()
           }
         }
         None => ()

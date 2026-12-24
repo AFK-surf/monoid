@@ -570,12 +570,7 @@ fn pd_texts_cut(v : base_codec::Json, most : Int) -> base_codec::Json {
   match v {
     base_codec::Json::Str(x) =>
     if x.length() > most {
-      // (a byte 10xxxxxx goes on a character begun before it: cut before its start)
-      let mut end = most
-      while end > 0 && (x.code_unit_at(end) & 0xC0) == 0x80 {
-        end -= 1
-      }
-      base_codec::json_str(x.slice(0, end))
+      base_codec::json_str(cap_utf8_bytes(x, most))
     } else {
       v
     }

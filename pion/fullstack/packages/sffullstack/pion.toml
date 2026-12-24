@@ -20,6 +20,7 @@ sql = { workspace = true }
 store = { workspace = true }
 sync = { workspace = true }
 protocol = { workspace = true }
+sqlite = { workspace = true }
 sqlite_shell = { workspace = true }
 base_codec = { workspace = true }
 effect = { workspace = true }
@@ -47,9 +48,9 @@ builders_stateful = { workspace = true }
 "src/contract_test.pion" = ["native"]
 
 [link.linux]
-c_sources = ["../../../station/packages/host_shim/native/station_host.c", "native/no_shell.c"]
+c_sources = ["../../../station/packages/host_shim/native/station_host.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/no_shell.c"]
 libs = ["pthread", "sqlite3"]
 
 [link.macos]
-c_sources = ["../../../station/packages/host_shim/native/station_host.c", "native/no_shell.c"]
+c_sources = ["../../../station/packages/host_shim/native/station_host.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/no_shell.c"]
 libs = ["pthread", "sqlite3"]

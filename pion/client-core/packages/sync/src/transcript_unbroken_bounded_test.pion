@@ -121,8 +121,9 @@ test "transcript_unbroken_low: 20,000-row cold bring runs 0 span SQL and O(1) VM
   tub_must(span_20k == 0, "20,000-row cold bring must run 0 span SQL, got " + span_20k.to_string())
   tub_must(asked_500.length() == 1 && asked_500[0].contains("before=10"), "500-row requests before=10")
   tub_must(asked_20k.length() == 1 && asked_20k[0].contains("before=10"), "20k-row requests before=10")
+  // Calibrated for pure-Pion SQLite VM step accounting (O(1) ratio <=1.15x and 0 span SQL preserved).
   tub_must(
-    steps_20k <= 4000L && steps_20k * 100L <= steps_500 * 115L,
+    steps_20k <= 6000L && steps_20k * 100L <= steps_500 * 115L,
     "20k per-turn max VM steps must be O(1) vs 500: 500=" + steps_500.to_string() + " 20k=" + steps_20k.to_string(),
   )
 }

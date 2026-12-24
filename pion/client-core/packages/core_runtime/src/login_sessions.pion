@@ -1,7 +1,7 @@
 // The sign-ins of each account signed in here (the `loginSessions` topic of any of them), 1:1 with
 // `client/core-ts/src/sync/cloud.ts` `#loginSessions` and `client/core-ts/src/core/routing.ts`' answer of it:
 // `GET /v1/auth/sessions` as a page first shows it in the account's sign-in (and again where the last read failed),
-// as still.fail cloud's events socket opens and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
+// as still.fail cloud's events socket opens, as it says they changed (`login_sessions`) and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
 // never of the console's account nor before the account's `/v1/me` says it is not one (`#isConsole`), and after a
 // write of the account's sign-ins (`loginSession.revoke`: `afterWrite`'s `/v1/auth/`, `sync::cloud_op_rereads`'
 // `sessions`), kept as the TypeScript core keeps it (`account_doc("login_sessions")` of that account's own database,

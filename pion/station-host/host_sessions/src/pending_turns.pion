@@ -1118,6 +1118,8 @@ fn preturn_prepare_turn(
     }
     (rt_any, prof_any)
   }
+  // (only what a person says runs on a Gemini Team account whose limit stands: `mirror_external` is their word)
+  if !mirror_external && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return false }
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {

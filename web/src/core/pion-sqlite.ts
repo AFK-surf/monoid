@@ -1,7 +1,7 @@
 import { type WasmSqlite, memoryWasmDb, openWasmDb, openWasmDbSync } from "./wasm-sql.ts";
 import { checkShutdown, pionDirectory } from "./pion-directory.ts";
 import type { PionMemory } from "./pion-host.ts";
-import { CORE_LOCK, loadSqlite } from "./sqlite.ts";
+import { CORE_LOCK, type LoadedWasmSqlite, loadSqlite } from "./sqlite.ts";
 
 // account_db.pion and data.ts already encode the UTF-8 subject. Validate the escapes,
 // including canonical spelling and UTF-8, and pass the original name to SQLite.
@@ -16,8 +16,8 @@ function accountName(name: string) {
 
 // One binding for one grant. A follower never starts SQLite. If pause fails,
 // the caller must terminate this dedicated worker to release its OPFS handles.
-export function pionSqliteOwner(dir: string) {
-  let active: WasmSqlite | undefined;
+export function pionSqliteOwner(dir: string, loader: typeof loadSqlite = loadSqlite) {
+  let active: LoadedWasmSqlite | undefined;
   // SAH pool setAssociatedPath writes and flushes the mapping synchronously.
   // An exception can follow removal from its in-memory map. Only a new pool
   // can distinguish that case from an absent file.
@@ -25,6 +25,7 @@ export function pionSqliteOwner(dir: string) {
   const directory = pionDirectory(dir, CORE_LOCK, () => !!active && !unlinkFailure);
   const unclosed = new Set<string>();
   let pendingTopUp: Promise<void> | undefined;
+  let pendingDelete: Promise<void> | undefined;
   // No OPFS pool (sqlite.ts `hasPool`): every database is in memory this run, as the TypeScript core's web host did,
   // never a refusal the worker would restart on forever.
   let inMemory = false;
@@ -112,14 +113,22 @@ export function pionSqliteOwner(dir: string) {
       if (unlinkFailure) throw unlinkFailure.error;
       return openAccount(active, name);
     },
-    deleteDatabase(mem: PionMemory, root: string, name: string) {
+    deleteDatabase(mem: PionMemory, root: string, name: string): void | Promise<void> {
       if (!active || !directory.ownsDatabases(mem, root)) throw new Error("SQLite requires the directory lock");
       if (!accountName(name)) throw new Error("Invalid Pion database name");
       if (unclosed.has(name)) throw new Error("Database still open");
-      if (inMemory) return; // nothing of it was ever written down
       if (unlinkFailure) throw unlinkFailure.error;
+      const paths = ["", "-journal", "-wal"].map(suffix => `/${name}.sqlite3${suffix}`);
+      if (inMemory) {
+        if (active.opfsUnavailable || typeof active.unlinkPersisted !== "function") return;
+        const current = active;
+        const task = current.unlinkPersisted(paths);
+        const tracked = task.catch(() => {}).finally(() => { if (pendingDelete === tracked) pendingDelete = undefined });
+        pendingDelete = tracked;
+        return task;
+      }
       try {
-        for (const suffix of ["", "-journal", "-wal"]) active.unlink(`/${name}.sqlite3${suffix}`);
+        for (const path of paths) active.unlink(path);
       } catch (error) {
         unlinkFailure = { error };
         throw error;
@@ -131,9 +140,9 @@ export function pionSqliteOwner(dir: string) {
       binding = undefined;
       used = true;
       const releaseDir = directory.attach();
-      let sqlite: Awaited<ReturnType<typeof loadSqlite>> | undefined;
+      let sqlite: LoadedWasmSqlite | undefined;
       try {
-        sqlite = await loadSqlite(false);
+        sqlite = await loader(false);
         if (!sqlite.capi) throw new Error("SQLite budget support is required");
         inMemory = !sqlite.hasPool;
         active = sqlite;
@@ -152,6 +161,7 @@ export function pionSqliteOwner(dir: string) {
           const errors: unknown[] = [];
           try { await stop() } catch (e) { errors.push(e) }
           if (pendingTopUp) await pendingTopUp;
+          if (pendingDelete) await pendingDelete;
           active = undefined;
           try { shutdown() } catch (e) { errors.push(e) }
           try { sqlite!.pause() } catch (e) { errors.push(e) }
@@ -167,7 +177,7 @@ export function pionSqliteOwner(dir: string) {
         const { stop, shutdown } = binding;
         binding = undefined;
         used = true;
-        const sqlite = await loadSqlite(true);
+        const sqlite = await loader(true);
         const errors: unknown[] = [];
         let value: T;
         try {
@@ -180,6 +190,7 @@ export function pionSqliteOwner(dir: string) {
         // completion. A trap can prevent Wasm from ever calling bsh_stop.
         try { await stop() } catch (e) { errors.push(e) }
         if (pendingTopUp) await pendingTopUp;
+        if (pendingDelete) await pendingDelete;
         active = undefined;
         try { shutdown() } catch (e) { errors.push(e) }
         try { sqlite.pause() } catch (e) { errors.push(e) }

@@ -1677,7 +1677,7 @@ let workspace_stations_known : collections::OrderedMap[String, Int] = collection
 // origin: model.mbt:806:5:39:58
 pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
-// model.pion this_machine: the host's words last asked while none was known, and the station they said ("" none)
+// model.pion this_machine: the host's words last asked, and the station they said ("" none)
 // monoid-process-global: what the host says of this machine's station is the process's, the same in every window
 let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
@@ -2878,6 +2878,9 @@ pub let mask_global : signals::Ref[() -> () -> Unit] = signals::ref_new(fn() { f
 
 // origin: source.mbt:694:5:63:75
 pub let clear_vault_secrets : signals::Ref[(String, String) -> Unit] = signals::ref_new(fn(_, _) { })
+
+// monoid-process-global: process-wide hook wired by sfpages to clear account-scoped station env and Slack token forms on global auth boundaries
+pub let clear_account_ui_secrets : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: source.mbt:728:1:34:68
 let last_accounts : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
@@ -36912,6 +36915,12 @@ let init_viewer_tab : Unit = {
     service_pages_revoke(fn(p) { settings::workspace_of(p.station) == ws })
   })
   on_account_revoked(fn(sub) { forget_security_return(sub, "") })
+  on_account_revoked(fn(old) {
+    if old != "" {
+      board_reset()
+      writings_reset()
+    }
+  })
   on_workspace_owner_change(fn(ws, old, _) { forget_security_return(old, ws) })
   on_workspace_owner_change(fn(ws, old_owner, _new_owner) {
     tab_viewers_revoke_matching(fn(t) { t.ws == ws && t.owner == old_owner })

@@ -334,7 +334,7 @@ fn vault_bw_taken(core : Core, ws : String, typed : String) -> String {
 }
 
 ///|
-fn vault_ask_reset() -> Unit {
+pub fn vault_ask_reset() -> Unit {
   vault_timeout_minutes.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_target_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
@@ -343,6 +343,9 @@ fn vault_ask_reset() -> Unit {
   vault_browse_picked.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_browse_seq.v = 0
   vault_pending.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
+  for f in signals::untracked(fn() { vault_typed.values().collect() }) {
+    f.set("")
+  }
   vault_typed.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   vault_files.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")
   plugin_reads.clear(loc="src/sfapp/settings/vault_ask.pion@stillfail")

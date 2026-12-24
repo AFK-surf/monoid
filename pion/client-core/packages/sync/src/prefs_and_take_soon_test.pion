@@ -177,10 +177,10 @@ fn pts_sorted(xs : Array[Int64]) -> Array[Int64] {
 
 /// `ops` of one kind (`take`, else a prefs write) on a WAL file on disk, at `sync`: the commits the calls made
 /// themselves, the median and p90 µs of a call, and the µs of the one commit after them.
-fn pts_run(take : Bool, soon : Bool, sync : String, ops : Int) -> (Int, Int64, Int64, Int64) {
+fn pts_run(world : World, take : Bool, soon : Bool, sync : String, ops : Int) -> (Int, Int64, Int64, Int64) {
   let rt = effect::Runtime::new()
   rt.advance(10000)
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = fsb_core(rt, s, "acct-pts-" + (if take { "take" } else { "prefs" }) + "-" + (if soon { "soon" } else { "bare" }) + "-" + sync)
   let _ = core.db.exec("PRAGMA synchronous = " + sync)
   let _ = core.db.flush_soon()
@@ -220,12 +220,12 @@ fn pts_run(take : Bool, soon : Bool, sync : String, ops : Int) -> (Int, Int64, I
   (commits, sorted[sorted.length() / 2], sorted[sorted.length() * 9 / 10], after)
 }
 
-test "prefs and take soon bench: on a WAL file, bare commits against the deferred batch" {
+test "prefs and take soon bench: on a WAL file, bare commits against the deferred batch" (world : World) {
   let ops = if fsb_on("PREFS_TAKE_SOON_BENCH") { PTS_OPS } else { 5 }
   for sync in ["FULL", "NORMAL"] {
     for take in [false, true] {
       for soon in [false, true] {
-        let (commits, p50, p90, after) = pts_run(take, soon, sync, ops)
+        let (commits, p50, p90, after) = pts_run(world, take, soon, sync, ops)
         fsb_say("PTS op=" + (if take { "composer.take" } else { "prefs" }) + " mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " ops=" + ops.to_string() + " fg_commits=" + commits.to_string() + " p50_us=" + p50.to_string() + " p90_us=" + p90.to_string() + " flush_us=" + after.to_string())
         if soon {
           fst_must(commits == 0, "deferred: no commit in the calls, got " + commits.to_string())

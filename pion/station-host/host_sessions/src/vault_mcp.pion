@@ -206,7 +206,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
     }
     Cancel(caller,home,request_id,rid,done) => {
       // (secrets.ts `cancel`'s `#settle`: its card closed on the devices following the chat; nothing told the agent)
-      let res = self.door.cancel_request(caller, home, request_id)
+      let res = self.door.cancel_request(w, caller, home, request_id)
       if res.is_ok() { self.told_decided(w, caller.workspace, request_id.trim()) }
       answer(rid, res, done)
     }
@@ -243,6 +243,25 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
           Ok(b) => {
             let id = field(b,"request")
             if id != "" { self.told_decided(w,v.workspace,id,browser_use=rest == "/grants" || rest == "/plain/grants",browser=browser) }
+          }
+          Err(_) => ()
+        }
+      }
+      if status == 200 && ask.method == "PUT" && rest == "/reset" {
+        match base_codec::json_parse(body) {
+          Ok(b) => {
+            match base_codec::json_get(b, "cancelled") {
+              Some(Arr(xs)) if xs.length() > 0 => {
+                wake_card_outbox()
+                for x in xs {
+                  match x {
+                    Str(id) if id != "" => self.told_decided(w, v.workspace, id)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
           }
           Err(_) => ()
         }

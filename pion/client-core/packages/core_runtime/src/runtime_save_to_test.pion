@@ -32,3 +32,33 @@ test "runtime prefs: save destination is saved by workspace and can be cleared" 
     rpw_must(emitted("\"id\":44,\"error\"") == 1 && emitted("\"id\":40,") == 0, "invalid save destination is refused: " + invalid)
   }
 }
+
+test "runtime prefs: QCC's settings are kept by name, shown to the app, and refused where they are no text" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  settle_storage(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = drain_and_emit(sess)
+  let mut prefs = emitted_view(50L)
+  rpw_must(base_codec::json_get(prefs, "qcc").is_none(), "none kept, none said")
+  let writes = [("{\"on\":\"1\",\"source\":\"profile\",\"profile\":\"cx-a\"}", "{\"on\":\"1\",\"profile\":\"cx-a\",\"source\":\"profile\"}"),
+    ("{\"on\":null}", "{\"profile\":\"cx-a\",\"source\":\"profile\"}")]
+  for i in 0..<writes.length() {
+    let id = (51 + i).to_string()
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":" + id + ",\"call\":\"prefs.set\",\"params\":{\"qcc\":" + writes[i].0 + "}}")
+    settle_storage(h)
+    let _ = drain_and_emit(sess)
+    prefs = emitted_view(50L, previous=prefs)
+    let kept = base_codec::json_stringify(base_codec::json_get(prefs, "qcc").unwrap_or(base_codec::Json::Null))
+    rpw_must(kept == writes[i].1, "qcc projection: " + kept)
+  }
+  for invalid in ["123", "{\"on\":true}"] {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":54,\"call\":\"prefs.set\",\"params\":{\"qcc\":" + invalid + "}}")
+    settle_storage(h)
+    let _ = drain_and_emit(sess)
+    rpw_must(emitted("\"id\":54,\"error\"") == 1, "refused: " + invalid)
+  }
+}

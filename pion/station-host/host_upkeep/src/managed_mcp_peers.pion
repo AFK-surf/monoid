@@ -731,10 +731,20 @@ fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : Stri
       }
       _ => false
     }
-    Err(_) => {
-      if unreached { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=edit) }
+    Err(err) => {
+      self.peer_ask_failed(ws, peer_id, err, unreached, now_ms, edit=edit)
       false
     }
+  }
+}
+
+// Local slot saturation clears the attempt cooldown so the next lookup retries without starting the peer offline grace
+// clock; any other unreached failure starts the grace clock and keeps the cooldown.
+fn ManagedMcp::peer_ask_failed(self : ManagedMcp, ws : String, peer_id : String, err : String, unreached : Bool, now_ms : Int64, edit : Option[CatalogEdit] = None) -> Unit {
+  if err == host_mesh::PEER_TRANSPORT_BUSY {
+    self.peer_last_attempt.with_lock(fn(attempts) { let _ = attempts.remove(peer_sync_key(ws, peer_id)) })
+  } else if unreached {
+    self.mark_peer_unreachable(ws, peer_id, now_ms, edit=edit)
   }
 }
 
@@ -809,7 +819,9 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, 
     }
     Err(err) => {
       if !station_common::ascii_lower(err).contains("unknown mcp peer method") {
-        if digest_unreached { let _ = self.current_refresh(job, fn() -> Unit { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=Some(edit)) }) }
+        let _ = self.current_refresh(job, fn() -> Unit {
+          self.peer_ask_failed(ws, peer_id, err, digest_unreached, now_ms, edit=Some(edit))
+        })
         return
       }
       if !self.current_refresh(job, fn() -> Unit {}) { return }
@@ -824,7 +836,7 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, 
               self.mark_peer_synced(ws, peer_id)
             }
           }
-          Err(_) => if unreached { self.mark_peer_unreachable(ws, peer_id, now_ms, edit=Some(edit)) }
+          Err(list_err) => self.peer_ask_failed(ws, peer_id, list_err, unreached, now_ms, edit=Some(edit))
         }
       })
     }
@@ -883,8 +895,10 @@ fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   }
 }
 
-fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World) -> Unit {
+fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, only : Option[Map[String, Bool]] = None, handled : Option[Map[String, Bool]] = None) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
+  let now = clock_now_ms(w)
+  let mut should_wake = false
   for pair in full_workspace_peers(w, self.data) {
     let (ws, peers) = pair
     let digest_obj = match base_codec::json_get(self.shared_digest(ws=Some(ws)), "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
@@ -893,19 +907,24 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World) -> Unit {
     if peers.length() == 0 { continue }
     let raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
     for p in peers {
+      let pk = peer_sync_key(ws, p.0)
+      match only { Some(allow) if !allow.contains(pk) => continue; _ => () }
       self.versions.with_lock(fn(versions) {
-        let pk = peer_sync_key(ws, p.0)
         let prev = self.last_broadcast.with_lock(fn(lb) {
           let prev = lb.get(pk)
           lb.set(pk, key)
           prev
         })
         if prev != Some(key) && !(prev is None && is_empty) {
-          let _ = self.submit_refresh(versions, ws, p.0, PeerOperation::Tell(raw, key))
+          // On Full/Closed, `submit_refresh` calls `changed_told` to restore `last_broadcast[pk]` to "__retry__".
+          let sent = self.submit_refresh(versions, ws, p.0, PeerOperation::Tell(raw, key))
+          if record_broadcast_submit(versions, pk, sent, now) { should_wake = true }
+          match handled { Some(seen) => seen.set(pk, true); None => () }
         }
       })
     }
   }
+  if should_wake { let _ = self.input.try_send(McpTold::Wake) }
 }
 
 // What an outbound `mcp.changed` to `pid` came to (managed-mcp.ts `broadcastChanged`): answered, the peer's grace ends;
