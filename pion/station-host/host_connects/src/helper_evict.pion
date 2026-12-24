@@ -244,10 +244,10 @@ fn helper_wait_lock_free(
   )
 }
 
+// Waits for the lock, not for the process: a dying one is no longer live before the system closes its files, and the
+// caller launches only once the lock is free.
 fn helper_wait_evict_exit(
-  pid : Int,
   lock_state : () -> HelperLockState,
-  is_live : (Int) -> Bool,
   is_cancelled : () -> Bool,
   now_ms : () -> Int64,
   sleep_fn : (Int) -> Unit,
@@ -255,7 +255,7 @@ fn helper_wait_evict_exit(
 ) -> Unit {
   let deadline = now_ms() + max_ms
   while now_ms() < deadline && !is_cancelled() {
-    if !is_live(pid) || !(lock_state() is LockBusy) { return }
+    if !(lock_state() is LockBusy) { return }
     sleep_fn(HELPER_LOCK_POLL_MS)
   }
 }
@@ -280,10 +280,10 @@ fn helper_evict_orphan_with(
   if pid <= 1 || pid == self_pid || !is_live(pid) || !is_owned(pid) || is_cancelled() { return }
   on_warn(pid)
   let _ = send_signal(pid, station_sys::SIG_TERM)
-  helper_wait_evict_exit(pid, lock_state, is_live, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_TERM_WAIT_MS)
+  helper_wait_evict_exit(lock_state, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_TERM_WAIT_MS)
   if !is_cancelled() && lock_state() is LockBusy && is_live(pid) && is_owned(pid) {
     let _ = send_signal(pid, station_sys::SIG_KILL)
-    helper_wait_evict_exit(pid, lock_state, is_live, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_KILL_WAIT_MS)
+    helper_wait_evict_exit(lock_state, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_KILL_WAIT_MS)
   }
 }
 
