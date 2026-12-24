@@ -28,7 +28,10 @@ fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[
     Err(e) if job.is_slack && staged_files.length() > 0 && e.contains("missing_scope") => {
       let cloud = cloud_json_for(Some(w), job.data).unwrap_or(base_codec::json_null())
       let link = peer_chat_link(cloud, job.want_ws, job.session)
-      if link == "" { return ThreadPosted::{ ..posted, res: Err("files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead") } }
+      if link == "" {
+        let why = "files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead" // brand: told to the agent, as conversations.ts says it
+        return ThreadPosted::{ ..posted, res: Err(why) }
+      }
       let names : Array[String] = []
       for f in job.files { names.push(nodepath::basename(peer_path_sep(), f)) }
       let text = slack_with_files(host_upkeep::config_lang(w, job.data), job.text, names, link)
