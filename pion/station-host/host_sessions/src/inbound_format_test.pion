@@ -194,6 +194,7 @@ test "inbound: every kind of turn start is handed with one delivery line first (
     ("resume", user_line(station_drivers::RESUME_AFTER_RESTART)),
     ("wait over", user_line(wait_over_prompt(60L))),
     ("auth", user_line(station_drivers::GO_ON_AFTER_AUTH)),
+    ("unheard", user_line(station_drivers::GO_ON_AFTER_UNHEARD)),
     ("network", user_line(station_drivers::GO_ON_AFTER_NETWORK)),
     ("overloaded", user_line(station_drivers::GO_ON_AFTER_OVERLOADED)),
     ("tools lost", user_line(station_drivers::TOOLS_LOST)),
