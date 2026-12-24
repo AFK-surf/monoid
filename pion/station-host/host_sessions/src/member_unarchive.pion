@@ -97,7 +97,7 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
   let data = owner.data
   let stop = owner.stop
   let box = owner.box
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("member_unarchive", fn() -> Unit {
     let mut leased = rooms.start_restore(key)
     while !leased && !host_runtime::cancelled(stop) {
       // timer: a room held by another (maintenance, a command) has no wake of its own for this thread
@@ -111,7 +111,7 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
       None => ()
     }
     if leased { if box.send(Request::Release(key)) { wake() } else { rooms.end(key) } }
-  })
+  }) })
 }
 
 // Starts a cold-workspace restore if needed WITHOUT consuming any stored restore failure.

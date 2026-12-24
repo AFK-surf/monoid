@@ -423,22 +423,22 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
-      spawn(s,fn() -> Unit {
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_bridge", fn() -> Unit {
         match run_bridge_runtime(w,move spec,prompt,stop,input) {
           Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
           Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
         }
-      })
+      }) })
       return Ok(())
     }
     _ => ()
   }
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
     match run_child_typed(w,move spec,prompt,stop,input) {
       Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
       Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
     }
-  })
+  }) })
   Ok(())
 }
 
@@ -660,13 +660,13 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         let assets = owner.assets
         let wait_key = key
         let wait_turn = turn
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("runner_binary", fn() -> Unit {
           let bin = match wait_runner_binary_state(w, assets) {
             RunnerSourceState::RunnerFound(b) if b != "" => Some(b)
             _ => None
           }
           if box.send(Request::RunnerReady(wait_key, wait_turn, bin)) { wake() }
-        })
+        }) })
         return Ok(())
       }
       _ => None

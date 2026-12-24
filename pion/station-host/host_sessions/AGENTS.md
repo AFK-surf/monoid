@@ -145,3 +145,5 @@
   turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
   `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
   with the full move offered, and nothing ever turns a light move into a full one by itself.
+- Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
+  it serves. Why: a stop that hung on one said only `scope_join`.

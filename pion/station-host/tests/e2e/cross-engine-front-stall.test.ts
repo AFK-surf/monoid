@@ -247,6 +247,7 @@ test("a Pion host whose shutdown worker join hangs still exits before the launch
     assert.ok(gone < 26_000, `${at}: the Pion host gone ${gone} ms after handover (must beat launcher 30 s SIGKILL): ${s.tail()}`);
     const said = s.said.slice(back);
     assert.match(said, /sessions actor: still stopping after \d+ s, on stopping[^;]*; the process ends without it/, `${at}: why it ended: ${s.tail()}`);
+    assert.match(said, /still stopping after \d+ s[^;]*stillRunning=\[test_join_stall\]/, `${at}: which thread it waited for: ${s.tail()}`);
     assert.doesNotMatch(said, /did not exit within/, `${at}: never SIGKILLed by launcher`);
     await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh + 1], s.tail, 30_000, s.exited);
     await twins.connect(s);

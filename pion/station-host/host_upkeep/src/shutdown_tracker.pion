@@ -1,0 +1,136 @@
+import "base_codec"
+import "host_shim"
+
+// The threads a scope joins as the station stops, named while they run, so a stop that hangs says who it waits for.
+// `ShutdownTracker` names the parts of host_main's `owners` scope (shutdown_watch.pion) and, as `SESSIONS_THREADS`, each
+// thread in the scope inside the sessions actor, whichever package started it: 15 s of silence before a kill once said
+// only `scope_join` (2026-12-24, a canary).
+
+// A thread ending this long after the stop began is said.
+let SLOW_MS : Int64 = 500L
+
+pub struct ShutdownTracker {
+  // What a slow end is said as: `<prefix>:<name>`.
+  priv prefix : String
+  // How many run under each name.
+  priv running : Mutex[Map[String, Int]]
+  // When the stop began (`clock_monotonic_us`; 0: not yet).
+  priv shutdown_us : Mutex[Int64]
+}
+
+fn count_in(running : Map[String, Int], name : String) -> Unit {
+  running.set(name, running.get(name).unwrap_or(0) + 1)
+}
+
+fn count_out(running : Map[String, Int], name : String) -> Unit {
+  match running.get(name) {
+    Some(n) if n > 1 => running.set(name, n - 1)
+    _ => { let _ = running.remove(name) }
+  }
+}
+
+pub fn ShutdownTracker::new(prefix~ : String = "owner") -> ShutdownTracker {
+  ShutdownTracker::{ prefix, running: Mutex::new(Map::new()), shutdown_us: Mutex::new(0L) }
+}
+
+pub fn ShutdownTracker::enter(self : ShutdownTracker, name : String) -> Unit {
+  self.running.with_lock(fn(running) { count_in(running, name) })
+}
+
+// One running as `from` runs as `to` from now on, in one step: never missed between the two.
+pub fn ShutdownTracker::turn(self : ShutdownTracker, from : String, to : String) -> Unit {
+  self.running.with_lock(fn(running) {
+    count_out(running, from)
+    count_in(running, to)
+  })
+}
+
+// The stop begun at `at_us`, unless it was said to have begun before.
+pub fn ShutdownTracker::mark_shutdown(self : ShutdownTracker, at_us : Int64) -> Unit {
+  let was = self.shutdown_us.lock()
+  if was == 0L { self.shutdown_us.set(at_us) }
+  self.shutdown_us.unlock()
+}
+
+// No stop begun: a scope started anew under a tracker that outlives it.
+pub fn ShutdownTracker::begin(self : ShutdownTracker) -> Unit {
+  let _ = self.shutdown_us.lock()
+  self.shutdown_us.set(0L)
+  self.shutdown_us.unlock()
+}
+
+pub fn ShutdownTracker::shutdown_at(self : ShutdownTracker) -> Int64 {
+  let at = self.shutdown_us.lock()
+  self.shutdown_us.unlock()
+  at
+}
+
+// How long after the stop began `now_us` is, in milliseconds, where that is `SLOW_MS` or more.
+fn ShutdownTracker::slow(self : ShutdownTracker, now_us : Int64) -> Option[Int64] {
+  let at = self.shutdown_at()
+  if at <= 0L { return None }
+  let ms = (now_us - at) / 1000L
+  if ms >= SLOW_MS { Some(ms) } else { None }
+}
+
+// One running as `name` ended at `now_us`: how long after the stop began, where that is slow.
+pub fn ShutdownTracker::left(self : ShutdownTracker, name : String, now_us : Int64) -> Option[Int64] {
+  self.running.with_lock(fn(running) { count_out(running, name) })
+  self.slow(now_us)
+}
+
+// (said with no lock held: the log's own write is not waited for by another thread's name)
+fn ShutdownTracker::say_slow(self : ShutdownTracker, name : String, slow : Option[Int64]) -> Unit {
+  match slow {
+    Some(ms) => station_log_emit_ms(host_shim::wall_ms(), LogLevel::Info, "station", "stop step", [("step", base_codec::json_str(self.prefix + ":" + name)), ("ms", base_codec::json_int(ms.to_int()))])
+    None => ()
+  }
+}
+
+// One running as `name` ended, said as a `stop step` where slow.
+pub fn ShutdownTracker::leave(self : ShutdownTracker, name : String) -> Unit {
+  self.say_slow(name, self.left(name, clock_monotonic_us()))
+}
+
+// The names still running, sorted, with how many where more than one (`name=2`).
+pub fn ShutdownTracker::still_running(self : ShutdownTracker) -> Array[String] {
+  let out : Array[String] = []
+  self.running.with_lock(fn(running) {
+    for k in running.keys() {
+      let n = running.get(k).unwrap_or(1)
+      out.push(if n > 1 { k + "=" + n.to_string() } else { k })
+    }
+  })
+  out.sort()
+  out
+}
+
+// The scope inside the sessions actor (host_sessions actor.pion `scope(w, fn(s) …)`). One for the process: threads are
+// started in it from several packages, and a process runs one station.
+let SESSIONS_THREADS : ShutdownTracker = ShutdownTracker::new(prefix="sessions")
+
+pub fn sessions_threads() -> ShutdownTracker { SESSIONS_THREADS }
+
+/// `body`, a thread's whole work in the sessions actor's scope, run under `name`: what it is alone, never whom or what it
+/// serves (no session, address or path), as it is said in the log.
+pub fn sessions_thread(name : String, body : () -> Unit) -> Unit {
+  SESSIONS_THREADS.enter(name)
+  body()
+  SESSIONS_THREADS.leave(name)
+}
+
+/// A pool's job run on its worker's thread: the worker is `<pool>:<kind>` meanwhile, `pool` again once it is done.
+pub fn sessions_pool_job(pool : String, kind : String, body : () -> Unit) -> Unit {
+  let at = pool + ":" + kind
+  SESSIONS_THREADS.turn(pool, at)
+  body()
+  SESSIONS_THREADS.turn(at, pool)
+  SESSIONS_THREADS.say_slow(at, SESSIONS_THREADS.slow(clock_monotonic_us()))
+}
+
+/// Names as a log's field.
+pub fn names_json(names : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for n in names { out.push(base_codec::json_str(n)) }
+  base_codec::json_arr(out)
+}
