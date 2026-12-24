@@ -441,7 +441,7 @@ enum OpsWork {
   // GET /link-preview?url=
   LinkPreview(String)
   // POST /updates…: the updates and the path asked.
-  UpdatesAsked(host_upkeep::UpdatesDoor, String)
+  UpdatesAsked(host_upkeep::UpdatesDoor, String, host_runtime::Mailbox[Request])
   // POST /mode: persist rig_pending on the plane off the sessions actor.
   SetMode(host_mesh::PlaneInbox, String, station_cloud::RigSelf, Int64)
   // PUT /elevation: run UAC prompt and follow run/elevation.json off-thread.
@@ -464,7 +464,12 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
     }
     EndProcess(watch, pid, session) => process_ended(w, watch, pid, session)
     LinkPreview(href) => { let (status, body) = link_preview_answer(w, self.stop, href); reply(status, body) }
-    UpdatesAsked(door, path) => updates_asked(w, self.data, door, self.ask, path)
+    UpdatesAsked(door, path, box) => {
+      let answer = updates_asked(w, self.data, door, self.ask, path)
+      // (the lines are as the person asked by now; what they come to later, the updates tell by themselves)
+      if answer.status == 200 && box.send(Request::PersonChangedOverview) { wake() }
+      answer
+    }
     SetMode(p, ws, rig, now_s) => match p.persist_rig_pending(ws, rig, now_s) {
       Ok(_) => reply(200, "{\"ok\":true}")
       Err((409, e)) if e == NOT_WHOLE_STATION => not_whole_station()
@@ -472,7 +477,7 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
     }
     ElevationFinish(elev, on, apply_path, elevate_uac, box) => {
       elev.finish_change(w, self.stop, on, apply_path, elevate_uac, fn() -> Unit {
-        if box.send(Request::PublishOverview) { wake() }
+        if box.send(Request::PersonChangedOverview) { wake() }
       })
       return
     }

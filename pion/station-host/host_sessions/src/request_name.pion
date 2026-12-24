@@ -41,6 +41,7 @@ fn request_name(req : Request) -> String {
     Request::McpAsksWritten => "McpAsksWritten"
     Request::RuntimeChanged(_, _, _) => "RuntimeChanged"
     Request::PublishOverview => "PublishOverview"
+    Request::PersonChangedOverview => "PersonChangedOverview"
     Request::ProfilesConfigChanged => "ProfilesConfigChanged"
     Request::CatalogRepriced(_) => "CatalogRepriced"
     Request::CatalogNewModels(_) => "CatalogNewModels"

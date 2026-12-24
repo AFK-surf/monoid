@@ -1,0 +1,31 @@
+import "host_runtime"
+import "station_sys"
+
+// Which of the two marks each part puts for the overview, and that a mark nobody took holds no part.
+
+test "overview marks: Drive's folders and their access are background, a permission a person's" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (background, person) : (host_runtime::BoundedChan[Bool], host_runtime::BoundedChan[Bool]) = (host_runtime::BoundedChan::new(1), host_runtime::BoundedChan::new(1))
+  let stop = host_runtime::CancelToken::new()
+  // (the watch's thread ends at once: only whom each part was given is looked at)
+  host_runtime::cancel(stop)
+  android_answer_handle(w, android_follow_screens(), fn(handle : ConnectsHandle) -> Unit {
+    let helper = DesktopHelper::with_hooks(handle.data_dir, handle.data_dir + "/none.app")
+    scope(w, fn(s : Scope) -> Unit { handle.follow_permissions(w, s, Some(helper), stop, background, person) })
+    let files = match handle.drive.get_helper_files() { Some(f) => f; None => panic("no helper files") }
+    // (each many times with none taken: a part that waited for room would never come back)
+    for part in [fn() -> Unit { handle.drive.notify_dirty() }, fn() -> Unit { files.notify_changed() }] {
+      let _ = background.try_recv()
+      for _ in 0..<100 { part() }
+      debug_assert(background.try_recv() is Ok(Some(true)), "marked")
+      debug_assert(background.try_recv() is Err(_), "one mark for all of them")
+      debug_assert(person.try_recv() is Err(_), "no person did it")
+    }
+    let service = ScreenService::new()
+    service.notify_overview(person)
+    for _ in 0..<100 { service.changed() }
+    debug_assert(person.try_recv() is Ok(Some(true)) && person.try_recv() is Err(_), "the screens' service, once")
+    debug_assert(background.try_recv() is Err(_), "a person's alone")
+  })
+}

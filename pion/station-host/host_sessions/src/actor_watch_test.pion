@@ -108,6 +108,7 @@ test "a stall on a request says which request it was, until the next step begins
   debug_assert(request_name(Request::ConnectsChanged) == "ConnectsChanged", "ConnectsChanged named")
   debug_assert(request_name(Request::ConnectsFenced) == "ConnectsFenced", "ConnectsFenced named")
   debug_assert(request_name(Request::PublishOverview) == "PublishOverview", "PublishOverview named")
+  debug_assert(request_name(Request::PersonChangedOverview) == "PersonChangedOverview", "a person's named apart")
   debug_assert(request_name(Request::ProfilesConfigChanged) == "ProfilesConfigChanged", "every request has its own name")
   let (pending, _) = mb_headed_pending()
   debug_assert(request_name(Request::Http(Command::GetOverview(None), pending)) == "Http:GetOverview", "a door's request says which")
@@ -372,6 +373,9 @@ test "actorWatch names each part of the profiles step and of borrow_wake, and wh
   // The next part begins with no phase of the one before.
   watch.at_sub(SUB_PROFILES_PUBLISH)
   debug_assert(label() == round + " (profiles:publish)", label())
+  // (an overview made once its rest is over, a person's or the station's own)
+  watch.at_phase(PHASE_PUBLISH_MEMBERS)
+  debug_assert(label() == round + " (profiles:publish:overview_members)", label())
   watch.at(STEP_MESH)
   watch.at_sub(SUB_BORROW_WAKE)
   watch.at_phase(PHASE_BORROW_HOMES)

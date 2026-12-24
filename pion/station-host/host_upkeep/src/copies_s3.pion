@@ -165,7 +165,7 @@ fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> sta
   station_replica::S3TargetStatus::{ to:to, at:at, error:error, reason:reason }
 }
 
-pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String) -> base_codec::Json {
+pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String, names~ : Option[Map[String, String]] = None) -> base_codec::Json {
   let config = station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null()))
   let empty_peers : ImmArray[CopiesPeerSnap] = []
   let peers_snap = self.overview_state.state.with_lock(fn(st) {
@@ -174,11 +174,12 @@ pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, 
       None => empty_peers
     }
   })
+  let called = match names { Some(m) => m; None => peer_names_in(w, data, ws) }
   let peers : Array[station_replica::BackupPeerView] = []
   for p in peers_snap {
     peers.push(station_replica::BackupPeerView::{
       station: p.station,
-      name: peer_name_in(w, data, ws, p.station),
+      name: peer_name_of(called, p.station),
       accept_others: p.accept_others,
       online: p.online,
     })

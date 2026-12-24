@@ -1035,6 +1035,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   // before it was first fitted kept, the display still at what was asked till the station puts it back)
   self.fit_held = false
   self.fit_asked = Option::None
+  self.gamepad_mouse_set.set(Option::None)
   // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
   // while preserving the last displayed picture.
   match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
@@ -1187,6 +1188,7 @@ fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
   self.child_screen = Option::None
   self.fill_dismissed.set(Option::None)
   self.passkey_dismissed.set(Option::None)
+  self.gamepad_mouse_set.set(Option::None)
   self.custom_cursors.clear()
   self.cursor_apart = false
   self.cursor_is(Option::None)
@@ -1576,6 +1578,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
           _ => ()
         }
         Option::None => ()
+      }
+      match (self.gamepad_mouse_set.untracked(), self.gamepad()) {
+        (Some(want), Some((_, _, host_mouse))) if host_mouse == want => self.gamepad_mouse_set.set(Option::None)
+        (Some(_), Option::None) => self.gamepad_mouse_set.set(Option::None)
+        _ => ()
       }
       if layered {
         self.pointer_moved()
