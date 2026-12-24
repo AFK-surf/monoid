@@ -129,7 +129,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path.starts_with("/vault/") {
     let browser = match connects { Some(h) => Some(h.browser_vault()); None => None }
     let job = Grant(Member(ask,path.slice(6,path.length()),query,browser))
-    return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
+    return if remoting.decisions.unwrap_or(pool).submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   if ask.method == "GET" && path == "/devices" {
     return Some(match remoting.device_inventory(ask.viewer.workspace,true) {
@@ -170,7 +170,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return Some(response)
     }
   }
-  if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
+  if path.starts_with("/passwords/") { return passwords_route(passwords, remoting.decisions.unwrap_or(pool), ask, path) }
   if path.starts_with("/enroll/") { return enroll_route(w, db, owner, ask, path) }
   if path.starts_with("/folders/proposals/") { return folder_proposals_route(w, db, owner, ask, path) }
   match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }

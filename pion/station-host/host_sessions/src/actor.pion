@@ -308,6 +308,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
     let grants = WaitPool::new(8,8,name="grants")
+    // (what a person approves or refuses of a vault or a password manager, and what their app reads to do it: apart from
+    // `waits`, whose four workers agents' tools may all hold for as long as another station takes to answer)
+    let decisions = WaitPool::new(4,16,name="decisions")
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32,name="connect_pool")
     // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
@@ -334,7 +337,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
-    remoting.passwords = passwords
+    remoting.passwords = passwords; remoting.decisions = Some(decisions)
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
@@ -424,7 +427,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Shared pure-Send spawner capacity for host_sessions `s` scope:
       // waits(4) + put_fwd(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
       // cmft_mcp_pool(2) + cmft_mcp_call_pool(8) + hooks_pool(2) + trees(2) +
-      // comma_builds(1) + comma_notices(1) + comma_readers(2) = 44 <= 48.
+      // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) = 48 <= 48.
       let sessions_spawner = host_runtime::LazySpawner::new(48)
       let slot_cmft_mcp = 0
       let slot_cmft_mcp_call = 1
@@ -438,6 +441,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let slot_comma_readers = 9
       let slot_comma_builds = 10
       let slot_comma_notices = 11
+      let slot_decisions = 12
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread("test_join_stall", fn() -> Unit {
@@ -494,6 +498,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remoting.place_waits = Some(waits)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
+      decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       connect_pool.start(w,s,runs,spawner=Some((sessions_spawner,slot_connect)))
       handoff_load_prepared_on_start(data, owner)
       handoff_load_outgoing_on_start(data, owner)
@@ -549,6 +554,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(trees_pool.name, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) }) })
               } else if slot == slot_grants {
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(grants.name, fn() -> Unit { grants.run_worker(w, s, runs, None, true, grants.idle_ms()) }) })
+              } else if slot == slot_decisions {
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(decisions.name, fn() -> Unit { decisions.run_worker(w, s, runs, None, true, decisions.idle_ms()) }) })
               } else if slot == slot_connect {
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(connect_pool.name, fn() -> Unit { connect_pool.run_worker(w, s, runs, None, true, connect_pool.idle_ms()) }) })
               } else if slot == slot_comma_rpc {
@@ -787,7 +794,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
-      let live_pools = [waits, grants, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool]
+      let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -2156,6 +2163,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       machine.stop()
       machine_read.close()
       grants.stop()
+      decisions.stop()
       connect_pool.stop()
       comma_rpc_pool.stop()
       cmft_mcp_pool.stop()
