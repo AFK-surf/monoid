@@ -349,7 +349,7 @@ let MF_TELLS_NOT : ImmArray[String] = ["agy", "devin", "grok", "dsh", "cursor", 
 
 test "message first: every runtime that takes a message into its turn has its calls moved once it has one" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[]}")
-  let (_, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   let mut n = 0
   for list in [MF_TELLS_READ, MF_TELLS_NOT] {
@@ -369,13 +369,13 @@ test "message first: every runtime that takes a message into its turn has its ca
       debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(later) == "", runtime + ": a call after it was read")
     }
   }
-  db.close()
+  engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
 test "message first: a message read within the second moves nothing where the agent says so" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[]}")
-  let (_, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   for runtime in MF_TELLS_READ {
     let run = mf_running(owner, runtime, unread=false)
@@ -386,13 +386,13 @@ test "message first: a message read within the second moves nothing where the ag
     mf_told_by(db, owner, run, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through })
     debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": read")
   }
-  db.close()
+  engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
 test "message first: one refused moves nothing and takes nothing from one taken before it; the station's reminder is none" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[]}")
-  let (_, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   for runtime in ["codex", "cursor", "copilot"] {
     let run = mf_running(owner, runtime, unread=false)
@@ -419,6 +419,6 @@ test "message first: one refused moves nothing and takes nothing from one taken 
       debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": the station's own")
     }
   }
-  db.close()
+  engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
