@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "headless"
-import "paint"
 import "settings"
 import "sf"
 import "signals"
@@ -9,85 +8,8 @@ import "ui"
 import "utf16"
 import "view"
 
-// Original geometry from AFK-surf/invar-component (MIT) @ 0d98ccc46f89e7f73ff1485048761f877a0da18a:
-// scripts/icon_shards/shard_a_nav_edit.py (16-unit grid) and invar_pen() from
-// packages/desktop_icon_pack/src/invar.pion. Vendored here as 5 glyphs until
-// invar_icons stops conflicting with monoid's single AFK-surf/invar pin via paint.
-fn pb_invar_pen(width : Double, size : Double) -> Double {
-  if !(size > 0.0) {
-    return 0.0
-  }
-  let invar_held = 1.75
-  let invar_free = 1.25
-  let unit = size / 16.0
-  let rest = width / 1.5
-  let least = if rest >= 1.0 && unit < 1.0 {
-    1.0 / unit
-  } else if rest < 1.0 {
-    rest
-  } else {
-    1.0
-  }
-  let mut most = 2.0
-  if unit <= 1.0 {
-    most = invar_held
-  } else if unit < invar_free {
-    let t = (unit - 1.0) / (invar_free - 1.0)
-    let r = rest / invar_free.sqrt()
-    let capped = if r < 2.0 { r } else { 2.0 }
-    most = (invar_held * (1.0 - t) + invar_free * capped * t) / unit
-  }
-  let r = rest / unit.sqrt()
-  let pen = if r < most { r } else { most }
-  unit * (if pen < least { least } else { pen })
-}
-
-fn pb_scale_pts(raw : Array[Double], scale : Double) -> Array[Double] {
-  let out : Array[Double] = Array::with_capacity(raw.length())
-  for v in raw {
-    out.push(v * scale)
-  }
-  out
-}
-
-fn pb_invar_icon_shapes(name : String, size : Double) -> Array[paint::Shape] {
-  let scale = size / 16.0
-  let width = pb_invar_pen(2.25, size)
-  let outlines : Array[(Array[Double], Bool)] = match name {
-    "chevron-down" => [(pb_scale_pts([12.25, 6.0, 8.0, 10.0, 3.75, 6.0], scale), false)]
-    "check" => [(pb_scale_pts([3.75, 8.1, 6.8, 11.25, 12.25, 4.75], scale), false)]
-    "close" => [
-      (pb_scale_pts([3.75, 3.75, 12.25, 12.25], scale), false),
-      (pb_scale_pts([12.25, 3.75, 3.75, 12.25], scale), false),
-    ]
-    "plus" => [
-      (pb_scale_pts([3.75, 8.0, 12.25, 8.0], scale), false),
-      (pb_scale_pts([8.0, 3.75, 8.0, 12.25], scale), false),
-    ]
-    "search" => [
-      (pb_scale_pts([12.5000, 6.7500, 12.4126, 7.7485, 12.1532, 8.7166, 11.7296, 9.6250, 11.1548, 10.4460, 10.4460, 11.1548, 9.6250, 11.7296, 8.7166, 12.1532, 7.7485, 12.4126, 6.7500, 12.5000, 5.7515, 12.4126, 4.7834, 12.1532, 3.8750, 11.7296, 3.0540, 11.1548, 2.3452, 10.4460, 1.7704, 9.6250, 1.3468, 8.7166, 1.0874, 7.7485, 1.0000, 6.7500, 1.0874, 5.7515, 1.3468, 4.7834, 1.7704, 3.8750, 2.3452, 3.0540, 3.0540, 2.3452, 3.8750, 1.7704, 4.7834, 1.3468, 5.7515, 1.0874, 6.7500, 1.0000, 7.7485, 1.0874, 8.7166, 1.3468, 9.6250, 1.7704, 10.4460, 2.3452, 11.1548, 3.0540, 11.7296, 3.8750, 12.1532, 4.7834, 12.4126, 5.7515], scale), true),
-      (pb_scale_pts([10.8159, 10.8159, 14.25, 14.25], scale), false),
-    ]
-    _ => []
-  }
-  if outlines.is_empty() {
-    []
-  } else {
-    [paint::shape_of(outlines, stroke=0x000000FFL, width~)]
-  }
-}
-
 fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64]) -> view::View {
-  parent.box(fn(i) {
-    i
-    .width(.Is(Some(size)))
-    .height(.Is(Some(size)))
-    .shrink(.Is(0.0))
-    .shapes(.Is(pb_invar_icon_shapes(name, size)))
-    .drawn_as(.Is("/invar-icon/" + name + "/"))
-    .tint(tint)
-    |> ignore
-  })
+  sf::icon_node(parent, name, size, tint, loc="src/sfpages/labels.pion@stillfail").shrink(.Is(0.0))
 }
 
 fn pb_invar_icon_button(parent : view::View, name : String, label : () -> String, press : () -> Unit, size : Double, icon_size : Double, tint : () -> Int64) -> Unit {

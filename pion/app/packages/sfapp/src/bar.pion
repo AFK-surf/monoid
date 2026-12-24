@@ -454,6 +454,8 @@ struct BarModel {
   mut scroll_acc : Double
   mut scroll_page_key : String
   more_chosen : motion::Way
+  // (the place a finger chose on the bar, while it is the one shown: its icon acts as it is chosen)
+  chosen : signals::Signal[String]
   mut told : Option[BarTold]
 }
 
@@ -739,6 +741,7 @@ fn bar_reset() -> Unit {
   bar.scroll_acc = 0.0
   bar.scroll_page_key = ""
   bar.more_chosen.put(0.0, loc="src/sfapp/bar.pion@stillfail")
+  bar.chosen.set("")
   m_face.v = ""
   bar.told = Option::None
   bar_told_now.set(Option::None)
@@ -1624,6 +1627,10 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
   if !menu.busy_at(at) {
     menu.h.put(laid.track, loc="src/sfapp/bar.pion@stillfail")
   }
+  match prev_told {
+    Some(p) if p.active != told.active && told.active != Some(signals::untracked(fn() { m.chosen.get() })) => m.chosen.set("")
+    _ => ()
+  }
   m.told = Some(told)
   bar_told_now.set(Some(told))
   bar_laid_told.set(laid)
@@ -1994,6 +2001,7 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
         ui::haptic(.TextHandleMove)
         m.ticked = j
       }
+      m.chosen.set(place)
       go_place(t, place, [told.flat], 0)
     } else if again {
       sfdesk::list_back_to_top() |> ignore

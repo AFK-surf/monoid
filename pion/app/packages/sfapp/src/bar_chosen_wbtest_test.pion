@@ -1,0 +1,54 @@
+import "collections"
+import "sffixture"
+import "ui"
+
+// A place's icon on the bottom bar acts as a finger chooses it, once; the one shown is still, however often it is
+// pressed.
+
+///|
+/// What is drawn of outlines in the 32 square over the bar's name at (`x`, `y`): that place's icon.
+fn bar_chosen_seen(t : ui::Tester, x : Double, y : Double) -> String {
+  let out : Array[String] = []
+  for s in t.drawn_shapes() {
+    let mx = s.0 + s.2 / 2.0
+    let my = s.1 + s.3 / 2.0
+    if (mx - x).abs() < 16.0 && my < y - 6.0 && my > y - 38.0 { out.push("\{s.0} \{s.1} \{s.2} \{s.3}") }
+  }
+  out.join("; ")
+}
+
+///|
+/// The looks that icon takes over the next second.
+fn bar_chosen_looks(t : ui::Tester, x : Double, y : Double) -> Array[String] {
+  let out : Array[String] = []
+  for _ in 0..<20 {
+    t.run_for(50.0)
+    let now = bar_chosen_seen(t, x, y)
+    if !out.contains(now) { out.push(now) }
+  }
+  out
+}
+
+///|
+test "bottom bar: the icon of the place a finger chooses acts once, and pressed again it is still" {
+  new_run()
+  let src = sffixture::fixture("home-foot-unified")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/bar_chosen_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("Profile"))
+  let rest = bar_chosen_seen(t, x, y)
+  if rest == "" { panic("no icon over the name") }
+  if bar.chosen.get() != "" || bar_chosen_looks(t, x, y) != [rest] { panic("it acts before it is pressed") }
+  t.press_at(x, y)
+  t.release(x, y)
+  let acted = bar_chosen_looks(t, x, y)
+  if acted.length() < 2 { panic("it does not act as it is chosen: " + acted.join(" | ")) }
+  t.run_for(3000.0)
+  let there = bar_chosen_seen(t, x, y)
+  for _ in 0..<3 {
+    t.press_at(x, y)
+    t.release(x, y)
+    let again = bar_chosen_looks(t, x, y)
+    if again != [there] { panic("it acts as it is pressed again: " + again.join(" | ")) }
+  }
+}

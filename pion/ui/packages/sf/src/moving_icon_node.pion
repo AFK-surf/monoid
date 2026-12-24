@@ -1,0 +1,47 @@
+import "desktop_tokens"
+import "desktop_ui"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+// An icon that moves as what it shows moves in life (a bell rings, a gear turns): Invar's own act of it
+// (desktop_tokens::icon_gesture), played once and to its end each time `plays` comes on. At rest it is icon_node's drawing,
+// so is one Invar gives no act, a solid one, one that is not Invar's, and all of them where motion is reduced.
+
+///|
+/// Icon `name` as icon_node draws it, acting once as `plays` comes on (never as it is made with `plays` on already).
+/// Where `name` turns to another, that one is there at once. The node.
+pub fn moving_icon_node(parent : view::View, name : () -> String, size : Double, tint : () -> Int64, plays : () -> Bool, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(i) {
+    let clock = motion::NodeWay::new(0.0)
+    // (the icon that acts, told as an act begins, "" till the first)
+    let acted : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+    let acts = fn() { acted.get() == name() && clock.goes(i) }
+    i
+    .width(.Is(Some(size)), loc="src/controls/moving_icon_node.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/moving_icon_node.pion@ui")
+    .shapes(.By(fn() { if acts() { [] } else { icon_drawn(name(), size, 0x000000FFL) } }), loc="src/controls/moving_icon_node.pion@ui")
+    .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/moving_icon_node.pion@ui")
+    .tint(.By(tint), loc="src/controls/moving_icon_node.pion@ui")
+    |> ignore
+    // (what draws the acts of each icon that acted: made as it first does, over the icon, seen only while it acts, so a
+    // page full of icons costs what still ones do and an act's end lets nothing go)
+    let made : Array[String] = []
+    i.reacts(plays, fn(on) {
+      let told = signals::untracked(name)
+      guard on && !signals::untracked(ui::reduced_motion) && !signals::untracked(acts) else { return }
+      guard invar_icon_of(told) is Some((of, false)) && desktop_tokens::icon_motion(of) == desktop_tokens::IconMotion::Script else { return }
+      acted.set(told)
+      desktop_tokens::go_way_from(clock, i, desktop_tokens::icon_begins(of), 1.0, motion::tween_to(duration=desktop_tokens::icon_duration(of), ease=motion::linear), lands=false)
+      if !made.contains(told) {
+        made.push(told)
+        let glyph = desktop_ui::AnimatedGlyph(i, name=of, size~, ink_by=tint, progress=fn() { if acted.get() == told { clock.shown(i) } else { 0.0 } }, style=desktop_tokens::IconStyle::Invar)
+        glyph
+        .over(.Is(true), loc="src/controls/moving_icon_node.pion@ui")
+        .alpha(.By(fn() { if acted.get() == told && acts() { 1.0 } else { 0.0 } }), loc="src/controls/moving_icon_node.pion@ui")
+        |> ignore
+      }
+    }, at_start=false)
+  }, loc="src/controls/moving_icon_node.pion@ui")
+}

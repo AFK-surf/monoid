@@ -1185,3 +1185,38 @@ test "前往文件夹 in Comma's look: its field an input's, a point of line rou
     sf::set_comma_look(false)
   }
 }
+
+///|
+/// The preview's switch as drawn: its shapes' places and widths.
+fn files_preview_switch(t : ui::Tester, at : (Double, Double)) -> String {
+  let out : Array[String] = []
+  for s in t.drawn_shapes() {
+    if (s.0 - at.0).abs() < 10.0 && (s.1 - at.1).abs() < 10.0 { out.push("\{s.0} \{s.1} \{s.2} \{s.3}") }
+  }
+  out.join("; ")
+}
+
+///|
+test "a wide folder's preview switch: its icon's pane opens and closes as it is pressed, still under the pointer" {
+  let t = files_page_tester(1280.0, 800.0, 0)
+  let at = collections::opt_unwrap(collections::arr_get(t.locate("icon:panel-open"), 0))
+  let looks = fn() {
+    let seen : Array[String] = []
+    for _ in 0..<40 {
+      t.frames(1)
+      let now = files_preview_switch(t, at)
+      if !seen.contains(now) { seen.push(now) }
+    }
+    seen
+  }
+  let rest = files_preview_switch(t, at)
+  t.move_to(at.0, at.1)
+  if looks() != [rest] { panic("its icon moves under the pointer") }
+  for closing in [false, true] {
+    t.press_at(at.0, at.1)
+    t.release(at.0, at.1)
+    let went = looks()
+    if went.length() < 4 { panic("closing \{closing}: there at once, \{went.length()} looks") }
+  }
+  if files_preview_switch(t, at) != rest { panic("closed, it is not as it was") }
+}

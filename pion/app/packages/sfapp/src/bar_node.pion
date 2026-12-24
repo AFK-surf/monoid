@@ -1228,14 +1228,15 @@ fn bar_dot_of(key : String) -> Int64 {
 
 ///|
 /// A place of the bar or the panel (place_at's) in `at`, its slot 44 high round its middle, as the library draws one
-/// (@sf.bar_place_node): lit as far as `lit_at` has it as each frame is drawn, its dot, read out by its name.
+/// (@sf.bar_place_node): lit as far as `lit_at` has it as each frame is drawn, its dot, read out by its name. Its icon
+/// acts once as a finger chooses it (BarModel's `chosen`), never as it is pressed again while it is the one shown.
 fn bar_face_node(at : view::View, key : String, part : BarPart, lit_at : (Double) -> Double, lit_until : () -> Double) -> Unit {
   sf::bar_place_node(at, sfbase::place_icon(key), if key == "stations" {
     Some(fn() { bar_place_marks.get().glance })
   } else {
     Option::None
   }, fn(n) { lit_at(bar_moment(n, part, lit_until())) }, // (its dot is drawn over the lens and the menu, not here: bar_dots_node)
-  fn() { 0L }, fn() { bar_said_of(key) }, label=fn() { place_label(key) }, loc="src/sfapp/bar_node.pion@stillfail")
+  fn() { 0L }, fn() { bar_said_of(key) }, label=fn() { place_label(key) }, plays=fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail")
 }
 
 ///|
@@ -1321,10 +1322,10 @@ fn bar_face_mirror_node(at : view::View, key : String, lit : Bool) -> Unit {
   let color = fn() { bar_mirror_ink(lit) }
   at.lines_up(.Is(Some(.Middle)), loc="src/sfapp/bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/bar_node.pion@stillfail").gap(.Is(2.0), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
   if key == "stations" {
-    sf::station_glyph_node(at, fn() { bar_place_marks.get().glance }, 22.0, color, fn() { sf::theme().p.red }, loc="src/sfapp/bar_node.pion@stillfail")
+    sf::station_glyph_node(at, fn() { bar_place_marks.get().glance }, 22.0, color, fn() { sf::theme().p.red }, plays=fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail")
     |> ignore
   } else {
-    sf::icon_node(at, sfbase::place_icon(key), 22.0, .By(color), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
+    sf::moving_icon_node(at, fn() { sfbase::place_icon(key) }, 22.0, color, fn() { bar.chosen.get() == key }, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
   }
   at.box(words_as_said=true, fn(w) {
     w

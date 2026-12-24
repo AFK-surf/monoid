@@ -322,7 +322,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           }
         },
         fn(k) {
-          sf::icon_node(k.sq, "pointer", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          sf::moving_icon_node(k.sq, fn() { "pointer" }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         },
       )
       |> ignore
@@ -345,7 +345,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
             Some(f) => f()
             Option::None => ()
           }
-        }, fn(k) { sf::icon_node(k.sq, "window-dock", rail_icon_size, .By(k.ink)) |> ignore })
+        }, fn(k) { sf::moving_icon_node(k.sq, fn() { "window-dock" }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore })
         |> ignore
       })
     }
@@ -360,7 +360,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     // settings
     rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, rail_gear, fn(k) {
-      sf::icon_node(k.sq, "settings", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      sf::moving_icon_node(k.sq, fn() { "settings" }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     })
     |> ignore
   }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -454,7 +454,7 @@ fn rail_global_attention_node(parent : view::View, src : sfbase::Source, tips : 
     })
     |> ignore
     let key = rail_key_node(item, tips, at, on, fn() { rail_label(src, "attention") }, press, fn(k) {
-      sf::icon_node(k.sq, "", rail_icon_size, .By(k.ink), name_now=fn() { rail_glyph(src, "attention", on) }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      sf::moving_icon_node(k.sq, fn() { rail_glyph(src, "attention", on) }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       k.sq.show(fn() { tone_m.get() == "done" }, fn(m) {
         m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         rail_hung_node(m, at, fn() { 1.0 }, rail_blue_dot_node, under?=under, glass?=glass)
@@ -500,11 +500,13 @@ fn rail_gear() -> Unit {
 }
 
 ///|
-/// What a key of the rail gives what it draws on its ground: its ground (its 30 square), and its icon's ink now (the
-/// words' colour eased in over 140 ms as it is lit or pointed at).
+/// What a key of the rail gives what it draws on its ground: its ground (its 30 square), its icon's ink now (the
+/// words' colour eased in over 140 ms as it is lit or pointed at), and whether the pointer came on it while it was not
+/// the one shown (`met`: its icon acts then, once; the one shown is still however often it is pointed at or pressed).
 struct RailKey {
   sq : view::View
   ink : () -> Int64
+  met : () -> Bool
 }
 
 ///|
@@ -536,6 +538,8 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
     }
     // (pointed at: none while a key of the rail is lifted, the pointer the held key's alone)
     let pointed = fn() { able() && sf::lit_node(item) && rail_lifted.get() == "" }
+    let met = signals::signal(false, same=fn(a, b) { a == b })
+    item.reacts(pointed, fn(there) { met.set(there && !signals::untracked(on)) }, at_start=false)
     let hover = motion::hover_fade(item, pointed, duration_ms=sf::dur_ms, loc="src/sfdesk/rail_node.pion@stillfail")
     let chosen = if lit {
       motion::hover_fade(item, on, duration_ms=sf::dur_ms, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -574,6 +578,7 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
           let t = sf::theme()
           sf::mix(t.p.text, ink(), t.p.muted)
         },
+        met: fn() { met.get() },
       })
     }
     if square {
@@ -901,10 +906,10 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
           Some(w) => sfbase::stations_at_glance(src, w.id).0
           Option::None => sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }
         }
-      }, rail_icon_size, k.ink, fn() { t().p.red }, loc="src/sfdesk/rail_node.pion@stillfail")
+      }, rail_icon_size, k.ink, fn() { t().p.red }, plays=k.met, loc="src/sfdesk/rail_node.pion@stillfail")
       |> ignore
     } else {
-      sf::icon_node(k.sq, "", rail_icon_size, .By(k.ink), name_now=fn() { rail_glyph(src, place, on) }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      sf::moving_icon_node(k.sq, fn() { rail_glyph(src, place, on) }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     }
     // hung on its ground's corner
     k.sq.show(fn() { tone() != "" && at().mark > 0.0 }, fn(m) {

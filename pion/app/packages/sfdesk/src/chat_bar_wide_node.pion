@@ -1142,7 +1142,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
             Some(v) if v.agents.length() > 0 => side_change(src, r, "open", Some(v.agents[0].key))
             _ => ()
           }
-        }, tips=tips, shortcut="chat.history", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, tips=tips, shortcut="chat.history", pane=.Far(fn() { side_come_page_key(src, p, sfpages::chat_key(r), side_drawn_open(src, r)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         me.v = Some(btn)
         btn.on_menu(fn(_) {
           match me.v {

@@ -194,10 +194,7 @@ pub fn icon_node(parent : view::View, name : String, size : Double, tint : view:
     .width(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .shapes(.By(fn() {
-      match icon_numbers(name()) {
-        Some(d) => icon_shapes(if weighed { icon_weighed(name(), d) } else { d }, size / 24.0, 0x000000FFL)
-        Option::None => []
-      }
+      icon_drawn(name(), size, 0x000000FFL, weighed~)
     }), loc="src/controls/tool_node.pion@ui")
     .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/tool_node.pion@ui")
     .tint(tint, loc="src/controls/tool_node.pion@ui")
@@ -208,10 +205,7 @@ pub fn icon_node(parent : view::View, name : String, size : Double, tint : view:
 ///|
 /// Icon `name`'s shapes as a tool draws it (viewer_tool_icon across), in no colour of their own (the node's tint).
 fn tool_shapes(name : String) -> Array[paint::Shape] {
-  match icon_numbers(name) {
-    Some(d) => icon_shapes(d, viewer_tool_icon / 24.0, 0x000000FFL)
-    Option::None => []
-  }
+  icon_drawn(name, viewer_tool_icon, 0x000000FFL)
 }
 ///|
 /// 复制 as a tool of a bar in `parent` (a file tab's tools' row, the whole window's viewer's bar): `copy` done at its

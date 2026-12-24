@@ -1,0 +1,88 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// A rail key's icon acts as the pointer comes on it, once; the open place's is still, however often it is pointed at
+// or pressed.
+
+///|
+/// The rail of workspace ws1 whose places are 对话 and 文件, 文件 open, the pointer off it.
+fn rail_met_window() -> ui::Tester {
+  sfbase::reset()
+  let o = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let s = fn(v : String) { codec::Json::String(v) }
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaces" => Some(codec::Json::Array([o([("loaded", codec::Json::True), ("account", o([("email", s("lin@example.com"))])), ("workspaces", codec::Json::Array([o([("id", s("ws1")), ("name", s("W"))])]))])]))
+      "prefs" => Some(o([("workspace", s("ws1")), ("railView", o([("all", o([("items", codec::Json::Array([s("chats"), s("files")]))]))]))]))
+      _ => Option::None
+    }
+  })
+  sfbase::app.nav.replace(.Place("files"))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=480.0, platform=0, pointing=.Mouse, loc="src/sfdesk/rail_met_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(r) { rail_node(r, src, tips, fn() { rail_at_tape(0L) }) }) |> ignore
+  })
+  t.move_to(600.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// What the rail's outline icons are drawn as now, by the boxes of their shapes.
+fn rail_met_seen(t : ui::Tester) -> String {
+  let out : Array[String] = []
+  for s in t.drawn_shapes() {
+    out.push("\{s.0} \{s.1} \{s.2} \{s.3}")
+  }
+  out.join("; ")
+}
+
+///|
+/// How many looks other than `rest` the rail takes over the next second.
+fn rail_met_moves(t : ui::Tester, rest : String) -> Int {
+  let mut n = 0
+  for _ in 0..<20 {
+    t.run_for(50.0)
+    if rail_met_seen(t) != rest { n += 1 }
+  }
+  t.run_for(2000.0)
+  if rail_met_seen(t) != rest { panic("not home: \{rail_met_seen(t)}, not \{rest}") }
+  n
+}
+
+///|
+test "a rail icon acts once each time the pointer comes on it, and the open place's never does" {
+  let t = rail_met_window()
+  let rest = rail_met_seen(t)
+  if rail_met_moves(t, rest) != 0 { panic("it acts with no pointer on it") }
+  // (chats: not the one shown)
+  for _ in 0..<2 {
+    t.move_to(27.0, 27.0)
+    if rail_met_moves(t, rest) == 0 { panic("chats does not act as it is met") }
+    if rail_met_moves(t, rest) != 0 { panic("chats acts again with the pointer still on it") }
+    t.move_to(600.0, 400.0)
+    if rail_met_moves(t, rest) != 0 { panic("chats acts as the pointer goes") }
+  }
+  // (files: the one shown)
+  for _ in 0..<3 {
+    t.move_to(27.0, 71.0)
+    if rail_met_moves(t, rest) != 0 { panic("the open place acts as it is met") }
+    t.press_at(27.0, 71.0)
+    t.release(27.0, 71.0)
+    if rail_met_moves(t, rest) != 0 { panic("the open place acts as it is pressed") }
+    t.move_to(600.0, 400.0)
+    t.run_for(500.0)
+  }
+  sf::set_comma_look(false)
+  sfbase::app.nav.replace(.Place("chats"))
+  sfbase::reset()
+}
