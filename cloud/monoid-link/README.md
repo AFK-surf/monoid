@@ -51,15 +51,11 @@ python3 cloud/monoid-link/deploy.py --bundle-dir <path-to-dist-bundle> --dry-run
 ## Rollback & Durable Object Migration Rules
 
 1. **Standard code rollback (no new DO migration tag or incompatible schema change)**:
-   - Roll back directly via Cloudflare Workers version history:
-     ```bash
-     CLOUDFLARE_API_TOKEN=... cloud/node_modules/.bin/wrangler rollback --name monoid-link-server
-     ```
-     (Inspect previous versions first with `wrangler deployments list --name monoid-link-server`.)
-   - Or re-dispatch `deploy-link.yml` on `main` with the previous verified `main` `commit_sha`:
+   - Re-dispatch `deploy-link.yml` on `main` with the previous verified `main` `commit_sha`:
      ```bash
      gh workflow run deploy-link.yml --ref main -f commit_sha=<previous-40-char-sha>
      ```
+   - Never export or copy `MONOID_CLOUDFLARE_API_TOKEN` out of GitHub Actions for local CLI commands.
 2. **Incompatible SQLite schema change or new DO `migrations` tag**:
    - **Do NOT roll back to older code.** Older code does not know the new migration tag or schema columns; Wrangler will refuse deployment or risk corrupting state.
    - Roll forward with a forward-compatible fix commit on `main`.

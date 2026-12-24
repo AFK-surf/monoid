@@ -51,6 +51,13 @@ jobs:
         with:
           pnpm-save: 'false'
 
+      - name: Run monoid.link deploy guard unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir cloud install --frozen-lockfile --prefer-offline
+          python3 -m unittest -v cloud/monoid-link/deploy_test.py
+
       - name: Checkout AFK-surf/monoid-link (read-only deploy key)
         uses: actions/checkout@v7
         with:
@@ -120,7 +127,8 @@ jobs:
     concurrency:
       group: monoid-link-production
       cancel-in-progress: false
-    timeout-minutes: 5
+    # scripts/ci-timeouts.py LONGER: waits up to ~5m for Custom Domain DNS/SSL readiness after deploy.
+    timeout-minutes: 10
     steps:
       - name: Checkout monoid
         uses: actions/checkout@v7

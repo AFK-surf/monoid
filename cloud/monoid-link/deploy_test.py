@@ -274,6 +274,62 @@ class MonoidLinkDeployTests(unittest.TestCase):
             self.assertNotIn("CLOUDFLARE_API_TOKEN", seen_envs[0])
             self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", seen_envs[0])
 
+    def test_propagation_retry_window_and_already_deployed_message(self):
+        self.assertEqual(deploy.PROPAGATION_MAX_ATTEMPTS, 30)
+        self.assertEqual(deploy.PROPAGATION_INTERVAL_SECONDS, 10.0)
+        self.assertEqual(deploy.PROPAGATION_TIMEOUT_SECONDS, 300.0)
+
+        attempts = {"count": 0}
+
+        def flaky_then_ok():
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise OSError("dns pending")
+
+        with mock.patch.object(deploy.time, "sleep") as sleep:
+            deploy._probe_with_propagation_retry("GET /healthz", flaky_then_ok, max_attempts=5, interval_seconds=10.0)
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(10.0), mock.call(10.0)])
+
+        stderr = io.StringIO()
+        with mock.patch.object(deploy.time, "sleep") as sleep, mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                deploy._probe_with_propagation_retry(
+                    "GET https://link.monoid.build/healthz",
+                    mock.Mock(side_effect=OSError("tls pending")),
+                    max_attempts=30,
+                    interval_seconds=10.0,
+                )
+        self.assertEqual(sleep.call_count, 29)
+        msg = stderr.getvalue()
+        self.assertIn("Worker `monoid-link-server` 已经部署成功", msg)
+        self.assertIn("自定义域名 `link.monoid.build` 在 5 分钟内尚未就绪", msg)
+        self.assertIn("请勿误判为未部署", msg)
+
+        calls = {"n": 0}
+
+        def always_fail(*_args, **_kwargs):
+            calls["n"] += 1
+            raise OSError("still propagating")
+
+        clock = {"now": 100.0}
+
+        def fake_monotonic():
+            return clock["now"]
+
+        def fake_sleep(seconds):
+            clock["now"] += seconds
+
+        stderr2 = io.StringIO()
+        with mock.patch.object(deploy, "_http_request", side_effect=always_fail), \
+                mock.patch.object(deploy.time, "monotonic", side_effect=fake_monotonic), \
+                mock.patch.object(deploy.time, "sleep", side_effect=fake_sleep), \
+                mock.patch("sys.stderr", stderr2):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build()
+        self.assertLessEqual(calls["n"], 30)
+        self.assertIn("已经部署成功", stderr2.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -705,23 +705,58 @@ def check_app_monoid_build(expected_jwks_sha256: str | None = None) -> str:
     return jwks_sha256
 
 
-def _probe_with_propagation_retry(label: str, check_fn) -> None:
+PROPAGATION_TIMEOUT_SECONDS = 300.0
+PROPAGATION_INTERVAL_SECONDS = 10.0
+PROPAGATION_MAX_ATTEMPTS = 30
+
+
+def _probe_with_propagation_retry(
+    label: str,
+    check_fn,
+    *,
+    max_attempts: int = PROPAGATION_MAX_ATTEMPTS,
+    interval_seconds: float = PROPAGATION_INTERVAL_SECONDS,
+    deadline: float | None = None,
+) -> None:
     last_error: str | None = None
-    for attempt in range(6):
+    for attempt in range(max_attempts):
         try:
             check_fn()
             return
         except (OSError, http.client.HTTPException, ValueError, AssertionError) as err:
             last_error = str(err)
-            if attempt < 5:
-                # timer: wait briefly for newly deployed Cloudflare custom-domain edge propagation
-                time.sleep(5)
-    fail(f"post-deploy check failed for {label}: {last_error}")
+            if attempt + 1 >= max_attempts:
+                break
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sleep_for = min(interval_seconds, remaining)
+            else:
+                sleep_for = interval_seconds
+            # timer: wait for newly deployed Cloudflare custom-domain DNS/SSL readiness (up to ~5m)
+            time.sleep(sleep_for)
+    fail(
+        f"Worker `{WORKER_NAME}` 已经部署成功，但自定义域名 `{CUSTOM_DOMAIN}` 在 5 分钟内尚未就绪"
+        f"（DNS/SSL 仍在生效中），请勿误判为未部署，请检查 Cloudflare Custom Domain 状态后复测。"
+        f"最后探测失败：{label}: {last_error}"
+    )
 
 
-def check_link_monoid_build() -> None:
+def check_link_monoid_build(
+    *,
+    max_attempts: int = PROPAGATION_MAX_ATTEMPTS,
+    interval_seconds: float = PROPAGATION_INTERVAL_SECONDS,
+    timeout_seconds: float = PROPAGATION_TIMEOUT_SECONDS,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+
+    def req_timeout() -> int:
+        remaining = deadline - time.monotonic()
+        return max(1, min(30, int(remaining)))
+
     def check_healthz() -> None:
-        status, _, raw = _http_request(f"{LINK_BASE_URL}/healthz", timeout=30)
+        status, _, raw = _http_request(f"{LINK_BASE_URL}/healthz", timeout=req_timeout())
         if status != 200:
             raise AssertionError(f"HTTP {status}, expected 200")
         body = json.loads(raw.decode("utf-8"))
@@ -734,7 +769,7 @@ def check_link_monoid_build() -> None:
             method="POST",
             headers={"content-type": "application/json"},
             body=b"{}",
-            timeout=30,
+            timeout=req_timeout(),
         )
         if status != 403:
             raise AssertionError(f"HTTP {status}, expected 403")
@@ -743,7 +778,7 @@ def check_link_monoid_build() -> None:
             raise AssertionError(f"missing password_auth_disabled in response: {text[:200]!r}")
 
     def check_root_404_json() -> None:
-        status, content_type, raw = _http_request(f"{LINK_BASE_URL}/", timeout=30)
+        status, content_type, raw = _http_request(f"{LINK_BASE_URL}/", timeout=req_timeout())
         if status != 404:
             raise AssertionError(f"HTTP {status}, expected 404")
         if "application/json" not in content_type.lower():
@@ -752,9 +787,27 @@ def check_link_monoid_build() -> None:
         if not isinstance(parsed, dict):
             raise AssertionError("expected JSON object body for 404")
 
-    _probe_with_propagation_retry(f"GET {LINK_BASE_URL}/healthz", check_healthz)
-    _probe_with_propagation_retry(f"POST {LINK_BASE_URL}/api/v1/auth/register", check_register_disabled)
-    _probe_with_propagation_retry(f"GET {LINK_BASE_URL}/", check_root_404_json)
+    _probe_with_propagation_retry(
+        f"GET {LINK_BASE_URL}/healthz",
+        check_healthz,
+        max_attempts=max_attempts,
+        interval_seconds=interval_seconds,
+        deadline=deadline,
+    )
+    _probe_with_propagation_retry(
+        f"POST {LINK_BASE_URL}/api/v1/auth/register",
+        check_register_disabled,
+        max_attempts=max_attempts,
+        interval_seconds=interval_seconds,
+        deadline=deadline,
+    )
+    _probe_with_propagation_retry(
+        f"GET {LINK_BASE_URL}/",
+        check_root_404_json,
+        max_attempts=max_attempts,
+        interval_seconds=interval_seconds,
+        deadline=deadline,
+    )
 
 
 def run_wrangler(args: list[str], *, cwd: Path, env: dict[str, str]) -> str:
