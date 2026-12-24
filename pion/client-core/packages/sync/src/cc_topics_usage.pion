@@ -935,12 +935,19 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
       Some(code) => code != 404
       None => false
     }
+    let cached_doc = self.station_recaps.get(k)
+    let has_ready_doc = match cached_doc {
+      Some(doc) => present::cj_is_obj(doc) && !present::cj_true(doc, "reading")
+      None => false
+    }
     let is_live = self.station_recaps_live.get(k) == Some(true)
-    let loading = self.live && b.online && !is_live && !refused_404 && !failed
+    // Keep ready cached data visible while revalidating (usage event, reconnect, or reopen);
+    // only report `loading` when no non-reading snapshot is available yet.
+    let loading = self.live && b.online && !is_live && !refused_404 && !failed && !has_ready_doc
     sources.push(present::UsageRecapSource::{
       station: b.address,
       online: b.online,
-      doc: self.station_recaps.get(k),
+      doc: cached_doc,
       refused_404,
       failed,
       loading,
