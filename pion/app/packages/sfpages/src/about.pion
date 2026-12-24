@@ -181,12 +181,15 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
 /// phone, 2026-10-26.)
 fn version_rows_node(g : view::View, core : settings::Core, active_token : () -> Int) -> Unit {
   let v = fn() { (core.version_now)() }
+  // 90pt fits typical product names (still.fail / youdid.wtf ≈ 85dp at 1x) beside 检查更新 at 349dp+ and 380dp @ 1.3x
+  // (both Comma and glass card margins); scaled by font_scale so larger text and 320dp/English wrap instead of truncating.
+  let head_words_min : Double = 90.0
   // (its icon, its name as the core's preferences say it, still.fail where they say none, and its version; checking for
-  // a newer one at the end, where newer ones are asked for)
+  // a newer one at the top-right corner of the card, where newer ones are asked for)
   sf::identity_head_node(g, fn(m) { sf::app_icon_node(m, sf::identity_head_mark, app_icon_name()) }, fn() {
     let product = settings::text((core.topic)("prefs", collections::ordered_map_new()).get().value, "productName")
     if product == "" { sf::product() } else { product }
-  }, settings::build_version, ends=fn(e) {
+  }, settings::build_version, end_top=true, words_min=head_words_min, ends=fn(e) {
     e.show(fn() { v().asks }, fn(b) {
       sf::button_node(b, fn() { sf::t("android-settings.version.check") }, fn() {
         if active_token() > 0 {

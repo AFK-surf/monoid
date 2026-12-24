@@ -41,18 +41,25 @@ pub fn state_mark_node(parent : view::View, icon : String, side : Double) -> Uni
 
 ///|
 /// `mark` makes the face or the mark (identity_head_mark across); `line` what is said under the name; `ends` what is
-/// done at the end, on the row's middle.
-pub fn identity_head_node(parent : view::View, mark : (view::View) -> Unit, title : () -> String, line : () -> String, ends? : (view::View) -> Unit) -> Unit {
+/// done at the end, on the row's middle (or at the row's top edge when `end_top` is true). `words_min` overrides the
+/// words column's flex basis and scales with `ui::font_scale()` (at least 1.0) so shorter titles keep `ends` on the
+/// first row while larger fonts and narrow screens wrap instead of truncating.
+pub fn identity_head_node(parent : view::View, mark : (view::View) -> Unit, title : () -> String, line : () -> String, ends? : (view::View) -> Unit, end_top? : Bool, words_min? : Double) -> Unit {
+  let end_top = match end_top { Some(v) => v, None => false }
   parent.box(fn(r) {
     // (what is done at the end goes on to a line of its own where the words have not their least beside it: a small
     // phone, words set large)
-    r.row(.Is(true)).wraps(.Is(Some(12.0))).lies_along(.Is(view::Lies::End)).gap(.Is(16.0)).lines_up(.Is(Some(.Middle))).padding(.Is((text_in, text_in, text_in, text_in))) |> ignore
+    r.row(.Is(true)).wraps(.Is(Some(12.0))).lies_along(.Is(view::Lies::End)).gap(.Is(16.0)).lines_up(.Is(Some(if end_top { .Start } else { .Middle }))).padding(.Is((text_in, text_in, text_in, text_in))) |> ignore
     r.box(fn(m) {
       m.shrink(.Is(0.0)) |> ignore
       mark(m)
     }) |> ignore
     r.box(fn(words) {
-      words.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(identity_head_words))).min_width(.Is(Some(0.0))).gap(.Is(2.0)) |> ignore
+      words.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).gap(.Is(2.0)) |> ignore
+      match words_min {
+        Some(base) => words.basis(.By(fn() { Some(base * dmax(1.0, ui::font_scale())) })) |> ignore
+        None => words.basis(.Is(Some(identity_head_words))) |> ignore
+      }
       words_node(words, title, fn() { identity_head_title }) |> ignore
       words_node(words, line, fn() { identity_head_line }) |> ignore
     }) |> ignore

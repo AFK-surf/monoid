@@ -697,3 +697,45 @@ test "归档 made once, on every screen: a station's picture answered later, whi
 fn late_gif() -> Bytes {
   collections::bytes_from_array([71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 128.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte(), 33.to_byte(), 249.to_byte(), 4.to_byte(), 0.to_byte(), 10.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 44.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 2.to_byte(), 4.to_byte(), 10.to_byte(), 0.to_byte(), 33.to_byte(), 249.to_byte(), 4.to_byte(), 0.to_byte(), 10.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 44.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 0.to_byte(), 1.to_byte(), 0.to_byte(), 0.to_byte(), 2.to_byte(), 2.to_byte(), 76.to_byte(), 10.to_byte(), 0.to_byte(), 59.to_byte()])
 }
+
+///|
+test "关于 header keeps 检查更新 at top-right on 349dp+ and 380dp 1.3x without truncating youdid.wtf" {
+  let make_prefs = fn(name : String, lang_code : String) -> codec::Json {
+    let base = sfapp::fixture_app("settings-about")
+    let o = match (base.topic_read)("prefs", collections::ordered_map_new()).value {
+      Some(codec::Json::Object(m)) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    o.set("productName", codec::Json::String(name))
+    if lang_code != "" {
+      o.set("lang", codec::Json::String(lang_code))
+    }
+    codec::Json::Object(o)
+  }
+  for case in [(2, 349.0, 1.0, "zh", true), (2, 360.0, 1.0, "zh", true), (2, 380.0, 1.0, "zh", true), (2, 380.0, 1.3, "zh", true), (2, 320.0, 1.0, "zh", false), (2, 380.0, 1.0, "en", false), (0, 768.0, 1.0, "zh", true), (0, 1280.0, 1.0, "zh", true)] {
+    let (platform, w, scale, lang_code, expect_same_row) = case
+    let prefs = make_prefs("youdid.wtf", lang_code)
+    let topics = collections::ordered_map_from_array([("prefs", signals::signal(prefs))])
+    let t = large_about_tester(true, platform, w=w, scale=scale, topics=topics)
+    let words = t.words()
+    let has_full_name = collections::arr_iter(words).any(fn(it) { it.0 == "youdid.wtf" })
+    if !has_full_name {
+      panic("about header truncated or hid youdid.wtf at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)} lang=\{lang_code}")
+    }
+    let btn_label = sf::t("android-settings.version.check")
+    let title_r = t.rect_of("youdid.wtf")
+    let btn_r = t.rect_of(btn_label)
+    match (title_r, btn_r) {
+      (Some((_, ty, _, th)), Some((_, by, _, bh))) => {
+        if expect_same_row {
+          // Top-right alignment: button sits on the first row vertically overlapping/aligned with title.
+          if !((by + bh / 2.0 - (ty + th / 2.0)).abs() <= 12.0 * scale) {
+            panic("检查更新 not top-aligned with youdid.wtf at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: title=(\{dmath::format_double_shortest(ty)},\{dmath::format_double_shortest(th)}) btn=(\{dmath::format_double_shortest(by)},\{dmath::format_double_shortest(bh)})")
+          }
+        }
+      }
+      _ => panic("missing youdid.wtf or \{btn_label} rect at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)} lang=\{lang_code}")
+    }
+    sf::set_language(Option::None)
+  }
+}
