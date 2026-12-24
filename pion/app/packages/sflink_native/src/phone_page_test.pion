@@ -4,6 +4,8 @@
 
 import "codec"
 import "collections"
+import "fs"
+import "link_runtime"
 import "link_ui"
 import "sf"
 import "sf_assets_native"
@@ -257,5 +259,81 @@ test "monoid.link phone page: the plugin's colours follow the app's in place, it
   spp_appearance(src, "light")
   t.run_for(ui::move_most_ms)
   spp_must(ground() == light, "and light again")
+  spp_done()
+}
+
+extern "C" fn pion_sflink_set_data_dir(dir : Ptr) -> Unit
+
+/// The runtime alive (0: none), how many were asked for and how many were shut down.
+fn spp_runtime() -> (Int, Int, Int) {
+  let mut said = (0, 0, 0)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    let gen = match st.live {
+      Some(lv) => lv.gen
+      None => 0
+    }
+    said = (gen, st.coord.starts_requested, st.coord.shutdown_calls)
+  })
+  said
+}
+
+test "monoid.link phone page: leaving the page and coming back is still the one runtime, never stopped or started again" (w : World) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  let dir = "/tmp/sflink-reopen-" + clock_now_ms(w).to_string()
+  let c_dir = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  sl_fixture_snap.v = None
+  install(w)
+  // (the launch the page asks for is taken here: a test's globals are this thread's alone, so the app's own worker
+  // thread cannot read them)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = true })
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
+  let (_, asked0, stopped0) = spp_runtime()
+  sfbase::monoid_link_feature.set(true)
+  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  let mut taken : Option[SflinkPendingLaunch] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    taken = st.pending
+    st.pending = None
+  })
+  let launch = match taken {
+    Some(l) => l
+    None => panic("opening the page asks for a runtime")
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      let (next, ok) = st.coord.commit_started(launch.gen)
+      st.coord = next
+      spp_must(ok, "the runtime is taken")
+      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+    })
+    handle_ready_post("{\"gen\":\{launch.gen}}", None)
+    t.run_for(ui::move_most_ms)
+    let session = handle.current_account_gen()
+    let same = (launch.gen, asked0 + 1, stopped0)
+    for turn in 1..=2 {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      spp_must(!spp_on(), "turn \{turn}: back leaves the page")
+      spp_must(spp_runtime() == same, "turn \{turn}: the page left, the runtime goes on")
+      sfbase::open_page(.Place("monoid-link"))
+      t.run_for(ui::move_most_ms)
+      spp_must(spp_on() && spp_runtime() == same, "turn \{turn}: back on the page, it is the same runtime")
+      spp_must(sl_ready_gen.untracked() == launch.gen, "turn \{turn}: the page is over it at once, waiting for none")
+      spp_must(worker.send(link_ui::Cmd::CancelFaceToFacePair), "turn \{turn}: its worker still takes what is asked")
+      spp_must(handle.current_account_gen() == session, "turn \{turn}: the same session")
+    }
+    shutdown()
+    handle.shutdown()
+  })
+  spp_must(spp_runtime() == (0, asked0 + 1, stopped0 + 1), "the app going, it is stopped once")
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, dir)
   spp_done()
 }
