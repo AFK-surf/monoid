@@ -934,6 +934,10 @@ fn spend_profile_commit(
     }
     let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran)
     owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~)
+    match failed_entry {
+      Some(e) => refused_note(owner, key, match ws { Some(id) => id; None => failover_home_ws(w, owner.data).unwrap_or("") }, e, runtime, failed_acc, group, now_ms)
+      None => ()
+    }
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
   // (a subscription's session goes to another station's subscription first; a session already on a billed-per-use

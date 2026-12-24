@@ -317,14 +317,15 @@ test("an administrator-managed plan's limit outlasts quota reads with room, back
   assert.equal(isAdminLimitMessage(TEAM), true);
   assert.equal(isAdminLimitMessage("⚠ Quota pool exhausted. Contact your administrator to enable overages."), true);
   assert.equal(isAdminLimitMessage("⚠ Individual quota reached. Please upgrade your subscription to increase your limits."), false);
+  assert.equal(isAdminLimitMessage("Rate limited: ask your administrator to enable overages."), false);
   const agy = (id: string): Profile => ({ ...ultraProfile(id, id), runtime: "agy", runtimes: ["agy"] });
-  const profiles = [agy("team"), agy("personal")];
+  const profiles = [agy("team"), agy("personal"), { ...ultraProfile("claude", "claude"), runtime: "claude", runtimes: ["claude"] } as Profile];
   const poolOf = (store: Store) => {
     const pool = new Accounts({ config: () => ({ dataDir: dir, profiles, disabledRuntimes: [] as string[] }) as any, store, running: () => [], clock: time.clock });
     // (its quota read again at every look, with room every time)
-    pool.setHealth(() => ({
+    pool.setHealth((id: string) => ({
       check: { state: "ok", detail: "ok", models: ["gemini-4-hydrogen"], checkedAt: now() },
-      quota: { state: "ok", windows: [{ label: "Gemini", usedPercent: 32, scope: "gemini" }], checkedAt: now() },
+      quota: { state: "ok", windows: [id === "claude" ? { label: "Week", usedPercent: 32 } : { label: "Gemini", usedPercent: 32, scope: "gemini" }], checkedAt: now() },
     }));
     return pool;
   };
@@ -336,8 +337,10 @@ test("an administrator-managed plan's limit outlasts quota reads with room, back
       const pool = poolOf(store1);
       assert.equal(pool.markExternalSpent("team", "gemini-4-hydrogen", TEAM), true);
       assert.equal(pool.markExternalSpent("personal", "gemini-4-hydrogen", "⚠ Individual quota reached."), true);
+      assert.equal(pool.markExternalSpent("claude", "gemini-4-hydrogen", TEAM), true);
       await time.adjust(60_000);
       assert.equal(can(pool, "personal"), true, "a personal plan's mark is cleared by a newer read with room");
+      assert.equal(can(pool, "claude"), true, "nor does a Team plan's notice make another runtime's account one");
       assert.equal(can(pool, "team"), false, "a Team plan's is not");
       // Another limit's words while it stands leave it what it is.
       pool.markExternalSpent("team", "gemini-4-hydrogen", "rate limit reached");
