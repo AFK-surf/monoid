@@ -35,6 +35,7 @@ struct ListMade {
 /// Only some rows need a second lookup. The text is a cheap filter here.
 /// The raw model ID and provider must still match before changing a mark.
 pub fn row_needs_model_profile(row : base_codec::Json) -> Bool {
+  if is_filed_stub(row) { return false }
   for a in j_arr(row, "agents") {
     if j_str(a, "runtime") == "acp" || j_str(a, "agentText").starts_with("k3") { return true }
   }
@@ -48,6 +49,8 @@ fn keep_opener_pairs(in_rows : Array[base_codec::Json], out_rows : Array[base_co
   let ins : Array[base_codec::Json] = []
   let outs : Array[base_codec::Json] = []
   for i in 0..<out_rows.length() {
+    // (a stub names no opener and no model)
+    if is_filed_stub(in_rows[i]) { continue }
     if !physical_equal(in_rows[i], out_rows[i]) || base_codec::json_get(in_rows[i], "opener").is_some() || row_needs_model_profile(in_rows[i]) {
       ins.push(in_rows[i])
       outs.push(out_rows[i])

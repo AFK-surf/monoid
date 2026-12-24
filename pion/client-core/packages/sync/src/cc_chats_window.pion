@@ -54,6 +54,8 @@ struct ChatsWindows {
   folder_soon_ws : Map[String, (Int64, Int64)]
   /// The personal Arc lists made of their windows (`views::personal_arc_kept`).
   arc_made : views::PersonalArcMemo
+  /// Every filed chat read whole: what a list that reads fewer is checked against. Only tests set it.
+  mut filed_whole : Bool
   /// The lists' bodies their runtimes were looked up in last, by reference (`arc_known`).
   known : Array[(base_codec::Json, base_codec::Json, Array[String])]
   /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
@@ -66,7 +68,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_folders_prev: Map::new(), arc_folders_prev_db: -1, arc_folders_snap: None,
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
-    folder_docs: Map::new(), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
+    folder_docs: Map::new(), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
   }
 }
 

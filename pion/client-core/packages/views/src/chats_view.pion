@@ -138,6 +138,7 @@ pub struct RowsMemo {
   pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
   fleet : FleetRuns
+  filed : FiledKept
   mut projects : Option[ProjectReads]
   overlays : ListOverlayMemo
   list_keys : Array[String]
@@ -168,7 +169,7 @@ let memo_max_entries : Int = 1024
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    fleet: FleetRuns::new(), projects: None, overlays: ListOverlayMemo::new(),
+    fleet: FleetRuns::new(), filed: FiledKept::new(), projects: None, overlays: ListOverlayMemo::new(),
     lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
@@ -609,6 +610,7 @@ pub fn project_chats(
   answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
   personal_collapsed : Bool = false,
   out_personal_loose : Option[Array[PersonalLooseSummary]] = None,
+  filed : Option[FiledAsk] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -664,8 +666,10 @@ pub fn project_chats(
   if filter.group_by_project { list.note_project_info(db, workspace) }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
+  // (its filed chats made whole and those listed by their columns alone, chosen again below with what is changing: `filed_rows.pion`)
+  let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
-  if tag_changes.length() == 0 && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
+  if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
   (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(open_reader, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
@@ -769,6 +773,8 @@ pub fn project_chats(
     apart_sessions.push(changed_sessions[i])
   }
   arc_apart_in(arc_apart, station_addrs, apart_threads, apart_sessions, changed_sessions)
+  pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: changing_id_map, by_thread: changing_th_map, moved: moved_set }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
 
   let use_explicit_dirty = changed_keys.is_some()
   let dirty_set : Map[String, Bool] = Map::new()
@@ -911,6 +917,10 @@ pub fn project_chats(
       continue
     }
     seen_rows.set(dk, true)
+    if pick is Some(p) && p.take(dk, (arc_threads, arc_sessions), stations, projected) is Some(beside) {
+      if apart { total += 1; extra_shown += beside }
+      continue
+    }
     let pin = match wr.pinned_at {
       Some(i) => i.to_string()
       None => "-"
@@ -1025,7 +1035,6 @@ pub fn project_chats(
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
   memo.lap(ListLap::Read)
   let apart_group_rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)] = []
-  let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
   for item in selected {
     let (wr, apart, idx_fp) = item
     let st_brief = match station_map.get(wr.station) {
@@ -1458,6 +1467,7 @@ pub fn project_chats(
   list.arc_threads = arc_apart.0.copy()
   list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
+  list.slim = match pick { Some(p) => p.slim; None => Map::new() }
   list.adv_gen_from = -1L
   list.made = if trusted {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out)

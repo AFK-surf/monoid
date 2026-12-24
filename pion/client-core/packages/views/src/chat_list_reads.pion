@@ -39,6 +39,7 @@ struct MemoEntry {
 
 struct ListReads {
   mut overlay_shrink : Bool
+  mut slim : Map[String, Int] // (its body's filed chats that are stubs: `filed_rows.pion`)
   mut arc_threads : Array[String]
   mut arc_sessions : Array[String]
   mut body : Option[base_codec::Json]
@@ -120,7 +121,7 @@ fn ListReads::new() -> ListReads {
     tags_ready: false,
     tags_checked: false,
     db_id: -1,
-    refill: None, overlay_shrink: false,
+    refill: None, overlay_shrink: false, slim: Map::new(),
     group_window: None,
     window_gen: -1L,
     adv_gen_from: -1L,
