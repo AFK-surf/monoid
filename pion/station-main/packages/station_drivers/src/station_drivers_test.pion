@@ -304,6 +304,26 @@ test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs 
   let cmd = agy_hook_command("/opt/node", "/opt/hook.mjs", "windows")
   expect(station_common::str_has_prefix(cmd, "call \"/opt/node\" \"/opt/hook.mjs\" 2>nul || echo {}"), "windows agy hook cmd")
 
+  // A release's own program runs the hooks it knows, Node only where it cannot start.
+  let native_path = "/opt/app/station/stillfail-station-pion"
+  let has_native = fn(p : String) -> Bool { p == native_path }
+  let native = hook_native("/opt/app/station/repo-rules-hook.mjs", has_native, "/")
+  expect(native == Some(native_path), "native program beside repo-rules-hook.mjs")
+  expect(hook_native("/opt/app/station/subagent-hook.mjs", has_native, "/") == Some(native_path), "native program beside subagent-hook.mjs")
+  expect(hook_native("/opt/app/station/agy-stop-hook.mjs", has_native, "/").is_none(), "a hook the native program does not run")
+  expect(hook_native("/opt/app/station/repo-rules-hook.mjs", fn(_ : String) -> Bool { false }, "/").is_none(), "no native program in a checkout")
+  expect(
+    hook_native("C:\\app\\station\\repo-rules-hook.mjs", fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }, "\\") ==
+    Some("C:\\app\\station\\stillfail-station-pion.exe"),
+    "native program on Windows",
+  )
+  let claude_cmd = hook_command("/opt/node", "/opt/h.mjs", ["a,b"], native=Some("/opt/pion"))
+  expect(claude_cmd == "'/opt/pion' '/opt/h.mjs' 'a,b' 2>/dev/null || '/opt/node' '/opt/h.mjs' 'a,b' 2>/dev/null || true", "native, then node: " + claude_cmd)
+  let agy_unix = agy_hook_command("/opt/node", "/opt/h.mjs", "linux", native=Some("/opt/pion"))
+  expect(agy_unix == "'/opt/pion' '/opt/h.mjs' 2>/dev/null || '/opt/node' '/opt/h.mjs' 2>/dev/null || printf '{}'", "agy native, then node: " + agy_unix)
+  let agy_win = agy_hook_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe"))
+  expect(agy_win == "call \"C:\\pion.exe\" \"C:\\h.mjs\" 2>nul || call \"C:\\node.exe\" \"C:\\h.mjs\" 2>nul || echo {}", "agy native on Windows: " + agy_win)
+
   expect(is_claude_tui_runner_args(["/opt/stillfail/assets/agents/claude-tui.mjs", "node"]), "unix claude-tui.mjs recognized")
   expect(is_claude_tui_runner_args(["C:\\app\\claude-tui.mjs"]), "windows claude-tui.mjs recognized")
   expect(!is_claude_tui_runner_args(["-p", "--output-format", "stream-json"]), "non-tui claude args")

@@ -252,8 +252,13 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   let subagent_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "subagent-hook.mjs"])
   let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
   let subagent_node = hook_node(subagent_hook_file, opts.has_path, opts.node_exec, opts.sep)
-  let repo_cmd = hook_command(repo_node, repo_hook_file, [])
-  let subagent_cmd = hook_command(subagent_node, subagent_hook_file, [station_common::join_strings(slack_spoken(), ",")])
+  let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
+  let subagent_cmd = hook_command(
+    subagent_node,
+    subagent_hook_file,
+    [station_common::join_strings(slack_spoken(), ",")],
+    native=hook_native(subagent_hook_file, opts.has_path, opts.sep),
+  )
   let fast = if takes_fast(opts.profile) {
     match opts.fast {
       Some(f) => Some(f)
@@ -500,7 +505,7 @@ pub fn codex_thread_start_params_json(
     }
     let repo_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "repo-rules-hook.mjs"])
     let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
-    let repo_cmd = hook_command(repo_node, repo_hook_file, [])
+    let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
     config_entries.push((
       "hooks",
       base_codec::json_obj([
