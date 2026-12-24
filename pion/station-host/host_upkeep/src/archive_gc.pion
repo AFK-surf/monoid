@@ -363,8 +363,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   self.finish_legacy(db,cat,roots,receipts,legacy,false,defer_shared=defer_shared)?
-  self.settled(fn() {
-    cat.commit(events,at)?
+  let receipted = fn() -> Result[Unit,String] {
     for pair in changed {
       let m = pair.0
       let prior = pair.2
@@ -382,5 +381,12 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
       }
     }
     Ok(())
+  }
+  // (a deletion of what this commit retired that fails, or that a stop cuts, leaves the queue's rows for another try)
+  cat.commit(events,at,publish=fn(step) {
+    self.settled(fn() {
+      self.during("publish",step)?
+      self.during("receipts",receipted)
+    })
   })
 }
