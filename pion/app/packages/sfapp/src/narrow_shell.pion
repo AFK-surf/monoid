@@ -132,9 +132,13 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
-  // back held by the page (hold_back) while the finger or the system's gesture already drags it off: called off, the page
-  // going back to its place, never left by letting go. Taking no input lets go of both; said before the pages are made, so
-  // that it comes before the stack lets back go, whose gesture would else stay where it was
+  // Back held by the page (hold_back) while the finger or the system's gesture already drags it off (a plugin's sheet or
+  // room come up by itself): the drag is called off, the page goes back to its place, and letting go does nothing.
+  // Not to be taken out as doing nothing: turning input off is what lets go of a drag and of a back gesture (Invar's
+  // View::presses), and nothing else public does both. Without it a touch goes on and leaves the page as it is let go;
+  // on Android the stack stops taking back at that moment and its gesture hears no more, so the page stays where the
+  // finger had it. Input is on again at once, at the same cause. Said before the pages are made, so that it runs before
+  // the stack lets back go: after, no gesture is left to call off. Where nothing holds back, no page is touched by this.
   let pages : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   v.reacts(fn() { sfbase::back_held_now() && sfbase::app.nav.in_gesture() }, fn(on) {
     if on && pages.v is Some(p) {

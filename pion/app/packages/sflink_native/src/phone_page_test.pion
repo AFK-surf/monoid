@@ -20,11 +20,15 @@ fn spp_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// The app with the plugin's page open over the chats, under a status bar 59 high and over a home indicator 34 high.
-fn spp_open(platform : Int) -> (ui::Tester, sfbase::Source) {
+/// `answers`: the plugin's worker answers what it is asked at once, offline (a new recovery code).
+fn spp_open(platform : Int, answers? : Bool) -> (ui::Tester, sfbase::Source) {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
   sfapp::new_run()
   install_fixture(fn(_) { link_ui::demo_mobile_snapshot() })
+  if answers is Some(true) {
+    spp_answering()
+  }
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
   ui::set_system_bars(59.0, 34.0, 0.0, 0.0)
@@ -37,6 +41,41 @@ fn spp_open(platform : Int) -> (ui::Tester, sfbase::Source) {
   spp_must(spp_on() && t.find("monoid.link") is Some(_), "the plugin's list shows, platform \{platform}")
   (t, src)
 }
+
+/// The plugin's page as install_fixture's, over a worker that gives a new recovery code as it is asked for one.
+fn spp_answering() -> Unit {
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: fn(parent, _src, frame) {
+      let worker = ui::Worker::inline(fn(cmd : link_ui::Cmd, emit : (link_ui::Ev) -> Unit) -> Unit {
+        match cmd {
+          link_ui::Cmd::RegenerateRecoveryCode => emit(link_ui::Ev::OneTimeRecoveryCode(spp_code))
+          _ => link_ui::handle_cmd_pure(cmd, emit)
+        }
+      })
+      let host = link_ui::LinkPluginHost::{
+        embedded_in_monoid: true,
+        request_monoid_identity_token: fn(_nonce, done) { done(link_ui::MonoidIdentityTokenResult::SignedOut) },
+        monoid_account_sub: fn() { "" },
+        monoid_account_label: fn() { "" },
+        monoid_user_name: fn() { "" },
+        relay_origin: link_ui::DEFAULT_SERVER_URL,
+        on_request_monoid_login: fn() { () },
+        on_copy_text: fn(_t) { () },
+        on_open_url: fn(_u) { () },
+        on_exit_plugin: None,
+        back_hook: None,
+        dark_mode: None,
+      }
+      link_ui::mount_link_plugin(parent, hosted_in(host, frame), worker, is_mobile=true, initial_dark=sf::theme().dark, initial_snapshot=link_ui::demo_mobile_snapshot())
+    },
+    account_changed: fn(_, _, _) { () },
+    shutdown: fn() { () },
+    system_wake: fn() { () },
+    active_runtimes: fn() { 0 },
+  })
+}
+
+let spp_code : String = "MRK1-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ"
 
 /// 外观 set to `to`, as its page sets it.
 fn spp_appearance(src : sfbase::Source, to : String) -> Unit {
@@ -53,23 +92,27 @@ fn spp_on() -> Bool {
   sfbase::app.nav.top() == .Place("monoid-link")
 }
 
-/// A finger from the page's left edge 200 across, then let go; how far the words `on` went with it.
-fn spp_swipe(t : ui::Tester, on : String) -> Double {
-  let x_of = fn() {
-    match t.rect_of(on) {
-      Some((x, _, _, _)) => x
-      None => panic("the page shows \{on}")
-    }
+/// Where the words `on` are drawn across the window.
+fn spp_x(t : ui::Tester, on : String) -> Double {
+  match t.rect_of(on) {
+    Some((x, _, _, _)) => x
+    None => panic("the page shows \{on}")
   }
-  let rest = x_of()
+}
+
+/// A finger from the page's left edge `far` (200) across, held a moment, then let go; how far the words `on` went with it.
+fn spp_swipe(t : ui::Tester, on : String, far? : Double) -> Double {
+  let far = far.unwrap_or(200.0)
+  let rest = spp_x(t, on)
   t.touch(0, 5.0, 400.0)
   t.advance(ui::input_step_ms)
   for i in 1..=8 {
-    t.touch(1, 5.0 + 25.0 * i.to_double(), 400.0)
+    t.touch(1, 5.0 + far * i.to_double() / 8.0, 400.0)
     t.advance(ui::input_step_ms)
   }
-  let carried = x_of() - rest
-  t.touch(2, 205.0, 400.0)
+  t.advance(ui::input_step_ms * 20.0)
+  let carried = spp_x(t, on) - rest
+  t.touch(2, 5.0 + far, 400.0)
   t.run_for(ui::move_most_ms)
   carried
 }
@@ -141,6 +184,41 @@ test "monoid.link phone page: with a sheet of the plugin's open, the swipe from 
   t.run_for(ui::move_most_ms)
   spp_must(spp_swipe(t, "重新生成恢复码") == 0.0, "nothing follows the finger")
   spp_must(spp_on() && t.find("monoid.link") is Some(_), "the page is kept")
+  spp_done()
+}
+
+test "monoid.link phone page: the friends page follows the finger, back in its place let go short, left let go far" {
+  let (t, src) = spp_open(1)
+  t.click(.Tab, label="好友")
+  t.run_for(ui::move_most_ms)
+  let rest = spp_x(t, "monoid.link")
+  let short = spp_swipe(t, "monoid.link", far=60.0)
+  spp_must(short > 40.0 && short < 70.0, "the page is under the finger: \{short}")
+  spp_must(spp_on() && spp_x(t, "monoid.link") == rest, "let go short, the page is back in its place")
+  let carried = spp_swipe(t, "monoid.link")
+  spp_must(carried > 180.0 && sfbase::app.nav.top() == .Home, "let go far across, the page is left: \{carried}")
+  spp_done()
+}
+
+test "monoid.link phone page: an unsaved recovery code stays open through a swipe, the page kept" {
+  let (t, src) = spp_open(1, answers=true)
+  t.click(.Button, label="我的账号")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重新生成恢复码")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="确认重新生成")
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find(spp_code) is Some(_), "the new code shows")
+  spp_must(sfbase::back_held_now(), "the plugin holds back")
+  for _ in 0..<2 {
+    spp_must(spp_swipe(t, spp_code) == 0.0, "nothing follows the finger")
+    spp_must(spp_on() && t.find(spp_code) is Some(_), "the code stays, and the page")
+  }
+  t.click(.Button, label="我已保存，继续")
+  t.run_for(ui::move_most_ms)
+  spp_must(t.find(spp_code) is None && !sfbase::back_held_now(), "saved, the code goes and back is let go of")
+  spp_swipe(t, "monoid.link") |> ignore
+  spp_must(sfbase::app.nav.top() == .Home, "the page can be left again")
   spp_done()
 }
 
