@@ -6867,9 +6867,9 @@ jobs:
                   core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
                   core_runtime_log_test.c) flags=(-std=gnu11) ;;
                   # Each of these runs elsewhere (test file -> workflow, job or step):
-                  # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer matrix
-                  # core_app_calls_open_test.c -> pion-ui.yml, pion-ui-check, sans() sanitizer matrix
-                  # core_worker_slot_test.c    -> pion-ui.yml, pion-ui-check, sans() sanitizer matrix
+                  # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_app_calls_open_test.c -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_worker_slot_test.c    -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
                   # core_secure_posix_test.c   -> pion-ui.yml, pion-client-core-test, this step, below
                   # core_secure_android_test.c -> pion-ui.yml, pion-client-core-test, this step, below
                   # core_secure_win_test.c     -> pion-ui.yml, pion-app-host-windows-arm64, x64 native C tests
