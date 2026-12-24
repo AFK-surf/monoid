@@ -59,6 +59,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let mut adopt_sessions : Map[String, Map[Int64, GcAdoptSession]] = Map::new()
   let mut adopt_limits : Map[String, Map[Int64, Int]] = Map::new()
   let mut turns_ready = false
+  let mut caps_cache : Option[(Int, Int64, GcStationCaps)] = None
+  let watches_cache = GcWatchesCache::new()
   let mut retry_rr_idx = 0
   let mut backfill_rr_idx = 0
   let close_dbs = fn() -> Unit {
@@ -70,6 +72,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     adopt_sessions = Map::new()
     adopt_limits = Map::new()
     turns_ready = false
+    caps_cache = None
+    watches_cache.clear()
   }
   while !host_runtime::cancelled(self.stop) && self.stopped.load() == 0 {
     let (home_ws, bindings) = gc_snapshot_bindings(self)
@@ -143,9 +147,14 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     }
     let sync_db = match sync_opt { Some(d) => d; None => continue }
     let station_db = match station_opt { Some(d) => d; None => continue }
-    let caps = match gc_probe_station_caps(station_db) {
-      Ok(c) => c
+    let caps = match gc_probe_caps_cached(station_db, caps_cache) {
+      Ok((c, next_cache)) => {
+        caps_cache = next_cache
+        c
+      }
       Err(msg) => {
+        caps_cache = None
+        watches_cache.clear()
         io_eprintln(w, "WARN: garden chat sync probe station schema failed: " + msg)
         // timer: back off on transient schema probe error rather than caching missing tables.
         let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
@@ -217,6 +226,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite write failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue
@@ -256,6 +267,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue
@@ -320,7 +333,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
       for b in bindings {
         if host_runtime::cancelled(b.cancel) { continue }
-        match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w)) {
+        match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w), watches_cache=Some(watches_cache)) {
           GcSyncStep::More => {
             gc_requeue_dirty_threads(self, [tid], immediate=true)
             dirty_has_more = true
@@ -335,6 +348,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite read/write failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue
@@ -355,7 +370,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       match gc_due_retry_threads(sync_db, b.target_key, now_wall) {
         Ok(tids) if tids.length() > 0 => {
           let tid = tids[0]
-          match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, true, clock_now_ms(w)) {
+          match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, true, clock_now_ms(w), watches_cache=Some(watches_cache)) {
             GcSyncStep::More => gc_requeue_dirty_threads(self, [tid], immediate=true)
             GcSyncStep::LocalDbErr => { local_db_err = true }
             _ => ()
@@ -372,6 +387,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue
@@ -427,7 +444,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
               continue
             }
             let step = gc_sync_one_thread(
-              self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, cand.id, false, clock_now_ms(w), backfill_tid=Some(cand.id),
+              self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, cand.id, false, clock_now_ms(w), backfill_tid=Some(cand.id), watches_cache=Some(watches_cache),
             )
             match step {
               GcSyncStep::SettledAdvanced | GcSyncStep::DeferredAdvanced => {
@@ -468,6 +485,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue
@@ -493,6 +512,8 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
     }
     if local_db_err {
+      caps_cache = None
+      watches_cache.clear()
       // timer: back off on local SQLite failure instead of spinning.
       let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
       continue

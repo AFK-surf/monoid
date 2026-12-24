@@ -207,13 +207,14 @@ fn gc_build_delta(
   thread_id : Int64,
   cur : GcThreadCursorRow,
   address : String,
+  watches_cache : Option[GcWatchesCache] = None,
 ) -> Result[Option[GcDeltaPlan], String] {
   station_db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Option[GcDeltaPlan], String] {
     let thread = match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id)? {
       Some(t) => t
       None => return Ok(None)
     }
-    gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur, address)
+    gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur, address, watches_cache=watches_cache)
   })
 }
 
@@ -227,6 +228,7 @@ fn gc_build_delta_loaded(
   thread : base_codec::Json,
   cur : GcThreadCursorRow,
   address : String,
+  watches_cache : Option[GcWatchesCache] = None,
 ) -> Result[Option[GcDeltaPlan], String] {
   let tws = gc_str(thread, "ws")
   if tws != b.ws || !garden_eligible_ws(tws) { return Ok(None) }
@@ -303,12 +305,13 @@ fn gc_build_delta_loaded(
     gc_query_turns_page(station_db, caps, thread_id, cur.state.turn_seq, page_lim)?
   }
 
-  let watches = gc_thread_watches(station_db, caps, thread_id)?
+  let home = gc_clean(gc_str(thread, "home"))
+  let watches = gc_thread_watches(station_db, caps, thread_id, watches_cache=watches_cache, thread_home=Some(home))?
   if cur.garden_chat_id == "" && !gc_has_watermarks(cur.state) && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 && watches.length() == 0 {
     return Ok(None)
   }
 
-  let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(gc_clean(gc_str(thread, "home"))))?
+  let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(home))?
   let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches)
   let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
   let links_text = gc_thread_links_text(station_db, caps, thread_id)?
