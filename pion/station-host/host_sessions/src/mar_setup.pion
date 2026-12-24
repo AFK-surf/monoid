@@ -56,7 +56,14 @@ fn mar_setup(o : d::OpenOptions, isolated~ : Bool = false) -> Result[String,Stri
   let model = o.model.unwrap_or(o.profile.model.unwrap_or(""))
   let context = o.model_context.unwrap_or(o.context.unwrap_or(128000))
   let cap = if o.context.unwrap_or(context) < context { o.context.unwrap_or(context) } else { context }
-  let output = o.model_output.unwrap_or(if cap <= 8192 { cap/2 } else { 8192 })
+  let raw_output = o.model_output.unwrap_or(if cap <= 8192 { cap/2 } else { 8192 })
+  // Some catalogs report output == context (e.g. Kimi 1M/1M) or exceed a user context cap.
+  // Clamp to a valid budget strictly below cap so MAR accepts the model instead of rejecting it.
+  let output = if raw_output >= cap && cap > 1 {
+    if cap <= 65536 { cap / 2 } else { 32768 }
+  } else {
+    raw_output
+  }
   if model == "" || output <= 0 || output >= cap { return Err("Choose a MAR model with known context and output limits") }
   let exec = mar_provider(o)?
   exec.push(("model",b::json_str(model)))
