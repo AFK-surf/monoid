@@ -718,6 +718,8 @@ struct McpCallJob {
   args : String
   rid : String
   done : host_http::Pending
+  // Reached through `station_tool`: a refusal says what the tool takes.
+  indirect : Bool
 }
 
 // `stop`: its pool's own end. A call its agent no longer waits for has no other (message_first.pion).
@@ -741,7 +743,18 @@ fn McpCallJob::run(self : McpCallJob, w : World, stop : host_runtime::CancelToke
     }
   }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: result }
-  let _ = self.done.send(reply(200, rpc.to_json()))
+  let done = if self.indirect && prop(result, "isError") is Bool(true) {
+    match managed_tool_named(self.managed.exposed_for(w, self.ws), self.name) {
+      Some(d) => self.done.takes(station_tools::parameters_said(d.name, d.input_schema))
+      None => self.done
+    }
+  } else { self.done }
+  let _ = done.send(reply(200, rpc.to_json()))
+}
+
+fn managed_tool_named(tools : Array[station_tools::ToolDecl], name : String) -> Option[station_tools::ToolDecl] {
+  for d in tools { if d.name == name { return Some(d) } }
+  None
 }
 
 fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "", hide_managed : Bool = false) -> Bool {
@@ -751,8 +764,8 @@ fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runt
   waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, hide_managed, rid: base_codec::json_stringify(id), done: done }))
 }
 
-fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "") -> Bool {
-  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done }))
+fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "", indirect : Bool = false) -> Bool {
+  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done, indirect: indirect }))
 }
 
 enum PostMcpCardTx {
