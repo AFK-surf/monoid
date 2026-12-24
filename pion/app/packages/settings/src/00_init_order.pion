@@ -626,6 +626,10 @@ pub let keys_searching : String = " search"
 // origin: local_station.mbt:49:1:55:74
 let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 
+// device_grants.pion: what the host said of the system's grants, and what it parsed to
+let grants_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
+let grants_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
+
 // local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
 let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
@@ -2310,6 +2314,8 @@ let words_keys : String =
 "core-views.move.summary.to\u{1e}" +
 "core-views.move.why.offline\u{1e}" +
 "core-views.move.why.stable\u{1e}" +
+"core-views.permissions.capture.name\u{1e}" +
+"core-views.permissions.control.name\u{1e}" +
 "core-views.present.net.relay\u{1e}" +
 "core-views.station.running\u{1e}" +
 "desktop.local.busy\u{1e}" +
@@ -2907,15 +2913,27 @@ let words_keys : String =
 "web-pages.passwords.ask.useOnePassword\u{1e}" +
 "web-pages.passwords.ask.usernamePlaceholder\u{1e}" +
 "web-pages.permissions.allow\u{1e}" +
+"web-pages.permissions.app.capture\u{1e}" +
+"web-pages.permissions.app.control\u{1e}" +
+"web-pages.permissions.app.microphone\u{1e}" +
+"web-pages.permissions.app.microphoneQcc\u{1e}" +
+"web-pages.permissions.helper.about\u{1e}" +
+"web-pages.permissions.helper.capture\u{1e}" +
+"web-pages.permissions.helper.control\u{1e}" +
+"web-pages.permissions.helper.microphone\u{1e}" +
+"web-pages.permissions.lacking\u{1e}" +
 "web-pages.permissions.lead\u{1e}" +
+"web-pages.permissions.microphone.name\u{1e}" +
 "web-pages.permissions.notify.name\u{1e}" +
 "web-pages.permissions.notify.purpose\u{1e}" +
 "web-pages.permissions.notify.without\u{1e}" +
 "web-pages.permissions.open\u{1e}" +
+"web-pages.permissions.qcc\u{1e}" +
 "web-pages.permissions.state.default\u{1e}" +
 "web-pages.permissions.state.denied\u{1e}" +
 "web-pages.permissions.state.granted\u{1e}" +
 "web-pages.permissions.state.unknown\u{1e}" +
+"web-pages.permissions.view\u{1e}" +
 "web-pages.permissions.where.browser\u{1e}" +
 "web-pages.permissions.where.mac\u{1e}" +
 "web-pages.permissions.where.windows\u{1e}" +
@@ -4512,6 +4530,8 @@ let en_packed : String =
 "Moving to {name}\u{1e}" +
 "Offline: available once it is back\u{1e}" +
 "Stable release: turn on Beta under its Software\u{1e}" +
+"Screen Recording\u{1e}" +
+"Accessibility\u{1e}" +
 "Relay\u{1e}" +
 "{n} agents running\u{1f}1 agent running\u{1e}" +
 "The previous action is still in progress\u{1e}" +
@@ -5109,15 +5129,27 @@ let en_packed : String =
 "Use 1Password\u{1e}" +
 "Username (optional)\u{1e}" +
 "Allow\u{1e}" +
+"Lets QCC see this screen; reopen {name} after allowing\u{1e}" +
+"Lets QCC use the mouse and keyboard\u{1e}" +
+"Voice input and sharing the microphone with a remote screen\u{1e}" +
+"QCC, voice input, and sharing the microphone with a remote screen\u{1e}" +
+"Allowed separately from {name} on this Mac\u{1e}" +
+"QCC and viewing this screen remotely\u{1e}" +
+"QCC and controlling this screen remotely\u{1e}" +
+"Lets QCC hear you\u{1e}" +
+"Some not allowed\u{1e}" +
 "System permissions {name} uses on this device; changes in system settings appear here immediately\u{1e}" +
+"Microphone\u{1e}" +
 "Notifications\u{1e}" +
 "Show banners when something needs your decision, fails, or someone sends a message\u{1e}" +
 "Without it: no banners; the badge still works\u{1e}" +
 "Open System Settings\u{1e}" +
+"Screen Recording, Accessibility and Microphone\u{1e}" +
 "Not requested yet\u{1e}" +
 "Not allowed\u{1e}" +
 "Allowed\u{1e}" +
 "Unavailable on this device\u{1e}" +
+"View\u{1e}" +
 "Click the site information icon left of the address bar → Notifications → Allow, then reload the page\u{1e}" +
 "System Settings → Notifications → {name} → Allow notifications\u{1e}" +
 "Settings → System → Notifications → {name}\u{1e}" +
@@ -6702,6 +6734,8 @@ let ja_packed : String =
 "{name} へ移行中\u{1e}" +
 "オフライン：オンラインになると選択できます\u{1e}" +
 "安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます\u{1e}" +
+"画面収録\u{1e}" +
+"アクセシビリティ\u{1e}" +
 "リレー\u{1e}" +
 "{n} 個の agent が実行中\u{1e}" +
 "前の操作がまだ完了していません\u{1e}" +
@@ -7299,15 +7333,27 @@ let ja_packed : String =
 "1Password で取得\u{1e}" +
 "ユーザー名（任意）\u{1e}" +
 "許可\u{1e}" +
+"QCC がこの画面を見るために使用します。許可後に {name} を開き直してください\u{1e}" +
+"QCC がマウスとキーボードを操作します\u{1e}" +
+"音声入力と、リモート画面へのマイク共有\u{1e}" +
+"QCC、音声入力、リモート画面へのマイク共有\u{1e}" +
+"この Mac では {name} とは別に許可します\u{1e}" +
+"QCC と、この画面のリモート表示\u{1e}" +
+"QCC と、この画面のリモート操作\u{1e}" +
+"QCC があなたの声を聞き取ります\u{1e}" +
+"一部未許可\u{1e}" +
 "このデバイスで {name} が使用するシステム権限です。システム設定での変更はここにすぐ反映されます\u{1e}" +
+"マイク\u{1e}" +
 "通知\u{1e}" +
 "判断が必要なとき、エラー発生時、またはメッセージ受信時にバナーを表示します\u{1e}" +
 "未許可の場合：バナーは表示されません（バッジは引き続き機能します）\u{1e}" +
 "システム設定を開く\u{1e}" +
+"画面収録、アクセシビリティ、マイク\u{1e}" +
 "未リクエスト\u{1e}" +
 "不許可\u{1e}" +
 "許可済み\u{1e}" +
 "このデバイスでは取得不可\u{1e}" +
+"表示\u{1e}" +
 "アドレスバー左側のサイト情報アイコンをクリック → 通知 → 許可 を選び、ページを再読み込みしてください\u{1e}" +
 "システム設定 → 通知 → {name} → 通知を許可\u{1e}" +
 "設定 → システム → 通知 → {name}\u{1e}" +
@@ -8892,6 +8938,8 @@ let ko_packed : String =
 "{name}(으)로 이전 중\u{1e}" +
 "오프라인: 온라인 상태가 되면 선택할 수 있습니다\u{1e}" +
 "정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다\u{1e}" +
+"화면 기록\u{1e}" +
+"손쉬운 사용\u{1e}" +
 "릴레이\u{1e}" +
 "agent {n}개 실행 중\u{1e}" +
 "이전 작업이 아직 진행 중입니다\u{1e}" +
@@ -9489,15 +9537,27 @@ let ko_packed : String =
 "1Password로 가져오기\u{1e}" +
 "사용자 이름(선택)\u{1e}" +
 "허용\u{1e}" +
+"QCC가 이 화면을 봅니다. 허용한 뒤 {name}을(를) 다시 여세요\u{1e}" +
+"QCC가 마우스와 키보드를 조작합니다\u{1e}" +
+"음성 입력과 원격 화면에 마이크 공유\u{1e}" +
+"QCC, 음성 입력, 원격 화면에 마이크 공유\u{1e}" +
+"이 Mac에서 {name}과(와) 별도로 허용합니다\u{1e}" +
+"QCC 및 이 화면 원격 보기\u{1e}" +
+"QCC 및 이 화면 원격 제어\u{1e}" +
+"QCC가 사용자의 말을 듣습니다\u{1e}" +
+"일부 허용 안 됨\u{1e}" +
 "이 기기에서 {name}에 필요한 시스템 권한입니다. 시스템 설정에서 변경하면 여기에 바로 반영됩니다\u{1e}" +
+"마이크\u{1e}" +
 "알림\u{1e}" +
 "결정이 필요하거나 오류가 발생하거나 메시지가 왔을 때 배너 표시\u{1e}" +
 "허용하지 않을 경우: 배너는 표시되지 않으며 배지는 정상 작동합니다\u{1e}" +
 "시스템 설정 열기\u{1e}" +
+"화면 기록, 손쉬운 사용, 마이크\u{1e}" +
 "아직 요청하지 않음\u{1e}" +
 "허용 안 됨\u{1e}" +
 "허용됨\u{1e}" +
 "이 기기에서 확인할 수 없음\u{1e}" +
+"보기\u{1e}" +
 "주소창 왼쪽의 사이트 정보 아이콘 클릭 → 알림 → 허용 선택 후 페이지 새로고침\u{1e}" +
 "시스템 설정 → 알림 → {name} → 알림 허용\u{1e}" +
 "설정 → 시스템 → 알림 → {name}\u{1e}" +
@@ -11082,6 +11142,8 @@ let zh_packed : String =
 "迁移到 {name}\u{1e}" +
 "离线：它上线后可选\u{1e}" +
 "正式版：在它的「软件与更新」里打开「测试版」后可选\u{1e}" +
+"屏幕录制\u{1e}" +
+"辅助功能\u{1e}" +
 "中继\u{1e}" +
 "{n} 个 agent 正在运行\u{1e}" +
 "上一个操作尚未完成\u{1e}" +
@@ -11679,15 +11741,27 @@ let zh_packed : String =
 "用 1Password 取用\u{1e}" +
 "账号（可不填）\u{1e}" +
 "允许\u{1e}" +
+"QCC 查看此屏幕；允许后需重新打开 {name}\u{1e}" +
+"QCC 操作鼠标和键盘\u{1e}" +
+"输入框语音输入、向远程屏幕共享麦克风\u{1e}" +
+"QCC、输入框语音输入、向远程屏幕共享麦克风\u{1e}" +
+"在这台 Mac 上单独授权，与 {name} 分开\u{1e}" +
+"QCC 和远程查看此屏幕\u{1e}" +
+"QCC 和远程控制此屏幕\u{1e}" +
+"QCC 听你说话\u{1e}" +
+"未全部允许\u{1e}" +
 "{name} 在此设备上所需的系统权限；在系统设置中更改后，此处会立即更新\u{1e}" +
+"麦克风\u{1e}" +
 "通知\u{1e}" +
 "需要你决定、出错或有人发消息时显示横幅\u{1e}" +
 "未授权时：无法显示横幅，红点不受影响\u{1e}" +
 "打开系统设置\u{1e}" +
+"屏幕录制、辅助功能和麦克风\u{1e}" +
 "尚未请求\u{1e}" +
 "未允许\u{1e}" +
 "已允许\u{1e}" +
 "此设备无法获取\u{1e}" +
+"查看\u{1e}" +
 "点地址栏左侧的网站信息图标 → 通知 → 允许，然后刷新页面\u{1e}" +
 "系统设置 → 通知 → {name} → 允许通知\u{1e}" +
 "设置 → 系统 → 通知 → {name}\u{1e}" +
@@ -13272,6 +13346,8 @@ let zh_tw_packed : String =
 "遷移到 {name}\u{1e}" +
 "離線：它上線後可選\u{1e}" +
 "正式版：在它的「軟體與更新」裡開啟「測試版」後可選\u{1e}" +
+"螢幕錄製\u{1e}" +
+"輔助使用\u{1e}" +
 "中繼\u{1e}" +
 "{n} 個 agent 正在執行\u{1e}" +
 "上一個操作尚未完成\u{1e}" +
@@ -13869,15 +13945,27 @@ let zh_tw_packed : String =
 "用 1Password 取用\u{1e}" +
 "帳號（可不填）\u{1e}" +
 "允許\u{1e}" +
+"QCC 檢視此螢幕；允許後需重新開啟 {name}\u{1e}" +
+"QCC 操作滑鼠和鍵盤\u{1e}" +
+"輸入框語音輸入、向遠端螢幕共享麥克風\u{1e}" +
+"QCC、輸入框語音輸入、向遠端螢幕共享麥克風\u{1e}" +
+"在這台 Mac 上單獨授權，與 {name} 分開\u{1e}" +
+"QCC 和遠端檢視此螢幕\u{1e}" +
+"QCC 和遠端控制此螢幕\u{1e}" +
+"QCC 聆聽你說話\u{1e}" +
+"未全部允許\u{1e}" +
 "{name} 在此裝置上所需的系統權限；在系統設定中變更後，此處會立即更新\u{1e}" +
+"麥克風\u{1e}" +
 "通知\u{1e}" +
 "需要你決定、發生錯誤或有人傳送訊息時顯示橫幅\u{1e}" +
 "未授權時：無法顯示橫幅，紅點不受影響\u{1e}" +
 "開啟系統設定\u{1e}" +
+"螢幕錄製、輔助使用和麥克風\u{1e}" +
 "尚未請求\u{1e}" +
 "未允許\u{1e}" +
 "已允許\u{1e}" +
 "此裝置無法取得\u{1e}" +
+"檢視\u{1e}" +
 "點選網址列左側的網站資訊圖示 → 通知 → 允許，然後重新整理頁面\u{1e}" +
 "系統設定 → 通知 → {name} → 允許通知\u{1e}" +
 "設定 → 系統 → 通知 → {name}\u{1e}" +

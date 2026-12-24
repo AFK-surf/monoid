@@ -22,6 +22,43 @@ test "权限, at each width and with either hand: notifications, what they are f
 }
 
 ///|
+test "权限 on a Mac: the app's grants and the Helper's apart, those not given first and there still once given, each asked of its owner" {
+  for w in [390.0, 1280.0] {
+    let at = dmath::format_double_shortest(w)
+    let host = fn(t : ui::Tester) {
+      t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"default\"},{\"grant\":\"microphone\",\"state\":\"denied\"}]}}")
+      // (said anew: the width before left what it said)
+      settings::grants_posted()
+      t.set_app_said("local_station", "{\"data\":\"/x\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}")
+    }
+    let t = setting_tester(.Permissions, w, h=2400.0, host=host)
+    let count = fn(s : String) -> Int { collections::arr_filter(t.words(), fn(x) { x.0 == s }).length() }
+    let top = fn(s : String) -> Double {
+      match collections::arr_search_by(t.words(), fn(x) { x.0 == s }) {
+        Some(i) => t.words()[i].2
+        Option::None => panic("no " + s + " at " + at)
+      }
+    }
+    // (the app's own, QCC's among them while the app runs it, and the Helper's as this Mac's station says them)
+    if count("屏幕录制") != 2 || count("辅助功能") != 2 || count("麦克风") != 1 || count("文稿") != 1 { panic("the grants of both: " + at) }
+    if !(top("辅助功能") < top("麦克风") && top("麦克风") < top("通知") && top("通知") < top("文稿")) { panic("those not given first: " + at) }
+    t.click(.Button, label="打开系统设置")
+    t.draw()
+    let asked = t.app_told("permissions.ask")
+    if asked != ["{\"owner\":\"app\",\"grant\":\"microphone\"}"] { panic("asked " + asked.join(",") + " at " + at) }
+    // (given meanwhile, and the Helper asked by the app itself: QCC's go to it, one row each)
+    t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"},{\"grant\":\"microphone\",\"state\":\"granted\"}]},\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"},{\"grant\":\"microphone\",\"state\":\"default\"}]}}")
+    settings::grants_posted()
+    t.draw()
+    t.advance(1000.0)
+    t.draw()
+    if count("屏幕录制") != 1 || count("辅助功能") != 1 || count("麦克风") != 2 || count("文稿") != 1 { panic("QCC's grants the Helper's: " + at + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join(" | ")) }
+    if !(top("麦克风") < top("通知")) { panic("a row given meanwhile moved: " + at) }
+    if settings::grants_missing() != 1 { panic("one lacking: " + at) }
+  }
+}
+
+///|
 test "归档, at each width and with either hand: the hint, its two ways, each station a row saying how it archives; its row opens its page" {
   for case in page_cases {
     let (w, platform) = case

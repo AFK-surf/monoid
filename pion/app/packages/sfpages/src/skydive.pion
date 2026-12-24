@@ -343,7 +343,7 @@ fn sd_profile_subtitle(choice : settings::SkydiveProfileChoice, needs_station : 
   }
 }
 
-fn sd_control_section(parent : view::View) -> Unit {
+fn sd_control_section(parent : view::View, core : settings::Core) -> Unit {
   sd_section(parent, first=true, fn() { sf::t("web-pages.skydive.section.control") }, fn(card : view::View) -> Unit {
     // 1. Enable Quick Control Computer
     sd_row(
@@ -359,6 +359,23 @@ fn sd_control_section(parent : view::View) -> Unit {
         )
       },
     )
+    // (what the system must let it do, where the host says it: 权限)
+    card.show(settings::grants_here, fn(slot : view::View) -> Unit {
+      sd_row(
+        slot,
+        fn() { sf::t("web-pages.settings.nav.permissions") },
+        fn() { sf::t("web-pages.permissions.qcc") },
+        fn(x : view::View) -> Unit {
+          comma_ui::button_node(
+            x,
+            fn() { sf::t("web-pages.permissions.view") },
+            fn() { (core.push)(.Permissions) },
+            hierarchy=comma_ui::Hierarchy::SecondaryGray,
+            size=comma_ui::Size::Md,
+          ) |> ignore
+        },
+      )
+    }, loc="src/sfpages/skydive.pion@stillfail")
     // 2. Standalone Launch / Hide QCC row (decoupled from account rows; sole Primary CTA on page)
     sd_row(
       card,
@@ -1373,7 +1390,7 @@ pub fn skydive_node(v : view::View, core : settings::Core, here : () -> settings
     blocks,
     fn(b, key) {
       match key {
-        "control" => sd_control_section(b)
+        "control" => sd_control_section(b, core)
         "accounts" => sd_accounts_section(b, core, here)
         _ => sd_behavior_section(b, layer, dialog_open)
       }
