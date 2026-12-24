@@ -3187,6 +3187,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         done(fixture_signin_bitwarden(f.mode, params))
         return
       }
+      // a sign-in's card whose vault auto-save failed (chat-signin-save-failed)
+      if name == "vault.approve" && f.mode == "chat-signin-save-failed" && settings::text(Some(params), "request") == "r-save" {
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("vault_locked")), ("message", codec::Json::String("Vault is locked"))]))))
+        return
+      }
       // a speech-to-text plugin's keys on this device (speech_fixture.pion)
       if name.starts_with("plugin.stt.device.") && fix_speech_secret_call(name, params, done) {
         return

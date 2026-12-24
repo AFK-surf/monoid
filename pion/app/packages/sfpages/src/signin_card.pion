@@ -90,7 +90,8 @@ struct SignInRun {
 // moved to 00_init_order.pion: signin_menu
 
 ///|
-/// The vault requests keeping a sign-in this device approved (asked, or failed): approved once.
+/// The vault requests keeping a sign-in this device approved (asked, failed, or denying): approved once, retriable on
+/// failure.
 // moved to 00_init_order.pion: signin_saving
 
 ///|
@@ -1108,6 +1109,60 @@ fn signin_deny(core : settings::Core, station : String, ask : sfbase::SignInAsk)
         signin_steps.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
         (core.say)(
           sf::t("android-misc.act.failed", args=[("what", sf::t("android-misc.signin.cancelWhat")), ("error", settings::error_text(e))]),
+        )
+      }
+    }
+  })
+}
+
+///|
+/// Approve keeping a completed sign-in in the vault (`vault.approve`), setting `signin_saving` to `"asked"` before the
+/// call so duplicate in-flight approvals are blocked and failed saves can be retried.
+fn signin_save_approve(core : settings::Core, station : String, save : String) -> Unit {
+  if save == "" {
+    return
+  }
+  if core.read_only != "" {
+    signin_saving.put(save, "failed")
+    (core.say)(core.read_only)
+    return
+  }
+  if signin_saving.get(save) == Some("asked") || signin_saving.get(save) == Some("denying") {
+    return
+  }
+  signin_saving.put(save, "asked")
+  (core.call)("vault.approve", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::workspace_of(station))), ("request", codec::Json::String(save))])), fn(r) {
+    match r {
+      Err(e) => {
+        signin_saving.put(save, "failed")
+        (core.say)(sf::t("android-misc.signin.saveFailed", args=[("why", settings::error_text(e))]))
+      }
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+/// Decline keeping a completed sign-in in the vault (`vault.deny`), settling the card cleanly after a failed save.
+fn signin_save_deny(core : settings::Core, station : String, save : String) -> Unit {
+  if save == "" {
+    return
+  }
+  if core.read_only != "" {
+    (core.say)(core.read_only)
+    return
+  }
+  if signin_saving.get(save) == Some("asked") || signin_saving.get(save) == Some("denying") {
+    return
+  }
+  signin_saving.put(save, "denying")
+  (core.call)("vault.deny", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::workspace_of(station))), ("request", codec::Json::String(save))])), fn(r) {
+    match r {
+      Ok(_) => ()
+      Err(e) => {
+        signin_saving.put(save, "failed")
+        (core.say)(
+          sf::t("android-misc.act.failed", args=[("what", sf::t("android-settings.vault.act.denyWhat")), ("error", settings::error_text(e))]),
         )
       }
     }
