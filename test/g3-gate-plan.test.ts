@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { planBatch, planMatrix } from "./plan-matrix.ts";
 import { inputsIn, inputsOf, tree } from "../scripts/native.ts";
+// @ts-expect-error: hash.mjs is plain JavaScript
+import { hashScope } from "../.github/actions/pion-cas/hash.mjs";
 
 // The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts) as a merge
 // check: scripts/check.sh's part station runs it (pipeline.yml's check-base, in gate.needs) for a change to what it
@@ -149,9 +151,28 @@ test("plan.sh reads the G3 paths from check.sh and scopes non-G3 check_base", as
 test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
   // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
   // out, or g3_paths_but takes back)
-  const listed = tree(root);
-  const files = [...new Set(["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
-    .flatMap((part) => inputsIn(listed, inputsOf(part))!.map(([file]) => file)))];
+  const g3Parts = ["station-pion", "pion-reader", "shell-station", "mesh", "runner"];
+  const partPaths = g3Parts.map((part) => inputsOf(part));
+  const positivePaths = [...new Set(partPaths.flat().filter((p) => !p.startsWith(":(exclude")))];
+  const listed = positivePaths.some((p) => p.startsWith(":"))
+    ? tree(root)
+    : (() => {
+        const gitOut = (args: string[]) => {
+          const r = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+          assert.equal(r.status, 0, r.stderr);
+          return r.stdout;
+        };
+        const staged: [string, string][] = [];
+        for (const line of gitOut(["ls-files", "-s", "-z", "--", ...positivePaths]).split("\0")) {
+          if (!line) continue;
+          const [meta, path] = line.split("\t");
+          staged.push([path!, meta!.split(" ")[1]!]);
+        }
+        const tracked = gitOut(["diff-files", "--name-only", "-z", "--", ...positivePaths]).split("\0").filter(Boolean);
+        const untracked = gitOut(["ls-files", "-o", "--exclude-standard", "-z", "--", ...positivePaths]).split("\0").filter(Boolean);
+        return { root, staged, dirty: [...new Set([...tracked, ...untracked])], hashes: new Map<string, string>() };
+      })();
+  const files = [...new Set(partPaths.flatMap((paths) => inputsIn(listed, paths)!.map(([file]) => file)))];
   assert.ok(files.length > 500, `${files.length} input files`);
   assert.ok(files.includes("pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion"), "station-pion is built from codecgen_rt");
   assert.ok(files.includes("pion/tools/codecgen/pion.toml"), "station-pion is built from the manifest pionc reads above codecgen_rt");
@@ -324,7 +345,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     return env;
   };
 
-  const runKey = (slot: string, parts = "", cwd = fixture, actionDir = casAction) => {
+  const runKeyCli = (slot: string, parts = "", cwd = fixture, actionDir = casAction) => {
     const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
     try {
       const ghEnv = join(tmp, "env");
@@ -372,8 +393,55 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     }
   };
 
+  // Run the real action.yml scope + key shell steps with hashScope computed in-process to avoid ~40 cold node forks.
+  const runKey = (slot: string, parts = "", cwd = fixture, actionDir = casAction) => {
+    const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
+    try {
+      const ghEnv = join(tmp, "env");
+      const ghOut = join(tmp, "out");
+      const scopeOut = join(tmp, "scope");
+      writeFileSync(ghEnv, "");
+      writeFileSync(ghOut, "");
+      const inputsFile = join(actionDir, "inputs.json");
+      const combined = [
+        `GITHUB_OUTPUT=${JSON.stringify(scopeOut)}`,
+        scopeScript,
+        `test ! -s "$GITHUB_ENV"`,
+        `scope=$(sed -n 's/^scope=//p' ${JSON.stringify(scopeOut)})`,
+        `printf 'SCOPE=%s\\n' "$scope"`,
+      ].join("\n");
+      const env = { ...cleanGitEnv(), GITHUB_ENV: ghEnv, SLOT: slot, PARTS: parts, SEED: "other", GITHUB_ACTION_PATH: actionDir };
+      const selected = spawnSync("bash", ["-euo", "pipefail", "-c", combined], { cwd, encoding: "utf8", env });
+      assert.equal(selected.status, 0, selected.stderr);
+      const scope = /^SCOPE=(host|station|core|updater)$/m.exec(selected.stdout)?.[1];
+      assert.ok(scope, "scope step selects host, station, core or updater");
+      const precomputed = hashScope(scope, cwd, inputsFile, env);
+      const keyRes = spawnSync(
+        "bash",
+        ["-euo", "pipefail", "-c", `node() { printf '%s\\n' "$__TEST_HASH"; }\n${keyScript}`],
+        { cwd, encoding: "utf8", env: { ...env, GITHUB_OUTPUT: ghOut, SCOPE: scope, __TEST_HASH: precomputed } },
+      );
+      assert.equal(keyRes.status, 0, keyRes.stderr);
+      const maxMb = /^PION_CACHE_MAX_MB=(\d+)$/m.exec(readFileSync(ghEnv, "utf8"))?.[1];
+      const parsed = Object.fromEntries(
+        readFileSync(ghOut, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => {
+            const i = l.indexOf("=");
+            return [l.slice(0, i), l.slice(i + 1)];
+          }),
+      );
+      if (maxMb) parsed._max_mb = maxMb;
+      return parsed;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
   // Golden digests from actions/runner v2.338.2 with the original hashFiles arguments.
-  const empty = runKey("station-host");
+  const empty = runKeyCli("station-host");
   assert.equal(empty.key, "pion-cas-v2-station-host--");
   assert.equal(empty.git_key, "pion-station-git-host-v2-");
   for (const path of [
@@ -393,7 +461,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     ["natives-mac-station-pion-darwin-arm64", ""],
     ["natives-linux-x64", "pion-reader:linux-x64 station-pion:linux-x64"],
   ] as const) {
-    const out = runKey(slot, parts);
+    const out = slot === "natives-linux-x64" ? runKeyCli(slot, parts) : runKey(slot, parts);
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-host-v2-");
     assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
@@ -411,7 +479,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     ["natives-linux-x64", "harness:linux-x64"],
     ["natives-linux-x64", "pion-reader:linux-x64"],
   ] as const) {
-    const out = runKey(slot, parts);
+    const out = slot === "natives-linux-x64" && parts === "pion-reader:linux-x64" ? runKeyCli(slot, parts) : runKey(slot, parts);
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
@@ -419,7 +487,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${stationSources}`);
   }
 
-  const coreOut = runKey("station-host-token");
+  const coreOut = runKeyCli("station-host-token");
   assert.equal(coreOut.git_scope, "core", "station-host-token scope");
   assert.equal(coreOut.git_prefix, "pion-client-core-git-v2-");
   assert.equal(coreOut.git_seed_prefix, "");
@@ -452,10 +520,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 station-pion:win32-x64", updaterDir).git_scope, "host");
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 pion-reader:win32-x64", updaterDir).git_scope, "station");
     // Real repo lock digest matches pion-updater-git-v1-<locks> (never pin the live lockfile hash).
-    const realUpdater = runKey("natives-updater-win32-x64", "updater:win32-x64", root);
-    const updaterLocks = spawnSync(process.execPath, [join(casAction, "hash.mjs"), "updater"], { cwd: root, encoding: "utf8" });
-    assert.equal(updaterLocks.status, 0, updaterLocks.stderr);
-    const expectedLocksHash = updaterLocks.stdout.trim().split(":")[2];
+    const realUpdater = runKeyCli("natives-updater-win32-x64", "updater:win32-x64", root);
+    const expectedLocksHash = hashScope("updater", root, undefined, cleanGitEnv()).split(":")[2];
     assert.match(expectedLocksHash!, /^[0-9a-f]{64}$/);
     assert.equal(realUpdater.git_key, `pion-updater-git-v1-${expectedLocksHash}`);
   } finally {
@@ -477,6 +543,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   assert.equal(runKey("main-unit-linux-x64").key, `pion-cas-v2-main-unit-linux-x64-${tc}-${stationSources}`);
 
   // Non-compile extensions in inputs.excludeExtensions (case-insensitive) do not bust source keys.
+  const sparseHashes = hashScope("host", fixture, undefined, cleanGitEnv());
   const excludedSamples = [
     "station-host/tests/e2e/launcher-install-guards-parity.test.ts",
     "station-host/tests/e2e/UPPER.TS",
@@ -489,11 +556,11 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     "station-host/protocol/lock.spthy",
   ];
   for (const rel of excludedSamples) put("pion/" + rel, "v1");
-  assert.equal(runKey("station-host").key, sparse.key, "excluded non-compile files must not change host key");
+  assert.equal(hashScope("host", fixture, undefined, cleanGitEnv()), sparseHashes, "excluded non-compile files must not change host key");
   for (const rel of excludedSamples) put("pion/" + rel, "v2-edited");
-  assert.equal(runKey("station-host").key, sparse.key, "editing excluded non-compile files must not change host key");
+  assert.equal(hashScope("host", fixture, undefined, cleanGitEnv()), sparseHashes, "editing excluded non-compile files must not change host key");
   put("pion/station-main/scripts/ci_plan_pion_station_main.py", "edited");
-  assert.equal(runKey("main-unit-linux-x64").key, `pion-cas-v2-main-unit-linux-x64-${tc}-${stationSources}`);
+  assert.equal(hashScope("station", fixture, undefined, cleanGitEnv()).slice(0, -65), `${tc}:${stationSources}`);
   put("pion/client-core/packages/core_runtime/README.md", "edited");
   assert.equal(runKey("station-host-token").key, coreOut.key);
   const badScope = spawnSync(process.execPath, [join(casAction, "hash.mjs"), "excludeExtensions"], {
@@ -512,16 +579,16 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     "station-host/host_sessions/pion.toml",
     "station-host/host_sessions/new.unknownext",
   ].entries()) {
-    const before = runKey("station-host").key;
+    const before = hashScope("host", fixture, undefined, cleanGitEnv());
     put("pion/" + rel, `compile-v${i}`);
-    const after = runKey("station-host").key;
+    const after = hashScope("host", fixture, undefined, cleanGitEnv());
     assert.notEqual(after, before, `${rel} must change host key`);
     rmSync(join(fixture, "pion/" + rel));
   }
-  assert.equal(runKey("station-host").key, sparse.key, "removing added compile inputs restores host key");
+  assert.equal(hashScope("host", fixture, undefined, cleanGitEnv()), sparseHashes, "removing added compile inputs restores host key");
   put("pion/station-host/extra/Pion.LOCK", "edited");
-  assert.notEqual(runKey("station-host").key, sparse.key);
-  assert.equal(runKey("station-host").git_key, sparse.git_key);
+  assert.notEqual(hashScope("host", fixture, undefined, cleanGitEnv()).split(":")[1], sparseHashes.split(":")[1]);
+  assert.equal(hashScope("host", fixture, undefined, cleanGitEnv()).split(":")[2], sparseHashes.split(":")[2]);
   if (process.platform !== "win32") {
     symlinkSync("../station", join(fixture, "pion/station-host/linked-dir"));
     symlinkSync("../station/A", join(fixture, "pion/station-host/linked-file"));
@@ -878,11 +945,11 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     git("add", "pion");
     git("commit", "-q", "-m", "init");
 
-    const fullKey = runKey("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
+    const fullKey = runKeyCli("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
     git("update-index", "--skip-worktree", "pion/station-test-harness/pion.lock");
     rmSync(join(sparseRepo, "pion/station-test-harness"), { recursive: true, force: true });
 
-    const sparseKey = runKey("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
+    const sparseKey = runKeyCli("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
     assert.equal(sparseKey.git_key, fullKey.git_key, "sparse checkout must keep exact full-checkout locks hash");
 
     const gitRoot = join(sparseHome, ".cache/pion/git");
