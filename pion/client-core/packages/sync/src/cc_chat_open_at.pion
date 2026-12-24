@@ -43,7 +43,7 @@ fn ClientCore::open_at_weighted(
     h.at_window.clear()
     h.at_window.push((st, th, gen, w))
   }
-  self.chat_pages.set(chat_page_key(st, th), page)
+  self.chat_page_opened(st, th, page)
   guard slot is Some(slot) else { return true }
   if capped { slot.capped_offline = true }
   if online && (w.fwd_gap || w.back_gap || (!w.fwd_complete && w.fwd_last < to)) {

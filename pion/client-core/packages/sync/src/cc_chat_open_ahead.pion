@@ -46,3 +46,13 @@ fn ClientCore::note_chat_entry_opened(self : ClientCore, st : String, th : Int) 
 fn ClientCore::read_opened_entries(self : ClientCore, st : String, th : Int, now : Int64, rows : Int, weighted : Bool) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   store::read_chat_entries(self.md_store_for(st), th, now, rows~, weighted~, opened=!self.chat_only_ahead(st, th))
 }
+
+/// `page` as chat `th` of `st` opens at a place. The one read ahead stands where it is the same window: its entries are
+/// kept true as an open page's are, so they are neither read nor drawn again as it shows.
+fn ClientCore::chat_page_opened(self : ClientCore, st : String, th : Int, page : ChatPage) -> Unit {
+  let key = chat_page_key(st, th)
+  if self.chat_pages.get(key) is Some(p) && p.only_ahead && p.entries.is_some() && p.first == page.first && p.last == page.last && p.at == page.at && p.at_offset == page.at_offset && p.weighted == page.weighted {
+    return
+  }
+  self.chat_pages.set(key, page)
+}

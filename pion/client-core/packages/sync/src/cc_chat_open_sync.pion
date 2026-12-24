@@ -661,7 +661,7 @@ pub fn ClientCore::prepare_chat_open_sync(
         page.last = last_bound
         page.at = Some(n)
         page.at_offset = target_at_offset
-        self.chat_pages.set(chat_page_key(st, th), page)
+        self.chat_page_opened(st, th, page)
         self.chat_open_sync.mark_slot_opened(slot)
         self.sync_page_waiting_hook(st)
         return None
