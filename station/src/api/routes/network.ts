@@ -24,15 +24,21 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
     let body: any;
     try { body = JSON.parse(r.body.toString("utf8")); }
     catch { return genericError(400, "invalid JSON"); }
-    const set: { congestion?: "cubic" | "bbr" } = {};
-    if (body !== null && typeof body === "object" && "congestion" in body) {
-      if (body.congestion !== "cubic" && body.congestion !== "bbr") return error(400, "congestion: expected cubic or bbr");
-      set.congestion = body.congestion;
+    const set: { congestion?: "cubic" | "bbr"; dht?: boolean } = {};
+    if (body !== null && typeof body === "object") {
+      if ("congestion" in body) {
+        if (body.congestion !== "cubic" && body.congestion !== "bbr") return error(400, "congestion: expected cubic or bbr");
+        set.congestion = body.congestion;
+      }
+      if ("dht" in body) {
+        if (typeof body.dht !== "boolean") return error(400, "dht: expected a boolean");
+        set.dht = body.dht;
+      }
     }
-    if (Object.keys(set).length === 0) return error(400, "expected congestion");
+    if (Object.keys(set).length === 0) return error(400, "expected congestion or dht");
     await config.updateSoon((raw) => { raw.network = { ...raw.network, ...set }; });
     changed?.();
-    return json(200, JSON.stringify(networkView(config.raw())));
+    return json(200, JSON.stringify(networkView(config.raw(), cloud?.state, process.env.STILLFAIL_NO_DHT === "1")));
   },
 }, {
   // The station started again (ops/restart.ts): its launcher hands over to a new process.

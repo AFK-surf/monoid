@@ -70,7 +70,7 @@ fn dscp_of(d : String) -> Result[Int, String] {
 // `bindAddr`, `relayOnly`, `dscp`, `backupKeepAliveMs`, `backupIdleMs`); bound with a word of them otherwise, it bound
 // the station a new endpoint at each handover between the engines, every device's connection cut, and the station off
 // the mesh while the new one bound.
-pub fn station_bind(seed : Bytes, relays : Array[String], env : BindEnv, congestion : String, relay_token : String, backup_slow : Bool = true) -> mesh_door::ShellEnvelope {
+pub fn station_bind(seed : Bytes, relays : Array[String], env : BindEnv, congestion : String, relay_token : String, backup_slow : Bool = true, dht : Bool = true) -> mesh_door::ShellEnvelope {
   let alpns : Array[base_codec::Json] = []
   for a in station_alpns() { alpns.push(base_codec::json_str(base_codec::hex_encode(a.to_bytes()))) }
   let urls : Array[base_codec::Json] = []
@@ -80,7 +80,7 @@ pub fn station_bind(seed : Bytes, relays : Array[String], env : BindEnv, congest
     ("relayUrls", base_codec::json_arr(urls)),
     ("discovery", base_codec::json_bool(env.discovery)),
   ]
-  if !env.dht { fields.push(("dht", base_codec::json_bool(false))) }
+  if !(env.dht && dht) { fields.push(("dht", base_codec::json_bool(false))) }
   if env.bind_addr != "" { fields.push(("bindAddr", base_codec::json_str(env.bind_addr))) }
   if congestion != "" { fields.push(("congestion", base_codec::json_str(congestion))) }
   match env.dscp { Some(d) => fields.push(("dscp", base_codec::json_int(d))); None => () }
@@ -125,6 +125,115 @@ pub fn congestion_of(config : String) -> String {
     Some(n) => match base_codec::json_get(n, "congestion") { Some(Str("cubic")) => "cubic"; _ => "bbr" }
     None => "bbr"
   }
+}
+
+// Explicit Mainline DHT override in config.json (`network.dht`, settings.ts `dhtExplicitOf`).
+pub fn dht_explicit_of(config : String) -> Option[Bool] {
+  let raw = match base_codec::json_parse(config) { Ok(v) => v; Err(_) => return None }
+  match base_codec::json_get(raw, "network") {
+    Some(n) => match base_codec::json_get(n, "dht") {
+      Some(Bool(b)) => Some(b)
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn json_list_has_other_station(items : Option[base_codec::Json], self_id : String) -> Bool {
+  match items {
+    Some(Arr(xs)) => {
+      for x in xs {
+        let id = station_common::json_str_field(x, "id").unwrap_or("")
+        if id != "" && id != self_id { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+// Whether any connected workspace in a parsed `cloud.json` object lists another station or rig besides this station.
+pub fn cloud_json_has_other_station(cloud : base_codec::Json) -> Bool {
+  match cloud {
+    Obj(_) => ()
+    _ => return false
+  }
+  let self_id = station_common::json_str_field(cloud, "station").unwrap_or("")
+  if json_list_has_other_station(base_codec::json_get(cloud, "peers"), self_id) ||
+  json_list_has_other_station(base_codec::json_get(cloud, "rigs"), self_id) {
+    return true
+  }
+  match base_codec::json_get(cloud, "joined") {
+    Some(Arr(js)) => {
+      for j in js {
+        if json_list_has_other_station(base_codec::json_get(j, "peers"), self_id) ||
+        json_list_has_other_station(base_codec::json_get(j, "rigs"), self_id) {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(cloud, "controlled_workspaces") {
+    Some(Arr(cws)) => {
+      for cw in cws {
+        if json_list_has_other_station(base_codec::json_get(cw, "peers"), self_id) { return true }
+      }
+    }
+    _ => ()
+  }
+  json_list_has_other_station(base_codec::json_get(cloud, "inbound_controllers"), self_id)
+}
+
+// Whether any connected workspace in `CloudState` lists another station or rig besides this station.
+pub fn cloud_has_other_station(state : Option[station_cloud::CloudState]) -> Bool {
+  let s = match state { Some(v) => v; None => return false }
+  let self_id = s.station
+  for p in s.peers {
+    let id = station_common::json_str_field(p, "id").unwrap_or("")
+    if id != "" && id != self_id { return true }
+  }
+  for r in s.rigs {
+    if r.id != "" && r.id != self_id { return true }
+  }
+  for j in s.joined {
+    for p in j.peers {
+      let id = station_common::json_str_field(p, "id").unwrap_or("")
+      if id != "" && id != self_id { return true }
+    }
+    match j.rigs {
+      Some(rs) => {
+        for r in rs {
+          if r.id != "" && r.id != self_id { return true }
+        }
+      }
+      None => ()
+    }
+  }
+  for cw in s.controlled_workspaces {
+    for p in cw.peers {
+      let id = station_common::json_str_field(p, "id").unwrap_or("")
+      if id != "" && id != self_id { return true }
+    }
+  }
+  for ic in s.inbound_controllers {
+    if ic.id != "" && ic.id != self_id { return true }
+  }
+  false
+}
+
+// Effective Mainline DHT setting: STILLFAIL_NO_DHT=1 forces off, else explicit config.network.dht, else workspace default.
+pub fn effective_dht(config : String, env_dht : Bool, has_other_station : Bool) -> Bool {
+  if !env_dht { return false }
+  match dht_explicit_of(config) {
+    Some(b) => b
+    None => has_other_station
+  }
+}
+
+fn Plane::effective_dht(self : Plane, env_dht : Bool) -> Bool {
+  let cfg = match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => text; _ => "" }
+  effective_dht(cfg, env_dht, cloud_has_other_station(self.client.store.state))
 }
 
 // The congestion controller config.json names, set on the bound endpoint for its connections from now on (mesh.ts

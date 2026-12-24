@@ -63,6 +63,7 @@ test "R7 P1: ReloadRigGrants does not install undelivered grant into verified_gr
       on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
       on_software: station_rig::default_on_software,
+      on_network: station_rig::default_on_network,
       reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
       stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
     }
@@ -291,6 +292,7 @@ test "chain.retire Phase 1 (Astra R5 P1-2): host_devices advance_person_chain & 
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
     on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
     on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
   }
@@ -458,6 +460,7 @@ test "chain.retire Phase 1 (Astra R7 P1): mesh person-chains.json & set_rig_pers
       on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
       on_software: station_rig::default_on_software,
+      on_network: station_rig::default_on_network,
       reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
       stop_session: fn(_w : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
     }

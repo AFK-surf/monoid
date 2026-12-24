@@ -268,7 +268,7 @@ fn put_root(name : String, params : base_codec::Json, fields : Array[(String, St
 /// The operations a write here may be (`write-classes.json`'s `put`): what else is asked goes as every operation does.
 let PUT_OPS : Array[String] = [
   "profile.put", "profile.share", "connect.put", "runtime.setEnabled", "search.setPersonal", "diagnostics.setLogs",
-  "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion", "software.channel", "software.auto",
+  "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion", "network.setDht", "software.channel", "software.auto",
   "slack.identity", "profile.addModel", "drive.setRoots", "skill.share", "profile.delete", "connect.delete", "slack.dropApp",
   "memory.delete", "telegram.unbind", "mcpServers.save",
 ]
@@ -563,6 +563,7 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
     "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n")], true)
     "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b"), ("afreshAfterCompactions", "n")], false)
     "network.setCongestion" => put_root("network", params, [("congestion", "s")], true)
+    "network.setDht" => put_root("network", params, [("dht", "b")], true)
     "runtime.setEnabled" =>
     match (present::cj_text(params, "runtime"), present::cj_get(params, "enabled")) {
       (Some(rt), Some(base_codec::Json::Bool(on))) if rt.length() > 0 =>
