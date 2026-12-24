@@ -1283,8 +1283,10 @@ fn session_refills_at_with_config(
   ws~ : Option[String] = None,
   home~ : Option[String] = None,
   w_opt~ : Option[World] = None,
+  speed~ : String = "",
 ) -> Int64 {
   let snap = ProfileStatusSnapshot::load(db)
+  let need_uf = speed.trim() == "ultrafast"
   let disabled = string_items(prop(cfg, "disabledRuntimes"))
   let raw_profs = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
   let slots = match owner { Some(o) => o.borrow.slots_snapshot(); None => Map::new() }
@@ -1297,6 +1299,7 @@ fn session_refills_at_with_config(
   let accounts : Map[String, String] = Map::new()
   let rts_map : Map[String, Array[String]] = Map::new()
   let scopes : Map[String, String] = Map::new()
+  let ran : Map[String, String] = Map::new()
   let data_dir = match owner { Some(o) => o.data; None => "." }
   let eff_home = match home {
     Some(_) => home
@@ -1316,6 +1319,7 @@ fn session_refills_at_with_config(
       }
       if !profile_allowed_in(entry, prof_raw, ws, eff_home, console_only=refill_console_only) { continue }
       if !copy_serves(entry, ws, eff_home) { continue }
+      if need_uf && !supports_reported_ultrafast(snap.status(id).ultrafast, prof_raw, model) { continue }
       let remote = host_upkeep::remote_active_in(slots, entry)
       elsewhere.set(id, remote)
       let remote_cap = host_upkeep::remote_cap_in(slots, entry)
@@ -1350,13 +1354,13 @@ fn session_refills_at_with_config(
       if has_agy {
         let health = snap.health_at(id, owner, now_ms, host_unreachable=host_down, account_key=account)
         let group = spent_scope(true, health.quota, eff_model)
-        if group != "" { scopes.set(id, group) }
+        if group != "" { scopes.set(id, group); ran.set(id, eff_model.unwrap_or("")) }
         let agy_prof = snap.live_catalog(station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) })
         agy_ok = station_drivers::profile_serves_model(agy_prof, model) && !live_check_omits_model(agy_prof, "agy", health.check, model)
         if agy_ok { prof = agy_prof }
       } else {
         let group = spent_scope(entry_runs_agy(entry), snap.health_at(id, None, now_ms).quota, eff_model)
-        if group != "" { scopes.set(id, group) }
+        if group != "" { scopes.set(id, group); ran.set(id, eff_model.unwrap_or("")) }
       }
       let has_non_agy = rts.length() > (if has_agy { 1 } else { 0 })
       let non_agy_ok = if has_non_agy { station_drivers::profile_serves_model(live, model) } else { false }
@@ -1374,19 +1378,21 @@ fn session_refills_at_with_config(
       rts_map.set(id, rts)
       if has_name(rts, own_runtime) {
         same.push(prof)
-      } else if listed.length() == 0 {
-        let mut any_enabled_other = false
-        for r in rts {
-          if r != own_runtime && !has_name(disabled, r) { any_enabled_other = true; break }
-        }
-        if any_enabled_other { across.push(prof) }
+      } else if listed.length() == 0 && own_runtime != "acp" && model.is_some() {
+        // (the runtimes `select_profile_across` would move it to: none for a chat that names no model)
+        let to : Array[String] = []
+        for r in rts { if r != "acp" && !has_name(disabled, r) && speed_allows_runtime(r, speed.trim(), false) { to.push(r) } }
+        rts_map.set(id, to)
+        if to.length() > 0 { across.push(prof) }
       }
     }
   }
   let signals = station_drivers::PoolSignals::{
     now_ms: now_ms,
     health_fn: fn(id : String) -> station_drivers::ProfileHealth {
-      snap.health_at(id, owner, now_ms, host_unreachable=down.get(id).unwrap_or(false), account_key=accounts.get(id).unwrap_or(""), group=scopes.get(id).unwrap_or(""), model=model)
+      // (a group's mark is weighed by the windows of the model the chat would run there, the account's own where it names none)
+      let runs = match ran.get(id) { Some(m) => optional(m); None => model }
+      snap.health_at(id, owner, now_ms, host_unreachable=down.get(id).unwrap_or(false), account_key=accounts.get(id).unwrap_or(""), group=scopes.get(id).unwrap_or(""), model=runs)
     },
     load_fn: fn(id : String) -> Int { totals.get(id).unwrap_or(0) },
     local_active_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
@@ -1426,6 +1432,7 @@ fn session_refills_at_with_config(
     on_capped~,
     own_spent_until~,
     spent_until_of~,
+    own_model~,
   )
 }
 
@@ -1451,5 +1458,6 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     ws=optional(text_column(srow, "ws")),
     home=home_workspace(w, owner.data),
     w_opt=Some(w),
+    speed=text_column(srow, "speed"),
   )
 }

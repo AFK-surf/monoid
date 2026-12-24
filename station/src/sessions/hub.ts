@@ -3236,6 +3236,23 @@ export class Hub {
     this.drainCapQueue();
   }
 
+  /// A profile's allowance was read, the same as before or not: a session waiting for a refill that could go on with it,
+  /// where a reading made after its limit has room for its model, asks again when it goes on.
+  quotaRead(profile: string) {
+    const quota = this.accounts.healthOf(profile).quota;
+    if (quota?.state !== "ok") return;
+    const readAt = Number(quota.checkedAt);
+    for (const actor of this.actors.values()) {
+      if (!actor.awaitsRefill()) continue;
+      const row = this.store.getSession(actor.key);
+      if (row === null || !this.accounts.isWithinWindows(profile, row.model)) continue;
+      if (!(readAt > (this.store.lastTurn(actor.key)?.endedAt ?? 0)) || !this.accounts.goesOnWith(row, profile)) continue;
+      void actor.quotaRead().catch((error) => {
+        log.warn("hub", "could not ask a waiting session again after an allowance was read", { session: actor.key, error: (error as Error).message });
+      });
+    }
+  }
+
   /// A profile's allowance was updated: clears overage-credit memory when its windows refill, or notifies sessions
   /// actively running a turn on it when its windows just crossed 100% into overage credits.
   quotaUpdated(profile: string) {
