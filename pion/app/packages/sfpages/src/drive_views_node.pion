@@ -254,6 +254,75 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
 }
 
 ///|
+/// Bring `key` into view of `place` using minimal scrolling from live `Sight[String]`:
+/// - Wholly visible (`[first_idx, whole_idx]`, not clipped at `s.first`): do not scroll.
+/// - Above viewport (`idx < first_idx`, or `s.first` clipped past 0.5pt): align to top (`offset=0.0`).
+/// - Below viewport (`idx > whole_idx`): scroll to end for the last row so footer room shows; otherwise align bottom
+///   to `s.shows - foot_clear` (matching `s.whole` from `list_sight.pion`) using measured row height when available
+///   (falling back to `row_h`), or align to top when `s.shows - foot_clear <= th`, never pulling normal rows to top.
+/// - Before first layout, empty viewport, or key not yet in `keys`: fall back to `place.bring(..., glide=true)`.
+fn reveal_row(place : view::ListPlace[String], keys : Array[String], key : String, row_h : Double, foot_clear : Double) -> Unit {
+  let mut idx = -1
+  for i in 0..<keys.length() {
+    if keys[i] == key {
+      idx = i
+      break
+    }
+  }
+  if idx < 0 {
+    place.bring(key, glide=true)
+    return
+  }
+  match place.sight_live() {
+    Some(s) if s.shows > 0.0 => {
+      let mut first_idx = -1
+      for j in 0..<keys.length() {
+        if keys[j] == s.first {
+          first_idx = j
+          break
+        }
+      }
+      if first_idx < 0 {
+        place.bring(key, glide=true)
+        return
+      }
+      if idx < first_idx || (idx == first_idx && s.into > 0.5) {
+        place.bring(key, glide=true)
+        return
+      }
+      let whole_idx = match s.whole {
+        Some(wk) => {
+          let mut wi = -1
+          for j in first_idx..<keys.length() {
+            if keys[j] == wk {
+              wi = j
+              break
+            }
+          }
+          wi
+        }
+        Option::None => -1
+      }
+      if whole_idx >= 0 && idx <= whole_idx {
+        return
+      }
+      if idx + 1 >= keys.length() {
+        place.to_end(glide=true)
+      } else {
+        let th = match place.span_between(key, keys[idx + 1], measured=true) {
+          Some(h) if h > 0.0 => h
+          _ => row_h
+        }
+        let avail = s.shows - foot_clear
+        let off = if avail > th { th - avail } else { 0.0 }
+        place.bring(key, offset=off, glide=true)
+      }
+    }
+    _ => place.bring(key, glide=true)
+  }
+}
+
+///|
 /// The rows of a list or a tree (`tree`: folders opened in place) of the folder `at` in node `parent` (filling it),
 /// in a page's list of their own: `head` over them (in what scrolls), `empty` where the folder has nothing, `foot` the
 /// room under the last (the frame's). The row asked into view (a key moved to it, a new folder named) brought there, as
@@ -331,6 +400,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     let place : view::ListPlace[String] = view::ListPlace::new()
     // a row asked into view (a key moved to it), or the one being named, and that one again as the room the list has
     // changes (the soft keyboard up, the list shorter: it comes up over it): as near as it needs to come
+    let row_h = if compact { row_compact_est } else { row_est }
     l.reacts(fn() {
       match s.b.to_show() {
         Some(w) => (Some(w), 0.0)
@@ -343,7 +413,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     }, fn(want) {
       match want.0 {
         Some(w) => {
-          place.bring("r/" + w, glide=true)
+          reveal_row(place, signals::untracked(fn() { keyed.keys() }), "r/" + w, row_h, rows_foot + signals::untracked(foot))
           // (and once the room it is given is laid out as it changed: what covers it come, the list shorter)
           l.at_moment(l.cause_at() + 1.0, fn() { if s.b.renaming_now() == Some(w) { place.centre("r/" + w) } }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
           s.b.shown_done()
@@ -726,7 +796,7 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
           b.reacts(fn() { s.b.to_show() }, fn(want) {
             match want {
               Some(w) if w.starts_with(at.path + "\n") => {
-                place.bring(utf16::exact_view(w, start=utf16::len(at.path) + 1), glide=true)
+                reveal_row(place, signals::untracked(fn() { keyed.keys() }), utf16::exact_view(w, start=utf16::len(at.path) + 1), row_compact_est, 0.0)
                 s.b.shown_done()
               }
               _ => ()
