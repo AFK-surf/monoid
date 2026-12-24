@@ -427,11 +427,19 @@ test "winter_snow_overlay_creates_zero_nodes_while_off_and_mounts_on_toggle" {
   t.tree_frames_from_now()
   sfbase::christmas_recap_feature.set(true)
   t.draw()
+  let mut on_unseen = 0
+  for f in t.tree_frames() {
+    on_unseen = on_unseen + f.made
+  }
+  ws_check(on_unseen == 0, "creates zero nodes while no control of the window catches snow: \{on_unseen}")
+  t.tree_frames_from_now()
+  t.in_window(0, fn() { ws_world.untracked().main_seen.set(true) })
+  t.draw()
   let mut on_made = 0
   for f in t.tree_frames() {
     on_made = on_made + f.made
   }
-  ws_check(on_made > 0, "mounts overlay nodes once toggled on")
+  ws_check(on_made > 0, "mounts overlay nodes once a control catches snow")
   t.tree_frames_from_now()
   sfbase::christmas_recap_feature.set(false)
   t.draw()

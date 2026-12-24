@@ -1459,7 +1459,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
   full_layers_node(root, src)
-  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window when enabled and unseen.
+  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window while unseen,
+  // never over the way in to a first workspace (its account has no year to look back on yet).
   if first {
     root.reacts(fn() {
       let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
@@ -1468,7 +1469,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         app_is(src) is .SignedIn,
         prefs is Some(_),
         settings::flag(prefs, "christmasRecapSeen"),
-        sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
+        landing_now(src) || sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
       )
     }, fn(st) {
       if st.0 && st.1 && st.2 && !st.3 && !st.4 {

@@ -106,6 +106,20 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
+/// The prefs of a run from before the 2026 Christmas Recap opened for everyone say nothing of it: seen, as whoever made
+/// the run had no such window over its pages.
+fn with_recap_seen(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) if !collections::ordered_map_contains_mapkey(m, "christmasRecapSeen") => {
+      let out = m.copy()
+      out.set("christmasRecapSeen", codec::Json::True)
+      Some(codec::Json::Object(out))
+    }
+    _ => v
+  }
+}
+
+///|
 /// Older runs shared the full view between the jobs bar and its sheet, or the shell and its attention panel.
 // kept across runs: Flow::start says which the next recording has before its first frame
 // moved to 00_init_order.pion: legacy_chat_jobs, legacy_workspace_marks
@@ -530,7 +544,7 @@ pub fn source() -> sfbase::Source {
         return made_once(name, params, s, Option::None, fn(v, _) { settings::profiles_rows(v) })
       }
       let value = if name == "prefs" {
-        with_rail_view(s.value)
+        with_recap_seen(with_rail_view(s.value))
       } else if name == "chatGpus" && legacy_chat_gpus.v && s.value is Option::None && s.error is Option::None {
         Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([]))])))
       } else {

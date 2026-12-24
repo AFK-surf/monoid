@@ -697,7 +697,7 @@ test "cache cold sits below need card with zero audit faults across sizes, font 
     let calls_en : Array[Made] = []
     let t_en = fake_core(calls_en, over=fn(name, tp) {
       if name == "prefs" {
-        return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String("en"))]))) }
+        return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String("en")), ("christmasRecapSeen", codec::Json::True)]))) }
       }
       if name != "chat" { return tp }
       match tp.value {
@@ -890,7 +890,7 @@ test "offline and updating chats show status in station capsule and composer pla
     let calls_en : Array[Made] = []
     let t_en = fake_core(calls_en, over=fn(name, tp) {
       if name == "prefs" {
-        return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String("en"))]))) }
+        return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String("en")), ("christmasRecapSeen", codec::Json::True)]))) }
       }
       if name != "chat" { return tp }
       match tp.value {

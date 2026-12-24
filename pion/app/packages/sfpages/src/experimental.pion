@@ -3,7 +3,6 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
-import "sfnoel"
 import "signals"
 import "view"
 
@@ -51,9 +50,6 @@ pub fn experimental_node(v : view::View, core : settings::Core, _here : () -> se
     let out : Array[String] = []
     for e in settings::experimental_items(core) {
       out.push(e.0)
-      if e.0 == "christmasRecap" && e.1 {
-        out.push("christmasRecap:replay")
-      }
     }
     out.push(AGY_FILE_INPUT_KEY)
     out
@@ -72,9 +68,7 @@ pub fn experimental_node(v : view::View, core : settings::Core, _here : () -> se
 
 ///|
 fn experimental_item(v : view::View, core : settings::Core, id : String) -> Unit {
-  if id == "christmasRecap:replay" {
-    sf::card_link_node(v, fn() { sf::t("web-main.recap.replay") }, fn() { "" }, fn() { sfnoel::recap_open_manual() }, loc="src/sfpages/experimental.pion@stillfail")
-  } else if id == AGY_FILE_INPUT_KEY {
+  if id == AGY_FILE_INPUT_KEY {
     v.box(fn(at) {
       sf::card_link_node(at, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_summary(core) }, fn() {
         let (x, y, w, h) = at.placed_window_now()

@@ -1337,7 +1337,7 @@ test "desktop notice window level belongs to its own instance even when the firs
         return sfbase::Topic::{ value: None, error: None, version: 0 }
       }
       if name == "prefs" && !top.get() {
-        return sfbase::Topic::{ value: Some(settings::obj([("noticeWindow", codec::Json::String("on")), ("noticeWindowOnTop", codec::Json::String("off"))])), error: None, version: 2 }
+        return sfbase::Topic::{ value: Some(settings::obj([("noticeWindow", codec::Json::String("on")), ("noticeWindowOnTop", codec::Json::String("off")), ("christmasRecapSeen", codec::Json::True)])), error: None, version: 2 }
       }
       (base.topic_read)(name, params)
     } }

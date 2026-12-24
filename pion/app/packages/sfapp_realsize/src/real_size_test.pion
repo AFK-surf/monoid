@@ -177,7 +177,6 @@ test "snow-on chat stays within opening budget and submits zero snow draws when 
                 _ => collections::ordered_map_new()
               }
               features.set("commaLook", codec::Json::True)
-              features.set("christmasRecap", codec::Json::True)
               v.set("features", codec::Json::Object(features))
               v.set("christmasRecapSeen", codec::Json::True)
               sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }

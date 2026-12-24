@@ -349,7 +349,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         |> ignore
       })
     }
-    // 2026 Christmas Recap replay button (only mounted when experimental switch is on: 0 nodes by default)
+    // 2026 Christmas Recap replay button (mounted once the prefs come)
     r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
       rail_key_node(recap, tips, at, fn() { sfnoel::recap_open() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
         sf::icon_node(k.sq, "sparks", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore

@@ -172,7 +172,7 @@ test "new message jump pill caps display at 99+ for unread >= 100 in zh and en w
     let t = fake_core(calls, over=fn(name, tp) {
       match (name, lang) {
         ("prefs", Some(l)) =>
-        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String(l))]))) }
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String(l)), ("christmasRecapSeen", codec::Json::True)]))) }
         ("chat", _) =>
         match tp.value {
           Some(codec::Json::Object(m)) => {

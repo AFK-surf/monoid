@@ -9,7 +9,7 @@ import "signals"
 import "ui"
 import "view"
 
-// Winter snow over the app (STILLFAIL_SNOW=1, off by default): snow drifting down the whole window in gusts and
+// Winter snow over the app (on once the prefs come, STILLFAIL_SNOW=1 before): snow drifting down the whole window in gusts and
 // eddies (`recap_topper_snow`'s `SnowSim`, its 64 painted flakes, depth of field and motion streaks, here in the
 // window's own top-down coordinates), settling into soft crests on the top edges of the controls that register
 // (`snow_ledge`) and swept off them into the wind by the pointer, and frosted cards (`snow_frost_card`): misted over,
@@ -53,7 +53,7 @@ let ws_blur_sigma : Double = 3.6
 let ws_crest_rest : Double = 0.8
 
 ///|
-/// Whether winter snow is on: `STILLFAIL_SNOW=1` or the 2026 Christmas Recap experiment on (off by default). With
+/// Whether winter snow is on: `STILLFAIL_SNOW=1` or 2026's Christmas for everyone once the prefs come. With
 /// motion reduced it stays on, still: a thin frost the content reads clear through, the crests at rest, nothing falling.
 /// Read untracked (a builder's), as a control registers.
 pub fn winter_snow_on() -> Bool {
@@ -61,7 +61,7 @@ pub fn winter_snow_on() -> Bool {
 }
 
 ///|
-/// `winter_snow_on`, tracked (a binding's): the layer mounts as the experiment is turned on.
+/// `winter_snow_on`, tracked (a binding's): the layer mounts as the prefs come.
 fn ws_on_tracked() -> Bool {
   ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get()
 }
@@ -1095,7 +1095,7 @@ pub fn snow_ledge(
   }
   let g_fn = ground.unwrap_or(fn() { view::ground_as_laid })
   let is_shown = shown.unwrap_or(fn() { true })
-  // (the hat goes with the snow as the experiment is turned off or the control is hidden under it)
+  // (the hat goes with the snow as the prefs go or the control is hidden under it)
   let hat_tracked = match hat {
     Some(hat_shown) => Some(fn() { ws_on_tracked() && is_shown() && hat_shown() })
     None => None
@@ -3354,25 +3354,22 @@ fn ws_layer_mount(
 /// Mounts the winter snow layer over the whole window (in `full_layers_node`, beside the recap's): the crests on the
 /// controls registered with `snow_ledge` (the composer's), brushed off by the pointer into a puff of snow that drifts
 /// away, filling back in slowly. Hidden while the recap is open (it stands over the recap otherwise). Off
-/// (`winter_snow_on`), nothing at all: no node, no GPU object, no frame.
+/// (`winter_snow_on`), or with no such control yet in the window, nothing at all: no node, no GPU object, no frame.
 pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
   ignore(sides)
+  let world = ws_world.untracked()
   let mount = fn() {
-    let world = ws_world.untracked()
     root.show(at_once=true, fn() {
       let (w, h) = root.window()
       ws_on_tracked() && !ws_fullscreen_layer_open() && w > 0.0 && h > 0.0
     }, fn(n) {
       n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
-      // (defer GPU shader/texture allocation until a main-lane snow_ledge actually mounts in this window)
-      n.show(at_once=true, fn() { world.main_seen.get() }, fn(layer) {
-        layer.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
-        ws_layer_mount(layer, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark }, blocked=fn() { ws_modal_or_menu_open(layer.tree, None) || ws_fullscreen_layer_open() })
-      }, loc=ws_loc)
+      ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark }, blocked=fn() { ws_modal_or_menu_open(n.tree, None) || ws_fullscreen_layer_open() })
     }, loc=ws_loc)
   }
   let made = signals::ref_new(false)
-  root.reacts(fn() { ws_on_tracked() }, fn(on) {
+  // (nothing made, no node nor shader, until a main-lane snow_ledge mounts in this window: most pages have none)
+  root.reacts(fn() { ws_on_tracked() && world.main_seen.get() }, fn(on) {
     guard on && !made.v else { return }
     made.v = true
     mount()
