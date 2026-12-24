@@ -3673,6 +3673,78 @@ test("preview publishes each successful Windows build only on main pushes", () =
   }
 });
 
+test("preview Windows jobs use depth-1 non-cone sparse checkout, overlap pre-build lookups fail-closed, save caches on main only, and beta.sh reuses setup.raw concurrently", () => {
+  const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
+  const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
+  const requiredSparseLines = [
+    "/.node-version",
+    "/package.json",
+    "/pion/station/pion.toml",
+    "/pion/plugin_registry/pion.toml",
+    "/pion/plugin_sdk/pion.toml",
+    "!/pion/app/e2e/*",
+    "/pion/app/e2e/win/",
+    "!/pion/app/screens/",
+    "!/pion/app/android/",
+    "!/pion/app/ios/",
+    "!/pion/client-core/test/",
+    "!*_test.pion",
+    "/pion/app/packages/core/src/no_engine_native_test.pion",
+    "/pion/app/packages/core/src/pion_client_core_e2e_test.pion",
+    "/pion/app/packages/sf_smoke/src/core_bridge_test.pion",
+    "/pion/app/packages/sfreplay/src/platform_native_test.pion",
+    "/pion/app/packages/sfscreens/src/platform_native_test.pion",
+    "/pion/app/packages/stillfail/src/crash_pending_test.pion",
+  ];
+  assert.match(jobBlock(preview, "linux"), /sparse-checkout: &preview-app-paths/);
+  for (const jobName of ["windows", "windows-arm64"] as const) {
+    const steps = jobs[jobName]!.steps!;
+    const checkouts = steps.filter(s => s.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkouts.length, 2, `${jobName} should have primary + retry checkout`);
+    for (const co of checkouts) {
+      assert.equal(co.with?.["fetch-depth"], 1, `${jobName} checkout must use fetch-depth: 1`);
+      assert.equal(co.with?.["sparse-checkout-cone-mode"], false, `${jobName} checkout must disable cone mode`);
+      const lines = String(co.with?.["sparse-checkout"]).trim().split("\n").map(l => l.trim());
+      for (const req of requiredSparseLines) {
+        assert.ok(lines.includes(req), `${jobName} sparse-checkout missing ${req}`);
+      }
+    }
+    const idx = (pred: (s: Step) => boolean) => steps.findIndex(pred);
+    const iMqStart = idx(s => s.id === "mq-prebuilt-start");
+    const iNodeStart = idx(s => s.id === "native-keys-start");
+    const iMsvc = idx(s => s.uses === "./.github/actions/msvc");
+    const iNk = idx(s => s.id === "native-keys");
+    const iNatCache = idx(s => s.id === "win-natives-cache");
+    const iMqCollect = idx(s => s.id === "mq-prebuilt");
+    const iPionUi = idx(s => s.id === "pion-ui");
+    const iCleanup = idx(s => s.name === "Unfinished background helpers, stopped");
+    assert.ok(iMqStart >= 0 && iMqStart < iMsvc, `${jobName} mq-prebuilt-start must run before msvc`);
+    assert.ok(iNodeStart >= 0 && iNodeStart < iMsvc, `${jobName} native-keys-start must run before msvc`);
+    assert.ok(iNk > iMsvc && iNk < iNatCache, `${jobName} native-keys collect must sit between msvc and cache restore`);
+    assert.ok(iMqCollect > iMsvc && iMqCollect < iPionUi, `${jobName} mq-prebuilt collect must run before pion-ui`);
+    assert.ok(iCleanup > iMqCollect && String(steps[iCleanup]!.if).includes("always()"), `${jobName} must stop unfinished helpers on always()`);
+    assert.match(steps[iMqStart]!.run!, /--depth=16 --filter=blob:none --no-tags origin "\$head_sha"/);
+    assert.match(steps[iMqStart]!.run!, /M_OUT="\$RUNNER_TEMP\/mq-win-(?:x64|arm64)-job\/out"/);
+    assert.match(steps[iMqStart]!.run!, /--github-output "\$M_OUT"/);
+    assert.match(steps[iMqCollect]!.run!, /\[ "\$rc" = 0 \]/);
+    assert.match(steps[iMqCollect]!.run!, /grep -q '\^hit=' "\$M\/out"/);
+    assert.match(steps[iNk]!.run!, /\[ "\$rc" != 0 \] \|\| \[ ! -s "\$K\/key" \]/);
+    for (const s of steps) {
+      if (s.uses === "actions/cache@v6" || s.uses === "actions/cache/save@v6") {
+        assert.match(String(s.if), /github\.ref == 'refs\/heads\/main'/, `${jobName} cache save step must be main-only`);
+      }
+    }
+  }
+  const beta = readFileSync(new URL("../pion/app/scripts/beta.sh", import.meta.url), "utf8");
+  const winFn = beta.split("\nwin() {\n")[1]!.split("\n}\n")[0]!;
+  assert.match(winFn, /if \[ -s "\$setup\.raw" \]; then\n\s+cp "\$setup\.raw" "\$exe\.raw" && raw=\$exe\.raw\n\s+elif \[ "\$arch" = x64 \] && "\$exe" --raw "\$exe\.raw"/);
+  assert.match(winFn, /release-deltas\.ts" --zst "\$raw" "\$RELEASE_DIR\/\$part\/\$name\.raw\.zst" &/);
+  assert.match(winFn, /wait "\$zst_pid" \|\| zst_rc=\$\?/);
+  assert.match(winFn, /\[ "\$sign_rc" = 0 \] \|\| exit "\$sign_rc"/);
+  assert.match(winFn, /\[ "\$cp_rc" = 0 \] \|\| exit "\$cp_rc"/);
+  assert.match(winFn, /\[ "\$zst_rc" = 0 \] \|\| exit "\$zst_rc"/);
+});
+
 test("plan overlaps full-tree fetch and base guards with natives, preserves set -e, cleans up on early exit, and propagates each failure", () => {
   const planJob = jobBlock(pipeline, "plan");
   assert.ok(!planJob.includes("      - name: Inline lightweight guards"));
