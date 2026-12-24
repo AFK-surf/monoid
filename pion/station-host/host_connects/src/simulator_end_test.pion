@@ -35,6 +35,18 @@ fn sim_end_read_fd_once(fd : Int, cap : Int) -> Unit {
   ptr_free(p)
 }
 
+/// Reads what a view says as it opens and no more: its request's line, then what it asks before it reads (a key frame
+/// and a picture, two empty packets of 5 bytes).
+fn sim_end_read_opening(fd : Int) -> Unit {
+  let p = ptr_alloc(1L)
+  let mut left = -1
+  while left != 0 {
+    if hc_unix_read_wait(fd, -1, 5000, p, 1) <= 0 { break }
+    if left > 0 { left -= 1 } else if bytes_from_ptr(p, 1)[0].to_int() == 10 { left = 10 }
+  }
+  ptr_free(p)
+}
+
 fn sim_end_read_reply_and_frames(w : World, fd : Int) -> (String, Array[(Int, String)]) {
   let _ = tcp_set_nonblock(w, fd, true)
   let cap = 16384
@@ -365,7 +377,8 @@ test "CoreSimulator desktop_screen_link wires helper disconnect to silent reopen
         // Conn 2: simulator.view -> send JPEG config (kind 2) + 1 frame (kind 3), then disconnect helper.
         let h2 = hc_unix_accept(lfd, -1, 5000)
         if h2 >= 0 {
-          sim_end_read_fd_once(h2, 1024)
+          // (read whole before this end closes: closed sooner, what the view asks is refused and it never opens)
+          sim_end_read_opening(h2)
           sim_test_set_reply(dir, after_mode, sim_test_booted_json(udid, "Sim"))
           let cfg = Bytes::new(8)
           sim_end_be32(cfg, 0, 16)
