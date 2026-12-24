@@ -43,8 +43,6 @@ struct FakeGpu {
   ///| Where a test says it, the vertex streams of a pipeline: of one that steps by instance a pass then reads its
   ///| instances alone, the rest of the buffer being left from other frames.
   streams : Map[Int, ImmArray[RecapVertexStream]]
-  ///| Takes a pass's draws in any order as the same.
-  mut any_order : Bool
   ///| Calls that make something (a batch of pipelines is one), updates and passes the device took.
   mut makes : Int
   ///| Writes and passes as they came, one refused left out.
@@ -71,7 +69,6 @@ fn FakeGpu::new() -> FakeGpu {
     pipelines: Map::new(),
     pictures: Map::new(),
     streams: Map::new(),
-    any_order: false,
     makes: 0,
     said: [],
     blobs: [],
@@ -226,7 +223,7 @@ fn FakeGpu::pass(self : FakeGpu, lid : Int, w : Int, h : Int, flags : Int, blob 
     for _ in 0..<5 {
       d = mix(d, next().to_int64())
     }
-    n = if self.any_order { n + d } else { mix(n, d) }
+    n = mix(n, d)
   }
   recap_check(at[0] == blob.length(), "the pass is read to its end")
   self.pictures.set(lid, (n, mix(n, 1L)))
@@ -368,8 +365,8 @@ fn until_drawn(r : RecapReplay, screen : ui::ShaderTarget, budget : Int, most~ :
 }
 
 ///| The first frames of a film, as the worker records them.
-fn film_frames(times : Array[Double]) -> Array[(Int, Int, ImmArray[RecapGpuCmd])] {
-  let s = recorded_scene(RecapRecorder::new("metal"), 64, 40, 1.0)
+fn film_frames(times : Array[Double], backend~ : String = "metal") -> Array[(Int, Int, ImmArray[RecapGpuCmd])] {
+  let s = recorded_scene(RecapRecorder::new(backend), 64, 40, 1.0)
   let out : Array[(Int, Int, ImmArray[RecapGpuCmd])] = []
   for t in times {
     match recap_draw_frame(s, t, film_at(t)) {
@@ -668,33 +665,38 @@ test "for WebGPU every pipeline carries WGSL with its entries, handed to the UI'
   })
 }
 
-test "a texture of 32-bit floats is read by its nearest pixel alone" {
-  let floats : Map[Int64, Bool] = Map::new()
-  let samplers : Map[Int64, gpu::SamplerDesc] = Map::new()
-  let mut reads = 0
-  for f in film_frames([0.0, 24.0]) {
-    for c in f.2 {
-      match c {
-        .CreateTexture(id, _, _, Rgba32Float, _, _) => floats.set(id, true)
-        .CreateSampler(id, d) => samplers.set(id, d)
-        .Pass(_, _, draws) => {
-          for d in draws {
-            for t in d.textures {
-              if floats.contains(t.2) {
-                reads = reads + 1
-                match samplers.get(t.3) {
-                  Some(s) => recap_check(s.mag_filter is Nearest && s.min_filter is Nearest, "a float texture is filtered")
-                  None => panic("a draw with no sampler")
+test "a texture of 32-bit floats is read by its nearest pixel alone, and the depth of a target by no draw" {
+  for backend in ["metal", "webgpu"] {
+    let floats : Map[Int64, Bool] = Map::new()
+    let depths : Map[Int64, Bool] = Map::new()
+    let samplers : Map[Int64, gpu::SamplerDesc] = Map::new()
+    let mut reads = 0
+    for f in film_frames([0.0, 24.0, 38.0], backend~) {
+      for c in f.2 {
+        match c {
+          .CreateTexture(id, _, _, Rgba32Float, _, _) => floats.set(id, true)
+          .TargetTexture(id, _, true) => depths.set(id, true)
+          .CreateSampler(id, d) => samplers.set(id, d)
+          .Pass(_, _, draws) => {
+            for d in draws {
+              for t in d.textures {
+                recap_check(!depths.contains(t.2), "a depth is read")
+                if floats.contains(t.2) {
+                  reads = reads + 1
+                  match samplers.get(t.3) {
+                    Some(s) => recap_check(s.mag_filter is Nearest && s.min_filter is Nearest, "a float texture is filtered")
+                    None => panic("a draw with no sampler")
+                  }
                 }
               }
             }
           }
+          _ => ()
         }
-        _ => ()
       }
     }
+    recap_check(floats.length() == 2 && depths.length() == 1 && reads > 0, "\{floats.length()} float textures, read \{reads} times")
   }
-  recap_check(floats.length() == 2 && reads > 0, "\{floats.length()} float textures, read \{reads} times")
 }
 
 ///| The numbers of the pictures of a scene that did, or did not, upload ahead, and the most a frame after its first
@@ -735,9 +737,6 @@ fn film_pictures(ahead : Bool, from_cover : Bool, step : Double) -> (Array[Int64
         _ => panic("a frame at \{t}")
       }
     }
-    // (threep sorts what hides one another by where it first was; from the cover on that is one place, the film alone
-    // first shows the scarf at a time of its own)
-    g.any_order = !from_cover
     if from_cover {
       look(0.0, cover)
       look(1.0, cover)

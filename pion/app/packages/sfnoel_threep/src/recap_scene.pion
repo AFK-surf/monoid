@@ -379,27 +379,51 @@ fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
   }
 }
 
+///| What of the film's scene has no bounding sphere yet: the renderer makes it as it first shows an object.
+fn RecapScene::unmeasured(self : RecapScene) -> (Array[threep::BufferGeometry], Array[threep::Instances]) {
+  let geometries : Array[threep::BufferGeometry] = []
+  let instances : Array[threep::Instances] = []
+  self.scene.traverse(fn(o) {
+    match o.kind {
+      .InstancedMesh(_, i) if i.bounding_sphere is None => instances.push(i)
+      _ => ()
+    }
+    match o.drawable() {
+      Some(d) if d.geometry.bounding_sphere is None => geometries.push(d.geometry)
+      _ => ()
+    }
+  })
+  (geometries, instances)
+}
+
 ///| Before a recorded scene's first frame, the one at `t`: has the renderer upload what the film shows only later
 ///| (`warm_times`), so it all comes with the first frame, while the picture is waited for, and none of it in the middle
-///| of the film. The scene is a function of the time but for what the renderer keeps of the first frame that shows an
-///| object (the sphere it sorts and culls it by): the frame at `t` is drawn first, so that stays its own.
+///| of the film. The scene is a function of the time but for the sphere the renderer sorts and culls an object by, which
+///| it keeps of the first frame that shows the object: the frame at `t` is drawn first, and the spheres kept of the
+///| others are forgotten, so the film's own frames still decide them all.
 fn RecapScene::warm_up(self : RecapScene, t : Double, options : RecapDrawOptions) -> Result[Unit, String] {
-  match self.recorder {
-    Some(r) if !self.warmed => {
-      let frames : Array[(Double, RecapDrawOptions)] = [(t, options)]
-      for later in warm_times {
-        frames.push((later, RecapDrawOptions::{ ..options, cover: false, entry: None, year_view: 0.0 }))
-      }
-      for f in frames {
-        let drawn = self.draw(f.0, f.1)
-        r.drop_drawing()
-        drawn?
-      }
-      self.warmed = true
-      Ok(())
-    }
-    _ => Ok(())
+  let r = match self.recorder {
+    Some(r) if !self.warmed => r
+    _ => return Ok(())
   }
+  let quiet = fn(t : Double, options : RecapDrawOptions) {
+    let drawn = self.draw(t, options)
+    r.drop_drawing()
+    drawn
+  }
+  quiet(t, options)?
+  let (geometries, instances) = self.unmeasured()
+  for later in warm_times {
+    quiet(later, RecapDrawOptions::{ ..options, cover: false, entry: None, year_view: 0.0 })?
+  }
+  for g in geometries {
+    g.bounding_sphere = None
+  }
+  for i in instances {
+    i.bounding_sphere = None
+  }
+  self.warmed = true
+  Ok(())
 }
 
 ///| `D(w, h, maxRatio)`.
