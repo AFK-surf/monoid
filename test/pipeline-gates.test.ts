@@ -798,7 +798,7 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
   assert.match(betaStation, /^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m);
   assert.doesNotMatch(betaStation, /^  pull_request:|^  merge_group:/m);
   assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
-  assert.match(betaStation, /provided no superseded main run is ever run again/);
+  assert.match(jobBlock(betaStation, "put-station"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "its feed through the put that refuses an older build");
   assert.doesNotMatch(jobBlock(betaStation, "put-station"), /^    concurrency:/m);
   assert.ok(jobBlock(betaStation, "plan").includes(
     "get deployed/beta-station --fallback-tag deployed/beta-station --fallback-env deployed/beta --fallback-tag deployed/beta",

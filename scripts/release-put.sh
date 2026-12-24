@@ -121,31 +121,75 @@ sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d'
 # against a feed naming the second's (FB-138: a stable run made twice of one version, 2026-12-09).
 immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^web-deltas/(stillfail_web|core)-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
 immutable() { printf '%s\n' "$1" | grep -Eq "$immutable_re"; }
-# published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
-# which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
-published() {
-  there_=$(mktemp)
+# fetched <name in the bucket> <file>: the object once, into <file>: 0 got, 1 nothing under that name, 3 not known (to try
+# again).
+fetched() {
   code=""
   if ensure_account_id; then
     # (the answer's status alone on stdout: each route cf_curl tried before says 000, the last answering one its own)
-    code=$(cf_curl -sS -o "$there_" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    code=$(cf_curl -sS -o "$2" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
       "https://api.cloudflare.com/client/v4/accounts/$account_id/r2/buckets/stillfail-releases/objects/$1" 2>/dev/null) || code=""
     code=${code#"${code%???}"}
   fi
   case $code in
-    200) ;;
-    404) rm -f "$there_"; return 1 ;;
-    *)
-      # (wrangler's, as put falls back to it: its refusal of a key it has not told apart from its failure but by its words)
-      if ! said=$( (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/$1" --file "$there_" --remote) 2>&1); then
-        rm -f "$there_"
-        case $said in *"does not exist"* | *NoSuchKey* | *"not found"* | *"Not Found"*) return 1 ;; esac
-        return 3
-      fi ;;
+    200) return 0 ;;
+    404) return 1 ;;
   esac
-  if cmp -s "$there_" "$2"; then rm -f "$there_"; return 0; fi
+  # (wrangler's, as put falls back to it: its refusal of a key it has not told apart from its failure by its own words
+  # alone. A job without cloud/node_modules says `Command "wrangler" not found`, which is no answer about the key)
+  said=$( (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/$1" --file "$2" --remote) 2>&1) && return 0
+  case $said in *"The specified key does not exist"* | *NoSuchKey*) return 1 ;; esac
+  return 3
+}
+# published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
+# which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
+published() {
+  there_=$(mktemp)
+  held_=0
+  fetched "$1" "$there_" || held_=$?
+  if [ $held_ = 0 ] && ! cmp -s "$there_" "$2"; then held_=2; fi
   rm -f "$there_"
-  return 2
+  return $held_
+}
+# station_feed_forward <station.json | station-beta.json> <file>: whether the station's feed may be put over the one in
+# the bucket: only forward by its build. The same build again is a put made again (a failed job re-run: the same
+# commit), allowed; of another commit it is refused, as .github/stable-plan.py refuses it (no station would update to
+# it). No feed there is a channel's first. One not read, or either saying no build, is refused: never put blind.
+station_feed_forward() {
+  there_=$(mktemp)
+  for try in 1 2 3; do
+    held_=0
+    fetched "$1" "$there_" || held_=$?
+    [ $held_ = 3 ] || break
+    echo "could not read $1 in the bucket (try $try)" >&2
+    [ $try = 3 ] || sleep 15
+  done
+  case $held_ in
+    0) set -- "$1" "$2" "$there_" ;;
+    1) ;;
+    *) rm -f "$there_"
+      echo "release-put.sh: $1 not put: the build it says now is not known. Re-run this job when Cloudflare's API answers." >&2
+      return 1 ;;
+  esac
+  held_=0
+  # shellcheck disable=SC2016 # the ${…} are JavaScript's
+  node -e '
+    const [name, made, there] = process.argv.slice(1);
+    const refuse = (why) => { console.error(`release-put.sh: ${name} not put: ${why}`); process.exit(1); };
+    const read = (path, whose) => {
+      let feed;
+      try { feed = JSON.parse(require("fs").readFileSync(path, "utf8")); } catch (e) { refuse(`${whose} is not JSON (${e.message})`); }
+      if (!Number.isSafeInteger(feed?.build) || feed.build <= 0) refuse(`${whose} says no build (a positive whole number)`);
+      return feed;
+    };
+    const next = read(made, "the new feed");
+    if (there === undefined) process.exit(0);
+    const now = read(there, "the feed in the bucket");
+    if (next.build < now.build) refuse(`build ${next.build} is older than build ${now.build}, which is out. A superseded run is never run again: release a newer commit`);
+    if (next.build === now.build && next.commit !== now.commit) refuse(`build ${now.build} is out from commit ${now.commit}, and this one is from ${next.commit}: release a commit with a higher build`);
+  ' "$@" || held_=1
+  rm -f "$there_"
+  return $held_
 }
 # put <name in the bucket> <file> <content type>, tried again twice when Cloudflare's API fails on the way. A name
 # written once (immutable) is looked at first: the same bytes there are not put again, other bytes there are never put
@@ -333,6 +377,17 @@ case "${1:-}" in
     shift
     for key in "$@"; do drop "$key" || echo "deleting $key failed: scripts/release-prune.ts deletes it in two days" >&2; done
     exit 0 ;;
+esac
+# A station's feed is looked at before anything is taken back or put: its packages have the same names each release, so an
+# older run stopped only at its feed would have put its packages under the newer feed already. The look and the put are
+# two steps: each channel's puts run one at a time (the workflow's concurrency group).
+case $passes in *feeds*)
+  for dir in "$@"; do
+    for name in station.json station-beta.json; do
+      [ -f "$dir/$name" ] || continue
+      station_feed_forward "$name" "$dir/$name" || { echo "release-put.sh: nothing put." >&2; exit 2; }
+    done
+  done ;;
 esac
 # The files staged before (--stage), taken back first (by a put of the files: --feeds leaves them).
 staged=""
