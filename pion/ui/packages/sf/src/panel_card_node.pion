@@ -34,6 +34,29 @@ pub fn panel_card_last_node(v : view::View) -> ui::Style {
 }
 
 ///|
+/// The room over a part (a card, a note) about to be made in `parent`, a dialog's body: in a dialog's step, whose
+/// column puts nothing between its parts (PanelIn's `apart`), what a dialog's column puts there (dialog_body's gap)
+/// where something is made over it already, so a card or a note stands as far from what is over it in steps as not;
+/// none elsewhere.
+pub fn panel_part_over(parent : view::View) -> Double {
+  match parent.lent(panel_in_lent) {
+    Some(p) if p.centred && !p.small && !p.apart && parent.kids().length() > 0 => ui::Space::S4.px()
+    _ => 0.0
+  }
+}
+
+///|
+/// A dialog's body `v` that puts `gap` between its parts itself: its cards and notes then keep none of their own over
+/// them (panel_part_over) on top of it.
+pub fn panel_parts_apart_node(v : view::View, gap : Double) -> Unit {
+  v.gap(.Is(gap), loc="src/controls/panel_card_node.pion@ui") |> ignore
+  match v.lent(panel_in_lent) {
+    Some(p) => v.lends(panel_in_lent, PanelIn::{ ..p, apart: true }) |> ignore
+    None => ()
+  }
+}
+
+///|
 /// Whether node `v` is in what a dialog in the middle of the window holds (its corners round at its foot as at its top,
 /// a sheet's foot going on past the window's): what a part of it keeps clear of there, it need not elsewhere.
 pub fn in_dialog_node(v : view::View) -> Bool {

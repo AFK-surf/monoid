@@ -1612,7 +1612,7 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     // 4. Batch apply mixed policies opens neutral undecided state (H2): Primary disabled until user explicitly chooses.
     t.click(.Button, label="共享")
     presented_in(t)
-    if !(t.find("将应用于 2 个 Profile") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1946: " + at) }
+    if !(t.find("将应用于 2 个账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1946: " + at) }
     if !(t.find("保存后将把所选账号统一更新为下方策略") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1947: " + at) }
     if !(t.get(.Button, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1948: \{at}: mixed selection starts neutral undecided") }
     if !(t.get(.Button, label="跟随工作区白名单").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1949: \{at}: mixed selection starts neutral undecided") }

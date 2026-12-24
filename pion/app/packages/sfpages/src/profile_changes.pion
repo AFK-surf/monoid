@@ -289,7 +289,7 @@ fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, O
 fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
   let (plans, changed, apply) = pb_make_plan(edit, ready, decide, sharing=sharing)
   let content = fn(v : view::View, _ : () -> Unit) {
-    if !sf::in_small_panel_node(v) { v.gap(.Is(12.0)) |> ignore }
+    if !sf::in_small_panel_node(v) { sf::panel_parts_apart_node(v, 12.0) }
     body(v)
     v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, plans) })
   }

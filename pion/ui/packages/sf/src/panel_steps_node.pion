@@ -592,7 +592,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
           (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(px=room(dialog_pad + words_in))).then(step_body_one())
         }, loc="src/controls/panel_steps_node.pion@ui")
         col.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
-        panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true)
+        panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, apart=false)
         // (a share of the window tall where it says one, in a box of its own that height)
         if px.tall > 0.0 && !px.form {
           col.box(fn(held) {
