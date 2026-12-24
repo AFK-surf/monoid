@@ -332,6 +332,8 @@ int main(void) {
   CHECK(!file_there(p), "a sealed file that does not open was kept here");
 
   // legacy_allow(0) strictly blocks parent Electron sealed\ resurrection on a fresh/reopened data directory
+  // (`Local State`, deleted above, put back: without its key no sealed file opens)
+  desktop_app(udir);
   seal_file(udir, "lock-fresh", 0, seed, sizeof seed);
   pion_core_secure_legacy_allow(0);
   pion_core_secure_get(40, KEY("lock-fresh"), 0, KEY(""));
