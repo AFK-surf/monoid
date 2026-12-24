@@ -1,0 +1,245 @@
+// A model picked that only another station runs, had by going there (`present`'s `elsewhere_options`): a chat handed to
+// that station with the model (`session.handoff` with `settings`), a new chat begun there. Neither shares an account,
+// so any member may, where borrowing (`choose_borrow`) is for owners and admins.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "session_state"
+import "store"
+
+/// How control `o` of `station` can have a model of another station, and whether it must wait for the turn under way:
+/// none where it stays where it is (a preset, a connect, a board draft, a chat of another app or put away) or its
+/// station would drop the model on the way (`store::station_moves_with_model`).
+fn ClientCore::choose_elsewhere_route(self : ClientCore, station : String, o : present::ChooseOf) -> Option[(String, Bool)] {
+  match o {
+    present::ChooseOf::New => Some(("start", false))
+    present::ChooseOf::Session(key) => {
+      let s = match self.agent_session(station, key) { Some(x) => x; None => return None }
+      if !switch_station_is_native(cj_string(s, "connect").unwrap_or("")) || !present::cj_none(present::cj_at(s, "archivedAt")) { return None }
+      if !store::station_moves_with_model(self.choose_overview_or_null(station)) { return None }
+      Some(("move", present::cj_true(s, "running") || session_state::raw_session(s).at_work()))
+    }
+    _ => None
+  }
+}
+
+/// The models of the workspace's other stations up now that control `o` can go to and `options` has not got (one only
+/// a manager can borrow counts as not had by who is none), put among those to borrow; `list` false: `options` as they
+/// are, only whether there is any. `unrunnable`: whether nothing installed here runs an option: one another station runs
+/// takes its place. `asked`: the model picked (its key), had from the station chosen for it
+/// (`pick.set {elsewhere}`) in control `key` where that one still has it.
+fn ClientCore::choose_with_elsewhere(
+  self : ClientCore,
+  station : String,
+  o : present::ChooseOf,
+  here : Int,
+  options : Array[base_codec::Json],
+  stations : Array[present::ChooseStation],
+  list~ : Bool,
+  unrunnable~ : (base_codec::Json) -> Bool,
+  asked~ : String,
+  key~ : String,
+) -> (Array[base_codec::Json], Bool) {
+  guard self.choose_elsewhere_route(station, o) is Some((route, busy)) else { return (options, false) }
+  let ws = choose_scope_of(station)
+  let tasks : Map[String, Bool] = Map::new()
+  for s in self.choose_ws_stations(ws) {
+    if cj_string(s, "mode") == Some("tasks") { tasks.set(cj_string(s, "id").unwrap_or(""), true) }
+  }
+  let to : Array[present::ChooseStation] = []
+  let joined : Map[String, Bool] = Map::new()
+  let addrs : Array[String] = []
+  for s in stations {
+    // (a station of another workspace runs new chats of this one, but takes none handed to it)
+    if s.station == station || !s.online || s.unprotected || tasks.contains(s.id) || (s.joined && route == "move") { continue }
+    to.push(s)
+    addrs.push(s.station)
+    joined.set(s.station, s.joined)
+  }
+  if to.length() == 0 { return (options, false) }
+  let manages = self.choose_manages(station)
+  let have : Array[base_codec::Json] = []
+  for i in 0..<options.length() {
+    let had = i < here || (manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending"))
+    if had && !unrunnable(options[i]) { have.push(options[i]) }
+  }
+  self.preload_profiled_overviews(addrs, fit=true)
+  let takes : Map[String, Bool] = Map::new()
+  let moved = present::elsewhere_options(to, have, route, self.lang,
+    fn(st : String) -> Array[base_codec::Json] {
+      let ps : Array[base_codec::Json] = []
+      for p in self.choose_readable_profiles(st).unwrap_or([]) {
+        if present::profile_serves(p, ws, joined.get(st) == Some(true)) { ps.push(project_borrow_profile(p)) }
+      }
+      ps
+    },
+    fn(st : String, runtime : String) -> Bool {
+      let takes_chat = match takes.get(st) {
+        Some(t) => t
+        None => {
+          // (one that does not say it takes the model would take the chat and drop some of what was picked)
+          let ov = self.choose_overview_or_null(st)
+          let t = route != "move" || (store::station_switches_chats(ov) && store::station_moves_with_model(ov))
+          takes.set(st, t)
+          t
+        }
+      }
+      takes_chat && present::runtime_installed(self.choose_model_overview_or_null(st), Some(runtime))
+    },
+    fn(st : String, p : base_codec::Json, fresh : Array[String]) -> Array[base_codec::Json] {
+      self.choose_lent_models(st, base_codec::json_obj([]), p, fresh, sort=false)
+    },
+    busy~,
+    first=!list,
+    asked~,
+    prefer=self.choose.elsewhere.get(key).unwrap_or(""),
+  )
+  if !list || moved.length() == 0 { return (options, moved.length() > 0) }
+  let own : Array[base_codec::Json] = []
+  let borrowed : Array[base_codec::Json] = []
+  let gone : Map[String, Bool] = Map::new()
+  for x in moved { gone.set(present::model_key(cj_string(x, "model").unwrap_or("")), true) }
+  for i in 0..<options.length() {
+    if i >= here {
+      borrowed.push(options[i])
+    } else if !(unrunnable(options[i]) && gone.contains(present::model_key(cj_string(options[i], "model").unwrap_or("")))) {
+      own.push(options[i])
+    }
+  }
+  for x in present::merge_elsewhere(borrowed, moved, self.lang) { own.push(x) }
+  (own, true)
+}
+
+/// Whether nothing installed here runs `opt`; the stations' union (`union`) says its own.
+fn choose_cannot_run(uninstalled : present::UninstalledRuntimes, union : Bool, opt : base_codec::Json) -> Bool {
+  (!union || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)
+}
+
+/// Whether the model picked (drafted, or the one set while the others' are listed) does not run here. The list and the
+/// press both read it, so what is shown is what is done.
+fn choose_gone_from(here : Array[base_codec::Json], model : Option[String], lang : String, unrunnable : (base_codec::Json) -> Bool) -> Bool {
+  model.is_some() && (match present::option_of(here, model, lang) { Some(x) => unrunnable(x); None => true })
+}
+
+/// The way to the model of `option` (`PickBorrow.way`): its route, the station that has it and the account lent.
+fn choose_way(option : base_codec::Json) -> String {
+  let b = present::cj_at(option, "borrow")
+  present::elsewhere_route(option) + " " + cj_string(b, "station").unwrap_or("") + " " + cj_string(b, "profile").unwrap_or("")
+}
+
+/// What going to the station of `option` says before it is done (`PickBorrow` with its `route`).
+fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, model : String) -> base_codec::Json {
+  let lang = self.lang
+  let b = present::cj_at(option, "borrow")
+  let vars = [("station", cj_string(b, "stationName").unwrap_or("")), ("model", model)]
+  let moves = present::elsewhere_route(option) == "move"
+  let busy = present::cj_true(b, "busy")
+  let note = if moves { i18n::tr(lang, "core-logic.choose.move.note", args=vars) } else { i18n::tr(lang, "core-logic.choose.start.note", args=vars) }
+  let action = if moves { i18n::tr(lang, "core-logic.choose.move.action") } else { i18n::tr(lang, "core-logic.choose.start.action") }
+  base_codec::json_obj([
+    ("route", base_codec::json_str(present::elsewhere_route(option))),
+    ("way", base_codec::json_str(choose_way(option))),
+    ("station", present::cj_at(option, "fromStation")),
+    ("there", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.there") } else { i18n::tr(lang, "core-logic.choose.start.there") })),
+    ("at", present::cj_at(b, "at")),
+    ("note", base_codec::json_str(note)),
+    // (neither is asked first: a dialog's, which only borrowing has)
+    ("title", base_codec::json_str(note)),
+    ("lines", present::ch_str_arr([])),
+    ("action", base_codec::json_str(action)),
+    ("confirmAction", base_codec::json_str(action)),
+    ("allowed", base_codec::json_bool(!busy)),
+    ("why", if busy { base_codec::json_str(i18n::tr(lang, "core-logic.choose.move.busy")) } else { base_codec::Json::Null }),
+  ])
+}
+
+/// `pick.borrow` of a model had by going to its station: `Ok(None)` where the one picked is borrowed (`choose_borrow`),
+/// else the hand-over to ask of the chat's station, or the new chat's station and model kept, and what to tell the
+/// person of it.
+enum ChooseGone {
+  /// `session.handoff`'s params, its station's name and how the model was picked.
+  Asked(base_codec::Json, String, base_codec::Json)
+  Kept(base_codec::Json)
+}
+
+/// `shown`: the call's params, whose `way` is the one the person was shown as they pressed (`choose_way`): refused where
+/// the way to the model is another by now.
+fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, shown : base_codec::Json) -> Result[Option[ChooseGone], protocol::CoreError] {
+  let v = self.choose_pick_now(station, of_name, full=false)?
+  let option = present::cj_at(v, "borrowOption")
+  let route = present::elsewhere_route(option)
+  if cj_string(shown, "way") is Some(was) && was != choose_way(option) {
+    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
+  }
+  if route == "" { return Ok(None) }
+  let view = present::cj_at(v, "borrow")
+  if !present::cj_true(view, "allowed") { return Err(invalid_params(cj_string(view, "why").unwrap_or(""))) }
+  let b = present::cj_at(option, "borrow")
+  let to = present::choose_station_id(cj_string(b, "station").unwrap_or(""))
+  let name = cj_string(b, "stationName").unwrap_or(to)
+  // (no account named: the station picks one of its own)
+  let d = present::cj_at(v, "draft")
+  let picks : Array[(String, base_codec::Json)] = [("model", present::cj_at(option, "model"))]
+  for f in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+    if !present::cj_none(present::cj_at(d, f)) { picks.push((f, present::cj_at(d, f))) }
+  }
+  let settings = base_codec::json_obj(picks)
+  // (what the panel shows none of is said as none: left out, the chat would keep what its model before had)
+  let whole = present::cj_fields(settings)
+  for f in ["effort", "context", "tui"] {
+    if present::cj_none(present::cj_at(d, f)) { whole.push((f, base_codec::Json::Null)) }
+  }
+  if present::cj_none(present::cj_at(d, "fast")) && present::cj_none(present::cj_at(d, "speed")) { whole.push(("speed", base_codec::Json::Null)) }
+  let o = match present::choose_of(of_name, self.lang) { Ok(x) => x; Err(e) => return Err(invalid_params(e)) }
+  match o {
+    present::ChooseOf::Session(key) => Ok(Some(ChooseGone::Asked(base_codec::json_obj([
+      ("station", base_codec::json_str(station)), ("key", base_codec::json_str(key)), ("to", base_codec::json_str(to)), ("settings", base_codec::json_obj(whole)),
+      // (the person chose this station: one kept to a station is not let go wherever its accounts run out)
+      ("unlockAuto", base_codec::json_bool(false)),
+    ]), name, settings)))
+    _ => {
+      let scope_ws = choose_scope_of(station)
+      let kept : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(to)), ("profile", base_codec::json_str("")), ("profiles", base_codec::Json::Null)]
+      for f in ["effort", "fast", "speed", "context"] {
+        if present::cj_none(present::cj_at(d, f)) { kept.push((f, if f == "effort" { base_codec::json_str("") } else { base_codec::Json::Null })) }
+      }
+      for p in picks { kept.push(p) }
+      let _ = self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] { self.choose_pick_new(scope_ws, base_codec::json_obj(kept)) })?
+      self.choose_keep_usual(scope_ws, settings)
+      self.choose_gone(station, of_name)
+      Ok(Some(ChooseGone::Kept(choose_gone_said("start", i18n::tr(self.lang, "core-logic.choose.start.said", args=[("station", name)])))))
+    }
+  }
+}
+
+/// What was picked in the panel let go of: the control is of another station now.
+fn ClientCore::choose_gone(self : ClientCore, station : String, of_name : String) -> Unit {
+  let key = choose_pick_key(station, of_name)
+  self.choose.drafts.remove(key)
+  self.choose.other_stations.remove(key)
+  self.choose.elsewhere.remove(key)
+  self.choose_changed()
+}
+
+fn choose_gone_said(route : String, said : String) -> base_codec::Json {
+  base_codec::json_obj([("borrowed", base_codec::json_bool(false)), ("route", base_codec::json_str(route)), ("said", base_codec::json_str(said))])
+}
+
+/// The hand-over asked of the chat's station and answered to call `id`: the chat with its new model there, or refused
+/// and left as it was.
+fn ClientCore::choose_go_ask(self : ClientCore, id : Int64, station : String, of_name : String, params : base_codec::Json, name : String, picks : base_codec::Json) -> Unit {
+  self.choose_perform_k("session.handoff", params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match res {
+      Ok(answer) => {
+        self.choose_keep_usual(choose_scope_of(station), picks)
+        self.choose_gone(station, of_name)
+        let vars = [("station", name)]
+        let said = if present::cj_true(answer, "activating") { i18n::tr(self.lang, "core-logic.choose.move.moving", args=vars) } else { i18n::tr(self.lang, "core-logic.choose.move.moved", args=vars) }
+        self.reply_later(protocol::CoreEvent::Ok(id, choose_gone_said("move", said), None))
+      }
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  })
+}

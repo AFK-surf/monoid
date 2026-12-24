@@ -41,10 +41,3 @@ static int gate_rm_one(const char *path, const struct stat *sb, int flag, struct
 int gate_rm_rf(const char *path) {
   return nftw(path, gate_rm_one, 16, FTW_DEPTH | FTW_PHYS);
 }
-
-/* Size in bytes of `path`, or 0 if it does not exist. */
-int64_t gate_file_size(const char *path) {
-  struct stat st;
-  if (stat(path, &st) != 0) return 0;
-  return (int64_t)st.st_size;
-}

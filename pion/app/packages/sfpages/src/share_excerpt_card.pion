@@ -1024,6 +1024,7 @@ fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : (
       }
       body_wrap
       .grow(.Is(1.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .fills_across(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .padding(.Is((0.0, 32.0, 0.0, 32.0)), loc="src/sfpages/share_excerpt_card.pion@stillfail")

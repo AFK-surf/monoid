@@ -3689,6 +3689,19 @@ export class Store {
           const p = String(r.parent ?? "");
           if (p !== "" && p !== key) notifiedParents.push(p);
         }
+        if (this.#hasPasswordRequests) {
+          const nowSec = Math.floor(now / 1000);
+          this.#run(
+            "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1) WHERE session = ? AND status = 'pending'",
+            nowSec,
+            key,
+          );
+          this.#run(
+            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+            nowSec,
+            key,
+          );
+        }
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);

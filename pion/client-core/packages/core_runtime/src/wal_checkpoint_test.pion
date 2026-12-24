@@ -135,13 +135,13 @@ extern "C" fn wc_rmdir(path : Ptr) -> Int = "rmdir"
 extern "C" fn wc_getenv(key : Ptr) -> Ptr = "getenv"
 extern "C" fn wc_strlen(text : Ptr) -> Int64 = "strlen"
 
-fn wc_open_file(world : World) -> (PfFix, String) {
+fn wc_open_file() -> (PfFix, String) {
   let tmp = wc_getenv("TMPDIR".as_cstr())
   let root = if ptr_is_null(tmp) || wc_strlen(tmp) == 0L { "/tmp" } else { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()).to_string() }
   let template = (root + "/core-wal-XXXXXX\u{0}").to_bytes()
   if ptr_is_null(wc_mkdtemp(bytes_data_ptr(template))) { panic("cannot make WAL directory") }
   let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
-  let f = pf_open(1, wal_path=Some(dir + "/account.db"), world=Some(world))
+  let f = pf_open(1, wal_path=Some(dir + "/account.db"))
   if f.sess.core.db.exec("PRAGMA synchronous = NORMAL") is sql::SqlResult::Err(e) { panic(e.message) }
   (f, dir)
 }
@@ -174,8 +174,8 @@ test "a memory database keeps the writes owed without a checkpoint retry timer" 
   pf_close(f, "no WAL")
 }
 
-test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" (world : World) {
-  let (f, dir) = wc_open_file(world)
+test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
+  let (f, dir) = wc_open_file()
   wc_settled(f)
   wc_write(f, 128)
   pf_must(f.sess.core.db.wal_dirty_writes() >= 128L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
@@ -201,8 +201,8 @@ test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake
   wc_remove_file(dir)
 }
 
-test "shown: the wake's quiet checkpoint alone, once enough is owed and the app said nothing for a while, never twice" (world : World) {
-  let (f, dir) = wc_open_file(world)
+test "shown: the wake's quiet checkpoint alone, once enough is owed and the app said nothing for a while, never twice" {
+  let (f, dir) = wc_open_file()
   wc_show(9241)
   wc_settled(f)
   let start = f.s.ran.length()

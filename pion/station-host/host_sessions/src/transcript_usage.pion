@@ -28,6 +28,10 @@ struct UsageCounter {
   failed : Mutex[Map[String,Int64]]
   seq : AtomicInt
   dead : AtomicInt
+  /// Above 0: the next sweep looks for sessions whose calls were recorded but not said in `session_usage`
+  /// (`unsaved_sessions`): as a process starts (one before it stopped or died between the two) and after a pass or a
+  /// save failed.
+  look : AtomicInt
   wake : Channel[Bool]
   wake_flag : Mutex[UsageWakeFlag]
   done : Channel[UsageCompletion]
@@ -52,6 +56,7 @@ fn UsageCounter::new(hourly~ : Option[HourlyCalls] = None) -> UsageCounter {
     failed:Mutex::new(Map::new()),
     seq:AtomicInt::new(0),
     dead:AtomicInt::new(0),
+    look:AtomicInt::new(1),
     wake:uw.ch,
     wake_flag:uw.flag,
     done:Channel::new(1),
@@ -498,6 +503,41 @@ fn save_count(t : sql_db::Db, state : readops_core::ReaderState, key : String, d
   save_count_with_price(t, key, fn(m : String) -> Option[readops_local::Price] { readops_local::price(state, m) })
 }
 
+/// How many sessions one read of `unsaved_sessions` looks at.
+let USAGE_UNSAVED_PAGE : Int = 500
+
+/// Sessions here whose recorded calls say more than their `session_usage` (or that have none). A call's row, its
+/// file's position and its session's `usage_totals` are one transaction and `session_usage` the next, so once a
+/// process ends between them no pass names the session again: the totals are what tells it. One saying less than was
+/// saved is left alone (a chat moved here before its calls). Read a page at a time, no more once `stop` is cancelled.
+fn unsaved_sessions(db : sql_db::Db, stop : Option[host_runtime::CancelToken]) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  let mut after = ""
+  while !sweep_stopped(stop) {
+    let rows = db.all(
+      "WITH g AS (SELECT session, SUM(calls) AS calls, SUM(output) AS output FROM usage_totals WHERE session > ?1 GROUP BY session ORDER BY session LIMIT ?2) " +
+      "SELECT g.session AS session, EXISTS (SELECT 1 FROM sessions s WHERE s.key = g.session) AND (u.session IS NULL OR NOT json_valid(u.usage) OR " +
+      "COALESCE(json_extract(CASE WHEN json_valid(u.usage) THEN u.usage END, '$.modelCalls'), -1) < g.calls OR " +
+      "COALESCE(json_extract(CASE WHEN json_valid(u.usage) THEN u.usage END, '$.outputTokens'), -1) < g.output) AS unsaved " +
+      "FROM g LEFT JOIN session_usage u ON u.session = g.session ORDER BY g.session",
+      [base_codec::json_str(after), base_codec::json_int(USAGE_UNSAVED_PAGE)],
+    )?
+    for r in rows {
+      after = text_column(r, "session")
+      if count_number(r, "unsaved") != 0.0 { out.push(after) }
+    }
+    if rows.length() < USAGE_UNSAVED_PAGE { break }
+  }
+  Ok(out)
+}
+
+fn sweep_stopped(stop : Option[host_runtime::CancelToken]) -> Bool {
+  match stop { Some(t) => host_runtime::cancelled(t); None => false }
+}
+
+/// One pass: the calls recorded, then each counted session's `session_usage` in a transaction of its own. Once `stop`
+/// is cancelled the one under way is written and no other begun: what is left is `unsaved_sessions` for the next
+/// process, and failed for who waits on it here.
 fn UsageCounter::sweep_once(
   self : UsageCounter,
   db : sql_db::Db,
@@ -512,6 +552,7 @@ fn UsageCounter::sweep_once(
   batch : Array[(String, Int64)],
   on_err : (String) -> Unit,
   on_notify : Option[() -> Unit] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[Int, String] {
   match counter_schema(db, started) {
     Err(e) => {
@@ -525,7 +566,9 @@ fn UsageCounter::sweep_once(
   let ask = build_usage_counter_ask(data, now_ms, homes, keys, first_sweep)
   match counter.read(ask) {
     Err(e) => {
-      on_err("usage counter: " + e)
+      // (what it recorded before it failed is named by no later pass)
+      self.look.store(1)
+      if !sweep_stopped(stop) { on_err("usage counter: " + e) }
       self.mark_failed(batch)
       match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, "usage counter: " + e) }; _ => () }
       Err(e)
@@ -533,10 +576,21 @@ fn UsageCounter::sweep_once(
     Ok(answer) => {
       let counted = string_items(prop(answer, "sessions"))
       for k in keys { if k != "" && !counted.contains(k) { counted.push(k) } }
+      if self.look.load() != 0 {
+        match unsaved_sessions(db, stop) {
+          Ok(more) => {
+            self.look.store(0)
+            for k in more { if !counted.contains(k) { counted.push(k) } }
+          }
+          Err(e) => on_err("usage counter: sessions left unsaved not read: " + e.message)
+        }
+      }
       let save_err : Map[String, Bool] = Map::new()
       for k in counted {
+        if sweep_stopped(stop) { save_err.set(k, true); continue }
         match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { save_count(t, state, k, data=data) }) {
-          Err(e) => { on_err(e.message); save_err.set(k, true) }
+          // (its calls are recorded: no later pass names it but one that looks)
+          Err(e) => { on_err(e.message); save_err.set(k, true); self.look.store(1) }
           Ok(_) => ()
         }
       }
@@ -563,7 +617,7 @@ fn UsageCounter::sweep_once(
       }
       if woke { wake() }
       match self.hourly {
-        Some(hc) if hc.is_enabled() => { let _ = refresh_hourly_calls_into(hc, db, data, now_ms) }
+        Some(hc) if hc.is_enabled() && !sweep_stopped(stop) => { let _ = refresh_hourly_calls_into(hc, db, data, now_ms) }
         _ => ()
       }
       Ok(added)
@@ -571,7 +625,8 @@ fn UsageCounter::sweep_once(
   }
 }
 
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, idle_trim_wait_ms~ : Int64 = host_runtime::IDLE_TRIM_WAIT_MS) -> Unit {
+/// `timed_wake`: the wake's wait with a deadline, the channel's own unless given.
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, timed_wake~ : Option[(Int64) -> Result[Option[Bool], Unit]] = None) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
@@ -593,8 +648,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     let (got, idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
-      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-      wait_ms=idle_trim_wait_ms,
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { match timed_wake { Some(f) => f(ms); None => self.wake.recv_timeout(ms) } },
       on_idle=fn() -> Unit { held.clear(); db.release_memory() },
     )
     trimmed_idle = idle
@@ -627,7 +681,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     }
     if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
     let state = held[0]
-    let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
+    let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) }, stop=Some(stop))
     kept_files.set(counter.kept_files())
     host_runtime::trim_thread_if_due()
   }

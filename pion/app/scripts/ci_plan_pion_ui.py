@@ -17,7 +17,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
                        merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
-  rules_sched          pion-app-host-build's rules steps (pion/rules and pion/sched, amd64 and arm64)
+  rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
                        pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
@@ -172,6 +172,7 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_sessions/src/move_member.pion",
     "pion/station-host/host_sessions/src/member_reads.pion",
+    "pion/station-host/host_sessions/src/switch_station.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
     # (a workspace's records' routes, both stations', which the live contract reads)
@@ -210,13 +211,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pion/station/pion.toml", "pion/station/pion.lock"),
      ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
-    # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
-    # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
-    # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
-    ((".node-version", ".github/actions/node/"),
-     ("web_build", "host", "client_core_test", "client_core_contract")),
-    (("scripts/native.ts",),
-     ("web_build", "host", "client_core_test", "client_core_contract")),
+    # (the Node of every job that builds the app, runs the cores' node tests, or fetches prebuilt natives with
+    # scripts/native.ts, including pion-app-host-windows-arm64's real-SQLite WAL worker test)
+    ((".node-version", ".github/actions/node/", "scripts/native.ts"),
+     ("web_build", "host", "host_win", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
@@ -229,10 +227,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the live contract reads beside the API)
     (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
      ("client_core_contract",)),
-    # (the native shell the live contract links, `scripts/native.ts`'s `shell` part, made of these: native.ts reads
-    # them by git whatever the checkout holds)
+    # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
+    # part, made of these: native.ts reads them by git whatever the checkout holds)
     (("client/shell/", "libs/mesh-transport/", "client/Cargo.toml", "client/Cargo.lock", "vendor/"),
-     ("client_core_contract",)),
+     ("client_core_contract", "host_win")),
 )
 
 
@@ -486,10 +484,8 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
-    "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
+    "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),
-    "pion/app/scripts/client-core-sqlite-shell-weights.json": ("client_core_test",),
-    "pion/app/scripts/client-core-sync-weights.json": ("client_core_test",),
     "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
@@ -707,7 +703,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_suites"] = True
         elif p.startswith(SCHED_INPUTS) or p in RULES_SCHED_MANIFESTS:
             # (the scheduler's own workspace, its example plugin, and the plugin_sdk manifests:
-            # no UI, host or contract depends on them; tested in pion-app-host-build's rules_sched steps alone)
+            # no UI, host or contract depends on them; tested in pion-rules-sched alone)
             out["rules_sched"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
@@ -806,24 +802,12 @@ MAIN_RUNS_LOOKED_AT = 5
 MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
-# The step a plan runs only where its py_java is false, and host's steps that py_java alone leaves out. The jobs API gives
-# no outputs, so only this step tells a planned skip of the two from any other.
-HOST_JAVA_SKIP_STEP = "Record that host's Android Java steps are planned out"
-HOST_JAVA_STEPS = ("Restore Android Java apk.lock deps cache", "Set up Node for host build")
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (where a job runs for several groups, each group its own steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
+# none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
-    "ui_check": {
-        "pion-ui-check": (
-            "Start early static gates and script tests in background",
-            "Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds",
-        ),
-    },
-    "ui_smoke": {
-        "pion-ui-check": (
-            "Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)",
-        ),
-    },
+    "ui_check": {"pion-ui-check": ()},
+    "ui_smoke": {"pion-app-sfapp-smoke": ()},
     "ui_suites": {
         "pion-app-sfpages": (),
         "pion-app-pages-test": (),
@@ -833,38 +817,12 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-realsize": (),
         "pion-app-replay-flows": (),
     },
-    "host": {
-        "pion-app-host-build": (
-            "Install Linux host headers (GTK4/libsoup/epoxy)",
-            "Compute host-build CAS source hash",
-            "Restore Android Java apk.lock deps cache",
-            "Set up Node for host build",
-            "Start Android arm64 gate",
-            "Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)",
-        ),
-    },
+    "host": {"pion-app-host-build": ()},
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "client_core_test": {
-        "pion-client-core-test (1/4)": (),
-        "pion-client-core-test (2/4)": (),
-        "pion-client-core-test (3/4)": (),
-        "pion-client-core-test (4/4)": (),
-    },
-    "rules_sched": {
-        "pion-app-host-build": (
-            "Restore shared Zig 0.16.0 toolchain",
-            "Restore Zig arm64 sysroot cache",
-            "Restore qemu-aarch64-static cache",
-            "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",
-        ),
-    },
+    "client_core_test": {"pion-client-core-test": ()},
+    "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
-    "fullstack": {
-        "pion-app-host-build": (
-            "Ensure SQLite dev headers for fullstack",
-            "Run sffullstack (the whole stack's journeys)",
-        ),
-    },
+    "fullstack": {"pion-app-fullstack": ()},
     "web_build": {"pion-app-web-build": ()},
 }
 
@@ -1019,10 +977,7 @@ def visible(path: str, sparse: list[str] | None) -> bool:
     return path in compiled[1] or d in compiled[2] or path.startswith(compiled[3])
 
 
-def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = (),
-                 either: tuple[str, ...] = ()) -> str | None:
-    """Why `run` does not show it passed: its `gated` steps must have run and its `skipped` ones not, those also in
-    `either` may have done either (each still listed once)."""
+def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = ()) -> str | None:
     if len(found) != 1:
         return f"{run}: {len(found)} jobs of that name"
     a = found[0]
@@ -1037,56 +992,39 @@ def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: t
         hits = [st for st in steps if st.get("name") == name]
         if len(hits) != 1:
             return f"{run}: step {name!r} not found once"
-        if name not in either and hits[0]["conclusion"] != ("skipped" if name in skipped else "success"):
+        if hits[0]["conclusion"] != ("skipped" if name in skipped else "success"):
             return f"{run}: step {name!r} {hits[0]['conclusion']}"
     return None
 
 
 def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
     """For each group: None where the run's every job of it (each matrix entry, each step of it the group gates)
-    shows it passed, else why not. Anything missing is not a pass. Host's two Android Java steps may be skipped only
-    where the same run's passed plan says it left them out."""
+    shows it passed, else why not. Anything missing is not a pass."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
-    java_out = _job_problem(by_name.get("plan", []), "plan", (PLAN_STEP, HOST_JAVA_SKIP_STEP)) is None
     out: dict[str, str | None] = {}
     for g in ALL_KEYS:
         for run, gated in GROUP_RUNS[g].items():
-            either = HOST_JAVA_STEPS if g == "host" and java_out else ()
-            out[g] = _job_problem(by_name.get(run, []), run, gated, either=either)
+            out[g] = _job_problem(by_name.get(run, []), run, gated)
             if out[g]:
                 break
     return out
 
 
 def _planned_skip(group: str, jobs: list[dict]) -> bool:
-    # GitHub skips a matrix before expansion. Require one empty job and no individual entries,
-    # or a shared job that passed for another group while this group's gated steps were skipped (its other groups
-    # may each have run or been planned out too).
-    by_job: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
-    for run, gated in GROUP_RUNS[group].items():
-        by_job.setdefault(job_of(run), []).append((run, gated))
-    for name, entries in by_job.items():
+    # GitHub skips a matrix before expansion. Require one empty job and no individual entries.
+    for name, gated in {job_of(r): steps for r, steps in GROUP_RUNS[group].items()}.items():
         found = [j for j in jobs if job_of(j["name"]) == name]
-        if (
-            len(found) == 1
-            and found[0]["name"] == name
-            and found[0].get("status") == "completed"
-            and found[0].get("conclusion") == "skipped"
-            and found[0].get("steps") == []
-        ):
+        if len(found) != 1 or found[0]["name"] != name or found[0].get("status") != "completed":
+            return False
+        if found[0].get("conclusion") == "skipped" and found[0].get("steps") == []:
             continue
-        for run, gated in entries:
-            other = {
-                st for g, runs in GROUP_RUNS.items() if g != group
-                for r, steps in runs.items() if r == run for st in steps
-            }
-            run_found = [j for j in found if j["name"] == run]
-            if not gated or _job_problem(run_found, run, (), gated):
-                return False
-            if not any(st.get("name") in other and st["conclusion"] == "success" for st in run_found[0]["steps"]):
-                return False
+        # Another group can run a shared job: its steps passed and this group's were skipped.
+        other = tuple(st for g, runs in GROUP_RUNS.items() if g != group
+                      for r, steps in runs.items() if job_of(r) == name for st in steps)
+        if not gated or not other or _job_problem(found, name, other, gated):
+            return False
     return True
 
 
@@ -1485,7 +1423,7 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "host_win": _UI_CACHE_PINS,
     "web_build": _UI_CACHE_PINS | {"pion/client-core/pion.lock"},
     "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
-    # rules_sched fetches these locks' git checkouts. Its Zig and QEMU keys are fixed.
+    # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
     "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
     "client_core_test": _CLIENT_CORE_CACHE_PINS,
     "client_core_contract": _CLIENT_CORE_CACHE_PINS,

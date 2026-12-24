@@ -202,9 +202,9 @@ fn sto_make_events(rt : effect::Runtime, db : sql::Sql, st : String) -> StationE
   StationEvents::new("ws-sto", st, db, ob, tr)
 }
 
-fn sto_open_disk_wal(world : World, rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, path : String) -> (sql::Sql, sql::Sql) {
-  sqlite_shell::seed_empty_account_file(world, path)
-  sh.keep_wal_file(name, path, world=Some(world))
+fn sto_open_disk_wal(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, path : String) -> (sql::Sql, sql::Sql) {
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
   let db = sto_ok(store::open_account_db(sh.sh, name)).db
   sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let cold = sto_ok(store::open_account_db(sh.sh, name)).db
@@ -368,12 +368,12 @@ fn sto_run_29_workload(
   (sample, r1_9_del_absent, r1_9_ov_sql, r1_9_sel_sql)
 }
 
-fn sto_bench_once(world : World, arm : String, cold_each_step : Bool, round : Int) -> StoBenchSample {
+fn sto_bench_once(arm : String, cold_each_step : Bool, round : Int) -> StoBenchSample {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let name = "sto-wal-" + arm + "-" + round.to_string()
   let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, name, path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
   let evs : Array[StationEvents] = []
   for i in 0..<29 { evs.push(sto_make_events(rt, db, sto_addr(i))) }
   sto_seed_29(db, evs, 29)
@@ -394,12 +394,12 @@ fn sto_bench_once(world : World, arm : String, cold_each_step : Bool, round : In
   sample
 }
 
-test "sync_tag & has_overview: 29-station anti-ping-pong + single-station invalidation" (world : World) {
+test "sync_tag & has_overview: 29-station anti-ping-pong + single-station invalidation" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let name = "sto-29"
   let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, name, path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
   let evs : Array[StationEvents] = []
   for i in 0..<29 { evs.push(sto_make_events(rt, db, sto_addr(i))) }
   sto_seed_29(db, evs, 29)
@@ -476,12 +476,12 @@ test "sync_tag & has_overview: 29-station anti-ping-pong + single-station invali
   sto_cleanup_disk_db(path)
 }
 
-test "sync_tag & has_overview: rollback, savepoint, soon batch, read-only, legacy, special chars, touch_confirmed, upsert_overview, wrap" (world : World) {
+test "sync_tag & has_overview: rollback, savepoint, soon batch, read-only, legacy, special chars, touch_confirmed, upsert_overview, wrap" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let name = "sto-edge"
   let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, name, path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
   let st = sto_addr(0)
   let st2 = sto_addr(1)
   let ev0 = sto_make_events(rt, db, st)
@@ -769,13 +769,13 @@ test "sync_tag & has_overview: rollback, savepoint, soon batch, read-only, legac
   sto_cleanup_disk_db(path)
 }
 
-test "sync_tag & has_overview: 29-station real disk WAL benchmark (STH_BENCH=1)" (world : World) {
+test "sync_tag & has_overview: 29-station real disk WAL benchmark (STH_BENCH=1)" {
   if !sto_bench_enabled() {
     return
   }
   // A/A calibration (baseline vs baseline)
-  let _ = sto_bench_once(world, "aa-a", true, 0)
-  let _ = sto_bench_once(world, "aa-b", true, 0)
+  let _ = sto_bench_once("aa-a", true, 0)
+  let _ = sto_bench_once("aa-b", true, 0)
   // AB/BA alternating 5 rounds
   let base_del : Array[Int] = []
   let base_sel : Array[Int] = []
@@ -789,12 +789,12 @@ test "sync_tag & has_overview: 29-station real disk WAL benchmark (STH_BENCH=1)"
   let opt_us : Array[Int64] = []
   for r in 0..<5 {
     let (a, b) = if r % 2 == 0 {
-      let x = sto_bench_once(world, "base", true, r)
-      let y = sto_bench_once(world, "opt", false, r)
+      let x = sto_bench_once("base", true, r)
+      let y = sto_bench_once("opt", false, r)
       (x, y)
     } else {
-      let y = sto_bench_once(world, "opt", false, r)
-      let x = sto_bench_once(world, "base", true, r)
+      let y = sto_bench_once("opt", false, r)
+      let x = sto_bench_once("base", true, r)
       (x, y)
     }
     base_del.push(a.del_sql)
@@ -898,11 +898,11 @@ fn w195_seed_30_disk(db : sql::Sql, with_overview_word : Bool) -> Unit {
   }))
 }
 
-test "w195 R16-1: 10,000-round churn bound (complete & non-complete) + 1,030-station truncation" (world : World) {
+test "w195 R16-1: 10,000-round churn bound (complete & non-complete) + 1,030-station truncation" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w195-r16-1-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, "w195-r16-1", path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-1", path)
 
   // (a) Warm complete ("c") cache: 10,000 distinct unknown station addresses -> 0 SQL and <= 1024 entries.
   sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -973,11 +973,11 @@ test "w195 R16-1: 10,000-round churn bound (complete & non-complete) + 1,030-sta
   sto_cleanup_disk_db(path)
 }
 
-test "w195 R16-2: outer in_tx and nested savepoint rollback with has_valid=Some(true) & station_brief_committed" (world : World) {
+test "w195 R16-2: outer in_tx and nested savepoint rollback with has_valid=Some(true) & station_brief_committed" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w195-r16-2-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, "w195-r16-2", path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-2", path)
   let st0 = "ws-rb/st-0"
   let st_new = "ws-rb/st-new"
   let ev0 = sto_make_events(rt, db, st0)
@@ -1114,11 +1114,11 @@ test "w195 R16-2: outer in_tx and nested savepoint rollback with has_valid=Some(
   sto_cleanup_disk_db(path)
 }
 
-test "w195 R16-3: software projection full matrix FNV-1a64 parity, \\u escape, unbackfilled, read-only & key collision" (world : World) {
+test "w195 R16-3: software projection full matrix FNV-1a64 parity, \\u escape, unbackfilled, read-only & key collision" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w195-r16-3-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, "w195-r16-3", path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-3", path)
 
   let put_ov = fn(addr : String, json : String, conf : Option[Int64]) -> Unit {
     let _ = sto_ok(db.run_typed(
@@ -1281,11 +1281,11 @@ fn w195_bench_w3(sh : sqlite_shell::SqliteShell, db : sql::Sql, is_opt : Bool, r
   W195Sample::{ tot_us: dt, sql_n: sh.ran.length() - from, vm_steps: sto_total_vm_steps(sh, from), tag: sb.to_string() }
 }
 
-fn w195_run_ab_ba(world : World, label : String, with_overview_word : Bool, mode : String) -> Unit {
+fn w195_run_ab_ba(label : String, with_overview_word : Bool, mode : String) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w195-bench-" + label + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(world, rt, sh, "w195-bench-" + label, path)
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-bench-" + label, path)
   w195_seed_30_disk(db, with_overview_word)
   let rev_box = [10]
   let base_us : Array[Int64] = []
@@ -1337,19 +1337,19 @@ fn w195_run_ab_ba(world : World, label : String, with_overview_word : Bool, mode
   sto_cleanup_disk_db(path)
 }
 
-test "w195: 5-round AB/BA real disk 4 KiB WAL benchmark (W195_BENCH=1)" (world : World) {
+test "w195: 5-round AB/BA real disk 4 KiB WAL benchmark (W195_BENCH=1)" {
   if !w195_bench_enabled() {
     return
   }
   let rt_v = effect::Runtime::new()
   let sh_v = sqlite_shell::SqliteShell::new(rt_v)
   let path_v = wci_tmpdir() + "/w195-ver-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db_v, cold_v) = sto_open_disk_wal(world, rt_v, sh_v, "w195-ver", path_v)
+  let (db_v, cold_v) = sto_open_disk_wal(rt_v, sh_v, "w195-ver", path_v)
   cw_say("W195_SQLITE_VERSION=" + sql::col_text(mt_rows(db_v, "SELECT sqlite_version()")[0], 0))
   cold_v.close()
   db_v.close()
   sh_v.dispose()
   sto_cleanup_disk_db(path_v)
-  w195_run_ab_ba(world, "W1_has_overview_cold30", false, "w1")
-  w195_run_ab_ba(world, "W3_writethrough30", false, "w3")
+  w195_run_ab_ba("W1_has_overview_cold30", false, "w1")
+  w195_run_ab_ba("W3_writethrough30", false, "w3")
 }

@@ -58,6 +58,58 @@ fn MeshStationTransport::head_race_k(
   tries : Int,
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
 ) -> Unit {
+  let wait_alt = fn(
+    m : mesh::Mesh,
+    primary_failed : effect::Deferred[effect::EffectError],
+    wk : (effect::Exit[Option[mesh::Link]]) -> Unit,
+  ) -> Unit {
+    effect::race_first_k(
+      // (its link replaced: asked on the one in its place)
+      fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
+        m.replaced_k(link, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(None))
+            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          }
+        })
+      },
+      // (slow on its way: asked on a standby as well; with none, or no hedging, it ends as the primary fails)
+      fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
+        if hedge {
+          let standby_of = fn(l : mesh::Link) -> Option[mesh::Link] { m.standby(l) }
+          wait_standby_k(link, primary_failed, m.hedge_after(link), standby_of, fn(ex : effect::Exit[mesh::Link]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(l) => rk(effect::Exit::Succeeded(Some(l)))
+              effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+            }
+          })
+        } else {
+          primary_failed.wait_k(fn(ex : effect::Exit[effect::EffectError]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(e) => rk(effect::Exit::Failed(e))
+              _ => rk(effect::Exit::Interrupted)
+            }
+          })
+        }
+      },
+      wk,
+    )
+  }
+  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k)
+}
+
+fn MeshStationTransport::head_race_with_k(
+  self : MeshStationTransport,
+  link : mesh::Link,
+  ask : (mesh::Link, (effect::Exit[mesh::Reply]) -> Unit) -> Unit,
+  pick : ((effect::Exit[mesh::Link]) -> Unit) -> Unit,
+  hedge : Bool,
+  tries : Int,
+  wait_alt : (mesh::Mesh, effect::Deferred[effect::EffectError], (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit,
+  k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
+) -> Unit {
   let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply, Bool)] {
     match out {
       effect::Exit::Succeeded(r) => effect::Exit::Succeeded((l, r, false))
@@ -144,6 +196,17 @@ fn MeshStationTransport::head_race_k(
       if race.primary_error.is_some() { race.settle(HEAD_FAILED) }
       fk(effect::Exit::Succeeded(()))
     }
+    // (whole-race interruption settles `HEAD_INTERRUPTED`; alternate-only local abort marks `alt_done` so a live
+    // primary can finish and a failed primary surfaces cleanly instead of hanging `race.decided`)
+    let aborted = fn(whole_race : Bool) -> Unit {
+      race.alt_done = true
+      if whole_race {
+        race.settle(HEAD_INTERRUPTED)
+      } else if race.primary_error.is_some() {
+        race.settle(HEAD_FAILED)
+      }
+      fk(effect::Exit::Interrupted)
+    }
     let go = fn(other : mesh::Link) -> Unit {
       if other.uid == link.uid {
         ended(None)
@@ -157,64 +220,37 @@ fn MeshStationTransport::head_race_k(
             fk(effect::Exit::Succeeded(()))
           }
           effect::Exit::Failed(e) => ended(Some(e))
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+          effect::Exit::Interrupted => aborted(!effect::is_interrupted())
         }
       })
     }
-    effect::race_first_k(
-      // (its link replaced: asked on the one in its place)
-      fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
-        m.replaced_k(link, fn(ex : effect::Exit[Unit]) -> Unit {
-          match ex {
-            effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(None))
-            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+    wait_alt(m, primary_failed, fn(ex : effect::Exit[Option[mesh::Link]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Some(standby)) => {
+          race.by_standby = true
+          go(standby)
+        }
+        effect::Exit::Succeeded(None) =>
+        pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
+          match pex {
+            effect::Exit::Succeeded(other) => go(other)
+            // (no link in its place: what the race comes to, never dialled for again, `mesh-wire.ts` `replaced`)
+            effect::Exit::Failed(e) => {
+              race.pick_failed = true
+              ended(Some(e))
+            }
+            effect::Exit::Interrupted => {
+              if !self.closed {
+                race.pick_failed = true
+              }
+              aborted(self.closed)
+            }
           }
         })
-      },
-      // (slow on its way: asked on a standby as well; with none, or no hedging, it ends as the primary fails)
-      fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
-        if hedge {
-          let standby_of = fn(l : mesh::Link) -> Option[mesh::Link] { m.standby(l) }
-          wait_standby_k(link, primary_failed, m.hedge_after(link), standby_of, fn(ex : effect::Exit[mesh::Link]) -> Unit {
-            match ex {
-              effect::Exit::Succeeded(l) => rk(effect::Exit::Succeeded(Some(l)))
-              effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-            }
-          })
-        } else {
-          primary_failed.wait_k(fn(ex : effect::Exit[effect::EffectError]) -> Unit {
-            match ex {
-              effect::Exit::Succeeded(e) => rk(effect::Exit::Failed(e))
-              _ => rk(effect::Exit::Interrupted)
-            }
-          })
-        }
-      },
-      fn(ex : effect::Exit[Option[mesh::Link]]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(Some(standby)) => {
-            race.by_standby = true
-            go(standby)
-          }
-          effect::Exit::Succeeded(None) =>
-          pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
-            match pex {
-              effect::Exit::Succeeded(other) => go(other)
-              // (no link in its place: what the race comes to, never dialled for again, `mesh-wire.ts` `replaced`)
-              effect::Exit::Failed(e) => {
-                race.pick_failed = true
-                ended(Some(e))
-              }
-              effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-            }
-          })
-          effect::Exit::Failed(e) => ended(Some(e))
-          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-        }
-      },
-    )
+        effect::Exit::Failed(e) => ended(Some(e))
+        effect::Exit::Interrupted => aborted(false)
+      }
+    })
   })
   race.decided.wait_k(fn(dex : effect::Exit[Int]) -> Unit {
     let code = match dex {

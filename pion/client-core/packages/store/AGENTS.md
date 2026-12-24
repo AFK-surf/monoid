@@ -28,6 +28,11 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
     is its own hidden column, and the column comes out `NULL`.
 - What finds each chat (`chat_find`) is marked by its triggers, never dropped by them: whatever writes, archives or
   deletes a record leaves its row keyed '' so the core finds what to make or drop by index, never by comparing tables.
+- `core_gate` and `pion-scale-gate` count on a SQLite of their own, so they do not see how the app's driver runs a
+  statement. `sql_native`'s `real_size_test.pion` runs the hot operations on that driver at 1× and 10× an account: a new
+  hot one is added there. A change of engine, driver or its pragmas passes it with its bounds as they are, raises no step
+  or page ceiling of any gate in the same change, and shows a timed comparison: one slower
+  by the same factor at both sizes can pass this test.
 
 ## A log's numbers are read apart from its items
 

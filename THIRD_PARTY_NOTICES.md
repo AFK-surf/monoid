@@ -2,9 +2,13 @@
 
 The root MIT license covers this project's original work. It does not replace licenses or copyright notices for third-party code and assets.
 
-## Central Icons (UI icons)
+## Invar icons (UI icons)
 
-142 UI icons in `design/icons/*.svg` (and their outputs in `pion/ui/packages/sf_assets_native`, `pion/ui/packages/sf`, `web/ui/src/icons.tsx` and the pictures of the app in `website/index.html`) are sourced from **Central Icons** by David & Storm GbR - iconists (`@central-icons-react/round-outlined-radius-2-stroke-2` and `@central-icons-react/round-filled-radius-2-stroke-2`, v1.2.31, <https://iconists.co/central>). They are embedded under the commercial [Iconists License Agreement](https://iconists.co/license) and are **excluded from the root MIT License**; they may not be extracted or redistributed separately as an icon library or asset pack.
+The UI icons in `design/icons/*.svg` whose first line names them (and the same icons in `pion/ui/packages/sf`, `web/ui/src/icons.tsx` and the pictures of the app in `website/index.html`) are **Invar icons**, from [invar-ui](https://github.com/AFK-surf/invar-ui)'s `invar_icons` (MIT, Copyright (c) 2026 AFK-surf contributors).
+
+## Central Icons (one UI icon)
+
+`design/icons/cursor.svg` (and its output in `pion/ui/packages/sf_assets_data`) is sourced from **Central Icons** by David & Storm GbR - iconists (`@central-icons-react/round-outlined-radius-2-stroke-2`, v1.2.31, <https://iconists.co/central>). It is embedded under the commercial [Iconists License Agreement](https://iconists.co/license) and is **excluded from the root MIT License**; it may not be extracted or redistributed separately as an icon library or asset pack.
 
 ## Vendored Rust crates
 

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 import { ask, buildCore, coreAndStation, coreSkip, Hub, WS } from "./core-station-harness.ts";
@@ -147,4 +148,33 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   assert.ok(said(before) !== undefined, `the read over P2P before said something: ${JSON.stringify(before)}`);
   assert.equal(said(answered), said(before), `the read answered as the station answers it: ${JSON.stringify(answered)} (before: ${JSON.stringify(before)})`);
   assert.ok(!["hub_timeout", "host", "timeout"].includes(answered.error?.code), JSON.stringify(answered));
+});
+
+test("multi-account recap counts each signed-in member of a shared station once", { skip: off, timeout: 120_000 }, async () => {
+  const w = await coreAndStation(coreBin, undefined, { secondAccount: true });
+  const chat = await ask(w.door, "POST", "/sessions", { runtime: "claude", profile: "p", model: "claude-opus-5-5", title: "Recap" });
+  assert.equal(chat.status, 200, chat.text);
+  const { key, thread } = chat.json;
+  // Only Lin and Kai are signed in. Different counts expose a missing or reused identity.
+  const db = new DatabaseSync(join(w.data, "stillfail.db"), { timeout: 5000 });
+  try {
+    const insert = db.prepare(`
+      INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window)
+      VALUES (?, ?, ?, ?, ?, ?, 'p', 'claude', 'claude-opus-5-5', 0, 0, 1200, 0, 0, 0, 400, ?, 1000, 200000)
+    `);
+    for (const [person, calls] of [["lin", 3], ["kai", 7], ["pat", 19]] as const) {
+      insert.run("usage-" + person, Date.UTC(2026, 5, 15, 12), key, "turn-" + person, typeof thread === "number" ? thread : thread?.id ?? null, person + "@example.com", calls);
+    }
+  } finally {
+    db.close();
+  }
+  w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
+  await w.core.shown(11, (v) => v?.[0]?.online === true);
+  w.core.send({ id: 12, subscribe: { topic: "usageRecap", scope: WS, year: 2026 } });
+  const calls = (n: number) => w.core.shown(12, (v) => parseInt(v?.callsText, 10) === n && !v.reading && !v.partial);
+  await calls(10);
+  assert.equal(w.core.view(12).activeDays, 1);
+  const out = await w.core.call(13, "auth.signOut", { account: "user-kai" });
+  assert.ok(!out.error, JSON.stringify(out));
+  await calls(3);
 });

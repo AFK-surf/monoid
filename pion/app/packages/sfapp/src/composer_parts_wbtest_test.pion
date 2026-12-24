@@ -1368,10 +1368,10 @@ test "composer tile_start_crop excludes videos and matches 1.875/2.25 image_crop
 }
 
 ///|
-test "chat-move-failed card renders wrapped error with retry and dismiss across desktop, narrow, and 1.3x font scale" {
+test "chat-move-failed card renders wrapped error with a light move, a full move and dismiss across desktop, narrow, and 1.3x font scale" {
   // Desktop wide (1280x800): verify card text, retry call, dismiss call, and zero layout/alignment faults.
   let calls : Array[Made] = []
-  let t = decide_core(calls, "chat-move-failed", wide=true)
+  let mut t = decide_core(calls, "chat-move-failed", wide=true)
   t.run_for(ui::move_most_ms)
   if !(t.find("未能迁移到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1398: move failed title visible") }
   if !(t.find("Cedar 磁盘可用空间不足") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1399: move failed reason visible") }
@@ -1380,12 +1380,19 @@ test "chat-move-failed card renders wrapped error with retry and dismiss across 
   if !(t.squeeze_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1402: desktop wide squeeze clean") }
   if !(t.fixed_outgrown().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1403: desktop wide fixed-outgrown clean") }
   if !(t.words_over_now().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1404: desktop wide words-over clean") }
-  match t.find("重试") {
+  let (fx, fy) = collections::opt_unwrap(t.find("全量迁移"))
+  t.tap(fx, fy)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "with" && settings::flag(Some(c.params), "withNeeds") })) { panic("全量迁移 asks for the whole chat") }
+  calls.clear()
+  t = decide_core(calls, "chat-move-failed", wide=true)
+  t.run_for(ui::move_most_ms)
+  match t.find("轻量迁移") {
     Some((rx, ry)) => {
 
       t.tap(rx, ry)
       t.run_for(ui::move_most_ms)
-      if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
+      if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "without" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
       match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "关闭迁移失败提示" }) {
         Some(dismiss_btn) => {
 

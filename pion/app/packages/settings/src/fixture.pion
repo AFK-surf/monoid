@@ -646,6 +646,7 @@ fn fixture_reset() -> Unit {
   fx_colab_chat.v = false
   fx_long_name.v = false
   fx_profile_states.v = false
+  fx_profile_machine_off.v = false
   fx_connects_waiting.v = false
 }
 
@@ -1525,6 +1526,13 @@ pub fn fixture_page(mode : String) -> String {
       fx.profiles_withheld.set("cc", ["ws1"])
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-machine-off" => {
+      fx.profile_withheld = true
+      fx.profile_joined_tasks = true
+      fx_profile_machine_off.v = true
+      fx.profiles_withheld.set("cc", ["ws1"])
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-workspaces-disabled" => {
       fx.profile_withheld = true
       fx.cc_enabled = false
@@ -2093,7 +2101,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-machine-off" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
@@ -2344,6 +2352,10 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       p.set("modelPolicy", str("allowlist"))
       p.set("modelsText", str("仅已选 " + en.length().to_string() + " / " + ids.length().to_string() + " 个模型")) // non-ui: fixture
     } else { p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" })) }
+  }
+  if id == "cc" && fx_profile_machine_off.v {
+    p.set("machine", codec::Json::True)
+    p.set("planText", str(""))
   }
   // (the core's words of it: present.ts profile, as it is after `more`)
   let pv = Some(codec::Json::Object(p))
@@ -5586,7 +5598,13 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       }
       Some(Ok(obj([("updated", codec::Json::Number(next.length().to_double(), Option::None))])))
     }
-    "profile.quota" | "profile.check" | "profile.put" | "profile.share" => Some(Ok(obj([])))
+    "profile.quota" =>
+    match fx.trouble {
+      "quota" => Some(Ok(obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([]))])))
+      "blocked" => Some(Ok(obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([]))])))
+      _ => Some(Ok(obj([("state", str("ok")), ("windows", codec::Json::Array(fx_quota_windows()))])))
+    }
+    "profile.check" | "profile.put" | "profile.share" => Some(Ok(obj([])))
     // the subscription's sign-in begun: as settings-profile-login has it, waiting on the code
     // the subscription's sign-in begun: as settings-profile-login has it, waiting on the code
     "profile.login" => {

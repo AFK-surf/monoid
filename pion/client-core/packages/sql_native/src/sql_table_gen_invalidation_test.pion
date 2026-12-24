@@ -19,8 +19,8 @@ fn cache_read(db : sql::Sql, cache : TblCache) -> String {
   v
 }
 
-test "sql_table_gen_invalidation: multi-statement savepoints invalidate cached reads" (w : World) {
-  let r = rig(w, "-tbl-gen-sp")
+test "sql_table_gen_invalidation: multi-statement savepoints invalidate cached reads" {
+  let r = rig("-tbl-gen-sp")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -36,8 +36,8 @@ test "sql_table_gen_invalidation: multi-statement savepoints invalidate cached r
   r.done()
 }
 
-test "sql_table_gen_invalidation: spaced and commented schema-qualified DML invalidate cached reads" (w : World) {
-  let r = rig(w, "-tbl-gen-qual")
+test "sql_table_gen_invalidation: spaced and commented schema-qualified DML invalidate cached reads" {
+  let r = rig("-tbl-gen-qual")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -56,8 +56,8 @@ test "sql_table_gen_invalidation: spaced and commented schema-qualified DML inva
   r.done()
 }
 
-test "sql_table_gen_invalidation: explicit transaction auto-rollback invalidates cached reads before observe_errors" (w : World) {
-  let r = rig(w, "-tbl-gen-rb")
+test "sql_table_gen_invalidation: explicit transaction auto-rollback invalidates cached reads before observe_errors" {
+  let r = rig("-tbl-gen-rb")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
@@ -83,8 +83,8 @@ test "sql_table_gen_invalidation: explicit transaction auto-rollback invalidates
   r.done()
 }
 
-test "sql_table_gen_invalidation: observe_writes reentrant reads cache pre-write state without poisoning post-write reads" (w : World) {
-  let r = rig(w, "-tbl-gen-obs")
+test "sql_table_gen_invalidation: observe_writes reentrant reads cache pre-write state without poisoning post-write reads" {
+  let r = rig("-tbl-gen-obs")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -119,8 +119,8 @@ test "sql_table_gen_invalidation: observe_writes reentrant reads cache pre-write
   r.done()
 }
 
-test "sql_table_gen_invalidation: autocommit errors keep caches while run BEGIN, SAVEPOINT, and all BEGIN invalidate" (w : World) {
-  let r = rig(w, "-tbl-gen-txopen")
+test "sql_table_gen_invalidation: autocommit errors keep caches while run BEGIN, SAVEPOINT, and all BEGIN invalidate" {
+  let r = rig("-tbl-gen-txopen")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
@@ -189,8 +189,8 @@ test "sql_table_gen_invalidation: autocommit errors keep caches while run BEGIN,
   r.done()
 }
 
-test "sql_table_gen_invalidation: query_each, within_step, all_within, run_within, and prefixed openers invalidate on auto-rollback" (w : World) {
-  let r = rig(w, "-tbl-gen-r2-tx")
+test "sql_table_gen_invalidation: query_each, within_step, all_within, run_within, and prefixed openers invalidate on auto-rollback" {
+  let r = rig("-tbl-gen-r2-tx")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
@@ -301,9 +301,9 @@ test "sql_table_gen_invalidation: query_each, within_step, all_within, run_withi
   r.done()
 }
 
-test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle safely" (w : World) {
+test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle safely" {
   // 1) on_write calls set_read_only(true) on run and exec: outer write skipped, gen and WAL unchanged after toggle
-  let r1 = rig(w, "-tbl-gen-ow-ro")
+  let r1 = rig("-tbl-gen-ow-ro")
   let db1 = ok(sql::Sql::open(r1.sh, "acct"))
   let _ = ok(db1.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db1.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -335,7 +335,7 @@ test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle
 
   // 2) on_write calls close() on run and exec: outer write returns Err without bumping gen
   for use_exec in [false, true] {
-    let rc = rig(w, if use_exec { "-tbl-gen-ow-ce" } else { "-tbl-gen-ow-cr" })
+    let rc = rig(if use_exec { "-tbl-gen-ow-ce" } else { "-tbl-gen-ow-cr" })
     let dbc = ok(sql::Sql::open(rc.sh, "acct"))
     let _ = ok(dbc.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
     let _ = ok(dbc.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -363,7 +363,7 @@ test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle
   }
 
   // 3) exec's on_write queues run_soon before outer BEGIN IMMEDIATE and VACUUM: settles soon first, both writes persist
-  let rs = rig(w, "-tbl-gen-ow-soon")
+  let rs = rig("-tbl-gen-ow-soon")
   let dbs = ok(sql::Sql::open(rs.sh, "acct"))
   let _ = ok(dbs.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(dbs.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
@@ -391,11 +391,11 @@ test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle
   rs.done()
 }
 
-test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control semantics across reopen" (w : World) {
+test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control semantics across reopen" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
 
   // 1) flush_soon + on_write("COMMIT") calling set_read_only(true) must still commit to disk
-  let r1 = rig(w, "-tbl-gen-ro-commit")
+  let r1 = rig("-tbl-gen-ro-commit")
   let db1 = ok(sql::Sql::open(r1.sh, "acct"))
   let _ = ok(db1.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let commits_before = db1.soon_commit_count()
@@ -418,7 +418,7 @@ test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control
   r1.done()
 
   // 2) in_soon_tx / Burst::begin + on_write("BEGIN IMMEDIATE") calling set_read_only(true) returns Err and leaves clean state
-  let r2 = rig(w, "-tbl-gen-ro-begin")
+  let r2 = rig("-tbl-gen-ro-begin")
   let db2 = ok(sql::Sql::open(r2.sh, "acct"))
   let _ = ok(db2.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let armed2 = [true]
@@ -455,7 +455,7 @@ test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control
   r2.done()
 
   // 3) do_rollback_soon + on_write("ROLLBACK") calling set_read_only(true) must still roll back
-  let r3 = rig(w, "-tbl-gen-ro-rb")
+  let r3 = rig("-tbl-gen-ro-rb")
   let db3 = ok(sql::Sql::open(r3.sh, "acct"))
   let _ = ok(db3.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db3.run_soon("INSERT INTO t (k, v) VALUES ('uncommitted', 'no')", [], schedule))
@@ -477,11 +477,11 @@ test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control
   r3.done()
 }
 
-test "sql_table_gen_invalidation: all_within auto-rollback settles soon and trigger RAISE(ROLLBACK) invalidates cache" (w : World) {
+test "sql_table_gen_invalidation: all_within auto-rollback settles soon and trigger RAISE(ROLLBACK) invalidates cache" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
 
   // 1) all_within with INSERT OR ROLLBACK ... RETURNING during soon_open settles deferred batch
-  let r = rig(w, "-tbl-gen-aw-soon")
+  let r = rig("-tbl-gen-aw-soon")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
@@ -522,7 +522,7 @@ test "sql_table_gen_invalidation: all_within auto-rollback settles soon and trig
   r.done()
 
   // 2) trigger RAISE(ROLLBACK, 'boom') inside explicit transaction invalidates cache before observe_errors
-  let rt = rig(w, "-tbl-gen-trig-rb")
+  let rt = rig("-tbl-gen-trig-rb")
   let dbt = ok(sql::Sql::open(rt.sh, "acct"))
   let _ = ok(dbt.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(dbt.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
@@ -547,11 +547,11 @@ test "sql_table_gen_invalidation: all_within auto-rollback settles soon and trig
   rt.done()
 }
 
-test "sql_table_gen_invalidation: deferred FK commit failure rolls back after read_only toggle and on_failure run_soon survives" (w : World) {
+test "sql_table_gen_invalidation: deferred FK commit failure rolls back after read_only toggle and on_failure run_soon survives" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
 
   // 1) P1-1: PRAGMA foreign_keys = ON + deferred FK commit failure after on_write("COMMIT") sets read_only(true)
-  let r1 = rig(w, "-tbl-gen-ro-fk-rb")
+  let r1 = rig("-tbl-gen-ro-fk-rb")
   let db1 = ok(sql::Sql::open(r1.sh, "acct"))
   let _ = ok(db1.exec("PRAGMA foreign_keys = ON"))
   let _ = ok(db1.exec("CREATE TABLE p (id INTEGER PRIMARY KEY)"))
@@ -580,7 +580,7 @@ test "sql_table_gen_invalidation: deferred FK commit failure rolls back after re
   r1.done()
 
   // 2) P1-2: non-soon BEGIN IMMEDIATE auto-rollback whose one-shot on_failure starts a new run_soon batch
-  let r2 = rig(w, "-tbl-gen-err-new-soon")
+  let r2 = rig("-tbl-gen-err-new-soon")
   let db2 = ok(sql::Sql::open(r2.sh, "acct"))
   let _ = ok(db2.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let _ = ok(db2.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
@@ -619,10 +619,10 @@ test "sql_table_gen_invalidation: deferred FK commit failure rolls back after re
   r2.done()
 }
 
-test "sql_table_gen_invalidation: had_soon auto-rollback clears old batch before on_failure run_soon" (w : World) {
+test "sql_table_gen_invalidation: had_soon auto-rollback clears old batch before on_failure run_soon" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
   for flush_new in [false, true] {
-    let r = rig(w, if flush_new { "-tbl-gen-r5-flush" } else { "-tbl-gen-r5-rb" })
+    let r = rig(if flush_new { "-tbl-gen-r5-flush" } else { "-tbl-gen-r5-rb" })
     let db = ok(sql::Sql::open(r.sh, "acct"))
     let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
     let _ = ok(db.run("INSERT INTO t VALUES (0)"))
@@ -666,12 +666,12 @@ test "sql_table_gen_invalidation: had_soon auto-rollback clears old batch before
   }
 }
 
-test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, and single any_table_gen bump" (w : World) {
+test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, and single any_table_gen bump" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
 
   // 1) R5 P1-1: on_write("ROLLBACK") starting a new run_soon batch after auto-rollback must not be rolled back
   for flush_new in [false, true] {
-    let r = rig(w, if flush_new { "-tbl-gen-r6-p11-f" } else { "-tbl-gen-r6-p11-r" })
+    let r = rig(if flush_new { "-tbl-gen-r6-p11-f" } else { "-tbl-gen-r6-p11-r" })
     let db = ok(sql::Sql::open(r.sh, "acct"))
     let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
     let _ = ok(db.run("INSERT INTO t VALUES (0)"))
@@ -708,7 +708,7 @@ test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, an
 
   // 2) R5 P1-2: run_soon("INSERT OR ROLLBACK ...") whose on_failure starts a new run_soon batch
   for flush_new in [false, true] {
-    let r = rig(w, if flush_new { "-tbl-gen-r6-p12-f" } else { "-tbl-gen-r6-p12-r" })
+    let r = rig(if flush_new { "-tbl-gen-r6-p12-f" } else { "-tbl-gen-r6-p12-r" })
     let db = ok(sql::Sql::open(r.sh, "acct"))
     let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
     let _ = ok(db.run("INSERT INTO t VALUES (0)"))
@@ -744,7 +744,7 @@ test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, an
   }
 
   // 3) R5 P2-1: plain had_soon auto-rollback bumps unrelated table_generation by exactly +1L while notifying ROLLBACK and both errors
-  let rp = rig(w, "-tbl-gen-r6-p21")
+  let rp = rig("-tbl-gen-r6-p21")
   let dbp = ok(sql::Sql::open(rp.sh, "acct"))
   let _ = ok(dbp.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
   let _ = ok(dbp.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
@@ -769,9 +769,9 @@ test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, an
   rp.done()
 }
 
-test "sql_table_gen_invalidation: R7 auto-rollback advances write_generation and clears occupied bytes cache" (w : World) {
+test "sql_table_gen_invalidation: R7 auto-rollback advances write_generation and clears occupied bytes cache" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
-  let r = rig(w, "-tbl-gen-r7-occ")
+  let r = rig("-tbl-gen-r7-occ")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, 'seed')"))

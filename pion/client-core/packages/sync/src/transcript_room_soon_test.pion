@@ -85,12 +85,12 @@ test "transcript use: budgeted and forced eviction see the new order and settle 
 
 // The old path and the deferred path each hide five transcripts per turn on a WAL file.
 // Measure the final flush separately. Only the commit counts are timing-independent.
-test "transcript use bench: fifty five-transcript turns on disk" (world : World) {
+test "transcript use bench: fifty five-transcript turns on disk" {
   for sync in ["FULL", "NORMAL"] {
     for soon in [false, true] {
       let rt = effect::Runtime::new()
       rt.advance(10000)
-      let s = wci_shell(world, rt)
+      let s = wci_shell(rt)
       let core = wci_core(rt, s)
       let db = core.db
       fst_ok(db.flush_soon(), "settle")

@@ -185,12 +185,12 @@ fn psd_bytes(path : String) -> Int64 {
 }
 
 // Both runs write the same five overviews per turn. A forces all five one-station slices, B reopens once.
-fn psd_measure(world : World, eager : Bool) -> (Int64, (String, String)) {
+fn psd_measure(eager : Bool) -> (Int64, (String, String)) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/psd-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(world, path)
-  s.keep_wal_file(DK_ACCT, path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(DK_ACCT, path)
   let core = psd_open(rt, s)
   psd_drop(core)
   mt_exec(core.db, "PRAGMA wal_autocheckpoint=0")
@@ -229,11 +229,11 @@ fn psd_measure(world : World, eager : Bool) -> (Int64, (String, String)) {
   (frames, views)
 }
 
-test "pc_settle_demand physical WAL ABBA" (world : World) {
-  let a = psd_measure(world, true)
-  let b = psd_measure(world, false)
-  let c = psd_measure(world, false)
-  let d = psd_measure(world, true)
+test "pc_settle_demand physical WAL ABBA" {
+  let a = psd_measure(true)
+  let b = psd_measure(false)
+  let c = psd_measure(false)
+  let d = psd_measure(true)
   pcs_must(a.1 == b.1 && b.1 == c.1 && c.1 == d.1, "byte-identical list and detail")
   pcs_must(b.0 * 10L <= a.0 * 7L && c.0 * 10L <= d.0 * 7L, "at least 30 percent fewer frames")
 }

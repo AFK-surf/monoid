@@ -1011,7 +1011,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -d "$PREFIX/share/pion/std" ]; then
+          if [ ! -x "$PREFIX/bin/pionc" ]; then
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
             git -C "$PION_SRC" init -q
@@ -1312,7 +1312,7 @@ jobs:
               || echo "::warning::staged natives: failed to fetch workflow revision $GITHUB_SHA"
           fi
           if git show "$GITHUB_SHA:scripts/native-handoff.mjs" > "$RUNNER_TEMP/native-handoff.mjs" 2>/dev/null; then
-            manifest_re="^natives(?:-mac(?:-reader|-shell-station|-station-pion)?|-win-reader|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?-${RELEASE_SHA}$"
+            manifest_re="^natives(?:-mac(?:-reader|-shell-station|-station-pion|-(?:shell|mesh|rescue)-(?:darwin-arm64|ios-arm64|ios-sim-arm64))?|-win-reader|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?-${RELEASE_SHA}$"
             artifacts=""
             if raw=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>&1); then
               artifacts=$(printf '%s\n' "$raw" | node -e '

@@ -517,6 +517,8 @@ describe("what a profile runs Pi on", () => {
     assert.deepEqual(setup.provider.models, [{ id: "pi-test-model", name: "pi-test-model", reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400_000, maxTokens: 64_000 }]);
     assert.equal(setup.provider.compat, undefined, "Pi registerProvider reads compat from each model entry");
     assert.equal(setup.provider.models[0].compat, undefined, "Anthropic's protocol has its system prompt apart");
+    const adaptive = piSetup(piRoute(profile({ kind: "anthropic-api", key: "k" })), "claude-opus-5-6", options({ effort: "high" }), "/f.jsonl", null).setup.provider;
+    assert.deepEqual(adaptive.models[0].compat, { forceAdaptiveThinking: true }, "a Claude that refuses `thinking.type: enabled` is said to think adaptively");
     const google = piSetup(piRoute(profile({ kind: "api-provider", provider: "google", key: "k" })), "gemini-3-flash", options({ effort: undefined }), "/f.jsonl", null).setup.provider;
     assert.equal(google.compat, undefined);
     assert.deepEqual(

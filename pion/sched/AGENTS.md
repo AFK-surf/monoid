@@ -123,4 +123,4 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   `python3 pion/sched/packages/sched_cli/replay_cli_test.py /tmp/stillfail-sched` and
   `python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check`
 - `ZIG=<zig 0.16> QEMU=<qemu-aarch64> bash pion/sched/scripts/arm64-parity.sh <dir> /tmp/stillfail-sched` (the arm64 leg
-  of `pion-ui.yml`'s `pion-app-host-build`)
+  of `pion-ui.yml`'s `pion-rules-sched`)

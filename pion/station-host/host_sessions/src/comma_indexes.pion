@@ -222,7 +222,8 @@ struct IndexKeeper {
   all : Map[String, WsIndex]
   mut notify_at : Int64
   notify_gen : AtomicInt
-  stopping : AtomicInt
+  // (the builder's too: its connections and the keeper's own are stopped on it)
+  stop : IndexStop
   // What each workspace's other stations are told of this station's reads (`Active`).
   active : Map[String, String]
   // What moved here and is not told the other stations yet (`whole`: any chat); what a telling did not get taken is
@@ -263,11 +264,13 @@ fn comma_index_path(data : String, ws : String) -> String {
 // One there already is attached, never made (`Db::create` lets go of every cache the process keeps by its shared
 // write generations, as for a file made again: a keeper's or builder's open of its index would let other stations'
 // answers go).
-fn comma_open_index_db(path : String, wait_ms : Int) -> Result[sql_db::Db, String] {
+fn comma_open_index_db(path : String, wait_ms : Int, stop~ : Option[IndexStop] = None) -> Result[sql_db::Db, String] {
   let db = ix(match sql_db::Db::attach_isolated(path, wait_ms=wait_ms) {
     Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(path, wait_ms=wait_ms)
     other => other
   })?
+  // (before anything here waits for a lock)
+  index_stop_on(stop, db)?
   let _ = db.set_journal_wal()
   let _ = db.set_cache_size_kib(16384)
   Ok(db)
@@ -796,8 +799,12 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
 fn IndexKeeper::open(self : IndexKeeper, ws : String) -> Result[WsIndex, String] {
   match self.all.get(ws) { Some(x) => return Ok(x); None => () }
   comma_indexes_dir(self.data)
-  let db = comma_open_index_db(comma_index_path(self.data, ws), self.busy_ms)?
-  let x = WsIndex::{ db: db, stats: RevIndex::open(db, "stats_index")?, tasks: RevIndex::open(db, "task_index")?, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
+  let db = comma_open_index_db(comma_index_path(self.data, ws), self.busy_ms, stop=Some(self.stop))?
+  let (stats, tasks) = match (RevIndex::open(db, "stats_index"), RevIndex::open(db, "task_index")) {
+    (Ok(s), Ok(t)) => (s, t)
+    (Err(e), _) | (_, Err(e)) => { db.close(); return Err(e) }
+  }
+  let x = WsIndex::{ db: db, stats, tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
   self.all.set(ws, x)
   Ok(x)
 }
@@ -897,6 +904,8 @@ fn keeper_keep_unread(x : WsIndex, ids : Option[Array[String]], usage : Bool) ->
 // usage of the stations whose spending changed); `retry_usage` (not `usage`): with the stations a build of every
 // station's usage left unread, each its usage of every day and all its chats.
 fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool, retry_usage~ : Bool = false) -> Unit {
+  // (none begun, nor what moved taken, as the station stops: the next process builds)
+  if self.stop.said() { return }
   if x.building {
     x.again = true
     if usage { x.again_usage = true }
@@ -1005,7 +1014,9 @@ fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let ws = b.ws
   let usage = b.usage
   let ids : Array[String] = []
-  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns), read_cache=Some(read_cache)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns), read_cache=Some(read_cache)) { Ok(v) => v; Err(e) => { if stopping.load() == 0 { io_eprintln(w, "comma: the statistics were not read this time: " + e) }; (-1, 0, 0) } }
+  // (cut short by the stop, never a build that failed: not said, retried or counted, its write rolled back whole)
+  if stopping.load() != 0 { return }
   builder_drain_prunes(data, busy_ms, stopping, conns, prune_state)
   let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
 }
@@ -1100,7 +1111,7 @@ fn take_active(active : Map[String, String], by : String, notify_at : Int64, now
 
 struct CommaLazyPools {
   spawner : host_runtime::LazySpawner
-  stopping : AtomicInt
+  stop : IndexStop
   current : AtomicInt
   mailbox : Mutex[NotifyMailbox]
   read_cache : CommaReadCache
@@ -1131,7 +1142,7 @@ fn CommaLazyPools::new(
   }
   CommaLazyPools::{
     spawner,
-    stopping: AtomicInt::new(0),
+    stop: IndexStop::new(),
     current: AtomicInt::new(0),
     mailbox: Mutex::new(NotifyMailbox::new()),
     read_cache: CommaReadCache::new_live(),
@@ -1166,17 +1177,21 @@ fn CommaLazyPools::spawn_build(
 ) -> Unit {
   let worker = self.builds
   let pool = if plane.is_some() && idx < self.readers.length() { Some(self.readers[idx]) } else { None }
-  let stopping = self.stopping
+  let stop = self.stop
   let read_cache = self.read_cache
   let prune_state = self.prune_state
   spawn(s, fn() -> Unit {
-    let conns = BuilderConns::new()
+    let conns = BuilderConns::new(stop=Some(stop))
     worker.run_lazy_worker(idx, fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-      index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns, read_cache, prune_state)
+      index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
     }, on_idle=fn() -> Unit { conns.release_memory() })
     conns.close()
   })
 }
+
+// The builder and the keeper told the station stops (`IndexStop`), as soon as it begins to: the keeper, which a long
+// read may hold, hears its asks close only once what they queued was taken.
+fn CommaLazyPools::say_stop(self : CommaLazyPools) -> Unit { self.stop.say() }
 
 fn CommaLazyPools::spawn_notice(
   self : CommaLazyPools,
@@ -1201,11 +1216,11 @@ fn CommaLazyPools::spawn_notice(
 }
 
 // The keeper's thread: until the bridge's asks close (the sessions actor stopping).
-pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, lazy_pools : Option[CommaLazyPools] = None) -> Unit {
-  let (stopping, current, mailbox, read_cache, prune_state, readers, builds, notices, spawner_opt) = match lazy_pools {
-    Some(lp) => (lp.stopping, lp.current, lp.mailbox, lp.read_cache, lp.prune_state, lp.readers.to_array(), lp.builds, lp.notices, Some(lp.spawner))
+pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, lazy_pools : Option[CommaLazyPools] = None, stop_with~ : Option[IndexStop] = None) -> Unit {
+  let (stop, current, mailbox, read_cache, prune_state, readers, builds, notices, spawner_opt) = match lazy_pools {
+    Some(lp) => (lp.stop, lp.current, lp.mailbox, lp.read_cache, lp.prune_state, lp.readers.to_array(), lp.builds, lp.notices, Some(lp.spawner))
     None => {
-      let stopping = AtomicInt::new(0)
+      let stop = match stop_with { Some(x) => x; None => IndexStop::new() }
       let current = AtomicInt::new(0)
       let mailbox : Mutex[NotifyMailbox] = Mutex::new(NotifyMailbox::new())
       // (the answers of this station's reads, shared by the keeper's thread and its builder's)
@@ -1220,9 +1235,9 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
           let pool = if plane.is_some() { Some(readers[i]) } else { None }
           spawn(scope_, fn() -> Unit {
             // (this worker's own connections, kept from build to build: comma_builder_conns.pion)
-            let conns = BuilderConns::new()
+            let conns = BuilderConns::new(stop=Some(stop))
             worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-              index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns, read_cache, prune_state)
+              index_build(w, data, plane, bridge, stop.stopping, busy_ms, b, pool, conns, read_cache, prune_state)
             }, on_idle=fn() -> Unit { conns.release_memory() })
             conns.close()
           })
@@ -1242,10 +1257,10 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
         ))
         None => None
       }
-      (stopping, current, mailbox, read_cache, prune_state, readers, builds, notices, None)
+      (stop, current, mailbox, read_cache, prune_state, readers, builds, notices, None)
     }
   }
-  let k = IndexKeeper::{ w: w, prune_state, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, prune_state, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stop, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1264,7 +1279,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     }
     match got { Some(m) => { released = false; k.take(m) }; None => () }
   }
-  k.stopping.store(1)
+  k.stop.say()
   let _ = bridge.index_kept.fetch_add(-1)
   let _ = k.notify_gen.fetch_add(1)
   for pool in readers { pool.cancel_all() }
@@ -1302,8 +1317,9 @@ fn keeper_peer_read(read_cache : CommaReadCache, d : sql_db::Db, data : String, 
 // The keeper's read connection to the store (`reads`): a long-lived read connection's page cache and temporary b-trees
 // (`sql_db::READ_CONN_PRAGMAS`), never `query_only`, as a store from before has a read make `usage_span` or the chat
 // order on it first (`comma_read_usage_made`, `comma_read_chats_made`).
-fn keeper_reads_attach(data : String) -> Result[sql_db::Db, sql_db::SqlError] {
-  let d = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000)?
+fn keeper_reads_attach(data : String, stop~ : Option[IndexStop] = None) -> Result[sql_db::Db, String] {
+  let d = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
+  index_stop_on(stop, d)?
   let _ = d.set_read_pragmas()
   Ok(d)
 }
@@ -1321,6 +1337,8 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
   match m {
     Follow(ws, method, got, cancelled) => {
       if cancelled.load() != 0 { return }
+      // (0: not now, asked again by a reader still there)
+      if self.stop.said() { let _ = got.send(0L); return }
       match self.open(ws) {
         Ok(x) => {
           if !x.started {
@@ -1361,27 +1379,30 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
             }
           }
         }
-        Err(e) => io_eprintln(self.w, "comma: an index was not opened: " + e)
+        Err(e) => if self.stop.said() { let _ = got.send(0L) } else { io_eprintln(self.w, "comma: an index was not opened: " + e) }
       }
     }
     Next(ws, method, token, connect, epoch, through, what, reply) => {
+      if self.stop.said() { let _ = reply.send(Err("station stopping")); return }
       let x = match self.all.get(ws) { Some(x) => x; None => { let _ = reply.send(Err("no such index")); return } }
       let stats = method == "stats.index"
       let index = if stats { x.stats } else { x.tasks }
       let sync = match (if stats { x.stats_syncs } else { x.task_syncs }).get(token) { Some(y) => y; None => { let _ = reply.send(Err("not followed")); return } }
-      if what == host_connects::INDEX_PROBE { let _ = reply.send(Ok(index_probe_page(index))); return }
+      // (a page made of reads the stop cut short, an epoch or a revision not read among them, is never sent)
+      let answer = fn(page : Result[String, String]) -> Unit { let _ = reply.send(if self.stop.said() { Err("station stopping") } else { page }) }
+      if what == host_connects::INDEX_PROBE { answer(Ok(index_probe_page(index))); return }
       let station = field(cloud_of(self.data), "station")
       let wire = if stats { index_stats_wire } else { fn(row : IndexRow) -> Option[base_codec::Json] { comma_task_wire(row, connect, station) } }
       match sync.next_with_prune(index, IndexHeld::{ epoch: epoch, through: through }, wire, omit_tombstone_body=true, defer_prune=true) {
-        Ok((Some(p), _)) => { let _ = reply.send(Ok(p)) }
+        Ok((Some(p), _)) => answer(Ok(p))
         Ok((None, floor)) => {
-          let _ = reply.send(Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" }))
+          answer(Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" }))
           match floor {
             Some((e, f)) if index.has_tombstones_through(f) => self.queue_prune(ws, stats, e, f)
             _ => ()
           }
         }
-        Err(e) => { let _ = reply.send(Err(e)) }
+        Err(e) => answer(Err(e))
       }
     }
     Gone(ws, method, token) => match self.all.get(ws) {
@@ -1396,7 +1417,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         let said = match base_codec::json_parse(said_text) { Ok(j) => j; Err(_) => continue }
         let at_ws = field(said, "ws")
         if at_ws == "" && self.reads is None && self.all.length() > 0 {
-          self.reads = match keeper_reads_attach(self.data) { Ok(d) => Some(d); Err(_) => None }
+          self.reads = match keeper_reads_attach(self.data, stop=Some(self.stop)) { Ok(d) => Some(d); Err(_) => None }
           self.read_cache.clear()
         }
         let home = field(cloud_of(self.data), "workspace")
@@ -1423,12 +1444,14 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
         return
       }
-      let db = match self.reads { Some(d) => Ok(d); None => match keeper_reads_attach(self.data) { Ok(d) => { self.reads = Some(d); self.read_cache.clear(); Ok(d) }; Err(e) => Err(e.message) } }
+      let db = if self.stop.said() { Err("station stopping") } else { match self.reads { Some(d) => Ok(d); None => match keeper_reads_attach(self.data, stop=Some(self.stop)) { Ok(d) => { self.reads = Some(d); self.read_cache.clear(); Ok(d) }; Err(e) => Err(e) } } }
       let words = host_upkeep::config_lang(self.w, self.data)
-      let _ = reply.send(match db {
+      let read = match db {
         Ok(d) => keeper_peer_read(self.read_cache, d, self.data, ws, op, args, words, clock_now_ms(self.w))
         Err(e) => Err(e)
-      })
+      }
+      // (what was read as the station stops may be cut short: never answered as read)
+      let _ = reply.send(if self.stop.said() { Err("station stopping") } else { read })
       if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     Active(by) => {

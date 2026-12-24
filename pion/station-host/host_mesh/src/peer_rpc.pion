@@ -853,8 +853,9 @@ fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request :
   if ws == "" || store.is_home(Some(ws)) {
     return Err(("controlled target workspace must be a separate controlled workspace", false))
   }
-  if controlled_target_peer(store, Some(ws), id, secs).is_none() {
-    return Err(("that station is not in an admitted controlled workspace", false))
+  let target_peer = match controlled_target_peer(store, Some(ws), id, secs) {
+    Some((_, p)) => p
+    None => return Err(("that station is not in an admitted controlled workspace", false))
   }
   if !inbound_controller_method(method) {
     return Err(("method not allowed for one-way controller: " + method, false))
@@ -874,7 +875,12 @@ fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request :
   q.priority = priority
   q.source = source
   q.controlled_target = true
-  let ips = collect_peer_ips(store, Some(ws), id, secs)
+  let raw_ips : Array[String] = []
+  match base_codec::json_get(target_peer, "ips") {
+    Some(Arr(values)) => { for v in values { match v { Str(s) => raw_ips.push(s); _ => () } } }
+    _ => ()
+  }
+  let ips = filter_peer_ips(raw_ips)
   let addr = self.dial_addr(ws, id, secs)
   self.pool_ask(q, addr.relays, ips, now, secs)
   Ok(())

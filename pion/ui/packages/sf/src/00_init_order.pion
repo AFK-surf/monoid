@@ -5793,7 +5793,7 @@ pub let pg_value : ui::TextStyle = value
 pub let note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle)
 
 // origin: menu_node.mbt:1495:1:33:33
-let menu_no_extra : MenuExtra = MenuExtra::{ note: "", value: "", mark: Option::None, end: Option::None }
+let menu_no_extra : MenuExtra = MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Option::None, end: Option::None }
 
 // origin: styles.mbt:47:5:32:32
 pub let meta : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted)
@@ -9024,6 +9024,33 @@ let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool],
 let init_window_keys_docked : Unit = {
   ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   signals::register_reactive_context(window_keys_docked_capture)
+}
+
+// Window-coordinate bounds of the active bottom toast stack in a window, kept per window so
+// scrollable pages reserve room only when their viewport intersects the toast stack.
+
+#derive(Eq)
+struct ToastCover {
+  left : Double
+  top : Double
+  right : Double
+  bottom : Double
+  foot_clear : Double
+}
+
+fn toast_cover_same(a : Option[ToastCover], b : Option[ToastCover]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) =>
+    x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom && x.foot_clear == y.foot_clear
+    _ => false
+  }
+}
+
+let toast_cover_room : signals::Ref[signals::Signal[Option[ToastCover]]] = signals::ref_new(signals::signal(Option::None, same=toast_cover_same))
+
+let init_toast_cover_room : Unit = {
+  ui::window_kept_ref(toast_cover_room, fn() { signals::signal(Option::None, same=toast_cover_same) })
 }
 
 ///|

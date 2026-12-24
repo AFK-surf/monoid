@@ -97,7 +97,7 @@ async function verifiedFrame(id: bigint, value: Uint8Array, sha256: string, subt
 
 export type PionShellOptions = {
   loadIroh?: LoadIroh;
-  deleteDatabase?: (mem: PionMemory, dir: string, name: string) => void;
+  deleteDatabase?: (mem: PionMemory, dir: string, name: string) => Result<void>;
   crypto?: ShellCrypto;
   zstd?: ShellZstd;
 };
@@ -183,8 +183,18 @@ export function pionShell(
         }
       }
       if (op === "sql.delete") {
-        deleteDatabase!(mem, dir, name);
-        return { value: null };
+        const result = deleteDatabase!(mem, dir, name);
+        if (!(result instanceof Promise)) return { value: null };
+        if (!mem.suspending) throw new Error("Asynchronous database deletes require JSPI");
+        const ticket = generation;
+        opening = true;
+        return result.then(() => {
+          if (ticket === generation) opening = false;
+          return { value: null };
+        }, error => {
+          if (ticket === generation) opening = false;
+          throw error;
+        });
       }
       function keep(db: Database) {
         dbs.set(++next, { name, db });

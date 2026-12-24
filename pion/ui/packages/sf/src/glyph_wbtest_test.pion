@@ -74,3 +74,34 @@ test "station_glyph_node keeps 10 Hz resident wakes when a breathing connecting 
   if !(tree.resident_read()) { panic("assertion failed at glyph_wbtest.mbt:68: expected true") }
   if !(t.wanted_after() == ((t.time() / view::resident_step_ms).floor() * view::resident_step_ms + view::resident_step_ms)) { panic("assert_eq failed at glyph_wbtest.mbt:69") }
 }
+
+///|
+/// The looks of the glyph of `g` over a second after `plays` comes on, the one at rest first; its end at rest checked.
+fn glyph_nods(g : GlyphCounts) -> Int {
+  let on : signals::Signal[Bool] = signals::signal(false)
+  let t = moving_test_window(fn(c) { station_glyph_node(c, fn() { g }, 20.0, fn() { 0x24272BFFL }, fn() { 0xDC5929FFL }, plays=fn() { on.get() }) |> ignore })
+  let rest = moving_test_seen(t)
+  let seen = [rest]
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { on.set(true) })
+  for _ in 0..<20 {
+    t.run_for(50.0)
+    let now = moving_test_seen(t)
+    if !seen.contains(now) { seen.push(now) }
+  }
+  if moving_test_seen(t) != rest { panic("the robot does not come home") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { on.set(false) })
+  t.run_for(300.0)
+  if moving_test_seen(t) != rest { panic("the robot nods as it is let go of") }
+  seen.length()
+}
+
+///|
+test "the stations' robot nods once as it is met, and never as it is made nor while it sleeps" {
+  let up : GlyphCounts = GlyphCounts::{ online: 3, dim: 1, failing: 0, working: 0, asleep: false, connecting: 0 }
+  if glyph_nods(up) < 4 { panic("it does not nod") }
+  if glyph_nods({ ..up, asleep: true }) != 1 { panic("it nods asleep") }
+  let t = moving_test_window(fn(c) { station_glyph_node(c, fn() { up }, 20.0, fn() { 0x24272BFFL }, fn() { 0xDC5929FFL }, plays=fn() { true }) |> ignore })
+  let rest = moving_test_seen(t)
+  t.run_for(200.0)
+  if moving_test_seen(t) != rest { panic("it nods as it is made") }
+}

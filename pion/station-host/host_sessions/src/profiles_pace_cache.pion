@@ -583,16 +583,17 @@ fn pace_read_flight(data : String) -> Mutex[Int] {
 
 /// `data`'s kept read brought up to `now` (`dv` the data version the sessions actor saw) and what it holds then. The
 /// store is opened (`open`, closed with `close`) only where it must be read, with nothing held but this data
-/// directory's refresh lock; a refresh asked meanwhile waits for it and reads what it brought.
-fn pace_read_ensure(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit) -> Result[PaceReadSnap, String] {
+/// directory's refresh lock; a refresh asked meanwhile waits for it and reads what it brought. Nothing read once `stop`
+/// was said is kept.
+fn pace_read_ensure(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit, stop~ : Option[IndexStop] = None) -> Result[PaceReadSnap, String] {
   let flight = pace_read_flight(data)
   let _ = flight.lock()
-  let out = pace_read_ensure_held(data, now, dv, open, close)
+  let out = pace_read_ensure_held(data, now, dv, open, close, stop)
   flight.unlock()
   out
 }
 
-fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit) -> Result[PaceReadSnap, String] {
+fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit, stop : Option[IndexStop]) -> Result[PaceReadSnap, String] {
   let mut prev_quotas : Array[PaceQuotaRow] = []
   let mut prev_hist : (Option[PaceSpendHist], Option[PaceCacheHist]) = (None, None)
   let mut cached : Option[PaceReadSnap] = None
@@ -622,7 +623,7 @@ fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Re
       let own = db.autocommit()
       let r = pace_in_snapshot(db, fn() -> Result[PaceFetched, String] { pace_read_fetch(db, plan, prev_quotas, prev_flags, prev_hist, own) })
       close(db)
-      r
+      if index_stop_said(stop) { Err(READ_STOPPED) } else { r }
     }
     Err(e) => Err(e)
   }

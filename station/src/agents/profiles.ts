@@ -250,6 +250,16 @@ export function dshRoute(p: Profile): DshRoute | null {
   return null;
 }
 
+/// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
+/// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (FB-269). pi-ai (dsh's and
+/// Pi's) knows it only of the models in its own catalog, never of one on the station's own provider.
+export function thinksAdaptively(model: string): boolean {
+  const version = /claude-[a-z]+-(\d+)(?:[-.](\d{1,2})(?!\d))?/.exec(model.toLowerCase());
+  if (version === null) return false;
+  const major = Number(version[1]);
+  return major > 4 || (major === 4 && Number(version[2] ?? 0) >= 6);
+}
+
 /// Where a Pi session's model requests go: the profile's provider on pi-ai, as DeepSeek Harness's routes go
 /// (`dshRoute`), DeepSeek's own API too (its chat completions, where dsh has a route of its own). None: Pi as its home and
 /// variables set it up.
