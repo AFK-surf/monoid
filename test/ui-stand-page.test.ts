@@ -2,11 +2,12 @@
 // what each draws for what it is given, read off the elements it returns (loaded through Vite as the web's build loads
 // them, its styles' class names and all), with no page drawn.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import preact from "@preact/preset-vite";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
-import { createServer, type ViteDevServer } from "vite";
+import { build, createServer, type ViteDevServer } from "vite";
 import { uiAlias } from "../web/ui/alias.ts";
 
 type Node = { type: unknown; props: Record<string, unknown> & { children?: unknown } } | string | number | boolean | null | undefined | Node[];
@@ -136,4 +137,41 @@ test("choices: one card each, the one picked checked, picking another says which
   const metas = [...elements(set)].filter((e) => classes(e).includes(f.choiceMeta));
   assert.deepEqual(metas.map((m) => m.props.children), ["lin@acme.dev"]);
   assert.equal([...elements(set)].filter((e) => e.type === "label").length, 2);
+});
+
+test("StandPage scrolls vertically with safe-area padding and auto-margin centering; #handoff omits justify-content: center", async () => {
+  const result = await build({
+    configFile: false,
+    logLevel: "silent",
+    root: fileURLToPath(new URL("../web/", import.meta.url)),
+    plugins: [vanillaExtractPlugin()],
+    resolve: { alias: [uiAlias] },
+    build: {
+      write: false,
+      cssCodeSplit: false,
+      rollupOptions: { input: fileURLToPath(new URL("../web/ui/src/standPage.css.ts", import.meta.url)) },
+    },
+  });
+  const outputs = Array.isArray(result) ? result.flatMap((r) => r.output) : "output" in result ? result.output : [];
+  const cssAsset = outputs.find((item) => item.type === "asset" && item.fileName.endsWith(".css"));
+  assert.ok(cssAsset && cssAsset.type === "asset");
+  const standCss = String(cssAsset.source);
+  assert.match(standCss, /height:\s*100%/);
+  assert.match(standCss, /(?:overflow-y:\s*auto|overflow:\s*hidden\s+auto)/);
+  assert.match(standCss, /var\(--safe-top/);
+  assert.match(standCss, /var\(--safe-right/);
+  assert.match(standCss, /var\(--safe-bottom/);
+  assert.match(standCss, /var\(--safe-left/);
+  assert.match(standCss, /margin-top:\s*auto/);
+  assert.match(standCss, /margin-bottom:\s*auto/);
+  assert.doesNotMatch(standCss, /place-content:\s*center/);
+
+  const handoffSrc = readFileSync(new URL("../web/src/app/handoff-page.ts", import.meta.url), "utf8");
+  const handoffBlock = handoffSrc.match(/#handoff\s*\{[^}]*\}/)?.[0] ?? "";
+  const bodyBlock = handoffSrc.match(/#handoff\s+\.body\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(handoffBlock.length > 0 && bodyBlock.length > 0);
+  assert.match(handoffBlock, /overflow:\s*auto/);
+  assert.doesNotMatch(handoffBlock, /justify-content:\s*center/);
+  assert.match(bodyBlock, /margin:\s*auto\s+0/);
+  assert.match(bodyBlock, /flex-shrink:\s*0/);
 });

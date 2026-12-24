@@ -20,8 +20,8 @@ const STYLE = `
   --ground: #F5F3EF; --ink: #24272B; --muted: #565B62; --btn: #FFFFFF; --line-strong: #C1C4C9;
   --hover: #26211711; --primary: #24272B; --primary-hover: #41464C; --on-primary: #FFFFFF;
   --focus: #DC5929; --illus-ink: #24272B; --illus-line: #8A8C90; --illus-panel: #FFFFFF;
-  position: fixed; inset: 0; z-index: 2; overflow: auto; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; box-sizing: border-box; text-align: center;
+  position: fixed; inset: 0; z-index: 2; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column;
+  align-items: center; box-sizing: border-box; text-align: center;
   padding: max(32px, var(--safe-top)) max(24px, var(--safe-right)) max(48px, var(--safe-bottom)) max(24px, var(--safe-left));
   background: var(--ground); color: var(--ink);
   font: 400 14px/20px "Inter", system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif;
@@ -41,7 +41,7 @@ const STYLE = `
 }
 #handoff *, #handoff *::before { box-sizing: border-box; }
 #handoff .body {
-  width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center;
+  margin: auto 0; flex-shrink: 0; width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center;
 }
 #handoff .illus { display: block; width: min(260px, 72vw); height: auto; }
 #handoff h1 {
