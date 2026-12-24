@@ -118,6 +118,81 @@ fn in_workspace(destination: &str, paths: &[String], workspace: &Path) -> std::r
     ))
 }
 
+/// Locates the byte offset of `destination` inside this inline link's own `(...)` section (after its matching `]`),
+/// never inside a nested image/link in its label. Returns `None` if the raw destination used Markdown escapes.
+fn inline_link_dest_start(source: &str, destination: &str) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut i = if bytes.starts_with(b"![") {
+        2
+    } else if bytes.starts_with(b"[") {
+        1
+    } else {
+        return None;
+    };
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let tick_start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let ticks = i - tick_start;
+                let mut found = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        let close_start = i;
+                        while i < bytes.len() && bytes[i] == b'`' {
+                            i += 1;
+                        }
+                        if i - close_start == ticks {
+                            found = true;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !found {
+                    i = tick_start + ticks;
+                }
+            }
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 || i >= bytes.len() || bytes[i] != b'(' {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let angled = i < bytes.len() && bytes[i] == b'<';
+    if angled {
+        i += 1;
+    }
+    let tail = source.get(i..)?;
+    if !tail.starts_with(destination) {
+        return None;
+    }
+    let after = i + destination.len();
+    let ok_delim = if angled {
+        bytes.get(after) == Some(&b'>')
+    } else {
+        matches!(bytes.get(after), Some(b')') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r'))
+    };
+    ok_delim.then_some(i)
+}
+
 #[napi(object)]
 pub struct Prepared {
     pub text: String,
@@ -150,12 +225,7 @@ pub fn prepare_local_links(text: String, paths: Vec<String>, workspace: String) 
             return Err(fail(format!("local file link {destination} must use inline Markdown: [label](path); it will be attached automatically")));
         }
         let source = &text[range.clone()];
-        let start = source
-            .rmatch_indices(destination.as_ref())
-            .find_map(|(start, _)| {
-                let before = source[..start].trim_end().trim_end_matches('<').trim_end();
-                before.ends_with("](").then_some(start)
-            })
+        let start = inline_link_dest_start(source, destination.as_ref())
             .ok_or_else(|| fail(format!("write local file link {destination} without Markdown escapes (use <…> around paths with spaces)")))?;
         let canonical = path.canonicalize().map_err(|_| fail(format!("no such file: {}", path.display())))?;
         if !paths.iter().any(|p| workspace.join(p).canonicalize().ok().as_ref() == Some(&canonical)) {
@@ -179,7 +249,16 @@ pub fn prepare_local_links(text: String, paths: Vec<String>, workspace: String) 
     }
     let mut result = text.clone();
     replacements.sort_by_key(|(r, _)| r.start);
-    for (range, name) in replacements.into_iter().rev() {
+    let mut non_overlapping = Vec::with_capacity(replacements.len());
+    let mut last_end = 0usize;
+    for (range, name) in replacements {
+        if range.start < last_end {
+            continue;
+        }
+        last_end = range.end;
+        non_overlapping.push((range, name));
+    }
+    for (range, name) in non_overlapping.into_iter().rev() {
         result.replace_range(range, &name);
     }
     Ok(Prepared { text: result, paths })
@@ -432,6 +511,42 @@ pub fn local_pipe_serve(
     {
         let _ = (path, callback);
         Err(napi::Error::from_reason("local_pipe_serve is only supported on Windows"))
+    }
+}
+
+#[cfg(test)]
+mod local_links_tests {
+    use super::*;
+
+    #[test]
+    fn escaped_outer_link_wrapping_inner_image_returns_error_without_utf8_panic() {
+        let dir = std::env::temp_dir().join(format!("sf-local-links-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        std::fs::write(&a, b"png-a").unwrap();
+        std::fs::write(&b, b"png-b").unwrap();
+        let a_str = a.to_string_lossy().replace('\\', "/");
+        let b_str = b.to_string_lossy().replace('\\', "/");
+        let escaped_a = a_str.replacen('.', "\\.", 1);
+
+        // Previously panicked on UTF-8 boundary when outer link matched inner image's `](path)`.
+        let bad = format!("[![]({a_str})中]({escaped_a})");
+        let err = prepare_local_links(bad, vec![], dir.to_string_lossy().into_owned()).unwrap_err();
+        assert!(err.reason.contains("without Markdown escapes"), "unexpected error: {}", err.reason);
+
+        // Unescaped nested image + outer link both rewrite cleanly around multibyte UTF-8 text.
+        let good = format!("[![]({a_str})中]({b_str})");
+        let prepared = prepare_local_links(good, vec![], dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(prepared.text, "[![](a%2Epng)中](b%2Epng)");
+        assert_eq!(prepared.paths.len(), 2);
+
+        // Backtick code span containing `]` in the label does not confuse delimiter matching.
+        assert_eq!(inline_link_dest_start("[`]`](/tmp/a.png)", "/tmp/a.png"), Some(6));
+        assert_eq!(inline_link_dest_start("[a](</tmp/a b.png> \"t\")", "/tmp/a b.png"), Some(5));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
