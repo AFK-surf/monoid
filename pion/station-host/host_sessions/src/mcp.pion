@@ -133,6 +133,13 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
+// The tool a call names, for a log: one of the station's own (the one `station_tool` runs, where it is), else "other".
+fn mcp_call_kind(place : String, name : String, args : base_codec::Json) -> String {
+  let name = if name == "station_tool" && field(args, "name").trim() != "" { field(args, "name").trim() } else { name }
+  let own = !place.starts_with("x:") && place != "plugins" && (name == "station_tool" || find_tool_decl(name).is_some())
+  if own { name } else { "other" }
+}
+
 fn mcp_reply_is_error(body : String) -> Bool {
   match base_codec::json_parse(body) {
     Ok(doc) => {
@@ -395,6 +402,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       Ok(raw_call) => {
         let mut call_name = raw_call.name
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
+        done.says(mcp_call_kind(mcp_scope, call_name, call_args))
         if mcp_scope.starts_with("x:") {
           let srv = mcp_scope.slice(2, mcp_scope.length())
           if external || srv == "" { return Some(failure(id, -32602, "unknown tool: " + call_name)) }
