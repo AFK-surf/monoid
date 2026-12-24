@@ -1,0 +1,48 @@
+// An administrator-managed plan's limit (accounts.ts `isAdminLimitMessage`): its mark outlasts quota reads with room.
+
+test "admin limit: quota reads with room clear a personal plan's mark, never a Team plan's, which backs off across a restart" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("spent-admin")
+  let mut now = 1765440000000L
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let team = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+  // Whether `account` is spent for a Gemini model once its quota was read again, with room, at `at`.
+  let spent = fn(owner : TurnOwner, account : String, at : Int64) -> Bool {
+    let quota = station_drivers::parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"label\":\"Gemini\",\"usedPercent\":32,\"scope\":\"gemini\"}],\"checkedAt\":" + at.to_string() + "}")
+    owner.failover.is_spent(account, quota, at, account_key=account, group="gemini", model=Some("gemini-4-hydrogen"))
+  }
+  let row = fn() -> Map[String, base_codec::Json] {
+    match fo_spent_row(db, "lin@example.com", "gemini") { Some(r) => r; None => panic("expected the Team plan's row") }
+  }
+  let owner1 = wt_test_owner(dir)
+  owner1.failover.load_spent(db, now)
+  owner1.failover.mark_spent_for_limit(db, "lin@example.com", false, true, team, now, group="gemini")
+  owner1.failover.mark_spent_for_limit(db, "mei@example.com", false, true, "⚠ Individual quota reached.", now, group="gemini")
+  now += 60000L
+  debug_assert(!spent(owner1, "mei@example.com", now), "a personal plan's mark is cleared")
+  debug_assert(spent(owner1, "lin@example.com", now), "a Team plan's stands")
+  // Another limit's words while it stands leave it what it is.
+  owner1.failover.mark_spent_for_limit(db, "lin@example.com", false, true, "rate limit reached", now, group="gemini")
+  debug_assert(int_column(row(), "is_api") == SPENT_KIND_ADMIN && int_column(row(), "strikes") == 1L, "still a Team plan's, one strike")
+
+  let owner2 = wt_test_owner(dir)
+  owner2.failover.load_spent(db, now)
+  debug_assert(spent(owner2, "lin@example.com", now + 60000L), "stands after a restart")
+  for step in [(2L, 2L), (3L, 4L)] {
+    now = int_column(row(), "until_at") + 1000L
+    debug_assert(!spent(owner2, "lin@example.com", now), "tried once its cooldown is over")
+    debug_assert(!spent(owner2, "lin@example.com", now + 1000L), "asked again")
+    now += 2000L
+    owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, team, now, group="gemini")
+    debug_assert(int_column(row(), "strikes") == step.0, "strikes outlive a quota read with room")
+    debug_assert(int_column(row(), "until_at") - now == step.1 * 3600000L, "cooldown doubled")
+  }
+  // A turn begun after the limit completes: it runs again, and its next limit starts afresh.
+  owner2.failover.note_turn_succeeded("lin@example.com", account_key="lin@example.com", now_ms=now + 5000L, turn_started_at=now + 1000L, group="gemini")
+  debug_assert(!spent(owner2, "lin@example.com", now + 6000L) && fo_spent_row(db, "lin@example.com", "gemini").is_none(), "a completed turn clears it")
+  owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, "⚠ Individual quota reached.", now + 7000L, group="gemini")
+  debug_assert(!spent(owner2, "lin@example.com", now + 8000L), "no longer a Team plan's")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -1119,6 +1119,12 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   // Its spent quota after the turn's own words (2026-11-24): a spent account, not the agent's last words.
   assert.equal(noticeFailure("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m33s."), "rate_limit");
   assert.equal(noticeFailure("All 7 lines are still running.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s.\n"), "rate_limit");
+  // A Gemini Team account's limit, after the turn's own words too; the model's own words are no notice.
+  for (const said of ["Your usage limit has been reached.", "Quota pool exhausted."]) {
+    assert.equal(noticeFailure(`⚠ ${said} Contact your administrator to enable overages.`), "rate_limit");
+    assert.equal(noticeFailure(`Checked the build log.\n⚠ ${said} Contact your administrator to enable overages.\n`), "rate_limit");
+  }
+  assert.equal(noticeFailure("It said: Contact your administrator to enable overages."), null);
   // FB-91: third-party model quota reached (single line or after partial output).
   const closed = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n";
   assert.equal(noticeFailure(closed), "auth");

@@ -20,6 +20,9 @@ let CREDIT_DEBOUNCE_MS : Int64 = 10000L
 let CREDIT_COOLDOWN_MS : Int64 = 15L * 60000L
 // (`accounts.ts` `SPENT_FOR_MS`: an account whose allowance is read again is passed over this long at most)
 let SUB_SPENT_COOLDOWN_MS : Int64 = 60L * 60000L
+// `profile_spent.is_api` of a mark an administrator-managed plan's limit left (store.ts `SPENT_KIND_ADMIN` 1:1): neither
+// 0 nor 1, so a station from before reads it as any subscription's.
+let SPENT_KIND_ADMIN : Int64 = 2L
 let MODEL_UNSUPPORTED_FOR_MS : Int64 = 10L * 60000L
 
 struct CreditStrike {
@@ -44,6 +47,9 @@ struct FailoverState {
   spent_strikes : Map[String, (Int, Int64)]
   // account_key (or profile_id fallback) -> whether spent_at belongs to an API key (uses 15m fixed cooldown)
   spent_api : Map[String, Bool]
+  // The keys of `spent_strikes` whose limit was an administrator-managed plan's (`is_admin_limit_message`): no quota read
+  // clears their mark or strikes, only time, a turn that completes or an explicit reset
+  spent_admin : Map[String, Bool]
   // Store handle for persisting/clearing `profile_spent` rows across restarts and handovers
   mut spent_db : Option[sql_db::Db]
   // Whether `profile_spent` is known made on `spent_db` (a handover's lock may have kept open_schema from making it)
@@ -162,6 +168,7 @@ fn FailoverState::new() -> FailoverState {
     spent_until: Map::new(),
     spent_strikes: Map::new(),
     spent_api: Map::new(),
+    spent_admin: Map::new(),
     spent_db: None,
     spent_table_ready: false,
     breaker: CircuitBreaker::new(),
@@ -310,7 +317,7 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
   let _ = op(d)
 }
 
-fn FailoverState::persist_spent_row(self : FailoverState, key : String, spent_at : Int64, until_at : Int64, strikes : Int, is_api : Bool, db_opt~ : Option[sql_db::Db] = None) -> Unit {
+fn FailoverState::persist_spent_row(self : FailoverState, key : String, spent_at : Int64, until_at : Int64, strikes : Int, kind : Int64, db_opt~ : Option[sql_db::Db] = None) -> Unit {
   let (account, group) = spent_parts(key)
   self.on_spent_table(db_opt, fn(d : sql_db::Db) -> Bool {
     d.run(
@@ -321,7 +328,7 @@ fn FailoverState::persist_spent_row(self : FailoverState, key : String, spent_at
         sql_db::int64_to_json(spent_at),
         sql_db::int64_to_json(until_at),
         base_codec::json_int(if strikes < 1 { 1 } else { strikes }),
-        base_codec::json_int(if is_api { 1 } else { 0 }),
+        sql_db::int64_to_json(kind),
       ],
     ).is_ok()
   })
@@ -348,6 +355,7 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
   let _ = self.spent_until.remove(key)
   let _ = self.spent_api.remove(key)
   let _ = self.spent_strikes.remove(key)
+  let _ = self.spent_admin.remove(key)
 }
 
 // The marks kept by the process before (`accounts.ts` `ensureSpentLoaded` 1:1): those past strike decay deleted, the
@@ -375,9 +383,11 @@ fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int
     let until_at = int_column(r, "until_at")
     let raw_strikes = int_column(r, "strikes").to_int()
     let strikes = if raw_strikes < 1 { 1 } else { raw_strikes }
-    let is_api = int_column(r, "is_api") == 1L
+    let kind = int_column(r, "is_api")
+    let is_api = kind == 1L
     if !is_api {
       self.spent_strikes.set(key, (strikes, until_at))
+      if kind == SPENT_KIND_ADMIN { self.spent_admin.set(key, true) }
     }
     if now_ms <= until_at {
       self.spent_at.set(key, spent_at)
@@ -441,7 +451,8 @@ fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api 
 
 // A limit spent `account_key`, or its model group `scope` alone: an API key out of credits (`is_api`) for
 // CREDIT_COOLDOWN_MS; else for `spent_cooldown_ms`, backed off by the strikes in a row where no quota is read
-// (`accounts.ts` `recordSpentEntry` 1:1). Only a whole account's opens its circuit.
+// (`accounts.ts` `recordSpentEntry` 1:1), or where it is not to be believed (`is_admin_limit_message`, and any other
+// limit while such a mark stands). Only a whole account's opens its circuit.
 fn FailoverState::mark_spent_for_limit(
   self : FailoverState,
   db : sql_db::Db,
@@ -460,9 +471,12 @@ fn FailoverState::mark_spent_for_limit(
     self.spent_until.set(key, until_at)
     self.spent_api.set(key, true)
     self.breaker.trip(key, now_ms, least=CREDIT_COOLDOWN_MS + 1L)
-    self.persist_spent_row(key, now_ms, until_at, 1, true, db_opt=Some(db))
+    self.persist_spent_row(key, now_ms, until_at, 1, 1L, db_opt=Some(db))
     return
   }
+  let standing = match self.spent_strikes.get(key) { Some((_, until)) => now_ms <= until; None => false }
+  let admin = station_drivers::is_admin_limit_message(message) || (standing && self.spent_admin.contains(key))
+  let has_ok_quota = has_ok_quota && !admin
   let mut strikes = 1
   let mut prev_active_until = 0L
   match self.spent_strikes.get(key) {
@@ -484,8 +498,9 @@ fn FailoverState::mark_spent_for_limit(
   self.spent_until.set(key, until_at)
   self.spent_api.set(key, false)
   self.spent_strikes.set(key, (strikes, until_at))
+  if admin { self.spent_admin.set(key, true) } else { let _ = self.spent_admin.remove(key) }
   if group == "" { self.breaker.trip(key, now_ms, least=eff_dur + 1L) }
-  self.persist_spent_row(key, now_ms, until_at, strikes, false, db_opt=Some(db))
+  self.persist_spent_row(key, now_ms, until_at, strikes, if admin { SPENT_KIND_ADMIN } else { 0L }, db_opt=Some(db))
 }
 
 // An explicit reset (a sign-in, a quota reset said, the account gone): every mark of the profile's and of its account's,
@@ -512,7 +527,9 @@ fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile
 // Whether the mark of `key` (an account's whole, or one model group's: `quota` then that group's) stands at `now_ms`
 // (`accounts.ts` `applyCooldowns` / `scopeSpentEntry` 1:1): a newer quota read with room clears it and its strikes; its
 // cooldown over, it no longer stands but its strikes are kept for the backoff until SPENT_STRIKE_DECAY_MS past it.
-fn FailoverState::is_spent_key(self : FailoverState, key : String, quota : Option[station_drivers::ProfileQuota], now_ms : Int64) -> Bool {
+// An administrator-managed plan's (`spent_admin`) is weighed as if no quota was read.
+fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option[station_drivers::ProfileQuota], now_ms : Int64) -> Bool {
+  let quota = if self.spent_admin.contains(key) { None } else { read }
   let at = match self.spent_at.get(key) {
     Some(v) => v
     None => {
@@ -520,7 +537,7 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, quota : Optio
       match self.spent_strikes.get(key) {
         Some((_, until)) =>
         if station_drivers::spent_cleared_by_quota(until, quota, now_ms, station_drivers::SPENT_STRIKE_DECAY_MS) {
-          let _ = self.spent_strikes.remove(key)
+          self.drop_spent(key)
           self.delete_spent_row(key)
         }
         None => ()
@@ -556,7 +573,7 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, quota : Optio
   let _ = self.spent_until.remove(key)
   let _ = self.spent_api.remove(key)
   if now_ms - until > station_drivers::SPENT_STRIKE_DECAY_MS {
-    let _ = self.spent_strikes.remove(key)
+    self.drop_spent(key)
     self.delete_spent_row(key)
   }
   false

@@ -758,7 +758,10 @@ export const PROFILE_SPENT_SET =
 export const PROFILE_SPENT_DELETE = "DELETE FROM profile_spent WHERE account = ?1 AND scope = ?2";
 export const PROFILE_SPENT_DELETE_ALL = "DELETE FROM profile_spent WHERE account = ?1";
 export const PROFILE_SPENT_DELETE_API = "DELETE FROM profile_spent WHERE account = ?1 AND scope = '' AND is_api = 1";
-export type ProfileSpentRow = { account: string; scope: string; spentAt: number; untilAt: number; strikes: number; isApi: boolean };
+export type ProfileSpentRow = { account: string; scope: string; spentAt: number; untilAt: number; strikes: number; isApi: boolean; admin?: boolean };
+/// `is_api` of a mark an administrator-managed plan's limit left (accounts.ts `SpentEntry.admin`): neither 0 nor 1, so
+/// a station from before reads it as any subscription's.
+const SPENT_KIND_ADMIN = 2;
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -2765,14 +2768,14 @@ export class Store {
       const untilAt = Number(r.until_at);
       const strikes = Math.max(1, Math.trunc(Number(r.strikes) || 1));
       if (account === "" || !Number.isFinite(spentAt) || !Number.isFinite(untilAt)) continue;
-      out.push({ account, scope, spentAt, untilAt, strikes, isApi: Number(r.is_api) === 1 });
+      out.push({ account, scope, spentAt, untilAt, strikes, isApi: Number(r.is_api) === 1, admin: Number(r.is_api) === SPENT_KIND_ADMIN });
     }
     return out;
   }
 
   /// Persists an account's post-rate-limit cooldown mark (`profile_spent`).
   setProfileSpent(row: ProfileSpentRow): void {
-    this.#run(PROFILE_SPENT_SET, row.account, row.scope, Math.trunc(row.spentAt), Math.trunc(row.untilAt), Math.max(1, Math.trunc(row.strikes)), row.isApi ? 1 : 0);
+    this.#run(PROFILE_SPENT_SET, row.account, row.scope, Math.trunc(row.spentAt), Math.trunc(row.untilAt), Math.max(1, Math.trunc(row.strikes)), row.isApi ? 1 : row.admin ? SPENT_KIND_ADMIN : 0);
   }
 
   /// Removes a persisted cooldown mark (`scope` omitted: every scope of `account`).
