@@ -33,9 +33,9 @@ test "lazy AdminPool: 0 workers until submit, cap <= threads, idle exit, respawn
     }
 
     // 1. Normal lifecycle: 0 workers at start, cap <= 2, idle exit, respawn, race, clean stop.
+    let pool = AdminPool::new(2, 8)
     scope(w, fn(s : Scope) -> Unit {
       let spawner = host_runtime::LazySpawner::new(4)
-      let pool = AdminPool::new(2, 8)
       pool.start(w, s, dir, sessions, actors.upkeep, actors.connects.drive, ui_ctx, stop, spawner=Some((spawner, 0)), idle_exit_ms=40L)
       let disp_ctx = UiAskCtx::{
         data: ui_ctx.data,
@@ -105,13 +105,22 @@ test "lazy AdminPool: 0 workers until submit, cap <= threads, idle exit, respawn
         else if i % 5 == 0 { sleep_ms(w, 39) }
         else if i % 7 == 0 { sleep_ms(w, 41) }
       }
+      // Wait for idle exit so every worker finishes decrementing in_flight and held before returning.
+      let mut race_waited = 0
+      while pool.spawned_count() > 0 && race_waited < 200 {
+        sleep_ms(w, 10)
+        race_waited = race_waited + 1
+      }
+      debug_assert(pool.spawned_count() == 0, "AdminPool exited after race idle window")
       debug_assert(pool.held.load() == 0, "held back to 0 after race")
+      debug_assert(pool.lazy.with_lock(fn(st) { st.queued == 0 && st.in_flight == 0 }), "AdminPool queued and in_flight drained after race")
 
       pool.stop()
       let after_stop : Channel[host_http::Reply] = Channel::new(1)
       debug_assert(!pool.submit(AdminTask::AccountsState(host_http::Pending::waiting(after_stop))), "refused after stop")
       spawner.close()
     })
+    debug_assert(pool.spawned_count() == 0 && pool.held.load() == 0, "AdminPool terminal state after scope join")
 
     // 2. Spawner closed prematurely: fail closed synchronously with spawned=0 and held=0.
     scope(w, fn(s : Scope) -> Unit {

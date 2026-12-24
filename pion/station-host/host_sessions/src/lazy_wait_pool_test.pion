@@ -1,11 +1,13 @@
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "station_sys"
 
 test "lazy WaitPool: 0 workers until submit, cap <= max, idle exit, respawn, exit/submit race" (w : World) {
+  station_sys::set_world(w)
+  let pool = WaitPool::new(2, 16)
   scope(w, fn(s : Scope) -> Unit {
     let spawner = host_runtime::LazySpawner::new(4)
-    let pool = WaitPool::new(2, 16)
     pool.start(w, s, None, spawner=Some((spawner, 0)), idle_exit_ms=40L)
     spawn(s, fn() -> Unit {
       while true {
@@ -56,11 +58,20 @@ test "lazy WaitPool: 0 workers until submit, cap <= max, idle exit, respawn, exi
       else if i % 5 == 0 { sleep_ms(w, 39) }
       else if i % 7 == 0 { sleep_ms(w, 41) }
     }
+    // Wait for idle exit so every worker finishes decrementing in_flight and held before returning.
+    let mut race_waited = 0
+    while pool.spawned_count() > 0 && race_waited < 200 {
+      sleep_ms(w, 10)
+      race_waited = race_waited + 1
+    }
+    debug_assert(pool.spawned_count() == 0, "WaitPool exited after race idle window")
     debug_assert(pool.held.load() == 0, "held back at 0 after race")
+    debug_assert(pool.lazy.with_lock(fn(st) { st.queued == 0 && st.in_flight == 0 }), "WaitPool queued and in_flight drained after race")
 
     pool.stop()
     spawner.close()
   })
+  debug_assert(pool.spawned_count() == 0 && pool.held.load() == 0, "WaitPool terminal state after scope join")
 }
 
 test "lazy WaitPool: spawner closed fails closed with zero leaked held and stop drains cleanly" (w : World) {
