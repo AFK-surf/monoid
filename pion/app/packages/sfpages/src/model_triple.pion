@@ -2511,7 +2511,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             triple_station_node(line, there, triple_station_name)
             return
           }
-          // (several stations have it: the one to go to chosen here)
+          // (several stations have it: the one to go to chosen here, its mark where the words under it start: the
+          // chooser's own room out to the left)
+          line.margin(.Is((-8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
           sfbase::station_choice_node(line, ways, fn() { settings::text(there(), "station") }, fn(at) {
             pick_draft(src, station, of, contents, collections::ordered_map_from_array([("elsewhere", codec::Json::String(at))]))
           }, title=sf::t("web-pages.stations.move.choose"), label=fn(name) { sf::t("web-pages.stations.move.choose") + ": " + name }, chooser=true, loc="src/sfpages/model_triple.pion@stillfail")
