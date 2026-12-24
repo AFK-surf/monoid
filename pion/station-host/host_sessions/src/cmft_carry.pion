@@ -1,0 +1,195 @@
+import "base_codec"
+import "sql_db"
+import "station_connects"
+
+// The frame tokens of the ordinary Routers' turns under way (cmft_state.pion `CmftFrameToken`), given to the next
+// process at a handover through the launcher's memory (host_main lifecycle.pion `carry`), beside the vault's grants.
+// Without them the next process has the token of the last frame alone (`session_mcp_json`), and a `task.create` naming
+// an earlier message of the turn is refused. They hold credentials: never written to the store, a file or a log.
+//
+// Only what the store does not hold is carried: a frame's id with its `cft` URL and headers. Its message, its order and
+// whether the turn took it are read from the store as it is taken up. What this process gives is kept as text under a
+// lock, since the launcher's channel is read on the main thread while the sessions actor runs.
+
+/// What is carried stays well under the 8 MiB a line of the launcher's channel may have: a session past this is left out.
+let CMFT_CARRY_MAX : Int = 2097152
+
+pub struct CmftCarry {
+  // By session, a JSON array of its frames: those this process holds, and those the process before gave that the
+  // sessions actor did not take up yet.
+  live : Mutex[Map[String, String]]
+  came : Mutex[Map[String, String]]
+}
+
+struct CmftCarriedFrame {
+  frame_id : String
+  url : String
+  headers : Array[(String, String)]
+}
+
+pub fn CmftCarry::new() -> CmftCarry { CmftCarry::{ live: Mutex::new(Map::new()), came: Mutex::new(Map::new()) } }
+
+/// What the next process is given: a JSON object by session, "" where there is nothing. Frames not taken up yet go on
+/// too, as a process may be replaced before it adopted its turns.
+pub fn CmftCarry::export_text(self : CmftCarry, max~ : Int = CMFT_CARRY_MAX) -> String {
+  let frames : Map[String, String] = Map::new()
+  self.live.with_lock(fn(m) { for k in m.keys() { frames.set(k, m[k]) } })
+  self.came.with_lock(fn(m) {
+    for k in m.keys() {
+      match frames.get(k) {
+        Some(have) => frames.set(k, have.slice(0, have.length() - 1) + "," + m[k].slice(1, m[k].length()))
+        None => frames.set(k, m[k])
+      }
+    }
+  })
+  let parts : Array[String] = []
+  let mut size = 0
+  for k in frames.keys() {
+    let part = base_codec::json_stringify(base_codec::json_str(k)) + ":" + frames[k]
+    if size + part.length() > max { continue }
+    size = size + part.length()
+    parts.push(part)
+  }
+  if parts.length() == 0 { "" } else { "{" + parts.join(",") + "}" }
+}
+
+/// What the process before gave, kept until the sessions actor takes each session's up (`cmft_take_carried`).
+pub fn CmftCarry::import_json(self : CmftCarry, given : base_codec::Json) -> Unit {
+  match given {
+    Obj(fs) => self.came.with_lock(fn(m) {
+      for f in fs {
+        match f.1 { Arr(xs) if xs.length() > 0 => m.set(f.0, base_codec::json_stringify(f.1)); _ => () }
+      }
+    })
+    _ => ()
+  }
+}
+
+fn CmftCarry::keep(self : CmftCarry, key : String, frames : Array[CmftFrameToken]) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for f in frames {
+    if f.cft_url == "" || f.cft_headers.length() == 0 || seen.contains(f.frame_id) { continue }
+    seen.set(f.frame_id, true)
+    let headers : Array[base_codec::Json] = []
+    for h in f.cft_headers { headers.push(base_codec::json_arr([base_codec::json_str(h.0), base_codec::json_str(h.1)])) }
+    rows.push(base_codec::json_obj([("frame", base_codec::json_str(f.frame_id)), ("url", base_codec::json_str(f.cft_url)), ("headers", base_codec::json_arr(headers))]))
+  }
+  let text = if rows.length() > 0 { base_codec::json_stringify(base_codec::json_arr(rows)) } else { "" }
+  self.live.with_lock(fn(m) { if text != "" { m.set(key, text) } else { let _ = m.remove(key) } })
+}
+
+fn CmftCarry::take(self : CmftCarry, key : String) -> Array[CmftCarriedFrame] {
+  let out : Array[CmftCarriedFrame] = []
+  let text = self.came.with_lock(fn(m) {
+    let had = m.get(key).unwrap_or("")
+    if had != "" { let _ = m.remove(key) }
+    had
+  })
+  if text == "" { return out }
+  let rows = match base_codec::json_parse(text) { Ok(Arr(xs)) => xs; _ => return out }
+  for r in rows {
+    let headers : Array[(String, String)] = []
+    match prop(r, "headers") {
+      Arr(hs) => { for h in hs { match h { Arr(kv) if kv.length() == 2 => match (kv[0], kv[1]) { (Str(k), Str(v)) => headers.push((k, v)); _ => () }; _ => () } } }
+      _ => ()
+    }
+    let (frame_id, url) = (field(r, "frame"), field(r, "url"))
+    if frame_id != "" && url != "" && headers.length() > 0 { out.push(CmftCarriedFrame::{ frame_id, url, headers }) }
+  }
+  out
+}
+
+fn CmftCarry::forget(self : CmftCarry, key : String) -> Unit {
+  self.live.with_lock(fn(m) { let _ = m.remove(key) })
+  self.came.with_lock(fn(m) { let _ = m.remove(key) })
+}
+
+/// Session `key`'s frame tokens as they are now, for a handover: its turn's and those staged for it.
+fn CmftState::keep_carry(self : CmftState, key : String) -> Unit {
+  let frames : Array[CmftFrameToken] = []
+  match self.turns.get(key) {
+    Some(t) if t.ordinary_router => {
+      for id in t.first50_ids { match t.first50_tokens.get(id) { Some(f) => frames.push(f); None => () } }
+      match t.last_confirmed { Some(f) => frames.push(f); None => () }
+    }
+    _ => ()
+  }
+  match self.staged.get(key) { Some(xs) => { for f in xs { frames.push(f) } }; None => () }
+  self.carry.keep(key, frames)
+}
+
+/// Frame `frame_id` of session `key` as the store has it, with the token given for it, and where its delivery stands:
+/// None while no turn took it, else its (delivered_at, rowid). None for one that is no ordinary Router's message.
+fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_id : String, cft_url : String, cft_headers : Array[(String, String)]) -> Option[(CmftFrameToken, Option[(Int64, Int64)])] {
+  let inbound = match db.first("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id=?1 AND chat_key=?2 LIMIT 1", [base_codec::json_str(frame_id), base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let meta = match base_codec::json_parse(text_column(inbound, "metadata_json")) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return None
+  }
+  let inbound_tk = { let s = text_column(inbound, "thread_key"); if s != "" { s } else { thread_key } }
+  if !cmft_is_ordinary_router(meta, inbound_tk) { return None }
+  let dr = match db.first("SELECT d.thread, d.n, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ?1 AND e.ts = ?2 ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(frame_id)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let tok = CmftFrameToken::{ frame_id, thread: row_int(dr, "thread"), n: row_int(dr, "n"), metadata: meta, source_message_id: field(meta, "source_message_id").trim(), cft_url, cft_headers }
+  match sql_db::row_val(dr, "delivered_at") {
+    Null => Some((tok, None))
+    Num(_, _) => Some((tok, Some((row_int(dr, "delivered_at"), row_int(dr, "rid")))))
+    _ => None
+  }
+}
+
+/// Whether a message of session `key` was taken after the delivery at (`at`, `rid`), or that cannot be read.
+fn cmft_inbound_after(db : sql_db::Db, key : String, at : Int64, rid : Int64) -> Bool {
+  match db.first("SELECT 1 FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(at), sql_db::int64_to_json(rid)]) {
+    Ok(None) => false
+    _ => true
+  }
+}
+
+/// Takes up the frame tokens the process before gave for session `key`, once: those no turn took are staged again, those
+/// its turn took are its again, in their order, and any other is let go. Asked wherever they are used, as what the
+/// launcher gives may come after the turn was adopted. A turn whose window is not known gets none, and the last frame
+/// a turn already has stays its last.
+fn cmft_take_carried(db : sql_db::Db, state : CmftState, key : String) -> Unit {
+  let given = state.carry.take(key)
+  if given.length() == 0 { return }
+  let turn = match state.turns.get(key) { Some(t) if t.ordinary_router && !t.window_untrusted => Some(t); _ => None }
+  let thread_key = match state.turns.get(key) { Some(t) => t.thread_key; None => station_connects::cloud_channel_thread_key(key).unwrap_or("") }
+  let taken : Array[(Int64, Int64, CmftFrameToken)] = []
+  for g in given {
+    match cmft_inbound_frame(db, key, thread_key, g.frame_id, g.url, g.headers) {
+      Some((f, None)) => state.stage_frame(key, f)
+      Some((f, Some((at, rid)))) => match turn {
+        Some(t) if at > t.after_at || (at == t.after_at && rid > t.after_rowid) => {
+          let mut i = taken.length()
+          taken.push((at, rid, f))
+          while i > 0 && (taken[i - 1].0 > at || (taken[i - 1].0 == at && taken[i - 1].1 > rid)) { taken[i] = taken[i - 1]; i = i - 1 }
+          taken[i] = (at, rid, f)
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  match turn {
+    Some(t) if taken.length() > 0 => {
+      let had_last = t.last_confirmed is Some(_)
+      for x in taken {
+        if t.confirmed_keys.contains(x.2.thread.to_string() + ":" + x.2.n.to_string()) { continue }
+        if had_last { t.note_frame(x.2) } else { state.promote_frame(key, t, x.2) }
+      }
+      if !had_last {
+        let last = taken[taken.length() - 1]
+        if cmft_inbound_after(db, key, last.0, last.1) { t.unnamed_blocked = true }
+      }
+    }
+    _ => ()
+  }
+  state.keep_carry(key)
+}

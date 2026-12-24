@@ -55,6 +55,8 @@ struct CmftTurn {
   started_at : Int64
   after_at : Int64
   after_rowid : Int64
+  // An adopted turn whose start is not known: which deliveries are its own is not known either.
+  window_untrusted : Bool
   base : CmftUsage
   buckets : Map[String, (String, Bool, Int64)]
   first50_ids : Array[String]
@@ -237,7 +239,7 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     seq: state.seq, turn_id: tid, adopted, ordinary_router, key, thread_key: tk,
     connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
-    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
+    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, window_untrusted, base: cur, buckets,
     first50_ids: [], ids_truncated: ordinary_router && window_untrusted, id_counts: Map::new(), first50_tokens: Map::new(), last_confirmed: None,
     confirmed_keys: Map::new(), unnamed_blocked: false,
     overflowed: ordinary_router && state.staged_overflow.contains(key),
@@ -261,11 +263,12 @@ fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String
 }
 
 /// Restores the single inbound frame that owns persisted `session_mcp_json` (recorded in `_session_mcp_frame_id`)
-/// when adopting an ordinary-router turn with a trusted window. Older frames remain fail-closed; if another inbound
+/// when adopting an ordinary-router turn with a trusted window. Older frames come from the process before
+/// (cmft_carry.pion) and stay fail-closed without it; if another inbound
 /// delivery landed strictly after that frame in the turn, `unnamed_blocked` stays true so unnamed `task.create` cannot
 /// reuse the older token.
-fn cmft_restore_adopted_mcp_frame(db : sql_db::Db, owner : TurnOwner, key : String, t : CmftTurn, window_untrusted : Bool) -> Unit {
-  if !t.ordinary_router || t.overflowed || window_untrusted { return }
+fn cmft_restore_adopted_mcp_frame(db : sql_db::Db, owner : TurnOwner, key : String, t : CmftTurn) -> Unit {
+  if !t.ordinary_router || t.overflowed || t.window_untrusted { return }
   let cc = match db.first("SELECT session_mcp_json, connect_id, meta_json FROM cloud_channel_sessions WHERE chat_key=?1 AND transport='connect' LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
@@ -299,35 +302,13 @@ fn cmft_restore_adopted_mcp_frame(db : sql_db::Db, owner : TurnOwner, key : Stri
     Err(_) => return
   }
   if cft_url == "" || cft_headers.length() == 0 { return }
-  let inbound = match db.first("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id=?1 AND chat_key=?2 LIMIT 1", [base_codec::json_str(frame_id), base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    _ => return
-  }
-  let meta = match base_codec::json_parse(text_column(inbound, "metadata_json")) {
-    Ok(Obj(fs)) => base_codec::json_obj(fs)
-    _ => return
-  }
-  let inbound_tk = { let s = text_column(inbound, "thread_key"); if s != "" { s } else { t.thread_key } }
-  if !cmft_is_ordinary_router(meta, inbound_tk) { return }
-  let dr = match db.first("SELECT d.thread, d.n, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ?1 AND e.ts = ?2 ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(frame_id)]) {
-    Ok(Some(r)) => r
-    _ => return
-  }
-  let tok = CmftFrameToken::{ frame_id, thread: row_int(dr, "thread"), n: row_int(dr, "n"), metadata: meta, source_message_id: field(meta, "source_message_id").trim(), cft_url, cft_headers }
-  match sql_db::row_val(dr, "delivered_at") {
-    Null => owner.cmft.stage_frame(key, tok)
-    Num(_, _) => {
-      let da = row_int(dr, "delivered_at")
-      let rid = row_int(dr, "rid")
-      if da > t.after_at || (da == t.after_at && rid > t.after_rowid) {
-        owner.cmft.promote_frame(key, t, tok)
-        match db.first("SELECT 1 FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(da), sql_db::int64_to_json(rid)]) {
-          Ok(None) => ()
-          _ => t.unnamed_blocked = true
-        }
-      }
+  match cmft_inbound_frame(db, key, t.thread_key, frame_id, cft_url, cft_headers) {
+    Some((tok, None)) => owner.cmft.stage_frame(key, tok)
+    Some((tok, Some((da, rid)))) => if da > t.after_at || (da == t.after_at && rid > t.after_rowid) {
+      owner.cmft.promote_frame(key, t, tok)
+      if cmft_inbound_after(db, key, da, rid) { t.unnamed_blocked = true }
     }
-    _ => ()
+    None => ()
   }
 }
 
@@ -340,7 +321,11 @@ fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, 
     Ok(Some(prep)) => {
       cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, turn_id=turn_id, adopted=true)
       match owner.cmft.turns.get(key) {
-        Some(t) => cmft_restore_adopted_mcp_frame(db, owner, key, t, t.ids_truncated)
+        Some(t) => {
+          cmft_restore_adopted_mcp_frame(db, owner, key, t)
+          cmft_take_carried(db, owner.cmft, key)
+          owner.cmft.keep_carry(key)
+        }
         None => ()
       }
     }
@@ -448,6 +433,7 @@ fn cmft_advance_turn_baseline(t : CmftTurn, reported : CmftUsage, buckets : Map[
 fn cmft_turn_ended_at(db : sql_db::Db, owner : TurnOwner, key : String, turn_id : String, flush_gen : Int64, now : Int64, now_mono : Int64) -> Unit {
   let t = match owner.cmft.turns.get(key) { Some(t) => t; None => return }
   let _ = owner.cmft.turns.remove(key)
+  owner.cmft.keep_carry(key)
   match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => owner.cmft.last_delivered.set(key, (row_int(r, "delivered_at"), row_int(r, "rid")))
     _ => ()
