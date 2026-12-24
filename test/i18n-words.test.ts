@@ -517,8 +517,14 @@ test("the product's name in Swift and Rust: within what a string says, past a li
     '  let a = "\\(on ? "still.fail" : name(1)) Helper" // still.fail',
     "  let b = \"it's still.fail\"",
     '  let c = "x"; let d = "still.fail"',
+    '  let e = """',
+    '    Say "hi"',
+    "    Open still.fail",
+    '    """',
+    "  // brand: a key",
+    '  let f = "still.fail"',
   ].join("\n");
-  assert.deepEqual(literalsOfSwift(swift, BRAND_RULE), ['\\(on ? "still.fail" : name(1)) Helper', "it's still.fail", "still.fail"]);
+  assert.deepEqual(literalsOfSwift(swift, BRAND_RULE), ['\\(on ? "still.fail" : name(1)) Helper', "it's still.fail", "still.fail", "    Open still.fail"]);
   const rust = [
     "fn f<'a>(x: &'a str) -> &'a str { g('\"', '\\'', '\\u{1}'); \"still.fail\" }",
     'const P: &str = r"C:\\x\\"; const Q: &str = "still.fail Screen";',
@@ -528,8 +534,9 @@ test("the product's name in Swift and Rust: within what a string says, past a li
     "mod tests {",
     '    const T: &str = "still.fail";',
     "}",
+    'fn after() -> &\'static str { "still.fail after" }',
   ].join("\n");
-  assert.deepEqual(literalsOfRust(rust, BRAND_RULE), ["still.fail", "still.fail Screen", 'a "still.fail" b']);
+  assert.deepEqual(literalsOfRust(rust, BRAND_RULE), ["still.fail", "still.fail Screen", 'a "still.fail" b', "still.fail after"]);
 });
 
 test("brand reads the app's, the core's and the stations' files to one list, which only falls", () => {

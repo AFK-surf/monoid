@@ -185,6 +185,26 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
 }
 
+test "Windows: the screen service is shown under the name of the cloud its station is in, one of two words" {
+  let monoid = "{\"garden\":{\"origin\":\"https://app.still.fail\"},\"name\":\"a \\\"origin\\\"\",\"origin\" : \"https://App.monoid.build\"}"
+  expect(product_shown(monoid, "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://monoid.zone:8443/x\"}", "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://app.still.fail\"}", "monoid"), "still.fail")
+  expect(product_shown("{\"origin\":\"https://notmonoid.build\"}", "monoid"), "still.fail")
+  // (in no cloud, or one that cannot be read: the command's)
+  for none in ["", "{", "{\"origin\":null,\"garden\":{\"origin\":\"https://app.still.fail\"}}", "[\"origin\",\"x\"]"] {
+    expect(product_shown(none, "monoid"), "monoid")
+    expect(product_shown(none, "stillfail"), "still.fail")
+    expect(product_shown(none, "my data --dir C:\\x"), "still.fail")
+  }
+  let user = "C:\\Users\\lin"
+  let app = user + "\\.stillfail\\app"
+  let svc = app + "\\station\\stillfail-screen-svc.exe"
+  let m = machine_with_contents(true, [("USERPROFILE", user)], [svc], [(user + "\\.stillfail\\cloud.json", monoid)])
+  let told = said(plan(m, app, user + "\\.local\\bin\\stillfail.exe", ["screen-service", "install"]))
+  expect(if told.contains(" STILLFAIL_SVC_PRODUCT=monoid : ") { "monoid" } else { told }, "monoid")
+}
+
 test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sidecar, and direct PowerShell uninstall" {
   let user = "C:\\Users\\lin"
   let bin = user + "\\.local\\bin"

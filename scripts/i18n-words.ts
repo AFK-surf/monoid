@@ -839,12 +839,13 @@ export function literalsOfTsx(source: string, rule: Rule = CJK_RULE): string[] {
 
 const C_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])+'/g;
 // (a string within a string's `\(…)` is part of it)
-const SWIFT_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\\((?:"(?:\\.|[^"\\\r\n])*"|\([^()\r\n]*\)|[^()"\r\n])*\)|\\[\s\S]|[^"\\\r\n])*"/g;
+const SWIFT_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|"(?:\\\((?:"(?:\\.|[^"\\\r\n])*"|\([^()\r\n]*\)|[^()"\r\n])*\)|\\[\s\S]|[^"\\\r\n])*"/g;
 // (a character is one, so a lifetime opens none; a string goes on over lines, a raw one ends at its own quote)
 const RUST_TOKENS = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^'\r\n]+|\\'|[^'\\\r\n])'/g;
 
 /// The same of a C, Objective-C or Java source: its string literals (`L"…"`, `@"…"` too), each on one line. A Swift or
-/// a Rust one by its own tokens, a Rust one's tests left out (`mod tests`, the file's end).
+/// a Rust one by its own tokens, a Rust one's test modules left out (to the brace
+/// that closes one where it began).
 export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegExp = C_TOKENS): string[] {
   const marked = markComment(rule);
   const markedBlock = markBlock(rule);
@@ -862,8 +863,8 @@ export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegEx
         comments.push({ line: standalone ? lineIndexAt(lineStarts, end - 1) : line, startOffset: at, standalone });
       }
     } else if (m[0][0] !== "'") {
-      const text = m[0].replace(/^r?#*"|"#*$/g, "");
-      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: rule.hit(decodeUnicodeEscapes(text)) ? [{ text, line }] : [] });
+      const text = m[0].replace(/^r?#*(?:"""|")|(?:"""|")#*$/g, "");
+      literals.push({ startLine: line, endLine: lineIndexAt(lineStarts, end - 1), endOffset: end, entries: splitLiteralEntries(rule, source, lineStarts, at + m[0].indexOf(text), at + m[0].indexOf(text) + text.length) });
     }
   }
   return unexempted(literals, comments);
@@ -872,7 +873,7 @@ export function literalsOfC(source: string, rule: Rule = CJK_RULE, tokens: RegEx
 export const literalsOfSwift = (source: string, rule: Rule = CJK_RULE): string[] => literalsOfC(source, rule, SWIFT_TOKENS);
 
 export const literalsOfRust = (source: string, rule: Rule = CJK_RULE): string[] =>
-  literalsOfC(source.replace(/^#\[cfg\(test\)\]\r?\nmod tests \{[\s\S]*/m, ""), rule, RUST_TOKENS);
+  literalsOfC(source.replace(/^#\[cfg\(test\)\]\r?\nmod \w+ \{[\s\S]*?^\}/gm, ""), rule, RUST_TOKENS);
 
 /// Each line of the list: `<file>: <JSON of the literal line>`, sorted, a literal said twice listed twice.
 export function listOf(text: string): string[] {
