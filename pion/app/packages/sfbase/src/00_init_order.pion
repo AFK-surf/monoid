@@ -4508,6 +4508,8 @@ let words_keys : String =
 "web-main.model.star\u{1e}" +
 "web-main.model.ultrafastNote\u{1e}" +
 "web-main.model.unstar\u{1e}" +
+"web-main.model.unstarModel\u{1e}" +
+"web-main.model.unstarred\u{1e}" +
 "web-main.monoidHint.actionDownload\u{1e}" +
 "web-main.monoidHint.actionOpenWeb\u{1e}" +
 "web-main.monoidHint.actionSite\u{1e}" +
@@ -10042,6 +10044,8 @@ let en_packed : String =
 "Star\u{1e}" +
 "Availability depends on your model and plan. Uses more of your allowance.\u{1e}" +
 "Unstar\u{1e}" +
+"Unstar {model}\u{1e}" +
+"Unstarred\u{1e}" +
 "Download {name}\u{1e}" +
 "Open {host}\u{1e}" +
 "Visit {host}\u{1e}" +
@@ -15564,6 +15568,8 @@ let ja_packed : String =
 "スターを付ける\u{1e}" +
 "利用可否はモデルとサブスクリプションプランによって異なり、より多くの利用枠を消費します。\u{1e}" +
 "スターを外す\u{1e}" +
+"{model} のスターを外す\u{1e}" +
+"スターを外しました\u{1e}" +
 "{name} をダウンロード\u{1e}" +
 "{host} を開く\u{1e}" +
 "{host} を開く\u{1e}" +
@@ -21086,6 +21092,8 @@ let ko_packed : String =
 "별표 추가\u{1e}" +
 "사용 가능 여부는 모델과 요금제에 따라 다르며, 더 많은 한도를 소모합니다.\u{1e}" +
 "별표 해제\u{1e}" +
+"{model} 별표 해제\u{1e}" +
+"별표를 해제했습니다\u{1e}" +
 "{name} 다운로드\u{1e}" +
 "{host} 열기\u{1e}" +
 "{host} 열기\u{1e}" +
@@ -26608,6 +26616,8 @@ let zh_packed : String =
 "收藏\u{1e}" +
 "可用性取决于模型和订阅套餐，消耗更多额度。\u{1e}" +
 "取消收藏\u{1e}" +
+"取消收藏 {model}\u{1e}" +
+"已取消收藏\u{1e}" +
 "下载 {name}\u{1e}" +
 "打开 {host}\u{1e}" +
 "前往 {host}\u{1e}" +
@@ -32130,6 +32140,8 @@ let zh_tw_packed : String =
 "收藏\u{1e}" +
 "可用性取決於模型和訂閱方案，消耗更多額度。\u{1e}" +
 "取消收藏\u{1e}" +
+"取消收藏 {model}\u{1e}" +
+"已取消收藏\u{1e}" +
 "下載 {name}\u{1e}" +
 "開啟 {host}\u{1e}" +
 "前往 {host}\u{1e}" +
