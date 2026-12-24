@@ -12,6 +12,8 @@ fn request_name(req : Request) -> String {
     Request::AgentsClosing => "AgentsClosing"
     Request::CallsBack => "CallsBack"
     Request::BackgroundTasks(_, _, _) => "BackgroundTasks"
+    Request::LetterWent(_) => "LetterWent"
+    Request::AgentOpened(_) => "AgentOpened"
     Request::PoolBrowserAccess(_, _, _, _) => "PoolBrowserAccess"
     Request::ConnectInbound(_) => "ConnectInbound"
     Request::ConnectRouteSettled(_, _, _, _, _, _, _) => "ConnectRouteSettled"
