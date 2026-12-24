@@ -571,6 +571,32 @@ fn is_busy_or_locked_sql_err(e : sql_db::SqlError) -> Bool {
 // On the pool: the notice said in its platform thread, or why not in the log; delivers the platform `ts` back to the
 // actor (falling back to the actor-owned `pending` queue if the mailbox is full so receipts are never dropped or mixed
 // across actors).
+// A post of the station's words on its way out: the entry its platform's ts is kept with.
+struct StationSaysSent {
+  job : ConnectPostJob
+  notice_n : Int64
+  pending : PendingStationSaidTs
+  expected_ts : Option[String]
+}
+
+fn StationSaysSent::posted(self : StationSaysSent, w : World, posted : ThreadPosted) -> Unit {
+  let job = self.job
+  match posted.res {
+    Ok(platform_ts) => {
+      let ts = platform_ts.trim()
+      if job.existing_tid > 0L && self.notice_n > 0L && ts != "" {
+        if job.box.try_send(Request::StationSaidTs(job.existing_tid, self.notice_n, ts, self.expected_ts)) {
+          wake()
+        } else {
+          self.pending.push(Some(w), job.existing_tid, self.notice_n, ts, expected_ts=self.expected_ts)
+          wake()
+        }
+      }
+    }
+    Err(e) => io_eprintln(w, "station notice not said in " + job.to + " (" + job.connect_id + "): " + e)
+  }
+}
+
 fn run_station_says_out_ordered(
   w : World,
   job : ConnectPostJob,
@@ -580,22 +606,10 @@ fn run_station_says_out_ordered(
   slack_ordered~ : Bool = false,
 ) -> Unit {
   if host_runtime::cancelled(job.stop) { return }
-  match post_to_connect_thread(w, job, [], slack_ordered=slack_ordered).res {
-    Ok(platform_ts) => {
-      let ts = platform_ts.trim()
-      if job.existing_tid > 0L && notice_n > 0L && ts != "" {
-        if job.box.try_send(Request::StationSaidTs(job.existing_tid, notice_n, ts, expected_ts)) {
-          wake()
-        } else {
-          pending.push(Some(w), job.existing_tid, notice_n, ts, expected_ts=expected_ts)
-          wake()
-        }
-      }
-    }
-    Err(e) => io_eprintln(w, "station notice not said in " + job.to + " (" + job.connect_id + "): " + e)
-  }
+  StationSaysSent::{ job, notice_n, pending, expected_ts }.posted(w, post_to_connect_thread(w, job, [], slack_ordered=slack_ordered))
 }
 
+// (`forwards`: keeps a post another station makes until it answered; with none it is waited for on this thread.)
 fn run_station_says_out(
   w : World,
   job : ConnectPostJob,
@@ -603,14 +617,20 @@ fn run_station_says_out(
   pending : PendingStationSaidTs,
   expected_ts~ : Option[String] = None,
   ticket_id~ : Int64 = 0L,
+  forwards~ : Option[PeerForwards] = None,
 ) -> Unit {
   if ticket_id > 0L {
     let key = slack_post_key_of(job)
     if !slack_post_wait_turn(w, key, ticket_id) { return }
     run_station_says_out_ordered(w, job, notice_n, pending, expected_ts=expected_ts, slack_ordered=true)
     slack_post_ticket_finish(key, ticket_id)
-  } else {
-    run_station_says_out_ordered(w, job, notice_n, pending, expected_ts=expected_ts, slack_ordered=false)
+    return
+  }
+  if host_runtime::cancelled(job.stop) { return }
+  let sent = StationSaysSent::{ job, notice_n, pending, expected_ts }
+  match connect_post_open(job, []) {
+    Some(step) => PostedSays(sent).go_on(w, step, forwards)
+    None => sent.posted(w, post_to_own_connect(w, job, []))
   }
 }
 
