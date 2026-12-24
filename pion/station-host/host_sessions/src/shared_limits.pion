@@ -160,7 +160,7 @@ fn TurnOwner::hear_host_limits(self : TurnOwner, w : Option[World], db : sql_db:
     let mut until = 0L
     for m in marks { if m.group == group { until = m.until } }
     if until > now_ms {
-      if self.failover.keep_host_mark(db, spent_key(account, group), profile_id, until, now_ms) { changed = true }
+      if self.failover.keep_host_mark(db, spent_key(account, group), profile_id, alone, until, now_ms) { changed = true }
     } else {
       for k in circuit_keys(profile_id, account) {
         let stood = self.failover.spent_until.get(spent_key(k, group)).unwrap_or(0L) > now_ms
@@ -183,14 +183,15 @@ fn TurnOwner::only_profile_of(self : TurnOwner, w : Option[World], db : sql_db::
   true
 }
 
-fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : String, profile_id : String, until : Int64, now_ms : Int64) -> Bool {
+fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : String, profile_id : String, alone : Bool, until : Int64, now_ms : Int64) -> Bool {
   match (self.spent_hosted.contains(key), self.spent_at.contains(key), self.spent_until.get(key)) {
     // (said again: the time it took to come aside)
     (true, true, Some(had)) if until - had < 2000L && had - until < 2000L => return false
     _ => ()
   }
-  // (another's of the same account that ends later stands)
-  match (self.spent_from.get(key), self.spent_until.get(key)) { (Some(from), Some(had)) if from != profile_id && had >= until => return false; _ => () }
+  // (one that ends later stands where it is, or may be, another's of the same account)
+  let theirs = match self.spent_from.get(key) { Some(from) => from != profile_id; None => !alone }
+  if theirs && self.spent_until.get(key).unwrap_or(0L) >= until { return false }
   let at = self.spent_at.get(key).unwrap_or(now_ms)
   let strikes = match self.spent_strikes.get(key) { Some((n, _)) => n; None => 1 }
   self.spent_at.set(key, at)

@@ -153,6 +153,9 @@ test "shared limits: a host's word clears only the mark met on what it lends, an
   // After a restart nobody knows whose it is.
   let next = wt_test_owner(st.dir)
   next.failover.load_spent(db, HR_NOW + 300002L)
+  let had = next.failover.spent_until.get("lin@example.com")
+  next.hear_host_limits(None, db, "copy-a", [host_upkeep::LimitMark::{ group: "", until: HR_NOW + 400000L }], HR_NOW + 300003L)
+  debug_assert(had.is_some() && next.failover.spent_until.get("lin@example.com") == had, "not known whose: a shorter one does not take its place")
   next.hear_host_limits(None, db, "copy-a", [], HR_NOW + 300003L)
   debug_assert(next.failover.is_spent("own", None, HR_NOW + 300004L, account_key="lin@example.com"), "not known whose: it stands")
   st.end()
