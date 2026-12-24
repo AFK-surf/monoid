@@ -1460,6 +1460,7 @@ MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/base/packages/wire/",
         "pion/rules/",
         "pion/station/packages/sqlite_ffi/",
+        "pion/client-core/packages/core_bus/",
         "pion/client-core/packages/store/",
         "pion/client-core/packages/protocol/",
     }),
