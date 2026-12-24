@@ -45,9 +45,23 @@ struct HeldSlot {
   kept_until : Int64
 }
 
-fn held_item(session : String, h : HeldSlot) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(h.share_id)), ("session", base_codec::json_str(session))]
-  if h.kept_until > 0L { fields.push(("kept", base_codec::json_bool(true))) }
+// What a renewal says: `active`, the turns' slots, and apart from them `kept`, the places a host renews only if it still
+// has them. A host from before reads `active` alone and lets go of the rest: never does it grant a place anew.
+struct RenewList {
+  active : Array[base_codec::Json]
+  kept : Array[base_codec::Json]
+}
+
+fn RenewList::new() -> RenewList { RenewList::{ active: [], kept: [] } }
+
+fn RenewList::add(self : RenewList, share_id : String, session : String, kept : Bool) -> Unit {
+  let item = base_codec::json_obj([("id", base_codec::json_str(share_id)), ("session", base_codec::json_str(session))])
+  if kept { self.kept.push(item) } else { self.active.push(item) }
+}
+
+fn RenewList::request(self : RenewList) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("share.slotRenew")), ("active", base_codec::json_arr(self.active))]
+  if self.kept.length() > 0 { fields.push(("kept", base_codec::json_arr(self.kept))) }
   base_codec::json_obj(fields)
 }
 
@@ -448,23 +462,29 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
     if as_ws != "" { self.pool_allows(id, as_ws, peer, index=Some(idx)) } else { may_use(self.allow_now(p), peer) && (!self.rosters.known || self.reach(p, peer).is_some()) }
   }
   let wanted : Map[String, (String, String, String)] = Map::new()
-  match jget(request, "active") {
-    Arr(items) => {
-      for item in items {
-        let id = jstr(item, "id")
-        let session = jstr(item, "session")
-        if id == "" || session == "" { continue }
-        // (a place kept for a turn not begun: granted no slot anew, its turn claims one)
-        if jtrue(item, "kept") && !self.slots.hosted.contains(peer + "\x00" + session) { continue }
-        match own.get(id) {
-          Some(p) if may_have(id, p) => {
-            wanted.set(peer + "\x00" + session, (id, jstr(p, "id"), idx.profile_ak[jstr(p, "id")]))
+  // (`kept` first, so that a turn's own word on a session stands)
+  for field in ["kept", "active"] {
+    let items = match jget(request, field) { Arr(xs) => xs; _ => continue }
+    for item in items {
+      let id = jstr(item, "id")
+      let session = jstr(item, "session")
+      if id == "" || session == "" { continue }
+      match own.get(id) {
+        Some(p) if may_have(id, p) => {
+          let slot_key = peer + "\x00" + session
+          let ak = idx.profile_ak[jstr(p, "id")]
+          // (a place kept is granted no slot anew, nor one on another account than it has: its turn claims one)
+          if field == "kept" {
+            match self.slots.hosted.get(slot_key) {
+              Some(e) if e.account_key == ak && e.as_ws == as_ws => ()
+              _ => continue
+            }
           }
-          _ => ()
+          wanted.set(slot_key, (id, jstr(p, "id"), ak))
         }
+        _ => ()
       }
     }
-    _ => ()
   }
   let drop : Array[String] = []
   for slot_key in self.slots.hosted.keys() {
@@ -585,24 +605,26 @@ fn Sharing::note_host_slot_epoch(self : Sharing, host : String, epoch : String) 
 // `empty`: an account pool is told of the workspaces holding none there too.
 fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ : Bool = false) -> Unit {
   if self.slots.unsupported_hosts.contains(host) { return }
+  // Each a session, share, workspace and whether it is only kept.
+  let named : Array[(String, String, String, Bool)] = []
+  for session in self.slots.borrowed_held.keys() {
+    let h = self.slots.borrowed_held[session]
+    if h.host == host { named.push((session, h.share_id, h.as_ws, h.kept_until > 0L)) }
+  }
+  // (a claim under way: a slot granted on it, its answer still to come, is not let go of by this renewal)
+  for tok in self.slots.pending_claims.keys() {
+    let c = self.slots.pending_claims[tok]
+    if c.host == host && !c.replied && !self.slots.borrowed_held.contains(c.session) { named.push((c.session, c.share_id, c.as_ws, true)) }
+  }
   // To an account pool: one renewal per workspace its copies are lent to, each strictly as that workspace (index.ts:2880-2892).
   if !self.rosters.of.contains(host) && self.pool_host_of(host).is_some() {
-    let by : Map[String, (String, Array[base_codec::Json])] = Map::new()
-    for session in self.slots.borrowed_held.keys() {
-      let h = self.slots.borrowed_held[session]
-      if h.host != host { continue }
-      match self.pool_link_of(host, id=h.share_id, as_ws=h.as_ws) {
-        Some((host_ws, pick_as)) if pick_as != "" && (h.as_ws == "" || pick_as == h.as_ws) => {
-          let entry = match by.get(pick_as) {
-            Some(v) => v
-            None => {
-              let xs : Array[base_codec::Json] = []
-              let v = (host_ws, xs)
-              by.set(pick_as, v)
-              v
-            }
-          }
-          entry.1.push(held_item(session, h))
+    let by : Map[String, (String, RenewList)] = Map::new()
+    for one in named {
+      let (session, share_id, as_ws, kept) = one
+      match self.pool_link_of(host, id=share_id, as_ws=as_ws) {
+        Some((host_ws, pick_as)) if pick_as != "" && (as_ws == "" || pick_as == as_ws) => {
+          if !by.contains(pick_as) { by.set(pick_as, (host_ws, RenewList::new())) }
+          by[pick_as].1.add(share_id, session, kept)
         }
         _ => ()
       }
@@ -612,31 +634,18 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ 
         if jstr(h, "station") != host { continue }
         let ws = if jstr(h, "consumerWorkspace") != "" { jstr(h, "consumerWorkspace") } else { self.rosters.home }
         if ws == "" || by.contains(ws) { continue }
-        by.set(ws, (jstr(h, "workspace"), []))
+        by.set(ws, (jstr(h, "workspace"), RenewList::new()))
       }
     }
     for pick_as in by.keys() {
-      let (host_ws, items) = by[pick_as]
-      let req = base_codec::json_obj([
-        ("method", base_codec::json_str("share.slotRenew")),
-        ("active", base_codec::json_arr(items)),
-      ])
-      self.ask(host, Some(host_ws), self.pool_decorate_request(req, pick_as), SlotRenewed(host))
+      let (host_ws, list) = by[pick_as]
+      self.ask(host, Some(host_ws), self.pool_decorate_request(list.request(), pick_as), SlotRenewed(host))
     }
     return
   }
-  let active : Array[base_codec::Json] = []
-  for session in self.slots.borrowed_held.keys() {
-    let h = self.slots.borrowed_held[session]
-    if h.host == host {
-      active.push(held_item(session, h))
-    }
-  }
-  let req = base_codec::json_obj([
-    ("method", base_codec::json_str("share.slotRenew")),
-    ("active", base_codec::json_arr(active)),
-  ])
-  self.ask(host, None, req, SlotRenewed(host))
+  let list = RenewList::new()
+  for one in named { list.add(one.1, one.0, one.3) }
+  self.ask(host, None, list.request(), SlotRenewed(host))
 }
 
 // Internal reply to the sessions actor. Only explicit lack of slot support allows
@@ -754,12 +763,17 @@ fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got
     Some(x) => { let _ = self.slots.pending_claims.remove(tok); x }
     None => return
   }
+  self.settle_slot_claim(now, p, got)
+  // (after the slot is held here: the renewal a new epoch brings names it, or the host would drop what it just granted)
+  let epoch = jstr(got, "slotEpoch")
+  if epoch != "" { self.note_host_slot_epoch(p.host, epoch) }
+}
+
+fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim, got : base_codec::Json) -> Unit {
   let late = p.replied
   let opened = self.slots.apply_borrowed_snapshot(p.share_id, jget(got, "otherActive"), jget(got, "cap"))
   self.sync_borrowed_view(p.share_id)
   if opened { self.wake_slot_freed() }
-  let epoch = jstr(got, "slotEpoch")
-  if epoch != "" { self.note_host_slot_epoch(p.host, epoch) }
   if (jget(got, "ok") is Bool(false)) && jtrue(got, "capped") {
     if !late {
       let _ = p.reply.send(Ok(base_codec::json_stringify(got)))
