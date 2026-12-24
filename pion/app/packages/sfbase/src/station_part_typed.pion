@@ -88,10 +88,21 @@ pub fn station_part_view_of(part : String, v : Option[codec::Json]) -> Option[co
           ("copies", core_bus::TypedStationPart::Copies(_)) => true
           _ => false
         }
-        if matched { Some(snap) } else { station_part_from_json(part, j) }
+        if matched { Some(snap) } else { station_part_read(part, j) }
       }
-      Option::None => station_part_from_json(part, j)
+      Option::None => station_part_read(part, j)
     }
+  }
+}
+
+/// Part `part` read of the JSON it was said as, once a value (`json_read_once`): the kind says the part, as one empty
+/// list may be two parts' value.
+fn station_part_read(part : String, j : codec::Json) -> Option[core_bus::TypedStationPartView] {
+  match (json_read_once.v)(j, "stationPart " + part, fn() {
+    match station_part_from_json(part, j) { Some(sp) => Some(core_bus::TypedView::StationPart(sp)); Option::None => Option::None }
+  }) {
+    Some(core_bus::TypedView::StationPart(sp)) => Some(sp)
+    _ => Option::None
   }
 }
 

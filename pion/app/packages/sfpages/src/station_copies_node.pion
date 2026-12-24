@@ -362,33 +362,6 @@ fn copies_s3_new_id(entry : codec::Json, existing_ids : Array[String], nonce : S
   "s3_" + existing_ids.length().to_string()
 }
 
-/// A station's `copies` part as it came (None not yet) and as it reads.
-#derive(Eq)
-struct CopiesSaid {
-  address : String
-  raw : Option[codec::Json]
-  copies : Option[core_bus::TypedStationCopies]
-}
-
-/// `raw` read as the copies of the station at `address`: what `was` holds of the very same value, never read again.
-fn copies_said_of(was : Array[CopiesSaid], address : String, raw : Option[codec::Json]) -> CopiesSaid {
-  for c in was {
-    match (c.raw, raw) {
-      (Some(a), Some(b)) if c.address == address && physical_equal(a, b) => return c
-      _ => ()
-    }
-  }
-  CopiesSaid::{ address, raw, copies: sfbase::station_part_copies_of(raw) }
-}
-
-fn copies_said_same(a : Array[CopiesSaid], b : Array[CopiesSaid]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i, x in a {
-    if x.address != b[i].address || (x.raw is Some(_)) != (b[i].raw is Some(_)) || !sfbase::opt_copies_same(x.copies, b[i].copies) { return false }
-  }
-  true
-}
-
 ///|
 /// Top-level 备份 page (`Route::Backup`): status-first per-station rows (`各 Station`, with an explicit `批量设置`
 /// modal for multi-station policy changes) followed by the workspace `R2 / S3 对象存储` cloud backup section.
@@ -404,22 +377,11 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let r = role_of(core, here())
     r == "owner" || r == "admin"
   }
-  // (each online station's copies read once for the rows, the summary and the dialogs)
-  let copies_said = signals::computed(fn(was : Option[Array[CopiesSaid]]) -> Array[CopiesSaid] {
-    let out : Array[CopiesSaid] = []
-    for s in stations_list() {
-      if settings::flag(Some(s), "online") {
-        let address = settings::text(Some(s), "station")
-        out.push(copies_said_of(was.unwrap_or([]), address, settings::station_part(core, here(), address, "copies")))
-      }
-    }
-    out
-  }, same=copies_said_same, loc="src/sfpages/station_copies_node.pion@stillfail")
   let station_copies_state = fn(address : String) -> (Bool, Option[core_bus::TypedStationCopies]) {
-    for c in copies_said.get() { if c.address == address { return (c.raw is Some(_), c.copies) } }
-    // (one offline: the batch dialog alone asks of it)
-    let c = copies_said_of([], address, settings::station_part(core, here(), address, "copies"))
-    (c.raw is Some(_), c.copies)
+    match settings::station_part(core, here(), address, "copies") {
+      Option::None => (false, Option::None)
+      raw => (true, sfbase::station_part_copies_of(raw))
+    }
   }
   let station_copies = fn(address : String) -> Option[core_bus::TypedStationCopies] { station_copies_state(address).1 }
   let online_targets = fn() -> Array[(String, String, String, core_bus::TypedCopyBackup)] {

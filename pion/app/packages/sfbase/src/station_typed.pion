@@ -26,7 +26,11 @@ pub fn station_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStation
       Some(snap) => Some(snap)
       Option::None =>
       match j {
-        codec::Json::Object(_) => Some(station_view_from_json(j))
+        codec::Json::Object(_) =>
+        match (json_read_once.v)(j, "station", fn() { Some(core_bus::TypedView::Station(station_view_from_json(j))) }) {
+          Some(core_bus::TypedView::Station(s)) => Some(s)
+          _ => Option::None
+        }
         _ => Option::None
       }
     }

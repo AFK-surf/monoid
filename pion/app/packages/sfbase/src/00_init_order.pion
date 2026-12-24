@@ -2536,6 +2536,11 @@ let chats_typed_last : signals::Ref[Array[TypedRowMemo]] = signals::ref_new([])
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
 
+/// What a `station` or `stationPart` value said as JSON is read typed by, once a value and what it is read as (the app's
+/// host: `core::json_read_once`); read each time where no host keeps any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let json_read_once : signals::Ref[(codec::Json, String, () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_, _, read) { read() })
+
 /// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
 /// where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads

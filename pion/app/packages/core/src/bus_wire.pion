@@ -659,8 +659,39 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   }
 }
 
-/// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns.
+/// `read` of the JSON value `v` as `kind`, once however often a page asks: what it read is found by the very value (a
+/// change makes another: apply_delta copies) for as long as a subscription holds that (typed_prune_sensitive). One
+/// no subscription holds (a made-up value, one shown as sfbase keeps it) is read each time, and nothing kept of it.
+pub fn json_read_once(v : codec::Json, kind : String, read : () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView] {
+  for e in json_reads {
+    if physical_equal(e.0, v) && e.1 == kind {
+      return Some(e.2)
+    }
+  }
+  let view = read()
+  match view {
+    Some(x) if client.holds_value(v) => json_reads.push((v, kind, x))
+    _ => ()
+  }
+  view
+}
+
+/// What was read of a value nothing holds now let go of, sensitive or not.
+fn json_reads_prune() -> Unit {
+  if json_reads.is_empty() {
+    return
+  }
+  let rest = collections::arr_filter(json_reads, fn(e) { client.holds_value(e.0) })
+  if rest.length() < json_reads.length() {
+    json_reads.clear()
+    json_reads.extend(rest)
+  }
+}
+
+/// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns, and what was
+/// read of a JSON value nothing holds.
 fn typed_prune_sensitive() -> Unit {
+  json_reads_prune()
   if !collections::arr_iter(typed_heads).any(typed_sensitive_loose) {
     return
   }
@@ -695,6 +726,7 @@ fn typed_forget() -> Unit {
     core_bus::release_view(e.1)
   }
   typed_heads.clear()
+  json_reads.clear()
 }
 
 ///|

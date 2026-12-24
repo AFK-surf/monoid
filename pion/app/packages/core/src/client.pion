@@ -1590,6 +1590,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       }
       collections::opt_bind(last, fn(o) {
         o.catch_up()
+        self.sensitive_let_go()
         collections::opt_map(o.value, fn(v) { sanitize_kept_typed(name, (self.kept_sanitizer)(name, v)) })
       })
     }

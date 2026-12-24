@@ -1,6 +1,7 @@
 import "base_codec"
 import "codec"
 import "collections"
+import "core"
 import "core_bus"
 import "settings"
 import "sf"
@@ -235,21 +236,70 @@ test "a joined station's home said empty is a name, one not said is another work
   if of([("home", settings::str("Maple"))]) != "" { panic("its home is here") }
 }
 
-///|
-test "the workspace's backup page reads each station's copies once for its rows and its summary" {
-  let read : Array[(codec::Json, Int)] = []
-  let was = sfbase::chats_typed_lookup.v
-  sfbase::chats_typed_lookup.v = fn(v) {
-    if settings::field(Some(v), "backup") is Some(_) {
+/// `run` over the app's own client of its core, which says JSON as the web's does: each value read typed, by what it was
+/// read as, with how many times it was, and how many times one was asked for.
+fn ssr_reads(read : Array[(codec::Json, String, Int)], run : ((sfbase::Source) -> sfbase::Source) -> Unit) -> Int {
+  let asked = signals::ref_new(0)
+  let was = sfbase::json_read_once.v
+  sfbase::json_read_once.v = fn(v, kind, f) {
+    asked.v += 1
+    core::json_read_once(v, kind, fn() {
       let mut at = -1
-      for i, r in read { if physical_equal(r.0, v) { at = i } }
-      if at < 0 { read.push((v, 1)) } else { read[at] = (v, read[at].1 + 1) }
-    }
-    was(v)
+      for i, r in read { if physical_equal(r.0, v) && r.1 == kind { at = i } }
+      if at < 0 { read.push((v, kind, 1)) } else { read[at] = (v, kind, read[at].2 + 1) }
+      f()
+    })
   }
-  let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=2600.0)
-  t.run_for(ui::move_most_ms)
-  sfbase::chats_typed_lookup.v = was
-  if read.length() < 2 { panic("stations' copies read: " + read.length().to_string()) }
-  for r in read { if r.1 != 1 { panic("one read " + r.1.to_string() + " times: " + r.0.stringify()) } }
+  run(fn(src) { sffixture::round_trip_again(src, 0.0) })
+  sfbase::json_read_once.v = was
+  core::serve_end()
+  core::client.reset()
+  asked.v
+}
+
+/// `s` with a third station, `Birch`, offline and taking no other's copies.
+fn ssr_offline(s : sfbase::Source) -> sfbase::Source {
+  let set = fn(j : codec::Json, pairs : Array[(String, codec::Json)]) -> codec::Json {
+    guard j is codec::Json::Object(m) else { return j }
+    let o = m.copy()
+    for p in pairs { o.set(p.0, p.1) }
+    codec::Json::Object(o)
+  }
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let birch = settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st9"
+    let asked = params.copy()
+    if birch { asked.set("station", settings::str("ws1/st2")) }
+    let t = s.topic(name, asked).get().snapshot()
+    match t.value {
+      Some(codec::Json::Array(rows)) if name == "stations" && rows.length() == 2 => {
+        let more = rows.copy()
+        more.push(set(rows[1], [("station", settings::str("ws1/st9")), ("id", settings::str("st9")), ("name", settings::str("Birch")), ("online", codec::Json::False)]))
+        sfbase::Topic::{ ..t, value: Some(codec::Json::Array(more)) }
+      }
+      Some(v) if birch && settings::text(Some(codec::Json::Object(params)), "part") == "copies" =>
+      sfbase::Topic::{ ..t, value: Some(set(v, [("backup", set(settings::field(Some(v), "backup").unwrap_or(codec::Json::Null), [("acceptOthers", codec::Json::False)]))])) }
+      _ => t
+    }
+  } }
+}
+
+///|
+test "the workspace's backup page reads each station's copies once for its rows, its summary and the dialog, one offline too" {
+  let read : Array[(codec::Json, String, Int)] = []
+  let copies = fn() { collections::arr_filter(read, fn(r) { r.1 == "stationPart copies" }).length() }
+  let asked = ssr_reads(read, fn(over_pages) {
+    let t = setting_tester(.Backup, 1100.0, platform=2, mode="settings-backup", h=2600.0, over=ssr_offline, host=fn(t) { sffixture::fix_ctx.v = Some(t.ctx()) }, over_pages~)
+    t.run_for(ui::move_most_ms)
+    if copies() != 2 { panic("copies read of a page with its dialog shut: " + copies().to_string()) }
+    t.click(.Button, label="批量设置")
+    presented_in(t)
+    t.click(.Button, label="备份方式: 保持各台原样")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("手动选择")
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.stations.copies.peerDeclined")) is Option::None { panic("Birch takes no copies: not said") }
+  })
+  sffixture::fix_ctx.v = Option::None
+  if copies() != 3 || asked < 12 { panic("stations' copies read: " + copies().to_string() + ", asked for " + asked.to_string()) }
+  for r in read { if r.2 != 1 { panic(r.1 + " read " + r.2.to_string() + " times: " + r.0.stringify()) } }
 }
