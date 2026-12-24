@@ -124,11 +124,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
   // alone; else, as the panel opens, only whether there is one.
   let uninstalled = present::uninstalled_runtimes(overview)
-  // (one used up here and another station chosen for it: had there; `choose_spent_here` offers the choice)
+  // (another station chosen for it: had there, whatever is left here by now; `choose_spent_here` offers the choice)
   let asked_key = choose_asked_key(draft, value, check_m)
   let (asked, multi) = choose_asked_accounts(draft, value)
   let went = agg.is_none() && self.choose.elsewhere.contains(key)
-  let left = fn(opt : base_codec::Json) -> Bool { went && choose_is_spent(opt, asked, runtime) && present::elsewhere_key(opt) == asked_key }
+  let left = fn(opt : base_codec::Json) -> Bool { went && present::elsewhere_key(opt) == asked_key }
   let unrunnable_here = fn(opt : base_codec::Json) -> Bool { choose_cannot_run(uninstalled, agg.is_some(), opt) || left(opt) }
   let gone_drafted = (present::cj_in(draft, "model") || other_stations || went) && choose_gone_from(here_options, check_m, asked_key, lang, runtime, unrunnable_here)
   let lists_elsewhere = (other_stations && full) || gone_drafted
@@ -531,8 +531,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let borrow = match option {
     Some(x) => if cj_string(x, "availability") == Some("borrowable") {
       let view = self.choose_borrow_view(station, x)
-      // (what it runs on is part of what is confirmed: another by the press is another way)
-      if goes { present::cj_with(view, "way", base_codec::json_str(cj_string(view, "way").unwrap_or("") + " " + on_name)) } else { view }
+      // (the model and what it runs on are part of what is confirmed: another by the press is another way)
+      present::cj_with(view, "way", base_codec::json_str(cj_string(view, "way").unwrap_or("") + " " + on_name + " " + cj_string(x, "model").unwrap_or("")))
     } else { base_codec::Json::Null }
     None => base_codec::Json::Null
   }
@@ -1438,7 +1438,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("saveText", base_codec::json_str(save_text)))
   let (borrow_said, stay) = if looked.is_some() && !is_hub && agg.is_none() && present::cj_fields(lent).length() == 0 && (goes || present::cj_none(borrow)) && option is Some(x) {
     self.choose_spent_here(station, o, here_options, present::elsewhere_key(x), all_stations, borrow,
-      spent=fn(opt) { choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) })
+      spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) })
   } else { (borrow, base_codec::Json::Null) }
   out.push(("borrow", borrow_said))
   if !present::cj_none(stay) { out.push(("stay", stay)) }

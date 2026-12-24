@@ -455,6 +455,18 @@ test "choose move: a model is told apart by its runtime: an agent's here, one us
   let its = ch_pick(core, 44, ch_st("st1"), "new")
   ch_must(ch_text(its, ["draft", "model"]) == "gemini-4-neon" && ch_text(its, ["borrow", "station", "name"]) == "Elm", "goes with it: " + base_codec::json_stringify(ch_at(its, ["draft"])))
   says("st2", "", acct("g1", "agy", m, 0))
+  // (one station after another: the first has it on the runtime with some left here, and the next is still gone to)
+  says("st1", "", acct("g0", "agy", m, 100) + "," + acct("c0", "claude", m, 0))
+  says("st2", "", acct("c1", "claude", m, 0))
+  says("st3", "", acct("g3", "agy", m, 0))
+  let _ = open(50, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
+  for at in [("st2", "Elm", "claude"), ("st3", "Oak", "agy"), ("st2", "Elm", "claude")] {
+    let _ = ch_ok(core, 54, "pick.set", cm_of("new", ",\"elsewhere\":\"" + ch_st(at.0) + "\""))
+    let x = ch_pick(core, 55, ch_st("st1"), "new")
+    ch_must(ch_text(x, ["borrow", "station", "name"]) == at.1 && ch_text(x, ["draft", "runtime"]) == at.2 && names(x, "borrow").starts_with(ch_st("st1") + " "), "goes to " + at.1 + ": " + base_codec::json_stringify(ch_at(x, ["borrow"])))
+  }
+  says("st3", "", acct("g3", "agy", "glm-5", 0))
+  says("st2", "", acct("g1", "agy", m, 0))
   // (its runtime not installed here: this station is no choice)
   says("st1", "\"updates\":[{\"id\":\"agy\",\"installed\":false}],", acct("g0", "agy", m, 100))
   let r = open(20, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
