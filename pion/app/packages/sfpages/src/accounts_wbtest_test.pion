@@ -557,7 +557,7 @@ test "sharing an account with three stations defaults to whitelist, supports par
     if t.get(.Button, label="已了解，分享账号").disabled { panic("assertion failed at accounts_wbtest.mbt:443: " + at) }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:444: \{at}: " + t.audit().join("; ")) }
     t.click(.Radio, label="指定 station")
-    t.frame()
+    t.run_for(ui::move_most_ms)
     if !(t.get(.Radio, label="全部 station").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:447: " + at) }
     if !(t.get(.Radio, label="指定 station").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:448: " + at) }
     if !(t.get(.Switch, label="Maple").check == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:449: \{at}: a new custom list starts with the account’s own station") }
@@ -607,7 +607,7 @@ test "sharing an account with only its own station defaults to whitelist and req
     if !(t.get(.Radio, label="跟随工作区白名单").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:490: " + at) }
     if t.get(.Button, label="已了解，分享账号").disabled { panic("assertion failed at accounts_wbtest.mbt:491: " + at) }
     t.click(.Radio, label="指定 station")
-    t.frame()
+    t.run_for(ui::move_most_ms)
     if !(t.get(.Radio, label="跟随工作区白名单").selected == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:494: " + at) }
     if !(t.get(.Radio, label="指定 station").selected == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:495: " + at) }
     if !(t.get(.Button, label="已了解，分享账号").disabled) { panic("assertion failed at accounts_wbtest.mbt:496: " + at) }
