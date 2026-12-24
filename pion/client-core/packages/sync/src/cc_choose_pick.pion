@@ -313,6 +313,7 @@ fn ClientCore::choose_borrow_view(self : ClientCore, station : String, option : 
     Some(n) => n
     None => match present::cj_get(option, "model") { Some(base_codec::Json::Str(s)) => s; Some(x) => base_codec::json_stringify(x); None => "undefined" }
   }
+  if present::elsewhere_route(option) != "" { return self.choose_route_view(option, name) }
   let station_name = match cj_string(b, "stationName") { Some(x) => x; None => "" }
   let account = present::with_account_plan(match cj_string(b, "profileName") { Some(x) => x; None => "" }, b)
   let vars = [("station", station_name), ("account", account), ("model", name)]

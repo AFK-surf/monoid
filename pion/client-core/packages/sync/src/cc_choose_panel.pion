@@ -50,7 +50,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       self.choose.saved_next.remove(key)
     }
   }
-  let other_stations = self.choose.other_stations.get(key).is_some()
+  // (`Some(false)`: its panel is open and lists this station's alone)
+  let looked = self.choose.other_stations.get(key)
+  let other_stations = looked == Some(true)
   // (a model borrowed from it on its way here: picked in it still, `#lent`)
   let lent = match self.choose_lent_for(station, of_name) {
     Some(p) => p
@@ -96,7 +98,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none()))
   let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
-  let options : Array[base_codec::Json] = if need_borrowable {
+  let mut options : Array[base_codec::Json] = if need_borrowable {
     self.preload_borrow_overviews(station, stations)
     let borrowed = self.choose_borrowable(scope_ws, station, own, stations, fixed_rt, borrow_ov)
     any_borrowable = borrowed.length() > 0
@@ -118,6 +120,15 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       self.choose_borrow_overview_lazy(station, stations, st, preloaded)
     })
     here_options
+  }
+  // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
+  // alone; else, as the panel opens, only whether there is one.
+  let gone_drafted = present::cj_in(draft, "model") && check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()
+  let lists_elsewhere = (other_stations && full) || gone_drafted
+  if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
+    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere)
+    options = all
+    any_borrowable = any_borrowable || any
   }
   let option_by_model : Map[String, base_codec::Json] = Map::new()
   for i in 0..<options.length() {

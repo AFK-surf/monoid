@@ -2752,3 +2752,85 @@ test "small, many models: a configuration starred while its model was not keeps 
   t.click(.Button, label="取消收藏 " + combo)
   t.run_for(ui::move_most_ms)
 }
+
+///|
+/// The calls of `calls` named `name`.
+fn model_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
+}
+
+test "a new chat takes another station's model at its press, told where it runs, nothing asked first" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    let (t, src, calls) = cl_at("newchat-station-models", win.1, win.2)
+    sffixture::new_fix.route = "start"
+    t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="GPT-6")
+    t.run_for(ui::move_most_ms)
+    cl_must(t.find("此模型在 Maple 上，新对话会改在那里运行。").is_some(), "\{win.0}: said where it would run")
+    cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: nothing done as it is picked")
+    t.click(.Button, label="使用")
+    t.run_for(ui::move_most_ms)
+    let asked = model_calls(calls, "pick.borrow")
+    cl_must(asked.length() == 1 && settings::text(Some(asked[0]), "of") == "new", "\{win.0}: asked once")
+    cl_must(t.query(.Radio, label=sf::t("web-main.model.everywhere")) is None, "\{win.0}: the panel closed")
+    cl_must(t.find("新对话将在 Maple 上运行").is_some(), "\{win.0}: told where it runs")
+    cl_must(model_calls(calls, "pick.save").is_empty(), "\{win.0}: nothing saved here")
+  }
+}
+
+test "a new chat's model of another station refused leaves the panel open to try again" {
+  let base = sfapp::fixture_app("newchat-station-models")
+  let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.borrow" { waits.push(done) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  sffixture::new_fix.route = "start"
+  t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="GPT-6")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="使用")
+  t.run_for(ui::move_most_ms)
+  cl_must(waits.length() == 1 && sfbase::doing("pick.save/ws1/st1/new"), "under way")
+  (waits[0])(Err(codec::Json::String("offline")))
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="使用").is_some(), "still open")
+  t.click(.Button, label="使用")
+  t.run_for(ui::move_most_ms)
+  cl_must(waits.length() == 2, "tried again")
+}
+
+test "a chat is asked before it moves to the station of the model picked, and told once it went" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    for instant in [false, true] {
+      let (t, src, calls) = cl_at("chat-model-pop", win.1, win.2)
+      cl_set(t, src, ["modelInstant"], instant)
+      sffixture::new_fix.route = "move"
+      if t.query(.Button, label="GPT-6") is None {
+        // (the agent's bar beside the chat; a phone's opens its agent's card first)
+        if win.0 == "phone" {
+          t.click(.Button, has="Opus 5.5")
+          t.run_for(ui::move_most_ms)
+        }
+        t.click(.Button, has="Opus 5.5 · High")
+        t.run_for(ui::move_most_ms)
+      }
+      t.click(.Button, label="GPT-6")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find("此模型在 Maple 上，使用前需将对话迁移过去。").is_some(), "\{win.0}: said it moves")
+      t.click(.Button, label="迁移并使用")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find("迁移到 Maple").is_some() && t.find("工作区文件会留在当前 station").is_some(), "\{win.0}: asked")
+      cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: not moved before it is confirmed")
+      t.click(.Button, label="迁移并使用")
+      t.run_for(ui::move_most_ms)
+      cl_must(model_calls(calls, "pick.borrow").length() == 1, "\{win.0}: moved once")
+      cl_must(t.find("已迁移到 Maple").is_some(), "\{win.0}: told")
+      cl_must(t.find(sf::t("web-main.model.borrowed")) is None, "\{win.0}: nothing said of an account shared")
+      cl_must(model_calls(calls, "pick.save").is_empty(), "\{win.0}: nothing saved here")
+    }
+  }
+}

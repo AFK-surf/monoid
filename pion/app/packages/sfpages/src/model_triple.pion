@@ -19,7 +19,8 @@ import "view"
 // filter over them when there are many); between them and it the runtime, the
 // effort and the speed, every name whole; at its foot who runs it (the accounts in a panel of their own, from it).
 // A click drafts the model and settings. Confirm or a desktop double-click saves the draft.
-// A model from another station must first be borrowed.
+// A model from another station must first be borrowed, or gone to: a chat moved there (asked first), a new chat begun
+// there (`borrow.route`: "move", "start"; none, an account shared).
 //
 // Laid out by use, not by our controls (the user, 2026-10-30: 「不要被我们现在的控件束缚住了」): what is used more
 // stands nearer the button (2026-11-01: 「那它就不应该跑到离按钮很远的最顶上去啊」).
@@ -429,11 +430,36 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
     } else if saved != "" && settings::flag(Some(result), "saved") {
       sfbase::toast_later(saved)
     }
-    contents.committed = true
-    if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
-    close()
-    (contents.on_commit)()
+    pick_committed(station, of, contents, close)
   })
+}
+
+/// The panel closed as what was picked in it is kept.
+fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
+  contents.committed = true
+  if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
+  close()
+  (contents.on_commit)()
+}
+
+/// The model of another station picked for a new chat: the chat begins there, nothing shared nor moved, so nothing is
+/// asked first; the core says where it runs now.
+fn start_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
+  let key = pick_save_key(station, of)
+  if contents.committed || sfbase::doing(key) { return }
+  sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+    pick_gone_said(Some(result))
+    pick_committed(station, of, contents, close)
+  })
+}
+
+/// What `pick.borrow` answered of a model gone to (`said`: where the chat runs now), told; false where it was borrowed.
+fn pick_gone_said(result : Option[codec::Json]) -> Bool {
+  let said = settings::text(result, "said")
+  guard said != "" else { return false }
+  sfbase::toast_later(said)
+  ui::haptic(.Confirm)
+  true
 }
 
 fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
@@ -2462,7 +2488,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }
       }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    // the model picked is another station's: said over the foot, which borrows it rather than confirming
+    // the model picked is another station's: said over the foot, which borrows it or goes there rather than
+    // confirming
     all_of.show(has_borrow, fn(n) {
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::words_node(n, fn() {
@@ -3167,7 +3194,7 @@ fn triple_run_line() -> ui::Style {
 /// Its foot (the presenter's, where every panel's foot stands) in node `f`: what goes with the model, each a capsule
 /// (who runs it: the accounts in a panel of their own, from it, on 中屏/大屏 flush with the model's panel; what on where
 /// its model runs on more than one; which sidekick on Devin Fusion; how fast; how much context: on a second line where
-/// one is short), and where the model picked is another station's, borrowing it (asked first). Confirm saves the draft.
+/// one is short), and where the model picked is another station's, borrowing it or moving there (asked first). Confirm saves the draft.
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
@@ -3202,7 +3229,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       triple_run_chips(row, src, station, of, contents, close, saved, at, part="foot")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore }
-    // where the model picked is another station's, borrowing it, asked first
+    // where the model picked is another station's, borrowing it or moving there, asked first (a new chat begun there is not)
     let action = signals::computed(fn(_) {
       let pick = v()
       let borrow = settings::field(pick, "borrow")
@@ -3220,6 +3247,10 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         if !is_borrow() { confirm_pick(src, station, of, contents, saved, close); return }
         if pick_move_refused(src, station, of, contents.chat) { return }
         let borrow = settings::field(signals::untracked(v), "borrow")
+        if settings::text(borrow, "route") == "start" {
+          start_there(src, station, of, contents, borrow, close)
+          return
+        }
         triple.open = ""
         // (the panel shut first: shutting it shuts what is over it, the ask put up after it is not; asked of the
         // control's build, said before it shuts, so what the panel held of the pick is held on for it)
@@ -3240,7 +3271,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
             }
           })
         }
-      }, tone=.Primary, across=sheet, busy=fn() { !is_borrow() && sfbase::doing(dkey) }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
       button.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet { button.min_height(.Is(Some(44.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
       button |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail") }
@@ -4134,7 +4165,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
 }
 
 ///|
-/// Borrowing a model of another station's asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
+/// Borrowing a model of another station's, or moving the chat to it, asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
 /// pressed (open_triple_panel's `asks`), what it holds nodes: its title, its lines, 取消 and its action at its foot (a
 /// ring before them while it borrows), closed once it has borrowed it.
 fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit, chat? : sfbase::ChatRef) -> Unit {
@@ -4174,7 +4205,11 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
       r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::button_node(r, fn() { action }, fn() {
         if pick_move_refused(src, station, of, chat) { return }
-        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_params(station, of)), done=sf::t("web-main.model.borrowed"), ok=fn(_) {
+        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+          if !pick_gone_said(Some(result)) {
+            sfbase::toast_later(sf::t("web-main.model.borrowed"))
+            ui::haptic(.Confirm)
+          }
           borrowed.v = true
           shut()
           finish()

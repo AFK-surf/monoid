@@ -82,6 +82,8 @@ pub struct NativeChatHandoffJob {
   /// The accounts it was refused by already (`refused_carry`; "": none), for its target to pass over.
   pub refused : String
   pub resume_unanswered : Bool
+  /// A person moves it for a model its target has: said to the target as a model change, which it runs or refuses.
+  pub exact_model : Bool
 }
 
 pub struct NativeChatHandoffOutcome {
@@ -347,6 +349,7 @@ fn try_submit_native_chat_handoff(
     station_scope_json: base_codec::json_stringify(session_stations_wire(wire_scope)),
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, resume_unanswered,
+    exact_model: reason == "manual" && change.is_some(),
     refused,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
@@ -819,7 +822,7 @@ fn execute_native_chat_handoff_with(
       ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
       ("session", sess_j),
       ("thread", thread_j),
-      ("reason", base_codec::json_str(job.reason)),
+      ("reason", base_codec::json_str(if job.exact_model { "model_change" } else { job.reason })),
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
       ("stationScope", session_stations_wire(kept_to)),
     ])

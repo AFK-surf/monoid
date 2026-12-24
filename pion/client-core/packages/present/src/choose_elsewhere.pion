@@ -1,0 +1,99 @@
+// The models only another station of the workspace runs, for a chat that can go there: an existing chat handed over
+// with the model picked (`move`), a new one begun there (`start`). Listed as the models to borrow are (`borrowable` in
+// `choose_models.pion`), their `borrow` naming the route instead of an account to share, so whoever reads
+// `availability` takes neither for one that runs here.
+
+import "base_codec"
+import "i18n"
+
+fn elsewhere_key(o : base_codec::Json) -> String {
+  model_key(match cj_string(o, "model") { Some(m) => m; None => "" })
+}
+
+/// The models of `stations` that `have` has none of, one option a model: of the first station with it, or the first
+/// whose account is not used up. `profiles_of`: a station's profiles serving this workspace, as `borrowable` reads
+/// them; `runs`: whether a runtime can start a chat there (asked only of a station with a model to offer); `first`:
+/// only whether there is any, the first found alone given back.
+pub fn elsewhere_options(
+  stations : Array[ChooseStation],
+  have : Array[base_codec::Json],
+  route : String,
+  lang : String,
+  profiles_of : (String) -> Array[base_codec::Json],
+  runs : (String, String) -> Bool,
+  lent : (String, base_codec::Json, Array[String]) -> Array[base_codec::Json],
+  busy : Bool = false,
+  first : Bool = false,
+) -> Array[base_codec::Json] {
+  let taken : Map[String, Bool] = Map::new()
+  for o in have { taken.set(elsewhere_key(o), true) }
+  let at : Map[String, Int] = Map::new()
+  let out : Array[base_codec::Json] = []
+  for s in stations {
+    for p in profiles_of(s.station) {
+      if !profile_available(p) { continue }
+      let rts = ch_strings(cj_arr(p, "runtimes"))
+      // (an ACP account's models are named by the account, which no other station has)
+      if rts.length() == 0 || ch_has(rts, "acp") { continue }
+      let fresh : Array[String] = []
+      for m in ch_strings(cj_arr(p, "models")) {
+        let k = model_key(m)
+        if taken.contains(k) { continue }
+        match at.get(k) {
+          Some(i) => if cj_none(cj_at(out[i], "spent")) { continue }
+          None => ()
+        }
+        fresh.push(m)
+      }
+      if fresh.length() == 0 { continue }
+      let up : Array[String] = []
+      for r in rts { if runs(s.station, r) { up.push(r) } }
+      if up.length() == 0 { continue }
+      for o in lent(s.station, if up.length() == rts.length() { p } else { cj_with(p, "runtimes", ch_str_arr(up)) }, fresh) {
+        let k = elsewhere_key(o)
+        let held = at.get(k)
+        if taken.contains(k) || (held.is_some() && !cj_none(cj_at(o, "spent"))) { continue }
+        let fields = cj_fields(o)
+        fields.push(("availability", base_codec::json_str("borrowable")))
+        fields.push(("from", base_codec::json_str(s.name)))
+        fields.push(("fromStation", station_mark_of(Some(s), s.name)))
+        fields.push(("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))))
+        fields.push(("borrow", base_codec::json_obj([
+          ("route", base_codec::json_str(route)),
+          ("station", base_codec::json_str(s.station)),
+          ("stationName", base_codec::json_str(s.name)),
+          ("busy", base_codec::json_bool(busy)),
+        ])))
+        let made = base_codec::json_obj(fields)
+        if first { return [made] }
+        match held {
+          Some(i) => out[i] = made
+          None => {
+            at.set(k, out.length())
+            out.push(made)
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// `borrowed` and `moved` as one list in the order models are listed, one in both by its route (`moved`).
+pub fn merge_elsewhere(borrowed : Array[base_codec::Json], moved : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
+  let by_route : Map[String, Bool] = Map::new()
+  for o in moved { by_route.set(elsewhere_key(o), true) }
+  let all : Array[base_codec::Json] = []
+  for o in borrowed { if !by_route.contains(elsewhere_key(o)) { all.push(o) } }
+  for o in moved { all.push(o) }
+  let order : Array[OrderKey] = []
+  for o in all { order.push(order_key_of(elsewhere_key(o), lang)) }
+  let out : Array[base_codec::Json] = []
+  for i in sort_order_key_indices(order) { out.push(all[i]) }
+  out
+}
+
+/// The route an option's model is had by (`move`, `start`), "" for one that runs here or is borrowed.
+pub fn elsewhere_route(option : base_codec::Json) -> String {
+  match cj_string(cj_at(option, "borrow"), "route") { Some(r) => r; None => "" }
+}

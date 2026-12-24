@@ -167,6 +167,12 @@ pub fn station_switches_chats(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "scheduling")
 }
 
+/// Whether it can hand one over with the model to run there (`settings` of `POST /sessions/:key/handoff`); one that does
+/// not say so would hand the chat over and drop the model.
+pub fn station_moves_with_model(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "chatModelHandoff")
+}
+
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).
 pub fn station_feature_ids(registry : Array[FeatureSpec] = features()) -> Array[String] {
   let out : Array[String] = []

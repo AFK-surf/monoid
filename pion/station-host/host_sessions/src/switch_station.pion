@@ -100,7 +100,9 @@ fn switch_session_in_viewer_ws(row : Map[String, base_codec::Json], viewer : hos
 }
 
 /// `POST /sessions/:key/handoff` — any workspace member switches a native chat to another station
-/// (optionally unlocking automatic cross-station handoff and resuming unanswered messages).
+/// (optionally unlocking automatic cross-station handoff and resuming unanswered messages). With `settings` (a model
+/// this station does not run, as `/configure` takes them) it runs so there: the target takes the chat on that very
+/// model or refuses it, picking the account itself, so none is named.
 fn handle_member_handoff(
   w : World,
   db : sql_db::Db,
@@ -118,6 +120,16 @@ fn handle_member_handoff(
   let here = field(read_cloud_doc(w, owner.data), "station")
   if to != "" && here != "" && to == here {
     return said(400, "target station must be different from current station")
+  }
+  let change = match parse_peer_change(prop(body, "settings")) {
+    Ok(c) => c
+    Err(e) => return said(400, e.message)
+  }
+  if let Some(c) = change {
+    if to == "" { return said(400, "a station to run the model on is required") }
+    if field(c, "runtime") == "acp" || field(c, "profile") != "" || values(prop(c, "profiles")).length() > 0 {
+      return said(400, "the target station picks the account")
+    }
   }
   let row = match db.first("SELECT key, ws, archived_at, connect, running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -147,6 +159,7 @@ fn handle_member_handoff(
     "",
     TurnFailKind::Other,
     Some(HandoffReply::MemberHandoff(ask)),
+    change~,
     unlock_auto=unlock_auto,
     resume_unanswered=resume_unanswered,
     allow_pinned_manual=true,

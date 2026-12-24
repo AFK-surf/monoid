@@ -53,6 +53,8 @@ pub struct NewFix {
   pub liked : Array[String]
   pub mut providers : Bool
   pub mut borrow : Bool
+  // how the model of another station is had (`borrow.route`): "" shared, "move", "start"
+  pub mut route : String
   pub mut station_models : Bool
   pub mut other_stations : Bool
   pub mut station_empty : Bool
@@ -606,6 +608,18 @@ fn fix_shown_models() -> Array[codec::Json] {
 }
 
 ///|
+/// The model of another station had by going there, as the core asks it (`core-logic.choose.move`, `.start`).
+fn fix_route_ask(route : String) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let (note, action, lines) = if route == "move" {
+    ("此模型在 Maple 上，使用前需将对话迁移过去。", "迁移并使用", [s("此对话会迁移到 Maple，并改用 GPT-6 继续。"), s("工作区文件会留在当前 station，agent 会收到它们的位置。两台 station 的工具、网络和文件可能不同。")])
+  } else {
+    ("此模型在 Maple 上，新对话会改在那里运行。", "使用", [])
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("title", s("迁移到 Maple")), ("lines", codec::Json::Array(lines)), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+}
+
+///|
 /// A runtime by its short name, as the core says it after a model's name in a model control's panel (format.ts
 /// runtimeShort): CC, DSH.
 fn fix_runtime_short(runtime : String) -> String {
@@ -747,7 +761,9 @@ pub fn fix_pick() -> codec::Json {
       }
       codec::Json::Array(collections::arr_map(makers, fn(m) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(m.0)), ("title", codec::Json::String(m.1)), ("count", codec::Json::Number(m.2.to_double(), Option::None))])) }))
   }), ("runtimeFixed", codec::Json::False), (// (the model drafted another station's: borrowed first, asked, from the panel's foot)
-    "borrow", if n.borrow {
+    "borrow", if n.route != "" && n.d_model == "gpt-6" && n.model != "gpt-6" {
+      fix_route_ask(n.route)
+    } else if n.borrow {
       codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("将账号分享至此 station")), ("lines", codec::Json::Array([codec::Json::String("此 station 当前没有可用于 Fable 5.1 的账号。确认后，会将 Maple 的 Profile「Claude Max」分享至此 station，供此 station 上的对话使用。"), codec::Json::String("这是订阅账号：此 station 每次启动 agent 都需要连接 Maple 获取登录，Maple 离线时无法使用。"), codec::Json::String("不同 station 的环境可能不同（已安装的运行时和工具、网络、文件），分享前请确认此 station 能正常使用这个账号。")])), ("action", codec::Json::String("去分享")), ("confirmAction", codec::Json::String("确认分享")), ("allowed", codec::Json::True), ("note", codec::Json::String("此 Profile 位于 Maple，尚未分享给此 station。"))]))
     } else {
       codec::Json::Null
@@ -1404,7 +1420,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
       }
       if name == "pick.set" && settings::flag(p, "canSave") {
-        let can_save = !n.borrow && fix_pick_unsaved(p)
+        let can_save = settings::field(Some(fix_pick()), "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p)
         f.changed()
         return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }
@@ -1436,6 +1452,14 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }
+    // (a model of another station gone to: the chat runs it there now)
+    "pick.borrow" if n.route != "" => {
+      let said = if n.route == "move" { "已迁移到 Maple" } else { "新对话将在 Maple 上运行" }
+      n.model = n.d_model
+      n.runtime = n.d_runtime
+      f.changed()
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("borrowed", codec::Json::False), ("route", codec::Json::String(n.route)), ("said", codec::Json::String(said))]))))
     }
     "pick.like" => {
       if settings::flag(p, "combo") {

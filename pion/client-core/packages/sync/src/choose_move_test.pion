@@ -1,0 +1,135 @@
+// A model only another station runs, had by going there (`cc_choose_move.pion`): listed and said by its route, a chat
+// handed over with the model, a new chat begun there; borrowing stays as it was.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "store"
+
+/// Elm shares nothing and runs Gemini; Oak has only a copy lent to it.
+fn cm_core(rt : effect::Runtime, st1 : ChStation, features : String = "\"scheduling\",\"chatModelHandoff\"") -> ClientCore {
+  let core = ch_core(rt, st1)
+  let ov1 = ch_ov1()
+  ch_overview(core, "st1", "{\"features\":[" + features + "]," + ov1.slice(1, ov1.length()))
+  ch_overview(core, "st2", "{\"features\":[\"scheduling\"],\"sharing\":false,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\",\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  ch_overview(core, "st3", "{\"features\":[\"scheduling\"],\"sharing\":true,\"profiles\":[{\"id\":\"k1\",\"name\":\"Kimi\",\"runtimes\":[\"claude\"],\"models\":[\"kimi-k3\"],\"share\":{\"id\":\"sh9\",\"role\":\"user\",\"host\":\"st9\"},\"check\":{\"state\":\"ok\"}}]}")
+  core
+}
+
+fn cm_session(core : ClientCore, more : String) -> Unit {
+  let st = ch_st("st1")
+  let s = "{\"key\":\"s-1\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\"" + more + "}"
+  sc_put_chat(core, st, "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[" + s + "]}")
+  let _ = store::session_detail_put(core.db, st, "s-1", pk_json("{\"session\":" + s + "}"))
+}
+
+fn cm_of(of : String, more : String) -> String {
+  "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of + "\"" + more + "}"
+}
+
+fn cm_models(p : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for o in present::cj_arr(p, "options") {
+    if ch_s(o, "availability") == "borrowable" { out.push(ch_s(o, "model") + "@" + ch_text(o, ["fromStation", "name"])) }
+  }
+  present::mn_join(out, " ")
+}
+
+test "choose move: the panel opened offers the filter, and lists what other stations run whether they share it or not" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  cm_session(core, "")
+  let mut id = 1
+  for of in ["new", "session:s-1"] {
+    ch_must(ch_s(ch_pick(core, id, ch_st("st1"), of), "otherStations") == "absent", "closed: no other station read")
+    let _ = ch_ok(core, id + 1, "pick.set", cm_of(of, ",\"open\":true"))
+    let opened = ch_pick(core, id + 2, ch_st("st1"), of)
+    ch_must(ch_s(opened, "otherStations") == "false" && cm_models(opened) == "", of + " opened: " + cm_models(opened))
+    let _ = ch_ok(core, id + 3, "pick.set", cm_of(of, ",\"otherStations\":true"))
+    let p = ch_pick(core, id + 4, ch_st("st1"), of)
+    ch_must(cm_models(p).contains("gemini-4-neon@Elm") && cm_models(p).contains("kimi-k3@Oak") && !cm_models(p).contains("opus"), of + " listed: " + cm_models(p))
+    ch_must(ch_s(p, "borrow") == "absent" || ch_s(p, "borrow") == "null", "nothing picked")
+    id += 10
+  }
+  // (what borrows alone keeps to it)
+  let _ = ch_ok(core, 40, "pick.set", cm_of("connect-new:preset", ",\"otherStations\":true"))
+  ch_must(cm_models(ch_pick(core, 41, ch_st("st1"), "connect-new:preset")) == "", "a preset goes nowhere")
+}
+
+test "choose move: a chat is handed over with the model picked, its panel let go of once it went" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = cm_core(rt, st1)
+  cm_session(core, "")
+  let of = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true"))
+  ch_must(ch_s(ch_ok(core, 2, "pick.set", cm_of(of, ",\"canSave\":true,\"model\":\"gemini-4-neon\"")), "canSave") == "false", "not saved here")
+  let p = ch_pick(core, 3, ch_st("st1"), of)
+  let vars = [("station", "Elm"), ("model", "Gemini 4 Neon")]
+  ch_must(ch_text(p, ["borrow", "route"]) == "move" && ch_text(p, ["borrow", "allowed"]) == "true", "moves: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
+  ch_must(ch_text(p, ["borrow", "lines"]).contains(i18n::tr("zh", "core-logic.choose.move.body", args=vars)) && ch_text(p, ["borrow", "lines"]).contains(i18n::tr("zh", "core-logic.choose.move.files")), "says where it goes and what stays")
+  let (_, first) = ch_refused(core, 4, "pick.save", cm_of(of, ""))
+  ch_must(first == i18n::tr("zh", "core-logic.choose.move.note", args=vars), "save says why: " + first)
+  let _ = ch_call(core, 5, "pick.borrow", cm_of(of, ""))
+  let _ = rt.run_ready()
+  let body = st1.body_of("POST", "/sessions/s-1/handoff")
+  ch_must(body.contains("\"to\":\"st2\"") && body.contains("\"model\":\"gemini-4-neon\"") && body.contains("\"runtime\":\"agy\"") && !body.contains("profile") && !body.contains("unlockAuto"), "asked: " + body)
+  // refused: the pick stands to be tried again
+  st1.answer("POST", "/sessions/s-1/handoff", 409, "{\"error\":\"no account\"}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 5), "error") != "absent" && ch_text(ch_pick(core, 6, ch_st("st1"), of), ["draft", "model"]) == "gemini-4-neon", "kept")
+  let _ = ch_call(core, 7, "pick.borrow", cm_of(of, ""))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/sessions/s-1/handoff", 200, "{\"ok\":true,\"activating\":true,\"to\":\"st2\"}")
+  let _ = rt.run_ready()
+  let said = ch_later(core, 7)
+  ch_must(ch_text(said, ["ok", "said"]) == i18n::tr("zh", "core-logic.choose.move.moving", args=[("station", "Elm")]) && ch_text(said, ["ok", "borrowed"]) == "false", "said: " + base_codec::json_stringify(said))
+  ch_must(core.choose.drafts.get(choose_pick_key(ch_st("st1"), of)).is_none() && core.choose.lent_keys.length() == 0, "let go of")
+}
+
+test "choose move: a chat at work waits for its turn; one that cannot go, or whose station would drop the model, lists none" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  cm_session(core, ",\"running\":true,\"status\":\"running\"")
+  let of = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true,\"model\":\"gemini-4-neon\""))
+  let p = ch_pick(core, 2, ch_st("st1"), of)
+  ch_must(ch_text(p, ["borrow", "allowed"]) == "false" && ch_text(p, ["borrow", "why"]) == i18n::tr("zh", "core-logic.choose.move.busy"), "waits: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
+  let (_, why) = ch_refused(core, 3, "pick.borrow", cm_of(of, ""))
+  ch_must(why == i18n::tr("zh", "core-logic.choose.move.busy"), "refused: " + why)
+  let list = fn(core : ClientCore, id : Int) -> String {
+    let _ = ch_ok(core, id, "pick.set", cm_of(of, ",\"open\":true"))
+    let _ = ch_ok(core, id + 1, "pick.set", cm_of(of, ",\"otherStations\":true"))
+    cm_models(ch_pick(core, id + 2, ch_st("st1"), of))
+  }
+  cm_session(core, ",\"archivedAt\":5")
+  ch_must(list(core, 10) == "", "put away")
+  let old = cm_core(effect::Runtime::new(), ChStation::new(), features="\"scheduling\"")
+  cm_session(old, "")
+  ch_must(list(old, 20) == "", "a station from before")
+}
+
+test "choose move: a new chat begins on the station that has the model, told where" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  let _ = ch_ok(core, 1, "pick.set", cm_of("new", ",\"open\":true"))
+  let _ = ch_ok(core, 2, "pick.set", cm_of("new", ",\"model\":\"kimi-k3\""))
+  ch_must(ch_text(ch_pick(core, 3, ch_st("st1"), "new"), ["borrow", "route"]) == "start", "starts there")
+  let said = ch_ok(core, 4, "pick.borrow", cm_of("new", ""))
+  ch_must(ch_s(said, "said") == i18n::tr("zh", "core-logic.choose.start.said", args=[("station", "Oak")]), "said: " + base_codec::json_stringify(said))
+  let v = ch_new_chat(core, 5)
+  ch_must(core.choose_kept_station(CH_WS) == "st3" && ch_text(v, ["model", "model"]) == "kimi-k3", "on Oak: " + base_codec::json_stringify(ch_at(v, ["model"])))
+}
+
+test "choose move: who may borrow borrows; who may not goes to the station that has it" {
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st2", "{\"features\":[\"scheduling\"],\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let route = fn(id : Int) -> String {
+    let _ = ch_ok(core, id, "pick.set", cm_of("new", ",\"open\":true"))
+    let _ = ch_ok(core, id + 1, "pick.set", cm_of("new", ",\"otherStations\":true,\"model\":\"gemini-4-neon\""))
+    let p = ch_pick(core, id + 2, ch_st("st1"), "new")
+    ch_must(cm_models(p).contains("gemini-4-neon@Elm"), "listed once: " + cm_models(p))
+    ch_text(p, ["borrow", "route"])
+  }
+  ch_must(route(1) == "absent", "an owner borrows")
+  core.viewer_role = "member"
+  ch_must(route(10) == "start", "a member goes there")
+}

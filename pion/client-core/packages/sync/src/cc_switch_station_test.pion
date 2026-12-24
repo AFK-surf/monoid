@@ -104,9 +104,14 @@ test "switch_station: ops request routes and doing policy" {
     ("to", base_codec::json_str("st2")),
     ("unlockAuto", base_codec::json_bool(true)),
     ("resumeUnanswered", base_codec::json_bool(true)),
+    ("settings", base_codec::json_obj([("model", base_codec::json_str("claude-opus-5-5"))])),
   ]))
   match req1 {
-    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+    OpResult::Ok(r) => {
+      sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+      let settings = match r.body { Some(b) => present::cj_at(b, "settings"); None => base_codec::Json::Null }
+      sws_must(cj_string(settings, "model") == Some("claude-opus-5-5"), "session.handoff says the model to run there")
+    }
     _ => sws_must(false, "session.handoff should succeed")
   }
   let req2 = ops_request("session.unlockAuto", base_codec::json_obj([

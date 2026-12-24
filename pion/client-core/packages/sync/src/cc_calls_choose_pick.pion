@@ -65,7 +65,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
     self.choose.drop_after_save.remove(key)
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
-    self.choose.other_stations.remove(key)
+    if clear { self.choose.other_stations.remove(key) } else { self.choose.other_stations.set(key, false) }
     self.choose.show_unrunnable.remove(key)
   } else if present::cj_false(params, "open") {
     if self.choose.saving.get(key).unwrap_or(0) == 0 {
@@ -112,7 +112,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   match present::cj_bool(params, "otherStations") {
     Some(true) => self.choose.other_stations.set(key, true)
-    Some(false) => self.choose.other_stations.remove(key)
+    Some(false) => self.choose.other_stations.set(key, false)
     None => ()
   }
   match present::cj_bool(params, "showUnrunnable") {
@@ -332,7 +332,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     self.choose_unsaved(station, of_name)
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
   }
-  // Not run here till its account is borrowed (`pick.borrow`).
+  // Not run here till its account is borrowed or the chat goes to its station (`pick.borrow`).
+  if present::elsewhere_route(present::cj_at(v, "borrowOption")) != "" {
+    return Err(invalid_params(cj_string(present::cj_at(v, "borrow"), "note").unwrap_or("")))
+  }
   if !present::cj_none(present::cj_at(v, "borrow")) {
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.first")))
   }
@@ -1140,6 +1143,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     }
     "pick.borrow" => {
       let of_name = field("of")
+      match self.choose_go(station, of_name) {
+        Ok(None) => ()
+        Ok(Some(ChooseGone::Kept(said))) => return ok(said)
+        Ok(Some(ChooseGone::Asked(op_params, name, picks))) => {
+          self.choose_go_ask(id, station, of_name, op_params, name, picks)
+          return None
+        }
+        Err(e) => return err(e)
+      }
       let (op_params, picks) = match self.choose_borrow(station, of_name) {
         Ok(x) => x
         Err(e) => return err(e)
