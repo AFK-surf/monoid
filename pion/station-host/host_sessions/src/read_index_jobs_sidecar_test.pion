@@ -1,0 +1,267 @@
+// Deterministic tests for `read_index_jobs_sidecar.pion`:
+// - Priority strictly between KEY_SEARCH_SIDECAR and KEY_HISTORY_PREFILTER.
+// - Empty `jobs` startup guard creates neither epoch triggers nor `<data>/search-index/`.
+// - Zero hot-path trigger overhead on INSERT and non-searchable UPDATEs; non-tail DELETE is 0 bump;
+//   tail DELETE and searchable UPDATEs (name/command/cwd/port/rowid) bump epoch and rebuild.
+// - Generation isolation: cleanup removes only old `jobs-v1-*`, never `v1-*`, `current`, or `history-bloom-v1.db`.
+// - Layer B single-snapshot zero-write fast path (0 open_writer / 0 ckpt / 0 fsync) and anchor drift self-heal.
+// - Layer A missing `.seal` forces ckpt + fsync + re-seal on next zero-write tick.
+// - Strict filename parser rejects traversal, `v1-*`, gen=0, and unrelated artifacts.
+// - Zero `sleep_ms`; releases all handles cleanly.
+
+import "base_codec"
+import "builders_search"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rij_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-rij-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rij_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn rij_open_db(dir : String) -> (String, sql_db::Db) {
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'mine')",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  (db_path, db)
+}
+
+fn rij_insert_job(db : sql_db::Db, id : String, name : String, cmd : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1',?2,?3,'/w',?4,'running',100,'')",
+      [base_codec::json_str(id), base_codec::json_str(name), base_codec::json_str(cmd), base_codec::json_str("t-" + id)],
+    ).is_ok(),
+    "insert job " + id,
+  )
+}
+
+fn rij_run_to_done(b : ReadIndexBuilder, db : sql_db::Db, state : JobsSidecarWorkerState) -> Unit {
+  for _ in 0..<200 {
+    match b.step_jobs_search_sidecar(db, state) {
+      Ok(true) => return
+      Ok(false) => ()
+      Err(_) => panic("step_jobs_search_sidecar failed")
+    }
+  }
+  panic("step_jobs_search_sidecar did not complete")
+}
+
+test "read_index_jobs_sidecar: priority order, strict parsers, and empty startup guard" (w : World) {
+  station_sys::set_world(w)
+  let dir = rij_tmp("prio")
+  let (db_path, db) = rij_open_db(dir)
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // Priority order: KEY_SEARCH_SIDECAR < KEY_JOBS_SEARCH_SIDECAR < KEY_HISTORY_PREFILTER.
+  let keys = startup_preenqueue_keys()
+  let mut sc_idx = -1
+  let mut jsc_idx = -1
+  let mut pf_idx = -1
+  for i in 0..<keys.length() {
+    if keys[i] == KEY_SEARCH_SIDECAR { sc_idx = i }
+    if keys[i] == KEY_JOBS_SEARCH_SIDECAR { jsc_idx = i }
+    if keys[i] == KEY_HISTORY_PREFILTER { pf_idx = i }
+  }
+  debug_assert(sc_idx >= 0 && jsc_idx > sc_idx && pf_idx > jsc_idx, "priority order in startup_preenqueue_keys")
+  b.finish_work(ReadIndexWork::JobEnds)
+  b.enqueue_keys([KEY_HISTORY_PREFILTER, KEY_JOBS_SEARCH_SIDECAR, KEY_SEARCH_SIDECAR])
+  debug_assert(b.next_work() is ReadIndexWork::SearchSidecar, "SearchSidecar first")
+  b.finish_work(ReadIndexWork::SearchSidecar)
+  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "JobsSearchSidecar second")
+  b.finish_work(ReadIndexWork::JobsSearchSidecar)
+  debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter third")
+
+  // Strict filename/artifact parser never matches entries sidecar or traversal.
+  debug_assert(builders_search::parse_jobs_sidecar_gen_filename("jobs-v1-1.db") == Some(1L), "valid gen 1")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_filename("jobs-v1-0.db").is_none(), "reject gen 0")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_filename("v1-1.db").is_none(), "reject entries v1-1.db")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_filename("../jobs-v1-1.db").is_none(), "reject traversal")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_artifact("jobs-v1-7.seal") == Some(7L), "valid seal")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_artifact("v1-7.seal").is_none(), "reject entries seal")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_artifact("current").is_none(), "reject current")
+  debug_assert(builders_search::parse_jobs_sidecar_gen_artifact("history-bloom-v1.db").is_none(), "reject history bloom")
+
+  // Empty `jobs` skips installing epoch triggers and creating `<data>/search-index/`.
+  let st = JobsSidecarWorkerState::new()
+  rij_run_to_done(b, db, st)
+  debug_assert(match db.has_schema("table", builders_search::JOBS_SIDECAR_EPOCH_TABLE) { Ok(false) => true; _ => false }, "no epoch table on empty jobs")
+  debug_assert(sql_db::file_id_of(builders_search::sidecar_dir_for_db(db_path)).is_none(), "no search-index dir on empty jobs")
+
+  db.close()
+  rij_cleanup(dir)
+}
+
+test "read_index_jobs_sidecar: zero hot-path triggers, rebuilds, gen isolation, Layer B fast path, and Layer A missing-seal heal" (w : World) {
+  station_sys::set_world(w)
+  let dir = rij_tmp("lifecycle")
+  let (db_path, db) = rij_open_db(dir)
+  rij_insert_job(db, "j1", "first", "cmd one")
+  let tc_base0 = db.total_changes()
+  rij_insert_job(db, "j2", "second", "cmd two")
+  let tc_insert_base = db.total_changes() - tc_base0
+  rij_insert_job(db, "j3", "third", "cmd three")
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  rij_run_to_done(b, db, st)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "gen 1 published")
+  debug_assert(sql_db::file_stat_of(builders_search::jobs_sidecar_seal_path(sc_dir, 1L)).is_some(), "seal 1 written")
+
+  // Plant unrelated entries sidecar and history-bloom files; cleanup must never touch them.
+  let keep_entries_db = sc_dir + "/v1-1.db"
+  let keep_entries_cur = sc_dir + "/current"
+  let keep_bloom = sc_dir + "/history-bloom-v1.db"
+  debug_assert(station_sys::write_file_atomic(keep_entries_db, "keep-entries".to_bytes(), mode=420, sync=true), "plant v1-1.db")
+  debug_assert(station_sys::write_file_atomic(keep_entries_cur, "v1-1.db".to_bytes(), mode=420, sync=true), "plant current")
+  debug_assert(station_sys::write_file_atomic(keep_bloom, "keep-bloom".to_bytes(), mode=420, sync=true), "plant bloom")
+
+  // 1. Layer B zero-write fast path: 0 open_writer / 0 ckpt / 0 fsync.
+  let ow0 = st.open_writer_count
+  let ck0 = st.ckpt_count
+  let fs0 = st.fsync_count
+  let fp0 = st.fast_path_hit_count
+  rij_run_to_done(b, db, st)
+  debug_assert(st.open_writer_count == ow0 && st.ckpt_count == ck0 && st.fsync_count == fs0 && st.fast_path_hit_count == fp0 + 1, "Layer B fast path hit")
+
+  // 2. Non-searchable UPDATEs and INSERTs add 0 trigger writes and keep epoch unchanged.
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  let tc0 = db.total_changes()
+  rij_insert_job(db, "j4", "fourth", "cmd four")
+  debug_assert(db.total_changes() - tc0 == tc_insert_base, "INSERT into jobs executes 0 extra trigger writes")
+  debug_assert(db.run("UPDATE jobs SET state='exited', ended_at=500, pgid=NULL, run_count=2, next_run_at=999, summary='done' WHERE id='j1'", []).is_ok(), "non-searchable update")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "non-searchable UPDATE must not bump epoch")
+
+  // 3. Non-tail DELETE strictly before indexed anchor `last_rowid` (j3) keeps epoch unchanged & stays on gen 1.
+  debug_assert(db.run("DELETE FROM jobs WHERE id='j2'", []).is_ok(), "non-tail delete")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) == Ok(ep0), "non-tail DELETE must not bump epoch")
+
+  // Incremental catch-up stays on gen 1.
+  rij_run_to_done(b, db, st)
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "incremental stays on gen 1")
+
+  // 4. Layer A missing-seal self-heal: removing .seal must force ckpt + fsync + re-seal even with 0 DB writes.
+  let seal1 = builders_search::jobs_sidecar_seal_path(sc_dir, 1L)
+  debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
+  let ck1 = st.ckpt_count
+  let fs1 = st.fsync_count
+  rij_run_to_done(b, db, st)
+  debug_assert(st.ckpt_count == ck1 + 1 && st.fsync_count == fs1 + 1, "missing seal must force ckpt+fsync")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "missing seal re-sealed")
+
+  // 5. Layer B anchor drift detection: corrupting synced_last_id in state forces recheck/open.
+  st.synced_last_id = "s:tampered"
+  let ow1 = st.open_writer_count
+  rij_run_to_done(b, db, st)
+  debug_assert(st.open_writer_count == ow1 + 1, "Layer B anchor drift must open writer")
+
+  // 6. Searchable UPDATE (command) bumps epoch and rebuilds onto gen 2; old jobs-v1-1.* removed, v1-* kept.
+  debug_assert(db.run("UPDATE jobs SET command='cmd changed' WHERE id='j1'", []).is_ok(), "searchable update")
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep1 == ep0 + 1L, "searchable UPDATE bumps epoch")
+  rij_run_to_done(b, db, st)
+  rij_run_to_done(b, db, st)
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(2L), "rebuilt onto gen 2")
+  debug_assert(sql_db::file_stat_of(builders_search::jobs_sidecar_gen_path(sc_dir, 1L)).is_none(), "old jobs-v1-1.db cleaned")
+  debug_assert(sql_db::file_stat_of(keep_entries_db).is_some(), "entries v1-1.db preserved")
+  debug_assert(sql_db::file_stat_of(keep_entries_cur).is_some(), "entries current preserved")
+  debug_assert(sql_db::file_stat_of(keep_bloom).is_some(), "history-bloom-v1.db preserved")
+
+  // 7. Tail DELETE bumps epoch and triggers rebuild onto gen 3.
+  debug_assert(db.run("DELETE FROM jobs WHERE id='j4'", []).is_ok(), "tail delete")
+  let ep2 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep2 == ep1 + 1L, "tail DELETE bumps epoch")
+  rij_run_to_done(b, db, st)
+  rij_run_to_done(b, db, st)
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(3L), "tail DELETE rebuilt onto gen 3")
+
+  // 8. Reader lock blocking checkpoint leaves no valid seal; next tick heals and re-seals.
+  let gen3_path = builders_search::jobs_sidecar_gen_path(sc_dir, 3L)
+  let lock_r = match builders_search::open_jobs_sidecar_reader(gen3_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  let snap_ok = lock_r.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Unit, String] {
+      let _ = lock_r.first("SELECT key FROM meta LIMIT 1", [])
+      rij_insert_job(db, "j5", "fifth", "cmd five")
+      rij_run_to_done(b, db, st)
+      Ok(())
+    },
+  )
+  debug_assert(snap_ok.is_ok(), "reader lock snapshot")
+  lock_r.close()
+  let fs_heal0 = st.fsync_count
+  rij_run_to_done(b, db, st)
+  debug_assert(st.fsync_count >= fs_heal0 + 1, "post-unblock tick fsyncs and re-seals")
+  debug_assert(sql_db::file_stat_of(builders_search::jobs_sidecar_seal_path(sc_dir, 3L)).is_some(), "seal 3 restored after unblock")
+
+  st.close_db_discard()
+  db.close()
+  rij_cleanup(dir)
+}
+
+test "read_index_jobs_sidecar: handover replace bumps epoch and SearchIndexTo 5-tuple wakes JobsSearchSidecar" (w : World) {
+  station_sys::set_world(w)
+  let dir = rij_tmp("handover")
+  let (db_path, db) = rij_open_db(dir)
+  rij_insert_job(db, "jh1", "oldname", "oldcmd")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install epoch")
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+
+  // Simulate handover drop_import_in_tx restoring a `jobs` row via INSERT OR REPLACE INTO jobs.
+  let hs = station_store::HandoverImportState::new("peer-a", "/from", "/to", "mine")
+  let old_job : Map[String, base_codec::Json] = Map::new()
+  old_job.set("id", base_codec::json_str("jh1"))
+  old_job.set("session_key", base_codec::json_str("s1"))
+  old_job.set("name", base_codec::json_str("restoredname"))
+  old_job.set("command", base_codec::json_str("restoredcmd"))
+  old_job.set("cwd", base_codec::json_str("/w"))
+  old_job.set("token", base_codec::json_str("t-jh1"))
+  old_job.set("state", base_codec::json_str("exited"))
+  old_job.set("started_at", base_codec::json_int(100))
+  old_job.set("log", base_codec::json_str(""))
+  hs.before_rows.push(("jobs", old_job))
+  let dr = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      station_store::drop_import_in_tx(t, hs)
+    },
+    fn(e) { e },
+  )
+  debug_assert(dr.is_ok(), "drop_import_in_tx")
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep1 == ep0 + 1L, "handover INSERT OR REPLACE INTO jobs bumps epoch")
+
+  // Verify SearchIndexTo 5-tuple enqueues KEY_JOBS_SEARCH_SIDECAR via take_search_asks().
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  b.finish_work(ReadIndexWork::JobEnds)
+  register_search_index_enqueuer_for(b)
+  debug_assert(b.search_asks.try_send((false, false, false, true, false)), "send jobs_sidecar ask")
+  b.take_search_asks()
+  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "5-tuple wakes JobsSearchSidecar")
+  unregister_search_index_enqueuer_for(db_path)
+
+  db.close()
+  rij_cleanup(dir)
+}
