@@ -315,7 +315,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       return true
     }
   }
-  if q.connection<0L || d.error!="" || q.deadline<=now {
+  // (an answer whose end went out late went out all the same)
+  if q.connection<0L || d.error!="" || (q.deadline<=now && !(q.stage is End)) {
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
@@ -333,8 +334,6 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }
     }
-    // (an answer whose end could not be sent; `stream_over` leaves one only late to be read)
-    if d.error != "" { self.exchange_drop_stream(q) }
     self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
     return true
   }

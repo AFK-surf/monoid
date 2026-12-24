@@ -3,6 +3,7 @@
 // as long as the connection was in use.
 
 import "host_shim"
+import "station_mesh"
 import "station_sys"
 
 test "a pooled ask answered past its deadline lets its stream's socket go, its connection kept" (w : World) {
@@ -83,4 +84,42 @@ test "a pooled ask answered with no head that reads lets its stream's socket go"
     debug_assert(zz_replied(rq).starts_with("err " + tok.to_string() + " "), "told it could not be read")
   }
   debug_assert(h.front.socks.length() == 0, "no socket left, got " + h.front.socks.length().to_string())
+}
+
+/// A request heard on the connection 77 whose answer is written, its end on its way.
+fn psd_ending(h : PpHarness, sid : Int64) -> Exchange {
+  let p = h.plane
+  let ic = match p.net.pool.inbound.get(77L) { Some(c) => c; None => panic("the connection is let go") }
+  zz_sock(h.front, 77L, sid)
+  let _ = p.dispatch_endpoint_done(zz_done(ic.accept_call_id, "", "{\"id\":" + sid.to_string() + "}"), 1000L, PP_SECS)
+  let mut found : Option[Exchange] = None
+  for id in p.net.active.keys() { match p.net.active.get(id) { Some(q) if q.stream == sid => found = Some(q); _ => () } }
+  let q = match found { Some(q) => q; None => panic("its head is read") }
+  p.remove_active(q)
+  p.reply(q, station_mesh::encode_peer_answer_err("no", true), None)
+  let _ = p.dispatch_endpoint_done(zz_done(q.call_id, "", "{}"), 1001L, PP_SECS)
+  debug_assert(q.stage is End, "its end is on its way")
+  q
+}
+
+test "an answer whose end does not go out in time lets its socket go, its connection kept" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("drop-end-stuck")
+  zz_inbound(h, 77L)
+  for i in 0..<20 {
+    let q = psd_ending(h, 900L + i.to_int64())
+    h.plane.active_tick(q.deadline)
+  }
+  debug_assert(h.plane.net.pool.inbound.contains(77L), "the connection is kept")
+  debug_assert(h.front.socks.length() == 0, "no socket left, got " + h.front.socks.length().to_string())
+}
+
+test "an answer whose end went out late is not cut" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("drop-end-late")
+  zz_inbound(h, 77L)
+  let q = psd_ending(h, 900L)
+  let _ = h.plane.dispatch_endpoint_done(zz_done(q.call_id, "", "{}"), q.deadline, PP_SECS)
+  debug_assert(q.stream == 900L && h.front.socks.contains(900L), "its stream is left to end by itself")
+  debug_assert(h.plane.net.pool.inbound.contains(77L), "the connection is kept")
 }

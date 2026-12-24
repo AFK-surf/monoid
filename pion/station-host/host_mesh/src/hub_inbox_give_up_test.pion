@@ -20,7 +20,7 @@ fn hgu_frame(seq : Int64, at : Int64) -> base_codec::Json {
 }
 
 /// Seq 1, taken by the Hub ten days ago, come on each of `times` connections `every` seconds apart, with seq 2 applied
-/// after it. The first `busy` find no room, the others fail where they are handled. What is acknowledged at the end, and
+/// after it. The first `busy` find no room or a station that is stopping, by turns; the others fail where they are handled. What is acknowledged at the end, and
 /// the outcome kept of seq 1.
 fn hgu_fail(tag : String, id : Int, every : Int64, times : Int, busy : Int = 0) -> (Int64, String) {
   let start = 1800000000L
@@ -37,9 +37,13 @@ fn hgu_fail(tag : String, id : Int, every : Int64, times : Int, busy : Int = 0) 
     let _ = hp_drain_outbox(p)
     p.hub_peer_frame(hgu_frame(1L, at), 100L, secs)
     match q.try_take() {
-      Some(r) => if i < busy {
-        match p.hub.inbound.get(r.token) { Some(work) => p.hub_peer_transient(work, "the station is busy; try again shortly", secs); None => panic("not under way") }
-      } else { let _ = p.hub_peer_answer(r.token, Err("no chat takes this"), secs) }
+      Some(r) => {
+        let stopping = i < busy && i % 2 == 1
+        if i < busy && !stopping { r.no_room("no chat takes this") }
+        if stopping { let _ = p.inbox.stopping.fetch_add(1) }
+        hid_must(p.hub_peer_answer(r.token, Err("no chat takes this"), secs), "under way")
+        if stopping { let _ = p.inbox.stopping.fetch_add(-1) }
+      }
       None => ()
     }
     p.hub_peer_frame(hgu_frame(2L, at), 101L, secs)
@@ -65,7 +69,7 @@ test "a mailbox message is kept while its own failures are young or few, however
   for one in [
     ("ten days at the Hub, failing for an hour", hgu_fail("young", 52, 300L, 12)),
     ("failed for days, a few times", hgu_fail("few", 53, 86400L, 4)),
-    ("no room for days, then one failure", hgu_fail("busy", 55, 10000L, 25, busy=24)),
+    ("no room or stopping for days, then one failure", hgu_fail("busy", 55, 10000L, 25, busy=24)),
   ] {
     let (what, came) = one
     let (acked, kept) = came
