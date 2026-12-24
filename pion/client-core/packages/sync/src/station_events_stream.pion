@@ -110,7 +110,9 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let hold_shared = self.hold_shared_rows()
   // (where the device is, as it was before this burst: put back where its writes are rolled back)
   self.heard_sync_soon_losses()
-  self.mirror_sync_soon_losses()
+  if self.handle_deferred_commit_loss_if_any() && (self.stream_fiber.is_some() || self.mirror.on_stream_sql_fail.is_some()) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before this burst" })
+  }
   let cursor_was = self.cursor.copy()
   let deferred_heard : Array[Option[String]] = [None]
   let staged = HeardStaged::new(self.db)
@@ -625,6 +627,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   }
   self.paused_for_admission = false
   if self.waits_for_mesh_lock(rt, k) { return }
+  self.heard_sync_soon_losses()
+  let _ = self.mirror_sync_soon_losses()
+  // The cursor is reconciled with disk here. The old stream owns its SQL failure.
+  self.woke.sql_failed_in_stream = false
   if self.reopening {
     self.reopening = false
   } else if !self.handing_over {
@@ -875,6 +881,16 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         if !opened_box[0] { emit_open_span(2, true, None) }
         self.cancel_active_stream()
         let _ = done_sig.succeed(true)
+        return
+      }
+      self.heard_sync_soon_losses()
+      if self.handle_deferred_commit_loss_if_any() {
+        if !aborted[0] {
+          self.woke.sql_failed_in_stream = true
+          aborted[0] = true
+          self.cancel_active_stream()
+          let _ = done_sig.succeed(true)
+        }
         return
       }
       if !marked_connected {

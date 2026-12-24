@@ -473,6 +473,11 @@ fn StationEvents::sse_parsed(self : StationEvents, raw_evs : Array[wire::Event],
 /// A chunk's events written as they came (`process_sse_chunk_with_cap_parsed`), timed as `sse:apply` where a host
 /// listens.
 fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int) -> Result[Bool, String] {
+  self.heard_sync_soon_losses()
+  if self.handle_deferred_commit_loss_if_any() && (self.stream_fiber.is_some() || self.mirror.on_stream_sql_fail.is_some()) {
+    self.woke.sql_failed_in_stream = true
+    return Err("deferred batch rolled back before this burst")
+  }
   match self.woke.parts {
     None => self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
     Some(p) => {
@@ -1421,6 +1426,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   }
   self.clear_shared_reconciliation()
   self.stopped = true
+  self.mirror.on_stream_sql_fail = None
   self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
