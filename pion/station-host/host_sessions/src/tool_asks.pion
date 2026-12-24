@@ -1,0 +1,127 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+
+// The agents' tools whose last step asks another station once (`ToolStep` `ToolAsked`). A pool's worker does what comes
+// before it and is free as the request goes: `ToolAsks` keeps the call until the mesh answers it, within the transport's
+// own deadlines, and its one thread says the answer. Why: a worker held for each answer let one slow station hold them
+// all, and everything else on that pool waited behind it.
+
+// What a tool came to on a worker: its answer, or what is still to be asked.
+enum ToolStep {
+  ToolSaid(Result[String,String])
+  ToolAsked(ToolAsk)
+}
+
+// How the other station's answer is told to the agent.
+enum ToolAnswer {
+  AnswerText
+  // (of the station named, an archive that may have been done)
+  AnswerArchive(String)
+  AnswerTags
+  // (the list's arguments)
+  AnswerList(String)
+  // (the station as it was named)
+  AnswerSkill(String)
+  // (this station's cloud.json, the workspace, station and chat read, and the tool's arguments)
+  AnswerRead(String,String,String,String,String)
+}
+
+struct ToolAsk {
+  call : StationTool
+  plane : host_mesh::PlaneInbox
+  ws : Option[String]
+  station : String
+  request : String
+  answer : ToolAnswer
+}
+
+fn tool_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+}
+
+// What the agent is told of `got`. A chat read whose attachments are still to be fetched asks for them on this thread.
+fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Result[String,String] {
+  match self.answer {
+    AnswerText => text_from_peer(got?)
+    AnswerArchive(station) => match got {
+      Ok(a) => text_from_peer(a)
+      Err(e) => Err("archive request to station " + station + " failed: " + e + ". It may already be archived; call chat_archive again with the same chat")
+    }
+    AnswerTags => Ok(base_codec::json_stringify(tag_result(got?.json())))
+    AnswerList(args) => remote_chat_list_text(got?,tool_json(args))
+    AnswerSkill(named) => skill_told(named, match got { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
+    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?)
+  }
+}
+
+// Whether `told` may ask for more, and so is a worker's.
+fn ToolAsk::fetches(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Bool {
+  match (self.answer, got) {
+    (AnswerRead(_,_,_,_,args), Ok(a)) => values(prop(a.json(),"files")).length() > 0 || string_items(prop(tool_json(args),"fetch")).length() > 0
+    _ => false
+  }
+}
+
+// Asked and waited for on the calling thread: where no `ToolAsks` runs.
+fn ToolAsk::wait(self : ToolAsk) -> Result[String,String] {
+  self.told(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+}
+
+fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  answer(self.call.id,self.told(got),self.call.done)
+}
+
+struct ToolAsksHeld {
+  mut open : Bool
+  mut next : Int64
+  asks : Map[Int64,ToolAsk]
+}
+
+struct ToolAsks {
+  replies : host_mesh::ReplyQueue
+  held : Mutex[ToolAsksHeld]
+}
+
+fn ToolAsks::new() -> ToolAsks {
+  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,next:0L,asks:Map::new()})}
+}
+
+fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.asks.length() }) }
+
+// Asks and keeps `ask` until it is answered; false where nothing here will say its answer.
+fn ToolAsks::give(self : ToolAsks, ask : ToolAsk) -> Bool {
+  let token = self.held.with_lock(fn(h) {
+    if h.open { h.next += 1L; h.asks.set(h.next,ask); h.next } else { 0L }
+  })
+  if token == 0L { return false }
+  let _ = ask.plane.ask_to(ask.ws,ask.station,tool_json(ask.request),None,host_mesh::Reply::{queue:self.replies,token:token,wake:0L})
+  true
+}
+
+fn ToolAsks::open(self : ToolAsks) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
+
+fn ToolAsks::close(self : ToolAsks) -> Unit {
+  self.held.with_lock(fn(h) { h.open = false })
+  self.replies.close()
+}
+
+// The thread that says the answers as they come, one that fetches more on `pool`'s workers; closed, what is still
+// waited for is said to be stopping.
+fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
+  while true {
+    let r = match self.replies.recv() { Some(r) => r; None => break }
+    let ask = match self.held.with_lock(fn(h) { let a = h.asks.get(r.token); let _ = h.asks.remove(r.token); a }) { Some(a) => a; None => continue }
+    // (its caller went: nobody to tell, nothing more to fetch)
+    if ask.call.done.is_gone() { continue }
+    if !ask.fetches(r.result) { ask.say(r.result); continue }
+    if !pool.submit(Job::ToolAnswered(ask,r.result)) { answer(ask.call.id,Err("the station is busy; ask again shortly"),ask.call.done) }
+  }
+  let left = self.held.with_lock(fn(h) {
+    let left : Array[ToolAsk] = []
+    for k in h.asks.keys() { left.push(h.asks[k]) }
+    h.asks.clear()
+    left
+  })
+  for ask in left { ask.say(Err(READ_STOPPED)) }
+}

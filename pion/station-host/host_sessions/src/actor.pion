@@ -488,7 +488,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
-      waits.start(w,s,runs,devices=devices,with_put_fwd=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
+      waits.start(w,s,runs,devices=devices,with_put_fwd=true,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
       match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
