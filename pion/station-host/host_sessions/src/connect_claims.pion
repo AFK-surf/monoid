@@ -222,7 +222,7 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
       let ids : Array[base_codec::Json] = []
       for id in r.ids { ids.push(base_codec::json_str(id)) }
       self.set("dirLocal",base_codec::json_arr(ids))
-      if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won); if box.send(Request::PublishOverview) { wake() } }
+      if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won) }
       let dir_claims : Array[base_codec::Json] = []
       for ws in wss {
         for c in host_upkeep::directory_of(w, data, ws) {
@@ -260,8 +260,6 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
   if won.length() > 0 {
     self.dir_changed()
-    // (the overview shows who holds each connect)
-    if box.send(Request::PublishOverview) { wake() }
     let hub_rows = hub_active_connectors_in(plane, ws)
     let _ = reconcile_remote_connects_from_claims(data, here, won, hub_rows, home_ws=home, keep_hub=false)
   }
@@ -281,6 +279,8 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
       _ => ()
     }
   }
+  // (who holds each connect, for the overview: once what was let go here is told, which stops its worker)
+  if won.length() > 0 && box.send(Request::PublishOverview) { wake() }
   plugins_yielded?
   yielded
 }
