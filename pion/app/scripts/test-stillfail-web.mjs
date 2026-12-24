@@ -500,7 +500,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     switch (topic) {
       case "accounts": return [account];
       case "workspaces": return [{ account, workspaces: [{ id: "ws-1", name: "Acme", stations: 2, members: 2, role: "owner" }], invitations: [], loaded: true }];
-      case "prefs": return { workspace: "ws-1", language: "zh", features: { commaLook: true }, railView: { places, all: { items: places.map((p) => p.id) }, by: {} } };
+      case "prefs": return { workspace: "ws-1", language: "zh", christmasRecapSeen: true, features: { commaLook: true }, railView: { places, all: { items: places.map((p) => p.id) }, by: {} } };
       case "stations": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", online: true, os: "macos", arch: "arm64", version: "0.1.15298" }] };
       case "profiles": return { state: "fresh", complete: true, items: profileItems, offers: [] };
       case "profile": return profileItems[0];

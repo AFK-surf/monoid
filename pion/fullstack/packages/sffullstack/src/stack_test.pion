@@ -177,6 +177,8 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
     None => ()
   }
   let _ = store::put_account_doc(h_db.db, "accounts", "[{\"sub\":\"" + FS_SUB + "\",\"email\":\"" + FS_ME + "\",\"name\":\"Alice\"}]")
+  // (2026's Christmas recap seen on this device: opened by itself it would stand over what a journey looks at)
+  if store::set_device_prefs(h_db.db, base_codec::json_obj([("christmasRecapSeen", base_codec::json_bool(true))]), false, 1000L) is Err(e) { panic("fullstack: prefs: " + e) }
   let tr = fs_p2p(rt, st, p2p)
   // (the Hub's pool and the station endpoint bound as the core's runtime binds one: core_runtime's `station_transport_for`)
   let pool = sync::HubClientPool::new(sh.sh, fn(_hash : String, _may : () -> Bool, _abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
