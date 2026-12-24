@@ -163,7 +163,8 @@ fn[T] DesktopHelper::view_granted(
   }
 }
 
-/// The Helper's `restart` as a view's error, with the process that said it: between here and `asked_again` alone.
+/// The Helper's `restart` as a view's error, with the process that said it (0: one that says no pid, as a Helper from
+/// before it did): between here and `asked_again` alone.
 fn restarting_said(pid : Int64) -> String { HELPER_RESTARTING + "\n" + pid.to_string() }
 
 /// A view asked of the Helper, and once more of its next process where this one is starting again (for a grant, or as a
@@ -173,7 +174,8 @@ fn[T] DesktopHelper::asked_again(self : DesktopHelper, w : World, stop : host_ru
   let restarting = HELPER_RESTARTING + "\n"
   // (the process it says, and the error as people may read it)
   let heard = fn(e : String) -> (Int64, String) {
-    if e.starts_with(restarting) { (base_codec::parse_int64_str(e.slice(restarting.length(), e.length())).unwrap_or(was), HELPER_RESTARTING) } else { (was, e) }
+    if !e.starts_with(restarting) { return (was, e) }
+    (match base_codec::parse_int64_str(e.slice(restarting.length(), e.length())) { Some(pid) if pid > 0L => pid; _ => was }, HELPER_RESTARTING)
   }
   let plain = fn(e : String) -> Result[T, String] { let (_, said) = heard(e); Err(said) }
   match view() {

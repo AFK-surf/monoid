@@ -114,6 +114,27 @@ test "a view asked while the Helper is about to start again waits for its next p
   })
 }
 
+test "a Helper from before `restart` said its pid is waited for by the one there before, and asked once more" (w : World) {
+  with_fake_mac(w, "mac-again-old", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    mac.capture.store(1)
+    mac.control.store(1)
+    let was = mac.pid.load()
+    let asked : Array[Int] = []
+    // Its answer read as a view reads it.
+    let view = fn(_at : base_codec::Json) -> Result[Int, String] {
+      asked.push(mac.pid.load())
+      if mac.pid.load() == was {
+        mac.leaves.store(3)
+        bvv_frames_with_chunks([]).metadata("{\"error\":\"restarting to take Screen Recording\",\"code\":\"restart\"}".to_bytes())?
+      }
+      Ok(mac.pid.load())
+    }
+    let got = mac.helper.view_granted(w, stop, Some(mac_words("en")), false, view)
+    debug_assert(got is Ok(now) && now == was + 1, match got { Ok(now) => now.to_string(); Err(e) => e })
+    debug_assert(asked.length() == 2 && mac.shown.load() == 0, "once more, no window")
+  })
+}
+
 test "a Mac that only lacks control opens, asking for it; its window comes back with the Helper until granted" (w : World) {
   with_fake_mac(w, "mac-again", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
     let words = mac_words("en")
