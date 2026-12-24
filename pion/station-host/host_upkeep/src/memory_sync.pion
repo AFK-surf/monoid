@@ -346,13 +346,16 @@ fn Memory::look(self : Memory, ws : String) -> Result[Bool, String] {
     changed = true
     if path == MEMORY_PROJECTS { projects = true }
   }
+  // (an edit the mending finds is looked at again)
+  let was_dirty = self.dirty.contains(ws)
+  let _ = self.dirty.remove(ws)
   let mended = self.mend(ws)
   if mended is Ok(true) { changed = true }
+  if was_dirty && mended is Err(_) { self.dirty.set(ws, true) }
   // (kept whether or not the mending came to its end: the next look finds these files as their records say)
   if changed || was_fresh { self.save(ws) }
   if projects { self.projects_changed.push(ws) }
   let _ = mended?
-  let _ = self.dirty.remove(ws)
   Ok(changed)
 }
 
