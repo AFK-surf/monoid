@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_mesh"
+import "host_runtime"
 import "nodepath"
 import "sql_db"
 import "station_common"
@@ -37,13 +38,14 @@ fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, clou
   let mut rendered = text
   let mut budget = PEER_ATTACH_TOTAL
   for path in paths {
+    if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
     let explicit = wanted.contains(path)
     let size = sizes.get(path).unwrap_or(-1L)
     if !explicit && (size>PEER_ATTACH_AUTO || size>budget) {
       left.push(path+" ("+size.to_string()+" bytes)")
       continue
     }
-    match fetch_peer_attachment(plane,call.xshare,uploads,ws,station,chat,path,size) {
+    match fetch_peer_attachment(plane,call.xshare,call.stop,uploads,ws,station,chat,path,size) {
       Ok(local) => {
         rendered = rendered.replace("- "+path+" (","- "+local+" (")
         if explicit { fetched.push(path+" → "+local) } else { budget -= size }
@@ -51,12 +53,13 @@ fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, clou
       Err(e) => left.push(path+" ("+e+")")
     }
   }
+  if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
   if fetched.length()>0 { rendered = rendered+"\n(Fetched here: "+fetched.join("; ")+".)" }
   if left.length()>0 { rendered = rendered+"\n(Attachments left on station "+station+"; fetch one with chat_read fetch=[its path]: "+left.join("; ")+".)" }
   Ok(rendered)
 }
 
-fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], uploads : String, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[String,String] {
+fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, uploads : String, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[String,String] {
   let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(station),base_codec::json_str(path)])).to_bytes())
   let base = nodepath::basename("/",path.replace("\\","/"))
   let name = hash+"-"+safe_upload_name(base)
@@ -75,7 +78,7 @@ fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHa
     Ok(h) => h
     Err(_) => return Err("cannot create the attachment")
   }
-  let downloaded = download_peer_attachment(plane,xshare,handle,ws,station,chat,path,expected)
+  let downloaded = download_peer_attachment(plane,xshare,stop,handle,ws,station,chat,path,expected)
   let closed = station_sys::file_rw_close(handle)
   match downloaded {
     Ok(_) if closed => match station_sys::publish_replace_under_nofollow(uploads,part,name) {
@@ -101,7 +104,7 @@ fn peer_file_chunk_bytes(reply : host_mesh::PeerAnswer) -> Result[(Bytes, Int64)
   }
 }
 
-fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
+fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
   let mut offset = 0L
   let mut size = expected
   while true {
@@ -111,7 +114,7 @@ fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[Xshar
       ("binary",base_codec::json_bool(true)),
       ("chunk",base_codec::json_int64(PEER_FILE_BINARY_CHUNK_MAX)),
     ])
-    let reply = peer_ask(plane,xshare,ws,station,req)?
+    let reply = peer_ask(plane,xshare,stop,ws,station,req)?
     let answer = reply.json()
     let total = station_common::json_strict_int64_field(answer,"size").unwrap_or(-1L)
     if total<0L || (size>=0L && size!=total) { return Err("the attachment size changed") }
@@ -133,7 +136,7 @@ fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[Xshar
 }
 
 // A request of session's workspace `ws` to `station`: the shared way where it is of another workspace a chat is shared
-// with or from (xshare_pages.pion `send_to`), else as ever.
-fn peer_ask(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
-  match xshare { Some(x) => x.send_to(plane,ws,station,request); None => plane.ask(Some(ws),station,request,None) }
+// with or from (xshare_pages.pion `send_to`), else as ever. `stop` ends the wait alone, never what was asked.
+fn peer_ask(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
+  match xshare { Some(x) => x.send_to(plane,stop,ws,station,request); None => plane.ask_cancel(stop,Some(ws),station,request,None) }
 }

@@ -539,7 +539,7 @@ fn WaitPool::run_worker(
   // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
   let sched_cache = host_plugins::CompiledSchedCache::new()
   // (this thread's own 16 MiB search read connection: closed on idle timeout or worker exit)
-  let search_conn = host_upkeep::SearchReadConn::new()
+  let search_conn = host_upkeep::SearchReadConn::new(opened=fn(d : sql_db::Db) -> Bool { index_stop_hold(reads, d) })
   while true {
     let next_job = match inbox.recv_timeout(idle_exit_ms) {
       Ok(v) => v
@@ -572,7 +572,7 @@ fn WaitPool::run_worker(
     host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
       None => ()
       Some(job) if stopped.load() != 0 => refuse_wait_job(job)
-      Some(PeerRead(job)) => job.run(w, put_fwd, read_conn=Some(search_conn))
+      Some(PeerRead(job)) => job.run(w, put_fwd, read_conn=Some(search_conn), reads~)
       Some(PeerConnectCall(job)) => job.run(w)
       Some(PeerConnectForward(job)) => job.run(w)
       Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
@@ -647,7 +647,7 @@ fn WaitPool::run_worker(
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
       Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
-      Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn))
+      Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
       Some(CommaCapabilities(job)) => job.run(w)
@@ -961,7 +961,7 @@ fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = 
   let home = home_workspace(w,self.data)
   let raw_station = field(params,"station").trim()
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
-    return peer_tool(w,self,home,params)
+    return peer_tool(w,self,home,params,reads~)
   }
   if self.name == "session_usage" { return session_usage_tool(self.data,self.session,stop=reads) }
   if self.name == "feedback_send" { return feedback_send_tool(w,self.stop,self.data,self.session,params) }
@@ -970,14 +970,17 @@ fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = 
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "org_control" { return org_control_tool(w,self,home,params) }
   if self.name == "skill_read" {
-    let external = match sql_db::Db::attach(self.data + "/stillfail.db") {
+    let external = match stopped_store_open(self.data,250,reads) {
       Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }
       Err(_) => true
     }
+    if index_stop_said(reads) { return Err(READ_STOPPED) }
     if external { return Err(PLUGIN_EXTERNAL_REFUSAL) }
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let ws = self.workspace.unwrap_or(home.unwrap_or(""))
-    let stations = collect_workspace_stations(self.plane, ws, cloud)
+    let stations = collect_workspace_stations(self.plane, ws, cloud, stop=self.stop)
+    // (a list a stop cut short is no list without the station named)
+    if host_runtime::cancelled(self.stop) { return Err(READ_STOPPED) }
     return skill_read_with(
       stations, raw_station, params,
       fn() -> Result[String, String] { local_skill(w, self.data, self.assets, home, self.workspace, params) },
@@ -989,6 +992,7 @@ fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = 
       },
     )
   }
-  let station = if raw_station == "" { "" } else { match workspace_station(self.plane,self.workspace,raw_station) { Ok(s) => s; Err(_) => raw_station } }
+  let station = if raw_station == "" { "" } else { match workspace_station(self.plane,self.workspace,raw_station,stop=self.stop) { Ok(s) => s; Err(_) => raw_station } }
+  if host_runtime::cancelled(self.stop) { return Err(READ_STOPPED) }
   match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
 }

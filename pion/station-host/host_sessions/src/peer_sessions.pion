@@ -261,6 +261,7 @@ fn PeerRead::run(
   w : World,
   put_fwd : PeerPutForwardPool,
   read_conn~ : Option[host_upkeep::SearchReadConn] = None,
+  reads~ : Option[IndexStop] = None,
 ) -> Unit {
   if self.ask.is_cancelled() { return }
   let request = match base_codec::json_parse(self.ask.request) { Ok(v) => v; Err(e) => { self.ask.answer(Err(e)); return } }
@@ -282,14 +283,14 @@ fn PeerRead::run(
         Ok(d) => d
         Err(e) => {
           rc.close()
-          self.ask.answer(Err(e.message))
+          self.ask.answer(Err(if index_stop_said(reads) { READ_STOPPED } else { e.message }))
           return
         }
       }
-      None => match sql_db::Db::attach(db_path, wait_ms=500) {
+      None => match stopped_store_open(self.data, 500, reads) {
         Ok(d) => d
         Err(e) => {
-          self.ask.answer(Err(e.message))
+          self.ask.answer(Err(e))
           return
         }
       }
@@ -317,13 +318,17 @@ fn PeerRead::run(
       None => db.close()
     }
     let result = match raw_res {
+      // (a statement refused may pass for no hits)
+      _ if index_stop_said(reads) => Err(READ_STOPPED)
       Ok(raw) => match base_codec::json_parse(raw) { Ok(v) => Ok(v); Err(e) => Err(e) }
       Err(e) => Err(e)
     }
     reply_peer(self.ask, result)
     return
   }
-  let db = match sql_db::Db::attach(self.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => { self.ask.answer(Err(e.message)); return } }
+  // (a file put is a write, never cut short)
+  let read_stop = if method == "session.put" { None } else { reads }
+  let db = match stopped_store_open(self.data,500,read_stop) { Ok(d) => d; Err(e) => { self.ask.answer(Err(e)); return } }
   if method == "session.put" {
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     match peer_put_local(db,self.data,field(cloud,"workspace"),self.ask,request,has_plane=self.plane.is_some()) {
@@ -349,12 +354,12 @@ fn PeerRead::run(
     "session.read" => {
       let args = prop(request,"args")
       let name = field(args,"chat").trim()
-      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
+      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~) }
     }
     "session.file" => {
       let ans = peer_file(db,self.data,cloud,ws,request)
       db.close()
-      self.ask.answer(match ans { Ok(a) => Ok(a); Err(e) => Err(e.message) })
+      self.ask.answer(match ans { _ if index_stop_said(reads) => Err(READ_STOPPED); Ok(a) => Ok(a); Err(e) => Err(e.message) })
       return
     }
     "session.handoff.file" => {
@@ -365,22 +370,21 @@ fn PeerRead::run(
         handoff_handle_file_read(w, db, self.data, field(cloud, "workspace"), self.stop, self.poster_flight, ws, request)
       }
       db.close()
-      self.ask.answer(ans)
+      self.ask.answer(if index_stop_said(reads) { Err(READ_STOPPED) } else { ans })
       return
     }
     "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
-    "session.list" => return finish_peer_list(db,self.ask,cloud,ws,request)
+    "session.list" => return finish_peer_list(db,self.ask,cloud,ws,request,reads~)
     other => Err(reject("unknown peer read method " + other))
   }
-  let result = match op { Ok(v) => Ok(v); Err(e) => Err(e.message) }
   db.close()
-  reply_peer(self.ask,result)
+  reply_peer(self.ask,match op { _ if index_stop_said(reads) => Err(READ_STOPPED); Ok(v) => Ok(v); Err(e) => Err(e.message) })
 }
 
-fn finish_peer_list(db : sql_db::Db, ask : host_mesh::PeerRequest, cloud : base_codec::Json, ws : String, request : base_codec::Json) -> Unit {
+fn finish_peer_list(db : sql_db::Db, ask : host_mesh::PeerRequest, cloud : base_codec::Json, ws : String, request : base_codec::Json, reads~ : Option[IndexStop] = None) -> Unit {
   let result = peer_chat_list(db,cloud,ws,prop(request,"args"))
   db.close()
-  reply_peer(ask,result)
+  reply_peer(ask,if index_stop_said(reads) { Err(READ_STOPPED) } else { result })
 }
 
 fn values(v : base_codec::Json) -> Array[base_codec::Json] {
