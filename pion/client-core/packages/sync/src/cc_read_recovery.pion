@@ -25,7 +25,7 @@ pub struct ReadRecoveryState {
   in_flight : Map[String, (Int64, Int)]
   /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
   mut next_put_gen : Int64
-  summary_due : Map[String, Int64]
+  summary_due : Map[String, SummaryRead]
   /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).

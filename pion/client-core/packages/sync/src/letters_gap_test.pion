@@ -1,0 +1,242 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+struct GapRig {
+  core : ClientCore
+  sh : sqlite_shell::SqliteShell
+  remote : ChStation
+}
+
+fn gap_rig(last : Int) -> GapRig {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("gap")
+  let remote = ChStation::new()
+  let db = batch_ok(store::open_account_db(sh.sh, "gap")).db
+  let core = ClientCore::new("ws", OR_ST, rt, db, remote.transport(), fn() -> Unit {})
+  core.set_viewer("a@example.com", sub="s1", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(db, "ws", "{\"id\":\"ws\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"a\",\"online\":true}]}")
+  core.attach_station_transport(OR_ST, remote.transport())
+  core.note_station_link(OR_ST, ConnectionState::Connected)
+  letters_seed(db)
+  if last > 0 { core.letters_told(OR_ST, cws_letters_payload(11, 1, last)) }
+  batch_ok(db.flush_soon())
+  GapRig::{ core, sh, remote }
+}
+
+fn GapRig::tick(self : GapRig, count : Int) -> Unit {
+  let rt = self.core.rt
+  let _ = rt.run_ready()
+  rt.advance(views::EVENTS_COALESCE_MS)
+  let _ = rt.run_ready()
+  let sent = self.remote.count("GET", "/threads/11")
+  cws_must(sent == count, "expected " + count.to_string() + " summary requests, got " + sent.to_string())
+}
+
+fn GapRig::answer(self : GapRig, last : Int, total : Int) -> Unit {
+  self.remote.answer("GET", "/threads/11", 200, "{\"id\":11,\"last\":1,\"read\":1,\"unread\":0,\"title\":\"remote\",\"letters\":" + total.to_string() + ",\"lettersLast\":" + last.to_string() + "}")
+  let _ = self.core.rt.run_ready()
+}
+
+fn GapRig::check(self : GapRig, last : Int, total : Int) -> Unit {
+  let held = dk_parse(letters_raw(self.core.db))
+  cws_must(j_int(held, "lettersLast") == last && j_int(held, "letters") == total, "wrong counts " + letters_raw(self.core.db))
+}
+
+fn GapRig::close(self : GapRig) -> Unit {
+  self.core.stop()
+  self.sh.dispose()
+}
+
+test "letters gap: coalesce before dispatch and serialize while awaiting the summary" {
+  let t = gap_rig(10)
+  let ev = t.core.events
+  let changed = t.watch_list()
+  let _ = batch_ok(ev.apply_sse_batch([lc_event(11, 12), lc_event(11, 13)]))
+  t.tick(1)
+  let _ = batch_ok(ev.apply_sse_batch([lc_event(11, 14), lc_event(11, 15)]))
+  t.tick(1)
+  changed.clear()
+  t.answer(13, 13)
+  cws_must(changed.contains("c11"), "list notified")
+  t.check(13, 13)
+  t.tick(2)
+  t.answer(15, 15)
+  t.check(15, 15)
+  t.tick(2)
+  t.close()
+}
+
+test "letters gap: continuous append during GET keeps counts and schedules one more read" {
+  let t = gap_rig(10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 11, 11))
+  t.answer(10, 10)
+  t.check(11, 11)
+  cws_must(j_str(dk_parse(letters_raw(t.core.db)), "title") == "remote", "accept other fields")
+  t.tick(2)
+  t.answer(12, 12)
+  t.check(12, 12)
+  t.tick(2)
+  t.close()
+}
+
+test "letters gap: smaller tail and same tail with a different legacy count are authoritative" {
+  let t = gap_rig(14)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 16, 16))
+  t.tick(1)
+  t.answer(10, 10)
+  t.check(10, 10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 17, 17))
+  t.tick(2)
+  t.answer(10, 14)
+  t.check(10, 14)
+  t.tick(2)
+  t.close()
+}
+
+fn GapRig::watch_list(self : GapRig) -> Array[String] {
+  prb_exec(self.core.db, "INSERT INTO chat(station,id,session,thread,archived,ord,json) VALUES ('ws/a','c11','c11',11,0,1,'{}')")
+  let changed : Array[String] = []
+  let ev = self.core.events
+  let notify = ev.woke.on_chats_changed
+  ev.woke.on_chats_changed = Some(fn(st, ids, commit) {
+    for id in ids { changed.push(id) }
+    if notify is Some(cb) { cb(st, ids, commit) }
+  })
+  changed
+}
+
+// Check the write before refresh_open_chat_subs invalidates every open page.
+fn GapRig::put_same_counts(self : GapRig, stale : Bool) -> Unit {
+  guard self.core.read_recovery.summary_due.get(rr_thread_key(OR_ST, 11)) is Some(read) else { panic("missing summary request") }
+  let cut = self.core.revision_cut(OR_ST)
+  if stale { self.core.events.revisions.moved(11) }
+  let same = dk_parse("{\"id\":11,\"last\":1,\"read\":1,\"unread\":0,\"title\":\"remote\",\"letters\":13,\"lettersLast\":12}")
+  cws_must(self.core.put_station_thread_summary(OR_ST, 11, same, cut~, pending=Some(read)), "apply summary")
+}
+
+test "letters gap: a stale cut accepts only counts and refreshes the page" {
+  let t = gap_rig(10)
+  let changed = t.watch_list()
+  t.core.set_output_in_view(true)
+  page_test_sub(t.core, 77, "chatLetters", OR_ST, 11)
+  page_test_frame(t.core)
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 12)]))
+  t.tick(1)
+  t.core.events.revisions.moved(11)
+  let deps = t.core.chat_page_reads.deps
+  deps.dirty.remove(77L)
+  changed.clear()
+  t.answer(12, 13)
+  cws_must(changed.contains("c11"), "list notified after stale cut")
+  t.check(12, 13)
+  cws_must(j_str(dk_parse(letters_raw(t.core.db)), "title") != "remote", "ignore stale title")
+  cws_must(deps.dirty.contains(77L), "page notified")
+  t.tick(1)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 14, 14))
+  t.tick(2)
+  batch_ok(t.core.db.flush_soon())
+  let start = t.sh.ran.length()
+  deps.dirty.remove(77L)
+  t.put_same_counts(true)
+  cws_must(!deps.dirty.contains(77L), "unchanged counts must not dirty the page")
+  batch_ok(t.core.db.flush_soon())
+  for op in ["INSERT", "UPDATE", "DELETE", "REPLACE"] {
+    cws_must(cws_count_prefix(t.sh, start, op) == 0, "unchanged stale response wrote " + op)
+  }
+  t.answer(12, 13)
+  t.close()
+}
+
+test "letters gap: identical ordinary summary leaves the letters page clean" {
+  let t = gap_rig(10)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.answer(12, 13)
+  t.core.set_output_in_view(true)
+  page_test_sub(t.core, 77, "chatLetters", OR_ST, 11)
+  page_test_frame(t.core)
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 14, 14))
+  t.tick(2)
+  let deps = t.core.chat_page_reads.deps
+  cws_must(deps.subscribers.contains(77L), "active letters page")
+  deps.dirty.remove(77L)
+  t.put_same_counts(false)
+  cws_must(!deps.dirty.contains(77L), "identical ordinary summary dirtied the page")
+  t.answer(12, 13)
+  t.close()
+}
+
+test "letters gap: a newer attachment revision still updates read and unread across a stale cut" {
+  let t = gap_rig(10)
+  let ev = t.core.events
+  let _ = batch_ok(ev.apply_sse_batch([lc_event(11, 12)]))
+  t.tick(1)
+  ev.revisions.moved(11)
+  t.remote.answer("GET", "/threads/11", 200, "{\"id\":11,\"last\":9,\"read\":6,\"unread\":3,\"entryRevision\":2,\"letterRevision\":4,\"letters\":13,\"lettersLast\":12}")
+  let _ = t.core.rt.run_ready()
+  guard batch_ok(store::get_thread(t.core.db, OR_ST, 11)) is Some(row) else { panic("missing thread") }
+  cws_must(row.read == Some(6) && row.unread == Some(3), "newer revisions must update read and unread")
+  cws_must(attachment_versions(dk_parse(row.json)) == (2L, 4L), "newer attachment revisions")
+  t.check(12, 13)
+  t.tick(1)
+  t.close()
+}
+
+test "letters gap: no request for a continuous stream or a rolled back burst" {
+  let t = gap_rig(0)
+  let ev = t.core.events
+  ev.set_should_flush_soon(fn() { true })
+  let _ = batch_ok(ev.apply_sse_batch([lc_event(11, 1), lc_event(11, 2)]))
+  t.tick(0)
+  t.sh.fail_commits = 1
+  let gap = [lc_event(11, 4)]
+  cws_must(ev.apply_sse_batch(gap) is sql::SqlResult::Err(_), "commit failed")
+  t.tick(0)
+  let _ = batch_ok(ev.apply_sse_batch(gap))
+  t.tick(1)
+  t.answer(4, 4)
+  t.check(4, 4)
+  t.tick(1)
+  t.close()
+}
+
+test "letters gap: failures and discarded replies release the request" {
+  for mode in ["failure", "interrupt", "auth", "station", "account", "pending"] {
+    let t = gap_rig(0)
+    let core = t.core
+    core.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+    t.tick(1)
+    if mode == "pending" { core.letters_told(OR_ST, cws_letters_payload(11, 3, 3)) }
+    if mode == "auth" { let _ = core.auth.bump_workspace("ws") }
+    if mode == "station" { core.read_recovery.drop_stations([OR_ST]) }
+    if mode == "account" { core.account_epoch += 1L }
+    if mode == "interrupt" {
+      for i in 0..<t.remote.asked.length() {
+        let (_, path, _, k) = t.remote.asked[i]
+        if path == "/threads/11" { t.remote.answered[i] = true; k(effect::Exit::Interrupted) }
+      }
+    } else if mode == "failure" || mode == "pending" {
+      t.remote.answer("GET", "/threads/11", 503, "{}")
+    } else {
+      t.answer(2, 2)
+    }
+    t.check(0, 0)
+    if mode != "pending" {
+      t.tick(1)
+      core.letters_told(OR_ST, cws_letters_payload(11, 4, 4))
+    }
+    t.tick(2)
+    t.answer(4, 4)
+    t.check(4, 4)
+    t.tick(2)
+    t.close()
+  }
+}
