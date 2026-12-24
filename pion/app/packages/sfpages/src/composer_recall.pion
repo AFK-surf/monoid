@@ -336,6 +336,8 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
     r.wants_older = false
     // (at the draft with nothing said before: nothing; at the earliest: said so, where it stays)
     recall_tell(r, note=if r.at >= 0 { .Earliest } else { RecallNote::Quiet })
+    // (nothing shown: what is said from now on read by the next ↑)
+    recall_unread(r)
     return
   }
   guard !r.asking else { return }
@@ -383,6 +385,29 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
       }
     }
   })
+}
+
+///|
+/// What a round read let go of while none of it shows (the draft in the field, nothing asked or waited for), so the
+/// next ↑ reads the chat as it is then, with what was said since: kept, an answer that held nothing would stop every
+/// ↑ after, and one taken in after the viewer went on typing would leave out what they sent.
+fn recall_unread(r : Recall) -> Unit {
+  guard r.at < 0 && !r.asking && !r.wants_older else { return }
+  r.items = []
+  r.read = false
+  r.first = false
+  r.ceiling = -1
+  r.older_than = -1
+  r.round += 1
+}
+
+///|
+/// Draft `w` sent (in its chat or its outbox): what its history read and never showed read again by the next ↑.
+fn recall_said(w : sfbase::Writing) -> Unit {
+  match collections::ordered_map_get_mapkey(recalls, w.key) {
+    Some(r) => recall_unread(r)
+    Option::None => ()
+  }
 }
 
 ///|
