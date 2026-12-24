@@ -364,11 +364,12 @@ pub struct ClientCore {
   mut inbox_wake_at : Option[Int64]
   /// What the inbox's overlay on `workspaceMarks` made last, held in memory alone (`cc_inbox_memo.pion`).
   inbox_memo : InboxMemo
-  /// Each station's inbox carry asked last (`ws/id`) and the last that settled: a carry asked again while one is out is
+  /// Each station's inbox carry asked last (`inbox_carry_key`) and the last that settled: a carry asked again while one is out is
   /// owed till the latest settles, so a late answer to an older one never clears it (`cc_inbox_state.pion`).
   mut inbox_carry_seq : Int64
   inbox_carry_wanted : Map[String, Int64]
   inbox_carry_settled : Map[String, Int64]
+  inbox_lanes : Map[String, InboxLane]
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
@@ -901,6 +902,7 @@ pub fn ClientCore::new(
     inbox_carry_seq: 0L,
     inbox_carry_wanted: Map::new(),
     inbox_carry_settled: Map::new(),
+    inbox_lanes: Map::new(),
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),

@@ -192,6 +192,10 @@ const SAID = [
     'pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"',
   ]],
   ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
+  // (an edit's `PUT /inbox-state` said as a read, with no key of its own: it may come twice, so the station merges it and writes only what moved)
+  ["pion/client-core/packages/sync/src/cc_inbox_state.pion", read("pion/client-core/packages/sync/src/cc_inbox_state.pion"), ['"PUT", "/inbox-state"', "reads=direct"]],
+  ["pion/station-host/host_sessions/src/inbox_state.pion", read("pion/station-host/host_sessions/src/inbox_state.pion"), ["Some(was) => merge_inbox_state(was,given,now_ms)", "canonical_json(inbox_state_json(was)) == merged_canon"]],
+  ["station/src/api/routes/inbox-state.ts", read("station/src/api/routes/inbox-state.ts"), ["mergeInboxState(was, given, nowMs)", "if (was === null || canonicalInboxState(merged) !== canonicalInboxState(was)) {"]],
   ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
     'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],

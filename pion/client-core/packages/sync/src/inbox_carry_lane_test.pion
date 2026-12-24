@@ -1,0 +1,492 @@
+// The inbox carried to a station one request at a time (`InboxLane`): what is asked meanwhile is carried once after it,
+// an edit made here is written with no read first where the station's last answer is held, and every way a carry ends
+// lets the next one go. The stations here merge and tag as `host_sessions` `inbox_state_route` does.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+struct LaneAsk {
+  put : Bool
+  tag : Option[String]
+  reads : Bool
+  body : String
+  k : (effect::Exit[HttpReply]) -> Unit
+}
+
+/// A station's inbox, each request held till the test answers it.
+struct LaneStation {
+  mut state : Option[InboxState]
+  mut rev : Int
+  /// Events of its own changes not told yet.
+  mut untold : Int
+  asks : Array[LaneAsk]
+  mut next : Int
+  mut most_out : Int
+  mut gets : Int
+  mut whole : Int
+  mut puts : Int
+  mut down : Int
+  mut up : Int
+}
+
+fn LaneStation::new() -> LaneStation {
+  LaneStation::{ state: None, rev: 0, untold: 0, asks: [], next: 0, most_out: 0, gets: 0, whole: 0, puts: 0, down: 0, up: 0 }
+}
+
+fn LaneStation::transport(self : LaneStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if p != "/inbox-state" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not found\"}".to_bytes() }))
+        return
+      }
+      let mut tag : Option[String] = None
+      let mut reads = false
+      for x in h {
+        if x.0 == "if-none-match" { tag = Some(x.1) }
+        if x.0 == "stillfail-reads" { reads = true }
+      }
+      if m == "PUT" { self.puts += 1; self.up += b.length() } else { self.gets += 1 }
+      self.asks.push(LaneAsk::{ put: m == "PUT", tag, reads, body: bytes_to_str(b), k })
+      if self.out() > self.most_out { self.most_out = self.out() }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn LaneStation::out(self : LaneStation) -> Int { self.asks.length() - self.next }
+
+fn LaneStation::said(self : LaneStation) -> String {
+  "{\"state\":" + (match self.state { Some(s) => base_codec::json_stringify(inbox_state_json(s)); None => "null" }) + "}"
+}
+
+/// The write asked first of those out taken in, its answer not given yet.
+fn LaneStation::merge(self : LaneStation, body : String) -> Unit {
+  let given = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(j) => match inbox_state_said(base_codec::json_get(j, "state")) { Some(s) => s; None => panic("lane: no state in " + body) }
+    _ => panic("lane: not JSON")
+  }
+  let next = match self.state { Some(was) => inbox_merge(was, given, 0L); None => given }
+  if self.state is Some(was) && inbox_state_equal(was, next) { return }
+  self.state = Some(next)
+  self.rev += 1
+  self.untold += 1
+}
+
+/// The oldest request out answered as the station would (`merged`: its write was taken in before).
+fn LaneStation::serve(self : LaneStation, merged : Bool = false) -> Unit {
+  let a = self.asks[self.next]
+  self.next += 1
+  if a.put && !merged { self.merge(a.body) }
+  let tag = "\"r" + self.rev.to_string() + "\""
+  if !a.put && a.tag == Some(tag) {
+    (a.k)(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", tag)], body: Bytes::new(0) }))
+    return
+  }
+  let body = self.said().to_bytes()
+  self.down += body.length()
+  if !a.put { self.whole += 1 }
+  (a.k)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", tag)], body }))
+}
+
+fn LaneStation::fail(self : LaneStation, status : Int) -> Unit {
+  let a = self.asks[self.next]
+  self.next += 1
+  if status == 0 {
+    (a.k)(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+  } else {
+    // (404: a station from before the inbox, which says so)
+    let why = if status == 404 { "no route /inbox-state" } else { "no" }
+    (a.k)(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: ("{\"error\":\"" + why + "\"}").to_bytes() }))
+  }
+}
+
+fn lane_must(ok : Bool, why : String) -> Unit { if !ok { panic("inbox_carry_lane_test: " + why) } }
+
+fn lane_told(core : ClientCore, at : String) -> Unit {
+  core.station_memory_told(at, "inboxState", base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS))]))
+}
+
+/// The station's stream as it says its link stands (no stream runs here).
+fn lane_link(core : ClientCore, at : String, state : String) -> Unit {
+  core.station_links.set(at, StationLinkSeen::{ ..link_seen(state, None, None, 0, None, None), told: true })
+}
+
+/// A core over `sts`, every station met and its answer held.
+fn lane_core(rt : effect::Runtime, sts : Array[LaneStation], met : Bool = true) -> ClientCore { lane_open(rt, sts, met=met).0 }
+
+/// `lane_core` and the database it keeps.
+fn lane_open(rt : effect::Runtime, sts : Array[LaneStation], met : Bool = true) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, s, st) = kio_open(rt, sts.length(), sts.length())
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  for i, x in sts {
+    core.attach_station_transport(pcs_address(i + 1), x.transport(), workspace=OPS_WS)
+    lane_link(core, pcs_address(i + 1), "online")
+  }
+  if met {
+    kio_keep(core, 1, ikb_key(1, "first"), 1)
+    lane_settle(rt, [core], sts)
+    for x in sts { x.gets = 0; x.whole = 0; x.puts = 0; x.down = 0; x.up = 0; x.most_out = 0 }
+  }
+  (core, s)
+}
+
+/// Every request answered and every change told to `cores`, till nothing moves.
+fn lane_settle(rt : effect::Runtime, cores : Array[ClientCore], sts : Array[LaneStation]) -> Unit {
+  let _ = rt.run_ready()
+  for _ in 0..<200 {
+    let mut moved = false
+    for i, x in sts {
+      if x.out() > 0 { x.serve(); moved = true }
+      if x.untold > 0 {
+        x.untold = 0
+        for c in cores { lane_told(c, pcs_address(i + 1)) }
+        moved = true
+      }
+    }
+    let _ = rt.run_ready()
+    if !moved { return }
+  }
+  panic("inbox_carry_lane_test: never settles")
+}
+
+fn lane_same(core : ClientCore, x : LaneStation, why : String) -> Unit {
+  match x.state {
+    Some(s) => lane_must(inbox_state_equal(s, core.inbox_state_shown(OPS_WS)), why)
+    None => panic("inbox_carry_lane_test: nothing there: " + why)
+  }
+}
+
+fn lane_free(core : ClientCore, why : String) -> Unit { lane_must(core.inbox_lanes.length() == 0, why + ": a lane is left") }
+
+test "inbox lane: edits in a row send one write and one more after it, to each station, and all end the same" {
+  let rt = effect::Runtime::new()
+  let sts = [LaneStation::new(), LaneStation::new(), LaneStation::new()]
+  let core = lane_core(rt, sts)
+  for i in 0..<8 {
+    kio_keep(core, 10 + i, ikb_key(1, "c" + i.to_string()), 10 + i)
+    let _ = rt.run_ready()
+  }
+  for x in sts {
+    lane_must(x.gets == 0 && x.puts == 1 && x.out() == 1, "one write out")
+    lane_must(x.asks[x.next].reads, "never one that wakes a station")
+    x.serve()
+  }
+  let _ = rt.run_ready()
+  for x in sts { lane_must(x.out() == 1 && x.puts == 2 && x.gets == 0, "one more, with all the rest") }
+  lane_settle(rt, [core], sts)
+  for x in sts {
+    lane_must(x.most_out == 1 && x.puts == 2 && x.whole == 0, "nothing downloaded whole by a read")
+    lane_same(core, x, "the same at the end")
+  }
+  lane_must(core.inbox_state_shown(OPS_WS).kept.length() == 9, "every edit kept")
+  lane_free(core, "settled")
+}
+
+test "inbox lane: a write's own event before its answer asks once after it and takes a 304" {
+  let rt = effect::Runtime::new()
+  let st = LaneStation::new()
+  let core = lane_core(rt, [st])
+  kio_keep(core, 10, ikb_key(1, "c"), 10)
+  let _ = rt.run_ready()
+  st.merge(st.asks[st.next].body)
+  st.untold = 0
+  lane_told(core, pcs_address(1))
+  let _ = rt.run_ready()
+  lane_must(st.out() == 1 && st.gets == 0, "the event waits for the write")
+  st.serve(merged=true)
+  let _ = rt.run_ready()
+  lane_must(st.out() == 1 && st.gets == 1, "read once after it")
+  st.serve()
+  let _ = rt.run_ready()
+  lane_must(st.whole == 0 && st.out() == 0 && !core.inbox_owed_to(pcs_address(1)), "a 304, nothing owed")
+  lane_same(core, st, "as written")
+}
+
+test "inbox lane: two devices editing at once lose nothing put aside, snoozed or kept" {
+  let rt = effect::Runtime::new()
+  let sts = [LaneStation::new(), LaneStation::new()]
+  let a = lane_core(rt, sts)
+  let b = lane_core(rt, sts, met=false)
+  a.device_id = "aaaaaaaaaaaaaaaa"
+  b.device_id = "bbbbbbbbbbbbbbbb"
+  for i in 0..<2 { lane_told(b, pcs_address(i + 1)) }
+  lane_settle(rt, [a, b], sts)
+  for i in 0..<4 {
+    let n = i.to_string()
+    kio_keep(a, 20 + i, ikb_key(1, "a" + n), 20 + i)
+    kio_keep(b, 20 + i, ikb_key(2, "b" + n), 20 + i)
+    let _ = bp_call(a, 40 + i, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:a" + n + "\"}")
+    let _ = bp_call(b, 40 + i, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:b" + n + "\",\"until\":9999999999999}")
+    let _ = rt.run_ready()
+    if i == 1 { for x in sts { x.serve() } }
+  }
+  lane_settle(rt, [a, b], sts)
+  let now = a.inbox_state_shown(OPS_WS)
+  lane_must(inbox_state_equal(now, b.inbox_state_shown(OPS_WS)), "both devices the same")
+  for x in sts { lane_same(a, x, "each station the same") }
+  for i in 0..<4 {
+    let n = i.to_string()
+    lane_must(now.kept.contains(ikb_key(1, "a" + n)) && now.kept.contains(ikb_key(2, "b" + n)), "kept " + n)
+    lane_must(now.dismissed.contains("fail:a" + n) && now.snoozed.contains("fail:b" + n), "put aside " + n)
+  }
+  lane_free(a, "a")
+  lane_free(b, "b")
+}
+
+test "inbox lane: a station gone is owed what it missed and brought it as it comes back" {
+  let rt = effect::Runtime::new()
+  let sts = [LaneStation::new(), LaneStation::new()]
+  let core = lane_core(rt, sts)
+  let at = pcs_address(2)
+  kio_keep(core, 10, ikb_key(1, "c1"), 10)
+  let _ = rt.run_ready()
+  // (asked again while its write is out, which then fails: tried once more, then owed)
+  kio_keep(core, 11, ikb_key(1, "c2"), 11)
+  let _ = rt.run_ready()
+  sts[1].fail(0)
+  let _ = rt.run_ready()
+  lane_must(sts[1].out() == 1, "what was asked meanwhile is tried")
+  sts[1].fail(0)
+  let _ = rt.run_ready()
+  lane_must(sts[1].out() == 0 && carry_record(core).owed.contains("st2"), "owed on disk")
+  lane_link(core, at, "offline")
+  kio_keep(core, 12, ikb_key(1, "c3"), 12)
+  let _ = rt.run_ready()
+  lane_must(!sts[1].asks[sts[1].next].put, "a station not known to be up is read, never written to straight")
+  sts[1].fail(0)
+  core.detach_station_transport(at)
+  kio_keep(core, 13, ikb_key(1, "c4"), 13)
+  lane_settle(rt, [core], [sts[0]])
+  core.attach_station_transport(at, sts[1].transport(), workspace=OPS_WS)
+  lane_link(core, at, "online")
+  core.station_stream_opened(at, resumed=true)
+  lane_settle(rt, [core], sts)
+  for x in sts { lane_same(core, x, "brought all of it") }
+  lane_must(!core.inbox_owed_to(at) && !carry_record(core).owed.contains("st2"), "owes nothing")
+  lane_free(core, "back")
+}
+
+test "inbox lane: every end of a carry lets the next one go" {
+  let rt = effect::Runtime::new()
+  let st = LaneStation::new()
+  let core = lane_core(rt, [st])
+  let at = pcs_address(1)
+  for status in [0, 500, 403, 404] {
+    lane_told(core, at)
+    let _ = rt.run_ready()
+    st.fail(status)
+    let _ = rt.run_ready()
+    lane_free(core, "a read answered " + status.to_string())
+    core.inbox_mark(OPS_WS, "u-alice", false, "st1", true)
+    // (a refused read lets go of its tag: read whole again, so the next edit is written straight)
+    lane_told(core, at)
+    lane_settle(rt, [core], [st])
+    kio_keep(core, 20 + status, ikb_key(1, "s" + status.to_string()), 20 + status)
+    let _ = rt.run_ready()
+    lane_must(st.asks[st.next].put, "written straight")
+    st.fail(status)
+    let _ = rt.run_ready()
+    lane_free(core, "a write answered " + status.to_string())
+    lane_must(core.inbox_owed_to(at) == (status == 0 || status == 500), "owed where not answered for good: " + status.to_string())
+    lane_told(core, at)
+    lane_settle(rt, [core], [st])
+    lane_same(core, st, "carried after " + status.to_string())
+  }
+  // (the stream opened again: one still out on the link before is not waited for, and settles nothing asked since)
+  lane_told(core, at)
+  let _ = rt.run_ready()
+  core.station_stream_opened(at, resumed=true)
+  let _ = rt.run_ready()
+  lane_must(st.out() == 2, "read afresh")
+  st.serve()
+  let _ = rt.run_ready()
+  lane_must(core.inbox_owed_to(at) && core.inbox_lanes.contains(at), "the older answer ends nothing of the new one")
+  lane_settle(rt, [core], [st])
+  lane_must(!core.inbox_owed_to(at), "the new one settles")
+  // (the authorization moved while one is out: its answer dropped, owed, the lane free)
+  lane_told(core, at)
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.serve()
+  let _ = rt.run_ready()
+  lane_free(core, "an answer dropped")
+  lane_must(core.inbox_owed_to(at), "dropped, so owed")
+  // (the transport taken away, then the account: neither leaves one)
+  for gone in ["detach", "account"] {
+    core.attach_station_transport(at, st.transport(), workspace=OPS_WS)
+    lane_link(core, at, "online")
+    lane_told(core, at)
+    let _ = rt.run_ready()
+    lane_must(st.out() == 1, gone + ": out")
+    if gone == "detach" { core.detach_station_transport(at) } else { core.clear_account_scoped_runtime_state() }
+    lane_free(core, gone)
+    st.serve()
+    let _ = rt.run_ready()
+    lane_free(core, gone + ", answered late")
+  }
+}
+
+test "inbox lane: a request never answered is given up at its deadline, and carried again only as asked" {
+  for put in [false, true] {
+    for edited in [false, true] {
+      let why = (if put { "write" } else { "read" }) + (if edited { ", edited meanwhile" } else { "" })
+      let rt = effect::Runtime::new()
+      let st = LaneStation::new()
+      let core = lane_core(rt, [st])
+      let at = pcs_address(1)
+      if put { kio_keep(core, 20, ikb_key(1, "lost"), 20) } else { lane_told(core, at) }
+      let _ = rt.run_ready()
+      let silent = st.asks[st.next]
+      lane_must(st.out() == 1 && silent.put == put, why + ": out")
+      if put {
+        // (taken in by the station, its answer and its event lost)
+        st.merge(silent.body)
+        st.untold = 0
+      }
+      let rev = st.rev
+      if edited {
+        kio_keep(core, 21, ikb_key(1, "after"), 21)
+        let _ = rt.run_ready()
+      }
+      let asked = st.asks.length()
+      rt.advance(JSON_IDLE_MS - 1)
+      let _ = rt.run_ready()
+      lane_must(st.asks.length() == asked && core.inbox_lanes.length() == 1, why + ": waited for till its deadline")
+      rt.advance(1)
+      let _ = rt.run_ready()
+      st.next += 1
+      lane_must(core.inbox_owed_to(at), why + ": still owed")
+      lane_must(st.asks.length() == (if edited { asked + 1 } else { asked }), why + ": carried again only where asked meanwhile")
+      if !edited {
+        lane_free(core, why)
+        rt.advance(3 * JSON_IDLE_MS)
+        let _ = rt.run_ready()
+        lane_must(st.asks.length() == asked, why + ": never again by itself")
+      }
+      // (its answer come after all, saying what no one holds)
+      let (shown, lanes, asks) = (core.inbox_state_shown(OPS_WS), core.inbox_lanes.length(), st.asks.length())
+      let late = "{\"state\":{\"v\":1,\"dismissed\":{\"fail:late\":{\"at\":5}},\"snoozed\":{}}}"
+      for _ in 0..<2 {
+        (silent.k)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"late\"")], body: late.to_bytes() }))
+        let _ = rt.run_ready()
+      }
+      lane_must(inbox_state_equal(shown, core.inbox_state_shown(OPS_WS)) && core.inbox_owed_to(at), why + ": the late answer changes nothing")
+      lane_must(core.inbox_lanes.length() == lanes && st.asks.length() == asks, why + ": the late answer ends and asks nothing")
+      if !edited { core.station_stream_opened(at, resumed=true) }
+      lane_settle(rt, [core], [st])
+      lane_same(core, st, why)
+      lane_free(core, why + ", at the end")
+      lane_must(!core.inbox_owed_to(at), why + ": nothing owed at the end")
+      lane_must(st.rev == (if edited { rev + 1 } else { rev }), why + ": what the station had taken is not written again")
+    }
+  }
+}
+
+test "inbox lane: a record that cannot be written ends the carry" {
+  let rt = effect::Runtime::new()
+  let st = LaneStation::new()
+  let (core, db) = lane_open(rt, [st])
+  let at = pcs_address(1)
+  st.merge("{\"state\":{\"v\":1,\"dismissed\":{\"fail:other\":{\"at\":5}},\"snoozed\":{}}}")
+  let _ = core.db.flush_soon()
+  for op in ["sql.exec", "sql.run"] { db.refuse.set(op, "database or disk is full") }
+  lane_told(core, at)
+  let _ = rt.run_ready()
+  st.serve()
+  let _ = rt.run_ready()
+  lane_free(core, "a write of the record refused")
+  lane_must(!core.inbox_state_shown(OPS_WS).dismissed.contains("fail:other"), "not taken in")
+  lane_must(core.inbox_owed_to(at), "what could not be written down is still owed")
+  for op in ["sql.exec", "sql.run"] { db.refuse.remove(op) }
+  lane_told(core, at)
+  lane_settle(rt, [core], [st])
+  lane_same(core, st, "written down as the disk takes it")
+  lane_must(!core.inbox_owed_to(at), "owed no more")
+}
+
+test "inbox lane: the stream opened again while an edit's write is out, answered late or never" {
+  for order in ["write first", "read first", "write never"] {
+    let rt = effect::Runtime::new()
+    let st = LaneStation::new()
+    let core = lane_core(rt, [st])
+    let at = pcs_address(1)
+    kio_keep(core, 20, ikb_key(1, "late"), 20)
+    let _ = rt.run_ready()
+    lane_must(st.out() == 1 && st.asks[st.next].put && st.asks[st.next].reads, order + ": the edit written straight")
+    // (an edit made meanwhile waits for it)
+    kio_keep(core, 21, ikb_key(1, "after"), 21)
+    let _ = rt.run_ready()
+    lane_must(st.out() == 1, order + ": the next edit waits")
+    let write = st.asks[st.next]
+    core.station_stream_opened(at, resumed=true)
+    let _ = rt.run_ready()
+    lane_must(st.out() == 2 && !st.asks[st.next + 1].put, order + ": read afresh, the write not waited for")
+    if order != "write first" {
+      // (taken in by the station, its answer held)
+      st.merge(write.body)
+      st.next += 1
+    } else {
+      st.serve()
+      let _ = rt.run_ready()
+      lane_must(core.inbox_owed_to(at) && core.inbox_lanes.length() == 1, order + ": its answer ends nothing of the new one")
+    }
+    lane_settle(rt, [core], [st])
+    lane_same(core, st, order)
+    lane_free(core, order)
+    lane_must(!core.inbox_owed_to(at), order + ": nothing owed")
+    if order == "read first" {
+      let asked = st.asks.length()
+      (write.k)(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      lane_settle(rt, [core], [st])
+      lane_must(!core.inbox_owed_to(at) && st.asks.length() == asked, order + ": the older one failing late owes nothing")
+      lane_free(core, order + ", late")
+    }
+  }
+}
+
+/// The same edits and events, the requests and bytes they cost.
+test "inbox lane: what 12 edits cost over 6 stations" (w : World) {
+  let rt = effect::Runtime::new()
+  let sts : Array[LaneStation] = []
+  for _ in 0..<6 { sts.push(LaneStation::new()) }
+  let core = lane_core(rt, sts, met=false)
+  let full = inbox_empty()
+  for i in 0..<200 { full.dismissed.set("chat:" + OPS_WS + "/st1/old-" + i.to_string(), InboxDismissed::{ at: 5L, deleted: false }) }
+  for x in sts { x.state = Some(full); x.rev = 1 }
+  for i in 0..<6 { lane_told(core, pcs_address(i + 1)) }
+  lane_settle(rt, [core], sts)
+  for x in sts { x.gets = 0; x.whole = 0; x.puts = 0; x.down = 0; x.up = 0; x.most_out = 0 }
+  // (four bursts of three edits, a write's event told before its answer)
+  for burst in 0..<4 {
+    for i in 0..<3 {
+      kio_keep(core, 100 + burst * 3 + i, ikb_key(1, "e" + burst.to_string() + "-" + i.to_string()), 10 + burst * 3 + i)
+      let _ = rt.run_ready()
+    }
+    for _ in 0..<60 {
+      for i, x in sts {
+        if x.out() == 0 { continue }
+        let a = x.asks[x.next]
+        if a.put { x.merge(a.body) }
+        if x.untold > 0 { x.untold = 0; lane_told(core, pcs_address(i + 1)); let _ = rt.run_ready() }
+        x.serve(merged=true)
+      }
+      let _ = rt.run_ready()
+    }
+    lane_settle(rt, [core], sts)
+  }
+  let mut gets = 0; let mut whole = 0; let mut puts = 0; let mut down = 0; let mut up = 0; let mut most = 0
+  for x in sts {
+    lane_same(core, x, "the same at the end")
+    gets += x.gets; whole += x.whole; puts += x.puts; down += x.down; up += x.up
+    if x.most_out > most { most = x.most_out }
+  }
+  io_println(w, "LANE-COST GET " + gets.to_string() + " (whole " + whole.to_string() + ") PUT " + puts.to_string() + " down " + down.to_string() + " up " + up.to_string() + " most out at a station " + most.to_string())
+  lane_must(whole == 0 && most == 1 && puts <= 48, "at most two writes a burst a station")
+}

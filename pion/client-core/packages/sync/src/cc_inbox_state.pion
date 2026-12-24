@@ -1000,7 +1000,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
   let mut next_owed = owed
   if let Some((id, gen)) = carry {
     met = carry_listed(met, id, true).unwrap_or(met)
-    if self.inbox_carry_wanted.get(ws + "/" + id) == Some(gen) && (accepted || !inbox_needs_put(merged, given, now_ms)) {
+    if self.inbox_carry_wanted.get(inbox_carry_key(ws, id)) == Some(gen) && (accepted || !inbox_needs_put(merged, given, now_ms)) {
       next_owed = carry_listed(owed, id, false).unwrap_or(owed)
     }
   }
@@ -1008,10 +1008,10 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
   // Invalidate older requests only after the edit succeeds.
   for id in unavailable {
     self.inbox_carry_seq += 1L
-    self.inbox_carry_wanted.set(ws + "/" + id, self.inbox_carry_seq)
+    self.inbox_carry_wanted.set(inbox_carry_key(ws, id), self.inbox_carry_seq)
   }
   for address in reached {
-    self.inbox_carry(address)
+    self.inbox_carry(address, local=besides is None)
   }
   Ok(())
 }
@@ -1099,48 +1099,146 @@ fn ClientCore::inbox_owed_to(self : ClientCore, address : String) -> Bool {
         Err(_) => inbox_held_none()
       }
       let id = present::choose_station_id(address)
-      self.inbox_carry_out(ws + "/" + id) || h.owed.contains(id) || !h.met.contains(id)
+      self.inbox_carry_out(inbox_carry_key(ws, id)) || h.owed.contains(id) || !h.met.contains(id)
     }
     None => false
   }
 }
 
-fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
+/// A station's one inbox carry under way (`ClientCore.inbox_lanes`, by `inbox_carry_key`), what is asked meanwhile carried once
+/// as it ends. Each of its requests ends by its deadline (`within`, `JSON_IDLE_MS` from when it is sent): one never
+/// answered would hold the lane while the link stays up. Given up, the inbox stays owed and is carried again by the next
+/// ask (a change, an event, the stream opening), at once where one came meanwhile, never by itself.
+struct InboxLane {
+  /// The latest ask it answers for (`inbox_carry_wanted`).
+  mut gen : Int64
+  mut again : Bool
+  /// One of those asked again is an edit made here.
+  mut local : Bool
+}
+
+struct InboxCarry {
+  address : String
+  ws : String
+  sub : String
+  id : String
+  key : String
+  epoch : Int64
+  lane : InboxLane
+}
+
+/// The inbox carried to station `address`, one carry of it at a time. `local`: for an edit made here, written without a
+/// read first where the station can take it (`inbox_carry_direct`). `afresh`: its stream opened again, so one still out
+/// on the link before is not waited for.
+fn ClientCore::inbox_carry(self : ClientCore, address : String, local : Bool = false, afresh : Bool = false) -> Unit {
   let ws = choose_scope_of(address)
   let sub = match self.progress_who(ws) {
     Some(s) => s
     None => return
   }
   let id = present::choose_station_id(address)
-  let key = ws + "/" + id
+  let key = inbox_carry_key(ws, id)
   self.inbox_carry_seq += 1L
   let gen = self.inbox_carry_seq
   self.inbox_carry_wanted.set(key, gen)
-  let fail = fn() -> Unit { self.inbox_carry_fail(ws, sub, id, key, gen) }
-  if !self.stars_reached(address) {
-    return fail()
+  match self.inbox_lanes.get(key) {
+    Some(out) => {
+      out.again = !afresh
+      out.local = out.local || local
+      if !afresh { return }
+      self.inbox_lanes.remove(key)
+    }
+    None => ()
   }
-  let epoch = self.account_epoch
-  let on_drop = fn() -> Unit { if self.account_epoch == epoch { fail() } }
-  let sent_get = self.station_get_k(address, "/inbox-state", "inboxState", on_drop=on_drop, fn(got : StationGot) -> Unit {
+  if !self.stars_reached(address) {
+    return self.inbox_carry_fail(ws, sub, id, key, gen)
+  }
+  let c = InboxCarry::{ address, ws, sub, id, key, epoch: self.account_epoch, lane: InboxLane::{ gen, again: false, local: false } }
+  self.inbox_lanes.set(key, c.lane)
+  if !local {
+    return self.inbox_carry_read(c)
+  }
+  // (what the station lacks is worked out in a task of its own, never in the turn of the person's edit)
+  let _ = self.rt.fork_quiet_named("inboxState-edit:" + address, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !self.inbox_lane_takes(c) {
+      self.inbox_carry_end(c, false)
+    } else {
+      match self.inbox_carry_direct(c) {
+        Some(now) => self.inbox_carry_write(c, now, direct=true)
+        None => self.inbox_carry_read(c)
+      }
+    }
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+fn ClientCore::inbox_lane_holds(self : ClientCore, c : InboxCarry) -> Bool {
+  match self.inbox_lanes.get(c.key) {
+    Some(out) => physical_equal(out, c.lane)
+    None => false
+  }
+}
+
+/// What was asked till now answered for by what `c` sends next; false where its lane was let go of.
+fn ClientCore::inbox_lane_takes(self : ClientCore, c : InboxCarry) -> Bool {
+  if !self.inbox_lane_holds(c) { return false }
+  c.lane.gen = self.inbox_carry_wanted.get(c.key).unwrap_or(c.lane.gen)
+  c.lane.again = false
+  c.lane.local = false
+  true
+}
+
+/// Every way carry `c` ends: its lane let go of, and what was asked meanwhile carried.
+fn ClientCore::inbox_carry_end(self : ClientCore, c : InboxCarry, settled : Bool, met? : Bool) -> Unit {
+  if self.account_epoch != c.epoch { return }
+  if settled {
+    self.inbox_carry_settle(c.ws, c.sub, c.id, c.key, c.lane.gen, met?=met)
+  } else {
+    self.inbox_carry_fail(c.ws, c.sub, c.id, c.key, c.lane.gen)
+  }
+  if self.inbox_lane_holds(c) { self.inbox_lanes.remove(c.key) }
+  if c.lane.again && !self.inbox_lanes.contains(c.key) {
+    c.lane.again = false
+    self.inbox_carry(c.address, local=c.lane.local)
+  }
+}
+
+/// What is kept here, where it goes to the station with no read first: its stream up (so awake), met before, and its last
+/// answer held and lacking some of it. The station merges a write and answers all it then holds, as a read would.
+fn ClientCore::inbox_carry_direct(self : ClientCore, c : InboxCarry) -> Option[InboxState] {
+  let up = match self.station_link_told(c.address) { Some(seen) => seen.state == "online"; None => false }
+  if !up || (self.local_outbox.station_sleeping)(c.address) || self.write_refused(c.address).is_some() { return None }
+  let canon = self.membership.canonicalize(c.address, fallback_ws=self.workspace)
+  let said = match self.etag_cache.peek(etag_cache_key(canon, self.auth.workspace_auth_gen(c.ws).to_int64(), "/inbox-state")) {
+    Some(entry) => entry.json
+    None => return None
+  }
+  match (self.inbox_record(c.ws, c.sub), inbox_state_said(base_codec::json_get(said, "state"))) {
+    (Ok(h), Some(there)) if h.met.contains(c.id) => match h.state {
+      Some(now) if inbox_needs_put(now, there, self.choose_now()) => Some(now)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::inbox_carry_read(self : ClientCore, c : InboxCarry) -> Unit {
+  let fail = fn() -> Unit { self.inbox_carry_end(c, false) }
+  let sent = self.station_get_k(c.address, "/inbox-state", "inboxState", on_drop=fail, within=true, fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => fail()
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
-        if stars_from_before(status, said) || status == 403 {
-          self.inbox_carry_settle(ws, sub, id, key, gen, met=true)
-        } else {
-          fail()
-        }
+        if stars_from_before(status, said) || status == 403 { self.inbox_carry_end(c, true, met=true) } else { fail() }
       } else {
         let there = inbox_state_said(base_codec::json_get(said, "state"))
         match there {
-          Some(t) => if self.inbox_take(ws, sub, t, Some(address), staged=true, carry=(id, gen)) is Err(_) { return fail() }
+          Some(t) => if self.inbox_take(c.ws, c.sub, t, Some(c.address), staged=true, carry=(c.id, c.lane.gen)) is Err(_) { return fail() }
           None => ()
         }
-        let kept = match self.inbox_record(ws, sub) {
+        let kept = match self.inbox_record(c.ws, c.sub) {
           Ok(h) => h.state
-          Err(_) => return
+          Err(_) => return fail()
         }
         let now_ms = self.choose_now()
         let bring = match (kept, there) {
@@ -1149,37 +1247,39 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
           _ => None
         }
         match bring {
-          None => self.inbox_carry_settle(ws, sub, id, key, gen, met=true)
+          None => self.inbox_carry_end(c, true, met=true)
           Some(now) => {
-            self.inbox_mark(ws, sub, false, id, true)
-            let sent = self.station_send_k(address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=on_drop, seed_get=true, fn(put : StationGot) -> Unit {
-              match put {
-                StationGot::Answered(s2, back) =>
-                if s2 >= 200 && s2 < 300 {
-                  match inbox_state_said(base_codec::json_get(back, "state")) {
-                    Some(kept_back) => if self.inbox_take(ws, sub, kept_back, Some(address), staged=true, carry=(id, gen), accepted=true) is Err(_) { return fail() }
-                    None => ()
-                  }
-                  self.inbox_carry_settle(ws, sub, id, key, gen)
-                } else if s2 != 403 && !stars_from_before(s2, back) {
-                  fail()
-                } else {
-                  self.inbox_carry_settle(ws, sub, id, key, gen)
-                }
-                StationGot::NotAnswered(_) => fail()
-              }
-            })
-            if !sent {
-              fail()
-            }
+            self.inbox_mark(c.ws, c.sub, false, c.id, true)
+            if self.inbox_lane_takes(c) { self.inbox_carry_write(c, now) } else { fail() }
           }
         }
       }
     }
   })
-  if !sent_get {
-    fail()
-  }
+  if !sent { fail() }
+}
+
+/// `now` written to the station. `direct`: said as a read (`stillfail-reads`), so it never wakes one asleep since. It
+/// then says no key of its own and may be sent twice, unlike other writes: safe for this route alone, whose station
+/// merges entry by entry (`merge_inbox_state`), so the same state again writes nothing and tells no device.
+fn ClientCore::inbox_carry_write(self : ClientCore, c : InboxCarry, now : InboxState, direct : Bool = false) -> Unit {
+  let fail = fn() -> Unit { self.inbox_carry_end(c, false) }
+  let sent = self.station_send_k(c.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, reads=direct, within=true, fn(put : StationGot) -> Unit {
+    match put {
+      StationGot::Answered(status, back) =>
+      if status >= 200 && status < 300 {
+        match inbox_state_said(base_codec::json_get(back, "state")) {
+          Some(kept_back) => if self.inbox_take(c.ws, c.sub, kept_back, Some(c.address), staged=true, carry=(c.id, c.lane.gen), accepted=true) is Err(_) { return fail() }
+          None => ()
+        }
+        self.inbox_carry_end(c, true)
+      } else {
+        self.inbox_carry_end(c, status == 403 || stars_from_before(status, back))
+      }
+      StationGot::NotAnswered(_) => fail()
+    }
+  })
+  if !sent { fail() }
 }
 
 /// `inbox-state.ts` `newlyAsideKeys`: the `chat:` keys (not a thread's) a state newly put aside, dismissed or snoozed now

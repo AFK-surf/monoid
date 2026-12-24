@@ -79,6 +79,7 @@ git -C "$work" config core.sparseCheckoutCone false
 /pion/station-host/host_sessions/src/plugins_door.pion
 /pion/station-host/host_sessions/src/runtime_compat.pion
 /pion/station-host/host_sessions/src/scheduling_door.pion
+/pion/station-host/host_sessions/src/inbox_state.pion
 /pion/station-host/host_sessions/src/switch_station.pion
 /pion/station-host/host_vault/src/member_routes.pion
 /pion/station-main/**

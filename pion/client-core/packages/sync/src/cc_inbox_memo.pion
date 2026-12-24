@@ -356,7 +356,13 @@ fn inbox_update_others(before : base_codec::Json, mark : base_codec::Json, out :
   Some(base_codec::json_obj(fields))
 }
 
-/// Whether a carry to station `key` (`ws/id`) asked last has not settled yet (`inbox_carry`).
+/// The one key a station's carries are kept by (`inbox_carry_wanted`, `inbox_carry_settled`, `inbox_lanes`).
+fn inbox_carry_key(ws : String, id : String) -> String { ws + "/" + id }
+
+/// `inbox_carry_key` of the station at `address`.
+fn inbox_carry_key_at(address : String) -> String { inbox_carry_key(choose_scope_of(address), present::choose_station_id(address)) }
+
+/// Whether a carry to station `key` (`inbox_carry_key`) asked last has not settled yet (`inbox_carry`).
 fn ClientCore::inbox_carry_out(self : ClientCore, key : String) -> Bool {
   self.inbox_carry_wanted.get(key).unwrap_or(0L) > self.inbox_carry_settled.get(key).unwrap_or(0L)
 }
@@ -366,7 +372,7 @@ fn ClientCore::inbox_mark_needed(self : ClientCore, address : String) -> Unit {
   let ws = choose_scope_of(address)
   if self.progress_who(ws) is Some(_) {
     self.inbox_carry_seq += 1L
-    self.inbox_carry_wanted.set(ws + "/" + present::choose_station_id(address), self.inbox_carry_seq)
+    self.inbox_carry_wanted.set(inbox_carry_key_at(address), self.inbox_carry_seq)
   }
 }
 

@@ -175,6 +175,7 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_sessions/src/move_member.pion",
     "pion/station-host/host_sessions/src/member_reads.pion",
+    "pion/station-host/host_sessions/src/inbox_state.pion",
     "pion/station-host/host_sessions/src/switch_station.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
