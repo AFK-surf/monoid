@@ -625,7 +625,8 @@ fn UsageCounter::sweep_once(
   }
 }
 
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, idle_trim_wait_ms~ : Int64 = host_runtime::IDLE_TRIM_WAIT_MS) -> Unit {
+/// `timed_wake`: the wake's wait with a deadline, the channel's own unless given.
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, timed_wake~ : Option[(Int64) -> Result[Option[Bool], Unit]] = None) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
@@ -647,8 +648,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     let (got, idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
-      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-      wait_ms=idle_trim_wait_ms,
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { match timed_wake { Some(f) => f(ms); None => self.wake.recv_timeout(ms) } },
       on_idle=fn() -> Unit { held.clear(); db.release_memory() },
     )
     trimmed_idle = idle
