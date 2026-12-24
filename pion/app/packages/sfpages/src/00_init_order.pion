@@ -9151,9 +9151,6 @@ let deck_pad_alpha : Double = 0.14
 // origin: screen_input_deck_node.pion
 let deck_key_radius : Double = 7.0
 
-// origin: screen_input_deck_node.pion: a corner key's corner in the deck's, concentric with it (26, deck_pad_x in)
-let deck_key_outer_radius : Double = 18.0
-
 // origin: screen_input_deck_node.pion: the room over the head, its pills as far in from the top as from the side
 let deck_head_top : Double = 4.0
 
@@ -9188,8 +9185,9 @@ let deck_half_down : Int = 2
 let deck_split_gap : Double = 2.0
 
 // origin: screen_input_deck_node.pion
+// (in Comma's look the composer's corner (radius-4xl), on its corner ladder, as the deck stands where the composer stood)
 fn deck_box(h : Double) -> ui::Style {
-  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=.Xl3)
+  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=if sf::comma_look_now() { .Xl4 } else { .Xl3 })
 }
 
 // origin: screen_input_deck_node.pion
