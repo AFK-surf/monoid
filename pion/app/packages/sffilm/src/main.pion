@@ -200,6 +200,13 @@ fn main() -> Unit {
     let src = src_fn()
     // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
     (sfbase::made_frame.v)(ui::current())
+    // (after src_fn()'s new_run() resets native_bars: match sfdesk::nav_frame when STILLFAIL_FILM_NAV_ABLE=1)
+    if native_env("STILLFAIL_FILM_NAV_ABLE") == "1" {
+      sf::native_bars.on.set(true)
+      root.reacts(fn() { ui::system_bars().right }, fn(r) {
+        sf::native_bars.side.set(sf::dmax(0.0, r))
+      })
+    }
     let own = native_env("STILLFAIL_FILM_WORKSPACE")
     if own != "" {
       sfbase::workspace_window_drawn(own)

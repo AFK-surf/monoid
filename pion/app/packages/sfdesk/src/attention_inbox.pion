@@ -820,7 +820,7 @@ fn attention_beside_seen(items : Array[(String, codec::Json)]) -> Unit {
 ///|
 /// A row of 待处理 (`i`, of workspace `ws`) opened beside its list (大屏, 中屏): its chat in the pane, the list kept,
 /// at what waits in it (a card's post: go_to); a chat of another workspace opened here as it is, no switch.
-fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
+fn attention_open_beside(i : codec::Json, src? : sfbase::Source, reveal_page~ : Bool = true) -> Unit {
   if attention_is_system(i) {
     return
   }
@@ -844,7 +844,9 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
     .Chat(_) => sfbase::app.nav.replace(.Chat(chat))
     _ => sfbase::app.nav.push(.Chat(chat))
   }
-  show_page()
+  if reveal_page {
+    show_page()
+  }
   if keep_src is Some(s) { sfbase::after_page_opens(fn() { attention_keep(s, i, false) }) }
 }
 
@@ -971,7 +973,8 @@ fn attention_land(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
     if attention_is_system(it.1) { continue }
     let kind = settings::text(Some(it.1), "kind")
     if kind == "alert" || kind == "wait" {
-      attention_open_beside(it.1, src=src)
+      // (keep an in-flight slide to the inbox sidebar, e.g. tapping the Duo bell, intact while auto-landing beside it)
+      attention_open_beside(it.1, src=src, reveal_page=wide.tape_ask.untracked() != Some(TapePane::Side))
       return
     }
   }

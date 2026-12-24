@@ -312,7 +312,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     side_top_node(q, fn() { at().brand })
     // (on the tape, the room 新建对话's row has over it there: clear of the panel's top corners)
     q.box(fn(gap) {
-      gap.height(.By(fn() { Some(if at().tape { band_new_top + band_new_tape_over(at=side_band_at(at(), false)) } else { 0.0 }) }), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+      gap.height(.By(fn() { Some(if at().tape && !sf::native_on() { band_new_top + band_new_tape_over(at=side_band_at(at(), false)) } else { 0.0 }) }), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
     }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     |> ignore
     // (a minute's time for every row's at its end, one clock for the list)
@@ -522,34 +522,56 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
   q.box(fn(head) {
     sf::style_node(head, fn() {
       let a = band_at()
-      // (its keys' last, 通知设置, in the floating drawer's top right corner: as far in from its top and side as makes
-      // it concentric with that corner (round 14, att_head_key_side's half), never nearer than the bar's filter_bar_in)
-      let key_in = if a.tape && !a.in_bar {
-        sf::dmax(filter_bar_in, sf::tape_side_corners()[1].radius(a.roots) - att_head_key_side / 2.0)
-      } else {
-        filter_bar_in
-      }
-      let pt = band_between(8.0, key_in, at=a)
-      let pb = band_between(4.0, sf::dmax(0.0, 4.0 + (8.0 - key_in)), at=a)
-      let pr = band_between(9.0, key_in, at=a)
-      // (its words over the list's rows' words: as far in as theirs from the sidebar's edge, less the rail's 8 its margin
-      // takes: sf::list_line_in, sf::band_pad_in)
       let la = side_list_at(at())
       let pl = sf::list_line_in(la) + sf::band_pad_in(la) - side_into_rail
-      att_side_head().then(ui::style(pl=sf::room_of(pl), pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(pb)))
+      if sf::native_on() {
+        // Duo touch sidebar (~240pt wide): stack title over a row of touch-sized icon buttons so neither truncates,
+        // and keep the title aligned with the chat header beside it instead of double-counting the corner inset.
+        let key_side = sf::nav_pill_key()
+        let corner_r = sf::tape_side_corners()[0].radius(a.roots)
+        let pt = sf::dmax(6.0, corner_r * 0.45 - a.brand)
+        let pr = sf::dmax(12.0, sf::tape_side_corners()[1].radius(a.roots) - key_side / 2.0)
+        att_side_head().then(ui::style(pl=sf::room_of(pl), pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(4.0)))
+      } else {
+        // (its keys' last, 通知设置, in the floating drawer's top right corner: as far in from its top and side as makes
+        // it concentric with that corner (round 14, att_head_key_side's half), never nearer than the bar's filter_bar_in)
+        let key_in = if a.tape && !a.in_bar {
+          sf::dmax(filter_bar_in, sf::tape_side_corners()[1].radius(a.roots) - att_head_key_side / 2.0)
+        } else {
+          filter_bar_in
+        }
+        let pt = band_between(8.0, key_in, at=a)
+        let pb = band_between(4.0, sf::dmax(0.0, 4.0 + (8.0 - key_in)), at=a)
+        let pr = band_between(9.0, key_in, at=a)
+        // (its words over the list's rows' words: as far in as theirs from the sidebar's edge, less the rail's 8 its margin
+        // takes: sf::list_line_in, sf::band_pad_in)
+        att_side_head().then(ui::style(pl=sf::room_of(pl), pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(pb)))
+      }
     }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     head.margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-    head.box(fn(top) {
-      sf::style_node(top, fn() { att_side_top() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-      sf::words_node(top, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { att_side_title }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      |> ignore
+    head.pick(at_once=true, sf::native_on, fn(top, native) {
+      let key_side = if native { sf::nav_pill_key() } else { att_head_key_side }
+      let icon_sz = if native { sf::nav_icon_size(touch_size=18.0) } else { 15.0 }
+      let key_gap = if native { 4.0 } else { 2.0 }
+      if native {
+        sf::style_node(top, fn() { ui::style(w=.Full, gap=.S1) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::words_node(top, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { att_side_title }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+      } else {
+        sf::style_node(top, fn() { att_side_top() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::words_node(top, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { att_side_title }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+        |> ignore
+      }
       top.box(fn(keys) {
-        keys.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        attention_filter_key_node(keys, src, w, tips=tips, size=att_head_key_side, icon_size=15.0)
-        attention_rest_key_node(keys, src, tips=tips, size=att_head_key_side, icon_size=15.0)
+        keys.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(key_gap), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        if native {
+          // Optically align the first icon's glyph edge with the title and list rows above/below it.
+          keys.margin(.Is((-((key_side - icon_sz) / 2.0), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        }
+        attention_filter_key_node(keys, src, w, tips=tips, size=key_side, icon_size=icon_sz)
+        attention_rest_key_node(keys, src, tips=tips, size=key_side, icon_size=icon_sz)
         keys.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             let list = signals::untracked(unread)
@@ -561,17 +583,17 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
               _ => attention_read_all(src, list)
             }
-          }, tips=tips, size=att_head_key_side, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          }, tips=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         // 清除已读: there while the list shows any row read and kept
         keys.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
           sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
             attention_clear_read(src, w, signals::untracked(read))
-          }, tips=tips, size=att_head_key_side, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          }, tips=tips, size=key_side, icon_size=icon_sz, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=att_head_key_side, icon_size=15.0, linked=fn() {
+        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=key_side, icon_size=icon_sz, linked=fn() {
           if band_at().in_bar {
             Some(filter_bar_link())
           } else {
