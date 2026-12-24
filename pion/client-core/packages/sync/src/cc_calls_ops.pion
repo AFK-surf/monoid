@@ -274,7 +274,7 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
 fn away_said(said : String, lang : String, status : Int) -> Option[String] {
   let state = match said {
     "member duplex dispatcher is busy" | "too many pending overview requests" => "busy"
-    "the station did not answer in time; try again" => return Some(i18n::tr(lang, "station.refused.rig.noAnswer"))
+    "the station did not answer in time; try again" | "the station did not answer in time" => return Some(i18n::tr(lang, "station.refused.rig.noAnswer"))
     _ => away_state(said)
   }
   match state {
@@ -287,7 +287,8 @@ fn away_said(said : String, lang : String, status : Int) -> Option[String] {
 
 /// The state `said` gives as the whole of its first clause ("the station is busy; try again shortly", "station_stopping",
 /// "The Station is stopping"; "busy" where it gives two), else "": a clause that goes on ("the station is busy with a
-/// move of this chat") is another refusal's own, which says more than these words do.
+/// move of this chat") is another refusal's own, which says more than these words do, unless all it asks is to try again
+/// shortly ("the station is busy with the vault; try again shortly").
 fn away_state(said : String) -> String {
   let mut end = 0
   while end < said.length() && end < 48 && said[end] != 59 && said[end] != 58 && said[end] != 46 { end += 1 }
@@ -297,13 +298,16 @@ fn away_state(said : String) -> String {
   if at >= words.length() || words[at] != "station" { return "" }
   at += 1
   if at < words.length() && words[at] == "is" { at += 1 }
+  if at < words.length() && words[at] == "still" { at += 1 }
   if at >= words.length() || !(["busy", "starting", "stopping", "closing"].contains(words[at])) { return "" }
   let state = words[at]
   match words.length() - at {
     1 => state
-    2 => if state == "busy" && words[at + 1] == "reading" { state } else { "" }
-    3 => if words[at + 1] == "or" && (words[at + 2] == "busy" || words[at + 2] == "stopping") { "busy" } else { "" }
-    _ => ""
+    3 if words[at + 1] == "or" && (words[at + 2] == "busy" || words[at + 2] == "stopping") => "busy"
+    _ => {
+      let rest = ascii_lower_trim(said.slice(end, said.length()))
+      if state == "busy" && (rest == "; try again shortly" || rest == "; ask again shortly") { state } else { "" }
+    }
   }
 }
 
