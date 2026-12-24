@@ -718,7 +718,7 @@ pub fn AttendState::chat(
       let m = messages[i]
       if end_seq_of(m) > read {
         match parse_attend_i64(m, "createdAt") {
-          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") {
+          Some(cat) => if cat <= opened && !cl_is_true(m, "mine") && !is_non_unread_notice(m) {
             return Some(seq_of(m))
           }
           None => ()

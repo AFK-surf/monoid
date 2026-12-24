@@ -1,0 +1,32 @@
+// Tests that `compute_chat_unread_line` skips non-failure queued/compact (`short`) and foldable system notices,
+// while keeping failure notices and advancing to the next real message.
+
+import "base_codec"
+
+fn snul_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in: " + s)
+  }
+}
+
+fn snul_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sync notice_unread_line_test failed: " + msg)
+  }
+}
+
+test "compute_chat_unread_line skips queued and foldable notices and keeps failure notices" {
+  let slot = ChatOpenSlot::new(1L, "st1", 7)
+  let first = snul_parse("{\"seq\":1,\"createdAt\":100,\"mine\":true}")
+  let queued = snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\",\"retrySession\":\"s1\"}}")
+  let foldable = snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"上下文已压缩\"}}")
+  let fail = snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":true,\"words\":\"与模型服务的连接中断\"}}")
+  let reply = snul_parse("{\"seq\":3,\"createdAt\":300,\"mine\":false,\"system\":false}")
+
+  snul_must(compute_chat_unread_line(slot, [first, queued], false, 1, 1000L) == None, "queued-only omits unreadLine")
+  snul_must(compute_chat_unread_line(slot, [first, queued, reply], false, 1, 1000L) == Some(3), "queued then reply lands on seq 3")
+  snul_must(compute_chat_unread_line(slot, [first, foldable], false, 1, 1000L) == None, "foldable-only omits unreadLine")
+  snul_must(compute_chat_unread_line(slot, [first, foldable, reply], false, 1, 1000L) == Some(3), "foldable then reply lands on seq 3")
+  snul_must(compute_chat_unread_line(slot, [first, fail], false, 1, 1000L) == Some(2), "failure notice keeps unreadLine")
+}
