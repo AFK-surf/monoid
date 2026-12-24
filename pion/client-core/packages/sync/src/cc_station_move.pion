@@ -297,7 +297,10 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   }
   let role = self.choose_role(ws)
   let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin" }
-  present::as_shaped("MoveView", present::cj_with(present::move_shown(raw, asked, self.lang), "size", self.move_size_value(topic)))
+  let shown = present::cj_with(present::move_shown(raw, asked, self.lang), "size", self.move_size_value(topic))
+  // (as the move itself is refused by, `light_move_gate`; its overview not read yet says nothing of it)
+  let full_only = match self.choose_overview(st) { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
+  present::as_shaped("MoveView", if full_only { present::cj_with(shown, "fullOnly", base_codec::json_bool(true)) } else { shown })
 }
 
 /// The `stationMove` topic: as the station said it last in this authorization, shown as its page draws it; else a

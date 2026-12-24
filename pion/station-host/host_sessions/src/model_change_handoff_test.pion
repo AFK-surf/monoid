@@ -235,6 +235,31 @@ test "model change: strict target admission ignores both caps but rejects exhaus
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "a person's move takes the account an automatic one passes over, never one that cannot run" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("by-person")
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let cfg = sched_j("{\"scheduling\":{\"maxSessions\":1},\"profiles\":[{\"id\":\"a\",\"home\":\"homes/a\",\"runtime\":\"claude\",\"maxConcurrentSessions\":2,\"models\":[\"opus\"]}]}")
+  hs_seed_connect(db,"s","a","om1")
+  owner.active.set("s",r2_make_run("a","t",["a"]))
+  let admit = fn(by_person : Bool) -> Bool {
+    handoff_admit_local(Some(w),db,owner,cfg,Some("ws1"),1800000000000L,"claude",Some("opus"),"ws1",by_person~).is_ok()
+  }
+  // 8% of its week left, a session on it, and the station at its own cap.
+  fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":92}]}")
+  debug_assert(!admit(false) && admit(true),"nearly spent and in use")
+  owner.active.set("s2",r2_make_run("a","t2",["a"]))
+  debug_assert(!admit(false) && admit(true),"at its cap: it waits in its queue there")
+  fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  debug_assert(!admit(true),"used up")
+  fo_set_status(db,"a","{\"state\":\"login\"}","{}")
+  debug_assert(!admit(true),"logged out")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "model change: declarative policy spills exhausted and open accounts but keeps a full one" (w : World) {
   station_sys::set_world(w)
   for state in ["full","spent","quota"] {

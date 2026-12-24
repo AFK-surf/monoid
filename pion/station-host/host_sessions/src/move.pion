@@ -37,8 +37,8 @@ pub enum MoveAsk {
   Drain(String,String,host_http::Pending)
   // station_retire's arguments, the asking session and its workspace ("": the home one), the JSON-RPC id it answers.
   RetireTool(String,String,String,String,host_http::Pending)
-  // POST /move/stop: workspace and who asked.
-  Stop(String,String,host_http::Pending)
+  // POST /move/stop: workspace, who asked, and the chat whose move is to stop ("": the turn under way, whatever it moves).
+  Stop(String,String,String,host_http::Pending)
   Pause(Bool,String,String,host_http::Pending)
   // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait.
   ConfirmWhole(String,String,String,String,String,Bool)
@@ -463,10 +463,10 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
         let current = if ws == "" { home } else { ws }
         let _ = done.send(if pause { self.pause_reply(lang,current,by) } else { self.resume_reply(lang,current) })
       }
-      Some(MoveAsk::Stop(ws,by,done)) => {
+      Some(MoveAsk::Stop(ws,by,item,done)) => {
         let (_,home) = here_of(plane)
         let eff_ws = if ws == "" { home } else { ws }
-        let _ = done.send(self.stop_reply(lang,eff_ws,by))
+        let _ = done.send(self.stop_reply(lang,eff_ws,by,item~))
       }
       Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by,wait_busy)) => {
         let body = base_codec::json_stringify(base_codec::json_obj([("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true)),("wait",base_codec::json_bool(wait_busy))]))
@@ -755,15 +755,19 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
     }
   }
   if !may_ask(tried,stop) { return move_error(503,"station is stopping") }
-  if !self.take(home) { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
-  // (one chat asked to move: said moving from now on, with every session going with it, while what it needs goes first)
-  let one_chat = !back && !all && module == "chats"
-  if one_chat { self.shown.prepare(data,home0,home,item,to,name) }
-  let sent = if back { self.turns.send(Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history)) } else {
-    // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
-    let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
-    self.turns.send(Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light))
+  // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
+  let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
+  let turn = if back { Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history) } else {
+    Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)
   }
+  // (one chat asked to move: said moving from now on, with every session going with it, while what it needs goes first
+  // or the move under way ends)
+  if !back && !all && module == "chats" {
+    let queued = QueuedMove::{data:data,ws:home,item:item,to:to,to_name:name,turn:turn,wait_done:wait_done,cut:move_words(lang,"station.move.restarted",[])}
+    return self.take_or_queue(lang,queued,movable_group(data,home0,home,item))
+  }
+  if !self.take(home) { return move_error(409,move_words(lang,"station.move.why.anotherRunning",[])) }
+  let sent = self.turns.send(turn)
   if !sent {
     self.release_turn()
     return move_error(503,"station is stopping")
@@ -811,6 +815,7 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   })
   // (its end told whatever moved: what failed of it is said to those who manage the station)
   self.shown.tell()
+  self.start_next()
   match wait_done { Some(ch) => { let _ = ch.send(base_codec::json_stringify(last)) }; None => () }
 }
 

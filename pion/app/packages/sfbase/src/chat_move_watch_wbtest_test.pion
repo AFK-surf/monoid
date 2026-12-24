@@ -43,6 +43,49 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
 }
 
 ///|
+test "chat_move_watch leaves a failure to the card of the chat on screen, and says it of one behind" {
+  held_reset()
+  chat_move_watch_reset()
+  sf::set_words(fill)
+  sf::set_language(Some("en"))
+  app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1"))]))))
+  let released : Array[String] = []
+  let made = made_source(topic=fn(name, _) {
+    if name == "chatRow" {
+      row.get()
+    } else {
+      Option::None
+    }
+  })
+  let src : Source = Source::{ ..made, leave: fn(name, _, reason) {
+    if reason is TopicLeave::Owned(stop) {
+      stop()
+      return
+    }
+    released.push(name)
+  }, release: fn(name, _) { released.push(name) } }
+  held_build()
+  chat_move_watch(src, "s1", "k1", "s2", "Cedar", 100.0)
+  let failed = fn(at : Double) {
+    Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full")), ("at", codec::Json::Number(at, Option::None))])))])))
+  }
+  app.nav.push(.Chat(ChatRef::{ station: "s1", session: "k1", title: "", station_name: "" }))
+  held_build()
+  row.set(failed(200.0))
+  if toast_words() != "" { panic("a toast over the card: " + toast_words()) }
+  if released != ["chatRow"] { panic("still watched") }
+  let _ = app.nav.pop()
+  chat_move_watch(src, "s1", "k1", "s2", "Cedar", 200.0)
+  held_build()
+  row.set(failed(300.0))
+  if toast_words() != "Failed to move to “Cedar”: disk full" { panic("not said behind: " + toast_words()) }
+  sf::set_language(Option::None)
+  chat_move_watch_reset()
+  held_reset()
+}
+
+///|
 test "chat_move_watch toasts completion and releases subscription when chatRow lands on destination station" {
   held_reset()
   chat_move_watch_reset()

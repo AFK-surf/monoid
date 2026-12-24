@@ -339,3 +339,10 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
   debug_assert(handoff_read_json(handoff_out_path(dir, "chat:cp2")).is_some(), "Phase 2 out_path must remain for recovery abort")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "a light move refused for want of an account says so in people's words" {
+  let lang = w18s_en_words()
+  let said = light_failed_words(lang,NO_ACCOUNT_THERE)
+  debug_assert(!said.contains(NO_ACCOUNT_THERE) && said == move_words(lang,"station.refused.chat.noAccountThere",[]),said)
+  debug_assert(light_failed_words(lang,"timed out") == move_words(lang,"station.move.why.lightFailed",[("why","timed out")]),"any other as before")
+}

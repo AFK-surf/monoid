@@ -942,7 +942,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "POST", "/move/resume", Some(base_codec::json_obj([])), OpEffect::Move)
   }
   if op == "move.stop" {
-    return make_station_op(params, "POST", "/move/stop", Some(base_codec::json_obj([])), OpEffect::Move)
+    return make_station_op(params, "POST", "/move/stop", Some(p_pick(params, ["item"])), OpEffect::Move)
   }
   if op == "station.restart" {
     return make_station_op(params, "POST", "/station/restart", None, OpEffect::Overview)

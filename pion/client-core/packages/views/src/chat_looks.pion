@@ -474,6 +474,7 @@ fn move_sessions(item : base_codec::Json) -> Array[String] {
 /// for a stage not known.
 fn moving_stage_words(stage : String, held : Bool, lang : String) -> Option[String] {
   let key = match stage {
+    "queued" => "core-logic.looks.moving.stage.queued"
     "begin" => "core-logic.looks.moving.stage.begin"
     "gather" | "lacking" | "put" => if held { "core-logic.looks.moving.stage.syncHeld" } else { "core-logic.looks.moving.stage.sync" }
     "place" => "core-logic.looks.moving.stage.place"

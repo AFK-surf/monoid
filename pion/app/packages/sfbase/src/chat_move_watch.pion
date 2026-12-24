@@ -38,6 +38,15 @@ fn chat_move_watch_reset() -> Unit {
 }
 
 ///|
+/// Whether the chat a move of `session` (as its row says it: `row_session`) was asked of is the one on screen.
+fn move_failed_on_screen(station : String, session : String, row_session : String) -> Bool {
+  match signals::untracked(chat_in_view) {
+    Some(r) => r.station == station && r.session != "" && (r.session == session || r.session == row_session)
+    Option::None => false
+  }
+}
+
+///|
 /// Watches `chatRow` for `(station, session)` after `move.start` succeeds: when a newer `moveFailed` (`at > prev_at`)
 /// arrives, triggers haptic reject + toast with the failure reason and stops watching; when the row lands on the
 /// requested destination `to`, toasts completion and stops watching; stops silently if the chat disappears (`Null`).
@@ -106,7 +115,8 @@ pub fn chat_move_watch(src : Source, station : String, session : String, to : St
               } else {
                 err
               }
-              toast_later(msg)
+              // (the chat on screen says it in its own card, with what to do: a toast would lie over that)
+              if !move_failed_on_screen(station, session, settings::text(v, "session")) { toast_later(msg) }
               acted_here_done(acted, false)
               chat_move_stop_watch(key)
             }

@@ -154,7 +154,10 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         sf::words_node(note, fn() { sf::t("web-pages.stations.move.switching") }, fn() { moving_detail_words }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_moving_node.pion@stillfail")
       move_controls(actions, fn() { held() || paused() || collections::opt_map(moving(), fn(m) { m.can_pause }).unwrap_or(false) }, held, paused, stopped, fn(op) {
-        (src.call)(op, settings::obj([("station", settings::str(r.station))]), fn(res) {
+        // (stopped by the chat it is: one still waiting for its turn never ends another's move)
+        let of_chat = [("station", settings::str(r.station))]
+        if op == "move.stop" && r.session != "" { of_chat.push(("item", settings::str(r.session))) }
+        (src.call)(op, settings::obj(of_chat), fn(res) {
           match res {
             Err(e) => { ui::haptic(.Reject); sfbase::toast_later(sfbase::error_words(e)) }
             Ok(_) => ()
