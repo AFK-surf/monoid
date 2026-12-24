@@ -570,13 +570,13 @@ test "cross_station_handoff_chat: another station's agent fetches a file of a ha
   if !station_sys::write_file_mode(handoff_in_path(dir_b, key), base_codec::json_stringify(kept).to_bytes()) { panic("handoff kept") }
   let cloud = fn(st : String) -> base_codec::Json { base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("station", base_codec::json_str(st))]) }
   let asked : Array[String] = []
-  let ask = fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+  let ask = fn(to : String, req : base_codec::Json) -> Result[(host_mesh::PeerAnswer, Bool), String] {
     asked.push(to + ":" + field(req, "method"))
     if field(req, "method") == HANDOFF_FILE_METHOD {
-      return handoff_handle_file_read(w, db_a, dir_a, "ws-1", host_runtime::CancelToken::new(), PosterFlight::new(), "ws-1", req)
+      return Ok((handoff_handle_file_read(w, db_a, dir_a, "ws-1", host_runtime::CancelToken::new(), PosterFlight::new(), "ws-1", req)?, false))
     }
     match if to == "station-a" { peer_file(db_a, dir_a, cloud(to), "ws-1", req) } else { peer_file(db_b, dir_b, cloud(to), "ws-1", req) } {
-      Ok(a) => Ok(a)
+      Ok(a) => Ok((a, false))
       Err(e) => Err(e.message)
     }
   }
@@ -584,34 +584,50 @@ test "cross_station_handoff_chat: another station's agent fetches a file of a ha
   let _ = station_sys::mkdir_p(into)
   let fetch = fn(station : String, name : String) -> Result[String, String] {
     let h = match station_sys::create_excl_open_under_nofollow(into, name, mode=384) { Ok(h) => h; Err(_) => panic("into") }
-    let r = download_peer_attachment_with(h, "ws-1", station, key, path, 7L, true, ask)
+    let r = download_peer_attachment_with(h, "ws-1", station, key, path, 7L, ask)
     let _ = station_sys::file_rw_close(h)
     match r { Ok(_) => Ok(station_sys::read_file_strict(into + "/" + name).unwrap_or(Bytes::new(0)).to_string()); Err(e) => Err(e) }
   }
   match fetch("station-a", "1") { Ok(b) => if b != "picture" { panic("of its source: " + b) }; Err(e) => panic("of its source: " + e) }
   match fetch("station-b", "2") { Ok(b) => if b != "picture" { panic("of its station now: " + b) }; Err(e) => panic("of its station now: " + e) }
   if asked != ["station-a:session.file", "station-b:session.file", "station-a:session.handoff.file"] { panic("asked: " + asked.join(" ")) }
-  // A chat another workspace shares: where its station says the file is, is not asked.
+  // A chat another workspace shares: where its station says the file is, is not asked, nor followed.
+  let at = fn(stations : Array[String]) -> base_codec::Json {
+    let xs : Array[base_codec::Json] = []
+    for st in stations { xs.push(base_codec::json_obj([("session", base_codec::json_str(key)), ("station", base_codec::json_str(st))])) }
+    base_codec::json_obj([("elsewhere", base_codec::json_arr(xs))])
+  }
   let shared : Array[String] = []
-  let sharing = fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-    shared.push(to)
-    if prop(req, "elsewhere") is Bool(true) { panic("asked where else it is") }
-    Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("elsewhere", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str(key)), ("station", base_codec::json_str("station-a"))])]))]), None))
+  let ways = [0]
+  let sharing = fn(to : String, req : base_codec::Json) -> Result[(host_mesh::PeerAnswer, Bool), String] {
+    ask_chat_station("ws-1", req,
+      // (its way not known in time the first time it is asked, known the next: found once a send, and taken as sent)
+      fn(r : base_codec::Json) -> (base_codec::Json, Option[String]) { ways[0] += 1; if ways[0] == 1 { (outside_request(r, "ws-2", "ws-1"), Some("ws-2")) } else { (r, None) } },
+      fn(as_ws : String, r : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+        shared.push(to + ":" + as_ws)
+        if as_ws != "ws-1" && prop(r, "elsewhere") is Bool(true) { panic("asked where else it is") }
+        Ok(host_mesh::PeerAnswer::of(at(["station-a"]), None))
+    })
   }
   // The first source stops halfway, the next has a shorter file of that name: refused, never the two in one.
-  let mixing = fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-    let says = fn(size : Int, eof : Bool, bytes : String) -> Result[host_mesh::PeerAnswer, String] {
-      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(true)), ("size", base_codec::json_int(size)), ("eof", base_codec::json_bool(eof))]), Some(bytes.to_bytes())))
+  let mixing = fn(to : String, req : base_codec::Json) -> Result[(host_mesh::PeerAnswer, Bool), String] {
+    let says = fn(size : Int, eof : Bool, bytes : String) -> Result[(host_mesh::PeerAnswer, Bool), String] {
+      Ok((host_mesh::PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(true)), ("size", base_codec::json_int(size)), ("eof", base_codec::json_bool(eof))]), Some(bytes.to_bytes())), false))
     }
     match to {
-      "now" => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("elsewhere", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str(key)), ("station", base_codec::json_str("one"))]), base_codec::json_obj([("session", base_codec::json_str(key)), ("station", base_codec::json_str("two"))])]))]), None))
+      "now" => Ok((host_mesh::PeerAnswer::of(at(["one", "two"]), None), false))
       "one" => if station_common::json_strict_int64_field(req, "offset") == Some(0L) { says(9, false, "long one") } else { Err("stopped") }
       _ => says(3, true, "two")
     }
   }
+  // A source that names another in its turn has given nothing: never taken as the file come whole.
+  let passing = fn(_to : String, _req : base_codec::Json) -> Result[(host_mesh::PeerAnswer, Bool), String] {
+    Ok((host_mesh::PeerAnswer::of(at(["one"]), None), false))
+  }
   let h = match station_sys::create_excl_open_under_nofollow(into, "3", mode=384) { Ok(h) => h; Err(_) => panic("into") }
-  if download_peer_attachment_with(h, "ws-1", "station-b", key, path, -1L, false, sharing).is_ok() || shared != ["station-b"] { panic("a shared chat's word followed: " + shared.join(" ")) }
-  if download_peer_attachment_with(h, "ws-1", "now", key, path, -1L, true, mixing).is_ok() { panic("two files in one") }
+  if download_peer_attachment_with(h, "ws-1", "station-b", key, path, -1L, sharing).is_ok() || shared != ["station-b:ws-2"] || ways[0] != 1 { panic("a shared chat's word followed: " + shared.join(" ")) }
+  if download_peer_attachment_with(h, "ws-1", "now", key, path, -1L, mixing).is_ok() { panic("two files in one") }
+  if download_peer_attachment_with(h, "ws-1", "now", key, path, -1L, passing).is_ok() { panic("a source that named another is taken as the file") }
   let _ = station_sys::file_rw_close(h)
   // An agent of the very station it was handed from: read here, asked of no one.
   let own = base_codec::json_obj([("session", base_codec::json_str(key)), ("name", base_codec::json_str("pic.png")), ("offset", base_codec::json_int(3))])

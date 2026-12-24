@@ -343,3 +343,21 @@ test "poster: agent and member share GET's verified upload directory through a d
   db.close()
   clone_rm_rf(root)
 }
+
+test "poster: one no maker can make is told apart from one cut off, stopped or left to another's making" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-known")
+  let film = data + "/a.mp4"
+  if !station_sys::write_file_mode(film, "film".to_bytes()) { panic("film") }
+  let known = fn(e : Result[String, String]) -> Result[Option[String], String] {
+    session_poster_known(video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { e }), film, data + "/thumbs")
+  }
+  for e in [Err("exit 1"), Err("ENOENT: ffmpeg"), Ok("")] {
+    if !(known(e) is Ok(None)) { panic("the maker ended, no poster comes of it") }
+  }
+  if !(known(Err("ffmpeg failed or was cancelled")) is Err(_)) { panic("cut off by its time, told as none") }
+  let stopped = video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 255") })
+  host_runtime::cancel(stopped.stop)
+  if !(session_poster_known(stopped, film, data + "/thumbs") is Err(_)) { panic("stopped, told as none") }
+  clone_rm_rf(data)
+}

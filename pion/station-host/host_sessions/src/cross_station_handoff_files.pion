@@ -100,7 +100,7 @@ fn handoff_handle_file_read(
       Some(d) => d
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
-    let poster_path = match ensure_session_poster(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs") {
+    let poster_path = match session_poster_known(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs")? {
       Some(p) => p
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
@@ -114,7 +114,7 @@ fn handoff_handle_file_read(
           ("contentType", base_codec::json_str("image/jpeg")),
         ]), Some(b)))
       }
-      _ => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
+      _ => return Err("the file could not be read")
     }
   }
   if kind == "thumb" && wanted_image_thumb(base) {
