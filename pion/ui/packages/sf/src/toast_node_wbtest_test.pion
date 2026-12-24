@@ -133,6 +133,137 @@ test "toast_end_room: narrow root page uses single bottom bar and non-intersecti
 }
 
 ///|
+/// Where the words `s` are drawn across, -1 where they are not.
+fn drawn_across(t : ui::Tester, s : String) -> Double {
+  for w in t.words() {
+    if w.0 == s { return w.1 }
+  }
+  -1.0
+}
+
+///|
+test "toaster_node: a toast put away as it still comes in, or by a finger, goes on from where it is" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    for swiped in [false, true] {
+      let toasts = signals::signal([toast("t1", "已保存到相册")])
+      let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:aside@ui")
+      ui::set_view_app(fn(root) {
+        toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { toasts.set([]) }, key="toast-aside-test", loc="src/controls/toast_node_wbtest_test.pion:aside-node@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      let said = "comma=\{comma} swiped=\{swiped}"
+      let was = if swiped {
+        t.run_for(ui::move_most_ms)
+        let rest = drawn_across(t, "已保存到相册")
+        t.hold_drag(280.0, 362.0, 400.0, 362.0, steps=8)
+        let was = drawn_across(t, "已保存到相册")
+        if was < rest + 60.0 { panic("\{said}: the finger took it from \{rest} to \{was}") }
+        t.release(400.0, 362.0)
+        was
+      } else {
+        t.draw()
+        // (its words in, itself not yet)
+        t.run_for(motion::presence_in_ms * 0.4)
+        let was = drawn_across(t, "已保存到相册")
+        if was < 0.0 { panic("\{said}: no words as it comes in") }
+        toasts.set([toast("t2", "已复制")])
+        t.draw()
+        was
+      }
+      let mut last = was
+      // (eased in: in its first tenth hardly on its way)
+      t.run_for(motion::presence_out_ms * 0.1)
+      let now = drawn_across(t, "已保存到相册")
+      if now < last - 0.5 || now > last + 12.0 { panic("\{said}: drawn at \{last} as it was put away, at \{now} just after") }
+      last = now
+      for _ in 0..<3 {
+        t.run_for(motion::presence_out_ms * 0.1)
+        let now = drawn_across(t, "已保存到相册")
+        if now < 0.0 { break }
+        if now < last { panic("\{said}: back from \{last} to \{now} as it goes") }
+        last = now
+      }
+      if last <= was + 1.0 { panic("\{said}: not put away: \{was} to \{last}") }
+      t.run_for(ui::move_most_ms)
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "toaster_node: a finger's drag let go short goes back from where it is, one to the left moves nothing, a quick flick goes on to the right, one given again as it goes comes back from where it is" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    for how in ["short", "left", "flick", "again"] {
+      let toasts = signals::signal([toast("t1", "已保存到相册")])
+      let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:let-go@ui")
+      ui::set_view_app(fn(root) {
+        toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { toasts.set([]) }, key="toast-let-go-test", loc="src/controls/toast_node_wbtest_test.pion:let-go-node@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.run_for(ui::move_most_ms)
+      let said = "comma=\{comma} \{how}"
+      let place = fn() { drawn_across(t, "已保存到相册") }
+      let rest = place()
+      let to = match how {
+        "short" => 310.0
+        "left" => 160.0
+        "again" => 420.0
+        _ => 304.0
+      }
+      t.hold_drag(280.0, 362.0, to, 362.0, steps=if how == "flick" { 2 } else { 10 })
+      // (held still before it is let go: no flick)
+      if how != "flick" { t.hold_move(to, 362.0) }
+      let was = place()
+      if how == "left" {
+        if (was - rest).abs() > 0.5 { panic("\{said}: drawn off to \{was} from \{rest}") }
+      } else if was < rest + 10.0 {
+        panic("\{said}: the finger took it from \{rest} to \{was}")
+      }
+      t.release(to, 362.0)
+      let mut last = was
+      let step = motion::presence_out_ms * 0.1
+      if how == "again" {
+        t.run_for(step)
+        last = place()
+        toasts.set([toast("t1", "已保存到相册")])
+      }
+      for i in 0..<4 {
+        t.run_for(step)
+        let now = place()
+        if now < 0.0 { panic("\{said}: gone at step \{i}") }
+        match how {
+          "short" => {
+            if i == 0 && now <= rest + 1.0 { panic("\{said}: at its place at once, from \{was}") }
+            if now > last + 0.1 || now < rest - 0.1 { panic("\{said}: from \{last} to \{now} on its way back to \{rest}") }
+          }
+          "again" => {
+            if i == 0 && now < rest + (last - rest) * 0.35 { panic("\{said}: jumped back from \{last} to \{now}") }
+            if now > last + 0.1 || now < rest - 0.1 { panic("\{said}: from \{last} to \{now} on its way back to \{rest}") }
+          }
+          "left" => if (now - rest).abs() > 0.5 { panic("\{said}: moved to \{now} from \{rest}") }
+          _ => {
+            if now < last { panic("\{said}: back from \{last} to \{now} as it goes") }
+            if i == 0 && now > last + 12.0 { panic("\{said}: jumped from \{last} to \{now}") }
+          }
+        }
+        last = now
+      }
+      t.run_for(ui::move_most_ms)
+      if how == "flick" {
+        if place() >= 0.0 { panic("\{said}: still there") }
+      } else if (place() - rest).abs() > 0.5 {
+        panic("\{said}: at rest at \{place()}, not \{rest}")
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
 test "toaster_node: clearance persists during leave animation and replacement overlap, clearing only after unmount" {
   let toasts = signals::signal([toast("l1", "第一条提示")])
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:leave@ui")
@@ -693,4 +824,33 @@ test "toast_foot_room: rows added below a page at rest in the kept room let the 
     panic("room kept after rows came in below the page at rest: most=\{scroll.most()}, rows alone \{want}")
   }
   t.dispose()
+}
+
+///|
+test "toaster_node: a toast come under another moves it from where it is, the 8 between them opening with it" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let toasts = signals::signal([toast("t1", "已保存到相册")])
+    let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=2, loc="src/controls/toast_node_wbtest_test.pion:under@ui")
+    ui::set_view_app(fn(root) {
+      toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(_) { }, fn(_) { }, key="toast-under-test", loc="src/controls/toast_node_wbtest_test.pion:under-node@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.run_for(ui::move_most_ms)
+    let top = fn() {
+      for w in t.words() {
+        if w.0 == "已保存到相册" { return w.2 }
+      }
+      panic("comma=\{comma}: the first toast is gone")
+    }
+    let rest = top()
+    toasts.set([toast("t1", "已保存到相册"), toast("t2", "已复制")])
+    // (the frame it comes in: none of its way gone yet)
+    t.draw()
+    if (top() - rest).abs() > 0.5 { panic("comma=\{comma}: from \{rest} to \{top()} at once") }
+    t.run_for(ui::move_most_ms)
+    if rest - top() < 8.0 + 20.0 { panic("comma=\{comma}: from \{rest} to \{top()} in the end") }
+    t.dispose()
+  }
+  set_comma_look(false)
 }

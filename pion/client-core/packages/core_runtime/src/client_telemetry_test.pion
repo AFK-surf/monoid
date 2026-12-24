@@ -665,7 +665,7 @@ test "client telemetry retains queued spans while the Cloud origin is absent" {
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("987"), "origin restoration uploads the retained span")
 }
 
-test "client telemetry changes reporting after prefs storage succeeds" {
+test "client telemetry stops reports turned off by hand at once, refused by prefs storage or not" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -673,13 +673,34 @@ test "client telemetry changes reporting after prefs storage succeeds" {
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Err("device storage failed") })
   send(h, sess, "{\"id\":19,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(emitted("\"id\":19,\"error\":{\"code\":\"storage_error\"") == 1, "the write failure reaches the caller")
-  ct_must(sess.core.client_reporting() == Some(true), "failed persistence preserves consent")
+  ct_must(sess.core.client_reporting() == Some(false), "off is held to though not written")
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Ok(()) })
   send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(sess.core.client_reporting() == Some(false), "successful persistence turns reports off")
 }
 
-test "client telemetry shares the opening for two waiting chat subscriptions" {
+extern "C" fn pion_rt_test_open_samples(n : Int64) -> Unit
+extern "C" fn pion_rt_test_open_count() -> Int64
+
+test "client telemetry drops unavailable, regressed and cross-thread opening counters" {
+  let total = [0L, 0L, 0L, 0L, 0L, 0L]
+  add_open_sample(total, [7L, 100L, 4L, 1L, 2L, 0L], [7L, 101L, 3L, 2L, 3L, 0L])
+  add_open_sample(total, [7L, 120L, 4L, 2L, 3L, 8L], [7L, 123L, 8L, 5L, -1L, 16L])
+  ct_must(total[1] == 4L && total[2] == -1L && total[3] == 4L && total[4] == -1L && total[5] == 8L, "per-field unknowns persist")
+  add_open_sample(total, [8L, 123L, 8L, 5L, 4L, 16L], [8L, 124L, 9L, 6L, 5L, 24L])
+  for i in 1..<6 { ct_must(total[i] == -1L, "thread changed between turns") }
+  let mixed = [0L, 0L, 0L, 0L, 0L, 0L]
+  add_open_sample(mixed, [7L, 1L, 1L, 1L, 1L, 1L], [8L, 2L, 2L, 2L, 2L, 2L])
+  for i in 1..<6 { ct_must(mixed[i] == -1L, "thread changed during a turn") }
+}
+
+test "client telemetry shares the opening for two waiting chat subscriptions" { ct_waiting_open("refresh") }
+test "client telemetry completes the opening at an authorization boundary" { ct_waiting_open("boundary") }
+test "client telemetry stops sampling a waiting opening after opt-out" { ct_waiting_open("off") }
+test "client telemetry records switches on an opening that ends in error" { ct_waiting_open("error") }
+
+fn ct_waiting_open(mode : String) -> Unit {
+  pion_rt_test_open_samples(0L)
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -689,6 +710,18 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
   let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  ct_must(pion_rt_test_open_count() == 0L, "no open samples during setup")
+  if mode == "error" {
+    rsl_canned_chat(h, station)
+    send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42,\"session\":\"no-such-session\"},\"keyed\":true}")
+    ct_pass(h, sess, 3000)
+    let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+    ct_must(ct_num(ct_get(ct_get(span, "status"), "code")) == 2.0, "the opening failed")
+    ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("1"), "error turn sampled")
+    ct_must(ct_attribute(span, "stillfail.offcpu.inblock") is base_codec::Json::Null, "no evidence of block accounting")
+    pion_rt_test_open_samples(-1L)
+    return
+  }
   let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
   let topic = "\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":54}"
   send(h, sess, "{\"id\":81," + topic + "}")
@@ -711,9 +744,27 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
       base_codec::json_str("{\"id\":\"c-54\",\"thread\":54,\"title\":\"A chat\",\"agents\":[]}"),
     ]),
   ])
+  if mode == "off" {
+    ct_reports(h, sess, false)
+    let n = pion_rt_test_open_count()
+    emit_topic_refresh(sess, "chat")
+    ct_reports(h, sess, true)
+    handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, gen.to_int()))
+    ct_must(n == 4L && pion_rt_test_open_count() == n, "old generation is not sampled after opt-out or re-enable")
+    pion_rt_test_open_samples(-1L)
+    return
+  }
   sess.core.membership.clear_pending_auth_confirm(IT_WS1)
-  emit_topic_refresh(sess, "chat")
+  if mode == "boundary" {
+    handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, gen.to_int()))
+  } else {
+    emit_topic_refresh(sess, "chat")
+  }
   ct_must(emitted("\"id\":82,\"value\"") > 0, "the remaining subscriber saw the first value")
+  ct_must(pion_rt_test_open_count() == 6L, "two subscriptions and the refresh each sampled twice")
+  emit_topic_refresh(sess, "chat")
+  ct_must(pion_rt_test_open_count() == 6L, "no samples after the opening")
+  pion_rt_test_open_samples(-1L)
   ct_pass(h, sess, 3000)
   let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
   let mut count = 0
@@ -721,6 +772,11 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
     if opt_str_param(span, "name") == Some("chat.open") {
       ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("81"), "shared waiting opening keeps the first subscriber open_id")
       ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "the first value ends the shared span")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.sched_wait_ms"), "intValue") is base_codec::Json::Str("2"), "round after adding three waits")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("3"), "voluntary switches")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nivcsw"), "intValue") is base_codec::Json::Str("6"), "involuntary switches")
+      ct_must(ct_attribute(span, "stillfail.offcpu.majflt") is base_codec::Json::Null, "one unknown turn omits the field")
+      ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.inblock"), "intValue") is base_codec::Json::Str("16384"), "zero first turn followed by 16384 blocks")
       count += 1
     }
   }

@@ -177,15 +177,15 @@ fn ProfileDoor::team_try_tell(self : ProfileDoor, id : String, said : base_codec
   }
 }
 
-// The Team marks kept, by account: until when each is not tried by a chat (the first of its model groups' to be over).
-fn team_limits_kept(db : sql_db::Db) -> Map[String, Int64] {
-  let out : Map[String, Int64] = Map::new()
-  match db.all("SELECT account, until_at FROM profile_spent WHERE is_api = 2 LIMIT 100", []) {
+// The Team marks kept, by account: each of its model groups' and until when it is not tried by a chat.
+fn team_limits_kept(db : sql_db::Db) -> Map[String, Array[(String, Int64)]] {
+  let out : Map[String, Array[(String, Int64)]] = Map::new()
+  match db.all("SELECT account, scope, until_at FROM profile_spent WHERE is_api = 2 ORDER BY account, scope LIMIT 100", []) {
     Ok(rows) => {
       for r in rows {
         let account = text_column(r, "account")
-        let until = int_column(r, "until_at")
-        match out.get(account) { Some(had) if had <= until => (); _ => out.set(account, until) }
+        let mark = (text_column(r, "scope"), int_column(r, "until_at"))
+        match out.get(account) { Some(had) => had.push(mark); None => out.set(account, [mark]) }
       }
     }
     Err(_) => ()
@@ -193,9 +193,19 @@ fn team_limits_kept(db : sql_db::Db) -> Map[String, Int64] {
   out
 }
 
-// `teamLimit: {nextTryAt}` on a profile whose account has such a limit, as its page offers to try it.
-fn with_team_limit(view : base_codec::Json, p : base_codec::Json, check : base_codec::Json, limits : Map[String, Int64]) -> base_codec::Json {
+// `teamLimit: {nextTryAt, groups: {<gemini | 3p>: <ms>}}` on a profile whose account has such a limit, as its page offers
+// to try it: the first of its groups' to be over, and each group's own, which a core picking an account goes by.
+fn with_team_limit(view : base_codec::Json, p : base_codec::Json, check : base_codec::Json, limits : Map[String, Array[(String, Int64)]]) -> base_codec::Json {
   if limits.length() == 0 || !entry_runs_agy(p) { return view }
-  let until = match limits.get(field(check, "account").trim()) { Some(u) => u; None => match limits.get(field(p, "id")) { Some(u) => u; None => return view } }
-  with_key(view, "teamLimit", base_codec::json_obj([("nextTryAt", sql_db::int64_to_json(until))]))
+  let marks = match limits.get(field(check, "account").trim()) { Some(m) => m; None => match limits.get(field(p, "id")) { Some(m) => m; None => return view } }
+  let mut first = marks[0].1
+  let groups : Array[(String, base_codec::Json)] = []
+  for m in marks {
+    if m.1 < first { first = m.1 }
+    if m.0 != "" { groups.push((m.0, sql_db::int64_to_json(m.1))) }
+  }
+  let fields : Array[(String, base_codec::Json)] = [("nextTryAt", sql_db::int64_to_json(first))]
+  // (a mark of the whole account is every group's, as `nextTryAt` alone says)
+  if groups.length() == marks.length() { fields.push(("groups", base_codec::json_obj(groups))) }
+  with_key(view, "teamLimit", base_codec::json_obj(fields))
 }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "paint"
 import "settings"
@@ -1320,10 +1321,10 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 
 ///|
 /// Whether a station's own logins (its `machineLogins` part) offer one for a profile.
-fn new_machine_offered(logins : Option[codec::Json]) -> Bool {
+fn new_machine_offered(logins : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
   match logins {
-    Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
-    _ => false
+    Some(a) => collections::arr_any(a.to_array(), fn(l) { l.offered })
+    Option::None => false
   }
 }
 
@@ -1340,18 +1341,21 @@ fn first_station_acts_node(a : view::View, core : settings::Core, here : () -> s
       return
     }
     if offered {
+      let here_error = signals::signal("", same=fn(a, b) { a == b })
+      let alive = signals::ref_new(true)
+      b.owns(fn() { alive.v = false }) |> ignore
       b.box(fn(r) {
         sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
         sf::button_node(r, fn() { settings::add_here_label() }, fn() {
-          settings::add_here_now(core, signals::untracked(here), fn() { sfbase::open_page(.Setting(settings::Route::LocalStation)) })
+          settings::add_here_now(core, signals::untracked(here), fn() { sfbase::open_page(.Setting(settings::Route::LocalStation)) }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
         }, tone=.Primary, icon="plus", busy=fn() { settings::add_here_busy(core, here()) }, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
         sf::button_node(r, secondary, fn() { sfbase::open_page(.Place("stations")) }, tone=secondary_tone.unwrap_or(.Ghost), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
       |> ignore
       // (joining it over the mesh refused: why, under its button)
-      b.show(fn() { settings::add_here_error() != "" }, fn(e) {
-        sf::words_node(e, fn() { settings::add_here_error() }, fn() { ls_warn }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      b.show(fn() { here_error.get() != "" }, fn(e) {
+        sf::words_node(e, fn() { here_error.get() }, fn() { ls_warn }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
       sf::button_node(b, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -1411,7 +1415,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
     }, lead=fn() {
       match blocked() {
         "profile" if console_only() => sf::t("web-pages.profiles.consoleManaged.note")
-        "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
+        "profile" if new_machine_offered(sfbase::station_part_machine_logins_of(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins"))) =>
         sf::t("web-main.newChat.machineLead", args=[("name", name())])
         "profile" =>
         sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
@@ -1456,7 +1460,10 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
               return
             }
             sf::style_node(c, fn() { new_offers_column() }, loc="src/sfpages/new_chat_node.pion@stillfail")
-            let logins = fn() { settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins") }
+            let logins_now = signals::computed(fn(_) {
+              sfbase::station_part_machine_logins_of(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins"))
+            }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_chat_node.pion@stillfail")
+            let logins = fn() { logins_now.get() }
             machine_offers_list_node(c, frame.core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { () }, fn(_) {
               settings::profile_back_to_new_chat(at)
               sfbase::open_page(.Setting(settings::Route::NewProfile(at)))

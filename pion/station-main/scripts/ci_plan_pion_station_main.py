@@ -1300,6 +1300,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/agents-paths.ts",
     "scripts/app-station.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/brand-words.allow",
     "scripts/build-git-pack-seed.sh",
     "scripts/build-ui-pack-seed.sh",
     "scripts/build-sw.mjs",
@@ -1311,6 +1312,9 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
     "scripts/deployed-marker.py",
+    "scripts/pion-station-gaps.allow",
+    "scripts/pion-station-gaps.ts",
+    "scripts/pion-station-uncalled.allow",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
@@ -1331,6 +1335,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/git-history.test.mjs",
     "scripts/git-sparse-expand.test.mjs",
     "scripts/github-ci-wait-test.sh",
+    "scripts/helper-version.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
@@ -1509,6 +1514,7 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "station/tsconfig.json",
     # (only host_sessions unit tests read these fixtures, which run in pipeline.yml's station-host-sessions)
     "station/test/fixtures/agy-kept.json",
+    "station/test/fixtures/claude-left-by-pion.json",
     "station/test/fixtures/notice-reader-page.json",
 }) | MAIN_IGNORED_SHARED_FILES | MAIN_IGNORED_CLIENT_FILES | MAIN_IGNORED_GITHUB_FILES
 

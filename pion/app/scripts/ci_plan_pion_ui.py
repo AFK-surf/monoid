@@ -46,6 +46,9 @@ attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
 a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
 A rerun can warm main caches but cannot prove that tests passed for a later push.
+A group that main runs only to refresh its caches, and whose tests the merge queue passed at HEAD's own tree, also
+gets `<group>_build_only=true` (BUILD_ONLY_GROUPS): its jobs then build the UI tests and run none. A missing or other
+value runs the tests, so only `--main` ever says it.
 Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shadow`, log the plan and run all.
 """
 from __future__ import annotations
@@ -482,7 +485,8 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-zero-hermes-test.sh": ("ui_check",),
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
-    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
+    "pion/app/scripts/ci_core_reach.py": ("ui_check", "client_core_test"),
+    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),
@@ -490,6 +494,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/film.sh": ("ui_check",),
+    "pion/app/scripts/helper-signature.sh": ("ui_check",),
     "pion/app/scripts/ios-bundle.sh": ("ui_check",),
     "pion/app/scripts/ios-notify-gate.sh": ("ui_check",),
     "pion/app/scripts/ios-product-test.sh": ("ui_check",),
@@ -518,6 +523,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
+    "pion/app/scripts/test_ci_core_reach.py": ("ui_check",),
     "pion/app/scripts/test_ci_mq_artifact.py": ("ui_check",),
     "pion/app/scripts/test_ci_plan_pion_ui.py": ("ui_check",),
     "pion/app/scripts/test_ci_run_sharded_tests.py": ("ui_check",),
@@ -798,6 +804,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
 
 # --- A push to main ---------------------------------------------------------------------------------------------------
+# Groups whose jobs can build their tests for main's caches without running them.
+BUILD_ONLY_GROUPS = ("ui_smoke", "ui_suites")
 
 WORKFLOW = ".github/workflows/pion-ui.yml"
 # (runs looked through for the last that was given its jobs: one a newer push cancelled while it waited never was)
@@ -1062,6 +1070,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/brand-words.allow",
     "scripts/build-sw.mjs",
     "scripts/build-ui-pack-seed.sh",
     "scripts/changelog-put.sh",
@@ -1075,6 +1084,9 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
     "scripts/deployed-marker.py",
+    "scripts/pion-station-gaps.allow",
+    "scripts/pion-station-gaps.ts",
+    "scripts/pion-station-uncalled.allow",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
@@ -2138,6 +2150,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
             cache_seed_dirty = {g: "(no verified main baseline)" for g in MAIN_CACHE_SEED_INPUTS}
 
     head_disqualified: set[str] = set()
+    build_only: set[str] = set()
     if mg_run is not None:
         for k in ALL_KEYS:
             if k in mg_passed:
@@ -2148,6 +2161,8 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         f"merge_group does not save main caches"
                     )
                     head_disqualified.add(k)
+                    if k in BUILD_ONLY_GROUPS:
+                        build_only.add(k)
                 else:
                     out[k] = False
                     why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
@@ -2189,6 +2204,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
 
     for k in ALL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
+    for k in BUILD_ONLY_GROUPS:
+        out[f"{k}_build_only"] = k in build_only
+        if k in build_only:
+            log(f"{k}: build only, its tests passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}")
     return out
 
 
@@ -2357,7 +2376,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.shadow:
             log("shadow: " + " ".join(f"{k}={'true' if res[k] else 'false'}" for k in ALL_KEYS) + "; running all")
             res = {k: True for k in ALL_KEYS}
-        for k in ALL_KEYS:
+        for k in res:
             print(f"{k}={'true' if res[k] else 'false'}")
         return 0
 

@@ -1020,6 +1020,37 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await taken.dispose();
   });
 
+  // The Pion station's own words of a process it leaves running, held to the same file by its claude_left_snapshot_test.pion.
+  const leftByPion = (mode: "print" | "terminal"): ClaudeSnapshot =>
+    JSON.parse(JSON.parse(readFileSync(join(dirname(fake), "fixtures", "claude-left-by-pion.json"), "utf8"))[mode]);
+  const takenUp = async (tui: boolean, left: ClaudeSnapshot, events: (event: RuntimeEvent) => void) => {
+    const first = driver();
+    const o = options({ tui });
+    const session = await first.open(o, () => {});
+    await first.freeze();
+    const { runner } = session.snapshot() as ClaudeSnapshot;
+    first.detach();
+    await allLeft();
+    return driver().adopt(o, { ...left, id: session.id()!, runner }, events);
+  };
+  test("a session the Pion station left idle in print mode goes on with its next turn here", async () => {
+    const over = Promise.withResolvers<RuntimeEvent>();
+    const taken = await takenUp(false, leftByPion("print"), (event) => {
+      if (event.type === "turnEnded") over.resolve(event);
+    });
+    await taken.prompt("say:after");
+    assert.deepEqual(outcome([await over.promise]), { kind: "completed" });
+    await taken.dispose();
+  });
+  test("one the Pion station left idle in a terminal is started again here only once its own login is about to run out", async () => {
+    const left = leftByPion("terminal");
+    for (const [snapshot, again] of [[left, false], [{ ...left, machineExpires: Date.now() }, true]] as const) {
+      const taken = await takenUp(true, snapshot, () => {});
+      assert.equal(taken.outlived!(), again);
+      await taken.dispose();
+    }
+  });
+
   test("a detached Claude driver cannot replace a runner the next driver has adopted", async () => {
     const first = driver();
     const o = options();

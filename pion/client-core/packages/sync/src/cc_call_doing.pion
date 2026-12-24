@@ -95,8 +95,8 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.retryLimit" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
     "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
-    "rig.add" | "rig.checkUpdates" | "rig.decide" | "rig.revoke" | "rig.setAutoUpdate" | "rig.setMode" | "rig.setOpen" | "rig.update" |
-    "rig.vouch" | "scheduling.setStation" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
+    "rig.add" | "rig.checkUpdates" | "rig.decide" | "rig.revoke" | "rig.setAutoUpdate" | "rig.setDht" | "rig.setMode" | "rig.setOpen" | "rig.update" |
+    "rig.vouch" | "scheduling.setPolicy" | "scheduling.setStation" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
     "screen.endView" | "screen.endViews" | "screen.forward" | "screen.install" | "screen.location" |
     "screen.openBrowser" | "screen.openUrl" | "screen.push" | "screen.recordStart" | "screen.recordStop" |
     "screen.relaunch" | "screen.reload" | "screen.setSetting" | "screen.sleep" | "screen.statusBar" |
@@ -119,7 +119,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |
-    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.delete" | "profile.put" |
+    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "network.setDht" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
     "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)

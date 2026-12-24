@@ -84,7 +84,7 @@ fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(St
     if self.vault_trusted(x.1, bv) {
       return Some((x.1, x.1))
     }
-    match vault_core::signed_by_current(x.1, fv) {
+    match vault_core::signed_by_current(x.1, fv, checks=self.vault_verify_crypto()) {
       Some(aug) => return Some((aug, x.1))
       None => ()
     }

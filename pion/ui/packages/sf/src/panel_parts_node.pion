@@ -30,6 +30,7 @@ struct PanelIn {
   sheet_sized : Option[() -> Bool]
   col : Option[view::View]
   foot_room : Double
+  apart : Bool
 }
 
 ///|
@@ -40,8 +41,9 @@ struct PanelIn {
 /// The column `col` a panel's body is made in by its presenter, laid out `look`, `sides` in from the panel's sides, its
 /// words `words` in, its rows out `rows_out`, in a small panel where `small`, in a dialog in the middle of the window
 /// where `centred`, `clear` clear of an untitled dialog's close button, `foot_room` the room its presenter leaves under it
-/// before anything of its own (its foot's buttons' padding over them: panel_fades_past).
-fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double, rows_out? : Double, small? : Bool, centred? : Bool, clear? : Double, listed? : Bool, round_foot? : () -> Double, round_across? : () -> Double, sheet_sized? : () -> Bool, foot_room? : Double) -> Unit {
+/// before anything of its own (its foot's buttons' padding over them: panel_fades_past), `apart` where the column puts
+/// a dialog body's room between its parts itself (dialog_body's gap; a dialog's step puts none: panel_part_over).
+fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double, rows_out? : Double, small? : Bool, centred? : Bool, clear? : Double, listed? : Bool, round_foot? : () -> Double, round_across? : () -> Double, sheet_sized? : () -> Bool, foot_room? : Double, apart? : Bool) -> Unit {
   let rows_out = match rows_out { Some(v) => v, None => 0.0 }
   let small = match small { Some(v) => v, None => false }
   let centred = match centred { Some(v) => v, None => false }
@@ -50,9 +52,10 @@ fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double,
   let round_foot = match round_foot { Some(v) => v, None => fn() { 0.0 } }
   let round_across = match round_across { Some(v) => v, None => fn() { 0.0 } }
   let foot_room = match foot_room { Some(v) => v, None => 0.0 }
+  let apart = match apart { Some(v) => v, None => true }
 
   look_lent(col, look)
-  col.lends(panel_in_lent, PanelIn::{ words: words, sides: sides, rows_out: rows_out, small: small, centred: centred, clear: clear, listed: listed, round_foot: round_foot, round_across: round_across, sheet_sized: sheet_sized, col: Some(col), foot_room: foot_room })
+  col.lends(panel_in_lent, PanelIn::{ words: words, sides: sides, rows_out: rows_out, small: small, centred: centred, clear: clear, listed: listed, round_foot: round_foot, round_across: round_across, sheet_sized: sheet_sized, col: Some(col), foot_room: foot_room, apart: apart })
   |> ignore
 }
 
@@ -244,6 +247,7 @@ fn panel_in_of(v : view::View) -> PanelIn {
     sheet_sized: Option::None,
     col: Option::None,
     foot_room: 0.0,
+    apart: true,
   })
 }
 

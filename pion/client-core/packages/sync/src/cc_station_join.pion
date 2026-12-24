@@ -200,7 +200,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
         }
         None => ()
       }
-      let sent = src.station_send_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationGot) -> Unit {
+      let sent = src.station_send_reply_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationReply) -> Unit {
         // (an answer after either side moved on, confirmed again or its permissions changed: nothing of it taken)
         match stands() {
           Some(e) => {
@@ -210,8 +210,9 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
           None => ()
         }
         match got {
-          StationGot::NotAnswered(why) => fail(self.join_error(protocol::CoreError::{ code: "offline", message: why }, 0))
-          StationGot::Answered(status, said) =>
+          StationReply::Refused(ce) => fail(ce)
+          StationReply::NotAnswered(why) => fail(self.join_error(protocol::CoreError::{ code: "offline", message: why }, 0))
+          StationReply::Answered(status, said) =>
           if status < 200 || status >= 300 {
             fail(self.join_error(self.station_refusal(status, said), status))
           } else {

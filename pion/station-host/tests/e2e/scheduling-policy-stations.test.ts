@@ -215,7 +215,7 @@ async function workspace(withHub: boolean, configs: [object, object] = [{}, {}],
 const kept = async (conn: Connection) => {
   const r = await adminCall(conn, "GET", "/scheduling/policy");
   assert.equal(r.status, 200, r.body);
-  return JSON.parse(r.body) as { epoch: number; policyHash: string; policy: any };
+  return JSON.parse(r.body) as { epoch: number; policyHash: string; policy: any; defaultPolicy?: any };
 };
 const write = (conn: Connection, policy: object, expectedEpoch?: number) =>
   adminCall(conn, "PUT", "/scheduling/policy", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ policy, ...(expectedEpoch === undefined ? {} : { expectedEpoch }) })));
@@ -257,6 +257,16 @@ test("a scheduling policy an owner writes on one station stands on the other, an
     const third = JSON.parse((await write(toB2, policyOf("third"), 2)).body);
     assert.equal(third.epoch, 3);
     await given("A keeps B's policy", async () => (await kept(toA)).policyHash === third.policyHash, w.detail);
+
+    // Turned off: what is kept stays as it is, and the default is shown and tried, as with none kept.
+    const off = JSON.parse((await write(toA, { ...policyOf("third"), mode: "off" }, 3)).body);
+    assert.equal(off.epoch, 4);
+    const shown = await kept(toA);
+    assert.deepEqual([shown.epoch, shown.policyHash, shown.policy.mode, shown.policy.rules[0].id], [4, off.policyHash, "off", "third"]);
+    assert.ok(shown.defaultPolicy.rules.some((r: any) => r.id === "default:chat"), JSON.stringify(shown.defaultPolicy));
+    const tried = await adminCall(toA, "POST", "/scheduling/explain", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ request: { kind: "chat_placement", runtime: "claude" } })));
+    assert.equal(tried.status, 200, tried.body);
+    assert.equal(JSON.parse(tried.body).trace.matchedRuleId, "default:chat", tried.body);
   } finally {
     await w.stopAll();
   }

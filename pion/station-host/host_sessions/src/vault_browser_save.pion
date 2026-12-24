@@ -58,10 +58,10 @@ fn capture_elsewhere_on(
   ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
 ) -> Result[String, String] {
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
-  let done : Channel[String] = Channel::new(1)
+  let done = host_mesh::ReplyQueue::new(1)
   let stopping = away_map.with_lock(fn(away) {
     let stopping = stopped.load() != 0
-    if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: done, remote: None }) }
+    if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: host_mesh::Reply::{ queue: done, token: 0L, wake: 0L }, remote: None }) }
     stopping
   })
   if stopping { return Err("the station is stopping: run it again once it is back") }
@@ -89,14 +89,14 @@ fn capture_elsewhere_on(
       return Err(peer_name + " did not start it (a station from before this cannot: update it)")
     }
   }
-  let raw_res = match done.recv_timeout(VAULT_CAPTURE_MS + 120000L) {
-    Ok(Some(s)) => s
-    _ => {
+  let heard = match done.recv_timeout(VAULT_CAPTURE_MS + 120000L) { Ok(Some(r)) => r.result; _ => Err("") }
+  let got = match heard {
+    Ok(a) => a.json()
+    Err(_) => {
       forget()
       return Err(peer_name + " did not say what the command printed; it may still have run")
     }
   }
-  let got = match base_codec::json_parse(raw_res) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let out_str = match base_codec::json_get(got, "out") { Some(Str(s)) => s; _ => return Err(peer_name + " said nothing of what the command printed") }
   let err_str = match base_codec::json_get(got, "err") { Some(Str(s)) => s; _ => return Err(peer_name + " said nothing of what the command printed") }
   let timed_out = match base_codec::json_get(got, "timedOut") {

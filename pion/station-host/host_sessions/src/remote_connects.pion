@@ -1795,6 +1795,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let mut resolved_auto : Option[AutoRun] = None
   let mut auto_text = ""
   let mut auto_ws : Option[String] = None
+  let mut heard : Option[host_connects::ConnectInboundEvent] = None
   let peer_forwarded = !from_hub && imported.is_none() && !(prop(request, "kept") is Bool(true))
   let cfg_json = if field(ev, "type") == "message" {
     base_codec::json_obj(read_config_obj(w, self.data))
@@ -1804,6 +1805,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
   let console_only = effective_console_only(owner.borrow.share, self.data)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
+    heard = Some(ev)
     let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
     let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
     let skip_auto = ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != ""
@@ -1875,6 +1877,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       if !is_dup {
         // (each chat this event began, its rows committed: the plugins' `chat.created`)
         for k in made { chat_made(owner, k, now) }
+        // (said by the station the chat begins on, whichever holds the connect: the one that passed it here says none)
+        match heard {
+          Some(e) => say_new_session_link(w, self.db, owner, connect_mode_of(self.data, e.connect_id), e, made, now)
+          None => ()
+        }
         if field(ev, "type") == "message" && resolved_auto.is_some() {
           for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
         }
@@ -1937,156 +1944,6 @@ fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -
   }
   let (open_thread_id, message_position) = decode_remote_links(res)
   Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }), open_thread_id, message_position })
-}
-
-/// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
-/// made by that station (`connect.call` `post`, `begin`, or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[Result[RemotePostOut, String]] {
-  // (`held_by`: a connect plugin's holder, as the directory says)
-  let (station, d) = if held_by != "" {
-    (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
-  } else {
-    match remote_connect_of(data, local) {
-      Some(r) => r
-      None => match try_fallback_connect_to_hub_live(plane, data, home_ws, want_ws, want_kind, local, allow_replace_peer=false) {
-        Some((_, desc)) => (station_mesh::HUB_PEER, desc)
-        None => return None
-      }
-    }
-  }
-  let route_ws = field(d, "workspace")
-  if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
-  let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
-  let here = field(remote_connects_here(data), "station")
-  let (id, origin) = connect_known_of(local, here)
-  let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
-  let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
-  match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
-  let thread = base_codec::json_obj(thread_fields)
-  let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
-  match edit_ts {
-    Some(ets) if ets != "" => {
-      if station == station_mesh::HUB_PEER {
-        let connect = remote_hub_wire_id(data, local)
-        let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
-        return Some(match hub_surface_call(stop, p, route_ws, connect, "edit", args) {
-          Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
-          Err(e) => Err(e)
-        })
-      }
-      let edit_req = base_codec::json_obj([
-        ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
-        ("connect", connect_ref), ("op", base_codec::json_str("edit")),
-        ("args", base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])),
-      ])
-      return Some(match p.ask_cancel(stop, Some(route_ws), station, edit_req, None) {
-        Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
-        Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
-          Some((hub_cid, _)) => {
-            let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
-            match hub_surface_call(stop, p, route_ws, hub_cid, "edit", args) {
-              Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
-              Err(he) => Err(he)
-            }
-          }
-          None => Err(format_missing_connect_user_error(local, e))
-        }
-        Err(e) => Err(e)
-      })
-    }
-    _ => ()
-  }
-  let rel_files : Array[(String, String)] = []
-  let mut root_dir = ""
-  if files.length() > 0 {
-    if session == "" { return Some(Err("session workspace not found")) }
-    let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-      Ok(d) => d
-      Err(e) => return Some(Err(e.message))
-    }
-    root_dir = match wdb.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
-      Ok(Some(r)) => text_column(r, "workspace")
-      _ => ""
-    }
-    wdb.close()
-    if root_dir == "" { return Some(Err("session workspace not found")) }
-    for fpath in files {
-      let rel = match relative_under_dir(fpath, root_dir) {
-        Some(r) => r
-        None => return Some(Err("file path must be inside session workspace: " + fpath))
-      }
-      rel_files.push((rel, comma_basename(fpath)))
-    }
-  }
-  if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title, session~, idempotency_key~))
-  }
-  let staged : Array[base_codec::Json] = []
-  for rf in rel_files {
-    let (rel, fname) = rf
-    if host_runtime::cancelled(stop) { return Some(Err("station stopping")) }
-    let file = match station_sys::file_open_ro_under_nofollow(root_dir, rel) {
-      Ok(f) => f
-      Err(_) => return Some(Err("file refused (must be a regular non-symlink file): " + rel))
-    }
-    if file.size < 0L || file.size > 1073741824L {
-      let _ = file.close()
-      return Some(Err("file exceeds size limit: " + rel))
-    }
-    let up_req = base_codec::json_obj([
-      ("method", base_codec::json_str("connect.call")),
-      ("workspace", base_codec::json_str(route_ws)),
-      ("connect", connect_ref),
-      ("op", base_codec::json_str("upload")),
-      ("args", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str(fname)), ("size", base_codec::json_int64(file.size))])])),
-    ])
-    let staged_path = match p.ask_file(Some(route_ws), station, up_req, file).result {
-      Ok(a) => field(prop(a.json(), "result"), "path")
-      Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
-        Some((_, hdesc)) => return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~))
-        None => return Some(Err(format_missing_connect_user_error(local, e)))
-      }
-      Err(e) => return Some(Err(e))
-    }
-    if staged_path == "" { return Some(Err("remote connect upload returned no path")) }
-    staged.push(base_codec::json_obj([("name", base_codec::json_str(fname)), ("path", base_codec::json_str(staged_path))]))
-  }
-  if held_by == "" && thread_ts == "" {
-    let begin_req = base_codec::json_obj([
-      ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
-      ("connect", connect_ref), ("op", base_codec::json_str("begin")),
-      ("args", base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(staged), card])),
-    ])
-    return Some(match p.ask_cancel(stop, Some(route_ws), station, begin_req, None) {
-      Ok(a) => decode_remote_begin_result(channel, prop(a.json(), "result"))
-      Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
-        Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~, idempotency_key~)
-        None => Err(format_missing_connect_user_error(local, e))
-      }
-      Err(e) => Err(e)
-    })
-  }
-  let request = base_codec::json_obj([
-    ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
-    ("connect", connect_ref), ("op", base_codec::json_str("post")),
-    ("args", base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(staged), card])),
-  ])
-  Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
-    // (a plugin's connect gives its posts no id)
-    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(remote_post_out_plain(ts)); _ => Err("the station holding the connect did not say it was sent") }
-    Ok(a) => match decode_remote_post_ts(a.json()) {
-      Ok(ts) => {
-        let (open_thread_id, message_position) = decode_remote_links(a.json())
-        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position })
-      }
-      Err(e) => Err(e)
-    }
-    Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
-      Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
-      None => Err(format_missing_connect_user_error(local, e))
-    }
-    Err(e) => Err(e)
-  })
 }
 
 enum RemoteEditFail {

@@ -530,6 +530,46 @@ fn foldable(m : base_codec::Json) -> Bool {
   }
 }
 
+/// Whether a message is a non-failure system notice that should not place `unreadLine`:
+/// compact `short` notices (queued `accountCap*`, `overageCredits*`, even when carrying interactive retry/switch
+/// actions) and notices foldable into a consecutive-notice group without requiring user action.
+pub fn is_non_unread_notice(m : base_codec::Json) -> Bool {
+  if !j_bool(m, "system") || j_bool(m, "asked") {
+    return false
+  }
+  let notice = match base_codec::json_get(m, "notice") {
+    Some(n) => n
+    None => return false
+  }
+  if !(notice is base_codec::Json::Obj(_)) || j_bool(notice, "failed") {
+    return false
+  }
+  match j_opt_str(notice, "short") {
+    Some(s) if s != "" => return true
+    _ => ()
+  }
+  if j_bool(notice, "openedChat") {
+    return false
+  }
+  match base_codec::json_get(m, "install") {
+    Some(iv) if iv is base_codec::Json::Obj(_) && j_str(iv, "action") != "" => return false
+    _ => ()
+  }
+  match base_codec::json_get(notice, "software") {
+    Some(sw) if sw is base_codec::Json::Obj(_) && j_str(sw, "action") != "" => return false
+    _ => ()
+  }
+  for mk in NOTICE_MARKS {
+    if j_str(notice, mk) != "" {
+      return false
+    }
+  }
+  if j_str(m, "profile") != "" && j_str(notice, "profileAction") != "" {
+    return false
+  }
+  true
+}
+
 fn notice_of_msg(m : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(m, "notice") {
     Some(n) => n

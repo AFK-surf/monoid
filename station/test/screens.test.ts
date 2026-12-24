@@ -2877,6 +2877,10 @@ class FakeHelperApp {
   /// What its window is up for.
   askedFor: string[] = ["capture", "control"];
   restartOnce = false;
+  /// The process it is (`hello`), and how often it is still answered so once it is to start again (`startAgain`): until
+  /// then every view is refused, as Daemon.swift does while it puts a newer version in its place.
+  pid = 100;
+  leaves = 0;
   failing = false;
   viewError: { error: string; code: string } | null = null;
   status: any;
@@ -2983,7 +2987,8 @@ class FakeHelperApp {
           return line({ ...this.resolution, modes: this.modes });
         }
         case "hello":
-          return line({ ok: true, v: 1, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
+          if (this.leaves > 0 && --this.leaves === 0) this.pid++;
+          return line({ ok: true, v: 1, pid: this.pid, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
         case "curtain":
           if (this.curtain === null) break;
           if (ask.on === true && this.curtainRefused !== null) return line({ error: this.curtainRefused, on: this.curtain });
@@ -3011,6 +3016,10 @@ class FakeHelperApp {
         case "screen.view":
         case "simulator.view": {
           this.views.push(ask);
+          if (this.leaves > 0) {
+            conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "monoid Helper is starting again", code: "restart", pid: this.pid }))));
+            return;
+          }
           if (this.restartOnce) {
             this.restartOnce = false;
             conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "restarting", code: "restart" }))));
@@ -4078,6 +4087,41 @@ test("a simulator says it can be debugged; other screens neither say so nor answ
   assert.throws(() => hub.debugOf("simulator:gone"), (e: ScreenRefused) => e.status === 404);
 });
 
+test("a view asked of a Helper about to start again is asked once more only of the next process", { skip: WINDOWS }, async () => {
+  const { app, dir } = helperRelease();
+  const fake = new FakeHelperApp({ capture: true, control: true, display, live: { capture: true, control: true } });
+  const helper = new HelperApp({ app, dir, launch: fake.launch });
+  await helper.ensure();
+  const desktop = new Desktop({ supported: true, helper, changed: () => {} });
+  const simulator = new Simulator({ udid: "5A25EA86-3568-43D6-9068-8B2CB5FADB26", name: "iPhone 17", runtime: "iOS 26.2", type: "t17" }, helper, { width: 1206, height: 2622 });
+  const options = { maxWidth: 1280, maxHeight: 720, codecs: ["h264"] } as const;
+  try {
+    // The process that goes answers a while before it does (each connection looks once too): not taken for the next one.
+    for (const opens of [desktop, simulator]) {
+      const was = fake.pid;
+      fake.views = [];
+      fake.leaves = 5;
+      const view = await opens.open({ ...options, codecs: [...options.codecs] });
+      view.close();
+      assert.equal(fake.pid, was + 1);
+      assert.equal(fake.views.length, 2);
+    }
+    assert.equal(fake.shown.length, 0, "nothing of macOS's is missing");
+
+    // Refused again by the next one: said as it is, never as a grant missing.
+    for (const opens of [desktop, simulator]) {
+      fake.views = [];
+      fake.viewError = { error: "monoid Helper is starting again", code: "restart" };
+      await assert.rejects(opens.open({ ...options, codecs: [...options.codecs] }), (e: ScreenRefused) => e.status === 503 && e.key === "station.screen.failed");
+      assert.equal(fake.views.length, 2, "asked once more, no more");
+    }
+    assert.equal(fake.shown.length, 0);
+  } finally {
+    await desktop.close();
+    fake.close();
+  }
+});
+
 test("a simulator a screen while it is booted: listed with its device's name and size, a view the helper's simulator.view, input as the device takes it; gone as it shuts down", { skip: WINDOWS }, async () => {
   const { app, dir } = helperRelease();
   const fake = new FakeHelperApp({ capture: false, control: false, display });
@@ -4119,6 +4163,10 @@ test("a simulator a screen while it is booted: listed with its device's name and
   await view.input({ t: "key", kind: "down", key: "H", code: "KeyH", mods: 12 });
   await view.next();
   assert.deepEqual(fake.inputs, [{ op: "touch", type: "begin", x: 0.5, y: 0.5 }, { op: "button", name: "home" }]);
+
+  const view444 = await hub.get(`simulator:${udid}`)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["h265", "h264", "jpeg"], chroma: "444" });
+  assert.deepEqual(fake.views[1], { op: "simulator.view", udid, codec: "h265", maxWidth: 1280, maxHeight: 720, chroma: "444", token: fake.views[1].token });
+  view444.close();
 
   // Shut down: out of the list, its view ended.
   booted = false;

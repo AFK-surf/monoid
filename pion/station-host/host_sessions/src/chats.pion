@@ -812,7 +812,7 @@ fn stop_archived_session_jobs(
       match jobs.stop(j.id, now, true) {
         Ok(_) => {
           stopped_ids.set(j.id, true)
-          let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
+          let _ = station_sys::write_file_mode(j.log_path, ("\n"+jobs.note("stopped: its chat ended\n")).to_bytes(), 384, true)
         }
         Err(e) => return Err(reject(e))
       }
@@ -888,6 +888,7 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
     abort_auth_recheck_for_session(db, owner, archived, "other: archived", now)
     stop_turn_as_archived(db, owner, archived, by_person=caller.is_none() && !by_agent)
     end_left_of(owner,archived)
+    background_forgotten(owner,archived)
     stop_archived_session_jobs(db, jobs, archived, now)?
   }
   Ok("Archived "+key)

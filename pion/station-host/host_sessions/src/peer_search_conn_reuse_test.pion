@@ -111,7 +111,7 @@ test "w118 PeerRead search.query reuses verified SearchReadConn, tags source=pee
   host_upkeep::refresh_station_log_config(dir)
 
   let stop = host_runtime::CancelToken::new()
-  let put_fwd = PeerPutForwardPool::new()
+  let forwards = PeerForwards::new()
   let poster = PosterFlight::new()
   let rc = host_upkeep::SearchReadConn::new()
   let search_req = "{\"method\":\"search.query\",\"query\":\"needle\",\"kinds\":[\"message\"],\"limit\":5}"
@@ -120,7 +120,7 @@ test "w118 PeerRead search.query reuses verified SearchReadConn, tags source=pee
     let plane = host_mesh::PlaneInbox::new()
     let ask = host_mesh::PeerRequest::local("ws-p", "st-caller", body, plane)
     let job = PeerRead::{ ask: ask, data: data_dir, assets: dir, stop: stop, plane: Some(plane), poster_flight: poster }
-    job.run(w, put_fwd, read_conn=conn)
+    job.run(w, forwards, read_conn=conn)
     pscr_take_reply(plane)
   }
 

@@ -57,21 +57,23 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
 
 /// A session's detail's threads kept as its station says them, listed as they were (`setDetail`'s `#upsertThread`), in
 /// one transaction. Whether it named any.
-fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body : base_codec::Json, cut : Int64 = -1L) -> Bool {
+fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body : base_codec::Json, cut : Int64 = -1L, reread : Array[Int] = []) -> Bool {
   match base_codec::json_get(body, "threads") {
     Some(base_codec::Json::Arr(views)) =>
     if views.length() > 0 {
-      let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let reply : Array[Int] = []
+      let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
         let events = self.station_events(st)
         for v in views {
           if cut >= 0L && events is Some(ev) && ev.revisions.since(j_int(v, "id"), cut) { continue }
-          match put_thread_in_burst(b, st, v, None) {
+          match put_thread_in_burst(b, st, v, None, reply=Some(reply)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
         }
         sql::SqlResult::Ok(())
       })
+      if result is sql::SqlResult::Ok(_) { for th in reply { reread.push(th) } }
       true
     } else {
       false
@@ -83,10 +85,11 @@ fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body :
 /// A session's detail and its threads kept as its station answered them, both in the account's deferred transaction
 /// (each its own savepoint): whether the detail changed, and whether it named any thread.
 fn ClientCore::session_detail_keep(self : ClientCore, st : String, key : String, body : base_codec::Json, cut : Int64 = -1L) -> (Bool, Bool) {
+  let reread : Array[Int] = []
   let before = session_write_before(self.db)
-  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
+  let result = match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
     let changed = store::session_detail_put(self.db, st, key, body)
-    sql::SqlResult::Ok((changed, self.session_detail_threads_put(st, body, cut=cut)))
+    sql::SqlResult::Ok((changed, self.session_detail_threads_put(st, body, cut=cut, reread~)))
   }) {
     sql::SqlResult::Ok(kept) => {
       self.carry_session_write(st, before)
@@ -94,12 +97,15 @@ fn ClientCore::session_detail_keep(self : ClientCore, st : String, key : String,
     }
     // (the deferred transaction could not be begun: written as before, each its own)
     sql::SqlResult::Err(_) => {
+      reread.clear()
       let fresh = session_write_before(self.db)
       let changed = store::session_detail_put(self.db, st, key, body)
       self.carry_session_write(st, fresh)
-      (changed, self.session_detail_threads_put(st, body, cut=cut))
+      (changed, self.session_detail_threads_put(st, body, cut=cut, reread~))
     }
   }
+  for th in reread { self.schedule_read_summary(st, th, self.rt.now()) }
+  result
 }
 
 /// `#took` of a session's detail as its station answered it: kept with the turns its summary said as it was read; a

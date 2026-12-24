@@ -1,0 +1,590 @@
+// The block filters' files and their place in a search: what is damaged, changed, not read or not affordable is never
+// an answer, and none of it changes what a search finds.
+
+import "base_codec"
+import "fs"
+import "host_shim"
+
+fn bf_read(w : World, path : String) -> Bytes {
+  let f = match fs::open_read(w, path) { Ok(f) => f; Err(_) => panic("open " + path) }
+  let size = match fs::file_metadata(w, f) { Ok(m) => m.size.to_int(); Err(_) => panic("size") }
+  let b = Bytes::new(size)
+  bf_expect(fs::read_at(w, f, 0L, b) is Ok(_), "read")
+  let _ = fs::close(w, f)
+  b
+}
+
+fn bf_write(w : World, path : String, b : Bytes) -> Unit {
+  let f = match fs::create(w, path) { Ok(f) => f; Err(_) => panic("create " + path) }
+  bf_expect(fs::write_all(w, f, b) is Ok(_), "write")
+  let _ = fs::close(w, f)
+}
+
+fn bf_exists(w : World, path : String) -> Bool { fs::stat(w, path) is Ok(_) }
+
+/// A filter of 16 blocks and more, and a word in `text`.
+fn bf_long_text(rng : Array[UInt64]) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<40000 {
+    let mut r = pf_next_rand(rng)
+    for _ in 0..<6 {
+      let k = (r % 26UL).to_int()
+      sb.write_string("abcdefghijklmnopqrstuvwxyz".slice(k, k + 1))
+      r = r / 26UL
+    }
+    sb.write_string(" ")
+  }
+  sb.to_string()
+}
+
+fn bf_make(index_dir : String, path : String, st : HistFileStamp, text : String, wall_ms~ : Int64 = 1000L) -> Int {
+  let b = BlockFilterBuilder::new()
+  b.feed(text, 0L)
+  match write_block_filter(index_dir, path, st, block_filter_fold(b.bits), wall_ms) {
+    Some(n) => n
+    None => panic("not written")
+  }
+}
+
+fn bf_ask(path : String, st : HistFileStamp, x : String, may_read~ : Bool = true, wall_ms~ : Int64 = 2000L) -> FilterAnswer {
+  block_filter_ask(path, st, bf_words([x]), may_read, wall_ms)
+}
+
+fn bf_load(index_dir : String, stamps : Map[String, HistFileStamp], wall_ms~ : Int64 = 2000L) -> (Int, Int) {
+  match BlockFilterLoad::begin(index_dir) {
+    None => (0, 0)
+    Some(l) => {
+      while !l.step(wall_ms, stamp_of=fn(p : String) -> Option[Option[HistFileStamp]] { Some(stamps.get(p)) }) {}
+      (l.loaded, l.dropped)
+    }
+  }
+}
+
+test "block filter: a filter outlives its process, for the transcript as it was alone" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [77UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let text = bf_long_text(rng)
+  let _ = bf_make(dir, "/t/a.jsonl", st, text)
+  let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/a.jsonl")
+  match fs::stat(w, file) {
+    Ok(m) => bf_expect(fs::is_windows() || (m.raw_mode & 511) == 384, "its user's alone")
+    Err(_) => panic("no file")
+  }
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/a.jsonl", st)
+  bf_expect(bf_load(dir, stamps) == (1, 0), "loaded")
+  bf_expect(bf_ask("/t/a.jsonl", st, "no_such_word") is FilterAnswer::Absent, "absent")
+  bf_expect(bf_ask("/t/a.jsonl", st, text.slice(100, 120)) is FilterAnswer::Maybe, "there")
+  bf_expect(bf_ask("/t/b.jsonl", st, "no_such_word") is FilterAnswer::Missing, "another's")
+  for other in [
+    pf_stamp(size=2000001L, ino=5L), pf_stamp(size=2000000L, ino=6L), pf_stamp(size=2000000L, ino=5L, mtime_ms=10001L),
+    pf_stamp(size=2000000L, ino=5L, mtime_nsec=124), pf_stamp(size=2000000L, ino=5L, ctime_ms=10001L),
+    pf_stamp(size=2000000L, ino=5L, ctime_nsec=457), pf_stamp(is_zst=true, size=2000000L, ino=5L),
+  ] {
+    bf_expect(bf_ask("/t/a.jsonl", other, "no_such_word") is FilterAnswer::Changed, "another stamp")
+  }
+  // What it was made of is another file now, or gone: let go as it is read after the next start.
+  stamps.set("/t/a.jsonl", pf_stamp(size=2000001L, ino=5L))
+  bf_expect(bf_load(dir, stamps) == (0, 1) && !bf_exists(w, file), "a changed one")
+  let _ = bf_make(dir, "/t/a.jsonl", st, text)
+  bf_expect(bf_load(dir, Map::new()) == (0, 1) && !bf_exists(w, file), "one of nothing")
+  bf_done(w, dir)
+}
+
+test "block filter: a damaged file is no filter, wherever it is damaged, and is made again" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [78UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let text = bf_long_text(rng)
+  let _ = bf_make(dir, "/t/a.jsonl", st, text)
+  let _ = bf_make(dir, "/t/b.jsonl", st, bf_long_text(rng))
+  let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/a.jsonl")
+  let good = bf_read(w, file)
+  let head_len = 88 + 16 + 8
+  let blocks = (good.length() - head_len) / 1032
+  bf_expect(blocks >= 16 && blocks * 1032 + head_len == good.length(), "blocks " + blocks.to_string())
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/a.jsonl", st)
+  stamps.set("/t/b.jsonl", st)
+  let words = [text.slice(1000, 1012), text.slice(90000, 90012), "no_such_word"]
+  // Every block swapped with its neighbour: each is whole, and none is in its place.
+  let swapped = Bytes::new(good.length())
+  good.blit_to(swapped, 0, 0, good.length())
+  for i in 0..<(blocks / 2) {
+    good.blit_to(swapped, head_len + 2 * i * 1032, head_len + (2 * i + 1) * 1032, 1032)
+    good.blit_to(swapped, head_len + (2 * i + 1) * 1032, head_len + 2 * i * 1032, 1032)
+  }
+  // Every block emptied, its CRC left.
+  let emptied = Bytes::new(good.length())
+  good.blit_to(emptied, 0, 0, good.length())
+  for i in 0..<blocks {
+    Bytes::new(1024).blit_to(emptied, 0, head_len + i * 1032, 1024)
+  }
+  // Another transcript's blocks behind this one's header.
+  let others = bf_read(w, block_filter_dir(dir) + "/" + block_filter_file_name("/t/b.jsonl"))
+  let mixed = Bytes::new(good.length())
+  others.blit_to(mixed, 0, 0, if others.length() < good.length() { others.length() } else { good.length() })
+  good.blit_to(mixed, 0, 0, head_len)
+  for bad in [swapped, emptied, mixed] {
+    for x in words {
+      bf_write(w, file, good)
+      bf_expect(bf_load(dir, stamps).0 == 2, "loaded")
+      bf_write(w, file, bad)
+      bf_expect(bf_ask("/t/a.jsonl", st, x) is FilterAnswer::Missing, "damaged after its header was read: " + x)
+      bf_expect(bf_ask("/t/a.jsonl", st, x) is FilterAnswer::Missing && !block_filter_matches("/t/a.jsonl", st), "and stays out")
+    }
+  }
+  // Cut short: the header alone is left, or no file at all.
+  bf_write(w, file, good)
+  bf_expect(bf_load(dir, stamps).0 == 2, "loaded")
+  let cut = Bytes::new(head_len)
+  good.blit_to(cut, 0, 0, head_len)
+  bf_write(w, file, cut)
+  bf_expect(bf_ask("/t/a.jsonl", st, words[0]) is FilterAnswer::Missing, "a block that is not there")
+  let _ = bf_make(dir, "/t/a.jsonl", st, text)
+  bf_expect(bf_ask("/t/a.jsonl", st, "no_such_word") is FilterAnswer::Absent, "made again")
+  bf_forget_blocks()
+  let _ = fs::remove_file(w, file)
+  bf_expect(bf_ask("/t/a.jsonl", st, words[0]) is FilterAnswer::Missing, "a file that is not there")
+  // A header with any byte changed is not read.
+  let mut at = 0
+  while at < head_len {
+    let bent = Bytes::new(good.length())
+    good.blit_to(bent, 0, 0, good.length())
+    bent[at] = ((bent[at].to_int() ^ 4) as Byte)
+    bf_write(w, file, bent)
+    bf_expect(bf_load(dir, stamps) == (1, 1) && !bf_exists(w, file), "header byte " + at.to_string())
+    at = at + 5
+  }
+  // Nor is one under another's name, a file cut short, or an old half-written one; a fresh one is another process's.
+  let sub = block_filter_dir(dir)
+  bf_write(w, sub + "/00000000000000000000000000000000.hbf", good)
+  bf_write(w, file, cut)
+  bf_write(w, sub + "/x.1-1.tmp", cut)
+  let now = match fs::stat(w, sub + "/x.1-1.tmp") { Ok(m) => m.mtime_ms; Err(_) => 0L }
+  bf_expect(bf_load(dir, stamps, wall_ms=now) == (1, 2) && bf_exists(w, sub + "/x.1-1.tmp"), "strays")
+  bf_expect(bf_load(dir, stamps, wall_ms=now + 700000L) == (1, 1) && !bf_exists(w, sub + "/x.1-1.tmp"), "an old one")
+  bf_done(w, dir)
+}
+
+test "block filter: a filter made again never answers from the blocks of the one before" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [79UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let text = bf_long_text(rng)
+  let _ = bf_make(dir, "/t/a.jsonl", st, text)
+  bf_expect(bf_ask("/t/a.jsonl", st, "freshly said") is FilterAnswer::Absent, "not yet")
+  let st2 = pf_stamp(size=2000012L, ino=5L)
+  let _ = bf_make(dir, "/t/a.jsonl", st2, text + "freshly said")
+  bf_expect(bf_ask("/t/a.jsonl", st2, "freshly said") is FilterAnswer::Maybe, "now it is there")
+  bf_expect(block_filter_stats().entries == 1, "one filter")
+  bf_done(w, dir)
+}
+
+test "block filter: the disk's share: the longest unused go, one in use stays, and what cannot fit costs nobody a filter" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [80UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let text = bf_long_text(rng)
+  let hour = 3600000L
+  let mut one = 0L
+  for i in 0..<4 {
+    one = bf_make(dir, "/t/" + i.to_string(), st, text, wall_ms=(i.to_int64() + 1L) * hour).to_int64()
+  }
+  bf_expect(block_filter_stats().disk_bytes == 4L * one, "counted")
+  // 2% of what is free holds 4 and a half.
+  let free = Some((4L * one + one / 2L) * 50L)
+  bf_expect(block_filters_make_room(one / 2L, free, 10L * hour) && block_filter_stats().entries == 4, "it fits")
+  bf_expect(block_filters_make_room(one, free, 10L * hour) && block_filter_stats().entries == 3, "one goes")
+  bf_expect(!block_filter_has("/t/0") && !bf_exists(w, block_filter_dir(dir) + "/" + block_filter_file_name("/t/0")), "the longest unused, file and all")
+  // Asked just now, none may be taken for another's sake.
+  for i in 1..<4 {
+    let _ = bf_ask("/t/" + i.to_string(), st, "no_such_word", wall_ms=10L * hour)
+  }
+  bf_expect(!block_filters_make_room(2L * one, free, 10L * hour + 1000L) && block_filter_stats().entries == 3, "all in use")
+  bf_expect(!block_filters_make_room(5L * one, free, 100L * hour) && block_filter_stats().entries == 3, "more than all the share")
+  // The share itself shrinks as the disk fills up.
+  bf_expect(block_filters_make_room(0L, Some(one * 50L), 10L * hour + 1000L) && block_filter_stats().entries == 1, "down to the share")
+  bf_expect(block_filter_disk_limit(None) == 536870912L && block_filter_disk_limit(Some(1099511627776L)) == 536870912L, "512 MiB at most")
+  bf_done(w, dir)
+}
+
+test "block filter: a search writes nothing; the last use reaches the file from the background" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [81UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let _ = bf_make(dir, "/t/a.jsonl", st, bf_long_text(rng), wall_ms=1000000L)
+  let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/a.jsonl")
+  let mtime = fn() -> Int64 { match fs::stat(w, file) { Ok(m) => m.mtime_ms; Err(_) => -1L } }
+  let made = mtime()
+  let day = 86400000L
+  let _ = bf_ask("/t/a.jsonl", st, "no_such_word", wall_ms=1000000L + day)
+  bf_expect(!block_filter_uses_due() && !write_block_filter_uses(2000000L + day), "not a day yet")
+  let used = 1000001L + day
+  let _ = bf_ask("/t/a.jsonl", st, "no_such_word", wall_ms=used)
+  bf_expect(block_filter_uses_due() && history_filter_work_pending() && mtime() == made, "due, and not written by the search")
+  bf_expect(!write_block_filter_uses(used + 5L) && mtime() == used && !history_filter_work_pending(), "written")
+  bf_done(w, dir)
+}
+
+// ── Making one ──
+
+struct BfReads {
+  stamps : Array[Option[HistFileStamp]]
+  parts : Array[Result[Option[String], String]]
+  kind : Option[Bool]
+  /// What the opened file is as each asking of it finds it; the first of `stamps` where none.
+  opened : Array[Option[HistFileStamp]]
+  mut looks : Int
+  mut stats : Int
+  mut at : Int
+  mut opens : Int
+  mut closes : Int
+  /// Whether none is what there surely is, where `stamps` say none.
+  mut gone : Bool
+}
+
+fn bf_reads(stamps : Array[Option[HistFileStamp]], parts : Array[Result[Option[String], String]], kind : Option[Bool], opened~ : Array[Option[HistFileStamp]] = []) -> BfReads {
+  BfReads::{ stamps, parts, kind, opened, looks: 0, stats: 0, at: 0, opens: 0, closes: 0, gone: true }
+}
+
+fn bf_make_with(dir : String, r : BfReads, wall_ms~ : Int64 = 20000L, free~ : Option[Int64] = None) -> HistoryFilterOutcome {
+  let io = TranscriptReads::{
+    stamp_of: fn(_p : String) -> Option[Option[HistFileStamp]] {
+      let i = if r.stats < r.stamps.length() { r.stats } else { r.stamps.length() - 1 }
+      r.stats = r.stats + 1
+      Some(r.stamps[i])
+    },
+    gone: fn(_p : String) -> Bool { r.gone },
+    open: fn(_p : String) -> Result[Option[Int64], String] {
+      r.opens = r.opens + 1
+      Ok(Some(1L))
+    },
+    next: fn(_id : Int64) -> Result[Option[String], String] {
+      if r.at >= r.parts.length() { return Ok(None) }
+      r.at = r.at + 1
+      r.parts[r.at - 1]
+    },
+    opened_stamp: fn(_id : Int64) -> Option[HistFileStamp] {
+      if r.opened.length() == 0 { return r.stamps[0] }
+      r.looks = r.looks + 1
+      r.opened[if r.looks < r.opened.length() { r.looks - 1 } else { r.opened.length() - 1 }]
+    },
+    clean_eof_kind: fn(_id : Int64) -> Option[Bool] { r.kind },
+    close: fn(_id : Int64) -> Unit { r.closes = r.closes + 1 },
+    wall_ms: fn() -> Int64 { wall_ms },
+  }
+  make_history_filter_with("/t/m.jsonl", dir, free, io, fn() -> HistPrefilterWarmOutcome { HistPrefilterWarmOutcome::SkippedRacy })
+}
+
+test "block filter: each length gets its own kind of filter, and nothing doubtful gets one" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [82UL]
+  let mut text = bf_long_text(rng)
+  while text.length() < 1200000 {
+    text = text + bf_long_text(rng)
+  }
+  let n = text.length().to_int64()
+  let cut = 1048500
+  let parts : Array[Result[Option[String], String]] = [Ok(Some(text.slice(0, cut))), Ok(Some(text.slice(cut, text.length())))]
+  let big = pf_stamp(size=n, ino=9L)
+  let small = pf_stamp(size=1048575L, ino=9L)
+  let packed = pf_stamp(is_zst=true, size=200000L, ino=9L)
+  let nothing = fn(msg : String) -> Unit { bf_expect(block_filter_stats().entries == 0 && !hist_prefilter_has_entries(), msg) }
+
+  bf_expect(bf_make_with(dir, bf_reads([Some(small)], parts, Some(false))) is HistoryFilterOutcome::Small(HistPrefilterWarmOutcome::SkippedRacy), "under 1 MiB is the small one's")
+  bf_expect(bf_make_with(dir, bf_reads([None], parts, Some(false))) is HistoryFilterOutcome::EmptyOrMissing, "none")
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], parts, Some(false)), wall_ms=11000L) is HistoryFilterOutcome::Racy, "just written")
+  for other in [pf_stamp(size=n + 1L, ino=9L), pf_stamp(size=n, ino=9L, mtime_nsec=124), pf_stamp(size=n, ino=10L)] {
+    let r = bf_reads([Some(big), Some(other)], parts, Some(false))
+    bf_expect(bf_make_with(dir, r) is HistoryFilterOutcome::Racy && r.closes == 1, "written while it was read")
+  }
+  bf_expect(bf_make_with(dir, bf_reads([Some(big), None], parts, Some(false))) is HistoryFilterOutcome::EmptyOrMissing, "gone meanwhile")
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], [parts[0]], Some(false))) is HistoryFilterOutcome::Racy, "less than its size")
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], [parts[0], Err("io")], Some(false))) is HistoryFilterOutcome::Failed, "a read that failed")
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], parts, None)) is HistoryFilterOutcome::Failed, "no clean end")
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], parts, Some(true))) is HistoryFilterOutcome::Failed, "the packed one's end")
+  let poor = bf_reads([Some(big)], parts, Some(false))
+  bf_expect(bf_make_with(dir, poor, free=Some(300000000L / 100L)) is HistoryFilterOutcome::NoRoom && poor.opens == 0, "no room: not read")
+  nothing("nothing kept")
+
+  bf_expect(bf_make_with(dir, bf_reads([Some(big)], parts, Some(false))) is HistoryFilterOutcome::Built(_), "made")
+  bf_expect(!hist_prefilter_has_entries(), "and no small one")
+  bf_expect(bf_ask("/t/m.jsonl", big, text.slice(cut - 6, cut + 6)) is FilterAnswer::Maybe, "across the parts")
+  bf_expect(bf_ask("/t/m.jsonl", big, "no_such_word") is FilterAnswer::Absent, "absent")
+  let again = bf_reads([Some(big)], parts, Some(false))
+  bf_expect(bf_make_with(dir, again) is HistoryFilterOutcome::AlreadyBuilt && again.opens == 0, "once")
+
+  // A packed one's length shows as it is read.
+  clear_block_filters()
+  bf_expect(bf_make_with(dir, bf_reads([Some(packed)], parts, Some(true))) is HistoryFilterOutcome::Built(_), "a long packed one")
+  bf_expect(!hist_prefilter_has_entries() && bf_ask("/t/m.jsonl", packed, text.slice(10, 24)) is FilterAnswer::Maybe, "all its parts are in")
+  bf_expect(bf_ask("/t/m.jsonl", packed, text.slice(cut - 6, cut + 6)) is FilterAnswer::Maybe, "and what is across them")
+  clear_block_filters()
+  bf_expect(bf_make_with(dir, bf_reads([Some(packed)], [parts[0]], Some(true))) is HistoryFilterOutcome::Small(HistPrefilterWarmOutcome::Warmed(_)), "a short packed one")
+  bf_expect(block_filter_stats().entries == 0 && hist_prefilter_has_matching_stamp("/t/m.jsonl", packed), "a small one, as before")
+  bf_done(w, dir)
+}
+
+// ── In a search ──
+
+test "block filter: the time: 2% of the reading, the file at hand's too, and half of what was saved" {
+  // 1 MiB before the search has a pace of its own: 314 us, 2% of it 6.
+  bf_expect(block_filter_whole_us(1048576L, 0L, 0L) == 314L, "the first pace")
+  bf_expect(block_filter_whole_us(1048576L, 9999L, 1048575L) == 314L, "until 1 MiB was read")
+  bf_expect(block_filter_whole_us(4194304L, 1000L, 2097152L) == 2000L, "its own pace")
+  bf_expect(block_filter_whole_us(1073741824L, 1000L, 8388608L) == 1000L, "one part at most")
+  let b = BlockFilterBudget::new()
+  bf_expect(!b.may_read(0L, 2999L) && b.may_read(0L, 3000L) && b.may_read(2000L, 1000L), "60 us are 2% of 3 ms")
+  b.spent(FilterAnswer::Maybe, true, 100L, 500L)
+  bf_expect(b.lost_us == 100L && b.next_us == 100L && !b.may_read(9999L, 0L) && b.may_read(10000L, 0L), "lost and about to lose")
+  b.spent(FilterAnswer::Maybe, true, 10L, 500L)
+  b.spent(FilterAnswer::OutOfTime, false, 40L, 500L)
+  bf_expect(b.lost_us == 150L && b.next_us == 100L, "what read nothing does not say what reading takes")
+  b.spent(FilterAnswer::Absent, true, 100L, 600L)
+  bf_expect(b.saved_us == 500L && b.lost_us == 150L && b.may_read(0L, 0L), "half of 500 pays for 250")
+  b.spent(FilterAnswer::Absent, true, 700L, 600L)
+  bf_expect(b.saved_us == 500L, "a saving is never less than none")
+}
+
+/// One search over transcripts said to be `size` long, by a clock where each look takes `tick_us`.
+fn bf_search(
+  words : Array[String],
+  texts : Array[String],
+  stamps : Array[HistFileStamp],
+  tick_us : Int64,
+) -> (Option[String], HistStats) {
+  let paths : Array[(String, String)] = []
+  let by_path : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  let chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  for i in 0..<texts.length() {
+    let p = "/s/" + i.to_string()
+    paths.push((p, "claude"))
+    by_path.set(p, [Some(stamps[i])])
+    chunks.set(p, [Ok(Some(texts[i])), Ok(None)])
+  }
+  let clock = [20000L]
+  let us = [0L]
+  let d = HistDriver::{ ..pf_make_driver(clock, by_path, paths, chunks, [], [0], 0), now_us: fn() -> Int64 { us[0] = us[0] + tick_us; us[0] } }
+  let s = HistoriesStepper::new("/d", "/", words, Asker::{ workspace: "W1", home: true, scopes: [] }, 8, 0, clock[0])
+  match pf_run_all(s, d, false) {
+    (HistStepResult::Finished(r), _) => (r, s.stats())
+    _ => panic("the search did not finish")
+  }
+}
+
+test "block filter: a search finds the same with filters, without, with no time for them and with their headers unread" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [83UL]
+  let n = 24
+  let mut spent = 0
+  let mut skipped = 0
+  let mut found = 0
+  for _ in 0..<30 {
+    let texts : Array[String] = []
+    let stamps : Array[HistFileStamp] = []
+    let saids : Array[Array[String]] = []
+    for i in 0..<n {
+      let raw : Array[String] = []
+      let said : Array[String] = []
+      bf_random_text(rng, 300, raw, said)
+      let sb = StringBuilder::new()
+      sb.write_string("{\"type\":\"assistant\",\"message\":{\"content\":\"")
+      for t in raw { sb.write_string(t) }
+      sb.write_string("\"}}\n")
+      texts.push(sb.to_string())
+      saids.push(said)
+      stamps.push(pf_stamp(is_zst=i % 5 == 0, size=if i % 4 == 0 { 9000L } else { 3000000L }, ino=i.to_int64() + 1L))
+    }
+    for q in 0..<12 {
+      let words : Array[String] = []
+      for _ in 0..<(1 + q % 3) { words.push(bf_random_word(rng, saids[(pf_next_rand(rng) % 24UL).to_int()])) }
+      clear_block_filters()
+      clear_history_prefilter_cache()
+      let (plain, none) = bf_search(words, texts, stamps, 1L)
+      bf_expect(none.prefilter_misses == none.prefilter_miss_none && none.prefilter_skips == 0, "no filter yet")
+      for i in 0..<n {
+        let p = "/s/" + i.to_string()
+        if stamps[i].size >= BLOCK_FILTER_MIN_TEXT || (stamps[i].is_zst && i % 2 == 0) {
+          let _ = bf_make(dir, p, stamps[i], texts[i])
+        } else {
+          let bb = BloomBuilder::new(4096)
+          bb.feed(texts[i])
+          hist_prefilter_insert(p, stamps[i], bb)
+        }
+      }
+      // At 1 us a look the asking pays; at 1 ms a look it is soon out of time.
+      for tick in [1L, 1000L] {
+        bf_forget_blocks()
+        let (said, s) = bf_search(words, texts, stamps, tick)
+        bf_expect(said == plain, "another answer with filters: " + words.length().to_string())
+        bf_expect(s.prefilter_misses == s.prefilter_miss_none + s.prefilter_miss_changed + s.prefilter_miss_maybe + s.prefilter_miss_budget, "the sum")
+        bf_expect(s.prefilter_miss_none == 0 && s.prefilter_miss_changed == 0, "each has one")
+        spent = spent + s.prefilter_miss_budget
+        skipped = skipped + s.prefilter_skips
+      }
+      // The first few headers alone are read.
+      let load = match BlockFilterLoad::begin(dir) { Some(l) => l; None => panic("none") }
+      let (early, e) = bf_search(words, texts, stamps, 1L)
+      bf_expect(early == plain && block_filter_stats().entries == 0, "another answer before the headers are read")
+      bf_expect(e.prefilter_miss_none > 0 || e.prefilter_misses + e.prefilter_skips < n, "none for the long ones")
+      let _ = load
+      if plain.is_some() { found = found + 1 }
+    }
+  }
+  io_println(w, "searches: spent=" + spent.to_string() + " skipped=" + skipped.to_string() + " found=" + found.to_string())
+  bf_expect(spent > 100 && skipped > 1000 && found > 20, "every state was met")
+  bf_done(w, dir)
+}
+
+test "block filter: a long transcript asks the block filter alone, and why each file was read is told" (w : World) {
+  let dir = bf_dir(w)
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha beta\"}}\n"
+  let long = pf_stamp(size=3000000L, ino=1L)
+  let packed = pf_stamp(is_zst=true, size=3000L, ino=2L)
+  let short = pf_stamp(size=body.length().to_int64(), ino=3L)
+  let fresh = pf_stamp(size=3000000L, ino=4L, mtime_ms=19000L)
+  // A small filter left for a long one from before: it lacks the word, and is not asked.
+  let wrong = BloomBuilder::new(512)
+  wrong.feed("nothing")
+  hist_prefilter_insert("/s/0", long, wrong)
+  let bb = BloomBuilder::new(512)
+  bb.feed(body)
+  hist_prefilter_insert("/s/1", packed, bb)
+  hist_prefilter_insert("/s/2", pf_stamp(size=5L, ino=3L), bb)
+  let texts = [body, body, body, body]
+  let (_, s) = bf_search(["alpha", "gamma"], texts, [long, packed, short, fresh], 1L)
+  bf_expect(s.prefilter_skips == 1 && s.prefilter_miss_none == 1 && s.prefilter_miss_changed == 2 && s.prefilter_misses == 3, "none, spared, changed, just written")
+  bf_expect(hist_prefilter_pending_count() == 3, "and each is to be made")
+  // A packed one with a small filter saying nothing, 1 MiB of text long: one for the block filter.
+  clear_history_prefilter_warm_queue()
+  let (_, m) = bf_search(["alpha", "beta alpha"], [body, body], [pf_stamp(size=1L), packed], 1L)
+  bf_expect(m.prefilter_miss_changed == 1 && m.prefilter_skips == 1 && hist_prefilter_pending_count() == 1, "the packed one's small filter serves on")
+  clear_history_prefilter_warm_queue()
+  let sb = StringBuilder::new()
+  while sb.length() < 1100000 { sb.write_string(body) }
+  let full = BloomBuilder::new(512)
+  full.feed(body + "gamma")
+  hist_prefilter_insert("/s/1", packed, full)
+  let (_, l) = bf_search(["gamma", "alpha"], [body, sb.to_string()], [short, packed], 1L)
+  bf_expect(l.prefilter_miss_maybe == 1 && hist_prefilter_pending_count() == 2, "a long one is queued for its own kind")
+  bf_done(w, dir)
+}
+
+fn bf_version(v : Int) -> HistFileStamp { pf_stamp(size=2000000L + v.to_int64(), ino=5L) }
+
+test "block filter: searches and the making of filters on other threads never tell a wrong answer" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [84UL]
+  let base = bf_long_text(rng)
+  let version = AtomicInt::new(0)
+  let _ = bf_make(dir, "/t/a.jsonl", bf_version(0), base)
+  let _ = bf_make(dir, "/t/b.jsonl", bf_version(0), base)
+  let wrong = AtomicInt::new(0)
+  let told = AtomicInt::new(0)
+  let done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<3 {
+      spawn(s, fn() -> Unit {
+        let mut i = 0
+        let mut last = false
+        while !last {
+          i = i + 1
+          last = done.load() == 1
+          let v = version.load()
+          // Made since with "marker<v>" for every v so far: absent may be said of a later one alone.
+          match bf_ask("/t/a.jsonl", bf_version(v), "marker" + v.to_string() + "end") {
+            FilterAnswer::Absent => if v > 0 { let _ = wrong.fetch_add(1) }
+            FilterAnswer::Maybe => { let _ = told.fetch_add(1) }
+            _ => ()
+          }
+          if !(bf_ask("/t/b.jsonl", bf_version(0), "no_such_word") is FilterAnswer::Absent) { let _ = wrong.fetch_add(1) }
+          if i % 50 == t { bf_forget_blocks() }
+        }
+      })
+    }
+    let mut text = base
+    for v in 1..<40 {
+      text = text + " marker" + v.to_string() + "end"
+      let _ = bf_make(dir, "/t/a.jsonl", bf_version(v), text)
+      version.store(v)
+    }
+    done.store(1)
+  })
+  bf_expect(wrong.load() == 0 && told.load() >= 3, "wrong " + wrong.load().to_string() + " told " + told.load().to_string())
+  bf_done(w, dir)
+}
+
+test "block filter: searches while filters are let go, damaged and read anew after a start never tell a wrong answer" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [85UL]
+  let text = bf_long_text(rng)
+  let there = text.slice(1000, 1012)
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let paths = ["/t/a.jsonl", "/t/b.jsonl"]
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  for p in paths { stamps.set(p, st) }
+  let make = fn() -> Unit { for p in paths { let _ = bf_make(dir, p, st, text) } }
+  make()
+  let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/a.jsonl")
+  let wrong = AtomicInt::new(0)
+  let absent = AtomicInt::new(0)
+  let missing = AtomicInt::new(0)
+  let rounds = AtomicInt::new(0)
+  let done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<3 {
+      spawn(s, fn() -> Unit {
+        let mut i = 0
+        while done.load() == 0 {
+          i = i + 1
+          for p in ["/t/a.jsonl", "/t/b.jsonl"] {
+            match bf_ask(p, st, "no_such_word") {
+              FilterAnswer::Absent => { let _ = absent.fetch_add(1) }
+              FilterAnswer::Missing => { let _ = missing.fetch_add(1) }
+              _ => { let _ = wrong.fetch_add(1) }
+            }
+            match bf_ask(p, st, there) {
+              FilterAnswer::Maybe | FilterAnswer::Missing => ()
+              _ => { let _ = wrong.fetch_add(1) }
+            }
+          }
+          if i % 5 == t { bf_forget_blocks() }
+          let _ = rounds.fetch_add(1)
+        }
+      })
+    }
+    // (every state is there until each search asked at least once in it)
+    let asked = fn() -> Unit {
+      let until = rounds.load() + 7
+      while rounds.load() < until { bf_forget_blocks() }
+    }
+    for _ in 0..<12 {
+      asked()
+      // Every one let go for the share's sake.
+      bf_expect(block_filters_make_room(0L, Some(0L), 2000L), "let go")
+      asked()
+      make()
+      asked()
+      // Damaged: the search that finds it removes it.
+      bf_write(w, file, Bytes::new(200000))
+      asked()
+      make()
+      // As after a start, headers read a few at a time.
+      match BlockFilterLoad::begin(dir) {
+        Some(load) => {
+          asked()
+          while !load.step(2000L, stamp_of=fn(p : String) -> Option[Option[HistFileStamp]] { Some(stamps.get(p)) }) {}
+          bf_expect(load.loaded == 2, "read anew")
+        }
+        None => panic("nothing to load")
+      }
+    }
+    asked()
+    done.store(1)
+  })
+  bf_expect(wrong.load() == 0, "wrong " + wrong.load().to_string())
+  bf_expect(absent.load() > 0 && missing.load() > 0, "both were met")
+  bf_done(w, dir)
+}

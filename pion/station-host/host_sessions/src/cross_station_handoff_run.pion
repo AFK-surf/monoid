@@ -14,15 +14,16 @@ let HANDOFF_RUN_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliverie
 let HANDOFF_PERSON_MESSAGES : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.n ASC LIMIT 50"
 let HANDOFF_THREAD_MESSAGES : String = "SELECT e.ts,e.author,e.text,e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.thread=?2 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.n ASC"
 
-fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
+fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache, forwards : PeerForwards) -> Unit {
   match job {
     Start(j) => run_cross_station_handoff_job(w, j, sched_cache)
-    Activate(j) => run_handoff_activate_job(j)
+    Activate(j) => run_handoff_activate_job(w, j, forwards)
     StartChat(j) => run_native_chat_handoff_job(w, j, sched_cache)
-    ActivateChat(j) => run_native_chat_activate_job(j)
+    ActivateChat(j) => run_native_chat_activate_job(w, j, forwards)
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
-    VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
+    VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(w, j, forwards)
+    TellMoved(j) => j.run(w, forwards)
   }
 }
 
@@ -434,6 +435,9 @@ fn execute_cross_station_handoff_with(
   let mut rank_pos = 0
   let max_attempts = if policy_opt.is_some() { probed.length() + 1 } else { ranked.length() }
   for _ in 0..<max_attempts {
+    if host_runtime::cancelled(job.stop) {
+      return fail("station stopping", false)
+    }
     let (to_id, to_name) = match policy_opt {
       Some(pol) => {
         let choice = handoff_choose(pol,job.local,policy_left,place_req,excluded,job.now_ms,plugins)
@@ -508,6 +512,11 @@ fn execute_cross_station_handoff_with(
       Ok(v) => v
       Err(e) => {
         last_err = e
+        // Cancellation can arrive after the target already accepted `prepare`: keep `out_path` so recovery
+        // sends `HANDOFF_ABORT`, and do not try other candidates.
+        if host_runtime::cancelled(job.stop) {
+          return fail("handoff to " + to_id + " cancelled: " + e, true)
+        }
         // Fence 4: mayHaveRun -> abort B; NEVER blindly try C; preserve `out_path` if abort fails!
         if may_have_run_handoff_error(e) {
           let abort_ok = ask_fn(to_id, base_codec::json_obj([
@@ -576,7 +585,7 @@ fn execute_cross_station_handoff_with(
 }
 
 /// Phase 3 off-actor activation job (`session.handoff.activate`); always notifies actor with `HandoffActivateDone`.
-fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
+fn run_handoff_activate_job(w : World, job : HandoffActivateJob, forwards : PeerForwards) -> Unit {
   let triggers_json : Array[base_codec::Json] = []
   for tr in job.triggers { triggers_json.push(handoff_trigger_to_json(tr)) }
   let req = base_codec::json_obj([
@@ -584,12 +593,31 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
     ("handoffId", base_codec::json_str(job.handoff_id)), ("session", base_codec::json_str(job.session)),
     ("triggeringMessages", base_codec::json_arr(triggers_json)),
   ])
-  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None)
-  let ok = match rep.result {
-    Ok(_) => { let _ = station_sys::unlink(job.out_file); true }
-    Err(_) => false
+  forwards.ask(w, job.plane, job.to, job.ws, req, KeptHandoff(HandoffActivated(job)))
+}
+
+// A step of a chat's hand-over asked of the other station, as the actor is told what came of it.
+enum HandoffAsked {
+  HandoffActivated(HandoffActivateJob)
+  HandoffChatActivated(NativeChatActivateJob)
+  HandoffChatStatus(HandoffVerifyPreparedChatJob)
+}
+
+fn HandoffAsked::told(self : HandoffAsked, got : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  let sent = match self {
+    HandoffActivated(job) => {
+      if got.is_ok() { let _ = station_sys::unlink(job.out_file) }
+      job.box.send(Request::HandoffActivateDone(job.source_session, got.is_ok()))
+    }
+    HandoffChatActivated(job) => job.box.send(Request::HandoffChatActivateDone(
+      job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, got.is_ok(), job.pending_reply, job.token,
+    ))
+    HandoffChatStatus(job) => {
+      let status = match got { Ok(a) => field(a.json(), "status"); Err(_) => "" }
+      job.box.send(Request::HandoffPreparedVerified(job.session_key, status == "committed", status == "not_committed"))
+    }
   }
-  if job.box.send(Request::HandoffActivateDone(job.source_session, ok)) { wake() }
+  if sent { wake() }
 }
 
 /// Arms exponential backoff (`2s -> 4s -> ... -> 60s`) for pending `<data>/handoffs/out-*.json` recovery.
@@ -754,6 +782,7 @@ fn try_submit_cross_station_handoff(
   move_turn~ : Bool = false,
 ) -> Result[Int64, String] {
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
+  if !move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key)) { return Err("session is already moving") }
   if (reason == "manual" || (reason == "model_change" && !active_turn && !defer_transfer)) && owner.active.contains(key) { return Err("session is currently running a turn") }
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => return Err("handoff pool unavailable") }
   let plane = match owner.failover.handoff_plane { Some(p) => p; None => return Err("mesh plane unavailable") }
@@ -809,7 +838,9 @@ fn try_submit_cross_station_handoff(
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token
+  let cancel_tok = host_runtime::CancelToken::child(owner.stop)
   owner.failover.handoff_in_flight.set(key, token)
+  owner.failover.handoff_cancels.set(key, (token, cancel_tok))
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(owner, key, reason, now_ms)
@@ -826,15 +857,24 @@ fn try_submit_cross_station_handoff(
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count,
     threads: ImmArray::from_array(threads_with_n), triggers: ImmArray::from_array(triggers),
-    candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
+    candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, refused,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::Start(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
+    let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
     return Err("station connect pool is full; retry shortly")
   }
   Ok(token)
+}
+
+/// Cancels an in-flight pre-commit handoff for `key` (no-op once committed and activating).
+fn cancel_in_flight_handoff(owner : TurnOwner, key : String) -> Unit {
+  match owner.failover.handoff_cancels.get(key) {
+    Some((_, tok)) => host_runtime::cancel(tok)
+    None => ()
+  }
 }
 
 /// Sessions-actor completion handler for `Request::CrossStationHandoffDone`.
@@ -852,6 +892,10 @@ fn handle_cross_station_handoff_done(
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
     return
+  }
+  match owner.failover.handoff_cancels.get(outcome.key) {
+    Some((tok_id, _)) if tok_id == outcome.token => { let _ = owner.failover.handoff_cancels.remove(outcome.key) }
+    _ => ()
   }
   if !outcome.retain_in_flight {
     let _ = owner.failover.handoff_in_flight.remove(outcome.key)

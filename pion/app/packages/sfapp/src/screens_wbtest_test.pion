@@ -466,7 +466,7 @@ test "chat-station-ref" {
   let t = (match screen("chat-station-ref", ui::move_most_ms) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   (match screen_check(t, "chat-station-ref") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   // the station's file in the draft its card in the composer: its name, the station it is on and how it goes
-  if !(t.locate("=发布清单").length() > 0) { panic("assertion failed at screens_wbtest.mbt:483: no card of the draft's station file in the composer") }
+  if !(t.locate("=发布清单.md").length() > 0) { panic("assertion failed at screens_wbtest.mbt:483: no card of the draft's station file in the composer") }
   if !(t.locate("=Willow · 路径").length() > 0) { panic("assertion failed at screens_wbtest.mbt:484: the card says not where the file is and how it goes") }
 }
 

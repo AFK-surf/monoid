@@ -4,6 +4,7 @@
 
 import "station_common"
 import "station_sys"
+import "host_runtime"
 
 test "parity(drive-helper): files.access parsing and helper_parse_response" {
   let raw_access = "{\"access\":[{\"path\":\"/Users/alice/Documents\",\"grant\":\"documents\",\"state\":\"granted\"},{\"path\":\"/Users/alice/Desktop\",\"grant\":\"desktop\",\"state\":\"unknown\"}]}"
@@ -118,13 +119,13 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
   // while allowing non-protected roots.
   let state = DriveHttpState::open(data, 1000000L)
   debug_assert(state.get_helper_files().is_none(), "no helper before attach")
-  let dirty : Channel[Bool] = Channel::new(4)
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let attached = state.attach_helper_with_home(home, helper, dirty)
   let fetched = match state.get_helper_files() {
     Some(f) => f
     None => panic("get_helper_files must return Some after attach_helper_with_home")
   }
-  match check_helper_watch_refusal(fetched, [], project, "") {
+  match check_helper_watch_refusal(station_ops::stillfail_product(), fetched, [], project, "") {
     Err(rep) => {
       debug_assert(rep.status == 403, "protected watch refusal status 403")
       let j = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => panic(e) }
@@ -132,7 +133,7 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
     }
     Ok(()) => panic("protected folder watch must be refused")
   }
-  debug_assert(check_helper_watch_refusal(fetched, [], base + "/unprotected", "").is_ok(), "unprotected folder watch allowed")
+  debug_assert(check_helper_watch_refusal(station_ops::stillfail_product(), fetched, [], base + "/unprotected", "").is_ok(), "unprotected folder watch allowed")
   // Verify attached and fetched share live root state transitions.
   let st_unknown = match base_codec::json_parse("{\"capture\":true,\"control\":true,\"files\":{\"documents\":\"unknown\"}}") { Ok(j) => j; Err(e) => panic(e) }
   attached.sync_from_status(st_unknown, true)

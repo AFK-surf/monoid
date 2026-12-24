@@ -185,7 +185,7 @@ test "garden_chat_store: R8 pre-bind cloud restore replays chronologically via t
   let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
   let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
   let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok", bucket: None }
-  let b = GcBinding::{ ws: "ws-a", garden: g, target_key: "tk", gen: 1L, cancel: host_runtime::CancelToken::new() }
+  let b = GcBinding::{ ws: "ws-a", garden: g, target_key: "tk", gen: 1L, page_base: "", cancel: host_runtime::CancelToken::new() }
   let cur = gc_empty_cursor_row("tk", 1L, "ws-a/chat/CHAT/ev1")
   let delta = match gc_build_delta(db, sync_db, caps, b, "ws-a", 1L, cur, "ws-a/chat/CHAT/ev1") {
     Ok(Some(d)) => d

@@ -343,6 +343,9 @@ pub fn ClientCore::chat_tally_refresh(
       }
     }
     for name in chat_page_topic_names() { covered.push(name) }
+    // (the archive: only where an archived row it shows moved, or a write no one told may have moved one)
+    covered.push("archive")
+    out.push(ChatRefresh::Topic("archive", self.archives_moved()))
     if jobs {
       covered.push("fleet")
     }

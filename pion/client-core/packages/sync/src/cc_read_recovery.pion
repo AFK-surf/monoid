@@ -25,7 +25,7 @@ pub struct ReadRecoveryState {
   in_flight : Map[String, (Int64, Int)]
   /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
   mut next_put_gen : Int64
-  summary_due : Map[String, Int64]
+  summary_due : Map[String, SummaryRead]
   /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).
@@ -177,6 +177,10 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
   drop_map_ws(self.read_recovery.attend_sent)
   drop_map_ws(self.read_recovery.attend_failed)
   drop_map_ws(self.read_recovery.parked)
+  for k in self.read_recovery.summary_due.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.summary_due.remove(k) }
+  }
   let iks = self.read_recovery.in_flight.keys()
   for i in 0..<iks.length() {
     let k = iks[i]
@@ -991,7 +995,7 @@ fn ClientCore::pump_read_thread_k(
                   message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
                 }
               } else {
-                host_failure(lang, text)
+                station_transport_failure(e, lang, self.cloud_origin)
               }
             }
             effect::Exit::Succeeded(reply) => station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)

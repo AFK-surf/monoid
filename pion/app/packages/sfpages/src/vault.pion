@@ -804,7 +804,7 @@ fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, r
         c
         .words_runs(.By(fn() {
           [text::span(sf::t("web-pages.vault.thisDeviceCodeLabel"), color=sf::theme().p.muted), text::span(this_code(), mono=true, bold=true, color=sf::theme().p.text), text::span(sf::t("web-pages.vault.thisDeviceCodeHint"), color=sf::theme().p.muted)]
-        }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/vault.pion@stillfail")
+        }), loc="src/sfpages/vault.pion@stillfail").words_look(.By(fn() { ui::style_words(sf::meta.then(sf::full_words)) }), loc="src/sfpages/vault.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/vault.pion@stillfail")
       sf::card_foot_node(k, fn(f) {
@@ -1777,7 +1777,7 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
       c
       .words_runs(.By(fn() {
         [text::span(sf::t("web-pages.vault.tofuConfirm.codeLabel"), color=sf::theme().p.muted), text::span(lock_code(), mono=true, bold=true, color=sf::theme().p.text)]
-      }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/vault.pion@stillfail")
+      }), loc="src/sfpages/vault.pion@stillfail").words_look(.By(fn() { ui::style_words(sf::meta.then(sf::full_words)) }), loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
     k.show(multi, fn(w) {

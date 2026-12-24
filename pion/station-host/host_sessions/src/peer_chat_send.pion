@@ -1,51 +1,115 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "nodepath"
 import "sql_db"
 import "station_common"
 import "station_sys"
 
+/// Why a request that changes something there has no answer, as its agent is told it. A stop here ends the wait alone:
+/// what went may have been done, and is never asked again by itself.
+fn asked_unheard(why : String) -> String {
+  if why == READ_STOPPED { why+": it may have been done there; look before you ask again" } else { why }
+}
+
 // A chat on another station: its workspace there, the station, its key; the sender's workspace (`as_ws`: another than
 // the chat's for one shared with it, xshare.pion) and the shares' part that sends it the shared way.
 struct PeerChatTarget { workspace : String; station : String; key : String; as_ws : String; xshare : Option[XshareHandle] }
 
-fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
-  let text = field(args,"text").trim()
-  let attached = values(prop(args,"files"))
-  if text=="" && attached.length()==0 { return Err("a letter needs text or files") }
-  if attached.length()>10 { return Err("at most 10 files per message") }
-  let files : Array[base_codec::Json] = []
-  for file in attached {
-    let given = match file { Str(s) if s!="" => s; _ => return Err("give files by path") }
-    files.push(send_peer_file(target.key,target.workspace,sender,room,given,fn(ask : Array[(String,base_codec::Json)], file : station_sys::ReadOnlyFile) -> host_mesh::PeerReply {
-      // (to a chat of another workspace, the shared way: index.ts `address`)
-      let (asked,ws) = match target.xshare {
-        Some(x) if target.as_ws != target.workspace => {
-          ask.push(("workspace",base_codec::json_str(target.as_ws)))
-          x.address(target.station,base_codec::json_obj(ask))
-        }
-        _ => (base_codec::json_obj(ask),None)
-      }
-      plane.ask_file(Some(ws.unwrap_or(target.as_ws)),target.station,asked,file)
-    })?)
-  }
-  let ask = base_codec::json_obj([
-    ("method",base_codec::json_str("session.message")),("session",base_codec::json_str(sender)),
-    ("to",base_codec::json_str(target.key)),("toWorkspace",base_codec::json_str(target.workspace)),
-    ("text",base_codec::json_str(text)),("from",origin),("opened",base_codec::json_bool(opened)),("files",base_codec::json_arr(files)),
-  ])
-  Ok(peer_ask(plane,target.xshare,target.as_ws,target.station,ask)?.json())
+// A message on its way to that chat: its files put there one after another, then the message naming them.
+struct PeerLetter {
+  target : PeerChatTarget
+  // Who it is from, and the tool's arguments.
+  origin : String
+  args : String
+  room : String
+  // The files put there, as the message names them.
+  files : ImmArray[String]
+  after : PeerLetterFor
 }
 
-// A file of the sender's put to chat `key` of `workspace` by `put`, before the message that names it.
-fn send_peer_file(
-  key : String,
-  workspace : String,
-  sender : String,
-  room : String,
-  given : String,
-  put : (Array[(String,base_codec::Json)], station_sys::ReadOnlyFile) -> host_mesh::PeerReply,
-) -> Result[base_codec::Json,String] {
+enum PeerLetterFor {
+  // `to` as the agent named the chat.
+  LetterTo(String)
+  // The first one of a chat opened there, and what its station said as it opened it.
+  LetterFirst(PeerOpening, String)
+}
+
+fn PeerLetter::start(self : PeerLetter, call : StationTool, plane : host_mesh::PlaneInbox) -> ToolStep {
+  let args = tool_json(self.args)
+  let attached = values(prop(args,"files")).length()
+  if field(args,"text").trim()=="" && attached==0 { return self.failed("a letter needs text or files") }
+  if attached>10 { return self.failed("at most 10 files per message") }
+  self.step(call,plane)
+}
+
+fn PeerLetter::failed(self : PeerLetter, why : String) -> ToolStep {
+  ToolSaid(Err(match self.after { LetterTo(_) => asked_unheard(why); LetterFirst(opening,made) => opening.unsent(tool_json(made),why) }))
+}
+
+// Its next file, or with all of them there the message.
+fn PeerLetter::step(self : PeerLetter, call : StationTool, plane : host_mesh::PlaneInbox) -> ToolStep {
+  if host_runtime::cancelled(call.stop) { return self.failed(READ_STOPPED) }
+  let target = self.target
+  let attached = values(prop(tool_json(self.args),"files"))
+  if self.files.length() >= attached.length() { return self.send(call,plane) }
+  let given = match attached[self.files.length()] { Str(s) if s!="" => s; _ => return self.failed("give files by path") }
+  let (put,ask) = match open_peer_file(target.key,target.workspace,call.session,self.room,given) { Ok(v) => v; Err(e) => return self.failed(e) }
+  // (to a chat of another workspace, the shared way: index.ts `address`)
+  let (asked,ws) = match target.xshare {
+    Some(x) if target.as_ws != target.workspace => {
+      ask.push(("workspace",base_codec::json_str(target.as_ws)))
+      x.address(target.station,base_codec::json_obj(ask),stop=call.stop)
+    }
+    _ => (base_codec::json_obj(ask),None)
+  }
+  ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(ws.unwrap_or(target.as_ws)),station:target.station,request:base_codec::json_stringify(asked),answer:AnswerFile(self,put)})
+}
+
+fn PeerLetter::put(self : PeerLetter, call : StationTool, plane : host_mesh::PlaneInbox, put : PeerFilePut, got : Result[host_mesh::PeerAnswer,String]) -> ToolStep {
+  match put.taken(got) {
+    Ok(file) => {
+      let files : Array[String] = self.files.to_array()
+      files.push(base_codec::json_stringify(file))
+      PeerLetter::{..self,files:files.to_imm()}.step(call,plane)
+    }
+    Err(e) => self.failed(e)
+  }
+}
+
+fn PeerLetter::send(self : PeerLetter, call : StationTool, plane : host_mesh::PlaneInbox) -> ToolStep {
+  let target = self.target
+  let files : Array[base_codec::Json] = []
+  for f in self.files { files.push(tool_json(f)) }
+  let ask = base_codec::json_obj([
+    ("method",base_codec::json_str("session.message")),("session",base_codec::json_str(call.session)),
+    ("to",base_codec::json_str(target.key)),("toWorkspace",base_codec::json_str(target.workspace)),
+    ("text",base_codec::json_str(field(tool_json(self.args),"text").trim())),("from",tool_json(self.origin)),
+    ("opened",base_codec::json_bool(self.after is LetterFirst(_,_))),("files",base_codec::json_arr(files)),
+  ])
+  match self.after {
+    LetterTo(to) => {
+      let (asked,ws,grant) = match call.xshare { Some(x) => x.sending(target.as_ws,target.station,ask,stop=call.stop); None => (ask,target.as_ws,XshareSending::{session:"",grant:""}) }
+      if host_runtime::cancelled(call.stop) {
+        match call.xshare { Some(x) => x.sent(grant,false,stop=call.stop); None => () }
+        return self.failed(READ_STOPPED)
+      }
+      ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(ws),station:target.station,request:base_codec::json_stringify(asked),answer:AnswerSent(to,grant)})
+    }
+    LetterFirst(opening,made) => ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(target.as_ws),station:target.station,request:base_codec::json_stringify(ask),answer:AnswerFirst(opening,made)})
+  }
+}
+
+// A file of the sender's on its way to a chat, before the message that names it.
+struct PeerFilePut {
+  file : station_sys::ReadOnlyFile
+  given : String
+  id : String
+  name : String
+}
+
+// The file opened, and what its `session.put` to chat `key` of `workspace` says.
+fn open_peer_file(key : String, workspace : String, sender : String, room : String, given : String) -> Result[(PeerFilePut,Array[(String,base_codec::Json)]),String] {
   let sep = peer_path_sep()
   let path = if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[room,given]) }
   let source = match station_sys::realpath(path) { Some(p) => p; None => return Err("no such file: "+given) }
@@ -61,14 +125,13 @@ fn send_peer_file(
     ("to",base_codec::json_str(key)),("toWorkspace",base_codec::json_str(workspace)),
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),("size",base_codec::json_int64(file.size)),
   ]
-  let size = file.size
-  let sent = put(ask,file)
-  match sent.result {
-    Ok(answer) if station_common::json_strict_int64_field(answer.json(),"bytes")==Some(size) => ()
-    Ok(_) => return Err("the file did not all come: "+given)
-    Err(e) => return Err(e)
-  }
-  Ok(base_codec::json_obj([("id",base_codec::json_str(id)),("name",base_codec::json_str(name))]))
+  Ok((PeerFilePut::{file,given,id,name},ask))
+}
+
+// What the message names it by, once its station said it has it whole.
+fn PeerFilePut::taken(self : PeerFilePut, got : Result[host_mesh::PeerAnswer,String]) -> Result[base_codec::Json,String] {
+  if station_common::json_strict_int64_field(got?.json(),"bytes")!=Some(self.file.size) { return Err("the file did not all come: "+self.given) }
+  Ok(base_codec::json_obj([("id",base_codec::json_str(self.id)),("name",base_codec::json_str(self.name))]))
 }
 
 fn peer_sender(db : sql_db::Db, key : String, cloud : base_codec::Json, ws : String) -> Result[Map[String,base_codec::Json],String] {
@@ -86,7 +149,7 @@ fn peer_sender_book(row : Map[String,base_codec::Json], key : String, cloud : ba
   ])
 }
 
-fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
   let to = field(args,"to").trim()
   let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   if is_external_plugin_session(db,call.session) { db.close(); return Err(PLUGIN_EXTERNAL_REFUSAL) }
@@ -104,35 +167,58 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
   db.close()
   let row = sender?
   let there = target?
-  let _ = send_peer_message(plane,there,call.session,peer_sender_book(row,call.session,cloud,ws),text_column(row,"workspace"),args,false)?
-  Ok("Sent to "+to+".")
+  Ok(PeerLetter::{
+    target:there,origin:base_codec::json_stringify(peer_sender_book(row,call.session,cloud,ws)),args:base_codec::json_stringify(args),
+    room:text_column(row,"workspace"),files:[].to_imm(),after:LetterTo(to),
+  }.start(call,plane))
 }
 
-fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
-  create_peer_chat_with(
+fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
+  let (opening,body) = peer_opening(
     call,
     cloud,
     ws,
     args,
-    fn(named : String) -> Result[String,String] { workspace_station(Some(plane),Some(ws),named) },
+    fn(named : String) -> Result[String,String] { workspace_station(Some(plane),Some(ws),named,stop=call.stop) },
     fn(preset : String) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) },
-    fn(station : String, body : base_codec::Json) -> Result[base_codec::Json,String] { Ok(plane.ask(Some(ws),station,body,None)?.json()) },
-    fn(there : PeerChatTarget, from : base_codec::Json, workdir : String) -> Result[Unit,String] { let _ = send_peer_message(plane,there,call.session,from,workdir,args,true)?; Ok(()) },
     clock_now_ms(w),
-  )
+  )?
+  Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(ws),station:opening.station,request:base_codec::json_stringify(body),answer:AnswerOpened(opening)}))
 }
 
-fn create_peer_chat_with(
+// A chat asked to be opened on another station: what its answer is kept and told with.
+struct PeerOpening { station : String; ws : String; args : String; from : String; room : String; now_ms : Int64 }
+
+// The chat opened as asked (`got` is its station's answer): kept here, then its first message as the next ask, for its
+// station says a chat it just made has none (`said`: one opened before by the same key has it). None is sent as this
+// station stops: asking again with the key sends it.
+fn PeerOpening::next(self : PeerOpening, call : StationTool, plane : host_mesh::PlaneInbox, got : base_codec::Json, stopping : Bool) -> ToolStep {
+  match self.kept(call,got) { Ok(_) => (); Err(e) => return ToolSaid(Err(e)) }
+  if prop(got,"said") is Bool(true) { return ToolSaid(Ok(self.told(got))) }
+  if stopping { return ToolSaid(Err(self.unsent(got,READ_STOPPED))) }
+  let there = PeerChatTarget::{workspace:self.ws,station:self.station,key:field(got,"session"),as_ws:self.ws,xshare:None}
+  PeerLetter::{target:there,origin:self.from,args:self.args,room:self.room,files:[].to_imm(),after:LetterFirst(self,base_codec::json_stringify(got))}.start(call,plane)
+}
+
+fn PeerOpening::told(self : PeerOpening, got : base_codec::Json) -> String {
+  let child = field(got,"session")
+  "Opened "+optional(field(got,"link")).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning")))
+}
+
+fn PeerOpening::unsent(self : PeerOpening, got : base_codec::Json, why : String) -> String {
+  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but its first message was not sent: "+why+". Call chat_create again with the same key."
+}
+
+// Checks what is asked, and gives what it is asked of the station with.
+fn peer_opening(
   call : StationTool,
   cloud : base_codec::Json,
   ws : String,
   args : base_codec::Json,
   resolve_station : (String) -> Result[String,String],
   load_preset : (String) -> Option[base_codec::Json],
-  ask_peer : (String, base_codec::Json) -> Result[base_codec::Json,String],
-  send_first : (PeerChatTarget, base_codec::Json, String) -> Result[Unit,String],
   now_ms : Int64,
-) -> Result[String,String] {
+) -> Result[(PeerOpening,base_codec::Json),String] {
   let named = field(args,"station").trim()
   let station = resolve_station(named)?
   if station=="" { return Err("leave station empty to open a chat here") }
@@ -186,7 +272,16 @@ fn create_peer_chat_with(
     match base_codec::json_get(args,k) { Some(v) => settings.push((k,v)); None => () }
   }
   if !(copy is Null) { settings.push(("presetCopy",copy)) }
-  let got = ask_peer(station,base_codec::json_obj(settings))?
+  let opening = PeerOpening::{station:station,ws:ws,args:base_codec::json_stringify(args),from:base_codec::json_stringify(from),room:text_column(row,"workspace"),now_ms:now_ms}
+  Ok((opening,base_codec::json_obj(settings)))
+}
+
+// Keeps the chat `got` says was opened, and tells its opener.
+fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::Json) -> Result[Unit,String] {
+  let args = tool_json(self.args)
+  let (station,now_ms) = (self.station,self.now_ms)
+  let key = field(args,"key").trim()
+  let mode = field(args,"for")
   let child = field(got,"session")
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
@@ -203,14 +298,7 @@ fn create_peer_chat_with(
     Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms), comma_session_row(call.session)])
     Ok(_) => ()
   }
-  if !(prop(got,"said") is Bool(true)) {
-    let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
-    match send_first(there,from,text_column(row,"workspace")) {
-      Ok(_) => ()
-      Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")
-    }
-  }
-  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning"))))
+  Ok(())
 }
 
 fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Array[base_codec::Json],String] {

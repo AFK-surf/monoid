@@ -1385,7 +1385,7 @@ pub fn project_chat(
         None => j_opt_int(m, "seq").unwrap_or(0)
       }
       match base_codec::json_get(m, "createdAt") {
-        Some(base_codec::Json::Num(at, _)) => if end > read_cursor && at <= now_ms.to_double() && !j_bool(m, "mine") {
+        Some(base_codec::Json::Num(at, _)) => if end > read_cursor && at <= now_ms.to_double() && !j_bool(m, "mine") && !is_non_unread_notice(m) {
           out.push(("unreadLine", base_codec::json_int(j_opt_int(m, "seq").unwrap_or(0))))
           break
         }

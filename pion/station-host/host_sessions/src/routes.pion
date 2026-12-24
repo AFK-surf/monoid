@@ -99,6 +99,7 @@ pub enum Request {
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)
@@ -124,7 +125,9 @@ pub enum Request {
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
+  // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
+  PersonChangedOverview
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
@@ -148,6 +151,8 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // As `Notice`, one of the station's own words by its key (`station.notice.…`, none of its places filled): (key, turn, word).
+  CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
@@ -156,6 +161,8 @@ pub enum Request {
   ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  // Tool calls that went to the background were answered (message_first.pion).
+  CallsBack
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -216,6 +223,8 @@ pub enum Request {
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
   WarmBackground(String,String,Bool)
+  // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
+  BackgroundTasks(String,String,String)
   Read(String,String)
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.

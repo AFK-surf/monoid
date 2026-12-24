@@ -635,7 +635,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
     host_shim::shell_call(usage_shell_id, op, raw, payload)
     match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{ id: usage_shell_id, error: d.error, json: d.json, bytes: match d.bytes { Some(b) => base_codec::base64_decode(b); None => None } }); None => Err(builders_core::shell_error("station stopping")) }
-  }))
+  }), stopped=fn() -> Bool { host_runtime::cancelled(stop) })
   let counter = builders_usage::Counter::new(client, db, "/")
   // (the writer's lock left free a moment between two transactions the counter split; not once the station stops)
   counter.pace = builders_usage::TxPace::{ ..counter.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }

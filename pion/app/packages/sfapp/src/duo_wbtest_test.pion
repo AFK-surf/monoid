@@ -133,14 +133,15 @@ test "a picture looked at on an iPhone Duo: the system's tabs put away, its acti
   let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-preview-image")
   t.run_for(ui::move_most_ms)
   let said = t.nav_said()
-  for id in ["\"bare\":true", "\"title\":\"界面草图.png\"", "lead/over/close", "over/mark", "over/copy", "over/download"] {
+  for id in ["\"bare\":true", "lead/over/close", "over/mark", "over/copy", "over/download"] {
     if !said.contains(id) {
       panic("abort: fail at duo_wbtest.mbt:120: the bars handed hold no \{id}: \{said}")
     }
   }
   // (none of the tabs' own buttons while it is up: the chat's, the bell)
   if said.contains("page/chat/") { panic("assertion failed at duo_wbtest.mbt:124: expected false") }
-  // (its name in the system's bar, not in one of its own)
+  // (its name in neither the system's bar nor one of its own: a picture's is said nowhere, sfbase's vf_shown_title)
+  if said.contains("界面草图.png") { panic("the system's bars say the picture's name: \{said}") }
   if !(t.find("界面草图.png") is Option::None) { panic("assertion failed at duo_wbtest.mbt:126: expected true") }
   // (the picture and its ways before and after clear of the system's column)
   for s in t.semantics() {
@@ -694,7 +695,21 @@ test "an iPhone Duo on its side: a service alone in the side panel a card in it,
       if !(near(r3, paint::concentric(p.radii.3, room))) { panic("assertion failed at duo_wbtest.mbt:637: its foot left corner \{dmath::format_double_shortest(r3)}, the panel's \{dmath::format_double_shortest(p.radii.3)} \{dmath::format_double_shortest(room)} out") }
       // (the panel's foot corner the system's action's, rounder than the tape's: the page's not one radius all round)
       if !(r3 > r0 + 1.0) { panic("assertion failed at duo_wbtest.mbt:639: its corners \{{ let tup = (r0, r1, r2, r3); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-      if !(collections::arr_iter(t.views()).any(fn(s) { s.starts_with("place ") && s.contains(" round \{dmath::format_double_shortest(r0)} \{dmath::format_double_shortest(r1)} \{dmath::format_double_shortest(r2)} \{dmath::format_double_shortest(r3)}") })) { panic("assertion failed at duo_wbtest.mbt:640: told the host each") }
+      // (as numbers: the hole's are read back from the frame's 32-bit floats, the host is told the 64-bit ones)
+      let told = collections::arr_iter(t.views()).any(fn(s) {
+        guard s.starts_with("place ") && s.contains(" round ") else { return false }
+        let each = s.split(" round ")[1].split(" ")
+        let holes = [r0, r1, r2, r3]
+        if each.length() < 4 { return false }
+        for i in 0..<4 {
+          match dmath::parse_double_result(each[i]) {
+            Ok(r) if (r - holes[i]).abs() < 0.001 => ()
+            _ => return false
+          }
+        }
+        true
+      })
+      if !told { panic("assertion failed at duo_wbtest.mbt:640: told the host each: \{t.views().join(" | ")}") }
       if !(t.corner_faults() == []) { panic("assert_eq failed at duo_wbtest.mbt:641") }
     }
     _ => { { panic("abort: fail at duo_wbtest.mbt:631: no panel round the page") } }
@@ -2190,6 +2205,27 @@ fn bring_chat_forward(t : ui::Tester) -> Unit {
 }
 
 ///|
+/// How far down the long chat's messages moved on the screen between two frames' words (`was`, `now`): each one's drawn
+/// once in both, all the same way. Not the list's own offset: that also takes in what rows above come to measure.
+fn messages_moved(was : Array[(String, Double, Double, Double, Double, Double)], now : Array[(String, Double, Double, Double, Double, Double)], h : Double) -> Double {
+  let once = fn(all : Array[(String, Double, Double, Double, Double, Double)], s : String) {
+    collections::arr_filter(all, fn(w) { w.0 == s }).length() == 1
+  }
+  let mut moved : Option[Double] = Option::None
+  for a in was {
+    if a.2 < h * 0.2 || a.2 > h * 0.7 || !once(was, a.0) || !once(now, a.0) { continue }
+    for b in now {
+      if b.0 != a.0 || b.2 == a.2 { continue }
+      match moved {
+        Some(d) => if (d - (b.2 - a.2)).abs() > 0.5 { panic("messages moved apart: \{d} and \{b.2 - a.2} (\{a.0})") }
+        Option::None => moved = Some(b.2 - a.2)
+      }
+    }
+  }
+  moved.unwrap_or(0.0)
+}
+
+///|
 test "Duo chat drag and glide move the long list in the foreground card" {
   for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
     let (w, h, side) = size
@@ -2200,27 +2236,28 @@ test "Duo chat drag and glide move the long list in the foreground card" {
     }
     bring_chat_forward(t)
     t.set_rows_on_pixels(true)
-    let tree = collections::opt_unwrap(ui::view_tree())
-    let offset = fn() {
-      for list in tree.lists_reckoned() {
-        if list.0 > 10000.0 { return list.2 }
-      }
-      panic("long chat missing")
-    }
-    let before = offset()
     let (x, y) = (w * 0.55, h * 0.40)
     t.hold_drag(x, y, x, y + 16.0, steps=2)
-    for step in 1..=24 {
+    // (the slop taken up, the list is held: from here on it goes as the finger does)
+    t.hold_move(x, y + 20.0)
+    let mut was = t.words()
+    for step in 2..=24 {
       t.hold_move(x, y + 16.0 + step.to_double() * 4.0)
+      let now = t.words()
+      let moved = messages_moved(was, now, h)
+      if (moved - 4.0).abs() > 0.5 { panic("the finger went 4 at move \{step}, the messages \{moved}") }
+      was = now
     }
-    let dragged = offset()
-    if before - dragged < 40.0 { panic("drag did not scroll chat: \{before} to \{dragged}") }
     t.release(x, y + 112.0)
-    let released = offset()
+    was = t.words()
+    let mut glided = 0.0
     for _ in 0..<16 {
       t.frame_at(t.time() + 16.6666667)
+      let now = t.words()
+      glided += messages_moved(was, now, h)
+      was = now
     }
-    if released - offset() < 4.0 { panic("glide did not scroll chat") }
+    if glided < 4.0 { panic("glide moved the messages \{glided}") }
     t.dispose()
   }
 }

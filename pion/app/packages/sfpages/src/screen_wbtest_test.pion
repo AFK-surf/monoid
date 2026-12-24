@@ -149,7 +149,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         m.set("screenChroma444", codec::Json::String("on"))
       }
       if gamepad_mouse_.get() {
-        m.set("screenGamepadMouse", codec::Json::True)
+        m.set("screenGamepadMouse", codec::Json::String("on"))
       }
       if hold_menu_.get() {
         m.set("screenHoldMenu", codec::Json::String("on"))
@@ -201,9 +201,14 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         Option::None => ()
       }
       match settings::field(Some(params), "screenGamepadMouse") {
-        Some(codec::Json::True) => gamepad_mouse_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => gamepad_mouse_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => gamepad_mouse_.set(true)
+        Some(codec::Json::Null) => gamepad_mouse_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenGamepadMouse"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenHoldMenu") {
         Some(codec::Json::String("on")) => hold_menu_.set(true)

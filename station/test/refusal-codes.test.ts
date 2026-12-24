@@ -64,6 +64,13 @@ function sources(dir: URL, ext: RegExp): [string, string][] {
 const GENERIC_CALL = /\b(?:genericError|genericRefusal|genericCode|generic_json|json_generic|refused_generic|generic_refusal_code|generic_body|generic|Refuse)\(\s*(\d{3})\b/g;
 const GENERIC_KEYS = new Set(["badRequest", "notFound", "conflict", "tooLarge", "busy", "failed"].map((n) => `station.refused.${n}`));
 
+/// Shipped keys no source answers with any more, their words kept for the stations from before that still send them
+/// (`client/i18n/AGENTS.md`): the day the last use went, and why. One goes, words and all, once `OLDEST_STATION`
+/// (`pion/client-core/packages/sync/src/station_build.pion`) is past the last build that sent it.
+const RETIRED: Record<string, { since: string; why: string }> = {
+  "station.refused.profile.poolHomeManagersOnly": { since: "2026-12-24", why: "every workspace's owners and admins set a pool account's local settings, not the home workspace's alone" },
+};
+
 test("T1: every station.refused key a production source names is in the catalog, and every key in the catalog is used", () => {
   const production = [
     ...sources(new URL("../src/", import.meta.url), /\.ts$/),
@@ -82,8 +89,13 @@ test("T1: every station.refused key a production source names is in the catalog,
   }
   // (a generic key is used by a generic call's status alone: a literal naming it, as `notice-code.ts` does, is not a use)
   const used = (k: string) => (GENERIC_KEYS.has(k) ? genericKeysCalled(production).has(k) : named.has(k));
-  const unused = REFUSED.filter((k) => !used(k));
-  assert.deepEqual(unused, [], `station.refused keys no production source uses (drop them from the five station.refused.json, or use them): ${unused.join(", ")}`);
+  for (const [k, { since, why }] of Object.entries(RETIRED)) {
+    assert.ok(REFUSED.includes(k), `${k} is retired: its words stay in station.refused.json, or it leaves RETIRED with them`);
+    assert.ok(!used(k), `${k} is used again: take it out of RETIRED`);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(since) && why.length > 0, `${k}: the day it was retired, and why`);
+  }
+  const unused = REFUSED.filter((k) => !used(k) && !Object.hasOwn(RETIRED, k));
+  assert.deepEqual(unused, [], `station.refused keys no production source uses (never shipped: drop them from the five station.refused.json; shipped: list them in RETIRED): ${unused.join(", ")}`);
 });
 
 function genericKeysCalled(production: [string, string][]): Set<string> {

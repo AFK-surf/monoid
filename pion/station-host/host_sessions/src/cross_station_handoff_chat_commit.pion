@@ -3,6 +3,7 @@
 // `session.handoff.chat.status` read-only oracle, and Fence 5 crash recovery.
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
 import "station_sys"
 
@@ -197,6 +198,13 @@ fn handle_native_chat_handoff_prepared(
     return
   }
   let now_ms = owner.wall_ms(w)
+  let cancelled_precommit = match owner.failover.handoff_cancels.get(outcome.key) {
+    Some((tok_id, ctok)) if tok_id == outcome.token => {
+      let _ = owner.failover.handoff_cancels.remove(outcome.key)
+      host_runtime::cancelled(ctok)
+    }
+    _ => false
+  }
   let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
@@ -254,6 +262,10 @@ fn handle_native_chat_handoff_prepared(
   }
   if !outcome.ok {
     fail_cleanup(outcome.error, outcome.retain_in_flight)
+    return
+  }
+  if cancelled_precommit {
+    fail_cleanup("the move was stopped before it committed", true)
     return
   }
   // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
@@ -362,7 +374,7 @@ fn handle_native_chat_handoff_prepared(
 }
 
 /// Off-actor Phase 3 native chat activation job (`session.handoff.chat.activate`).
-fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
+fn run_native_chat_activate_job(w : World, job : NativeChatActivateJob, forwards : PeerForwards) -> Unit {
   let de = match base_codec::json_parse(job.delta_entries_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
   let dd = match base_codec::json_parse(job.delta_deliveries_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
   let dl = match base_codec::json_parse(job.delta_letters_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
@@ -377,13 +389,7 @@ fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
     ("deltaLetters", dl),
     ("deltaLetterDeliveries", dld),
   ])
-  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None)
-  let ok = match rep.result { Ok(_) => true; Err(_) => false }
-  if job.box.send(Request::HandoffChatActivateDone(
-    job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply, job.token,
-  )) {
-    wake()
-  }
+  forwards.ask(w, job.plane, job.to, job.ws, req, KeptHandoff(HandoffChatActivated(job)))
 }
 
 /// Sessions-actor Fence 4 completion handler for `Request::HandoffChatActivateDone`.

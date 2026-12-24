@@ -37,7 +37,7 @@ fn w161_moves(c : ClientCore, missing : Int, moved : Int) -> InboxState {
 
 fn w161_page(c : ClientCore, n : Int) -> ArchiveSlot {
   let st = msc_st(1)
-  let slot = ArchiveSlot::{ sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
+  let slot = ArchiveSlot::{ position: None, retry: None, dirty: false, blocked_until: 0L, failures: 0, sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
   let r = ArchiveRead::{ station: st, sweep: 1, gen: c.station_gen(st), slot, seen: Map::new(), cursors: Map::new(), ord: None, upper: None }
   c.archive_answer(r, "", 5, StationGot::Answered(200, base_codec::json_arr([sabt_archived(n, "p", true, "archived")])))
   slot

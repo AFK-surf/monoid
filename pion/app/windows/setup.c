@@ -329,11 +329,6 @@ typedef struct {
   LONG next;
   int count;
 } pack_work;
-static int is_compressed_ext(const wchar_t *name) {
-  const wchar_t *dot = wcsrchr(name, L'.');
-  if (!dot) return 0;
-  return !_wcsicmp(dot, L".zip") || !_wcsicmp(dot, L".gz") || !_wcsicmp(dot, L".xz");
-}
 static DWORD WINAPI pack_thread(void *arg) {
   pack_work *w = (pack_work *)arg;
   COMPRESSOR_HANDLE c = NULL;
@@ -342,7 +337,8 @@ static DWORD WINAPI pack_thread(void *arg) {
     LONG i = InterlockedIncrement(&w->next) - 1;
     if (i >= w->count) break;
     pack_item *it = &w->items[w->order[i]];
-    if (!it->n || is_compressed_ext(it->name)) {
+    // (never by its name: station.zip is stored, not deflated, for this to compress: scripts/app-station.ts)
+    if (!it->n) {
       it->packed = it->n;
       continue;
     }
@@ -1320,7 +1316,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     _snwprintf(v, MAX_PATH * 3, L"%ls %ls", app_name, version);
     reg_str(k, L"DisplayName", v);
     reg_str(k, L"DisplayVersion", version);
-    reg_str(k, L"Publisher", L"still.fail");
+    reg_str(k, L"Publisher", wcsncmp(app_name, L"monoid", 6) == 0 ? L"monoid" : L"still.fail"); // brand: this installer's own
     reg_str(k, L"InstallLocation", install_dir);
     _snwprintf(v, MAX_PATH * 3, L"%ls,0", exe);
     reg_str(k, L"DisplayIcon", v);

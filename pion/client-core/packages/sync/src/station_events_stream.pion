@@ -96,6 +96,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
   self.told_reads.clear()
+  self.handoff.threads_gone.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]

@@ -201,7 +201,7 @@ test("handover updates only changed shared rows from an older row version", asyn
   const handed = JSON.parse(readFileSync(file, "utf8"));
   const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
   before.rows["a@x"] = [stable, corrected];
-  for (const rowVersion of [undefined, 2, 3]) {
+  for (const rowVersion of [undefined, 2, 3, 4]) {
     handed.shared.rowVersion = rowVersion;
     writeFileSync(file, JSON.stringify(handed));
     const after = setup(time.clock, { file, previous: previous() }, before);
@@ -209,7 +209,7 @@ test("handover updates only changed shared rows from an older row version", asyn
     await Promise.resolve();
     await after.events.handOver();
     assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 4);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 5);
     const next = setup(time.clock, { file, previous: previous() }, after);
     const back = await opened(next.events, heard);
     await settle();
@@ -217,6 +217,38 @@ test("handover updates only changed shared rows from an older row version", asyn
     assert.deepEqual(back.got.filter((e) => e.event === "chat-shared").map((e) => e.data), [corrected]);
     assert.ok(!next.reads.includes("sharedOf"), "same version reuses the baseline");
     await back.close();
+  }
+});
+
+test("rows handed over as running are read again once the sessions are taken up, whichever comes first", async () => {
+  const row = (process: string, pending: number) => ({ id: "1", ws: "w", agents: [{ key: "s1", process, pending }] });
+  for (const upFirst of [true, false]) {
+    for (const gone of [true, false]) {
+      const time = testClock();
+      const file = join(mkdtempSync(join(tmpdir(), "events-")), "run", "events.json");
+      const before = setup(time.clock, { file, previous: previous() });
+      before.rows["a@x"] = [row("running", 0), { id: "2", ws: "w", agents: [{ key: "s2", process: "cold", pending: 0 }] }];
+      const lost = await opened(before.events);
+      before.change({ type: "session", key: "s1" });
+      await settle();
+      const heard = lost.got.findLast((e) => e.id)!.id!;
+      await before.events.handOver();
+      await lost.close();
+      let end = () => {};
+      const next = setup(time.clock, { file, previous: previous(new Promise<void>((r) => (end = r))) }, before);
+      // (its process did not live through the hand-over, or it did and nothing of it changed)
+      if (gone) before.rows["a@x"]![0] = row("cold", 2);
+      if (upFirst) next.events.sessionsTakenUp();
+      end();
+      await settle();
+      if (!upFirst) next.events.sessionsTakenUp();
+      const back = await opened(next.events, heard);
+      await settle();
+      assert.equal(back.resumed, true);
+      assert.ok(next.reads.includes("sharedOf"), "read again");
+      assert.deepEqual(back.got.filter((e) => e.event === "chat-shared").map((e) => e.data), gone ? [row("cold", 2)] : []);
+      await back.close();
+    }
   }
 });
 

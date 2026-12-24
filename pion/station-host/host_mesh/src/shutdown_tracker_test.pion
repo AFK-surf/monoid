@@ -1,0 +1,76 @@
+// The threads a stop waits for, named as they run (shutdown_tracker.pion).
+import "base_codec"
+
+test "shutdown tracker: parts named while they run, in order, how many under one name" {
+  let t = ShutdownTracker::new()
+  t.enter("sessions")
+  t.enter("host_load")
+  t.enter("sessions")
+  t.enter("browser_grants")
+  debug_assert(t.still_running() == ["browser_grants", "host_load", "sessions=2"], "named in order, two under one name counted")
+  debug_assert(t.left("host_load", 1000L) is None, "left before the stop: not slow")
+  debug_assert(t.left("host_load", 2000L) is None, "left again: nothing")
+  debug_assert(t.left("nobody", 2000L) is None, "never entered: nothing")
+  debug_assert(t.still_running() == ["browser_grants", "sessions=2"], "the one left is gone")
+  debug_assert(t.left("sessions", 3000L) is None, "one of two left")
+  debug_assert(t.still_running() == ["browser_grants", "sessions"], "the other still named")
+}
+
+test "shutdown tracker: a part is said slow only once the stop began, and only from half a second on" {
+  let t = ShutdownTracker::new()
+  t.enter("a")
+  debug_assert(t.left("a", 999000000L) is None, "no stop yet: never slow, however late")
+  t.mark_shutdown(10000000L)
+  t.mark_shutdown(20000000L)
+  debug_assert(t.shutdown_at() == 10000000L, "the stop's first beginning kept")
+  t.enter("b")
+  debug_assert(t.left("b", 10000000L + 499999L) is None, "under half a second: not said")
+  t.enter("c")
+  debug_assert(t.left("c", 10000000L + 500000L) == Some(500L), "half a second: said")
+  t.enter("d")
+  debug_assert(t.left("d", 10000000L + 19500000L) == Some(19500L), "19.5 s: said with its time")
+  debug_assert(t.still_running().length() == 0, "none left running")
+}
+
+test "shutdown tracker: the one always said is said however soon it ends, once the stop began, and no other" {
+  let t = ShutdownTracker::new(always="sessions")
+  for _ in 0..<4 { t.enter("sessions") }
+  debug_assert(t.left("sessions", 5000L) is None, "no stop yet: not said")
+  t.mark_shutdown(10000000L)
+  debug_assert(t.left("sessions", 10000000L) == Some(0L), "at once: said")
+  debug_assert(t.left("sessions", 10000000L + 120000L) == Some(120L), "120 ms: said")
+  t.enter("host_load")
+  debug_assert(t.left("host_load", 10000000L + 120000L) is None, "another: not said")
+  debug_assert(t.left("sessions", 10000000L + 700000L) == Some(700L), "said as before once slow")
+}
+
+test "shutdown tracker: a step of a thread is named while it runs, and the thread again after it" {
+  let t = ShutdownTracker::new()
+  t.enter("part")
+  let within = t.during("part", "part:read", fn() -> Array[String] { t.still_running() })
+  debug_assert(within == ["part:read"], "its step alone while it runs: " + within.join(","))
+  debug_assert(t.still_running() == ["part"], "itself after it")
+}
+
+test "owner threads: one started by a handle that hangs is named, whichever package started it" (w : World) {
+  let t = owner_threads()
+  let hang : Channel[Unit] = Channel::new(1)
+  let at_work : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { owner_thread("mesh_dir_hang", fn() -> Unit { let _ = at_work.send(()); let _ = hang.recv() }) })
+    let _ = at_work.recv()
+    debug_assert(t.still_running().contains("mesh_dir_hang"), "named: " + t.still_running().join(","))
+    hang.close()
+  })
+  debug_assert(!t.still_running().contains("mesh_dir_hang"), "gone once it ended")
+}
+
+test "shutdown tracker: an end is said as the station's own line, on the terminal and to the exporter alike" {
+  let sink = LogSink::{ waiting: Mutex::new([]), dropped: AtomicInt::new(0), closed: AtomicInt::new(0), enabled: AtomicInt::new(1), limit: 8 }
+  let line = station_line_to(Some(sink), 0L, "stop step", [("step", base_codec::json_str("owner:sessions")), ("ms", base_codec::json_int(120))])
+  debug_assert(line == "1970-01-01T00:00:00.000Z  INFO station: stop step step=owner:sessions ms=120\n", "as `stop_step` says its own: " + line)
+  sink.waiting.with_lock(fn(q) {
+    debug_assert(q.length() == 1 && q[0].at == "station" && q[0].message == "stop step", "exported")
+    debug_assert(q[0].fields_json == "{\"step\":\"owner:sessions\",\"ms\":120}", "its fields: " + q[0].fields_json)
+  })
+}

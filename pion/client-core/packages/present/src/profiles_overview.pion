@@ -769,20 +769,80 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     traj.push(ov_clamp(sim.avail[h], 0.0, 100.0))
   }
   let will_starve : Array[Bool] = []
+  for h in 0..<OV_FUTURE_HOURS {
+    will_starve.push(ov_starves(sim, h))
+  }
+  // When it runs out is its weeks' (or months') alone, as if no five hours' window held it back: a window filling is
+  // a pause of a few hours, said apart (`shortFullHours`, `shortBackHours`), never as the pool run out.
+  let mut long_tanks : Array[OvTank] = []
+  let mut any_short = false
+  for t in tanks {
+    any_short = any_short || t.has_short
+    long_tanks.push(OvTank::{ ..t, has_short: false })
+  }
+  if !any_short {
+    long_tanks = tanks
+  }
+  let long_sim = if any_short { ov_simulate(long_tanks, demand, sim_buf) } else { sim }
+  let mut long_open = false
+  for t in tanks {
+    if t.locked_till <= 0.0 && t.left > 0.3 {
+      long_open = true
+    }
+  }
+  let pace_moving = recent > 0.05 || base > 0.05
   let mut first = -1
   for h in 0..<OV_FUTURE_HOURS {
-    let st = ov_starves(sim, h)
-    will_starve.push(st)
-    if st && first < 0 {
+    if first < 0 && ov_starves(long_sim, h) {
       first = h
     }
   }
-  let exhaust : Option[Int] = if now_avail <= 0.3 || (now_starved && (recent > 0.05 || base > 0.05)) {
+  let exhaust : Option[Int] = if now_avail <= 0.3 || (!long_open && pace_moving) {
     Some(0)
   } else if hour_known && first >= 0 {
     Some(first + 1)
   } else {
     None
+  }
+  // The first pause a five hours' window makes before then, and when it ends where that is known: full now as the
+  // windows stand (weeks left, every open one's five hours spent), whatever the pace; back when the first of those
+  // renews, if a station said when.
+  let mut short_full : Option[Int] = None
+  let mut short_back : Option[Int] = None
+  if any_short && exhaust != Some(0) {
+    if now_starved && long_open {
+      short_full = Some(0)
+      let mut soonest = -1.0
+      for t in tanks {
+        if t.locked_till <= 0.0 && t.left > 0.3 && t.has_short && t.short_used >= 100.0 {
+          match t.short_reset_in {
+            Some(r) => if soonest < 0.0 || r < soonest { soonest = r }
+            None => ()
+          }
+        }
+      }
+      if soonest >= 0.0 {
+        short_back = Some(ov_max(1.0, soonest.ceil()).to_int())
+      }
+    } else {
+      let till = match exhaust { Some(x) => x; None => OV_FUTURE_HOURS + 1 }
+      let mut at = -1
+      for h in 0..<OV_FUTURE_HOURS {
+        if at < 0 && will_starve[h] && !ov_starves(long_sim, h) {
+          at = h
+        }
+      }
+      if at >= 0 && at + 1 < till {
+        let mut end = at
+        while end < OV_FUTURE_HOURS && will_starve[end] {
+          end += 1
+        }
+        short_full = Some(at + 1)
+        if end < OV_FUTURE_HOURS {
+          short_back = Some(ov_max((end + 1).to_double(), (at + 2).to_double()).to_int())
+        }
+      }
+    }
   }
   let fh = OV_FUTURE_HOURS.to_double()
   let mut held = 0.0
@@ -837,6 +897,8 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     ("total", base_codec::json_int(total)),
     ("nowPct", ov_json_num(ov_math_round(ov_clamp(now_avail, 0.0, 100.0)))),
     ("exhaustHours", match exhaust { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
+    ("shortFullHours", match short_full { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
+    ("shortBackHours", match short_back { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
     ("currentBurnPerHour", ov_json_num(ov_round(ov_max(0.0, recent), 2))),
     ("sustainablePerHour", ov_json_num(ov_round(sustainable, 2))),
     ("netPerHour", ov_json_num(ov_round(if over_pace { ov_min(-0.1, sustainable - ov_max(recent, base)) } else { net }, 1))),

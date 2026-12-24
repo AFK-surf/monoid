@@ -89,7 +89,7 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   let typing = DbSearchTypingState::new()
   let corpus = SearchCorpusState::new()
 
-  // 1. Search WITH history -> summary includes histStats with exact 15 numeric camelCase keys and zero PII.
+  // 1. Search WITH history -> summary includes histStats with exact 19 numeric camelCase keys and zero PII.
   let raw_hist = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"message\",\"history\"],\"limit\":5}"
   let r_hist = match run_local_search_with(
     db, dir, stop, viewer, raw_hist, noop_read, noop_files, noop_log,
@@ -118,11 +118,12 @@ test "search summary emits numeric zero-PII histStats only for history searches"
     "initMs", "enumMs", "openReadMs", "matchMs", "visMs", "collectMs",
     "sessions", "totalSessions", "files", "bytes",
     "prefilterSkips", "prefilterMisses",
+    "prefilterMissNone", "prefilterMissChanged", "prefilterMissMaybe", "prefilterMissBudget",
     "collectBytes", "collectFastLines", "collectFallbackLines",
   ]
   match hs_json {
     Obj(kvs) => {
-      debug_assert(kvs.length() == expected_keys.length(), "expected exactly 15 histStats keys, got " + kvs.length().to_string())
+      if kvs.length() != expected_keys.length() { panic("expected exactly 19 histStats keys, got " + kvs.length().to_string()) }
       for k in expected_keys {
         match base_codec::json_get(hs_json, k) {
           Some(Num(d, _)) => debug_assert(d >= 0.0, "histStats." + k + " must be non-negative")
@@ -144,6 +145,7 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   debug_assert(num_of("bytes") > 0L, "bytes > 0: " + hs_str)
   debug_assert(num_of("prefilterSkips") == 0L, "prefilterSkips == 0 on cold search: " + hs_str)
   debug_assert(num_of("prefilterMisses") >= 2L, "prefilterMisses >= 2 on cold search: " + hs_str)
+  if num_of("prefilterMissNone") != num_of("prefilterMisses") { panic("a cold search finds no filter: " + hs_str) }
   debug_assert(num_of("collectBytes") > 0L, "collectBytes > 0 on hit search: " + hs_str)
   debug_assert(num_of("collectFastLines") + num_of("collectFallbackLines") >= 1L, "collect line counts populated: " + hs_str)
 

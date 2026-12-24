@@ -264,10 +264,10 @@ fn AdminPool::start(
           io_held: ui_ctx.io_held,
           next_proxy_id: ui_ctx.next_proxy_id,
         }
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_mesh::owner_thread("admin_pool", fn() -> Unit {
           let local_ctx = move w_ctx
           pool.run_worker(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, false, idle_exit_ms)
-        })
+        }) })
       }
     }
   }
@@ -449,7 +449,7 @@ fn run_admin_task(
     Drive(viewer, action, params_imm, body_raw, done) => {
       let pmap : Map[String, String] = Map::new()
       for kv in params_imm.to_array() { pmap.set(kv.0, kv.1) }
-      host_connects::execute_drive_http(w, data, viewer, drive_state, action, pmap, body_raw, done, stage_into=Some(fn(name : String) -> Result[(String, String), String] { host_sessions::upload_place(data, name, clock_now_ms(w)) }), stop=stop)
+      host_connects::execute_drive_http(w, data, viewer, drive_state, action, pmap, body_raw, done, stage_into=Some(fn(name : String) -> Result[(String, String), String] { host_sessions::upload_place(data, name, clock_now_ms(w)) }), stop=stop, roots_put=fn() -> Unit { host_sessions::overview_changed_by_person(sessions) })
     }
     UiAsk(raw, done) => {
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))
@@ -458,7 +458,10 @@ fn run_admin_task(
     // (the updates' reading, asked and waited for: updates.ts `check`, then what it says)
     CheckUpdates(_, updates, done) => {
       let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
-        Ok(_) => host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
+        Ok(_) => {
+          if sessions.try_send(host_sessions::Request::PersonChangedOverview) { host_sessions::wake() }
+          host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
+        }
         Err((status, e, _)) => upkeep_err(status, e)
       }
       let _ = done.send(reply)
@@ -468,7 +471,7 @@ fn run_admin_task(
     }
     BootstrapPut(state, body, share, updates, done) => {
       let reply = host_upkeep::bootstrap_put(state, data, body, Some(share), Some(updates), fn() -> Unit {
-        if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
+        if sessions.try_send(host_sessions::Request::PersonChangedOverview) { host_sessions::wake() }
       })
       let _ = done.send(reply)
     }

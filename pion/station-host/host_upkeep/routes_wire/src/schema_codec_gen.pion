@@ -414,6 +414,7 @@ pub fn UpdateStarted::to_json_value(self : UpdateStarted) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
   _fields.push(("at", base_codec::json_int64(self.at)))
   _fields.push(("from", base_codec::json_str(self.from)))
+  _fields.push(("run", base_codec::json_str(self.run)))
   base_codec::json_obj(_fields)
 }
 
@@ -442,9 +443,18 @@ fn UpdateStarted::_from_json_at(v : base_codec::Json, path : String) -> Result[U
       Err(e) => return Err(e)
     }
   }
+  let f_run = match base_codec::json_obj_get(_fs, "run") {
+    None => return Err(path + "." + "run" + ": missing required field")
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "run") {
+      Ok(_x) => _x
+      Err(e) => return Err(e)
+    }
+  }
   Ok(UpdateStarted::{
     at: f_at,
     from: f_from,
+    run: f_run,
   })
 }
 

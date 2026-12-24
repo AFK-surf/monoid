@@ -48,14 +48,16 @@ fn ClientCore::chats_project(
   changed_keys : Option[Array[(String, String)]],
   header_only : Bool,
   working : Array[String],
-  unknown : Array[String],
   arc_pins : Option[Array[base_codec::Json]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
   arc_pre~ : Array[store::ArcApartRow] = [],
   personal_collapsed~ : Bool = false,
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
+  filed~ : Option[views::FiledAsk] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   match a.work { Some(w) => w.makes += 1; None => () }
+  // (a list made again says its stations at work anew, never beside those of the making it takes the place of)
+  working.clear()
   self.rows_memo.lap_project()
   views::project_chats(
     self.db,
@@ -84,13 +86,11 @@ fn ClientCore::chats_project(
     made_here=self.local_outbox.made_here,
     out_working=working,
     moves=a.move_parts,
-    prepare_body=Some(fn(body : base_codec::Json) -> (base_codec::Json, Array[String]) {
-      let (list, unknown) = self.arc_known(body)
-      let decorated = self.with_chats_moves(list, a.ws, a.moves)
+    prepare_body=Some(fn(body : base_codec::Json) -> base_codec::Json {
+      let decorated = self.with_chats_moves(body, a.ws, a.moves)
       match a.work { Some(w) => w.rows_to_here(); None => () }
-      (decorated, unknown)
+      decorated
     }),
-    out_unknown_runtimes=unknown,
     fails_gone_by_station=self.current_fails_gone_by_station(a.ws, a.briefs),
     paging~,
     folder_order=if filter.group_by_project && filter.project.is_some() { self.chats_folder_order_of(a.ws) } else { "" },
@@ -101,6 +101,7 @@ fn ClientCore::chats_project(
     answered_ahead=self.answered_ahead_fn(),
     personal_collapsed~,
     out_personal_loose~,
+    filed~,
   )
 }
 
@@ -114,129 +115,26 @@ fn ClientCore::chats_project_arc(
   changed_keys : Option[Array[(String, String)]],
   header_only : Bool,
   working : Array[String],
-  unknown : Array[String],
   paging : Option[views::GroupPaging],
   window~ : Option[Int] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let arc = paging.is_some() && (match topic.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "arc"; _ => false })
   let window = match window { Some(n) => n; None => self.chats_window_for(topic) }
   match a.work { Some(w) => w.asked(window); None => () }
-  if !arc { return self.chats_project(a, filter, window, paging, changed_keys, header_only, working, unknown, None) }
+  if !arc { return self.chats_project(a, filter, window, paging, changed_keys, header_only, working, None) }
   // Arc owns activation. Home needs only the chat list, even on the first launch.
   self.activate_folders(a.ws)
   if self.folder_scopes.contains(a.ws) && paging is Some(pg) {
+    pg.folders = Some(shared_field(self.folder_doc(a.ws),"folders"))
     pg.arc = true
-    let flat = views::ChatFilter::{..filter,group_by_project:false}
-    // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
-    let threads : Array[String] = []
-    let sessions : Array[String] = []
-    let doc = self.folder_doc(a.ws)
-    let created : Map[String,Int64] = Map::new()
-    let active : Map[String,Int64] = Map::new()
-    let mut read : Option[Array[store::ArcApartRow]] = None
-    // (each read apart once, with what the list's counts and rows read apart would read of it again: `arc_pre`)
-    let pre : Array[store::ArcApartRow] = []
-    let stations : Array[String] = []
-    for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
-    // Bring in only the named top pins that can occupy this window, including older pins.
-    match self.arc_top_named(a,flat,doc,stations,window,threads,sessions,pre) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    let made = self.personal_arc_list(a, filter, changed_keys, header_only, working, pg, window, self.chats_windows.filed_whole)
+    if made is sql::SqlResult::Ok(_) && self.chats_windows.arc_made.stub {
+      // (a chat listed by its columns came among those shown, which only columns not their records' do: the list is made
+      // again of every row whole, and so is each after it while the account is open)
+      self.chats_windows.filed_whole = true
+      return self.personal_arc_list(a, filter, None, false, working, pg, window, true)
     }
-    let mut filed = 0
-    // (none read where no folder is live, `has_live_folder`)
-    if has_live_folder(doc) {
-      // Without statistics SQLite can prefer chat_named_id and walk every active chat: one statement for every station.
-      match self.arc_folder_rows(stations) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => { read = Some(rows); for row in rows {
-          if !live_folder(doc,row.folder) { continue }
-          filed += 1
-          created.set(row.station + "/" + row.id,row.created_at)
-          active.set(row.station + "/" + row.id,row.last_active)
-          match row.thread {
-            Some(t) => threads.push(row.station + "\u{1}" + t.to_string())
-            None => sessions.push(row.station + "\u{1}" + row.session.unwrap_or(row.id))
-          }
-          pre.push(row)
-        } }
-      }
-    }
-    match a.work { Some(w) => w.beside(filed); None => () }
-    if pg.collapsed("unclassified") && window > 0 &&
-    (self.db.verified_tables.contains("chat_visible") || self.db.verified_tables.contains("chat_counts") || self.db.verified_tables.contains("station_part")) {
-      let empty = !a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none()
-      let pin_q = store::ChatWindowQuery::{
-        stations,
-        mine: a.mine_only,
-        hidden: a.hidden_mode,
-        watching: a.watching_only,
-        apart_threads: threads,
-        apart_sessions: sessions,
-        limit: window + 1,
-      }
-      let pin_f = views::ChatFilter::{ ..flat, unread: flat.unread || a.unread_only }.to_store()
-      let pin_cache = self.chats_windows.arc_pinned
-      let pinned_rows = match pin_f.tag {
-        Some(_) => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => rows
-        }
-        None => {
-          let pin_ck = base_codec::json_stringify(base_codec::json_arr([
-            base_codec::json_str(stations.join("\u{1}")),
-            base_codec::json_bool(pin_q.mine),
-            base_codec::json_int(pin_q.hidden),
-            base_codec::json_bool(pin_q.watching),
-            base_codec::json_bool(pin_f.unread),
-            base_codec::json_int(pin_f.project_mode),
-            base_codec::json_str(pin_f.project),
-            base_codec::json_str(threads.join("\u{2}")),
-            base_codec::json_str(sessions.join("\u{2}")),
-            base_codec::json_int(pin_q.limit),
-          ]))
-          match pin_cache.hit(self.db, pin_ck) {
-            Some(rows) => rows
-            None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
-            }
-          }
-        }
-      }
-      let mut pins_ok = pinned_rows.length() <= window
-      let c_threads = threads.copy()
-      let c_sessions = sessions.copy()
-      if pins_ok {
-        for pair in pinned_rows {
-          let (wr, th, sess) = pair
-          match th {
-            Some(t) => c_threads.push(wr.station + "\u{1}" + t.to_string())
-            None => match sess {
-              Some(s) if s.length() > 0 => c_sessions.push(wr.station + "\u{1}" + s)
-              _ => { pins_ok = false; break }
-            }
-          }
-        }
-      }
-      if pins_ok {
-        let loose_out : Array[views::PersonalLooseSummary] = []
-        match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,personal_collapsed=true,out_personal_loose=Some(loose_out)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(body) => {
-            let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }
-            let made = views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,empty,window,created,read,loose_summary=loose_sum,active~)
-            if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
-              return sql::SqlResult::Ok(made)
-            }
-          }
-        }
-      }
-    }
-    return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions),arc_pre=pre) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none(),window,created,read,active~))
-    }
+    return made
   }
   let top = self.arc_top_of(a.ws)
   let first_pins = match self.arc_pins(a, filter, window) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
@@ -255,7 +153,7 @@ fn ClientCore::chats_project_arc(
     }
     None => ()
   }
-  match self.chats_project(a, filter, window, paging, changed_keys, header_only, working, unknown, Some(pins)) {
+  match self.chats_project(a, filter, window, paging, changed_keys, header_only, working, Some(pins)) {
     sql::SqlResult::Ok(body) => {
       let groups = match base_codec::json_get(body, "groups") { Some(base_codec::Json::Arr(gs)) => gs; _ => return sql::SqlResult::Ok(body) }
       let more = match base_codec::json_get(body, "more") { Some(base_codec::Json::Num(m, _)) => m.to_int(); _ => 0 }
@@ -266,6 +164,142 @@ fn ClientCore::chats_project_arc(
       sql::SqlResult::Ok(arc_body_with(body, shown, past))
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The personal Arc list (`chats_project_arc`'s, its folders live or none): its flat list with its filed chats and its
+/// top's pins read apart, put in their groups (`views::personal_arc_kept`). Its filed chats that cannot be shown are
+/// listed by their columns alone (`views::FiledAsk`), or every one of them read whole: as asked (`whole`), while the
+/// folders' index is not made or its columns are not known to say what the records do (`store::folder_columns_ready`),
+/// and under a filter, which reads the record.
+fn ClientCore::personal_arc_list(
+  self : ClientCore,
+  a : ChatsAsk,
+  filter : views::ChatFilter,
+  changed_keys : Option[Array[(String, String)]],
+  header_only : Bool,
+  working : Array[String],
+  pg : views::GroupPaging,
+  window : Int,
+  whole : Bool,
+) -> sql::SqlResult[base_codec::Json] {
+  let paging = Some(pg)
+  let flat = views::ChatFilter::{..filter,group_by_project:false}
+  // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
+  let threads : Array[String] = []
+  let sessions : Array[String] = []
+  let doc = self.folder_doc_now(a.ws)
+  let created : Map[String,Int64] = Map::new()
+  let active : Map[String,Int64] = Map::new()
+  let mut read : Option[Array[store::ArcApartRow]] = None
+  // (each read apart once, with what the list's counts and rows read apart would read of it again: `arc_pre`)
+  let pre : Array[store::ArcApartRow] = []
+  let stations : Array[String] = []
+  for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
+  // Bring in only the named top pins that can occupy this window, including older pins.
+  match self.arc_top_named(a,flat,doc,stations,window,threads,sessions,pre) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  // (why every row is read whole, or `narrow`: known before they are read, which then ask nothing more of a row)
+  let unfiltered = !a.mine_only && !a.watching_only && a.hidden_mode == 0 && !a.unread_only && !filter.unread && filter.project.is_none() && !filter.unclassified && filter.tag.is_none()
+  let why = if whole { "stub" } else if self.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.db) { "index" } else if !unfiltered { "filter" } else { "narrow" }
+  let mut filed = 0
+  // (none read where no folder is live, `has_live_folder`)
+  if has_live_folder(doc) {
+    // Without statistics SQLite can prefer chat_named_id and walk every active chat: one statement for every station.
+    match self.arc_folder_rows(stations, judged=why == "narrow") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => { read = Some(rows); for row in rows {
+        if !live_folder(doc,row.folder) { continue }
+        filed += 1
+        let key = row.station + "/" + row.id
+        created.set(key,row.created_at)
+        active.set(key,row.last_active)
+        match row.thread {
+          Some(t) => threads.push(row.station + "\u{1}" + t.to_string())
+          None => sessions.push(row.station + "\u{1}" + row.session.unwrap_or(row.id))
+        }
+        pre.push(row)
+      } }
+    }
+  }
+  let path = if filed == 0 { "none" } else { why }
+  match a.work { Some(w) => { w.beside(filed); w.took(path) }; None => () }
+  let ask = match read { Some(rows) if path == "narrow" => Some(views::FiledAsk::new(rows, doc, window, a.mine_only, a.hidden_mode, a.watching_only)); _ => None }
+  if pg.collapsed("unclassified") && window > 0 &&
+  (self.db.verified_tables.contains("chat_visible") || self.db.verified_tables.contains("chat_counts") || self.db.verified_tables.contains("station_part")) {
+    let empty = !a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none()
+    let pin_q = store::ChatWindowQuery::{
+      stations,
+      mine: a.mine_only,
+      hidden: a.hidden_mode,
+      watching: a.watching_only,
+      apart_threads: threads,
+      apart_sessions: sessions,
+      limit: window + 1,
+    }
+    let pin_f = views::ChatFilter::{ ..flat, unread: flat.unread || a.unread_only }.to_store()
+    let pin_cache = self.chats_windows.arc_pinned
+    let pinned_rows = match pin_f.tag {
+      Some(_) => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      None => {
+        let pin_ck = base_codec::json_stringify(base_codec::json_arr([
+          base_codec::json_str(stations.join("\u{1}")),
+          base_codec::json_bool(pin_q.mine),
+          base_codec::json_int(pin_q.hidden),
+          base_codec::json_bool(pin_q.watching),
+          base_codec::json_bool(pin_f.unread),
+          base_codec::json_int(pin_f.project_mode),
+          base_codec::json_str(pin_f.project),
+          base_codec::json_str(threads.join("\u{2}")),
+          base_codec::json_str(sessions.join("\u{2}")),
+          base_codec::json_int(pin_q.limit),
+        ]))
+        match pin_cache.hit(self.db, pin_ck) {
+          Some(rows) => rows
+          None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
+          }
+        }
+      }
+    }
+    let mut pins_ok = pinned_rows.length() <= window
+    let c_threads = threads.copy()
+    let c_sessions = sessions.copy()
+    if pins_ok {
+      for pair in pinned_rows {
+        let (wr, th, sess) = pair
+        match th {
+          Some(t) => c_threads.push(wr.station + "\u{1}" + t.to_string())
+          None => match sess {
+            Some(s) if s.length() > 0 => c_sessions.push(wr.station + "\u{1}" + s)
+            _ => { pins_ok = false; break }
+          }
+        }
+      }
+    }
+    if pins_ok {
+      let loose_out : Array[views::PersonalLooseSummary] = []
+      match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,personal_collapsed=true,out_personal_loose=Some(loose_out),filed=ask) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(body) => {
+          let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }
+          let made = views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,empty,window,created,read,loose_summary=loose_sum,active~)
+          if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
+            return sql::SqlResult::Ok(made)
+          }
+        }
+      }
+    }
+  }
+  return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(threads,sessions),arc_pre=pre,filed=ask) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none(),window,created,read,active~))
   }
 }
 
@@ -383,7 +417,7 @@ fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFil
   let by_time = views::ChatFilter::{ ..filter, group_by_project: false, unclassified: true }
   let mut n = if ARC_PINS_FIRST < limit { ARC_PINS_FIRST } else { limit }
   while true {
-    let body = match self.chats_project(a, by_time, n, None, None, false, [], [], None, arc_apart=apart) {
+    let body = match self.chats_project(a, by_time, n, None, None, false, [], None, arc_apart=apart) {
       sql::SqlResult::Ok(b) => b
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
@@ -712,18 +746,51 @@ fn ClientCore::arc_top_keys(self : ClientCore, doc : base_codec::Json, stations 
   (keys, ck)
 }
 
-/// How many lists' bodies `arc_known` keeps what it made of.
-let ARC_KNOWN_KEPT : Int = 8
+/// How many lists `list_known` keeps what it made of.
+let LIST_KNOWN_KEPT : Int = 8
 
-/// `present::chats_known_runtime_agents` of a list's `body`: the very value made of the same body before, so a list told
-/// again of the body it held (`ListReads::body_again`) walks none of its rows and keeps the days it held.
-fn ClientCore::arc_known(self : ClientCore, body : base_codec::Json) -> (base_codec::Json, Array[String]) {
+/// A list's days and groups as `list_known` last read them, what it made of each, and the runtimes it left out.
+struct ListKnown {
+  days : base_codec::Json
+  groups : base_codec::Json
+  days_known : base_codec::Json
+  groups_known : base_codec::Json
+  unknown : Array[String]
+}
+
+/// `body` as it goes to a page: the agents of runtimes this app does not know left out of the rows it shows, and those
+/// runtimes, each once. The one place both are done, last: after the list is cut to its pages, the chat open is put in
+/// and a list made again took the place of the first, so a runtime is named only where a row shown has it, however the
+/// list was made. Told again of the very days and groups of before, no row is walked and the same values go out.
+fn ClientCore::list_known(self : ClientCore, body : base_codec::Json) -> (base_codec::Json, Array[String]) {
   let held = self.chats_windows.known
-  for k in held { if physical_equal(k.0, body) { return (k.1, k.2.copy()) } }
+  let days = base_codec::json_get(body, "days").unwrap_or(base_codec::Json::Null)
+  let groups = base_codec::json_get(body, "groups").unwrap_or(base_codec::Json::Null)
+  for k in held {
+    if !list_part_same(k.days, days) || !list_part_same(k.groups, groups) { continue }
+    let mut out = body
+    if !physical_equal(k.days_known, k.days) { out = present::cj_with(out, "days", k.days_known) }
+    if !physical_equal(k.groups_known, k.groups) { out = present::cj_with(out, "groups", k.groups_known) }
+    return (out, k.unknown)
+  }
   let (list, unknown) = present::chats_known_runtime_agents(body)
-  if held.length() >= ARC_KNOWN_KEPT { let _ = held.remove(0) }
-  held.push((body, list, unknown.copy()))
+  if held.length() >= LIST_KNOWN_KEPT { let _ = held.remove(0) }
+  held.push(ListKnown::{
+    days, groups, unknown,
+    days_known: base_codec::json_get(list, "days").unwrap_or(days),
+    groups_known: base_codec::json_get(list, "groups").unwrap_or(groups),
+  })
   (list, unknown)
+}
+
+/// Whether a list's days or groups are the very ones held, or none on either side (an empty array is made anew).
+fn list_part_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Null, base_codec::Json::Null) => true
+    (base_codec::Json::Arr(x), base_codec::Json::Arr(y)) => physical_equal(x, y) || (x.length() == 0 && y.length() == 0)
+    _ => false
+  }
 }
 
 /// `arc_overlay_of` of its station's overlays made already: by `id`, else its record's `thread`.
@@ -760,7 +827,7 @@ fn arc_apart_rows_eq(a : Array[store::ArcApartRow], b : Array[store::ArcApartRow
     if x.rowid != y.rowid || x.station != y.station || x.id != y.id || x.folder != y.folder ||
     x.thread != y.thread || x.session != y.session || x.created_at != y.created_at || x.pinned_at != y.pinned_at ||
     x.last_active != y.last_active || x.ord != y.ord || x.mine != y.mine || x.hidden != y.hidden ||
-    x.led != y.led || x.watched != y.watched || x.unread != y.unread || x.project != y.project || x.run != y.run { return false }
+    x.led != y.led || x.watched != y.watched || x.unread != y.unread || x.project != y.project || x.run != y.run || x.whole != y.whole { return false }
   }
   true
 }
@@ -777,18 +844,21 @@ fn ChatsWindows::drop_arc_key(self : ChatsWindows, key : String) -> Unit {
   }
 }
 
-fn arc_station_keys(st : String) -> Array[String] { ["made\u{1}" + st, "later\u{1}" + st] }
+/// What the rows held of station `st` are kept by: read of `chat_pin_folder` and judged (`made`), read of it alone
+/// (`plain`, every row `whole`), or read before it is made (`later`).
+fn arc_station_keys(st : String) -> Array[String] { ["made\u{1}" + st, "plain\u{1}" + st, "later\u{1}" + st] }
 
 fn arc_folder_drop_station(cw : ChatsWindows, st : String) -> Unit {
   for key in arc_station_keys(st) { cw.drop_arc_key(key) }
 }
 
-/// Read all missing stations together. SQLite walks json_each in input order, including duplicate stations.
-fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String]) -> sql::SqlResult[Array[store::ArcApartRow]] {
+/// Read all missing stations together. SQLite walks json_each in input order, including duplicate stations. Which of
+/// them have to be read of their records is asked only where the list goes by it (`judged`).
+fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String], judged~ : Bool = true) -> sql::SqlResult[Array[store::ArcApartRow]] {
   let cw = self.chats_windows
   if cw.arc_folders_prev_db != self.db.id { cw.reset_arc_refs(self.db.id) }
   let cache = cw.arc_folders
-  let mode = if self.db.indexes_later.contains("chat_pin_folder") { "later\u{1}" } else { "made\u{1}" }
+  let mode = if self.db.indexes_later.contains("chat_pin_folder") { "later\u{1}" } else if judged { "made\u{1}" } else { "plain\u{1}" }
   let by : Map[String, Array[store::ArcApartRow]] = Map::new()
   let missing : Array[String] = []
   for st in stations {
@@ -799,7 +869,7 @@ fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String]) -> s
     }
   }
   if missing.length() > 0 {
-    match store::query_personal_folder_rows(self.db, missing) {
+    match store::query_personal_folder_rows(self.db, missing, judged~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => { for r in rows { if by.get(r.station) is Some(part) { part.push(r) } } }
     }
@@ -957,7 +1027,7 @@ fn arc_pin_folder(image : Option[base_codec::Json]) -> Option[String] {
 
 /// The personal folders' rows read of `st` carried over its chats `rows` written (`arc_folder_rows`' cache, advanced over
 /// them already): one filed on neither side and not held kept; one written within the same folder put as it stands now
-/// (`arc_row_now`), where its station's rows are read in the index's order (`made`), its counts say all it is read by,
+/// (`arc_row_now`), where its station's rows are read in the index's order (`made`, `plain`), its counts say all it is read by,
 /// and its row is still the one held in that folder (`arc_rows_live`: its `rowid` and `pin_folder` read by key, so a row
 /// deleted and put back in one burst, or a column left behind by a targeted write, is not carried). False, or that list
 /// let go of, where any other is, so its station's rows are read again: filed anew, moved to another folder or out of
@@ -983,7 +1053,8 @@ fn ClientCore::arc_folders_carried(self : ClientCore, st : String, rows : Array[
   let made_lists : Array[(String, Array[store::ArcApartRow], Array[store::ArcApartRow])] = []
   for key in arc_station_keys(st) {
     guard folders.get(key) is Some(held) else { continue }
-    let made = key.starts_with("made\u{1}")
+    let judged = key.starts_with("made\u{1}")
+    let made = judged || key.starts_with("plain\u{1}")
     // (the list copied only where a row of it is put anew: one with none of `now` is kept as it is)
     let put : Array[store::ArcApartRow] = []
     let news : Map[String, store::ArcApartRow] = Map::new()
@@ -992,7 +1063,7 @@ fn ClientCore::arc_folders_carried(self : ClientCore, st : String, rows : Array[
       if r.station != st { continue }
       if missing.contains(r.id) { again = true; break }
       match now.get(r.id) {
-        Some((row, folder)) => match arc_row_now(r, row, folder) {
+        Some((row, folder)) => match arc_row_now(r, row, folder, judged) {
           Some(n) if made => { put.push(r); news.set(r.id, n) }
           _ => { again = true; break }
         }
@@ -1041,7 +1112,7 @@ let ARC_ROWS_LIVE : String = "SELECT c.id, c.rowid, c.pin_folder FROM json_each(
 /// what its counts say of its columns (`next`, read whole: its thread or session said, as a window's are), what they do
 /// not (hidden, led, created, folder) as held where its record says them alike before and after and they say as held;
 /// none otherwise (one held of another folder than its record names among them).
-fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String) -> Option[store::ArcApartRow] {
+fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String, judged : Bool) -> Option[store::ArcApartRow] {
   if r.folder != folder { return None }
   guard row.counts is Some(d) && d.next is Some(c) && (c.thread.is_some() || c.session.is_some()) else { return None }
   guard row.before is Some(before) && row.after is Some(after) else { return None }
@@ -1052,6 +1123,8 @@ fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String) -> Option
   let led = arc_json_at(after, ["opener", "led"]) is base_codec::Json::Bool(true)
   if r.hidden != (if hidden { 1 } else { 0 }) || c.hidden != hidden || r.led != led || c.led != led { return None }
   let created = match arc_json_at(after, ["createdAt"]) {
+    // (a parsed number keeps its text only past what a double holds: an ordinary time has none)
+    base_codec::Json::Num(n, "") => if n == n.floor() { n.to_int64() } else { return None }
     base_codec::Json::Num(_, repr) => match base_codec::parse_int64_str(repr) { Some(n) => n; None => return None }
     _ => 0L
   }
@@ -1060,7 +1133,17 @@ fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String) -> Option
     ..r,
     thread: c.thread, session: c.session, pinned_at: c.pinned_at, last_active: c.latest, ord: c.ord,
     mine: c.mine, watched: c.watched, unread: c.unread, project: c.project, run: if c.run { 1 } else { 0 },
+    whole: !judged || arc_filed_whole(after, c),
   })
+}
+
+/// `store::sql_filed_whole` of a chat just written, of its record as told (`unread` beside it, its column's) and its
+/// counts.
+fn arc_filed_whole(after : base_codec::Json, c : views::ListCountRow) -> Bool {
+  let state = session_state::row_state(session_state::raw_sessions_of_row(after))
+  let stands = match state { Some(s) => s != "run"; None => false }
+  stands || c.ask || c.pinned_at.unwrap_or(0L) != 0L || !(base_codec::json_get(after, "unread") is Some(base_codec::Json::Bool(_))) ||
+  (c.unread && c.mine && !c.run && !(base_codec::json_get(after, "mine") is Some(base_codec::Json::Bool(true))))
 }
 
 fn arc_json_at(doc : base_codec::Json, path : Array[String]) -> base_codec::Json {

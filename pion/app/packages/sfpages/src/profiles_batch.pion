@@ -278,7 +278,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         on_edit_one(sh[0])
       } else {
         let edit = editor(all_p)
-        pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), adjust=fn() { pb_adjust(edit) }, skipped=all_p.length() - sh.length(), still_here=still_here)
+        pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), edit=edit, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
     }, tone=.Plain, pad_x=6.0, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore

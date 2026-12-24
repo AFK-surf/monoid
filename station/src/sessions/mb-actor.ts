@@ -762,6 +762,10 @@ export class MbActor {
     return session && !session.busy() && !this.#mirror.turn && !this.#mirror.warm && !this.#mirror.deferredEnd ? now - this.#mirror.idleSince : null;
   }
 
+  awaitsRefill(): boolean {
+    return this.#mirror.refill;
+  }
+
   holdsState(): boolean {
     return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.afreshPending === true;
   }
@@ -839,6 +843,8 @@ export class MbActor {
   }
   goOn() { return this.#call("goOn").then(() => undefined); }
   allowanceReset() { return this.#call("allowanceReset").then(() => undefined); }
+  /// An account it could go on with was read with room: a wait for a refill is asked again.
+  quotaRead() { return this.#call("quotaRead").then(() => undefined); }
   recover() { return this.#call("recover").then(() => undefined); }
   cutOffByRestart(): Promise<boolean> { return this.#call("cutOffByRestart").then((v) => v === true); }
   takeWait() { return this.#call("takeWait").then(() => undefined); }

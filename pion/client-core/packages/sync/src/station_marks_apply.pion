@@ -293,7 +293,7 @@ pub fn StationEvents::apply_marks_to_db(
         was_hidden_known == viewer.hidden_known && was_muted_known == viewer.muted_known {
           Some(self.listing_skip(viewer, targets))
         } else { None }
-        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip) {
+        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip, heard=Some(self.uncovered_shared_events(shared_wm))) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -466,7 +466,7 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=n > 0)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=n > 0)
                 if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 {
                   let before_held = match unread { Some(u) => j_set_field(cj, "unread", base_codec::json_bool(u == 1L)); None => cj }
                   let after_held = match unread { Some(u) => j_set_field(updated, "unread", base_codec::json_bool(u == 1L)); None => updated }

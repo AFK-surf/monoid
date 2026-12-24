@@ -4,18 +4,17 @@
 // a connect are every connect's (routes/connects.ts). Config edits go through config.json (ConfigFile.update); what
 // answers with the overview is given it (`overview`).
 import { randomBytes } from "node:crypto";
-import { type Answer, type Request, error, param } from "../request.ts";
+import { type Answer, type Request, error, param, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
-import { type Lang, tr } from "../../ops/i18n.ts";
+import { type Lang, productName, tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
 import type { Hub } from "../../sessions/hub.ts";
 import type { Store } from "../../store/store.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
 import { type Input, Refused, connectEdits, connectSlug, field, get, idOf, input, isObject, ok, segment, str, text } from "./connects.ts";
 import {
-  DEFAULT_APP_NAME,
   SLACK_GROUPS,
   SlackApiError,
   type SlackAppEdit,
@@ -142,7 +141,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }
@@ -217,7 +216,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
         throw new Refused(400, tr(lang, "station.slackApp.socketModeFailed", { error: slackError(e, lang) }));
       }
     }
-    const name = identity.botName === "" ? DEFAULT_APP_NAME : identity.botName;
+    const name = identity.botName === "" ? productName() : identity.botName;
     const taken = new Set(connectsRaw(raw()).map((c: Json) => c?.id));
     const base = connectSlug(name);
     let id = base;
@@ -248,7 +247,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const team = teamFor(i, r);
     const edit = editOf(i.settings) ?? {};
     const trimmed = edit.name?.trim();
-    const name = trimmed !== undefined && trimmed !== "" ? trimmed : DEFAULT_APP_NAME;
+    const name = trimmed !== undefined && trimmed !== "" ? trimmed : productName();
     if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw new Refused(400, tr(lang, "station.slackApp.badColor"));
     edit.name = name;
     const place = deps.place?.() ?? null;

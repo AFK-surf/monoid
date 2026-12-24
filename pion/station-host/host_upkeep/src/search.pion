@@ -139,6 +139,7 @@ fn search_query_with_meta(
   preflight_clock~ : Option[FileSearchClock] = None,
   preflight_home~ : Option[String] = None,
   preflight_state~ : Option[FileSearchState] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> Result[(upkeep_routes_wire::SearchResult, Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let groups : Array[base_codec::Json] = []
   let words = builders_search::terms(ask.query)
@@ -214,7 +215,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
                   upkeep_search_close()
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -324,7 +325,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
                   upkeep_search_close()
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -364,7 +365,7 @@ fn search_query_with_meta(
     }
     if !ran_files_parallel {
       if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
-      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
+      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~, wall_override~)
       upkeep_search_close()
       let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
       trunc_threads = t_threads
@@ -451,8 +452,9 @@ fn scan_index_val(
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
-  let client = builders_core::ShellClient::new()
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { host_runtime::cancelled(t) })
   let finder = locate::Finder::new(client,"/")
   let query = builders_search::ActiveQuery::new(
     base_codec::json_int(1),
@@ -462,6 +464,7 @@ fn scan_index_val(
     words,
     until_ms=Some(deadline),
     now_ms=now_ms,
+    wall_override~,
     sidecar_db~,
     jobs_sidecar_db~,
     expected_main_file_id~,

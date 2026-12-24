@@ -1,0 +1,26 @@
+import "base_codec"
+import "station_sys"
+
+test "a start says each turn left open once: taken up, cut off, gone on again, ended otherwise or owned by nothing" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("handover-told")
+  let db = st.db
+  for key in ["cut", "again", "stopped", "nobody"] {
+    fo_seed_session(db, key, "codex", "old", 0, "NULL", "gpt-6.2-astra")
+    r2_seed_turn(db, key, "t-" + key, "old", "input", 10L)
+  }
+  let left = match turns_left(db) { Ok(l) => l; Err(e) => panic(e.message) }
+  debug_assert(left.open.length() == 5, "every turn open at the start")
+  for key in ["cut", "again"] { debug_assert(end_cut_off_in_db(db, key, "t-" + key, 20L) is Ok(true), "cut off " + key) }
+  jno_must_run(db, "UPDATE turns SET ended_at=20,outcome='aborted' WHERE id='t-stopped'", [])
+  owner.active.set("again", r2_make_run("old", "t-new", ["old"]))
+  // A turn begun since is none of those left.
+  r2_seed_turn(db, "again", "t-new", "old", "input", 30L)
+  let running = fn(key : String) -> Option[String] { match owner.active.get(key) { Some(run) => Some(run.turn); None => None } }
+  let taken = match left.taken(db, running) { Ok(t) => t; Err(e) => panic(e.message) }
+  let said = base_codec::json_stringify(base_codec::json_obj(handover_told_fields(true, 4, left, taken)))
+  debug_assert(said == "{\"handoverFile\":true,\"handedTurns\":4,\"openTurns\":5,\"takenUp\":1,\"cutOff\":2,\"cutOffResumed\":1,\"endedOtherwise\":1,\"openUnowned\":1}", said)
+  for key in ["s", "again"] { owner.active[key].input.release(w) }
+  engine.close()
+  st.close()
+}

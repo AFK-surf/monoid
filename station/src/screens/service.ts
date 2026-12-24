@@ -8,6 +8,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { productName } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 
 export const SCREEN_SERVICE_BINARY = "stillfail-screen-svc.exe";
@@ -135,7 +136,7 @@ export class ScreenService {
     this.#failed = null;
     this.#d.changed();
 
-    const script = askScript(p.binary, on, p.userSid, elevate);
+    const script = askScript(p.binary, on, p.userSid, productName(), elevate);
     const child = (this.#d.run ?? runHidden)(script);
     this.#child = child;
 
@@ -249,13 +250,9 @@ function runHidden(script: string): ChildProcess {
 
 /// Hidden PowerShell that runs `stillfail-screen-svc.exe install --user-sid <sid>` or `uninstall` elevated (via UAC
 /// when `elevate` is true), waiting for it to finish and forwarding its exit code (4 when UAC was refused, 5 when it
-/// could not be started).
-export function askScript(binary: string, on: boolean, userSid: string | null, elevate: boolean): string {
-  const args = on
-    ? userSid
-      ? `@('install', '--user-sid', ${q(userSid)})`
-      : `@('install')`
-    : `@('uninstall')`;
+/// could not be started). `product`: whose name Windows' list of services shows it under.
+export function askScript(binary: string, on: boolean, userSid: string | null, product: string, elevate: boolean): string {
+  const args = on ? `@('install'${userSid ? `, '--user-sid', ${q(userSid)}` : ""}, '--product', ${q(product)})` : "@('uninstall')";
   return [
     "try {",
     `  $p = Start-Process -FilePath ${q(binary)} -ArgumentList ${args} -WindowStyle Hidden -PassThru -Wait${elevate ? " -Verb RunAs" : ""} -ErrorAction Stop`,

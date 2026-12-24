@@ -298,6 +298,7 @@ const MEMORY_MADE = {
   "chat-moved": "station_events_stream.pion: a move kept (`keep_moved_event`) as it commits",
   "session-came": "station_events_stream.pion: a session come from another station",
   "live-rates-opened": "station_events_stream.pion: a stream opened, its live rates asked again",
+  "letter-count": "cc_chat_pages.pion: a letter kept (`keep_letters_event`) that moved its thread's count",
 };
 const MEMORY_TOLD = { file: "packages/sync/src/cc_station_reads.pion", fn: "ClientCore::station_memory_told" };
 const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_memory_event" };
@@ -366,8 +367,8 @@ const R22_UNTYPED_TOPICS = new Set([
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "preset", "presets", "previewLoad", "profile",
   "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles", "profilesOverview",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp", "slackTokens", "station", "stationDiag", "stationNet",
-  "stationPart", "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
+  "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
+  "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
   "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",

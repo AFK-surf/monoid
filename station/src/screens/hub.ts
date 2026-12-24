@@ -5,6 +5,7 @@ import { helperName } from "../helper/app.ts";
 import { byHand } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, productName, tr } from "../ops/i18n.ts";
+import type { WaitingTold } from "./android-waiting.ts";
 import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
@@ -97,6 +98,8 @@ export type Teller = {
   told(): void;
   /// What is waited for before the screens are told: its first look, a little; null: nothing.
   first(signal: AbortSignal): Promise<void> | null;
+  /// Phones plugged in that are no screens yet, and why (android-waiting.ts).
+  phones?(): WaitingTold[];
 };
 
 export class ScreenHub implements Screens {
@@ -501,11 +504,15 @@ export class ScreenHub implements Screens {
 
   /// Computes the screen list for `lang` once alongside each `ScreenSource`, so callers (GET /screens, events.screens)
   /// can project per-workspace visibility without recomputing `title()`, `size()`, or `access()`.
-  listedEntries(lang: Lang): { browser?: boolean; entries: { source: ScreenSource; data: Record<string, unknown> }[] } {
+  /// `phones`: what is plugged in and cannot be opened, said beside the screens (never one of them: a client from before
+  /// would show a device that does not open), left out where there is none.
+  listedEntries(lang: Lang): { browser?: boolean; phones?: WaitingTold[]; entries: { source: ScreenSource; data: Record<string, unknown> }[] } {
     const folder = this.#o.drop?.() ?? null;
     const browser = this.#browser?.available() === true;
+    const phones = [...this.#tellers].flatMap((t) => t.phones?.() ?? []);
     return {
       ...(browser ? { browser: true } : {}),
+      ...(phones.length > 0 ? { phones } : {}),
       entries: this.list().map((s) => {
         const { width, height } = s.size();
         const access = accessShown(s.access?.(), lang);
@@ -540,10 +547,10 @@ export class ScreenHub implements Screens {
     };
   }
 
-  listed(lang: Lang): { browser?: boolean; screens: Record<string, unknown>[] } {
-    const { browser, entries } = this.listedEntries(lang);
+  listed(lang: Lang): { browser?: boolean; phones?: WaitingTold[]; screens: Record<string, unknown>[] } {
+    const { entries, ...beside } = this.listedEntries(lang);
     return {
-      ...(browser ? { browser: true } : {}),
+      ...beside,
       screens: entries.map((e) => e.data),
     };
   }

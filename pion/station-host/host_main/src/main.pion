@@ -181,6 +181,11 @@ fn run_main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }
+  if args.length() >= 5 && args[1] == "launch-socket" {
+    let tail : Array[String] = []
+    for i in 5..<args.length() { tail.push(args[i]) }
+    return host_native::launch_socket_run(args[2], args[3], args[4], tail)
+  }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {
       Some(cmd) => return run_hooks_tui_command(cmd, args)
@@ -566,7 +571,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     next_proxy_id: AtomicInt::new(1),
   }
   // (the parts below watched as they stop, past the sessions actor's own watch: shutdown_watch.pion)
-  let tracker = host_upkeep::ShutdownTracker::new()
+  let tracker = host_mesh::owner_threads()
+  tracker.begin()
   // Shared pure-Send spawner capacity for host_main `owners` scope: admin_pool(4) + managed_mcp.refresh(8) = 12 <= 16.
   let main_spawner_cap = 16
   let main_slot_admin = 0
@@ -753,12 +759,12 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
                 io_held: disp_ui_ctx.io_held,
                 next_proxy_id: disp_ui_ctx.next_proxy_id,
               }
-              spawn(owners, fn() -> Unit {
+              spawn(owners, fn() -> Unit { host_mesh::owner_thread("admin_pool", fn() -> Unit {
                 let local_ctx = move w_ctx
                 admin_pool.run_worker(w, owners, data, sessions, upkeep, drive_state, local_ctx, token, true, admin_pool.idle_ms())
-              })
+              }) })
             } else if slot == main_slot_mcp {
-              spawn(owners, fn() -> Unit { managed_mcp.run_lazy_refresh_worker(w, idx) })
+              spawn(owners, fn() -> Unit { host_mesh::owner_thread("managed_mcp_refresh", fn() -> Unit { managed_mcp.run_lazy_refresh_worker(w, idx) }) })
             }
           }
         }
@@ -896,7 +902,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
       // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
       // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
-      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }); tracker.leave("cloud_back") })
+      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(tracker)); tracker.leave("cloud_back") })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave("backup_config") })
@@ -915,14 +921,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let presence_id = key.id
       spawn(owners,fn() -> Unit { tracker.enter("presence"); host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),station_cloud::StationKey::{seed:host_runtime::local_bytes(presence_seed),id:presence_id},plane,sleep_host=sleep_host,app=app); tracker.leave("presence") })
       let _ = host_upkeep::start_monitor(fn(ready) {
-        spawn(owners, fn() -> Unit {
+        spawn(owners, fn() -> Unit { host_mesh::owner_thread("forewarn", fn() -> Unit {
           upkeep.run_forewarn_patrol(w, ready, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
             host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
           }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }), is_owned=Some(fn(id : String) -> Bool { status_procs.is_owned_runner(id) }))
-        })
+        }) })
       })
       let patrol = fn(s : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_mesh::owner_thread(worker.thread_name(), fn() -> Unit {
           (move worker).run(host_upkeep::Patrol::{
             sessions: Some(host_upkeep::PatrolSessions::{
               orphan_lease: host_sessions::orphan_room_lease(sessions),
@@ -932,7 +938,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(sessions, task) },
             error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
           })
-        })
+        }) })
       }
       match upkeep.start_patrol(w, owners, data, patrol, stop=Some(token)) {
         Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
@@ -977,7 +983,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data,xshare=Some(xshare),mcp_lane=Some(mcp_lane))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
-              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
+              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp, sessions) }
               register_host_routes(w,s,token,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
@@ -1007,7 +1013,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 { register_local_door(routes,plane,local_token) }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,write_carry=write_volatile_run_file)
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file)
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -1019,7 +1025,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let uroutes = host_http::Routes::new()
             host_sessions::register_mcp(uroutes, sessions, mcp_lane=Some(mcp_lane))
-            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
+            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines), on_left=log_agents_left(w, "mcp.sock"))
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             ubox.stop()
             let _ = agents_done.send(true)
@@ -1030,7 +1036,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let aroutes = host_http::Routes::new()
             host_sessions::register_account_lease(aroutes, sessions)
-            let result = host_http::serve_routes(w, None, agents_token, account_lease_unix, host_http::Door::Agents, abox, report, al_unix_ready, aroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
+            let result = host_http::serve_routes(w, None, agents_token, account_lease_unix, host_http::Door::Agents, abox, report, al_unix_ready, aroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines), on_left=log_agents_left(w, "account-lease.sock"))
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             abox.stop()
             let _ = agents_done.send(true)
@@ -1066,10 +1072,12 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           agents_drain_deadlines.set((grace_deadline, hard_deadline))
           agents_drain_deadlines.unlock()
           host_runtime::cancel(agents_token)
+          let mut open_doors = agents_doors
           for _ in 0..<agents_doors {
             let rem = (hard_deadline - clock_monotonic_us()) / 1000L
-            if rem > 0L { let _ = agents_done.recv_timeout(rem) }
+            if (if rem > 0L { agents_done.recv_timeout(rem) } else { agents_done.try_recv() }) is Ok(_) { open_doors = open_doors - 1 }
           }
+          if open_doors > 0 { host_upkeep::station_log_info(w, "station", "stop: agents' doors not ended in their time", [("doors", base_codec::json_int(open_doors))]) }
           let drained = host_upkeep::stop_step(w, "agents", served_until)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(plane_stop_budget_ms(stop_at[0], drained))

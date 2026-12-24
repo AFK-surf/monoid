@@ -250,6 +250,15 @@ export function dshRoute(p: Profile): DshRoute | null {
   return null;
 }
 
+/// Whether a model is one of Kimi's K3 family (`k3`, `k3.1-pro`, `moonshotai/Kimi-K3.1-Pro`), whose own API refuses with
+/// HTTP 400 a history where an assistant message lacks its `reasoning_content`, an empty one included: K3.1 Pro may call a
+/// tool with no reasoning at all, and every request after it then fails.
+export const isKimiK3 = (model: string) => /(?:^|\/)(?:kimi-)?k3(?:\.\d+)?(?:-|$)/i.test(model);
+
+/// What pi-ai (Pi and DeepSeek Harness) is told of a Kimi K3 on Chat Completions, as Pi's own catalog says of it. With no
+/// effort chosen none is sent, and Kimi takes its own.
+export const kimiK3Compat = (effort: string | undefined) => ({ requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: effort !== undefined });
+
 /// Whether a model is a Claude one that thinks adaptively (4.6 and every one since): Anthropic's protocol then takes its
 /// effort in `output_config.effort`, and 4.7 on refuse `thinking.type: "enabled"` with HTTP 400 (FB-269). pi-ai (dsh's and
 /// Pi's) knows it only of the models in its own catalog, never of one on the station's own provider.

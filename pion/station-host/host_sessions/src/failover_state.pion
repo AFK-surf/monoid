@@ -9,6 +9,7 @@ import "host_native"
 
 import "base_codec"
 import "host_plugins"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
@@ -76,6 +77,8 @@ struct FailoverState {
   mut on_mark_borrow_unavailable : Option[(String, Bool) -> Unit]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
+  // Turns whose Codex is being updated for their model (codex_update.pion)
+  codex_updates : CodexUpdates
   // profile_id -> logical login_generation recorded when submitting CheckAny
   last_recheck_gen : Map[String, Int64]
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
@@ -103,10 +106,18 @@ struct FailoverState {
   overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
+  // Why the last move off an account passed each other one over (pick_reasons.pion).
+  passed : PassedOver
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
   mut waits : Option[WaitPool]
   // Background tasks stopped with a session's leaving process, keyed by session key.
   stopped_tasks : Map[String, Array[BackgroundTask]]
+  // session_key -> what its process has in its background now, and the turn whose prompt says `stopped_tasks`
+  // (background_work.pion)
+  going_tasks : Map[String, GoingTasks]
+  stopped_told : Map[String, String]
+  // `#live`'s `event` of a session: its background work, its checklist
+  mut tell_work : Option[(String, base_codec::Json) -> Unit]
   // Suspended rate-limit switches awaiting WaitPool subagent transcript carrying.
   pending_afresh_carry : Map[String, (String, PendingFailover)]
   // Turns whose input may already have been delivered. Only their own continuation may restart them.
@@ -121,6 +132,7 @@ struct FailoverState {
   pending_model_handoff : Map[String,PendingModelHandoff]
   model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
+  handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
   handoff_verify_in_flight : Map[String, Bool]
@@ -192,6 +204,7 @@ fn FailoverState::new() -> FailoverState {
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,
     auth_recheck_waiters: Map::new(),
+    codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
     in_flight_claims: Map::new(),
@@ -206,8 +219,12 @@ fn FailoverState::new() -> FailoverState {
     cap_redeliver_pending: false,
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
+    passed: PassedOver::new(),
     waits: None,
     stopped_tasks: Map::new(),
+    going_tasks: Map::new(),
+    stopped_told: Map::new(),
+    tell_work: None,
     pending_afresh_carry: Map::new(),
     pending_borrowed_failover: Map::new(),
     afresh_use_point_lookup: true,
@@ -222,6 +239,7 @@ fn FailoverState::new() -> FailoverState {
     pending_model_handoff: Map::new(),
     model_probe: Map::new(),
     handoff_in_flight: Map::new(),
+    handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),
     handoff_verify_in_flight: Map::new(),

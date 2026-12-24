@@ -169,6 +169,8 @@ struct TurnOwner {
   active : Map[String,Running]
   box : host_runtime::Mailbox[Request]
   data : String
+  // `data`'s registry prefix (`data_slot_of`), resolved once as the owner is made.
+  data_slot : String
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
@@ -387,7 +389,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-        owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
+        owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         return Ok(())
@@ -401,7 +403,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-    owner.active.set(dl.key,dl.run)
+    owner.active_put(dl.key,dl.run)
     sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
     return Ok(())
@@ -416,9 +418,10 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let prompt = dl.prompt
   let input = dl.input
   let spec = dl.spec
+  let profile_id = dl.profile_id
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
-  owner.active.set(key,dl.run)
+  owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
@@ -434,7 +437,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     _ => ()
   }
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
-    match run_child_typed(w,move spec,prompt,stop,input) {
+    match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
       Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
       Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
     }
@@ -580,6 +583,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       (spec, home, instructions, mcp_mounts)
     }
   }
+  claude_tui_startable(w,owner,spec,profile_id,text_column(row,"ws"),failure)?
   // (the runtime session it is in recorded before a process opens on it: actor.ts `ranIn`)
   runtime_session_opening(db, key, row, owner.wall_ms(w))
   let keyarg = base_codec::json_str(key)
@@ -591,16 +595,17 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   team_try_begun(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),text_column(row,"model"),owner.wall_ms(w))
   prior.push(profile_id)
-  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
+  // (a terminal ends on a message given while it works: kept for the next turn)
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && !claude_tui_row(row) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:compact,data:owner.data,data_slot:owner.data_slot,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
-        owner.active.set(key,run)
+        owner.active_put(key,run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         let launch = ActorRunnerLaunch::{
@@ -631,7 +636,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
             return Ok(())
           }
           Err(e) => {
-            let _ = owner.active.remove(key)
+            owner.active_drop(key)
             sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)
@@ -652,7 +657,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       RunnerSourceState::RunnerMissing => None
       RunnerSourceState::RunnerPending => {
         if pending_long { owner.long_chat_pending.set(key, turn) }
-        owner.active.set(key, run)
+        owner.active_put(key, run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts })
@@ -721,7 +726,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" && rt != "mar" { return Err(CannotCompact(runtime_title_of(rt))) }
+  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -743,7 +748,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // session marked running by `start_runner` as it starts and idle again by `finish_compaction` as it ends)
   let id = new_id(w)
   let failure = [TurnFailKind::Other]
-  match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep,failure~) {
+  match start_runner(w,s,e,db,owner,row,key,id,compact_line(row),true,cmft_prepared=cmft_prep,failure~) {
     Err(err) => {
       let user_err = if is_missing_or_disabled_profile_error(err) {
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)

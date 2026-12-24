@@ -1,0 +1,131 @@
+import "host_runtime"
+import "station_sys"
+
+fn pw_warm(id : String) -> WarmRunner {
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  WarmRunner::{ id, stamp: "st", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None }
+}
+
+fn pw_has(snap : Array[(String, String)], key : String, state : String) -> Bool {
+  for pair in snap { if pair.0 == key && pair.1 == state { return true } }
+  false
+}
+
+test "status processes: the runners owned are built again only when what they are made of changed" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, _db, base, _engine) = nr_setup("procs-writes-runners")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  owner.warm_put("s1", pw_warm("r1"))
+  sp.sync_runners(owner)
+  debug_assert(sp.is_owned_runner("r1"), "a warm runner put is owned")
+  // (nothing changed since: the pass builds nothing, so what it kept stays, even emptied behind its back)
+  sp.owned_runners.with_lock(fn(cur) { cur.clear() })
+  sp.sync_runners(owner)
+  debug_assert(!sp.is_owned_runner("r1"), "an unchanged pass builds nothing again")
+  // (the same session's runner put anew, the sizes alike: the count of changes builds it again)
+  owner.warm_drop("s1")
+  owner.warm_put("s1", pw_warm("r2"))
+  sp.sync_runners(owner)
+  debug_assert(sp.is_owned_runner("r2") && !sp.is_owned_runner("r1"), "a runner put anew is owned in place of the old")
+  // (a write that went round the count still changes a size, and builds again)
+  owner.left.set("r3", LeftRunner::{ due: 0L, key: "s3", agent: "" })
+  sp.sync_runners(owner)
+  debug_assert(sp.is_owned_runner("r3"), "a runner left is owned")
+  owner.left_drop("r3")
+  sp.sync_runners(owner)
+  debug_assert(!sp.is_owned_runner("r3"), "a runner let go of is not")
+}
+
+test "status processes: the sessions' read states are built again only when what they are made of changed" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, _db, base, _engine) = nr_setup("procs-writes-read")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  owner.warm_put("s1", pw_warm("r1"))
+  sync_owner_read_procs(owner)
+  debug_assert(pw_has(sp.read_snapshot(), "s1", "warm"), "warm")
+  sp.read_inner.with_lock(fn(cur) { cur.clear() })
+  sync_owner_read_procs(owner)
+  debug_assert(sp.read_snapshot().length() == 0, "an unchanged pass builds nothing again")
+  fail_input(owner, "s1", "m1")
+  debug_assert(pw_has(sp.read_snapshot(), "s1", "warmFailed"), "a failed input is said: " + sp.read_snapshot().length().to_string())
+  clear_failed_input(owner, "s1")
+  owner.warm_drop("s1")
+  fail_input(owner, "s2", "m2")
+  let snap = sp.read_snapshot()
+  debug_assert(snap.length() == 1 && pw_has(snap, "s2", "coldFailed"), "a cold failed input alone")
+}
+
+test "status processes: the sessions' process states are built again only when what they are made of changed" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, _db, base, _engine) = nr_setup("procs-writes-sync")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  owner.warm_put("s1", pw_warm("r1"))
+  debug_assert(sp.sync_owner(owner) && pw_has(sp.snapshot(), "s1", "warm"), "a warm runner put is said")
+  debug_assert(sp.waiting.with_lock(fn(cur) -> Bool { cur.length() == 1 && cur[0].0 == 1 && cur[0].1 == "s1" }), "and its session noted")
+  // (nothing changed since: the pass builds nothing, notes nothing and says unchanged, even emptied behind its back)
+  sp.inner.with_lock(fn(cur) { cur.clear() })
+  sp.waiting.with_lock(fn(cur) { cur.clear() })
+  debug_assert(!sp.sync_owner(owner) && sp.snapshot().length() == 0, "an unchanged pass builds nothing again")
+  debug_assert(sp.waiting.with_lock(fn(cur) -> Bool { cur.length() == 0 }), "nor notes a session")
+  // (the same session's runner put anew, the sizes alike: the count of changes builds it again)
+  owner.warm_drop("s1")
+  owner.warm_put("s1", pw_warm("r2"))
+  debug_assert(sp.sync_owner(owner) && pw_has(sp.snapshot(), "s1", "warm"), "a runner put anew is said again")
+  owner.warm_drop("s1")
+  debug_assert(sp.sync_owner(owner) && sp.snapshot().length() == 0, "a runner let go of is not")
+}
+
+// Every write of the maps the status processes are made of goes through procs_writes.pion, or a pass of the actor
+// would build them from what it saw before.
+test "status processes: the maps they are made of are written only through procs_writes.pion" (w : World) {
+  station_sys::set_world(w)
+  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let raw : Array[String] = []
+  for field in ["warm", "left", "active", "accounts", "failed_input"] {
+    for who in ["owner.", "self."] {
+      for op in [".set(", ".remove(", ".clear("] { raw.push(who + field + op) }
+    }
+  }
+  for helper in ["drain_codex_account(", "codex_drain_if_changed_in("] {
+    for who in ["owner.", "self."] { raw.push(helper + who) }
+  }
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "procs_writes.pion" { continue }
+    let text = match station_sys::read_file_strict(dir + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      for r in raw { if line.contains(r) { found.push(name + ":" + n.to_string() + ": " + r) } }
+    }
+  }
+  debug_assert(found.length() == 0, "written past procs_writes.pion: " + found.join(", "))
+}
+
+// The registries the sessions share (mid-turn waits, network and borrow retries, redeliveries) are keyed by the prefix
+// resolved once for an owner (`TurnOwner::data_slot`, given its runners as `RunnerInput::data_slot`), never resolved
+// again where they are written or read: a key made two ways would miss.
+test "status processes: the sessions' registries are keyed by the prefix their owner resolved once" (w : World) {
+  station_sys::set_world(w)
+  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let makers = ["session_context.pion", "actor.pion", "actor_hooks.pion", "infer_run.pion"]
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || makers.contains(name) { continue }
+    let text = match station_sys::read_file_strict(dir + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      if line.contains("data_slot_of(") || (line.contains("canonical_db_path(") && line.contains("\\u{0}")) { found.push(name + ":" + n.to_string()) }
+    }
+  }
+  debug_assert(found.length() == 0, "a registry key resolved past its owner: " + found.join(", "))
+}

@@ -1,0 +1,122 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+
+// What a page read typed of a station's value said as JSON (bus_wire.pion's json_read_once): read once a value, held no
+// longer than a subscription holds the value.
+
+fn jr_fresh() -> Unit {
+  serve(fn(_) { }) |> ignore
+  client.keep(fn(name, _) { if name == "station" { 16 } else { 0 } })
+  client.sensitive(fn(name, _) { name == "machineLogins" })
+  client.show_kept(fn(name) { name == "station" })
+  receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+}
+
+fn jr_end() -> Unit {
+  client.keep(fn(_, _) { 0 })
+  client.sensitive(fn(_, _) { false })
+  client.show_kept(fn(_) { false })
+  serve_end()
+  client.reset()
+}
+
+fn jr_say(id : Int, said : String) -> Unit {
+  receive("{\"id\":" + id.to_string() + "," + said + ",\"conn\":7,\"authGen\":2}", Option::None)
+}
+
+fn jr_value(s : Sub) -> codec::Json {
+  match s.value { Some(v) => v; Option::None => panic("no value") }
+}
+
+/// `v` read as `kind`, each reading counted in `n`.
+fn jr_read(v : codec::Json, kind : String, n : Array[Int]) -> Unit {
+  json_read_once(v, kind, fn() {
+    n[0] += 1
+    match core_bus::typed_station_part_from_base("machineLogins", base_codec::Json::Arr([])) { Some(sp) => Some(core_bus::TypedView::StationPart(sp)); Option::None => Option::None }
+  }) |> ignore
+}
+
+fn jr_holds(v : codec::Json) -> Bool {
+  collections::arr_iter(json_reads).any(fn(e) { physical_equal(e.0, v) })
+}
+
+test "a station's JSON is read once a value: again as it changes, and one list as each part it is read as" {
+  jr_fresh()
+  let n = [0]
+  let s = client.subscribe("station")
+  jr_say(s.id, "\"value\":{\"name\":\"Willow\",\"overview\":{\"logins\":[]}}")
+  let a = jr_value(s)
+  for _ in 0..<5 { jr_read(a, "station", n) }
+  if n[0] != 1 { panic("one value read " + n[0].to_string() + " times") }
+  jr_say(s.id, "\"delta\":[{\"path\":[\"name\"],\"set\":\"Maple\"}]")
+  let b = jr_value(s)
+  if physical_equal(a, b) || jr_holds(a) { panic("the value before is held") }
+  jr_read(b, "station", n)
+  jr_read(b, "station", n)
+  if n[0] != 2 { panic("a changed value not read again: " + n[0].to_string()) }
+  let parts = client.subscribe("machineLogins")
+  jr_say(parts.id, "\"value\":[]")
+  let none = jr_value(parts)
+  for _ in 0..<2 { for kind in ["stationPart machineLogins", "stationPart updates"] { jr_read(none, kind, n) } }
+  if n[0] != 4 || json_reads.length() != 3 { panic("an empty list as two parts: " + n[0].to_string()) }
+  // (one no subscription holds: read each time, nothing kept of it)
+  let loose = codec::Json::Array([])
+  for _ in 0..<2 { jr_read(loose, "stationPart updates", n) }
+  if n[0] != 6 || jr_holds(loose) { panic("a value nothing holds is kept") }
+  jr_end()
+}
+
+test "what was read of a station's JSON goes with the value: let go of, replaced while let go of, behind the lock, the core stopped" {
+  jr_fresh()
+  let n = [0]
+  let logins = client.subscribe("machineLogins")
+  jr_say(logins.id, "\"value\":[{\"runtime\":\"codex\",\"loggedIn\":true}]")
+  let l = jr_value(logins)
+  jr_read(l, "stationPart machineLogins", n)
+  if !jr_holds(l) { panic("not kept while held") }
+  client.unsubscribe(logins)
+  if client.holds_value(l) || jr_holds(l) { panic("logins let go of are held") }
+  // (a station kept as it is let go of: kept without its logins, so what was read of it whole goes)
+  client.kept_sanitizer = fn(_, _) { codec::Json::Object(collections::ordered_map_new()) }
+  let s = client.subscribe("station")
+  jr_say(s.id, "\"value\":{\"name\":\"Willow\",\"overview\":{\"logins\":[{\"id\":\"l1\"}]}}")
+  let v = jr_value(s)
+  jr_read(v, "station", n)
+  client.unsubscribe(s)
+  jr_say(s.id, "\"v\":\"k1\"")
+  if client.holds_value(v) || jr_holds(v) { panic("a station's logins let go of are held") }
+  client.kept_sanitizer = fn(_, v) { v }
+  // (let go of, its last word not here yet, another whole value come: asked again, the one before goes at once)
+  client.forget_kept()
+  let s = client.subscribe("station")
+  jr_say(s.id, "\"value\":{\"name\":\"A\"}")
+  let a = jr_value(s)
+  jr_read(a, "station", n)
+  client.unsubscribe(s)
+  let to_b = "{\"id\":" + s.id.to_string() + ",\"value\":{\"name\":\"B\"},\"conn\":7,\"authGen\":2}"
+  if !client.later(to_b) || !jr_holds(a) { panic("not let go of as kept") }
+  let again = client.subscribe("station")
+  if jr_name(again) != "B" { panic("shown as " + jr_name(again)) }
+  if jr_holds(a) { panic("the value before is held till the next message") }
+  jr_read(jr_value(again), "station", n)
+  if json_reads.length() != 1 { panic("B not kept") }
+  let unmask = client.mask_scope(AuthScope::Global)
+  if json_reads.length() != 0 { panic("held behind the lock") }
+  unmask()
+  let s = client.subscribe("machineLogins")
+  jr_say(s.id, "\"value\":[]")
+  jr_read(jr_value(s), "stationPart machineLogins", n)
+  if json_reads.length() != 1 { panic("not kept") }
+  notify_stopped()
+  if json_reads.length() != 0 { panic("held after the core stopped") }
+  jr_end()
+}
+
+fn jr_name(s : Sub) -> String {
+  match s.value {
+    Some(codec::Json::Object(m)) => match collections::ordered_map_get_mapkey(m, "name") { Some(codec::Json::String(x)) => x; _ => "" }
+    _ => ""
+  }
+}

@@ -7,7 +7,7 @@ fn mic_binding_event(sid : String, active : Bool, epoch : Int, context : Int) ->
 }
 
 test "Chrome microphone drops stale epochs and listens only to its driver session" {
-  let state = ChromeScreenMic::new("fixture")
+  let state = ChromeScreenMic::new("fixture",station_ops::stillfail_product())
   state.hear("driver",mic_binding_event("driver",true,1,7))
   debug_assert(state.epoch == 0L && state.take() == "","a passive view has no mic demand")
   state.listening = true
@@ -31,7 +31,7 @@ test "Chrome microphone drops stale epochs and listens only to its driver sessio
 }
 
 test "Chrome microphone requires the member to enable media sharing" {
-  let state = ChromeScreenMic::new("fixture")
+  let state = ChromeScreenMic::new("fixture",station_ops::stillfail_product())
   let writes : Array[String] = []
   let port = ChromeScreenMicPort::{state,watch:fn(_ : Bool) -> Unit { () },feed:fn(pcm : String) -> Unit { writes.push(pcm) }}
   state.listening = true
@@ -45,7 +45,7 @@ test "Chrome microphone requires the member to enable media sharing" {
 }
 
 test "Chrome microphone watch avoids Runtime.enable and re-adds binding on top-frame navigation" {
-  let state = ChromeScreenMic::new("navmic")
+  let state = ChromeScreenMic::new("navmic",station_ops::stillfail_product())
   let methods : Array[String] = []
   let request = fn(method : String, _fields : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
     methods.push(method)
@@ -76,4 +76,16 @@ test "Chrome microphone watch avoids Runtime.enable and re-adds binding on top-f
   debug_assert(CHROME_MIC_HOOK.contains("if (typeof window[BINDING] === \"function\") say = window[BINDING];"),"CHROME_MIC_HOOK refreshes window[BINDING] after navigation")
   debug_assert(CHROME_MIC_HOOK.contains("sync() {") && CHROME_MIC_HOOK.contains("if (live.size > 0) tell();"),"CHROME_MIC_HOOK exposes sync() for early getUserMedia")
   (port.watch)(false)
+}
+
+test "Chrome microphone is named by the station's product in the page's list" {
+  let asked : Array[String] = []
+  let request = fn(method : String, fields : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    if method == "Runtime.evaluate" { asked.push(tab_string(base_codec::json_obj(fields),"expression")) }
+    Ok(base_codec::json_obj([]))
+  }
+  let port = chrome_mic_port(ChromeScreenMic::new("named",station_ops::product_of("https://app.monoid.build")),request,fn(_m, _p) { 1 })
+  (port.watch)(true)
+  if asked.length() != 1 || !asked[0].ends_with(",'named',\"monoid Microphone\")") { panic("the hook is given monoid's name") }
+  if CHROME_MIC_HOOK.contains("still.fail Microphone") { panic("the hook writes no product's name out") }
 }

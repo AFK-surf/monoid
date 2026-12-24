@@ -20,6 +20,7 @@
 // E2E_PEER_DATA as peer.ts; E2E_WORK, E2E_STATION as e2e-local.sh's.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { dirname } from "node:path";
 import { Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 // The safe-mode half held both ways, as the locks' end to end is (locks.ts `HELD`): A holding the chain (device.ts
@@ -30,6 +31,8 @@ const moved = process.env.E2E_LOCKS_MOVED === "1";
 const a = new Device("A", "alice", moved ? {} : { holds: true });
 // What the rig's tasks write, outside every station's directories: the test reads it to see a task ran.
 const out = `${dir}/ran`;
+// What the rig's launcher and its processes say (scripts/e2e-local.sh `more_launch`).
+const rigLog = `${process.env.E2E_WORK}/run/rig.log`;
 const NO_GRANT = /no grant of this station/;
 try {
   const { workspace, station } = await a.signIn();
@@ -222,7 +225,12 @@ try {
     }
 
     if (switched) await must(`${mode}A makes it a whole station again: among the stations, the task runs with no grant`, async () => {
+      const said = readFileSync(rigLog, "utf8").length;
       await a.call("rig.setMode", { workspace, station: id, mode: "full" });
+      // (its rig process gives way to a station's: it is listed online while neither answers, so its launcher says when
+      // the station's has taken over)
+      const since = () => readFileSync(rigLog, "utf8").slice(said);
+      await whenChanged([dirname(rigLog)], () => /the rig's process gives way to the station's[\s\S]* has taken over/.test(since()), 60_000, () => `the station's process did not take over: ${since().slice(-600)}`);
       await a.until({ topic: "workspace", workspace }, (v) => (v?.stations ?? []).some((s: J) => s.id === id) && !(v.rigs ?? []).some((r: J) => r.id === id) && v, 60_000);
       await a.until({ topic: "stations", scope: workspace }, (v) => (v ?? []).find((s: J) => s.id === id && s.online && s.mine), 120_000);
       await ran();

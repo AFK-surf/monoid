@@ -93,11 +93,19 @@ fn pa_value(core : ClientCore, id : Int, rows : Int) -> String {
 fn pa_same(core : ClientCore, id : Int, rows : Int, what : String) -> String {
   let held = pa_value(core, id, rows)
   let kept = core.rows_memo
+  // (and as one that reads every filed chat whole tells it: `views::FiledAsk`)
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let narrow = !core.chats_windows.filed_whole
+  core.chats_windows.filed_whole = true
+  let whole = pa_value(core, id + 3, rows)
+  core.chats_windows.filed_whole = !narrow
   core.rows_memo = views::RowsMemo::new()
   core.chats_windows.forget_made()
   let fresh = pa_value(core, id + 2, rows)
   core.rows_memo = kept
   gp_must(held == fresh, what + ": told " + held + "\n made anew " + fresh)
+  gp_must(held == whole, what + ": told " + held + "\n every row whole " + whole)
   held
 }
 

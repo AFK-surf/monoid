@@ -126,15 +126,23 @@ fn delete_pass(db : sql_db::Db, delay : Int64, drain : (Int) -> Result[Int, Stri
   Ok(delay)
 }
 
-fn drain_cloud_deletes(data : String, archive : CloudArchive, delay : Int64) -> Result[Int64, String] {
-  let db = catalog_sql(sql_db::Db::attach(data + "/stillfail.db", 5000))?
+fn drain_cloud_deletes(archive : CloudArchive, delay : Int64) -> Result[Int64, String] {
+  let db = archive.open_store()?
   let result = delete_pass(db, delay, fn(limit : Int) -> Result[Int, String] { archive.drain_delete_queue(db, limit=limit) })
   db.close()
   result
 }
 
 pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_runtime::CancelToken) -> Unit {
-  let archive = worker_archive(w, data, origin, stop, fn(_ : String) -> Unit {}, false)
+  with_store_stop(w, stop, fn(store) {
+    let archive = worker_archive(w, data, origin, stop, fn(_ : String) -> Unit {}, false)
+    archive.store_stop = Some(store)
+    drain_deletes_until(w, stop, archive)
+    archive.stop()
+  })
+}
+
+fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : CloudArchive) -> Unit {
   let mut delay = 1000L
   let mut wait = -1L
   while !host_runtime::cancelled(stop) {
@@ -148,13 +156,13 @@ pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_
       }
     }
     if host_runtime::cancelled(stop) { break }
-    wait = match drain_cloud_deletes(data, archive, delay) {
+    wait = match drain_cloud_deletes(archive, delay) {
       Ok(v) => v
+      Err(_) if host_runtime::cancelled(stop) => break
       Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }
     }
     delay = if wait <= 0L { 1000L } else if delay < 15000L { delay * 2L } else { 30000L }
   }
-  archive.stop()
 }
 
 // SQLite keeps the two limits across restarts. Notifications only tell the
@@ -250,9 +258,9 @@ fn take_manual_wake() -> Bool {
   ready
 }
 
-fn run_manual_compaction(w : World, data : String, archive : CloudArchive, startup : Bool) -> Bool {
+fn run_manual_compaction(w : World, archive : CloudArchive, startup : Bool) -> Bool {
   if !take_manual_wake() { return false }
-  match sql_db::Db::attach(data + "/stillfail.db", 5000) {
+  match archive.open_store() {
     Ok(db) => {
       // Reuse this connection for the startup check. On error the workers retry.
       if startup {
@@ -262,7 +270,7 @@ fn run_manual_compaction(w : World, data : String, archive : CloudArchive, start
           Err(_) => wake_cloud_deletes()
         }
       }
-      match manual_compactions(db, archive) {
+      match archive.during("compact", fn() { manual_compactions(db, archive) }) {
         Err(e) => io_eprintln(w, "WARN: backup cleanup failed: " + e)
         Ok(_) => ()
       }
@@ -270,7 +278,7 @@ fn run_manual_compaction(w : World, data : String, archive : CloudArchive, start
     }
     Err(e) => {
       if startup { wake_cloud_deletes() }
-      io_eprintln(w, "WARN: cannot open the backup store: " + e.message)
+      io_eprintln(w, "WARN: cannot open the backup store: " + e)
     }
   }
   true

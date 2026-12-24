@@ -813,8 +813,16 @@ fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : S
 // Every QUOTA_EVERY_MS, while someone follows the station (accounts/index.ts `refreshQuotas`; timer: provider quotas
 // have no push): each local token login's allowance asked as it is due, each copy's check and allowance asked of its host.
 // When nobody follows, recheck `borrow_failed` profiles so Slack/Feishu-only stations recover automatically (FB-98).
-fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { crypto_rand_unit() }) -> Bool {
+fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { crypto_rand_unit() }, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Bool {
   self.tokens.round_wrote_status = false
+  // (an account's standing is the store's, a login's token a file's: each said apart from the rest should it stall)
+  let paused = fn(id : String) -> Bool {
+    phase(PHASE_ROUND_STORE)
+    let held = self.quota_polling_paused(db,id)
+    phase(PHASE_ROUND_QUOTAS)
+    held
+  }
+  phase(PHASE_ROUND_CLOUD)
   cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
   // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
   if self.tokens.next_models_round == 0L { self.tokens.next_models_round = now + QUOTA_EVERY_MS }
@@ -822,22 +830,26 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let regular = now >= self.next_round
   let quota_round = followed && (regular || self.tokens.agy.earliest(self.next_round) <= now)
   // (config.json read once a round, for both)
+  phase(PHASE_ROUND_FILES)
   let ps = if models_round || quota_round {
     match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
   } else { [] }
+  phase(PHASE_ROUND_MODELS)
   let models_asked = if models_round { self.refresh_due_models(db, ps, now) } else { false }
+  phase(PHASE_ROUND_LENT)
   if !followed { return self.round_unfollowed(db, now) || models_asked }
   let _ = self.tick_lent_health(db, now)
   if !quota_round { return models_asked }
   if regular { self.next_round = now + QUOTA_EVERY_MS }
+  phase(PHASE_ROUND_QUOTAS)
   let due = self.tokens.agy.due
-  self.tokens.plan_agy_round(ps,now,regular,random,skip=fn(id : String) -> Bool { self.quota_polling_paused(db,id) })
+  self.tokens.plan_agy_round(ps,now,regular,random,skip=paused)
   let mut any = false
   for p in ps {
     if prop(p,"enabled") is Bool(false) { continue }
     let id = field(p,"id")
     if local_agy_subscription(p) {
-      if self.quota_polling_paused(db,id) { let _ = due.remove(id); continue }
+      if paused(id) { let _ = due.remove(id); continue }
       if due.get(id) == Some(now) {
         let _ = due.remove(id)
         if self.submit_quota(id,p,None) { any = true }
@@ -848,14 +860,17 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     let kind = field(prop(p,"access"),"kind")
     if kind == "subscription" {
       if is_borrowed(p) { let _ = self.submit_ask_host(id,false,None); continue }
-      if self.quota_polling_paused(db,id) || self.tokens.quota_backed_off(id,now) { continue }
+      if paused(id) || self.tokens.quota_backed_off(id,now) { continue }
       if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) {
-        match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(_)) => { any = true; let _ = self.token_quota(w,db,owner,id,false,None); continue }; _ => () }
+        phase(PHASE_ROUND_FILES)
+        let token = setup_token(w,home_of_profile(self.data,p))
+        phase(PHASE_ROUND_QUOTAS)
+        match token { Ok(Some(_)) => { any = true; let _ = self.token_quota(w,db,owner,id,false,None); continue }; _ => () }
       }
       any = true
       let _ = self.submit_quota(id,p,None)
     } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code" || field(prop(p,"access"),"provider") == "openrouter" || field(prop(p,"access"),"provider") == "featherless" || field(prop(p,"access"),"provider") == "mistral")) {
-      if !is_borrowed(p) && (self.quota_polling_paused(db,id) || self.tokens.quota_backed_off(id,now)) { continue }
+      if !is_borrowed(p) && (paused(id) || self.tokens.quota_backed_off(id,now)) { continue }
       any = true
       let _ = self.submit_quota(id,p,None)
     }
@@ -911,7 +926,7 @@ fn profile_login_changed(db : sql_db::Db, owner : TurnOwner, id : String) -> Uni
     if codex_account_profile(key) == id {
       let a = owner.accounts[key]
       if a.draining.load() == 0 {
-        drain_codex_account(owner.accounts, key, a)
+        owner.drain_codex(key, a)
       }
     }
   }
@@ -1009,7 +1024,7 @@ fn ProfileDoor::notify_profile_login_lost_with(
   }
   if workspaces.length() == 0 { return Ok(false) }
   let host_name = if is_borrowed(profile) { field(prop(profile,"share"),"hostName") } else { "" }
-  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { "still.fail" }
+  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { station_ops::product_of(field(cloud,"origin")).name }
   let info = ProfileLoginNoticeInfo::{
     workspaces: workspaces,
     profile_id: id,
@@ -1320,6 +1335,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
         self.flush_pending_profile(db, id)
         self.status_moved(id)
       }
+      if quota_text != "" { self.wake_for_reading(w, db, owner, id, prev_quota) }
       answer_json(ask,check)
       for f in followers { answer_json(Some(f),check) }
       self.settle_lent_health_for(db, id, true, owner.wall_ms(w), w_opt=Some(w))
@@ -1363,6 +1379,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       match notify_err { Some(e) => io_eprintln(w, e); None => () }
       if active { let _ = self.flush_status_writes(db, owner.mono_ms()) }
       on_quota_updated(w, db, owner, id)
+      self.wake_for_reading(w, db, owner, id, prev_q)
       self.settle_lent_health_for(db, id, false, owner.wall_ms(w))
       answer_json(ask, out)
       match self.tokens.quota_waiters.get(ticket) {
@@ -1376,7 +1393,12 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
     }
     Probed(token,id,generation,info,kind,ticket) => return self.probe_result(Some(w),db,owner,self.asker(token),id,generation,info,kind,ticket,clock_now_ms(w))
     OutsideRestrictedVerified(id,login_gen,kind,reason) => self.apply_outside_restricted_verified(Some(w),db,id,login_gen,kind,reason,owner.wall_ms(w))
-    HostSaid(token,id,as_check,text,why,recheck) => self.handle_host_said(w, db, token, id, as_check, text, why, owner.mono_ms(), !recheck)
+    HostSaid(token,id,as_check,text,why,recheck) => {
+      let kept_quota = if owner.waiting.length() == 0 { None } else { self.status_of_with_pending(db, id).1 }
+      let changed = self.handle_host_said(w, db, token, id, as_check, text, why, owner.mono_ms(), !recheck)
+      self.wake_for_reading(w, db, owner, id, kept_quota)
+      changed
+    }
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     ProfileMoved(token,there) => self.finish_profile_move(token, Ok(there), overview_for)
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }

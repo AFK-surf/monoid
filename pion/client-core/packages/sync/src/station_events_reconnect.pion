@@ -710,11 +710,40 @@ fn StationEvents::write_thread_one(
   listed : Option[Int],
   confirmed : Bool,
   requested : Bool = false,
+  pending : Option[SummaryRead] = None,
+  counts_only : Bool = false,
+  reply : Option[Array[Int]] = None,
 ) -> Option[(Option[Int], Array[String])] {
   let due : Array[Int] = []
   let affected : Array[String] = []
   if confirmed { self.rows_told_clear() }
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
+    // Read staged letters and compare inside the same burst that replaces the summary.
+    let mut incoming = view
+    if pending is Some(read) {
+      let th = j_int(view, "id")
+      match store::read_thread(b.db, self.station, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(row) => if row.rec is Some(rec) {
+          if base_codec::json_parse(rec.json) is base_codec::JsonParseResult::Ok(held) {
+            if Some(letter_counts(held)) != read.counts {
+              read.again = true
+              if counts_only { return sql::SqlResult::Ok(None) }
+              incoming = with_letter_counts(view, held)
+            } else if letter_counts(held) != letter_counts(view) {
+              read.counts_changed = true
+            }
+            if counts_only {
+              if !read.counts_changed { return sql::SqlResult::Ok(None) }
+              let json = base_codec::json_stringify(with_letter_counts(held, view))
+              if store::put_thread_json_soon(b, self.station, th, json) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+              return sql::SqlResult::Ok(None)
+            }
+          } else if counts_only { return sql::SqlResult::Ok(None) }
+        } else if counts_only || read.counts.is_some() { return sql::SqlResult::Ok(None) }
+      }
+    }
+    let view = incoming
     let (id, n) = (j_opt_u64(view, "id"), j_opt_u64(view, "read"))
     if id is Some(v) {
       if note_revisions(b, self.station, v.to_int(), view, due, requested=requested) is sql::SqlResult::Err(e) {
@@ -734,7 +763,7 @@ fn StationEvents::write_thread_one(
           sql::SqlResult::Ok(summary) => summary
         }
       } else { view }
-      match put_thread_in_burst(b, self.station, summary, listed) {
+      match put_thread_in_burst(b, self.station, summary, listed, reply~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -763,7 +792,7 @@ fn StationEvents::write_thread_one(
       }
       return sql::SqlResult::Ok(Some(kept))
     }
-    match put_thread_in_burst(b, self.station, view, listed) {
+    match put_thread_in_burst(b, self.station, view, listed, reply~) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     }
@@ -771,6 +800,7 @@ fn StationEvents::write_thread_one(
   match res {
     sql::SqlResult::Ok(read) => {
       for th in due { (self.on_revision_due)(th) }
+      if reply is Some(r) { for th in r { (self.on_read_partial)(th) } }
       Some((read, affected))
     }
     sql::SqlResult::Err(_) => {

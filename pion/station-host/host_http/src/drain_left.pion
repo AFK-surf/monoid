@@ -1,0 +1,42 @@
+import "host_runtime"
+
+// What holds a stopping door to the end of its grace, said by kind: the route's own template (never the path asked,
+// its query or anything a client sent) and the name the handler gave of a fixed list (`Pending::says`).
+
+/// Requests of one kind a door still had as its grace ended.
+pub struct DrainLeft {
+  // "waiting" for the answer, or "sending" one its client does not take
+  pub state : String
+  // "<method> <route>", then the handler's name for it; "other" where it was not known yet
+  pub what : String
+  pub count : Int
+  // how long the oldest of them had been there
+  pub oldest_ms : Int64
+}
+
+fn drain_kind(c : Client) -> String {
+  if c.route == "" { return "other" }
+  let named = match c.named { Some(n) => n.with_lock(fn(s : String) -> String { s }); None => "" }
+  if named == "" { c.route } else { c.route + " " + named }
+}
+
+// (those a drain waits for alone: a request held, an answer not wholly sent)
+fn drain_left(clients : Map[Int, Client], now_us : Int64) -> ImmArray[DrainLeft] {
+  let at : Map[String, Int] = Map::new()
+  let out : Array[DrainLeft] = []
+  for fd in clients.keys() {
+    let c = clients[fd]
+    let state = if c.held != 0L { "waiting" } else if c.response != "" || c.out.pending() > 0 { "sending" } else { continue }
+    let what = drain_kind(c)
+    let age = if c.asked_us > 0L && now_us > c.asked_us { (now_us - c.asked_us) / 1000L } else { 0L }
+    let key = state + " " + what
+    match at.get(key) {
+      Some(i) => {
+        let d = out[i]
+        out[i] = DrainLeft::{ ..d, count: d.count + 1, oldest_ms: if age > d.oldest_ms { age } else { d.oldest_ms } }
+      }
+      None => { at.set(key, out.length()); out.push(DrainLeft::{ state: state, what: what, count: 1, oldest_ms: age }) }
+    }
+  }
+  out.to_imm()
+}

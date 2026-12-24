@@ -160,12 +160,12 @@ test "a quota in a line names only the window running low; an allowance with cre
   cpt_must(base_codec::json_stringify(quota_line(cpj("{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":95},{\"label\":\"5 小时\",\"usedPercent\":75}]}"), "zh")) == "{\"text\":\"每周剩余 5%\",\"level\":\"red\"}", "the low one")
   cpt_must(base_codec::json_stringify(quota_line(cpj("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"读不到\"}"), "zh")) == "{\"text\":\"读不到\"}", "its detail")
   let full = "\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1800000000000}]"
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.8163200000\"}}")).is_none(), "credits")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":null}}")).is_none(), "unlimited")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0\"}}")) == Some(1800000000000.0), "none left")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}")) == Some(1800000000000.0), "a counter")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}")).is_none(), "an additional budget")
-  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":false}}")) == Some(1800000000000.0), "no additional budget")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.8163200000\"}}"), 0L).is_none(), "credits")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":null}}"), 0L).is_none(), "unlimited")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0\"}}"), 0L) == Some(1800000000000.0), "none left")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}"), 0L) == Some(1800000000000.0), "a counter")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}"), 0L).is_none(), "an additional budget")
+  cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":false}}"), 0L) == Some(1800000000000.0), "no additional budget")
 }
 
 test "frequent configurations keep Ultrafast apart; Claude's terminal mode offered only where the station runs it" {

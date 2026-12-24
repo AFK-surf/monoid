@@ -645,6 +645,7 @@ fn Harness::new(
   sql_shell : Option[shell::Shell] = None,
   hub_key : Bool = false,
   hold_damage : Bool = false,
+  fail_damage_delete : Option[Array[Bool]] = None,
   verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
   verified_storage : Option[Map[String, Bytes]] = None,
   // (a host's clock, `Runtime::live`, for a test that drives its timers through the host's own wakes)
@@ -675,7 +676,16 @@ fn Harness::new(
           }
           if op == "storage.set" {
             match b { Some(raw) => marks.set(key, raw); None => () }
-          } else if op == "storage.delete" { marks.remove(key) }
+          } else if op == "storage.delete" {
+            match fail_damage_delete {
+              Some(flag) if flag.length() > 0 && flag[0] => {
+                holder[0].sh.settle(id, 2, "storage delete failed", Bytes::new(0))
+                return
+              }
+              _ => ()
+            }
+            marks.remove(key)
+          }
           holder[0].sh.answer(id, base_codec::json_obj([]))
           return
         }

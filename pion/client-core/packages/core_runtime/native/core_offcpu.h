@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #if defined(__linux__)
 #include <errno.h>
@@ -182,6 +183,29 @@ static inline int32_t pion_core_offcpu_nice_raw(void) {
 #else
     return PION_CORE_NICE_UNKNOWN;
 #endif
+}
+
+// CPU time of all the process's threads in microseconds; `-1` where unavailable.
+static inline int64_t pion_core_offcpu_process_cpu_us_raw(void) {
+#if !defined(_WIN32) && defined(CLOCK_PROCESS_CPUTIME_ID)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+    }
+#endif
+    return -1;
+}
+
+// How long the machine has been suspended since it started, in microseconds (`CLOCK_BOOTTIME` runs on
+// while it is, Linux's `CLOCK_MONOTONIC` does not); `-1` where unavailable.
+static inline int64_t pion_core_offcpu_asleep_us_raw(void) {
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    struct timespec mono, boot;
+    if (clock_gettime(CLOCK_MONOTONIC, &mono) == 0 && clock_gettime(CLOCK_BOOTTIME, &boot) == 0) {
+        return ((int64_t)(boot.tv_sec - mono.tv_sec) * 1000000000LL + (boot.tv_nsec - mono.tv_nsec)) / 1000LL;
+    }
+#endif
+    return -1;
 }
 
 #endif

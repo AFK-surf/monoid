@@ -182,7 +182,7 @@ fn test_telegram_album_e2e(w : World, base : String) -> Result[Unit, String] {
       }
     })
     let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ended : Channel[Bool] = Channel::new(1)
       let wh = h.clone()
       let inbound = taken_by_actor(s, ctx.out, stop)

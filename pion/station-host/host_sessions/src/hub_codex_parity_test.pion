@@ -29,7 +29,7 @@ fn hc_make_turn(
     model: "",
     effort: "",
     instructions: "", skills_dir: None, ws: "", share: None,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     key: key,
     turn: turn_id,
     inbox: inbox,
@@ -100,7 +100,7 @@ test "hub-codex-bad-request parity: sessions_actors::bare_bad_request accepts ba
   match sessions.try_recv() {
     Ok(Some(Request::Ended(k, t, why, TurnFailKind::Model))) => {
       debug_assert(k == "s-struct" && t == "t1", "ended key/turn for structured error")
-      debug_assert(why == Some("Codex turn failed"), "structured error must report generic Codex turn failed")
+      debug_assert(why == Some("{\"detail\":\"Bad Request\",\"code\":\"invalid_thread\"}"), "structured error must report Codex's own words")
     }
     _ => panic("expected Request::Ended(..., TurnFailKind::Model) for structured error")
   }

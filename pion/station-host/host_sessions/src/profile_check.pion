@@ -244,6 +244,7 @@ fn run_status_cmd(
   stdin_str~ : String = "",
   stop_when~ : Option[(String, String) -> Bool] = None,
   deadline_ms~ : Int64 = 20000L,
+  keep_stdin~ : Bool = false,
 ) -> Option[(Int, String, String)] {
   let run_argv = match pool_cgroup_prepare_spawn(w, argv, env_set, env_unset) {
     Ok(a) => a
@@ -252,7 +253,9 @@ fn run_status_cmd(
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
   let child = match proc::child_spawn(w, run_argv, options) { Ok(c) => c; Err(_) => return None }
   if stdin_str != "" { let _ = proc::child_write_stdin_str(w, child, stdin_str) }
-  proc::child_close_stdin(w, child)
+  // (`keep_stdin`: one that ends at its input's end, as ACP agents do, drops the requests still in flight: its input
+  // stays open until `stop_when` saw the answer or the deadline passed)
+  if !keep_stdin { proc::child_close_stdin(w, child) }
   let deadline = clock_monotonic_us() / 1000L + deadline_ms
   let (out, err, read_end) = status_read_loop(
     fn(ms : Int) -> StatusRead {
@@ -292,6 +295,7 @@ fn run_status_cmd(
       }
     }
   }
+  if keep_stdin { proc::child_close_stdin(w, child) }
   let _ = proc::child_kill_tree(w, child)
   let waited = match status { Some(st) => st; None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) } }
   proc::child_close(w, child)
@@ -436,7 +440,7 @@ fn check_api_provider_core(
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
-      learn_provider_model_facts(data, body, true)
+      learn_provider_model_facts(data, body, true, at=[at.chat, at.responses, at.anthropic])
       if source.id == "opencode" || source.id == "opencode-go" {
         let plan = if source.id == "opencode-go" && key != "" {
           match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {

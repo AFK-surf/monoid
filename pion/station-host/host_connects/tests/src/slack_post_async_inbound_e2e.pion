@@ -592,7 +592,7 @@ fn test_slack_nonblocking_and_inbound_parity_e2e(w : World, base : String) -> Re
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ctl = host_connects::ConnectsCtlQueue::new()
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_nb = fn(msg : String) -> Unit { let _ = release_fi.send(true); err_opt = Some(msg); host_runtime::cancel(stop); ctl.close() }
@@ -723,7 +723,7 @@ fn test_slack_event_pool_no_deadlock_over_capacity_e2e(w : World, base : String)
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(128)
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ctl = host_connects::ConnectsCtlQueue::new()
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_cap = fn(msg : String) -> Unit {

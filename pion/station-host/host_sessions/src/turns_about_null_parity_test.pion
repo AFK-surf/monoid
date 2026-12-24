@@ -28,7 +28,8 @@ fn tan_about_is(db : sql_db::Db, turn : String, tid : Int64, n : Int64, ts : Str
   }
 }
 
-test "parity(turns-about-null): internal chat_post and chat_state all_done or waiting without about leave about NULL" {
+test "parity(turns-about-null): internal chat_post and chat_state all_done or waiting without about leave about NULL" (w : World) {
+  station_sys::set_world(w)
   // (post, kind)
   let cases : Array[(Bool, String)] = [(true, "all_done"), (true, "waiting"), (false, "all_done"), (false, "waiting")]
   for c in cases {

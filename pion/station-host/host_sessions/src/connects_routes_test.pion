@@ -411,3 +411,96 @@ test "is_local_origin_surface is true only for local still.fail chats, false for
   debug_assert(is_local_origin_surface("chat") && is_local_origin_surface("ember"), "local chats")
   debug_assert(!is_local_origin_surface("slack:T1") && !is_local_origin_surface("feishu:tk1") && !is_local_origin_surface("group:crew") && !is_local_origin_surface(""), "external surfaces")
 }
+
+test "add_connect_held_guarded returns localized error and station.connect.heldElsewhere errorCode in en and zh" (w : World) {
+  station_sys::set_world(w)
+  let must = fn(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
+  let check_held = fn(r : Refusal, lang : String, label : String) -> Unit {
+    let want_words = if lang == "zh" { "这个机器人已经接在 station「desktop」上了。一个 connect 只跑在 workspace 的一台 station 上，要换的话请把它移过去，不要重复添加。" } else { "This bot is already connected on the station desktop. A connect runs on one station of the workspace: move it there instead of adding it again." }
+    let want_code = "{\"key\":\"station.connect.heldElsewhere\",\"args\":{\"station\":\"desktop\"}}"
+    let want_body = "{\"error\":\"" + want_words + "\",\"errorCode\":" + want_code + "}"
+    let got_body = station_ops::refusal_body(r.words, r.code)
+    let got_code = match r.code { Some(c) => base_codec::json_stringify(c); None => "null" }
+    must(r.status == 409 && r.words == want_words && got_code == want_code && got_body == want_body, label + ": got " + r.status.to_string() + " " + got_body + ", want 409 " + want_body)
+  }
+  let seed_claim = fn(data : String, id : String) -> Unit {
+    let entry = jp("{\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}")
+    let claim = host_upkeep::claim_of_entry(entry, id, "st-a", "ws1", "st-b", 1L)
+    let doc = base_codec::json_stringify(base_codec::json_obj([("v", base_codec::json_int(1)), ("claims", base_codec::json_arr([claim]))])) + "\n"
+    must(station_sys::write_file_atomic(data + "/connects-directory.json", doc.to_bytes(), 384), "seed connects-directory.json")
+  }
+  let spawn_plane = fn(s : Scope, plane : host_mesh::PlaneInbox, has_val : Bool) -> Unit {
+    spawn(s, fn() -> Unit {
+      let rosters = jp("{\"station\":\"st-a\",\"home\":\"ws1\"}")
+      let roster = jp("{\"stations\":[{\"id\":\"st-a\",\"name\":\"laptop\"},{\"id\":\"st-b\",\"name\":\"desktop\"}]}")
+      let ans = base_codec::json_obj([("has", base_codec::json_bool(has_val))])
+      while true {
+        match plane.input.recv() {
+          Some(Rosters(r)) => r.tell(Ok(host_mesh::PeerAnswer::of(rosters, None)))
+          Some(Roster(_, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(roster, None)))
+          Some(Ask(_, _, _, _, _, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
+          None => break
+          _ => ()
+        }
+      }
+    })
+  }
+  let input = jp("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}")
+  for lang in ["en", "zh"] {
+    let words = host_upkeep::words_for(lang)
+    let asker = Asker::{ viewer: viewer_as("owner", "ws1", true), words: words, home: "ws1", decision_models: [], profile_checks: Map::new() }
+    let mk_job = fn(dir : String, plane : host_mesh::PlaneInbox) -> MemberConnects {
+      let call = ConnectsCall::{ method: "POST", path: "/connects", query: "", body: "{}", viewer: asker.viewer, lang: lang, local: false, hub_enable: "", decision_models: "", idempotency_key: "" }
+      let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+      let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+      MemberConnects::{ call: call, data: dir, stop: host_runtime::CancelToken::new(), cancel: None, box: box, plane: Some(plane), regs: Registrations::new(dir), weixin_regs: WeixinRegistrations::new(dir), groups: host_connects::GroupBridge::new(), relay_read_pool: RelayReadPool::new(), token: 1L }
+    }
+    // 1. Pre-check claimed_elsewhere
+    let dir1 = sched_scratch("connect-held-pre-" + lang)
+    must(station_sys::write_file_atomic(dir1 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config1")
+    seed_claim(dir1, "bot-pre")
+    let p1 = host_mesh::PlaneInbox::new()
+    let mut r1 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p1, false)
+      r1 = add_connect_held(w, mk_job(dir1, p1), asker, "bot-pre", input)
+      p1.input.close()
+    })
+    match r1 {
+      Err(r) => check_held(r, lang, lang + " pre-check")
+      Ok(_) => panic(lang + " pre-check should refuse")
+    }
+    // 2. held_by
+    let dir2 = sched_scratch("connect-held-by-" + lang)
+    must(station_sys::write_file_atomic(dir2 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config2")
+    let p2 = host_mesh::PlaneInbox::new()
+    let mut r2 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p2, true)
+      r2 = add_connect_held(w, mk_job(dir2, p2), asker, "bot-by", input)
+      p2.input.close()
+    })
+    match r2 {
+      Err(r) => check_held(r, lang, lang + " held_by")
+      Ok(_) => panic(lang + " held_by should refuse")
+    }
+    // 3. Write-lock claimed_elsewhere recheck
+    let dir3 = sched_scratch("connect-held-race-" + lang)
+    must(station_sys::write_file_atomic(dir3 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "config3")
+    let p3 = host_mesh::PlaneInbox::new()
+    let mut r3 : Result[Unit, Refusal] = Ok(())
+    scope(w, fn(s : Scope) -> Unit {
+      spawn_plane(s, p3, false)
+      let race = fn(_cfg : Array[(String, base_codec::Json)]) -> Result[Unit, Refusal] {
+        seed_claim(dir3, "bot-race")
+        Ok(())
+      }
+      r3 = add_connect_held_guarded(w, mk_job(dir3, p3), asker, "bot-race", input, race)
+      p3.input.close()
+    })
+    match r3 {
+      Err(r) => check_held(r, lang, lang + " write-lock recheck")
+      Ok(_) => panic(lang + " write-lock recheck should refuse")
+    }
+  }
+}

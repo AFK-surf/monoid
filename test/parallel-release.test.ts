@@ -27,8 +27,8 @@ sys.exit(int(sys.argv[2] == os.environ["FAIL"]))
   return { dir, file, run };
 }
 
-for (const fail of ["", "crt", "machine"]) {
-  test(`win.sh checks both sets of PE headers before packing (failure: ${fail || "none"})`, t => {
+for (const fail of ["", "crt", "machine", "stored"]) {
+  test(`win.sh checks both sets of PE headers before packing, and that station.zip was compressed (failure: ${fail || "none"})`, t => {
     const { dir, file, run } = fixture(t);
     file("dumpbin.exe", `#!/bin/bash
 set -eo pipefail
@@ -49,7 +49,7 @@ if [ "$2" = -headers ]; then echo "8664 machine (x64)"; else echo KERNEL32.dll; 
       rc.exe() { touch "$3"; }
       cl.exe() { for arg in "$@"; do case "$arg" in -Fe*) touch "\${arg#-Fe}" ;; esac; done; }
       setup_bare() { :; }
-      printf '#!/bin/bash\\ntouch "$2"\\n' > out/setup-bare/setup-bare.exe
+      printf '#!/bin/bash\\ntouch "$2"\\necho "setup: \${FAIL/#stored/stored station.zip}: 9 bytes"\\n' > out/setup-bare/setup-bare.exe
       chmod +x out/setup-bare/setup-bare.exe
       INVAR_UPDATER_BIN=$PWD/updater
       touch "$INVAR_UPDATER_BIN"
@@ -74,7 +74,8 @@ if [ "$2" = -headers ]; then echo "8664 machine (x64)"; else echo KERNEL32.dll; 
       assert.ok(!existsSync(join(dir, "out/setup/check-" + name + ".log")), log);
     }
     assert.equal(result.status, fail ? 1 : 0, log);
-    assert.equal(existsSync(join(dir, "out/setup/setup.env")), !fail);
+    assert.equal(existsSync(join(dir, "out/setup/setup.env")), !fail || fail === "stored");
+    assert.equal(log.includes("the installer carries station.zip uncompressed"), fail === "stored", log);
   });
 }
 

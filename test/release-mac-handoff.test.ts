@@ -42,6 +42,14 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.ok(desktop.includes('echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 45 ))" >> "$GITHUB_ENV"'));
   assert.match(desktop, /name: mac-unsigned-\$\{\{ github\.sha \}\}/);
   assert.match(desktop, /\/\.github\/release-desktop-both\.sh\n/, "desktop's sparse checkout has the pair's script");
+  // Every file of the repository mac-app.sh signs with: one the sparse checkout lacks fails only on main.
+  const signing = /\nsign\(\) \{\n([\s\S]*?)\n\}\n/.exec(readFileSync(join(root, "pion/app/scripts/mac-app.sh"), "utf8"))?.[1] ?? "";
+  const signedWith = [...signing.matchAll(/"\$SF_SRC(\/[^"]+)"/g)].map((m) => m[1]!);
+  const had = [...desktop.matchAll(/^ {12}(\/\S+)$/gm)].map((m) => m[1]!);
+  assert.ok(signedWith.includes("/station/native/helper/entitlements.plist"), "the Helper is signed with its entitlements");
+  for (const file of signedWith) {
+    assert.ok(had.some((h) => h === file || (h.endsWith("/") && file.startsWith(h))), `desktop's sparse checkout has ${file}`);
+  }
   assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.hand\.outputs\.monoid_key \}\}/);
   assert.equal(desktop.includes("name: mac-beta-${{ github.sha }}"), false, "desktop no longer uploads redundant signed mac-beta artifact");
 

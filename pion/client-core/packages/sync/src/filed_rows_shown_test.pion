@@ -1,0 +1,256 @@
+// What a personal Arc list says of the rows it shows and of no other, whichever way it was made: the runtimes this app
+// does not know (told of only where a row that goes to a page has one), and the first rows of a folder where those before
+// them are left out of the list. Each value is one of two cores' that take the same steps, one of them held to reading
+// every filed chat whole (`filed_rows_chaos_test.pion`).
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// The two cores, stepped as one.
+fn fs_pair() -> (FcSide, FcSide) { (fc_side(false), fc_side(true)) }
+
+/// Both stepped by `c`, told the same of it and answering the same: the list, what its page was told, and the way it was
+/// made where not every row is read whole.
+fn fs_step(p : (FcSide, FcSide), c : FcCmd, what : String) -> (base_codec::Json, String, String) {
+  p.0.step(c)
+  p.1.step(c)
+  let (ta, tb) = (p.0.drained(), p.1.drained())
+  gp_must(ta == tb, what + ", told: " + fc_differ(ta, tb))
+  let (a, path) = p.0.value([])
+  let b = p.1.value([]).0
+  gp_must(a == b, what + ": " + fc_differ(a, b))
+  (gp_parse(a), ta, path)
+}
+
+fn fs_trouble(v : base_codec::Json) -> String {
+  match base_codec::json_get(v, "trouble") { Some(t) => present::cj_string(t, "text").unwrap_or(""); None => "" }
+}
+
+fn fs_unknown(names : String, web~ : Bool = false) -> String {
+  if web { i18n::tr("zh", "core-views.station.unknownRuntimePage", [("runtimes", names)]) } else { i18n::tr("zh", "core-views.station.unknownRuntime", [("runtimes", names)]) }
+}
+
+test "filed rows: a runtime this app does not know is told of while a row shown has it, and in what its page is told" {
+  let p = fs_pair()
+  let nova = fs_unknown("nova")
+  let _ = fs_step(p, FcCmd::Window(60), "wide")
+  let _ = fs_step(p, FcCmd::Fold(1), "folded")
+  let (v, told, path) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 257, 0), "in a folder folded")
+  gp_must(path == "narrow" && fs_trouble(v) == "" && !told.contains("nova"), "folded: " + path + " " + fs_trouble(v))
+  let (v, told, _) = fs_step(p, FcCmd::Fold(0), "unfolded")
+  gp_must(fs_trouble(v) == nova && told.contains(nova), "unfolded: " + fs_trouble(v) + " told " + told)
+  gp_must(!base_codec::json_stringify(v).contains("agentText\":\"Nova"), "its agent is not shown")
+  // (of two rows, once; two runtimes, each)
+  let (v, _, _) = fs_step(p, FcCmd::Row(1, 18, 1, 0, 257, 0), "of two rows")
+  gp_must(fs_trouble(v) == nova, "of two rows: " + fs_trouble(v))
+  let (v, told, _) = fs_step(p, FcCmd::Row(1, 19, 1, 0, 257, 0), "two runtimes")
+  let both = fs_trouble(v)
+  gp_must(both.contains("nova") && both.contains("vega") && both.split("nova").length() == 2 && told.contains("vega"), "two runtimes: " + both)
+  let (v, told, _) = fs_step(p, FcCmd::Fold(1), "folded again")
+  gp_must(fs_trouble(v) == "" && told.contains("trouble"), "folded again: " + fs_trouble(v) + " told " + told)
+  let _ = fs_step(p, FcCmd::Fold(0), "open again")
+  let _ = fs_step(p, FcCmd::Row(1, 18, 1, 0, 1, 390), "known")
+  let _ = fs_step(p, FcCmd::Row(1, 19, 1, 0, 1, 390), "known")
+  let (v, _, _) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 1, 0), "none has it")
+  gp_must(fs_trouble(v) == "", "none has it: " + fs_trouble(v))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: a runtime not known is told of as the pages grow to its row, and for the chat open past them" {
+  let p = fs_pair()
+  let _ = fs_step(p, FcCmd::Window(2), "two rows")
+  let (v, _, _) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 257, 390), "past the rows shown")
+  gp_must(fs_trouble(v) == "", "past the rows shown: " + fs_trouble(v))
+  let (v, told, _) = fs_step(p, FcCmd::Window(60), "more rows")
+  gp_must(fs_trouble(v) == fs_unknown("nova") && told.contains("nova"), "more rows: " + fs_trouble(v))
+  // (a page asking for fewer keeps the rows it was told: the list of so many alone says it no more)
+  let (v, _, _) = fs_step(p, FcCmd::Window(2), "fewer")
+  gp_must(fs_trouble(v) == "", "fewer: " + fs_trouble(v))
+  // (the chat open is put in past the window, and shown in a folder folded)
+  let (v, _, _) = fs_step(p, FcCmd::Open(0, 18), "open")
+  gp_must(fs_trouble(v) == fs_unknown("nova"), "open: " + fs_trouble(v))
+  let (v, _, _) = fs_step(p, FcCmd::Fold(1), "open, its folder folded")
+  gp_must(fs_trouble(v) == fs_unknown("nova"), "open, its folder folded: " + fs_trouble(v))
+  let (v, _, _) = fs_step(p, FcCmd::Open(0, 1), "another open")
+  gp_must(fs_trouble(v) == "", "another open: " + fs_trouble(v))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: the web's page is asked to load again for a runtime not known, an app to be updated" {
+  let p = fs_pair()
+  let _ = fs_step(p, FcCmd::Window(60), "wide")
+  let (v, _, _) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 257, 0), "an app")
+  gp_must(fs_trouble(v) == fs_unknown("nova"), "an app: " + fs_trouble(v))
+  for s in [p.0, p.1] { s.ask("client.device", "\"app\":\"web\"") }
+  let (v, told, _) = fs_step(p, FcCmd::Advance(50), "the web")
+  gp_must(fs_trouble(v) == fs_unknown("nova", web=true) && told.contains(fs_unknown("nova", web=true)), "the web: " + fs_trouble(v))
+  let (v, _, _) = fs_step(p, FcCmd::Fold(1), "the web, folded")
+  gp_must(fs_trouble(v) == "", "the web, folded: " + fs_trouble(v))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: a chat put in order by hand that goes to another station keeps its place, told by its move alone" {
+  let p = fs_pair()
+  // (the chat is at both stations: the one it goes to told of it before the move is heard. Beside a pinned one the
+  // list shows two rows of its folder, by hand the chat itself and one of the oldest, so where it goes to is listed by
+  // its columns alone)
+  let there = fc_id(0, 18)
+  let row = present::cj_with(fc_row(0, 18, 1, 0, 1, 390), "clientKey", base_codec::json_str("ck-there"))
+  let _ = fs_step(p, FcCmd::Window(3), "three rows")
+  for s in [p.0, p.1] { s.told(1, "chat-shared", base_codec::json_stringify(row)) }
+  let _ = fs_step(p, FcCmd::Row(0, 18, 1, 0, 1, 390), "at both")
+  let _ = fs_step(p, FcCmd::Hand(1, [(0, 18, false), (2, 12, false)]), "by hand")
+  let shown = fn(v : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    for g in present::cj_arr(v, "groups") {
+      if present::cj_string(g, "key") != Some("folder:f1") { continue }
+      for d in present::cj_arr(g, "items") { out.push(present::cj_string(d, "station").unwrap_or("") + "/" + present::cj_string(d, "id").unwrap_or("")) }
+    }
+    out
+  }
+  let count = fn(v : base_codec::Json) -> Int {
+    for g in present::cj_arr(v, "groups") { if present::cj_string(g, "key") == Some("folder:f1") { return present::cj_num(g, "chatCount").unwrap_or(-1.0).to_int() } }
+    -1
+  }
+  let second = pa_station(2) + "/" + fc_id(2, 12)
+  let (before, _, path) = fs_step(p, FcCmd::Advance(400), "kept")
+  gp_must(path == "narrow" && shown(before) == [pa_station(0) + "/" + there, second], "before: " + path + " " + shown(before).join(" "))
+  let (again, _, _) = fs_step(p, FcCmd::Advance(50), "from memory")
+  gp_must(base_codec::json_stringify(again) == base_codec::json_stringify(before), "the list is kept")
+  for s in [p.0, p.1] { gp_must(s.core.keep_chat_move(pa_station(0), there, Some(store::MovedTo::{ station: pa_station(1), thread: Some(19), there: None, at: Some(1L), came: false })), "moved"); s.core.refresh_chat_moves(pa_station(0), destinations=[pa_station(1)]) }
+  let (after, told, path) = fs_step(p, FcCmd::Advance(400), "moved")
+  gp_must(path == "narrow" && shown(after) == [pa_station(1) + "/" + there, second], "after: " + path + " " + shown(after).join(" "))
+  gp_must(count(after) == count(before) - 1, "counted once: " + count(before).to_string() + " then " + count(after).to_string())
+  gp_must(told.contains(pa_station(1)), "its page is told: " + told)
+  for s in [p.0, p.1] { gp_must(s.core.keep_chat_move(pa_station(0), there, None), "back"); s.core.refresh_chat_moves(pa_station(0)) }
+  // (its row went with the move: the station it is back at tells it again)
+  let (back, _, _) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 1, 390), "back")
+  gp_must(shown(back) == shown(before) && count(back) == count(before), "back: " + shown(back).join(" "))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: a list made again whole says its runtimes and its stations at work once" {
+  let p = fs_pair()
+  let _ = fs_step(p, FcCmd::Window(3), "three rows")
+  for c in [FcCmd::Row(0, 2, 1, 1, 257, 0), FcCmd::Row(0, 0, 1, 1, 257, 0), FcCmd::Row(0, 6, 1, 1, 257, 0), FcCmd::Row(1, 0, 1, 1, 257, 390), FcCmd::Row(1, 6, 1, 1, 257, 390)] { let _ = fs_step(p, c, "at work") }
+  // (what no writer of this core does: the first records name another folder than their columns, and nothing says the
+  // rows are to be looked through. They were counted among those shown of the folder they are not in, so stubs would
+  // take their place: the guard makes the list again whole)
+  for s in [p.0, p.1] {
+    for id in ["s0c0", "s0c6", "s0c2"] { s.run("UPDATE chat SET json = json_set(json, '$.pinFolder', 'f3'), made = -made WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(0)), base_codec::json_str(id)]) }
+    let _ = s.core.db.flush_soon()
+    s.core.rows_memo = views::RowsMemo::new()
+    s.core.chats_windows.forget_made()
+  }
+  let (a, path) = p.0.value([])
+  let b = p.1.value([]).0
+  gp_must(a == b, path + ": " + fc_differ(a, b))
+  gp_must(path == "stub", "the list was not made again: " + path)
+  gp_must(fs_trouble(gp_parse(a)) == fs_unknown("nova"), "its runtimes: " + fs_trouble(gp_parse(a)))
+  // (the stations at work it says beside itself)
+  let core = p.0.core
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  core.chats_windows.filed_whole = false
+  let host = core.own_topic_host()
+  let briefs : Array[views::StationBrief] = []
+  for b in core.confirmed_station_briefs(OPS_WS, is_online=host.is_online, lang=Some(host.lang)) { briefs.push(views::StationBrief::{ ..b, running: 1 }) }
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  let filter = chats_filter_of(topic, false)
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let lists = ChatsAsk::{ ws: OPS_WS, briefs, host, marks: core.viewer_marks, mine_only: false, watching_only: false, hidden_mode: 0, unread_only: false, moves: [], move_parts: base_codec::json_obj([]), work: Some(work) }
+  let working : Array[String] = []
+  let made = core.chats_project_arc(lists, topic, filter, None, false, working, core.chats_paging_of(OPS_WS, filter, topic, false), window=Some(3))
+  gp_must(made is sql::SqlResult::Ok(_) && CHATS_PATHS[work.path] == "stub", "made again: " + CHATS_PATHS[work.path])
+  let once : Map[String, Bool] = Map::new()
+  for st in working { once.set(st, true) }
+  gp_must(working.length() > 0 && working.length() == once.length(), "stations at work: " + working.join(", "))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+/// The list as `value` has it, the way it was made and how many times.
+fn fs_made(s : FcSide) -> (String, String, Int) {
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  match s.core.answer_chats_topic(0L, topic, s.core.own_topic_host(), window=Some(s.window), work=Some(work)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path], work.makes)
+    _ => panic("no list")
+  }
+}
+
+test "filed rows: a list made again whole is made whole at once after, till the account is let go of" {
+  let p = fs_pair()
+  let _ = fs_step(p, FcCmd::Window(3), "three rows")
+  let drift = fn(folder : String) {
+    for s in [p.0, p.1] {
+      for id in ["s0c0", "s0c6"] { s.run("UPDATE chat SET json = json_set(json, '$.pinFolder', ?3), made = -made WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(0)), base_codec::json_str(id), base_codec::json_str(folder)]) }
+      let _ = s.core.db.flush_soon()
+      s.core.rows_memo = views::RowsMemo::new()
+      s.core.chats_windows.forget_made()
+    }
+  }
+  // (their columns say `f1`, and nothing that the rows are to be looked through)
+  drift("f3")
+  let (_, path, makes) = fs_made(p.0)
+  gp_must(path == "stub" && makes == 2, "first: " + path + ", made " + makes.to_string() + " times")
+  // (a chat that has no part in it: one made anew each time)
+  for n in 1..<4 {
+    for s in [p.0, p.1] { s.step(FcCmd::Row(2, 1, 0, 0, 1, 2 * n)) }
+    let (a, path, makes) = fs_made(p.0)
+    gp_must(path == "stub" && makes == 1, "after: " + path + ", made " + makes.to_string() + " times")
+    let (b, _, _) = fs_made(p.1)
+    gp_must(a == b, "after: " + fc_differ(a, b))
+  }
+  // (what the lists were made of let go of is not the account)
+  drift("f1")
+  gp_must(fs_made(p.0).1 == "stub", "whole while the account is open")
+  p.0.core.chats_windows.clear()
+  let (_, path, makes) = fs_made(p.0)
+  gp_must(path == "narrow" && makes == 1, "another account: " + path + ", made " + makes.to_string() + " times")
+  p.0.core.chats_windows.filed_whole = true
+  p.0.core.clear_account_scoped_runtime_state()
+  gp_must(!p.0.core.chats_windows.filed_whole, "let go of with the account")
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: fifty rows shown of a hundred, the first hidden, are read once and alone" {
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<101 {
+    let row = gp_chat("chat" + i.to_string(), i, "same", FC_NOW)
+    rows.push(
+      if i == 100 { present::cj_with(row, "hidden", base_codec::json_bool(true)) }
+      else if i == 99 { present::cj_with(row, "agents", gp_parse("[{\"key\":\"agent-7\",\"runtime\":\"nova\",\"agentText\":\"Nova\"}]")) }
+      else { row },
+    )
+  }
+  let read = fn(whole : Bool) -> (String, String, Int, Int) {
+    let (core, shell) = personal_kept(effect::Runtime::new(), rows)
+    core.chats_windows.filed_whole = whole
+    let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+    let work = ChatListWork::new(fn() -> Int64 { 0L })
+    let out = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(50), work=Some(work)) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path], work.makes, core.rows_memo.json_reads)
+      _ => panic("no list")
+    }
+    shell.dispose()
+    out
+  }
+  let (a, path, makes, reads) = read(false)
+  let (b, _, _, all) = read(true)
+  gp_must(a == b, fc_differ(a, b))
+  gp_must(path == "narrow" && makes == 1, path + ", made " + makes.to_string() + " times")
+  gp_must(reads <= 60 && all >= 99, "records read: " + reads.to_string() + " of " + all.to_string())
+  gp_must(fs_trouble(gp_parse(a)) == fs_unknown("nova"), "its runtime: " + fs_trouble(gp_parse(a)))
+}

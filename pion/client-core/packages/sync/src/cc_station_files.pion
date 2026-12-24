@@ -493,8 +493,8 @@ fn ClientCore::station_file_stream(
             let error = match mesh::mesh_error_of(e) {
               Some(m) => protocol::CoreError::{ code: m.code, message: m.message }
               None =>
-              match station_mesh_refusal_json(e) {
-                Some(refusal) => protocol::CoreError::{ code: j_str(refusal, "code"), message: link_failure_words(e, self.lang, origin=self.cloud_origin) }
+              match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+                Some(ce) => ce
                 None =>
                 if effect_error_text(e) == IDLE_TIMEOUT {
                   protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }

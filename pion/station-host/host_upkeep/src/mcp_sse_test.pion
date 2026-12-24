@@ -123,7 +123,7 @@ test "ManagedMcp failed bumps gen so duplicate same-generation Exited counts onl
     peer_synced: Mutex::new(Map::new()),
     refresh: None, versions: peer_versions(),
     peer_last_attempt: Mutex::new(Map::new()),
-    last_broadcast: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None),
     persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }
@@ -173,7 +173,7 @@ test "ManagedMcp shared_list and shared_call bind workspace isolation to authent
     peer_synced: Mutex::new(Map::new()),
     refresh: None, versions: peer_versions(),
     peer_last_attempt: Mutex::new(Map::new()),
-    last_broadcast: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None),
     persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }

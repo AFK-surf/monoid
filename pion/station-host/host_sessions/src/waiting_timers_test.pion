@@ -39,7 +39,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     events: ev_box,
     active: Map::new(),
     box: req_box,
-    data: d,
+    data: d, data_slot: data_slot_of(d),
     port: 0,
     nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
@@ -342,4 +342,253 @@ test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with G
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// One chat on `cc1` whose allowance just ran out, `cc2` beside it, with the owner and the config both are read by.
+fn wt_spent_chat(dir : String, cap : String, now : Int64) -> (station_store::Store, TurnOwner) {
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let cfg = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"first\",\"runtime\":\"claude\",\"home\":\"homes/cc1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cc2\",\"name\":\"second\",\"runtime\":\"claude\",\"home\":\"homes/cc2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}" + cap + "}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  fo_seed_session(store.db, "s-wait", "claude", "cc1", 0, "NULL", "opus")
+  b5_insert_turn(store.db, "t-wait", "s-wait", "failed", "rate_limit: 5h", None, None, ended_at=now)
+  mad_seed_quota(store.db, "cc1", 100, now + 7_200_000L, now - 1000L)
+  (store, wt_test_owner(dir))
+}
+
+test "a chat out of its allowance queues at once for another account with room but no free slot" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-slot")
+  let now : Int64 = 1_800_000_000_000L
+  let (store, owner) = wt_spent_chat(dir, ",\"maxConcurrentSessions\":1", now)
+  let db = store.db
+  mad_seed_quota(db, "cc2", 10, now + 7_200_000L, now - 1000L)
+  owner.active.set("s-busy", r2_make_run("cc2", "t-busy", ["cc2"]))
+  arm_waiting_after_turn(db, owner, "s-wait", "t-wait", 5000L, now_wall_ms=now)
+  match owner.failover.cap_queue.get("s-wait") {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(last, _)) => debug_assert(text_column(last, "id") == "t-wait", "goes on from the turn that failed")
+      _ => panic("its wake must be queued with it")
+    }
+    None => panic("must stand in line for the slot as the turn ends")
+  }
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == 5000L + 7_200_000L, "its own refill stays the fallback")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "an allowance read with room again wakes a waiting chat, no sooner than its backoff" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-read")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 5000L
+  let (store, owner) = wt_spent_chat(dir, "", now)
+  let db = store.db
+  mad_seed_quota(db, "cc2", 100, now + 9_000_000L, now - 1000L)
+  let mut flushed = 0
+  let read = fn(id : String, at : Int64) -> Int {
+    quota_read_wake_waiting(None, db, owner, id, now + at, mono + at, flush=fn() { flushed += 1 })
+  }
+  debug_assert(read("cc1", 0L) == 0 && flushed == 0, "nobody waits: nothing is kept early nor read")
+  arm_waiting_after_turn(db, owner, "s-wait", "t-wait", mono, now_wall_ms=now)
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == mono + 7_200_000L, "waits for the refill it was told of")
+
+  debug_assert(read("cc1", 10_000L) == 0 && flushed == 1, "a reading still full wakes nobody")
+  mad_seed_quota(db, "cc1", 5, now + 7_200_000L, now)
+  debug_assert(read("cc1", 15_000L) == 0, "a reading from before the limit wakes nobody, however much room it had")
+  mad_seed_quota(db, "cc1", 5, now + 7_200_000L, now + 20_000L)
+  debug_assert(read("cc1", 20_000L) == 1, "its account has room again")
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == mono + 60_000L, "held to the backoff after its failure")
+  debug_assert(owner.failover.refill_failures.get("s-wait") == Some(1), "its failures still count")
+  debug_assert(read("cc1", 30_000L) == 0, "read again: nothing moves")
+
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  let srow = ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'")
+  let last = ma_row(db, "SELECT * FROM turns WHERE id='t-wait'")
+  let judged = resolve_due_refill(db, cfg, owner, "s-wait", srow, last, now + 60_000L, mono + 60_000L)
+  debug_assert(judged == Some(("resume", station_drivers::GO_ON_AFTER_SPENT)), "due, it goes on instead of waiting for the time expected before")
+
+  // Another account it may move to, long after: at once. One it is pinned away from: not at all.
+  mad_seed_quota(db, "cc1", 100, now + 7_200_000L, now + 90_000L)
+  owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: mono + 7_200_000L, seconds: 7200L })
+  mad_seed_quota(db, "cc2", 5, now + 9_000_000L, now + 100_000L)
+  debug_assert(db.run("UPDATE sessions SET profile_pinned=1 WHERE key='s-wait'", []).is_ok(), "pin")
+  debug_assert(read("cc2", 100_000L) == 0, "a pinned chat waits for its own account")
+  debug_assert(db.run("UPDATE sessions SET profile_pinned=0 WHERE key='s-wait'", []).is_ok(), "unpin")
+  debug_assert(read("cc2", 100_000L) == 1 && owner.waiting["s-wait"].due_mono_ms == mono + 100_000L, "goes on with the other account now")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "an allowance read with a check of the login wakes a waiting chat too" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-check")
+  let now = clock_now_ms(w)
+  let (store, owner) = wt_spent_chat(dir, "", now - 600_000L)
+  let db = store.db
+  let (door, _) = br_make_door(dir)
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  arm_waiting_after_turn(db, owner, "s-wait", "t-wait", owner.mono_ms(), now_wall_ms=now - 600_000L)
+  let far = owner.waiting["s-wait"].due_mono_ms
+  let check = "{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"opus\"],\"checkedAt\":" + now.to_string() + "}"
+  let (t1, _) = door.tokens.begin_check("cc1")
+  let _ = door.done(w, db, owner, Checked(1L, "cc1", check, false, t1, "", ""), overview)
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == far, "a check that read no allowance moves nothing")
+  let quota = "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":5,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}"
+  let (t2, _) = door.tokens.begin_check("cc1")
+  let _ = door.done(w, db, owner, Checked(2L, "cc1", check, false, t2, "", quota), overview)
+  debug_assert(owner.waiting["s-wait"].due_mono_ms <= owner.mono_ms(), "its backoff over, it goes on now")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a waiting chat that names no model is judged by the windows of its account's own" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-model")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let now : Int64 = 1_800_000_000_000L
+  let cfg_text = "{\"profiles\":[{\"id\":\"ag\",\"name\":\"one\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"model\":\"claude-sonnet\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  fo_seed_session(db, "s-wait", "agy", "ag", 0, "NULL", "")
+  b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: 5h", None, None, ended_at=now)
+  let seed = fn(gemini : Int, third : Int, at : Int64) -> Unit {
+    let window = fn(group : String, used : Int) -> String {
+      "{\"label\":\"5h\",\"minutes\":300,\"scope\":\"" + group + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 7_200_000L).to_string() + "}"
+    }
+    fo_set_status(db, "ag", "{\"state\":\"ok\",\"checkedAt\":" + at.to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + at.to_string() + ",\"windows\":[" + window("gemini", gemini) + "," + window("3p", third) + "]}")
+  }
+  let read = fn(at : Int64) -> Int { quota_read_wake_waiting(None, db, owner, "ag", now + at, 5000L + at, flush=fn() { () }) }
+  seed(5, 100, now - 1000L)
+  arm_waiting_after_turn(db, owner, "s-wait", "t-wait", 5000L, now_wall_ms=now)
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == 5000L + 7_200_000L, "waits for the window its model runs under")
+  seed(5, 100, now + 90_000L)
+  debug_assert(read(90_000L) == 0, "room under the other models' window is none for it")
+  seed(100, 5, now + 100_000L)
+  debug_assert(read(100_000L) == 1, "room under its own is, the other's full")
+  let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  let srow = ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'")
+  let last = ma_row(db, "SELECT * FROM turns WHERE id='t-wait'")
+  debug_assert(resolve_due_refill(db, cfg, owner, "s-wait", srow, last, now + 100_000L, 105_000L).is_some(), "and it goes on as it is due")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "an answer that leaves the reading before it asks nothing of a waiting chat" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-stale")
+  let now = clock_now_ms(w)
+  let (store, owner) = wt_spent_chat(dir, "", now - 600_000L)
+  let db = store.db
+  let (door, _) = br_make_door(dir)
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  arm_waiting_after_turn(db, owner, "s-wait", "t-wait", owner.mono_ms(), now_wall_ms=now - 600_000L)
+  let far = owner.waiting["s-wait"].due_mono_ms
+  mad_seed_quota(db, "cc1", 5, now + 7_200_000L, now - 1000L)
+  let (lost, _) = door.tokens.begin_quota("cc1")
+  let _ = door.done(w, db, owner, QuotaChecked(1L, "cc1", "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"timeout\",\"unanswered\":true}", lost, 1L), overview)
+  debug_assert(quota_checked_at(door.status_of_with_pending(db, "cc1").1) == now - 1000L, "the reading before a failed one stands")
+  debug_assert(owner.waiting["s-wait"].due_mono_ms == far, "a reading that failed moves nothing")
+  let quota = "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":5,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}"
+  let (read, _) = door.tokens.begin_quota("cc1")
+  let _ = door.done(w, db, owner, QuotaChecked(2L, "cc1", quota, read, 1L), overview)
+  debug_assert(owner.waiting["s-wait"].due_mono_ms <= owner.mono_ms(), "a new one with room does")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "an account's group mark is weighed by the windows of the model a chat that names none would run on it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-mark")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let now : Int64 = 1_800_000_000_000L
+  let agy = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"model\":\"claude-sonnet\",\"access\":{\"kind\":\"subscription\"}}" }
+  let cfg = match base_codec::json_parse("{\"profiles\":[" + agy("ag1") + "," + agy("ag2") + "]}") { Ok(j) => j; Err(_) => panic("config") }
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let seed = fn(id : String, gemini : Int, third : Int, at : Int64) -> Unit {
+    let window = fn(group : String, used : Int) -> String {
+      "{\"label\":\"5h\",\"minutes\":300,\"scope\":\"" + group + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 7_200_000L).to_string() + "}"
+    }
+    fo_set_status(db, id, "{\"state\":\"ok\",\"account\":\"" + id + "@example.com\",\"checkedAt\":" + at.to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + at.to_string() + ",\"windows\":[" + window("gemini", gemini) + "," + window("3p", third) + "]}")
+  }
+  let refills = fn(at : Int64) -> Int64 {
+    session_refills_at_with_config(db, cfg, Map::new(), "ag1", "agy", None, now + at, now, fn(_a : String, _b : String) -> Bool { false }, owner=Some(owner))
+  }
+  seed("ag1", 5, 100, now - 1000L)
+  seed("ag2", 5, 100, now - 1000L)
+  owner.failover.mark_spent_for_limit(db, "ag2@example.com", false, true, "Individual quota reached", now, group="3p")
+  seed("ag2", 5, 100, now + 1000L)
+  debug_assert(refills(2000L) > now + 2000L, "room for the other models leaves it spent")
+  debug_assert(fo_spent_row(db, "ag2@example.com", "3p").is_some(), "and its mark is kept")
+  seed("ag2", 100, 5, now + 3000L)
+  debug_assert(refills(4000L) == now + 4000L, "room for its own ends it, the other's full")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a chat that names no model stands in no line for another runtime's account" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-across")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let now : Int64 = 1_800_000_000_000L
+  let cfg = "{\"profiles\":[{\"id\":\"cc1\",\"name\":\"first\",\"runtime\":\"claude\",\"home\":\"homes/cc1\",\"models\":[\"opus\"],\"model\":\"opus\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cx1\",\"name\":\"other\",\"runtime\":\"codex\",\"home\":\"homes/cx1\",\"models\":[\"opus\"],\"model\":\"opus\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  mad_seed_quota(db, "cc1", 100, now + 7_200_000L, now - 1000L)
+  mad_seed_quota(db, "cx1", 10, now + 7_200_000L, now - 1000L)
+  owner.active.set("s-busy", r2_make_run("cx1", "t-busy", ["cx1"]))
+  for item in [("s-none", ""), ("s-named", "opus")] {
+    let (key, model) = item
+    fo_seed_session(db, key, "claude", "cc1", 0, "NULL", model)
+    b5_insert_turn(db, "t-" + key, key, "failed", "rate_limit: 5h", None, None, ended_at=now)
+    arm_waiting_after_turn(db, owner, key, "t-" + key, 5000L, now_wall_ms=now)
+  }
+  debug_assert(!owner.failover.cap_queue.is_queued("s-none"), "it could never take that slot")
+  debug_assert(owner.waiting["s-none"].due_mono_ms == 5000L + 7_200_000L, "it waits for its own refill")
+  debug_assert(owner.failover.cap_queue.is_queued("s-named"), "one that names a model it runs does stand in line")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a chat stands in no line for an account its move would pass over: another speed, or ACP alone" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("wt-passed")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let now : Int64 = 1_800_000_000_000L
+  let entry = fn(id : String, runtime : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/" + id + "\",\"models\":[\"gpt-x\"],\"access\":{\"kind\":\"subscription\"}" + more + "}"
+  }
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let queued = fn(key : String, other : String, speed : String, fast : String) -> Bool {
+    let owner = wt_test_owner(dir)
+    let cfg = "{\"profiles\":[" + entry("cx1", "codex", "") + "," + entry("other", other, ",\"maxConcurrentSessions\":1") + "]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+    let status = fn(id : String, used : Int) -> Unit {
+      fo_set_status(db, id, "{\"state\":\"ok\",\"checkedAt\":" + (now - 1000L).to_string() + ",\"codexUltrafastModels\":[" + (if id == "other" { fast } else { "\"gpt-x\"" }) + "]}", "{\"state\":\"ok\",\"checkedAt\":" + (now - 1000L).to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}")
+    }
+    status("cx1", 100)
+    status("other", 10)
+    owner.active.set("s-busy", r2_make_run("other", "t-busy", ["other"]))
+    fo_seed_session(db, key, "codex", "cx1", 0, "NULL", "gpt-x")
+    debug_assert(db.run("UPDATE sessions SET speed=?2 WHERE key=?1", [base_codec::json_str(key), base_codec::json_str(speed)]).is_ok(), "speed")
+    b5_insert_turn(db, "t-" + key, key, "failed", "rate_limit: 5h", None, None, ended_at=now)
+    arm_waiting_after_turn(db, owner, key, "t-" + key, 5000L, now_wall_ms=now)
+    debug_assert(owner.waiting[key].due_mono_ms == 5000L + 7_200_000L, "its own refill is what it waits for, or the fallback")
+    owner.failover.cap_queue.is_queued(key)
+  }
+  debug_assert(queued("s-plain", "codex", "", ""), "one it can move to: in line")
+  debug_assert(queued("s-fast", "codex", "ultrafast", "\"gpt-x\""), "at its speed too")
+  debug_assert(!queued("s-slow", "codex", "ultrafast", ""), "not where its model has no such speed")
+  debug_assert(queued("s-claude", "claude", "", ""), "another runtime that runs its model: in line")
+  debug_assert(!queued("s-other-fast", "claude", "ultrafast", "\"gpt-x\""), "but not for a speed that runtime has not")
+  debug_assert(!queued("s-acp", "acp", "", ""), "nor for one of ACP alone")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

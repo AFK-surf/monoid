@@ -349,6 +349,11 @@ test("/releases/latest/<app> goes to the app's latest build, as its updater's fe
     assert.equal(new URL(android.headers.get("location")!, "http://x").pathname, "/releases/android/stillfail-1200.apk");
     assert.equal((await h.fetch("/releases/latest/windows", { redirect: "manual" })).status, 404);
     assert.equal((await h.fetch("/releases/latest/win", { redirect: "manual" })).status, 404, "no Windows app released yet");
+    // monoid-link's command line is released from this repository too (release-link-cli.yml), and is no app of ours.
+    for (const name of ["link", "cli", "link-cli", "monoid-link", "monoid-link-cli", "monoid-link-darwin-arm64"]) {
+      await bucket.put(`${name}/latest.json`, JSON.stringify({ versionCode: 9999, file: `desktop/${name}` }));
+      assert.equal((await h.fetch(`/releases/latest/${name}`, { redirect: "manual" })).status, 404, name);
+    }
     await bucket.put("win/latest.json", JSON.stringify({ versionCode: 1200, file: "desktop/stillfail-0.1.1200-x64-win.exe" }));
     await bucket.put("win/beta/latest.json", JSON.stringify({ versionCode: 1201, file: "desktop/stillfail-beta-0.1.1201-x64-win.exe" }));
     const win = await h.fetch("/releases/latest/win", { redirect: "manual" });

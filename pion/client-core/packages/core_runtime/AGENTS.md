@@ -23,6 +23,14 @@
 - A `chat` made for the typed bus (`answer_chat_topic`'s `raw_md_bus`: the bus on and the subscription typed) carries each agent's kept Markdown JSON as a `Json::Str` in its tree's place, read by nothing on the way and crossing as `core_bus` `RawJson`. Whatever says such a value as JSON reads the trees back first (`bus_out.pion` `materialize_raw_md`), and nothing else reads its `md`.
 - `core_runtime` holds the app's subscriptions itself: a change `sync` tells only through `self.router` reaches none of them, so it is also handed to the runtime's drain (a `take_*` it reads) and said with `emit_topic_refresh`. Whatever changes which database is mounted says again every topic read of it (`emit_account_switch_refresh`).
 
+- Whether this device sends reports is asked only of `consent()` (`sync`'s `reports_consent.pion`), never of a prefs
+  copy or `client.reports`: while it is not known, what is recorded and counted is held in memory, for however long.
+  Every write of `device/prefs` goes through `DeviceWrites::queue_prefs`, which says while it is undecided
+  (`reportsUndecided`), so a restart never takes a record written early for the person's choice.
+  An account's prefs that cannot be read are never taken as not off: meanwhile a write of the prefs is refused before
+  anything is written (`commit_prefs_doc`), what the app said of itself waits for the next write, and a chat opened is
+  not noted as the last one. The person's own off is held to at once, whatever refused its write.
+
 ## Authorization and what is kept
 
 - `sensitive` topics (`pion/client-core/packages/protocol/src/topic_policy.pion`, the one source of them and of the

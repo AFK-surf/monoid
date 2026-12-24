@@ -327,6 +327,8 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(panel_foot_inset()))) } else { panel_corner_foot() }
                 style_node(row, fn() { panel_foot_at().then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
                 row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.pion@ui") |> ignore
+                // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
+                look_lent(row, Look::Wide)
                 f(row, close)
               }, loc="src/controls/panel_node.pion@ui")
               |> ignore

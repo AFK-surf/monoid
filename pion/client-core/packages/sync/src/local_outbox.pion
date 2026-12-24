@@ -183,6 +183,7 @@ pub struct LocalOutbox {
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
   pub mut station_sleeping : (String) -> Bool
+  mut on_summary_needed : (String, Int) -> Unit
   mut on_thread_outbox : (String, Int) -> Unit
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
@@ -306,6 +307,7 @@ pub fn LocalOutbox::new(
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
     station_sleeping: fn(_st : String) -> Bool { false },
+    on_summary_needed: fn(_st : String, _th : Int) -> Unit {},
     on_thread_outbox: fn(_st : String, _th : Int) -> Unit {},
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
     send_reports: None,

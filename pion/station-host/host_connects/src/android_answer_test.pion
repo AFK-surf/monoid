@@ -36,6 +36,7 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
     desktop_clipboard: false,
     permission_watch: Mutex::new(None),
     watches: None,
+    stops: Mutex::new(None),
     people: PeopleNames::new(),
   })
   box.stop()

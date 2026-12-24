@@ -46,7 +46,7 @@ fn cx_make_turn(
     skills_dir: None,
     ws: "",
     share: None,
-    data: home,
+    data: home, data_slot: data_slot_of(home),
     key: key,
     turn: turn_id,
     inbox: inbox,
@@ -304,6 +304,10 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   "    *'\"method\":\"thread/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-st\\\"}}}\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[]}}\"\n" +
   "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
@@ -643,7 +647,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let mut saw_renew_stopped = false
   for r in reqs {
     match r {
-      Request::Notice(k, t, msg) if k == "k-rec" && t == "r-3" && msg.contains("started afresh") => saw_fresh_notice = true
+      Request::CodedNotice(k, t, word) if k == "k-rec" && t == "r-3" && word == "station.notice.afreshRefused" => saw_fresh_notice = true
       Request::Ended(k, t, None, _) if k == "k-rec" && t == "r-3" => saw_fresh_ok = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-4" && why == "agent stopped" => saw_cancel_stopped = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server disconnected" => saw_eof_stopped = true
@@ -673,7 +677,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let res_ie = codex_actor_with_spawn(fn(run : (AgentIo) -> Result[Unit, String]) -> Result[Unit, String] { run(io_ie) }, acct_ie, state_ie, t_ie)
   let _ = cp_ie.close()
   match res_ie {
-    Err(e) => debug_assert(e == "Codex initialization failed", "init error returns Codex initialization failed: " + e)
+    Err(e) => debug_assert(e == "bad init", "init error returns Codex's words: " + e)
     Ok(_) => panic("expected Codex initialization failed")
   }
   rl_rm_tree(dir)

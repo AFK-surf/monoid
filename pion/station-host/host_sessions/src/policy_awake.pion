@@ -423,7 +423,7 @@ fn autoarchive_pass_core(
   more
 }
 
-extern "C" fn host_awake_spawn(use_systemd : Int) -> Int
+extern "C" fn host_awake_spawn(use_systemd : Int, product : Ptr) -> Int
 extern "C" fn host_awake_release(pid : Int) -> Unit
 
 struct AwakeHolder {
@@ -538,7 +538,9 @@ fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : statio
       } else {
         return 0
       }
-      let pid = host_awake_spawn(use_systemd)
+      let product = host_upkeep::config_lang(w, data).product.name
+      let pid = host_awake_spawn(use_systemd, product.as_cstr())
+      let _ = product.length()
       if pid > 0 {
         let msg = "holding the machine awake while agents work\n"
         io_eprintln(w, "holding the machine awake while agents work")

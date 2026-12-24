@@ -191,6 +191,22 @@ void pion_rt_test_set_faults(int64_t packed) {
 // The core thread's cumulative run-queue wait time in microseconds, as the test says, else unknown.
 static int64_t g_sched_wait_us = -1;
 
+static int64_t open_samples = -1;
+
+void pion_rt_test_open_samples(int64_t n) { open_samples = n; }
+int64_t pion_rt_test_open_count(void) { return open_samples; }
+
+int64_t pion_core_open_sample(int64_t *out) {
+    if (open_samples < 0) return 0;
+    int64_t n = ++open_samples;
+    out[0] = n * 600;
+    out[1] = n;
+    out[2] = n * 2;
+    out[3] = n == 3 ? -1 : n;
+    out[4] = n >= 4 ? 16384 : 0;
+    return 42;
+}
+
 int64_t pion_core_thread_sched_wait_us(void) {
     return g_sched_wait_us;
 }
@@ -208,6 +224,31 @@ int32_t pion_core_thread_nice(void) {
 
 void pion_rt_test_set_nice(int32_t nice) {
     g_nice = nice;
+}
+
+// The process's CPU time and how long the machine was suspended, as the test says, else unknown; and how often the
+// two were read.
+static int64_t g_process_cpu_us = -1;
+static int64_t g_asleep_us = -1;
+static int64_t g_process_reads = 0;
+
+int64_t pion_core_process_cpu_us(void) {
+    g_process_reads++;
+    return g_process_cpu_us;
+}
+
+int64_t pion_core_asleep_us(void) {
+    g_process_reads++;
+    return g_asleep_us;
+}
+
+void pion_rt_test_set_process(int64_t cpu_us, int64_t asleep_us) {
+    g_process_cpu_us = cpu_us;
+    g_asleep_us = asleep_us;
+}
+
+int64_t pion_rt_test_process_reads(void) {
+    return g_process_reads;
 }
 
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the

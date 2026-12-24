@@ -1,5 +1,5 @@
 // A virtual microphone in a tab of the station's browser, there only while the page records it: the page's own
-// `navigator.mediaDevices` lists one more audio input ("still.fail Microphone") and gives a page asking for audio a live
+// `navigator.mediaDevices` lists one more audio input (`micLabel`) and gives a page asking for audio a live
 // track of what the station feeds it (48 kHz mono PCM16, 20 ms at a time, the system audio's packets' beat:
 // native/helper SystemAudio.swift, native/screen audio_packets.rs), read from a ring in the page that plays silence on
 // an underrun and never an old sample again.
@@ -15,6 +15,7 @@
 // `stop` after it ran changes nothing of what it counts. A page asking for a given device that is not this one
 // (a `deviceId` other than "default" or "stillfail-mic"), or for video alone, gets the browser's own.
 import { randomUUID } from "node:crypto";
+import { productName } from "../ops/i18n.ts";
 import type { Cdp } from "./cdp.ts";
 
 export type MicDemand = { active: boolean; epoch: number; device?: string; error?: string };
@@ -29,7 +30,8 @@ export interface BrowserMicController {
 }
 
 export const MIC_DEVICE_ID = "stillfail-mic";
-export const MIC_LABEL = "still.fail Microphone";
+/// The name a web page lists it by: the product's own.
+export const micLabel = (): string => `${productName()} Microphone`;
 export const MIC_GROUP_ID = "stillfail-audio";
 /// The ring's frames in the page (341 ms at 48 kHz): what is fed past it drops the oldest.
 export const MIC_RING_FRAMES = 16384;
@@ -117,7 +119,7 @@ export function micHook(owner: string): string {
   const info = () => {
     const proto = window.MediaDeviceInfo && window.MediaDeviceInfo.prototype;
     const o = proto ? Object.create(proto) : {};
-    const v = { deviceId: ${JSON.stringify(MIC_DEVICE_ID)}, kind: "audioinput", label: ${JSON.stringify(MIC_LABEL)}, groupId: ${JSON.stringify(MIC_GROUP_ID)} };
+    const v = { deviceId: ${JSON.stringify(MIC_DEVICE_ID)}, kind: "audioinput", label: ${JSON.stringify(micLabel())}, groupId: ${JSON.stringify(MIC_GROUP_ID)} };
     for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: v[k], enumerable: true });
     Object.defineProperty(o, "toJSON", { value: () => ({ ...v }) });
     return Object.freeze(o);

@@ -757,6 +757,8 @@ export class Hub {
   /// Sessions whose turns were cut off by a non-update restart and still await manual resume or dismissal.
   private readonly interruptedByRestart = new Set<string>();
   private interruptedHook: (() => void) | null = null;
+  /// Told of a session whose process began or stopped running (its chat row is read again: `Events.runMoved`).
+  onRunMoved: ((key: string) => void) | null = null;
   /// Whether its drivers hold every agent's process of this station's that goes on (`ownsRunner`): from the end of
   /// `takeUp` to a handover or the end.
   private holdsRunners = false;
@@ -3236,6 +3238,23 @@ export class Hub {
     this.drainCapQueue();
   }
 
+  /// A profile's allowance was read, the same as before or not: a session waiting for a refill that could go on with it,
+  /// where a reading made after its limit has room for its model, asks again when it goes on.
+  quotaRead(profile: string) {
+    const quota = this.accounts.healthOf(profile).quota;
+    if (quota?.state !== "ok") return;
+    const readAt = Number(quota.checkedAt);
+    for (const actor of this.actors.values()) {
+      if (!actor.awaitsRefill()) continue;
+      const row = this.store.getSession(actor.key);
+      if (row === null || !this.accounts.isWithinWindows(profile, row.model)) continue;
+      if (!(readAt > (this.store.lastTurn(actor.key)?.endedAt ?? 0)) || !this.accounts.goesOnWith(row, profile)) continue;
+      void actor.quotaRead().catch((error) => {
+        log.warn("hub", "could not ask a waiting session again after an allowance was read", { session: actor.key, error: (error as Error).message });
+      });
+    }
+  }
+
   /// A profile's allowance was updated: clears overage-credit memory when its windows refill, or notifies sessions
   /// actively running a turn on it when its windows just crossed 100% into overage credits.
   quotaUpdated(profile: string) {
@@ -4466,7 +4485,13 @@ export class Hub {
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
     if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
+    let ran = false;
     const actor = program.actor(row.key, runtime, this.deps, () => {
+      const runs = this.actors.get(row.key)?.processState() === "running";
+      if (runs !== ran) {
+        ran = runs;
+        this.onRunMoved?.(row.key);
+      }
       this.syncActiveSlots(row.key);
       this.modelServerChange(row.key);
     });

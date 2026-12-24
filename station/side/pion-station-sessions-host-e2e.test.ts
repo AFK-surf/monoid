@@ -699,6 +699,8 @@ rl.on("line", async (line) => {
   log("stdin=" + line);
   try {
     const msg = JSON.parse(line);
+    // (asked before a steered message to move what it waits on to the background: no message)
+    if (msg?.type === "control_request") return;
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
@@ -1510,7 +1512,10 @@ rl.on("line", async (line) => {
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "codex-ok" });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "codex turn ok" });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "cx-thread-1", turn: { id: tid, status: "completed" } } }) + "\\n");
+    return;
   }
+  // (whatever else is asked, its MCP servers' state among it: Codex answers every request)
+  if (msg.id !== undefined && msg.method) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
 });
 `,
     { mode: 0o755 },

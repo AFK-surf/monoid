@@ -459,7 +459,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       if !r.opening && r.unread {
-        if r.pending.is_some() { r.mark_steer_written() }
+        if r.pending.is_some() { r.mark_steer_written(); r.queue.message_given() }
         return Ok(false)
       }
       r.clear_steer_written()
@@ -467,6 +467,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
       borrow_forget(owner, key)
       clear_failed_input(owner, key)
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+      background_told(owner, key, turn)
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
@@ -489,6 +490,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
         if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+        background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
@@ -498,6 +500,14 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
+  }
+}
+
+// What a message its running turn did not take was given to, for the log.
+fn steered_runtime(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match station_drivers::runtime_kind_from_str(text_column(r, "runtime")) { Some(k) => station_drivers::runtime_label(k); None => text_column(r, "runtime") }
+    _ => "The agent"
   }
 }
 

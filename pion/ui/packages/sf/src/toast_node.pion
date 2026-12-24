@@ -14,7 +14,7 @@ import "view"
 // bars leave of it (View::clear), as wide as that less 16 each side and `w` at most, the newest last, 8 apart. Each is
 // the primary ink's capsule, its words 13 in its ink, its action a capsule in its end, concentric with it; in from 8
 // below as it comes (presence_in_ms, eased out), its ground whole by half its way in, its words from there, and out as
-// it is no longer given (presence_out_ms), put away to the right by half the toasts' width as far as it has gone; its
+// it is no longer given (presence_out_ms), put away to the right by half the toasts' width, from where it is then; its
 // room and the 8 over it opening and closing with it, it on its foot, those over it moved up and down with it.
 
 ///|
@@ -414,7 +414,7 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
 ///|
 /// Toast `s` drawn in `b` (toaster_node's), saying what it says now, its way in and out told as `key`'s: its action
 /// (its toast's, "" none) a capsule in its end, pressed as the toaster's (ToastItem::action); going out, put away by
-/// half the toasts' width (`width`) as far as it has gone.
+/// half the toasts' width (`width`), from where it is as it goes.
 
 fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, width : () -> Double, seq : Int, note_size : (Int, Double, Double, Bool) -> Unit, drop_size : (Int) -> Unit, loc~ : String = "") -> Unit {
   let row = s.row()
@@ -425,12 +425,33 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   let toast_in_ms = if comma { 250.0 } else { motion::presence_in_ms }
   let toast_out_ms = if comma { 200.0 } else { motion::presence_out_ms }
   shown.go(row, 1.0, motion::tween(toast_in_ms, ease=.Out))
+  // (how far put away it is: a way of its own, as one that goes before it is all in is not aside yet; worked out from
+  // `shown`, it would jump there at once)
+  let away = motion::Way::new(0.0)
+  // (how far a finger had drawn it as it was let go: it goes on from there; let go short, or given again as it goes, it
+  // goes `back` from there to its place)
+  let drawn = signals::ref_new(0.0)
+  let back = motion::Way::new(0.0)
+  let drawn_at = fn(d : Double) {
+    if d == 0.0 && drawn.v > 0.0 {
+      let at = row.cause_at()
+      back.put(drawn.v + back.at(at).0, loc="src/controls/toast_node.pion@ui")
+      back.go(0.0, motion::tween(toast_in_ms, ease=.Out), at=at, loc="src/controls/toast_node.pion@ui")
+    }
+    drawn.v = d
+  }
+  row.reacts(fn() { s.dx() }, fn(d) {
+    if signals::untracked(fn() { s.live() }) { drawn_at(d) }
+  })
   let was_leaving = signals::ref_new(false)
   row.reacts(fn() { row.leaving() }, fn(l) {
     if l && !was_leaving.v {
       shown.go(row, 0.0, motion::tween(toast_out_ms, ease=.Leave))
+      away.go(1.0, motion::tween(toast_out_ms, ease=.Leave), at=row.cause_at(), loc="src/controls/toast_node.pion@ui")
     } else if !l && was_leaving.v {
       shown.go(row, 1.0, motion::tween(toast_in_ms, ease=.Out))
+      away.go(0.0, motion::tween(toast_in_ms, ease=.Out), at=row.cause_at(), loc="src/controls/toast_node.pion@ui")
+      drawn_at(0.0)
     }
     was_leaving.v = l
   })
@@ -467,18 +488,16 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
       k
     }
   }
-  // (across: the finger's way while it is there; going out, put away as far as it has gone)
+  // (across: the finger's way while it is there, and back as it is let go short; going out, on from there to half the
+  // toasts' width)
   let dx = fn() {
-    if s.live() {
-      s.dx()
-    } else {
-      (1.0 - t()) * width() * 0.5
-    }
+    let from = back.shown_on(row) + (if s.live() { s.dx() } else { drawn.v })
+    from + away.shown_on(row) * dmax(0.0, width() * 0.5 - from)
   }
   // (its room, and the 8 over it, opening as it comes in and closing as it goes, it on its foot: those over it moved up
-  // and down with it, not at once, sizes_steady.mbt)
+  // and down with it, not at once, sizes_steady.mbt; the 8 opened here, as `opens` opens only what is within it)
   row
-  .padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="src/controls/toast_node.pion@ui")
+  .padding(.By(fn() { (0.0, 8.0 * t(), 0.0, 0.0) }), loc="src/controls/toast_node.pion@ui")
   .opens(.By(fn() {
     let k = shown.shown(row)
     if k >= 1.0 {

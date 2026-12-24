@@ -51,7 +51,7 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Waiting
 - A post that says what you started can end the turn itself: chat_post kind waiting with for and seconds. need_human with a need that asks for nothing (无需操作) is refused.
-- waiting needs something that brings you back when the work ends or fails: a background command or agent, a job (skill stillfail-jobs), or a loop polling CI that exits on its first failure (skill stillfail-github-ci). seconds is only a fallback for work that cannot be watched. Waiting on nothing but a watch of yours (a schedule, a monitor): add watch: true.
+- waiting needs something that brings you back when the work ends or fails: a job of job_start (skill stillfail-jobs; for CI, one running the scripts of skill stillfail-github-ci), a station_task or a subagent. Never a background command: it ends with your process (the station restarted, another account). seconds is only a fallback for work that cannot be watched. Waiting on nothing but a watch of yours (a schedule, a monitor): add watch: true.
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.

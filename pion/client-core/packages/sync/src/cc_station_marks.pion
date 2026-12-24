@@ -203,9 +203,9 @@ fn ClientCore::rename_station_mark(self : ClientCore, id : Int64, params : base_
       reply(Err(offline))
       return
     }
-    let sent = self.station_send_k(st, "PUT", "/station-mark", body, "station-mark", fn(got : StationGot) -> Unit {
+    let sent = self.station_send_reply_k(st, "PUT", "/station-mark", body, "station-mark", fn(got : StationReply) -> Unit {
       match got {
-        StationGot::Answered(200, value) => {
+        StationReply::Answered(200, value) => {
           self.keep_station_marks(ws, [(sid, value)])
           reply(Ok(value))
           if cloud_done.is_none() {
@@ -214,13 +214,14 @@ fn ClientCore::rename_station_mark(self : ClientCore, id : Int64, params : base_
             self.station_mark_cloud_k(compat, sub, stands, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
           }
         }
-        StationGot::Answered(404, _) =>
+        StationReply::Answered(404, _) =>
         match cloud_done {
           Some(view) => reply(Ok(view))
           None => self.station_mark_cloud_k(op, sub, stands, reply)
         }
-        StationGot::Answered(status, value) => reply(Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
-        StationGot::NotAnswered(_) => reply(Err(offline))
+        StationReply::Answered(status, value) => reply(Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
+        StationReply::Refused(ce) => reply(Err(ce))
+        StationReply::NotAnswered(_) => reply(Err(offline))
       }
     }, on_drop=fn() -> Unit { reply(Err(stale)) }, may=fn() -> Bool { stands() && online() })
     if !sent {

@@ -15,6 +15,7 @@ pub enum MaintJob {
   ChatIndex(String)
   LogIndex(String)
   ChatDerive
+  ChatFolders
   ChatCounts
   TagCounts
   RunCounts
@@ -87,6 +88,14 @@ pub fn maint_stuck_backoff_ms(outs : Int) -> Int64 {
     i += 1
   }
   if ms > MAINT_STUCK_MAX_MS { MAINT_STUCK_MAX_MS } else { ms }
+}
+
+let MAINT_PLAIN_TASK : String = "log.index:chat_summary_plain"
+
+/// How long `chat_summary_plain`'s build waits after its try `tries` (4 h, 8 h, 16 h, then a day): each reads the
+/// chats again from the first, and no read waits for it.
+pub fn maint_plain_backoff_ms(tries : Int) -> Int64 {
+  if tries > 3 { 86400000L } else { 7200000L * (1L << tries) }
 }
 
 /// The room kept a step at a time (`#keepWithin`'s `room.keep`): how far, what is left to let go of, those gone, the
@@ -216,12 +225,15 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     return
   }
   for c in store::chat_indexes() {
-    if db.indexes_later.contains(c.0) {
-      self.maint_add(maint_task("index:" + c.0, MaintJob::ChatIndex(c.0)))
+    if db.indexes_later.contains(c.0) && (c.0 != "chat_summary_plain" || self.maint_plain_due()) {
+      self.maint_add(maint_task(store::maint_chat_index_task(c.0), MaintJob::ChatIndex(c.0)))
     }
   }
   if store::maint_chat_derive_needed(db) {
     self.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  }
+  if store::maint_chat_folders_pending(db) {
+    self.maint_add(maint_task(store::CHAT_FOLDERS_TASK, MaintJob::ChatFolders))
   }
   if !db.verified_tables.contains("chat_counts") {
     self.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
@@ -485,6 +497,35 @@ fn ClientCore::maint_kept_of(self : ClientCore, t : MaintTask, spec : store::Mai
   }
 }
 
+/// What the database keeps of `chat_summary_plain`'s tries: their number and the minute the next may begin, both 0 where
+/// it says neither or what no try wrote: a record of another shape is taken as none and written over, unlike what else is
+/// kept, for it holds only when to try again.
+fn ClientCore::maint_plain_tries(self : ClientCore) -> sql::SqlResult[(Int, Int)] {
+  match store::get_meta(self.db, store::maint_kept_key(MAINT_PLAIN_TASK)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => {
+      let k = store::maint_kept_of(v)
+      sql::SqlResult::Ok(if k.0 < 1 || k.1 < 1 { (0, 0) } else { k })
+    }
+  }
+}
+
+/// Whether this open tries that build, once: one that waits is not pending, which would hold back the WAL's checkpoints
+/// and the tasks after it. A time past the longest wait (the clock set back since) is brought back to it.
+fn ClientCore::maint_plain_due(self : ClientCore) -> Bool {
+  guard self.maint_plain_tries() is sql::SqlResult::Ok((n, at)) else { return false }
+  let now = (self.rt.now() / 60000L).to_int()
+  if at > now + 1440 { let _ = store::put_meta(self.db, store::maint_kept_key(MAINT_PLAIN_TASK), store::maint_kept_json(n, now + 1440)) }
+  at <= now
+}
+
+/// The try counted before it begins, so that one the app is stopped in counts too. False: not written down, not begun.
+fn ClientCore::maint_plain_counted(self : ClientCore, now : Int64) -> Bool {
+  guard self.maint_plain_tries() is sql::SqlResult::Ok((was, _)) else { return false }
+  let n = if was > 3 { 4 } else { was + 1 }
+  store::put_meta(self.db, store::maint_kept_key(MAINT_PLAIN_TASK), store::maint_kept_json(n, ((now + maint_plain_backoff_ms(n)) / 60000L).to_int())) is sql::SqlResult::Ok(_)
+}
+
 /// Whether a whole task waits out the quiet it was interrupted in (`#cooling`).
 fn ClientCore::maint_cooling(self : ClientCore, name : String, quiet : Option[store::MaintQuiet]) -> Bool {
   match (self.maint.cooled.get(name), quiet) {
@@ -519,7 +560,7 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
 /// A task ended this open: what the register keeps of it let go of where it is done, and told.
 fn ClientCore::maint_ended(self : ClientCore, t : MaintTask, spec : store::MaintSpec, forced : Bool, outcome : String, kind : String = "") -> Unit {
   // (one refused or failed keeps its interruptions and opens: the third open still forces it, `#ended`)
-  if outcome == "done" && !spec.never {
+  if outcome == "done" && (!spec.never || t.name == MAINT_PLAIN_TASK) {
     let _ = store::delete_meta(self.db, store::maint_kept_key(t.name))
   }
   if t.name == "usage.rollup" && (outcome == "failed" || outcome == "refused") {
@@ -728,6 +769,10 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     sql::SqlResult::Err(_) => return Some(1000L)
     sql::SqlResult::Ok(_) => ()
   }
+  if t.name == MAINT_PLAIN_TASK && !self.maint_plain_counted(now) {
+    self.maint_drop(t)
+    return Some(0L)
+  }
   let spec = store::maint_spec_of(t.name).unwrap_or(store::MaintSpec::{ name: t.name, whole: false, never: true, recurring: false, after: [], n: 1, least: 1 })
   let size = match self.maint.sizes.get(t.name) {
     Some(s) => s
@@ -783,6 +828,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
         None => ()
       }
       self.maint_told(t, force, "preempted")
+      if t.name == MAINT_PLAIN_TASK { self.maint_drop(t) }
     } else if size.ran_out() {
       // (stuck at its least: the others go first)
       let left : Array[MaintTask] = []
@@ -839,6 +885,12 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
         store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
         _ => ()
       }
+      s
+    }
+    MaintJob::ChatFolders => {
+      let (s, changed) = store::maint_chat_folders(db, b, n)
+      // (a chat's folder moved: every list is read again, as after `chat.derive`)
+      if changed { self.jobs_kept.chat_remade = true }
       s
     }
     MaintJob::WorkspaceCounts => store::maint_workspace_counts(db, b, n)

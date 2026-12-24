@@ -216,6 +216,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.rig.reason.full把「{name}」改为完整 station把「{name}」改為完整 stationMake “{name}” a full station「{name}」をフル station に変更'{name}' station을 전체 station으로 변경
   #|core-misc.rig.reason.grant允许这个对话使用 station「{name}」允許這個對話使用 station「{name}」Let this chat use the station “{name}”このチャットに station「{name}」の使用を許可이 대화에서 station '{name}' 사용 허용
   #|core-misc.rig.reason.join将只执行任务的 station「{name}」加入新的 workspace將只執行任務的 station「{name}」加入新的 workspaceAdd tasks-only station “{name}” to another workspaceタスク専用 station「{name}」を別のワークスペースに追加다른 워크스페이스에 작업 전용 station '{name}' 추가
+  #|core-misc.rig.reason.network更改 station「{name}」的网络设置變更 station「{name}」的網路設定Change network settings for the station “{name}”station「{name}」のネットワーク設定を変更station '{name}'의 네트워크 설정 변경
   #|core-misc.rig.reason.revoke收回 station「{name}」的授权收回 station「{name}」的授權Take back the grant of the station “{name}”station「{name}」の許可を取り消しstation '{name}'의 권한 회수
   #|core-misc.rig.reason.settings更改 station「{name}」的设置變更 station「{name}」的設定Change the settings of the station “{name}”station「{name}」の設定を変更station '{name}'의 설정 변경
   #|core-misc.rig.reason.software更新 station「{name}」的软件设置更新 station「{name}」的軟體設定Manage software updates for the station “{name}”station「{name}」のソフトウェア更新を管理station '{name}'의 소프트웨어 업데이트 관리
@@ -564,7 +565,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.install.managers_only需由 workspace 的 owner 或管理员安装需由 workspace 的 owner 或管理員安裝A workspace owner or admin needs to install itワークスペースのオーナーまたは管理者によるインストールが必要です워크스페이스 소유자 또는 관리자가 설치해야 합니다
   #|core-views.install.missing此 station 尚未安装 {name}此 station 尚未安裝 {name}{name} isn't installed on this stationこの station には {name} がインストールされていません이 station에 {name}이(가) 설치되어 있지 않습니다
   #|core-views.install.retry重试重試Retry再試行다시 시도
-  #|core-views.joinable.needsLock所属 workspace「{workspace}」已开启安全模式，请先在当前 workspace 开启安全模式后再添加所屬 workspace「{workspace}」已開啟安全模式，請先在目前 workspace 開啟安全模式後再新增Workspace “{workspace}” has security mode on — turn on security mode here first to add it.ワークスペース「{workspace}」ではセキュリティモードが有効です。追加するには、まず現在のワークスペースでセキュリティモードを有効にしてください。소속 워크스페이스 “{workspace}”에서 보안 모드가 켜져 있습니다. 먼저 현재 워크스페이스에서 보안 모드를 켠 후 추가하세요.
+  #|core-views.joinable.needsLock「{workspace}」已开安全模式「{workspace}」已開安全模式Security mode on in “{workspace}”「{workspace}」でセキュリティモード有効“{workspace}” 보안 모드 켜짐
   #|core-views.joinable.offline离线離線offlineオフライン오프라인
   #|core-views.joinable.online在线上線onlineオンライン온라인
   #|core-views.letters.out{name}：{text}{name}：{text}{name}: {text}{name}: {text}{name}: {text}
@@ -964,6 +965,9 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.screen.remote远程屏幕遠端螢幕Remote screenリモート画面원격 화면
   #|core-views.screen.someChat一个对话一個對話a chatあるチャット대화
   #|core-views.screen.unnamedDevice设备 {id}裝置 {id}Device {id}デバイス {id}기기 {id}
+  #|core-views.screen.waiting.name安卓手机Android 手機Android phoneAndroid スマホAndroid 휴대폰
+  #|core-views.screen.waiting.offline手机没有响应，重新插一下数据线手機沒有回應，重新插一下傳輸線Not responding. Reconnect the cable応答なし。ケーブルを挿し直してください응답이 없습니다. 케이블을 다시 꽂으세요
+  #|core-views.screen.waiting.unauthorized还没允许调试，解锁手机点「允许」還沒允許偵錯，解鎖手機點「允許」Unlock the phone and allow debuggingロックを解除し、デバッグを許可잠금을 풀고 디버깅을 허용하세요
   #|core-views.screen.watch只看只看View only閲覧のみ보기 전용
   #|core-views.screenService.applying正在应用系统服务更改正在套用系統服務變更Updating the Windows screen serviceWindows 画面サービスを更新中Windows 화면 서비스 변경 사항 적용 중
   #|core-views.screenService.asking正在请求 Windows 确认（UAC），需要有人在这台电脑前点「是」。2 分钟内没人确认就自动取消，station 不受影响正在請求 Windows 確認（UAC），需要有人在這台電腦前點選「是」。2 分鐘內無人確認就會自動取消，station 不受影響Asking Windows to confirm (UAC): someone at this computer has to click Yes. If nobody confirms within 2 minutes it is cancelled and the station carries on as beforeWindows の確認（UAC）を求めています。この PC の前で誰かが「はい」をクリックする必要があります。2 分以内に確認されない場合は自動的にキャンセルされ、station はそのまま動作を続けますWindows 확인(UAC) 요청 중입니다. 이 컴퓨터 앞에서 직접 ‘예’를 눌러야 합니다. 2분 내에 확인하지 않으면 자동 취소되며 station은 기존대로 유지됩니다

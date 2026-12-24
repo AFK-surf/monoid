@@ -49,7 +49,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", data_slot: data_slot_of(""), key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
@@ -198,7 +198,7 @@ test "what the system says of a process of this user's: its environment and its 
 }
 
 test "a turn that ended with no state after its tools were lost goes on once with the TOOLS_LOST words, else is nudged" {
-  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }
   let (kind, words) = nudge_words(n, false)
   debug_assert(kind == "resume" && words == station_drivers::TOOLS_LOST && n.count == 0 && !n.lost, "tools lost, once, not counted")
   let (again, said) = nudge_words(n, false)
@@ -206,7 +206,7 @@ test "a turn that ended with no state after its tools were lost goes on once wit
 }
 
 test "a turn whose tools were lost after its reply was posted is nudged for its state, never told TOOLS_LOST" {
-  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }
   let (kind, words) = nudge_words(n, true)
   debug_assert(kind == "nudge" && words == station_drivers::NUDGE && n.count == 1 && !n.lost, "its reply not asked again")
 }
@@ -352,7 +352,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(),
     warm: Map::new(), left: Map::new(), warm_count: 0, warm_grace: 0L, accounts: Map::new(),
-    events: ev_box, active: Map::new(), box: req_box, data: dir, port: 0,
+    events: ev_box, active: Map::new(), box: req_box, data: dir, data_slot: data_slot_of(dir), port: 0,
     nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(),
     interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
     borrow: Borrowing::new(None), comma_bridge: host_connects::CommaBridge::new(),

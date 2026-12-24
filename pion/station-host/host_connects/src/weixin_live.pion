@@ -294,14 +294,14 @@ pub fn run_weixin_worker(
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let base_url = match weixin_resolve_base_url(cfg.weixin_base_url) {
     Ok(u) => u
     Err(e) => {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       return
     }
   }
@@ -323,7 +323,7 @@ pub fn run_weixin_worker(
       None => {
         attempts = attempts + 1
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(weixin_state_path(data) + " cannot be read; repair or move it aside to resume"))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         sleep_cancellable(w, stop, next_backoff(attempts))
       }
     }
@@ -384,7 +384,7 @@ pub fn run_weixin_worker(
             if !marked_connected && is_current() {
               marked_connected = true
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.weixin_bot_id))
-              let _ = on_change.send(true)
+              let _ = on_change.try_send(true)
             }
           }
           Err(err) => {
@@ -394,13 +394,13 @@ pub fn run_weixin_worker(
               PauseExpired(pause_ms) => {
                 marked_connected = false
                 let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
-                let _ = on_change.send(true)
+                let _ = on_change.try_send(true)
                 sleep_cancellable(w, stop, pause_ms)
               }
               Backoff(report, delay_ms) => {
                 if report {
                   let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
-                  let _ = on_change.send(true)
+                  let _ = on_change.try_send(true)
                 }
                 sleep_cancellable(w, stop, delay_ms)
               }
@@ -414,7 +414,7 @@ pub fn run_weixin_worker(
         let err = station_connects::format_weixin_api_error("getupdates", status, 0L)
         marked_connected = false
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         sleep_cancellable(w, stop, next_backoff(attempts))
       }
       Err(_) => {
@@ -426,7 +426,7 @@ pub fn run_weixin_worker(
   }
   if weixin_binding_still_current(w, data, cfg, expected_fp) {
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
   }
 }
 

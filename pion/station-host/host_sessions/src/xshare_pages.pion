@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "station_common"
 import "station_store"
 import "http"
@@ -481,34 +482,56 @@ fn XShares::answered_from(self : XShares, session : String, grant : String) -> U
 
 // ── what other threads ask (each waits for its answer at most a few seconds: the actor never waits on them) ──
 
-fn xs_wait[T](ch : Channel[T], ms : Int64) -> Option[T] { match ch.recv_timeout(ms) { Ok(Some(v)) => Some(v); _ => None } }
+fn xs_wait[T](ch : Channel[T], ms : Int64, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Option[T] { match host_runtime::wait_until(ch, stop, ms) { Got(v) => Some(v); _ => None } }
 
 // A request to `station` as it goes, and the workspace to ask it in (None: as the caller would).
-pub fn XshareHandle::address(self : XshareHandle, station : String, request : base_codec::Json) -> (base_codec::Json, Option[String]) {
+pub fn XshareHandle::address(self : XshareHandle, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (base_codec::Json, Option[String]) {
   let done : Channel[(String, String)] = Channel::new(1)
   if !self.input.send(XAddress(station, base_codec::json_stringify(request), done)) { return (request, None) }
-  match xs_wait(done, 5000L) {
+  match xs_wait(done, 5000L, stop~) {
     Some((raw, ws)) if ws != "" => (match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => request }, Some(ws))
     _ => (request, None)
   }
 }
 
-// index.ts `send`: a request to `station` sent the way it goes (`ask`); a session's message to another workspace's chat
-// lets that station answer it for that workspace from then (its grant pending while it goes, kept once taken).
-pub fn XshareHandle::send_to(self : XshareHandle, plane : host_mesh::PlaneInbox, as_ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+fn XshareHandle::addressed(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, Option[String]) {
   let given = match request { Obj(slots) => { let f : Array[(String, base_codec::Json)] = []; for kv in slots { let (k, _) = kv; if k != "workspace" { f.push(kv) } }; f.push(("workspace", base_codec::json_str(as_ws))); base_codec::json_obj(f) }; _ => request }
-  let (addressed, ws) = self.address(station, given)
+  self.address(station, given, stop~)
+}
+
+// A request of workspace `as_ws` to `station` that is no session's message, as it goes, and the workspace to ask it in.
+pub fn XshareHandle::address_from(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, String) {
+  let (addressed, ws) = self.addressed(as_ws, station, request, stop~)
+  (addressed, ws.unwrap_or(as_ws))
+}
+
+// A session's message on its way to another workspace's chat, which lets that station answer it from then (index.ts
+// `send`): its grant is pending while it goes and kept once taken (`sent`). `grant` "": none goes with it.
+struct XshareSending { session : String; grant : String }
+
+// `address_from` of what may be such a message, its grant pending from here.
+fn XshareHandle::sending(self : XshareHandle, as_ws : String, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken) -> (base_codec::Json, String, XshareSending) {
+  let (addressed, ws) = self.addressed(as_ws, station, request, stop~)
   let session = field(addressed, "session")
   let to_ws = field(addressed, "toWorkspace")
-  if field(addressed, "method") != "session.message" || session == "" || to_ws == "" || (ws.is_none() && to_ws == as_ws) {
-    return plane.ask(Some(ws.unwrap_or(as_ws)), station, addressed, None)
-  }
-  let grant = to_ws + "/" + station
-  let _ = self.input.send(XSending(session, grant))
-  let answer = plane.ask(Some(ws.unwrap_or(as_ws)), station, addressed, None)
+  let none = field(addressed, "method") != "session.message" || session == "" || to_ws == "" || (ws.is_none() && to_ws == as_ws)
+  let sending = XshareSending::{ session, grant: if none { "" } else { to_ws + "/" + station } }
+  if !none { let _ = self.input.send(XSending(session, sending.grant)) }
+  (addressed, ws.unwrap_or(as_ws), sending)
+}
+
+fn XshareHandle::sent(self : XshareHandle, sending : XshareSending, took : Bool, stop~ : host_runtime::CancelToken) -> Unit {
+  if sending.grant == "" { return }
   // (the grant on disk before the send is said to have gone: index.ts `send` awaits `keepGrant`)
   let kept : Channel[Bool] = Channel::new(1)
-  if self.input.send(XSent(session, grant, answer.is_ok(), kept)) { let _ = xs_wait(kept, 5000L) }
+  if self.input.send(XSent(sending.session, sending.grant, took, kept)) { let _ = xs_wait(kept, 5000L, stop~) }
+}
+
+// A request to `station` sent the way it goes (`ask`), waited for here.
+pub fn XshareHandle::send_to(self : XshareHandle, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, as_ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+  let (addressed, ws, sending) = self.sending(as_ws, station, request, stop~)
+  let answer = plane.ask_cancel(stop, Some(ws), station, addressed, None)
+  self.sent(sending, answer.is_ok(), stop~)
   answer
 }
 

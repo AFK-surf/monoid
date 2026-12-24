@@ -9,6 +9,7 @@ import type { CloudGarden, CloudState } from "../src/cloud/state.ts";
 import { chatFileObject } from "../src/garden/chat-files.ts";
 import {
   MAX_RECORD_BYTES,
+  SEGMENT_TARGET_BYTES,
   TRUNCATED_SUFFIX,
   boundRecordSize,
   createAdoptState,
@@ -493,6 +494,14 @@ test("1. full backfill (active + archived, PK order), live sync, and permissions
       assert.equal(statSync(join(fx.data, "garden", "chat-sync.db")).mode & 0o777, 0o600);
     }
     assert.equal(sync.getTarget(targetKeyOf("ws-alpha", mock.origin, "acme", "bot"))?.backfill_done, 1);
+
+    // Chats sent before their pages were known are read again, and each names its own.
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]), (ws) => `https://app.example.com/o/${ws}/st-1/`);
+    await sync.flushNow();
+    assert.deepEqual(
+      ["1.0", "2.0"].map((ts) => allRecords(mock.chats.get(`ws-alpha/chat/CHAT/${ts}`)).at(-1)?.url),
+      ["https://app.example.com/o/ws-alpha/st-1/chat%3Aparent", "https://app.example.com/o/ws-alpha/st-1/chat%3Achild"],
+    );
   } finally {
     await sync.stop();
     await mock.close();
@@ -810,11 +819,13 @@ test("8. 201 entries + done turn preserves chronological barrier ordering", asyn
   }
 });
 
-test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; oversized record truncated", async () => {
+test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; oversized record truncated", async (t) => {
   const fx = makeFixture();
   const mock = await startMockGarden();
   const fake = makeClock();
-  const sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+  // Garden's own limits, 64 times smaller: a record of 12 MB took seconds, in which the server ended the idle connection.
+  const maxRecordBytes = MAX_RECORD_BYTES / 64;
+  const sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule, maxRecordBytes, segmentTargetBytes: SEGMENT_TARGET_BYTES / 64 });
   try {
     const plan = fx.store
       .prepare(
@@ -831,12 +842,17 @@ test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; ove
     await sync.flushNow();
     assert.equal(mock.chats.size, 0);
 
-    fx.store.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'person', 'lin@example.com', ?, 500)").run("x".repeat(MAX_RECORD_BYTES + 200_000));
+    fx.store.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'person', 'lin@example.com', ?, 500)").run("x".repeat(maxRecordBytes + 3_000));
     sync.markThreadDirty(1);
+    const stringify = t.mock.method(JSON, "stringify");
     await sync.flushNow();
+    const cuts = stringify.mock.calls.filter(({ arguments: [v] }) => String((v as { text?: unknown } | null)?.text).endsWith(TRUNCATED_SUFFIX));
+    stringify.mock.restore();
+    // (once to know what is beside the text, once to write it; not again for the segment after the chat's own line)
+    assert.equal(cuts.length, 2, "the record is cut once");
     const msg = allRecords(mock.chats.get("ws-alpha/chat/CHAT/empty-1")).find((r) => r.type === "message" && r.id === "1")!;
     assert.ok(typeof msg.text === "string" && msg.text.endsWith(TRUNCATED_SUFFIX));
-    assert.ok(Buffer.byteLength(JSON.stringify(msg), "utf8") <= MAX_RECORD_BYTES);
+    assert.ok(Buffer.byteLength(JSON.stringify(msg), "utf8") <= maxRecordBytes);
 
     // Pure helpers sanity.
     const framed = frameSegments([boundRecordSize(JSON.stringify({ type: "message", id: "1", text: "😀".repeat(100) }), 200)], 200, 200);
@@ -1519,6 +1535,16 @@ test("garden chat watches: encoding, semantic hash, silent lifecycle, watch-only
     '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","watches":[{"id":"job-1","participant_id":"chat:c-1","name":"CI","kind":"process","started_at":"1970-01-01T00:00:01.000Z"}]}',
   );
   assert.equal(nonEmptyWireAndHash.hash, sha256Hex(nonEmptyWireAndHash.line));
+
+  // A chat's page: named beside its key, part of the hash, and adopted as it was sent.
+  const pageBase = "https://app.example.com/o/ws-a/st-1/";
+  const page = monoidMetaWireAndHash({ title: "Ops", home: "chat:c-1" }, "", [], undefined, pageBase);
+  assert.equal(page.line, '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","url":"https://app.example.com/o/ws-a/st-1/chat%3Ac-1","watches":[]}');
+  assert.notEqual(page.hash, emptyWireAndHash.hash, "a chat sent without its page is sent again");
+  const accPage = createAdoptState();
+  foldAdoptNdjson(accPage, `${page.line}\n`, 1);
+  assert.equal(accPage.meta_hash, page.hash);
+  assert.ok(!("url" in JSON.parse(monoidMeta({ title: "Ops" }, "", undefined, pageBase))), "a chat with no session has no page");
 
   // 3. Adopt fold semantics: old watch-free meta, explicit "watches":[], non-empty watches, and omitted watches after non-empty
   const accOld = createAdoptState();

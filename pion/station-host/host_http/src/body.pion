@@ -88,7 +88,19 @@ pub struct Pending {
   gone : Option[AtomicInt]
   cancel : Option[host_runtime::CancelToken]
   observe : Option[(TraceObserver, String, String, Int64, Int64)]
+  // The answers given it, where two may be (`Pending::once`): the first alone goes and is observed.
+  once : Option[AtomicInt]
+  // What the request is, once its handler knows (`says`).
+  named : Option[Mutex[String]]
+  // Where the work's answer goes once its caller was answered before it (`moved`).
+  behind : Option[Behind]
 }
+
+struct Behind { said : Mutex[Option[String]]; bell : host_runtime::WakeBell }
+
+// Counted on `once` as a caller is answered before its work ended: the work's own answer then finds just this. Counted on
+// `gone` too: a client that leaves from then on ends nothing.
+let MOVED_ON : Int = 1000000
 
 // A reply with the headers it was given (`Pending::headed`).
 pub struct Headed { pub status : Int; pub headers : ImmArray[(String, String)]; pub body : String }
@@ -114,11 +126,11 @@ fn Pending::kept(self : Pending, a : Answered) -> Option[Bool] {
 
 pub struct Answered { client : Int; serial : Int64; reply : Reply; headers : ImmArray[(String, String)] }
 
-pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None} }
+pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None} }
 
-pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None} }
+pub fn Pending::waiting_with_gone(ch : Channel[Reply], gone : AtomicInt) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None,gone:Some(gone),cancel:None,observe:None,once:None,named:None,behind:None} }
 
-pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None} }
+pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None,gone:None,cancel:None,observe:None,once:None,named:None,behind:None} }
 
 fn reply_is_mcp_error(status : Int, body : String) -> Bool {
   if status >= 400 { return true }
@@ -138,6 +150,58 @@ pub fn Pending::with_observer(self : Pending, obs : TraceObserver, tool : String
   Pending::{..self, observe: Some((obs, tool, runtime, start_wall_ns, start_mono_ns))}
 }
 
+pub fn Pending::once(self : Pending) -> Pending { Pending::{..self, once: Some(AtomicInt::new(0))} }
+
+/// This request, whose caller may be answered before its work ended (`move_on`): what the work then says is kept, and
+/// `bell` rung.
+pub fn Pending::followed(self : Pending, bell : host_runtime::WakeBell) -> Pending {
+  Pending::{..self.once(), behind: Some(Behind::{ said: Mutex::new(None), bell })}
+}
+
+/// Answers the caller with `r` while the work goes on: false where it was answered already, went away, or is not
+/// `followed`.
+pub fn Pending::move_on(self : Pending, r : Reply) -> Bool {
+  let n = match (self.once, self.behind) { (Some(n), Some(_)) => n; _ => return false }
+  if let Some(g) = self.gone {
+    if g.fetch_add(MOVED_ON) != 0 {
+      let _ = g.fetch_add(0 - MOVED_ON)
+      return false
+    }
+  }
+  if n.fetch_add(MOVED_ON) != 0 { return false }
+  // (a door closing takes no answer any more: the work goes on all the same)
+  let _ = self.deliver(r, [])
+  true
+}
+
+/// Ends the work of a request nobody waits for any more, where it looks at its `cancel_token`.
+pub fn Pending::let_go(self : Pending) -> Unit {
+  match self.cancel { Some(tok) => host_runtime::cancel(tok); None => () }
+}
+
+// The client of a held request went, or is sent away: its work ends with it, unless it was moved on.
+fn client_left(gone : Option[AtomicInt], cancel : Option[host_runtime::CancelToken]) -> Unit {
+  let moved = match gone { Some(g) => g.fetch_add(1) >= MOVED_ON; None => false }
+  if moved { return }
+  match cancel { Some(tok) => host_runtime::cancel(tok); None => () }
+}
+
+/// What the work said once its caller had been moved on.
+pub fn Pending::said_behind(self : Pending) -> Option[String] {
+  let b = match self.behind { Some(b) => b; None => return None }
+  let said = b.said.lock()
+  b.said.unlock()
+  said
+}
+
+pub fn Pending::answered(self : Pending) -> Bool { match self.once { Some(n) => n.load() > 0; None => false } }
+
+/// What this request is, for the log of a stop that waited for it (`DrainLeft`): a word of a fixed list, never
+/// anything the client sent.
+pub fn Pending::says(self : Pending, what : String) -> Unit {
+  match self.named { Some(n) => { let _ = n.lock(); n.set(what); n.unlock() }; None => () }
+}
+
 pub fn Pending::cancel_token(self : Pending) -> Option[host_runtime::CancelToken] {
   self.cancel
 }
@@ -148,12 +212,21 @@ pub fn Pending::is_gone(self : Pending) -> Bool {
     _ => ()
   }
   match self.gone {
-    Some(g) => g.load() != 0
+    Some(g) => { let n = g.load(); n > 0 && n < MOVED_ON }
     None => false
   }
 }
 
-pub fn Pending::send(self : Pending, r : Reply) -> Bool {
+pub fn Pending::send(self : Pending, r : Reply) -> Bool { self.end(r, []) }
+
+pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, String)], body : String) -> Bool {
+  self.end(Reply::{ status: status, body: body }, headers)
+}
+
+// The work's own answer: to its caller, or kept where the caller was moved on.
+fn Pending::end(self : Pending, r : Reply, headers : Array[(String, String)]) -> Bool {
+  let before = match self.once { Some(n) => n.fetch_add(1); None => 0 }
+  if before != 0 && before != MOVED_ON { return false }
   if let Some((obs, tool, runtime, start_wall_ns, start_mono_ns)) = self.observe {
     let _ = obs.push(TraceSample::{
       tool,
@@ -164,29 +237,22 @@ pub fn Pending::send(self : Pending, r : Reply) -> Bool {
       is_error: reply_is_mcp_error(r.status, r.body),
     })
   }
-  match self.kept(Answered::{client:self.client,serial:self.serial,reply:r,headers:[]}) { Some(taken) => return taken; None => () }
-  match self.headed { Some(ch) => return ch.send(Headed::{status:r.status,headers:[],body:r.body}); None => () }
-  match (self.answers, self.wait) {
-    (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:[]})
-    (None, Some(ch)) => ch.send(r)
-    _ => false
+  if before == 0 { return self.deliver(r, headers) }
+  match self.behind {
+    Some(b) => {
+      let _ = b.said.lock()
+      b.said.set(Some(r.body))
+      b.said.unlock()
+      b.bell.ring()
+      true
+    }
+    None => false
   }
 }
 
-pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, String)], body : String) -> Bool {
-  if let Some((obs, tool, runtime, start_wall_ns, start_mono_ns)) = self.observe {
-    let _ = obs.push(TraceSample::{
-      tool,
-      runtime,
-      start_wall_ns,
-      start_mono_ns,
-      finished_mono_ns: clock_monotonic_us() * 1000L,
-      is_error: reply_is_mcp_error(status, body),
-    })
-  }
-  let r = Reply::{ status: status, body: body }
+fn Pending::deliver(self : Pending, r : Reply, headers : Array[(String, String)]) -> Bool {
   match self.kept(Answered::{client:self.client,serial:self.serial,reply:r,headers:headers.to_imm()}) { Some(taken) => return taken; None => () }
-  match self.headed { Some(ch) => return ch.send(Headed::{status:status,headers:headers.to_imm(),body:body}); None => () }
+  match self.headed { Some(ch) => return ch.send(Headed::{status:r.status,headers:headers.to_imm(),body:r.body}); None => () }
   match (self.answers, self.wait) {
     (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:headers.to_imm()})
     (None, Some(ch)) => ch.send(r)
@@ -260,7 +326,9 @@ fn held_later(c : Client, answers : host_runtime::Mailbox[Answered], serial : In
   c.held = serial
   c.gone = Some(gone)
   c.cancel = Some(cancel)
-  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None})
+  let named : Mutex[String] = Mutex::new("")
+  c.named = Some(named)
+  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot)),gone:Some(gone),cancel:Some(cancel),observe:None,once:None,named:Some(named),behind:None})
   // (a reply counted before the return is in the channel, or about to be: a send into a channel of one left empty)
   if count.fetch_add(INLINE_SHUT) == 0 { return }
   match slot.recv() {

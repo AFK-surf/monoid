@@ -133,6 +133,13 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
+// The tool a call names, for a log: one of the station's own (the one `station_tool` runs, where it is), else "other".
+fn mcp_call_kind(place : String, name : String, args : base_codec::Json) -> String {
+  let name = if name == "station_tool" && field(args, "name").trim() != "" { field(args, "name").trim() } else { name }
+  let own = !place.starts_with("x:") && place != "plugins" && (name == "station_tool" || find_tool_decl(name).is_some())
+  if own { name } else { "other" }
+}
+
 fn mcp_reply_is_error(body : String) -> Bool {
   match base_codec::json_parse(body) {
     Ok(doc) => {
@@ -395,6 +402,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       Ok(raw_call) => {
         let mut call_name = raw_call.name
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
+        done.says(mcp_call_kind(mcp_scope, call_name, call_args))
+        hold_call(owner, session, mcp_scope, call_name, call_args, id, done, owner.mono_ms())
         if mcp_scope.starts_with("x:") {
           let srv = mcp_scope.slice(2, mcp_scope.length())
           if external || srv == "" { return Some(failure(id, -32602, "unknown tool: " + call_name)) }
@@ -804,7 +813,17 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "station_list" => {
         let rid=base_codec::json_stringify(id)
+        let rig_ws=workspace.unwrap_or(field(remoting.cloud_state(),"workspace"))
         remoting.list_stations(workspace,field(coerced,"station").trim(),fn(r : Result[base_codec::Json,String]) -> Unit {
+          // (a task-only station says what this chat may do there: asked off this thread)
+          match (r,devices,plane) {
+            (Ok(v),Some(svc),Some(p)) if has_rig_row(v) => {
+              let job=RigAccessJob::{stop:stop,svc:svc.clone(),plane:p,ws:rig_ws,session:session,listed:base_codec::json_stringify(v),rid:rid,done:done}
+              if connect_pool.submit(Job::RigAccess(job)) { return }
+              say_rig_access(v,base_codec::json_null())
+            }
+            _ => ()
+          }
           let body=match r { Ok(v) => text_result(base_codec::json_stringify(v),false); Err(e) => text_result(e,true) }
           let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
           let _=done.send(reply(200,rpc.to_json()))

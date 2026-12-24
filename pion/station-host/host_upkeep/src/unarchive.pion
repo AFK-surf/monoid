@@ -380,6 +380,9 @@ pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, 
 // put at its path; only then are the archive and the trees beside it removed. An interrupted restore is done again from
 // the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
 pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, rooms : Array[String]) -> Result[Unit,String] {
+  // (what a pack told to stop left of its check: `verify_archive_tree`)
+  let verify = room + "/workspace.verify"
+  if stat(verify).kind != 0 { let _ = remove_tree_under_root_cancellable(w,t,real(data).unwrap_or(data),verify,600000) }
   restore_workspace_body(
     t,
     data,

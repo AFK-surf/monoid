@@ -12,6 +12,7 @@ import { test, type TestContext } from "node:test";
 const root = join(import.meta.dirname, "..");
 const IDENTITY = "Developer ID Application: Example, Inc. (ABCDE12345)";
 const HELPER = "station/still.fail Helper.app";
+const MICROPHONE = join(root, "station/native/helper/entitlements.plist");
 const MACOS = 1, IOS_SIMULATOR = 7;
 const LC_BUILD_VERSION = 0x32, LC_VERSION_MIN_MACOSX = 0x24, LC_VERSION_MIN_IPHONEOS = 0x25;
 const skip = process.platform === "win32";
@@ -42,13 +43,15 @@ function fat(slice: Buffer): Buffer {
   return Buffer.concat([table, slice]);
 }
 
-type Signature = { identifier: string; flags?: string; timestamp?: string | null; authority?: string };
-function signed(program: Buffer, { identifier, flags = "0x10000(runtime)", timestamp = "Dec 22, 2026 at 12:00:00", authority = IDENTITY }: Signature): Buffer {
+type Signature = { identifier: string; flags?: string; timestamp?: string | null; authority?: string; team?: string; microphone?: boolean };
+function signed(program: Buffer, { identifier, flags = "0x10000(runtime)", timestamp = "Dec 22, 2026 at 12:00:00", authority = IDENTITY, team = "ABCDE12345", microphone = identifier === "fail.still.helper" }: Signature): Buffer {
   return Buffer.concat([program, Buffer.from([
     `Identifier=${identifier}`,
     `CodeDirectory v=20500 size=300 flags=${flags} hashes=4+3 location=embedded`,
     `Authority=${authority}`,
     ...(timestamp === null ? [] : [`Timestamp=${timestamp}`]),
+    `TeamIdentifier=${team}`,
+    ...(microphone ? [`Entitlements=${readFileSync(MICROPHONE, "utf8").replaceAll("\n", "")}`] : []),
     "",
   ].map((line) => line && `SIG ${line}`).join("\n"))]);
 }
@@ -60,25 +63,34 @@ file=$target
 [ ! -d "$target" ] || file="$target/Contents/MacOS/stillfail-helper"
 echo "$*" >> "$CODESIGN_LOG"
 case $1 in
-  -dvvv)
+  -d)
+    LC_ALL=C grep -a '^SIG Entitlements=' "$file" | sed 's/^SIG Entitlements=//' ;;
+  -dvv|-dvvv)
     LC_ALL=C grep -a '^SIG ' "$file" | sed 's/^SIG //' >&2 && LC_ALL=C grep -aq '^SIG ' "$file" ;;
   --verify)
     [ "\${REFUSED:-}" != "\${target##*/}" ] || { echo "$target: invalid signature" >&2; exit 1; } ;;
   --force)
-    identifier= flags='0x0(none)' timestamp=none
+    identifier= flags='0x0(none)' timestamp=none entitlements=
     while [ $# -gt 1 ]; do
       case $1 in
         --identifier) identifier=$2; shift ;;
         --options) [ "$2" != runtime ] || flags='0x10000(runtime)'; shift ;;
         --sign) authority=$2; shift ;;
         --timestamp) timestamp='Dec 22, 2026 at 13:00:00' ;;
+        --entitlements) entitlements=$(tr -d '\\n' < "$2"); shift ;;
       esac
       shift
     done
+    # (one that signs with something else than it was told)
+    [ -z "\${WRONG_IDENTIFIER:-}" ] || identifier=$WRONG_IDENTIFIER
+    [ -z "\${WRONG_TEAM:-}" ] || authority="Developer ID Application: Example, Inc. ($WRONG_TEAM)"
+    [ -z "\${NO_ENTITLEMENTS:-}" ] || entitlements=
+    team=\${authority##*(}
     rest=$(mktemp "$CODESIGN_LOG.XXXXXX")
     LC_ALL=C grep -av '^SIG ' "$file" > "$rest" || true
     printf 'SIG %s\\n' "Identifier=$identifier" "CodeDirectory v=20500 size=300 flags=$flags hashes=4+3 location=embedded" \\
-      "Authority=$authority" "Timestamp=$timestamp" >> "$rest"
+      "Authority=$authority" "Timestamp=$timestamp" "TeamIdentifier=\${team%)}" >> "$rest"
+    [ -z "$entitlements" ] || printf 'SIG Entitlements=%s\\n' "$entitlements" >> "$rest"
     cat "$rest" > "$file"
     rm -f "$rest" ;;
   *) exit 64 ;;
@@ -198,7 +210,11 @@ test("a station from before is signed again, its bundle last, under the identifi
     ["station/stillfail-station-pion", "fail.still.station-pion"],
     [HELPER, "fail.still.helper"],
   ]);
-  for (const line of again) assert.ok(line.startsWith(`--force --options runtime --timestamp --sign ${IDENTITY} --identifier `), line);
+  // (the Helper alone with an entitlement, the microphone's: without it QCC, which it runs, hears nothing)
+  for (const line of again) {
+    const entitled = targetOf(line) === HELPER ? `--entitlements ${root}/pion/app/scripts/../../../station/native/helper/entitlements.plist ` : "";
+    assert.ok(line.startsWith(`--force --options runtime --timestamp ${entitled}--sign ${IDENTITY} --identifier `), line);
+  }
   // each held to the strict check right after it is signed
   const lines = said();
   for (const line of again) {
@@ -231,6 +247,53 @@ test("a station from before is signed again, its bundle last, under the identifi
   assert.equal(sha(), once);
   assert.equal(forced(said()).length, again.length);
 });
+
+for (const [what, how] of [
+  ["without the microphone", { microphone: false }],
+  ["of another identifier", { identifier: "stillfail-helper", microphone: true }],
+  ["of another team", { team: "ZZZZZ99999" }],
+] as const) {
+  test(`a Helper ${what} is signed again as the one macOS knows, all else about it being right`, { skip }, (t) => {
+    const { dir, sha, sign, said, run, nothingLeft, tar } = carried(t, (name) => name === "stillfail-helper" ? how : {});
+    const shaFile = join(dir, "verified.sha256");
+    const before = sha();
+    // (the check before both products' apps are signed takes it no more than the signing does)
+    const checked = sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: shaFile }, "--check-only");
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.match(checked.stdout, /need signing for notarization \(1 are not signed for it\)/);
+    assert.equal(existsSync(shaFile), false);
+    const result = sign();
+    assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(sha(), before);
+    assert.ok(forced(said()).at(-1)!.includes(" --identifier fail.still.helper "));
+    mkdirSync(join(dir, "after"));
+    execFileSync("tar", ["-C", join(dir, "after"), "-xpf", tar]);
+    const helper = run(["codesign", "-dvv", join(dir, "after/stillfail", HELPER)]).stderr;
+    for (const line of ["Identifier=fail.still.helper", "TeamIdentifier=ABCDE12345", "Entitlements="]) {
+      assert.ok(helper.split("\n").some((at) => at === line || (line.endsWith("=") && at.startsWith(line) && at.includes("audio-input"))), line);
+    }
+    const once = sha();
+    assert.equal(sign().status, 0);
+    assert.equal(sha(), once);
+    nothingLeft();
+  });
+}
+
+for (const [env, why] of [
+  [{ WRONG_IDENTIFIER: "stillfail-helper" }, /does not say Identifier=fail\.still\.helper after signing/],
+  [{ WRONG_TEAM: "ZZZZZ99999" }, /does not say TeamIdentifier=ABCDE12345 after signing/],
+  [{ NO_ENTITLEMENTS: "1" }, /does not say its microphone entitlement after signing/],
+] as const) {
+  test(`a Helper signed with ${Object.keys(env)[0]} fails the build and leaves the station as it was`, { skip }, (t) => {
+    const { sha, sign, nothingLeft } = carried(t, () => ({ flags: "0x0(none)" }));
+    const before = sha();
+    const result = sign(env);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, why);
+    assert.equal(sha(), before);
+    nothingLeft();
+  });
+}
 
 test("a program with no identifier gets its bundle's, or one by its name", { skip }, (t) => {
   const { sign, said } = carried(t, () => null);
@@ -326,4 +389,48 @@ test("the station's release signs each program for notarization and checks it", 
   ]));
   assert.notEqual(run(["sh", script, one, "fail.still.one"], { ...env, REFUSED: "one" }).status, 0);
   assert.ok(existsSync(one));
+});
+
+test("each product's Helper is held to one identity and the microphone as it is signed, by either signer", { skip }, (t) => {
+  const { dir, file, run } = sandbox(t);
+  const helpers = ["still.fail Helper.app", "monoid Helper.app"].map((name) => {
+    file(`${name}/Contents/MacOS/stillfail-helper`, machO(MACOS), 0o755);
+    return join(dir, name);
+  });
+  const beside = file("beside.sh", `set -euo pipefail\n. "${join(root, "pion/app/scripts/helper-signature.sh")}"\nhelper_signature "$1" || exit 1\n`);
+  const station = (env: NodeJS.ProcessEnv = {}) => run(["sh", join(root, ".github/sign-station.sh"), ...helpers.flatMap((h) => [h, "fail.still.helper"])], { STILLFAIL_SIGN_P12: "", STILLFAIL_SIGN_RECORD: "", ...env });
+  const good = station();
+  assert.equal(good.status, 0, good.stderr);
+  for (const helper of helpers) {
+    const said = run(["bash", beside, helper]);
+    assert.equal(said.status, 0, said.stderr);
+  }
+  for (const [env, why] of [
+    [{ WRONG_IDENTIFIER: "stillfail-helper" }, /does not say Identifier=fail\.still\.helper after signing/],
+    [{ WRONG_TEAM: "ZZZZZ99999" }, /does not say TeamIdentifier=ABCDE12345 after signing/],
+    [{ NO_ENTITLEMENTS: "1" }, /does not say its microphone entitlement after signing/],
+  ] as const) {
+    const bad = station(env);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, why);
+    // (what the station's signer refused, the Mac app's does)
+    const said = run(["bash", beside, helpers[0]!]);
+    assert.notEqual(said.status, 0);
+    assert.match(said.stderr, why);
+  }
+});
+
+test("a program the release holds twice is signed once: both are the same file, timestamp and all", { skip }, (t) => {
+  const { file, run, said } = sandbox(t);
+  const [one, again, other] = ["a/tool", "b/tool", "c/tool"].map((path) => file(path, machO(MACOS), 0o755)) as [string, string, string];
+  const script = join(root, ".github/sign-station.sh");
+  const args = ["sh", script, one, "fail.still.tool", again, "fail.still.tool", other, "fail.still.other"];
+  const env = { STILLFAIL_SIGN_P12: "", STILLFAIL_SIGN_RECORD: "" };
+  const result = run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(forced(said()).map((line) => line.split(" ").at(-1)), [one, other]);
+  assert.deepEqual(said().filter((line) => line.startsWith("--verify ")).map((line) => line.split(" ").at(-1)), [one, again, other]);
+  assert.deepEqual(readFileSync(again), readFileSync(one));
+  assert.notDeepEqual(readFileSync(other), readFileSync(one));
+  assert.ok(statSync(again).mode & 0o100);
 });

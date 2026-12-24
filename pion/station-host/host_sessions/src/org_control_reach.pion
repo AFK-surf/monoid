@@ -3,6 +3,7 @@
 // marked `controlled`), and what comes back is wrapped as the tool's other answers are.
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -42,9 +43,8 @@ fn org_control_send_files(
   let room = org_control_room(call)?
   for file in given {
     let path = match file { Str(s) if s != "" => s; _ => return Err("give files by path") }
-    out.push(send_peer_file(key, cw.workspace, call.session, room, path, fn(ask : Array[(String, base_codec::Json)], source : station_sys::ReadOnlyFile) -> host_mesh::PeerReply {
-      plane.ask_controlled_file(cw.workspace, pid, base_codec::json_obj(ask), source, timeout_ms=ORG_CONTROL_UPLOAD_MS)
-    })?)
+    let (put, ask) = open_peer_file(key, cw.workspace, call.session, room, path)?
+    out.push(put.taken(plane.ask_controlled_file(cw.workspace, pid, base_codec::json_obj(ask), put.file, timeout_ms=ORG_CONTROL_UPLOAD_MS, stop=call.stop).result)?)
   }
   Ok(out)
 }
@@ -60,7 +60,7 @@ fn org_control_file(plane : host_mesh::PlaneInbox, cws : Array[station_cloud::Co
   let local = field(args, "local").trim()
   if op == "get" {
     if local != "" { return org_control_download(plane, cw, pid, pname, call, key, path, local) }
-    let body = org_control_fetch_file_chunked(plane, cw, pid, pname, call.session, key, path, 0L, [])?
+    let body = org_control_fetch_file_chunked(plane, call.stop, cw, pid, pname, call.session, key, path, 0L, [])?
     return Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, body))
   }
   if op != "put" { return Err("op must be \"get\" or \"put\" for org_control file") }
@@ -83,13 +83,13 @@ fn org_control_file(plane : host_mesh::PlaneInbox, cws : Array[station_cloud::Co
       Err(_) => return Err("not a file: " + local)
     }
     if source.size > MAX_FILE { let _ = source.close(); return Err("too large (over 1 GiB): " + local) }
-    return match plane.ask_controlled_file(cw.workspace, pid, request(source.size), source, timeout_ms=ORG_CONTROL_UPLOAD_MS).result {
+    return match plane.ask_controlled_file(cw.workspace, pid, request(source.size), source, timeout_ms=ORG_CONTROL_UPLOAD_MS, stop=call.stop).result {
       Ok(a) => Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(a)))
       Err(e) => Err(org_control_fail(cw, pid, pname, e))
     }
   }
   let content = field(args, "content").to_bytes()
-  let ans = org_control_ask(plane, cw, pid, pname, request(content.length().to_int64()), Some(content))?
+  let ans = org_control_ask(plane, call.stop, cw, pid, pname, request(content.length().to_int64()), Some(content))?
   Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
 }
 
@@ -117,7 +117,7 @@ fn org_control_download(
   let (root, rel) = org_control_local_path(call, local)?
   if station_sys::lstat_raw(root + "/" + rel).is_some() { return Err("local output already exists; choose another path") }
   let (part, handle) = open_excl_part_under_root(root, rel, 0L)?
-  let got = org_control_download_to(plane, cw, pid, pname, call.session, key, path, handle)
+  let got = org_control_download_to(plane, call.stop, cw, pid, pname, call.session, key, path, handle)
   let _ = station_sys::file_rw_close(handle)
   match got {
     Ok(size) => {
@@ -130,6 +130,7 @@ fn org_control_download(
 
 fn org_control_download_to(
   plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
   cw : station_cloud::ControlledWorkspace,
   pid : String,
   pname : String,
@@ -141,7 +142,7 @@ fn org_control_download_to(
   let mut offset = 0L
   let mut whole = -1L
   while true {
-    let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj([
+    let ans = org_control_ask(plane, stop, cw, pid, pname, base_codec::json_obj([
       ("method", base_codec::json_str("file.get")),
       ("session", base_codec::json_str(session)),
       ("key", base_codec::json_str(key)),
@@ -169,9 +170,9 @@ fn org_control_download_to(
 }
 
 // The devices of a controlled station, as it lists them.
-fn org_control_device_rows(plane : host_mesh::PlaneInbox, cw : station_cloud::ControlledWorkspace, pid : String, pname : String) -> Result[Array[base_codec::Json], String] {
+fn org_control_device_rows(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, cw : station_cloud::ControlledWorkspace, pid : String, pname : String) -> Result[Array[base_codec::Json], String] {
   let request = base_codec::json_obj([("method", base_codec::json_str("devices.list")), ("workspace", base_codec::json_str(cw.workspace))])
-  match plane.ask_controlled(cw.workspace, pid, request, None) {
+  match plane.ask_controlled(cw.workspace, pid, request, None, stop~) {
     Ok(a) => Ok(values(prop(a.json(), "devices")))
     Err(e) => Err(org_control_fail(cw, pid, pname, org_control_update_hint(e)))
   }
@@ -182,10 +183,10 @@ fn org_control_update_hint(why : String) -> String {
   why + " (if other org_control actions work there, that station needs an update)"
 }
 
-fn org_control_devices(plane : host_mesh::PlaneInbox, cws : Array[station_cloud::ControlledWorkspace], _call : StationTool, args : base_codec::Json) -> Result[String, String] {
+fn org_control_devices(plane : host_mesh::PlaneInbox, cws : Array[station_cloud::ControlledWorkspace], call : StationTool, args : base_codec::Json) -> Result[String, String] {
   let cw = org_control_match_ws(cws, field(args, "workspace"))?
   let (pid, pname) = org_control_match_peer(cw, field(args, "station"))?
-  let rows = org_control_device_rows(plane, cw, pid, pname)?
+  let rows = org_control_device_rows(plane, call.stop, cw, pid, pname)?
   Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr(rows))]))))
 }
 
@@ -205,11 +206,11 @@ fn org_control_forward(plane : host_mesh::PlaneInbox, cws : Array[station_cloud:
   if device != "" {
     if port.is_some() { return Err("give port or device, not both") }
     let found : Array[WorkspaceDevice] = []
-    for row in org_control_device_rows(plane, cw, pid, pname)? {
+    for row in org_control_device_rows(plane, call.stop, cw, pid, pname)? {
       if field(row, "id") != "" { found.push(workspace_device_from_station_row(row, pid, pname)) }
     }
     let picked = match resolve_named_device(found, device) { Ok(d) => d; Err(e) => return Err(org_control_fail(cw, pid, pname, e)) }
-    return match plane_open_device_tunnel(plane, call.session, cw.workspace, pid, picked.id, picked.name, controlled=true) {
+    return match plane_open_device_tunnel(plane, call.session, cw.workspace, pid, picked.id, picked.name, controlled=true, stop=call.stop) {
       Ok(at) => Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, reached_at_text(picked, at)))
       Err(e) => Err(org_control_fail(cw, pid, pname, org_control_update_hint(e)))
     }
@@ -226,7 +227,7 @@ fn org_control_forward(plane : host_mesh::PlaneInbox, cws : Array[station_cloud:
       None => ()
     }
   }
-  match org_control_ask_forward(plane, request)? {
+  match org_control_ask_forward(plane, call.stop, request)? {
     Ok(v) => Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, base_codec::json_stringify(v)))
     Err(e) => Err(org_control_fail(cw, pid, pname, org_control_update_hint(e)))
   }
@@ -240,16 +241,17 @@ fn org_control_port(name : String, given : base_codec::Json) -> Result[base_code
 }
 
 // The mesh's answer to a forward asked, listed or closed; Err alone where the mesh gave none.
-fn org_control_ask_forward(plane : host_mesh::PlaneInbox, request : Array[(String, base_codec::Json)]) -> Result[Result[base_codec::Json, String], String] {
+fn org_control_ask_forward(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, request : Array[(String, base_codec::Json)]) -> Result[Result[base_codec::Json, String], String] {
   let queue = host_mesh::ReplyQueue::new(1)
   if !plane.forward_to(base_codec::json_obj(request), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L }) { return Err("station mesh is stopping") }
-  match queue.recv_timeout(DEVICE_FORWARD_TIMEOUT_MS) {
-    Ok(Some(r)) => match r.result {
+  match queue.recv_until(stop, DEVICE_FORWARD_TIMEOUT_MS) {
+    Got(r) => match r.result {
       Ok(a) => Ok(Ok(a.json()))
       Err(e) => Ok(Err(e))
     }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("the forward was not answered in time")
+    Closed => Err("station mesh stopped")
+    Late => Err("the forward was not answered in time")
+    Stopped => Err(READ_STOPPED)
   }
 }
 
@@ -257,7 +259,7 @@ fn org_control_ask_forward(plane : host_mesh::PlaneInbox, request : Array[(Strin
 fn org_control_forwards(plane : host_mesh::PlaneInbox, cws : Array[station_cloud::ControlledWorkspace], call : StationTool, close : Option[base_codec::Json]) -> Result[String, String] {
   let request : Array[(String, base_codec::Json)] = [("session", base_codec::json_str(call.session)), ("controlled", base_codec::json_bool(true))]
   match close { Some(v) => request.push(("close", org_control_port("close", v)?)); None => () }
-  let rows = match org_control_ask_forward(plane, request)?? {
+  let rows = match org_control_ask_forward(plane, call.stop, request)?? {
     // (the mesh's list comes as text, and says in words that there is none)
     Str(text) => match base_codec::json_parse(text) { Ok(Arr(xs)) => xs; _ => return Ok(text) }
     v => [v]
@@ -302,6 +304,7 @@ fn org_control_format_file_bytes(raw : Bytes) -> String {
 
 fn org_control_fetch_file_chunked(
   plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
   cw : station_cloud::ControlledWorkspace,
   pid : String,
   pname : String,
@@ -320,7 +323,7 @@ fn org_control_fetch_file_chunked(
     ("offset", base_codec::json_int64(offset)),
     ("whole", base_codec::json_bool(true)),
   ])
-  let ans = org_control_ask(plane, cw, pid, pname, req, None)?
+  let ans = org_control_ask(plane, stop, cw, pid, pname, req, None)?
   match ans.bytes() {
     Some(b) => {
       if offset + b.length().to_int64() > max_bytes { return Err("downloaded file exceeds 16 MiB limit") }
@@ -348,7 +351,7 @@ fn org_control_fetch_file_chunked(
       if eof || chunk.length() == 0 {
         Ok(org_control_format_file_bytes(station_common::bytes_concat_all(parts)))
       } else {
-        org_control_fetch_file_chunked(plane, cw, pid, pname, session, key, path, next_off, parts)
+        org_control_fetch_file_chunked(plane, stop, cw, pid, pname, session, key, path, next_off, parts)
       }
     }
     _ => Ok(org_control_answer_text(ans))

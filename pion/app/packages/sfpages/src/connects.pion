@@ -250,9 +250,9 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
     if only == "" {
       (match view() { Some(cv) => cv.no_profile; Option::None => false }) && !hub_create()
     } else {
-      match settings::station_part(core, here(), only, "profiles") {
-        Some(codec::Json::Array(a)) => a.length() == 0
-        _ => false
+      match sfbase::station_part_profiles_of(settings::station_part(core, here(), only, "profiles")) {
+        Some(a) => a.length() == 0
+        Option::None => false
       }
     }
   }
@@ -651,7 +651,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
-      sf::hover_ground_node(row)
+      sf::hover_ground_node(row, lit=Some(fn() { sf::lit_in_node(row) }))
       sf::rippled_node(row, open, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/connects.pion@stillfail")
       row.on_menu(fn(m) {
         let named = signals::untracked(name)

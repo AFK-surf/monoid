@@ -49,6 +49,29 @@ Local dry-run verification:
 python3 cloud/monoid-link/deploy.py --bundle-dir <path-to-dist-bundle> --dry-run
 ```
 
+## Command Line Release (`.github/workflows/release-link-cli.yml`)
+
+Builds, signs and notarizes the four `monoid-link` programs (macOS 14 or later and Linux with glibc 2.28 or later, x64 and arm64). Started by hand on `main`. `cli_release.py` holds every step.
+
+- **Private source, public logs**: what the compiler, git and the scan say goes to a report that leaves the runner only encrypted. The log names the step, the file and whether it passed. To read a compile error, build the same commit elsewhere.
+- **`build`** holds the read-only source key and no signing key. **`sign`** (`environment: production`) holds AFK's Developer ID, never sees the source and runs none of it.
+- **The scan stops the build** at a local path, a private repository, a path or function name of the source, an author, an unknown host, an email address or a key, and at symbols left in. It runs after the build, before the signature, and on the four files as they go out. A new package in `cli/pion.lock` stops it too, until its licence is in `cli_notices.txt` and its name in `REVIEWED_PACKAGES`.
+- **The GitHub release** is a prerelease named `monoid-link-cli-v<version>` and never the latest one, which is Monoid's. People download from the monoid.link Worker.
+
+Trial, which releases and deploys nothing. Its result is encrypted to a key made for it, in a directory of its own, and deleted with it afterwards:
+
+```bash
+gpg --homedir "$TRIAL_HOME" --batch --passphrase '' --quick-gen-key trial default default 1d
+gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f version=<x.y.z> \
+  -f trial_key="$(gpg --homedir "$TRIAL_HOME" --export trial | base64 -w0)"
+```
+
+Release:
+
+```bash
+gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f version=<x.y.z> -f trial=false
+```
+
 ## Rollback & Durable Object Migration Rules
 
 1. **Standard code rollback (no new DO migration tag or incompatible schema change)**:

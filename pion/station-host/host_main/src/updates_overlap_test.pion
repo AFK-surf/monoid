@@ -1,0 +1,127 @@
+// Two updates of the station at once: one given up on whose installer goes on, and the one begun after it.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+let MIN_MS : Int64 = 60000L
+
+fn overlap_fixture(w : World, at : Int64) -> Updates {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-overlap-" + station_sys::random_hex(8).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(root + "/run"), "create run directory")
+  let started = update_started_json(at, Some("0.1.1"), None, to=Some("0.1.3"), run=Some(at))
+  overlap_write(root + "/run/update.started", base_codec::json_stringify(started))
+  Updates::new(w, root, root + "/app", host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+}
+
+fn overlap_write(path : String, text : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), path)
+}
+
+fn overlap_said(path : String, text : String, at : Int64) -> Unit {
+  overlap_write(path, text)
+  debug_assert(host_touch_file(path.as_cstr(), at) == 0, "time of " + path)
+}
+
+fn overlap_close(u : Updates) -> Unit {
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), u.data)
+}
+
+test "an update is ended by its own exit, never by that of the one before it" (w : World) {
+  let at = clock_now_ms(w)
+  for code in ["0", "1"] {
+    let u = overlap_fixture(w, at)
+    let run = u.data + "/run"
+    u.follow_started(w)
+    // The installer of an update before ends now: one from before names wrote only the shared file.
+    overlap_write(run + "/update.exit", code + "\n")
+    overlap_write(run + "/update.exit." + (at - 1L).to_string(), code + "\n")
+    u.look_follow(w)
+    debug_assert(u.following is Some(_), "still followed past another's exit " + code)
+    debug_assert(u.items["station"].done is None && u.items["station"].failed is None, "nothing said of it yet")
+    overlap_write(run + "/update.exit." + at.to_string(), code + "\n")
+    u.look_follow(w)
+    debug_assert(u.following is None, "ended by its own exit")
+    debug_assert((u.items["station"].done is Some(_)) == (code == "0"), "how it went")
+    debug_assert(!fs_exists(w, run + "/update.exit." + at.to_string()) && !fs_exists(w, run + "/update.started"), "its files gone")
+    overlap_close(u)
+  }
+}
+
+test "an update a station from before began is ended by the shared exit" (w : World) {
+  let u = overlap_fixture(w, clock_now_ms(w))
+  let run = u.data + "/run"
+  overlap_write(run + "/update.started", base_codec::json_stringify(update_started_json(clock_now_ms(w), Some("0.1.1"), None)))
+  u.follow_started(w)
+  overlap_write(run + "/update.exit", "0\n")
+  u.look_follow(w)
+  debug_assert(u.following is None && u.items["station"].done is Some(_), "ended")
+  overlap_close(u)
+}
+
+test "a download that goes on is not given up on, one gone quiet is, and none is followed for ever" (w : World) {
+  let at = 1700000000000L
+  let u = overlap_fixture(w, at)
+  let run = u.data + "/run"
+  let now = at + 180L * MIN_MS
+  debug_assert(installer_stalled(run, at, at + 21L * MIN_MS), "never said a thing")
+  overlap_said(run + "/update.step", "download\n", at)
+  overlap_said(run + "/update.log", "######  41.2%", now - 19L * MIN_MS)
+  debug_assert(!installer_stalled(run, at, now), "three hours on, its log written to 19 minutes ago")
+  debug_assert(installer_stalled(run, at, now + 2L * MIN_MS), "quiet for 21 minutes")
+  // Windows' installer says it in its step.
+  overlap_said(run + "/update.step", "download\n", now)
+  debug_assert(!installer_stalled(run, at, now + 2L * MIN_MS), "its step written again")
+  let late = at + STATION_MOST_MS + 1L
+  overlap_said(run + "/update.log", "######  41.3%", late)
+  debug_assert(installer_stalled(run, at, late), "the most one is followed")
+  overlap_close(u)
+}
+
+test "a slow download is followed on by the next process" (w : World) {
+  let at = clock_now_ms(w) - 180L * MIN_MS
+  let u = overlap_fixture(w, at)
+  overlap_write(u.data + "/run/update.log", "######  41.2%")
+  u.follow_started(w)
+  u.look_follow(w)
+  debug_assert(u.following is Some(_) && u.items["station"].failed is None, "followed, not failed")
+  overlap_close(u)
+}
+
+test "an update another took the place of ends unsaid, its release offered again" (w : World) {
+  let at = clock_now_ms(w)
+  let u = overlap_fixture(w, at)
+  let run = u.data + "/run"
+  u.follow_started(w)
+  debug_assert(u.tried == Some("0.1.3"), "tried while followed")
+  overlap_write(run + "/update.step", "superseded\n")
+  overlap_write(run + "/update.exit." + at.to_string(), "0\n")
+  u.look_follow(w)
+  debug_assert(u.following is None && u.items["station"].updating is None, "ended")
+  debug_assert(u.items["station"].done is None && u.items["station"].failed is None, "neither done nor failed")
+  debug_assert(u.tried is None && u.retry_at == -1L, "offered again by the next check")
+  overlap_close(u)
+}
+
+test "an installer's shell says its exit as its own, and as the shared one only while no other update began" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let u = overlap_fixture(w, 200L)
+  let run = u.data + "/run"
+  let ended = fn(name : String, code : String) -> Unit {
+    let shell = "s=" + code + "; " + host_upkeep::installer_end_shell("$3")
+    debug_assert(host_upkeep::run_output(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", shell, "sh", "", run, name], 30000).is_ok(), "shell")
+  }
+  let said = fn(name : String) -> Option[String] { match fs_read(w, run + "/" + name) { Ok(t) => Some(t); Err(_) => None } }
+  ended("100", "1")
+  debug_assert(said("update.exit") is None && said("update.exit.100") == Some("1\n"), "the one before")
+  ended("200", "0")
+  debug_assert(said("update.exit") == Some("0\n") && said("update.exit.200") == Some("0\n"), "the one under way")
+  ended("", "3")
+  debug_assert(said("update.exit") == Some("3\n"), "one with no name")
+  debug_assert(station_sys::unlink(run + "/update.started"), "none under way")
+  ended("100", "4")
+  debug_assert(said("update.exit") == Some("4\n"), "none since")
+  overlap_close(u)
+}

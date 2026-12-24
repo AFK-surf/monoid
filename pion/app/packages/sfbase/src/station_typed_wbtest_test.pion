@@ -1,0 +1,106 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+
+fn stt_parse_base(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad base json: " + s)
+  }
+}
+
+fn stt_parse_app(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(j) => j
+    Err(_) => panic("bad app json: " + s)
+  }
+}
+
+test "station_view_of matches core_bus decoder and preserves baseline empty-string vs absent semantics" {
+  let raw =
+  #|{
+  #|  "station": "ws1/st1", "id": "st1", "name": "Willow",
+  #|  "emoji": "", "icon": null, "online": true, "reconnecting": false,
+  #|  "stateText": "空闲", "stateBusy": false,
+  #|  "problems": [{"key": "silent", "level": "amber", "text": "Silent"}],
+  #|  "safeModeBlock": {"reason": "tooOld", "canManage": true, "canProtect": false, "canUpdate": true},
+  #|  "link": {"state": "online", "message": "", "retrying": true},
+  #|  "runtimes": [{"runtime": "claude", "models": ["opus"]}],
+  #|  "overview": {
+  #|    "scheduling": {"station": {"labels": {"tier": "gpu"}, "hasScreen": true}, "canEdit": true},
+  #|    "archiving": {"days": 2, "slackDays": 0, "canEdit": true, "mode": "idle", "daysOffered": [1, 2], "slackDaysOffered": [0], "daysOfferedText": ["1d", "2d"], "slackDaysOfferedText": ["off"], "lineText": "2d", "modes": [{"mode": "idle", "label": "Idle", "days": 2}], "modeNote": "note"},
+  #|    "disabledRuntimes": [],
+  #|    "agentEnv": [],
+  #|    "connects": [{"id": "c1", "name": "Bot", "team": "", "presence": "online", "statusText": "ok", "runText": "Opus"}],
+  #|    "profiles": [{"id": "p1", "name": "Work", "email": "", "runtimes": ["claude"], "access": {"kind": "subscription", "key": "", "login": true}, "enabled": false, "serves": false, "makers": {"m1": {"id": "anthropic"}, "m2": null}, "names": {"m1": "Model 1"}}],
+  #|    "processes": [{"pgid": 10, "startedAt": 20, "runtime": "claude", "label": "agent", "rssMb": 12.5}],
+  #|    "counts": {"sessions": 3, "running": 1, "warm": 1},
+  #|    "machineLogins": [{"runtime": "claude", "installed": true, "loggedIn": true, "usable": true, "offered": true, "email": "", "planText": "Pro"}],
+  #|    "sharing": true, "shareAllowAuto": false,
+  #|    "updates": [{"id": "station", "name": "Station", "installed": true, "latest": "1.2.3", "newer": true, "updatable": true, "state": "idle", "shownText": "1.2.0"}],
+  #|    "processesText": "1 running",
+  #|    "mcpServers": [{"name": "m", "transport": "stdio", "enabled": true, "shared": true, "status": "ready", "toolCount": 1, "tools": ["t"], "toolsTruncated": false}],
+  #|    "drive": {"roots": [{"path": "/d", "name": "d", "state": "ok"}], "anywhere": true},
+  #|    "search": {"files": "spotlight", "personal": false},
+  #|    "network": {"congestion": "cubic", "canEdit": true},
+  #|    "context": {"afreshWhenCold": true, "afreshAbove": 1.5, "afreshAfterCompactions": 3},
+  #|    "diagnostics": {"logs": false},
+  #|    "permissions": {"grants": [{"id": "capture", "name": "Cap", "line": "ok", "granted": true, "asking": false}], "note": "", "canRequest": true},
+  #|    "copies": {"line": "ok", "level": "ok", "keepers": [], "offers": [], "canRestore": true, "formerly": [], "canRetire": true, "taking": [], "backup": {"mode": "auto", "stations": [], "acceptOthers": true, "uploadMbps": 5.5, "s3Version": "v2", "peers": [], "s3": [], "settingsSummary": "auto"}},
+  #|    "move": {"offered": true},
+  #|    "features": ["scheduling"]
+  #|  },
+  #|  "profileGroups": [{"group": "claude", "title": "Claude", "profiles": ["p1"], "attention": 0}],
+  #|  "profileStates": {"p1": {"text": "paused", "tone": "neutral", "kind": "manual"}},
+  #|  "betaOffered": true,
+  #|  "host": {"hostname": "willow", "os": "macOS", "arch": "arm64", "cpus": 8, "cpuModel": "M", "load": 0.25, "uptimeSec": 50, "memory": {"totalBytes": 100, "usedBytes": 40}, "disk": {"path": "/", "totalBytes": 200, "freeBytes": 80}, "stationRssBytes": 10, "checkedAt": 9, "summary": "s", "line": "l", "facts": [], "meters": [], "gpus": [], "identity": "M", "uptimeText": "50s", "madeOf": "M", "usage": "u", "stationText": "10", "egressText": ""},
+  #|  "way": {"path": "direct", "via": "direct"},
+  #|  "joined": true, "home": "", "mine": true
+  #|}
+  let from_core = core_bus::typed_station_from_base(stt_parse_base(raw))
+  let from_json = station_view_from_json(stt_parse_app(raw))
+  if !core_bus::typed_station_same(from_core, from_json) { panic("station parity mismatch") }
+  // Hardcoded baseline checks (not merely decoder-vs-decoder)
+  if from_json.name != "Willow" || from_json.emoji != Some("") || from_json.icon != None || from_json.home != Some("") { panic("hardcoded station fields") }
+  guard from_json.overview is Some(ov) && ov.agent_env == Some([].take_imm()) && ov.disabled_runtimes == Some([].take_imm()) else { panic("hardcoded empty arrays") }
+  if ov.connects[0].team != Some("") || ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) { panic("hardcoded nested fields") }
+  // Lookup prefers stripped typed head over JSON fallback
+  let old_lookup = chats_typed_lookup.v
+  let head = codec::Json::Object(collections::ordered_map_new())
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Station(from_core)) } else { Option::None } }
+  let looked = station_view_of(Some(head))
+  chats_typed_lookup.v = old_lookup
+  guard looked is Some(lv) && physical_equal(lv, from_core) else { panic("station typed lookup") }
+}
+
+test "station_part_view_of matches core_bus across all 6 parts and leaves unknown/null as None" {
+  let cases : Array[(String, String)] = [
+    ("archiving", "{\"days\":1,\"slackDays\":3,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1],\"slackDaysOffered\":[3],\"daysOfferedText\":[\"1d\"],\"slackDaysOfferedText\":[\"3d\"],\"lineText\":\"idle\",\"modes\":[],\"modeNote\":\"n\"}"),
+    ("profiles", "[{\"id\":\"p1\",\"name\":\"Work\",\"email\":\"\",\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"),
+    ("machineLogins", "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Pro\"}]"),
+    ("logins", "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"),
+    ("updates", "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\",\"shownText\":\"0.9\"}]"),
+    ("copies", "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"),
+  ]
+  for c in cases {
+    let (part, raw) = c
+    guard core_bus::typed_station_part_from_base(part, stt_parse_base(raw)) is Some(from_core) else { panic("core " + part) }
+    guard station_part_view_of(part, Some(stt_parse_app(raw))) is Some(from_json) else { panic("json " + part) }
+    if !core_bus::typed_station_part_same(from_core, from_json) { panic("parity " + part) }
+    if part == "copies" {
+      guard from_json.part is core_bus::TypedStationPart::Copies(c) && c.backup is Some(cb) && cb.s3.length() == 2 else { panic("copies s3") }
+      if cb.include_transcripts is Some(_) || cb.s3[0].force_path_style is Some(_) || cb.s3[0].include_transcripts is Some(_) { panic("copies omitted must stay None") }
+      if cb.s3[1].force_path_style != Some(false) || cb.s3[1].include_transcripts != Some(false) { panic("copies explicit false") }
+    }
+    let old_lookup = chats_typed_lookup.v
+    let head = if part == "archiving" || part == "copies" { codec::Json::Object(collections::ordered_map_new()) } else { codec::Json::Array([]) }
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::StationPart(from_core)) } else { Option::None } }
+    let looked = station_part_view_of(part, Some(head))
+    chats_typed_lookup.v = old_lookup
+    guard looked is Some(lv) && physical_equal(lv, from_core) else { panic("lookup " + part) }
+  }
+  if station_part_view_of("unknown", Some(stt_parse_app("{}"))) is Some(_) { panic("unknown") }
+  if station_part_view_of("profiles", Some(codec::Json::Null)) is Some(_) { panic("null") }
+  if station_part_view_of("profiles", Some(stt_parse_app("{}"))) is Some(_) { panic("wrong shape") }
+}

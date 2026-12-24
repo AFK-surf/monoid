@@ -1,0 +1,27 @@
+import "base_codec"
+import "store"
+
+/// The `chat_window` changes a frame is told of thread 11, and what else of the stream's memory was told.
+fn lct_told(t : GapRig) -> Int {
+  let mut n = 0
+  for ev in t.core.drain_frame() {
+    if ev is CoreEvent::OverlayApplied(OR_ST, "11", "chat_window") { n += 1 }
+  }
+  n
+}
+
+test "letters count: only a count that moved is told, and only of a chat that is open" {
+  let t = gap_rig(3)
+  let _ = lct_told(t)
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 4)]))
+  let start = t.sh.ran.length()
+  cws_must(lct_told(t) == 0 && t.sh.ran.length() == start, "nothing told of a chat not open")
+  page_test_sub(t.core, 4, "chat", OR_ST, 11)
+  let _ = t.core.rt.run_ready()
+  let _ = lct_told(t)
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 5)]))
+  cws_must(lct_told(t) > 0, "a new letter told")
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 5)]))
+  cws_must(lct_told(t) == 0, "the same letter again told nothing")
+  t.close()
+}

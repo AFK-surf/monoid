@@ -448,10 +448,10 @@ test "station_peek_card_node: idle hides running line and online silent problem 
   if t.find("重试") is Option::None { panic("missing retry action on silent problem") }
   if t.find("重启 station") is Option::None { panic("missing restart station action for manager on online problem") }
   if t.audit() != [] { panic("abnormal card audit faults: " + t.audit().join("\n")) }
-  // Click retry -> client.wake
+  // Click retry -> station-scoped client.wake
   t.tap_text("重试")
   t.frame()
-  if !collections::arr_any(rpc_calls, fn(c) { c.0 == "client.wake" }) { panic("retry did not call client.wake") }
+  if !collections::arr_any(rpc_calls, fn(c) { c.0 == "client.wake" && settings::text(Some(c.1), "station") == peek_at }) { panic("retry did not call station-scoped client.wake") }
   // Click restart -> station.restart
   t.tap_text("重启 station")
   t.frame()

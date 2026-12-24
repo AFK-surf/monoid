@@ -270,10 +270,10 @@ fn MoveHandle::peer_tool_with(
 fn MoveHandle::peer_tool(self : MoveHandle, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], req : host_mesh::PeerRequest) -> Unit {
   let mb = Some(box)
   match self.peer_tool_ask(req) {
-    Some(a) => spawn(s, fn() -> Unit {
+    Some(a) => spawn(s, fn() -> Unit { host_mesh::owner_thread("move_peer_tool", fn() -> Unit {
       let r = self.tool_in(w,lang,data,plane,"",a.ws,a.args_raw,true,box=mb)
       a.finish(r,fn(peer : String, ws : String, told : String, r : Result[String,String]) -> Unit { self.tool_ended(w,lang,plane,peer,ws,told,r) })
-    })
+    }) })
     None => ()
   }
 }

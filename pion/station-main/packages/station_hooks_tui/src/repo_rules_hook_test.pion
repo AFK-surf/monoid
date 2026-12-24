@@ -433,6 +433,8 @@ test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; 
     "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostToolUse\",\"toolCall\":{\"args\":{\"CommandLine\":\"cat cc-only/web/src/page.tsx\"}}}",
   )
   assert(q_out == "{}", "agy PostToolUse returns {}")
+  let mark = "/tmp/stillfail-repo-rules/agy-waiting/agy-c-1-main"
+  assert((env.exists)(mark), "a conversation with rules queued is marked for PostInvocation's shell")
 
   let inv_out = eval_repo_rules_hook(
     env,
@@ -447,6 +449,7 @@ test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; 
     "dot-claude scope strips .claude",
   )
   assert(str_contains(msg, "web rule SWIFT"), "web CLAUDE.md injected")
+  assert(!(env.exists)(mark), "its mark goes once its line is told")
 
   // Next PostInvocation has nothing left.
   assert(

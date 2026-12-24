@@ -15,3 +15,6 @@ c_sources = ["sockets.c"]
 
 [link.macos]
 c_sources = ["sockets.c"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

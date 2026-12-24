@@ -1,0 +1,60 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+let ORPHAN_RETRY_MS : Int64 = 500L
+
+// Turns left open that nothing runs: their session is idle (not running, active or suspended), so no end will ever come
+// for them. An open latest turn hides the state of the turn before it, a wait among them: its timer was dropped as it
+// came due, and a restart restored none.
+
+// Closes the open turns of `key`, an idle session. The latest one, where the turn that ran beside it ended after it
+// began, takes that turn's end and state: that is where the chat stands. It begins there too, so its time is not counted
+// twice (`session_work`). Any other is closed as cut off.
+fn close_orphan_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool, sql_db::SqlError] {
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return Ok(false) }
+  let k = base_codec::json_str(key)
+  let mut closed = 0
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND COALESCE(running,0)=0 AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [k])? is None { return Ok(()) }
+    closed = t.run_outflow_session(
+      "UPDATE turns SET (started_at,ended_at,outcome,detail,declared,wait_seconds,wait_for,need,about_thread,about_n,about_ts,wait_watch)=" +
+      "(SELECT p.ended_at,p.ended_at,p.outcome,p.detail,p.declared,p.wait_seconds,p.wait_for,p.need,p.about_thread,p.about_n,p.about_ts,p.wait_watch" +
+      " FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at ORDER BY p.ended_at DESC,p.rowid DESC LIMIT 1)" +
+      " WHERE ended_at IS NULL AND session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1)" +
+      " AND EXISTS (SELECT 1 FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at)",
+      [k], key)?
+    closed += t.run_outflow_session("UPDATE turns SET ended_at=started_at,outcome='aborted',detail='other: cut off' WHERE session_key=?1 AND ended_at IS NULL", [k], key)?
+    Ok(())
+  })?
+  Ok(closed > 0)
+}
+
+// Every idle session's, as the station starts: after the turns left under way were taken up, before the waits are.
+fn close_all_orphan_turns(db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let rows = match db.all("SELECT DISTINCT t.session_key AS key FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.ended_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0", []) {
+    Ok(xs) => xs
+    Err(_) => return
+  }
+  for row in rows { let _ = close_orphan_turns(db, owner, text_column(row, "key")) }
+}
+
+// The process of `key`'s idle session went by itself with work in its background (one let go here never has any): that
+// work brings nobody back, so the wait on it is over now.
+fn wake_lost_background(db : sql_db::Db, owner : TurnOwner, key : String, stamp : String, now_mono_ms : Int64) -> Unit {
+  match owner.warm.get(key) {
+    Some(r) if r.stamp == stamp && r.holding_background && r.idle_at >= 0L => ()
+    _ => return
+  }
+  wake_wait(db, owner, key, now_mono_ms)
+}
+
+// The wait of `key`'s idle session is over now, where it still is what its last turn ended in.
+fn wake_wait(db : sql_db::Db, owner : TurnOwner, key : String, now_mono_ms : Int64) -> Unit {
+  if host_runtime::cancelled(owner.runners_stop) || owner.active.contains(key) { return }
+  let timer = match owner.waiting.get(key) { Some(t) => t; None => return }
+  match db.first("SELECT declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "declared") == "waiting" => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds: timer.seconds })
+    _ => ()
+  }
+}
