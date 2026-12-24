@@ -46,8 +46,8 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## Stations the Hub carries
 
-- With the Hub on and safe mode off, a sleeping station's cached pages show without dialing iroh; writes and foreground reads may wake it (`stillfail-wake`), receipts and catch-up stay passive.
-- The Hub's socket is never closed on silence alone (`heartbeat_k`): a wake sends a probe, and only two wakes in a row with nothing heard close it. A stream it carries asks `noping=1`; whether it is handed over is the Hub's word (`hubAlive`), never a quiet stream's or a Hub pong's. The Hub serving a station again is the station back (`serves_again`, `wake_back_wait`): a waiting stream tries at once, but never on a `station_offline` end or for one whose opens read the station whole and do not hold.
+- With the Hub on and safe mode off, a sleeping station's kept pages show, iroh undialed; writes and foreground reads may wake it (`stillfail-wake`), receipts and catch-up stay passive.
+- The Hub's socket is never closed on silence alone (`heartbeat_k`): a wake probes, and only two unanswered in a row close it. A stream it carries asks `noping=1`; only the Hub's word (`hubAlive`) hands it over, never a quiet stream or a pong. The Hub serving a station again (on its roster anew, or by a life newer than it refused `station_offline` under: short restarts are hidden) is the station back: a waiting stream tries at once, but never on a `station_offline` end or for one that reads the station whole.
 - Work no one waits on never dials P2P to a station the Hub carries (`coldP2p`: background fill, a re-admission, an idle link's `again`). A `GET`/`HEAD` that goes on P2P alone (`/lock*`, `/mesh/leaf*`, `/preview/*`) dials only for a decision or what a person asked (`hub_may_dial_p2p`); unmarked, it uses a link already up or fails `p2p_not_dialed`, never a station failure nor an answer (no lock is not none). Writes and bulk transfers dial as ever. Stream opens read `/adb` grants only where `cc_adb_open.pion` wants them.
 
 ## A chat on another station now

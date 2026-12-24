@@ -64,6 +64,8 @@ pub struct Transport {
   mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   on_path : Option[(Array[(String, String)], String) -> Unit]
   mut hub_serves : Bool
+  // the life (`at`) under which the Hub said `station_offline` of a station still on its roster (`note_hub_gone`)
+  mut hub_gone_at : Option[Int64]
   fallen_back : Array[effect::Deferred[Unit]]
   mut hub_return_attempt : Int
   mut hub_return : Option[effect::Fiber[Unit]]
@@ -119,6 +121,7 @@ pub fn Transport::new(
     mesh_wrote_k,
     on_path,
     hub_serves: false,
+    hub_gone_at: None,
     fallen_back: [],
     hub_return_attempt: 0,
     hub_return: None,
@@ -138,11 +141,21 @@ pub fn Transport::trust_mode(self : Transport) -> TrustMode {
 /// serves this station (or always under `EnterpriseHubOnly`, P1-4), so the mesh lets an idle link go and stands by; off
 /// the moment the Hub does not (down, the station off its roster, the workspace off its routes or no longer eligible),
 /// so the link carries everything again and is never let go of while it does.
+///
+/// The Hub serves the station again (`back`) as it comes on the roster, and as it says it online anew after it refused a
+/// stream `station_offline`: a station's socket gone, the Hub keeps its life `online` for a grace, so one that restarts
+/// within it is never said offline, and only the newer life its new socket brings tells it is back.
 pub fn Transport::sync_on_demand(self : Transport) -> Unit {
-  let active_serves = self.active_hub_link().is_some()
+  let active = self.active_hub_link()
+  let active_serves = active.is_some()
   let on_demand = self.trust_mode().hub_only() || active_serves
-  let back = active_serves && !self.hub_serves
+  let renewed = match (active, self.hub_gone_at) {
+    (Some(link), Some(gone_at)) => link.life_at(self.workspace + "/" + self.station) > gone_at
+    _ => false
+  }
+  let back = active_serves && (!self.hub_serves || renewed)
   self.hub_serves = active_serves
+  if back || !active_serves { self.hub_gone_at = None }
   match self.mesh_on_demand {
     Some(f) => f(on_demand)
     None => ()
@@ -173,6 +186,15 @@ pub fn Transport::sync_on_demand(self : Transport) -> Unit {
       Some(f) => f()
       None => ()
     }
+  }
+}
+
+/// A stream on the Hub ended `station_offline` while its roster still has the station: gone from the Hub till a newer
+/// life says it online (`sync_on_demand`).
+fn Transport::note_hub_gone(self : Transport, link : SharedHubLink, end : effect::Exit[Unit]) -> Unit {
+  let key = self.workspace + "/" + self.station
+  if end is effect::Exit::Failed(_) && hub_fallback_code(end) == HUB_FALLBACK_OFFLINE && !link.closed && link.is_online(key) {
+    self.hub_gone_at = Some(link.life_at(key))
   }
 }
 
@@ -993,6 +1015,7 @@ fn Transport::routed_k(
       k(effect::Exit::Interrupted)
       return
     }
+    self.note_hub_gone(link, end)
     if allow_p2p_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req, allow_p2p_fallback=allow_p2p_fallback) {
       fallback(hub_fallback_code(end))
     } else {

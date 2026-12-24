@@ -59,6 +59,32 @@ test "d269: an /events stream fallen back station_offline, its P2P head not come
   r.h.stop()
 }
 
+test "d269: a station back within the Hub's grace, never said offline: its newer online life asks the Hub again at once, an older or equal one never" {
+  let r = FbRig::new()
+  r.heads[0] = false
+  r.life("online", 10)
+  let lives = [0]
+  let heads = [0]
+  r.open_live("/events?since=5", lives, heads)
+  d269_must(r.hub_events() == 1 && r.codes.length() == 0, "on the Hub's roster: asked of the Hub")
+  // (the station's socket gone, the Hub refuses the stream and keeps its life online)
+  r.h.frame(hub_test_frame(HUB_RST, r.last_open_sid(), HUB_SSE_PRIO, hub_number(1L, 2)))
+  d269_must(r.codes == ["station_offline"] && r.station.hub_return.is_some(), "on the P2P link, its dial with no head")
+  r.pass(3000)
+  r.life("online", 10)
+  d269_must(r.hub_events() == 1, "the same life told again: the station is still gone")
+  let at = r.h.rt.now()
+  r.life("online", 11)
+  d269_must(r.hub_events() == 2 && r.h.rt.now() == at, "asked of the Hub again as the station's new life came, not after HUB_RETURN_MS")
+  d269_must(r.last_hub_path().contains("since=5") && r.ended.length() == 0, "from its cursor, never ended")
+  d269_must(r.station.fallen_back.length() == 0 && r.station.hub_return.is_none(), "its P2P dial let go of, no backoff left")
+  r.h.frame(hub_test_res(r.last_open_sid(), HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  d269_must(lives[0] == 1 && heads[0] == 1, "headed over the Hub")
+  r.life("online", 12)
+  d269_must(r.hub_events() == 2 && r.ended.length() == 0, "open and well: a newer life opens nothing")
+  r.h.stop()
+}
+
 test "d269: a Hub flapping HUB_REGAIN_MOST + 1 times is asked HUB_REGAIN_MOST times, then the P2P dial alone answers and is handed back after HUB_RETURN_MS" {
   let r = FbRig::new()
   r.heads[0] = false
