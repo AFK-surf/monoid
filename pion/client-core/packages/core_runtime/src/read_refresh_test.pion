@@ -1,7 +1,7 @@
 import "base_codec"
 import "protocol"
 import "sql"
-import "sqlite"
+import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 import "sync"
@@ -13,14 +13,15 @@ fn read_refresh_fixture_open(s : sqlite_shell::SqliteShell, name : String) -> sq
   }
 }
 
-fn refresh_seed(s : sqlite_shell::SqliteShell, name : String, image : sqlite::Db) -> Unit {
+fn refresh_seed(s : sqlite_shell::SqliteShell, name : String, image : sqlite_ffi::Db) -> Unit {
   rlh_must(!s.has(name), "seed only a new account")
   let dst = match s.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
   match dst.backup_from(image) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
 }
 
 // Keep the source open only for this test. Each mode gets its own keeper and opens its own connection.
-fn refresh_check_image(s : sqlite_shell::SqliteShell, fresh : sql::Sql, image : sqlite::Db) -> Unit {
+fn refresh_check_image(s : sqlite_shell::SqliteShell, fresh : sql::Sql, image : sqlite_ffi::Db) -> Unit {
   let rows = fn(db : sql::Sql, q : String) -> String {
     let all : Array[base_codec::Json] = []
     match db.all(q) {
@@ -46,7 +47,7 @@ fn refresh_check_image(s : sqlite_shell::SqliteShell, fresh : sql::Sql, image : 
 // Keep the calls adjacent. A forced refresh here would hide the row update the next call must send.
 test "read refresh: repeated reads preserve replies, kept chats and rows after rollback or attend" {
   let builder = sqlite_shell::SqliteShell::new(Harness::new().rt, install_waiting=false)
-  let fresh = read_refresh_fixture_open(builder, "fresh")
+  let fresh = read_refresh_fixture_open(builder, ":memory:")
   let image = match builder.db_of(fresh.id) { Some(d) => d; None => panic("missing account") }
   refresh_check_image(builder, fresh, image)
   for mode in ["keep", "drop", "zero", "default", "move", "offline", "attend", "refused", "sql", "advance", "pending", "revoked", "bad", "invalid"] {

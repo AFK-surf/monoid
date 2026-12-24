@@ -1,7 +1,7 @@
 import "effect"
 import "store"
 
-test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" (world : World) {
+test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" {
   let tmp = po_getenv("TMPDIR".as_cstr())
   let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
   while root.ends_with("/") {
@@ -12,8 +12,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(world, path)
-  sh.keep_wal_file("summary", path, world=Some(world))
+  seed_empty_account_file(path)
+  sh.keep_wal_file("summary", path)
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))
@@ -184,7 +184,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_must(po_rmdir(dir.as_cstr()) == 0, "removed WAL directory")
 }
 
-test "chat_opened_summary avoids cold archive pages after listing active chats" (world : World) {
+test "chat_opened_summary avoids cold archive pages after listing active chats" {
   let tmp = po_getenv("TMPDIR".as_cstr())
   let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
   while root.ends_with("/") {
@@ -195,8 +195,8 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(world, path)
-  sh.keep_wal_file("summary", path, world=Some(world))
+  seed_empty_account_file(path)
+  sh.keep_wal_file("summary", path)
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))

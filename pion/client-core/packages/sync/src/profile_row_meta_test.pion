@@ -175,7 +175,7 @@ test "a warm read of the accounts' rows reads none of the overviews', profiles' 
   db.close()
   let page = prm_count(sci_open(s, "prm-pages"), "PRAGMA page_size")
   let keeper = sci_copy(s, "prm-pages", "prm-pages-copy")
-  let (misses, rows_n) = sci_misses(keeper, reads[0], [key, "w1/", "w10"])
+  let (misses, rows_n) = sci_misses("prm-pages-copy", reads[0], [key, "w1/", "w10"])
   prm_must(rows_n == n, "every station: " + rows_n.to_string())
   let parts_pages = part_bytes / page
   let rows_pages = rows_bytes / page

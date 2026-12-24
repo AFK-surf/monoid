@@ -16,7 +16,7 @@
 import "base_codec"
 import "effect"
 import "sql"
-import "sqlite"
+import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 
@@ -114,7 +114,7 @@ fn mbe_open_counted_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql
   db
 }
 
-fn mbe_seed_rows_raw(raw : sqlite::Db, station : String, prefix : String, count : Int, size_bytes : Int, payload : String, used_base : Int64) -> Unit {
+fn mbe_seed_rows_raw(raw : sqlite_ffi::Db, station : String, prefix : String, count : Int, size_bytes : Int, payload : String, used_base : Int64) -> Unit {
   if raw.exec("BEGIN IMMEDIATE") is Err(e) { panic("seed begin: " + e.message) }
   let sql_text = "WITH RECURSIVE r(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM r WHERE id < ?1) INSERT INTO md_kept(station, key, of, size, used, json) SELECT ?2, ?3 || id, 't:1', ?4, ?5 + id, ?6 FROM r"
   let st = match raw.prepare(sql_text) {
@@ -127,23 +127,16 @@ fn mbe_seed_rows_raw(raw : sqlite::Db, station : String, prefix : String, count 
   let _ = st.bind_int64(4, size_bytes.to_int64())
   let _ = st.bind_int64(5, used_base)
   let _ = st.bind_text(6, payload)
-  let step_res = st.step()
+  let rc = st.step()
   let _ = st.finalize()
-  match step_res {
-    Ok(sqlite::StepResult::Done) => ()
-    Ok(sqlite::StepResult::Row) => {
-      let _ = raw.exec("ROLLBACK")
-      panic("seed step unexpected row")
-    }
-    Err(e) => {
-      let _ = raw.exec("ROLLBACK")
-      panic("seed step err: " + e.message)
-    }
+  if rc != sqlite_ffi::SQLITE_DONE {
+    let _ = raw.exec("ROLLBACK")
+    panic("seed step rc=" + rc.to_string() + ": " + raw.errmsg())
   }
   if raw.exec("COMMIT") is Err(e) { panic("seed commit: " + e.message) }
 }
 
-fn mbe_seed_one_raw(raw : sqlite::Db, station : String, key : String, size_bytes : Int, payload : String, used : Int64) -> Unit {
+fn mbe_seed_one_raw(raw : sqlite_ffi::Db, station : String, key : String, size_bytes : Int, payload : String, used : Int64) -> Unit {
   let st = match raw.prepare("INSERT INTO md_kept(station, key, of, size, used, json) VALUES (?1, ?2, 't:1', ?3, ?4, ?5)") {
     Ok(x) => x
     Err(e) => panic("seed one prepare: " + e.message)
@@ -153,54 +146,40 @@ fn mbe_seed_one_raw(raw : sqlite::Db, station : String, key : String, size_bytes
   let _ = st.bind_int64(3, size_bytes.to_int64())
   let _ = st.bind_int64(4, used)
   let _ = st.bind_text(5, payload)
-  let step_res = st.step()
+  let rc = st.step()
   let _ = st.finalize()
-  match step_res {
-    Ok(sqlite::StepResult::Done) => ()
-    Ok(sqlite::StepResult::Row) => panic("seed one step unexpected row")
-    Err(e) => panic("seed one step err: " + e.message)
+  if rc != sqlite_ffi::SQLITE_DONE {
+    panic("seed one step rc=" + rc.to_string() + ": " + raw.errmsg())
   }
 }
 
-fn mbe_raw_count_and_bytes(raw : sqlite::Db) -> (Int, Int64) {
+fn mbe_raw_count_and_bytes(raw : sqlite_ffi::Db) -> (Int, Int64) {
   let st = match raw.prepare("SELECT count(*), coalesce(sum(size), 0) FROM md_kept") {
     Ok(x) => x
     Err(e) => panic("obs prepare: " + e.message)
   }
-  match st.step() {
-    Ok(sqlite::StepResult::Row) => ()
-    Ok(sqlite::StepResult::Done) => {
-      let _ = st.finalize()
-      panic("obs step returned done")
-    }
-    Err(e) => {
-      let _ = st.finalize()
-      panic("obs step err: " + e.message)
-    }
+  let rc = st.step()
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let _ = st.finalize()
+    panic("obs step rc=" + rc.to_string())
   }
-  let cnt = st.column_int64(0).unwrap_or(0L).to_int()
-  let sum = st.column_int64(1).unwrap_or(0L)
+  let cnt = st.column_int64(0).to_int()
+  let sum = st.column_int64(1)
   let _ = st.finalize()
   (cnt, sum)
 }
 
-fn mbe_raw_page_size(raw : sqlite::Db) -> Int {
+fn mbe_raw_page_size(raw : sqlite_ffi::Db) -> Int {
   let st = match raw.prepare("PRAGMA page_size") {
     Ok(x) => x
     Err(e) => panic("page_size prepare: " + e.message)
   }
-  match st.step() {
-    Ok(sqlite::StepResult::Row) => ()
-    Ok(sqlite::StepResult::Done) => {
-      let _ = st.finalize()
-      panic("page_size step returned done")
-    }
-    Err(e) => {
-      let _ = st.finalize()
-      panic("page_size step err: " + e.message)
-    }
+  let rc = st.step()
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let _ = st.finalize()
+    panic("page_size step rc=" + rc.to_string())
   }
-  let ps = st.column_int64(0).unwrap_or(0L).to_int()
+  let ps = st.column_int64(0).to_int()
   let _ = st.finalize()
   ps
 }
@@ -320,6 +299,7 @@ test "md_kept bounded eviction: small 12 KiB rows hit 32-row cap (384 KiB/turn)"
   let budget : Int64 = store::md_evict_turn_bytes().to_int64()
   // 2,750 x 12 KiB = 33,792,000 B (> 32 MiB). 32 x 12 KiB = 384 KiB <= 512 KiB.
   mbe_seed_rows_raw(raw, "ws1/st-a", "16.1.s", 2750, row_bytes, "[]", 100L)
+  let _ = raw.close()
 
   let stores = store::MdStores::new(db, "ws1/st-a")
   let st_a = stores.for_station("ws1/st-a")
@@ -368,6 +348,7 @@ test "md_kept bounded eviction: small row before oversized row evicts only small
   // Oldest row: 10 KiB. Next 33 rows: 1 MiB each. Total = 33 MiB + 10 KiB > 32 MiB.
   mbe_seed_one_raw(raw, "ws1/st-a", "16.1.small0", ten_k, "[]", 1L)
   mbe_seed_rows_raw(raw, "ws1/st-a", "16.1.big", 33, mib, "[]", 1L)
+  let _ = raw.close()
 
   let stores = store::MdStores::new(db, "ws1/st-a")
   let st_a = stores.for_station("ws1/st-a")
@@ -417,6 +398,7 @@ test "md_kept bounded eviction: <32 rows hitting byte budget keeps evicting() tr
   let row_bytes = 1800 * 1024 // 1.8 MiB each; 20 rows = 35.16 MiB > 32 MiB, count 20 < 32.
   let target : Int64 = store::md_kept_most().to_int64() * 80L / 100L
   mbe_seed_rows_raw(raw, "ws1/st-a", "16.1.h", 20, row_bytes, "[]", 10L)
+  let _ = raw.close()
 
   let stores = store::MdStores::new(db, "ws1/st-a")
   let st_a = stores.for_station("ws1/st-a")
@@ -455,6 +437,7 @@ test "md_kept bounded eviction: <32 zero-byte rows with drifted log_bytes termin
   if raw.exec("INSERT INTO log_bytes(tbl, station, id, bytes) VALUES ('md_kept', 'ws1/st-a', 't:drift', 34603008)") is Err(e) {
     panic("insert drift: " + e.message)
   }
+  let _ = raw.close()
 
   let stores = store::MdStores::new(db, "ws1/st-a")
   let st_a = stores.for_station("ws1/st-a")
@@ -477,6 +460,7 @@ test "md_kept bounded eviction: negative ev_size invalidates cached budget size 
   let target : Int64 = store::md_kept_most().to_int64() * 80L / 100L
   mbe_seed_one_raw(raw, "ws1/st-a", "16.1.neg0", -100, "[]", 1L)
   mbe_seed_rows_raw(raw, "ws1/st-a", "16.1.pos", 33, mib, "[]", 1L)
+  let _ = raw.close()
 
   let stores = store::MdStores::new(db, "ws1/st-a")
   let st_a = stores.for_station("ws1/st-a")
@@ -674,6 +658,7 @@ fn mbe_run_bench_arm(scenario : String, rows : Int, row_bytes : Int, use_w187 : 
     turns += 1
   }
 
+  let _ = obs.close()
   s.dispose()
   mbe_remove_db_files(dir, path)
   BenchRun::{

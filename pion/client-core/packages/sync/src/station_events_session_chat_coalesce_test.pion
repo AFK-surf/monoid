@@ -42,13 +42,12 @@ fn burst_slots(events : Array[wire::Event], expected : Array[Int], head : Option
 }
 
 fn burst_disk_pair(
-  world : World,
   events : Array[wire::Event], slots : Array[Int], sliced : Bool = false, hold : Bool = false,
   initial : Option[wire::Event] = None, callbacks : Int = -1, check : String = "", sidecars : Int = -1,
 ) -> Unit {
   burst_slots(events, slots)
-  let (a, sa) = burst_fixture(world)
-  let (b, sb) = burst_fixture(world)
+  let (a, sa) = burst_fixture()
+  let (b, sb) = burst_fixture()
   let calls : Array[String] = []
   let came : Array[String] = []
   let missed = [0]
@@ -109,30 +108,30 @@ fn burst_disk_pair(
   sb.dispose()
 }
 
-test "burst summaries keep cold insertion order with and without a pending count" (world : World) {
+test "burst summaries keep cold insertion order with and without a pending count" {
   let a = ssh_session("a", 1, "running")
   let b = ssh_session("b", 2, "running")
   let next = ssh_session("a", 3, "running")
   let pending = ssh_pending("a", 1)
   let order = "SELECT a.ord > b.ord FROM session a, session b WHERE a.key='a' AND b.key='b'"
-  burst_disk_pair(world, [a, b, next], [0, 1], check=order)
-  burst_disk_pair(world, [pending, b, next], [1, 2], check=order.replace(">", "<"))
-  burst_disk_pair(world, [a, pending, b, next], [0, 2], check=order, sliced=true)
+  burst_disk_pair([a, b, next], [0, 1], check=order)
+  burst_disk_pair([pending, b, next], [1, 2], check=order.replace(">", "<"))
+  burst_disk_pair([a, pending, b, next], [0, 2], check=order, sliced=true)
 }
 
-test "burst summaries preserve running, pending, arrival and archive transitions" (world : World) {
+test "burst summaries preserve running, pending, arrival and archive transitions" {
   let idle = ssh_session("a", 1, "idle")
   let run = ssh_session("a", 2, "running")
   let pending = ssh_pending("a", 2)
-  burst_disk_pair(world, [idle, ssh_session("a", 3, "idle")], [0])
-  burst_disk_pair(world, [idle, run], [0])
-  burst_disk_pair(world, [run, idle, idle], [0, 1])
-  burst_disk_pair(world, [idle, pending, pending], [0, 2])
-  burst_disk_pair(world, [idle, pending, ssh_pending("a", 1)], [0, 1, 2], check="SELECT process='running' FROM session WHERE key='a'")
-  burst_disk_pair(world, [ssh_session("a", 1, "idle", more=",\"from\":\"old\""), run], [0, 1])
-  burst_disk_pair(world, [idle, ssh_session("a", 2, "idle", more=",\"archivedAt\":10")], [0, 1], check="SELECT a.listed=0 AND a.ord=s.ord-1 FROM session a, session s WHERE a.key='a' AND s.key='seed'")
-  burst_disk_pair(world, [idle, ssh_removed("a"), run], [0, 1, 2])
-  burst_disk_pair(world, [idle, csh_ev("missed", "{}"), run], [0, 1, 2])
+  burst_disk_pair([idle, ssh_session("a", 3, "idle")], [0])
+  burst_disk_pair([idle, run], [0])
+  burst_disk_pair([run, idle, idle], [0, 1])
+  burst_disk_pair([idle, pending, pending], [0, 2])
+  burst_disk_pair([idle, pending, ssh_pending("a", 1)], [0, 1, 2], check="SELECT process='running' FROM session WHERE key='a'")
+  burst_disk_pair([ssh_session("a", 1, "idle", more=",\"from\":\"old\""), run], [0, 1])
+  burst_disk_pair([idle, ssh_session("a", 2, "idle", more=",\"archivedAt\":10")], [0, 1], check="SELECT a.listed=0 AND a.ord=s.ord-1 FROM session a, session s WHERE a.key='a' AND s.key='seed'")
+  burst_disk_pair([idle, ssh_removed("a"), run], [0, 1, 2])
+  burst_disk_pair([idle, csh_ev("missed", "{}"), run], [0, 1, 2])
 }
 
 test "burst summaries retain the live send signal before idle and ignore a replay replacement" {
@@ -157,28 +156,28 @@ test "burst summaries retain the live send signal before idle and ignore a repla
   core.stop()
 }
 
-test "burst shared rows retain barriers, inherited fields and keyed side effects" (world : World) {
+test "burst shared rows retain barriers, inherited fields and keyed side effects" {
   let one = csh_shared(csh_row(1, 1, "one", "running"))
   let two = csh_shared(csh_row(1, 2, "two", "running"))
-  burst_disk_pair(world, [one, two], [1], sidecars=1)
-  burst_disk_pair(world, [one, two], [1], sliced=true, sidecars=1)
-  burst_disk_pair(world, [one, two], [1], hold=true, sidecars=0)
+  burst_disk_pair([one, two], [1], sidecars=1)
+  burst_disk_pair([one, two], [1], sliced=true, sidecars=1)
+  burst_disk_pair([one, two], [1], hold=true, sidecars=0)
   for name in ["missed", "chat-shared-removed", "pin", "dismiss", "read", "mentioned", "hidden", "muted", "kept", "thread-removed", "chat-moved"] {
-    burst_disk_pair(world, [one, csh_ev(name, "{\"id\":\"c1\",\"thread\":101,\"n\":1}"), two], [0, 1, 2])
+    burst_disk_pair([one, csh_ev(name, "{\"id\":\"c1\",\"thread\":101,\"n\":1}"), two], [0, 1, 2])
   }
   for extra in [",\"clientKey\":\"old\"", ",\"named\":{}", ",\"desk\":true", ",\"readSeq\":2", ",\"mentionedSeq\":3", ",\"last\":{\"quotedOnly\":true}", ",\"last\":{\"authorName\":null,\"authorKind\":\"person\",\"author\":\"local\"}"] {
     let prev = csh_shared(csh_row(1, 1, "one", "running", more=extra))
-    burst_disk_pair(world, [prev, csh_shared(csh_row(1, 2, "two", "running", more=",\"named\":null"))], [0, 1])
+    burst_disk_pair([prev, csh_shared(csh_row(1, 2, "two", "running", more=",\"named\":null"))], [0, 1])
   }
-  burst_disk_pair(world, [one, csh_shared(csh_row(1, 2, "two", "running", more=",\"archived\":true"))], [0, 1], check="SELECT count(*)=2 FROM chat WHERE id='c1'")
-  burst_disk_pair(world, [one, csh_shared("{\"id\":\"c1\",\"title\":\"legacy\"}"), two], [0, 1, 2])
+  burst_disk_pair([one, csh_shared(csh_row(1, 2, "two", "running", more=",\"archived\":true"))], [0, 1], check="SELECT count(*)=2 FROM chat WHERE id='c1'")
+  burst_disk_pair([one, csh_shared("{\"id\":\"c1\",\"title\":\"legacy\"}"), two], [0, 1, 2])
 }
 
-test "burst shared rows invalidate a validator on a round trip but keep it for identical rows" (world : World) {
+test "burst shared rows invalidate a validator on a round trip but keep it for identical rows" {
   let a = csh_shared(csh_row(1, 1, "one", "running", more=",\"clientKey\":\"same\""))
   let b = csh_shared(csh_row(1, 2, "two", "running", more=",\"clientKey\":\"same\""))
   let tag = "SELECT count(*) FROM sync_tag WHERE kind='shared'"
-  burst_disk_pair(world, [b, a], [1], initial=Some(a), callbacks=2, check=tag.replace("count(*)", "count(*)=0"))
+  burst_disk_pair([b, a], [1], initial=Some(a), callbacks=2, check=tag.replace("count(*)", "count(*)=0"))
   // `initial=Some(a)` warms the 5-tuple shared_sidecar cache, so repeating `a` skips INSERT INTO shared_sidecar.
-  burst_disk_pair(world, [a, a], [1], initial=Some(a), callbacks=0, check=tag, sidecars=0)
+  burst_disk_pair([a, a], [1], initial=Some(a), callbacks=0, check=tag, sidecars=0)
 }
