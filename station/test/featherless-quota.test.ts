@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { featherlessApiBase, featherlessQuotaOf } from "../src/accounts/quota.ts";
-import { providerFaviconOrigins } from "../src/links/preview.ts";
+import { providerFaviconOrigins } from "../src/accounts/favicon.ts";
 
 describe("featherless quota", () => {
   it("normalizes api base", () => {

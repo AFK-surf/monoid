@@ -31,7 +31,7 @@ import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.
 import { withShellCommand } from "../ops/shell-path.ts";
 import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
-import { providerFavicon } from "../links/preview.ts";
+import { providerFavicon } from "./favicon.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
 import type { Profile } from "../sessions/config.ts";
 
