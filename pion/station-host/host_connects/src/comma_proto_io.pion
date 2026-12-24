@@ -416,9 +416,9 @@ fn handle_comma_request(
     let links_json = match links_opt { Some(ls) => base_codec::json_stringify(comma_links_to_json(ls)); None => "" }
     // P0-1: if an existing record is present (including legacy `workspace == ""`), verify ownership BEFORE invite
     // so an unverified/foreign task can never inherit old memory/links/cursors or bind to this workspace.
-    match CommaTasksStore::load_strict(w, store_path) {
+    match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(old) => match check_record_workspace(store_path, cfg, eff_ws, bridge, old, stop=stop) {
           TaskWsCheck::Verified => ()
           TaskWsCheck::NotOwned => { ws_send_error(ws, req_id, "task belongs to a different workspace"); return }
@@ -446,9 +446,9 @@ fn handle_comma_request(
   if method == "task.put" {
     let task = j_str(params, "task").trim()
     if task == "" { ws_send_error(ws, req_id, "task is required"); return }
-    let rec = match CommaTasksStore::load_strict(w, store_path) {
+    let rec = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -504,9 +504,9 @@ fn handle_comma_request(
 
   if method == "task.status" {
     let task = j_str(params, "task").trim()
-    let rec = match CommaTasksStore::load_strict(w, store_path) {
+    let rec = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) if !r.left => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -543,9 +543,9 @@ fn handle_comma_request(
 
   if method == "task.leave" {
     let task = j_str(params, "task").trim()
-    let belongs = match CommaTasksStore::load_strict(w, store_path) {
+    let belongs = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => true
           TaskWsCheck::NotOwned => false

@@ -122,8 +122,8 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
   let op = field(request, "op")
   let params = prop(request, "params")
   let connect_ws = match verify_comma_connect_scope(w, self.data, connect, ws) { Ok(v) => v; Err(_) => None }
-  let rec = match host_connects::CommaTasksStore::load_strict(w, self.data + "/comma-tasks.json") {
-    Ok(st) => st.get(connect, field(params, "task"))
+  let rec = match host_connects::comma_task(self.data + "/comma-tasks.json", connect, field(params, "task")) {
+    Ok(found) => found
     Err(e) => { req.answer(Err(e)); return }
   }
   match comma_task_back_authorize(op, connect_ws, ws, rec, req.peer) {
