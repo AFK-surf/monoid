@@ -18,12 +18,17 @@ struct OverviewChange {
   patches : Map[Int, (String, String)]
 }
 
+// Nothing to tell (`equal`), or nothing that can be told apart.
+fn OverviewChange::none(equal : Bool) -> OverviewChange {
+  OverviewChange::{ equal, before: [], set: [], removed: [], raw_profiles: None, items: [], raw_items: [], patches: Map::new() }
+}
+
 fn overviews_comparable_equal(before_json : String, after_json : String, now~ : Option[Int64] = None) -> Bool {
   before_json == after_json || compare_overview(before_json, after_json, now).equal
 }
 
 fn compare_overview(before : String, after : String, now : Option[Int64]) -> OverviewChange {
-  let invalid = OverviewChange::{ equal: false, before: [], set: [], removed: [], raw_profiles: None, items: [], raw_items: [], patches: Map::new() }
+  let invalid = OverviewChange::none(false)
   let b = match base_codec::json_parse(before) { Ok(Obj(fs)) => fs; _ => return invalid }
   let a = match base_codec::json_parse(after) { Ok(Obj(fs)) => fs; _ => return invalid }
   let previous : Map[String, base_codec::Json] = Map::new()
@@ -56,6 +61,65 @@ fn compare_overview(before : String, after : String, now : Option[Int64]) -> Ove
     equal: fields.length() == 0 && removed.length() == 0,
     before: b, set: fields, removed, raw_profiles, items, raw_items, patches: Map::new(),
   }
+}
+
+// Where the value that begins at `from` ends in `text`, JSON as `json_stringify` writes it (no space between tokens).
+fn raw_value_end(text : String, from : Int) -> Int {
+  let n = text.length()
+  let mut i = from
+  let mut depth = 0
+  while i < n {
+    let c = text.code_unit_at(i)
+    if c == 34 {
+      i += 1
+      while i < n && text.code_unit_at(i) != 34 { i += if text.code_unit_at(i) == 92 { 2 } else { 1 } }
+    } else if c == 123 || c == 91 {
+      depth += 1
+    } else if c == 125 || c == 93 {
+      if depth == 0 { return i }
+      depth -= 1
+    } else if c == 44 && depth == 0 { return i }
+    i += 1
+  }
+  n
+}
+
+// An object's own fields as they stand in its text, none of them parsed. None for anything else.
+fn raw_fields(text : String) -> Option[Map[String, String]] {
+  let n = text.length()
+  if n < 2 || text.code_unit_at(0) != 123 || text.code_unit_at(n - 1) != 125 { return None }
+  let out : Map[String, String] = Map::new()
+  let mut i = 1
+  while i < n - 1 {
+    if text.code_unit_at(i) != 34 { return None }
+    let mut colon = i + 1
+    while colon < n && text.code_unit_at(colon) != 34 { colon += if text.code_unit_at(colon) == 92 { 2 } else { 1 } }
+    colon += 1
+    if colon >= n || text.code_unit_at(colon) != 58 { return None }
+    let end = raw_value_end(text, colon + 1)
+    let key = text.slice(i + 1, colon - 1)
+    if end >= n || out.contains(key) { return None }
+    out.set(key, text.slice(colon + 1, end))
+    i = end + 1
+  }
+  Some(out)
+}
+
+// Whether `compare_overview` would find nothing to tell, looking only into the values whose bytes moved: most of an
+// overview stands still between two publications, and parsing both whole was most of what a quiet stream cost.
+// False where it cannot tell so cheaply.
+fn overview_stands(before : String, after : String, now : Option[Int64]) -> Bool {
+  let (b, a) = match (raw_fields(before), raw_fields(after)) { (Some(b), Some(a)) => (b, a); _ => return false }
+  if a.length() != b.length() { return false }
+  for key in a.keys() {
+    let old = match b.get(key) { Some(v) => v; None => return false }
+    if old == a[key] { continue }
+    let (prev, next) = match (base_codec::json_parse(old), base_codec::json_parse(a[key])) { (Ok(p), Ok(n)) => (p, n); _ => return false }
+    if key == "profiles" {
+      if changed_profiles(prev, next, now).0 { return false }
+    } else if overview_value_comparable(key, prev, Some(prev)) != overview_value_comparable(key, next, Some(prev)) { return false }
+  }
+  true
 }
 
 // Only replace individual rows with unique ids in the same order and unchanged visibility.

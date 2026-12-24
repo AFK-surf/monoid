@@ -372,8 +372,11 @@ fn build_overview_fields(
     ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
-    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr); None => base_codec::json_obj([]) }),
-    ("contextCaps", catalog_context_caps_from(batch_catalog_models(data, batch), profiles_arr)),
+    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr, index=batch_catalog_index(models, batch)); None => base_codec::json_obj([]) }),
+    ("contextCaps", {
+      let models = batch_catalog_models(data, batch)
+      catalog_context_caps_from(models, profiles_arr, index=match models { Some(all) => batch_catalog_index(all, batch); None => None })
+    }),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
@@ -408,7 +411,7 @@ fn build_overview_fields(
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
   if let Some(copies) = owner.copies {
-    overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages)))
+    overview.push(("copies", batch_copies(w, data, copies, viewer_ws_id, manages, batch)))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
@@ -468,6 +471,8 @@ fn overview_batch(
     feedback: None,
     cold_catalog_models: None,
     catalog_models: None,
+    catalog_index: None,
+    copies: Map::new(),
   }
 }
 
@@ -485,6 +490,7 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
+  let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
@@ -520,6 +526,7 @@ fn publish_overview(
       }
       None => ()
     }
+    if let Some(me) = member_events { me.overviews.made(events_now(), (clock_monotonic_us() - began + 999L) / 1000L) }
     sent || member_events.is_some()
   }
   let shown = match owner.moves {

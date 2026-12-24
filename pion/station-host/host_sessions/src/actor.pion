@@ -761,7 +761,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // Only refresh agent-home skills off-actor when config.json actually changed.
         let _ = skills_sync.maybe_sync(waits, data, owner.assets, app=app)
         account_summary_due()
-        if is_serving { publish(); owner.comma_bridge.push_metadata_all() }
+        if is_serving { remoting.events.overviews.asked(events_now()); owner.comma_bridge.push_metadata_all() }
       }
       let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
         if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
@@ -887,7 +887,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
         let team_moved = owner.failover.team_moved_taken()
-        if profiles.take_round_wrote_status() || team_moved || remoting.events.take_overview_due(events_now()) { publish() }
+        if profiles.take_round_wrote_status() || team_moved { remoting.events.overviews.asked(events_now()) }
+        if remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }

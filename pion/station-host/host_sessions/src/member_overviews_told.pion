@@ -22,11 +22,13 @@ struct OverviewsTold {
   mut told_at : Int64
   // When they are to be made again for a background change (-1: not asked).
   mut due : Int64
+  // Until when a change anyone asked to be told (`asked`) waits, so that telling takes a part of the actor's time.
+  mut rest_until : Int64
   // The bytes of what `told_overviews` keeps, kept as it changes (`set_told_overview` and the two beside it alone).
   mut told_bytes : Int
 }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, told_bytes: 0 } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0 } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
 fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : String) -> Unit {
@@ -67,6 +69,25 @@ fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
   let at = if paced > now { paced } else { now }
   if self.due < 0L || at < self.due { self.due = at }
+}
+
+// Making the overviews takes the sessions actor, on which every chat of the station waits: after each it rests this many
+// times as long as that took, so a source that never stops asking gets at most a tenth of the actor's time.
+let OVERVIEW_REST_TIMES : Int64 = 9L
+
+// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what changes unasked asks
+// here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
+// what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off, and a clock set
+// back never holds it longer than `OVERVIEW_SOON_MS`.
+fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
+  let at = if self.rest_until <= now { now } else if self.rest_until - now > OVERVIEW_SOON_MS { now + OVERVIEW_SOON_MS } else { self.rest_until }
+  if self.due < 0L || at < self.due || self.due - now > OVERVIEW_SOON_MS { self.due = at }
+}
+
+// The overviews were made and told: by `now`, in `took_ms`.
+fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Unit {
+  let rest = took_ms * OVERVIEW_REST_TIMES
+  self.rest_until = now + (if rest > OVERVIEW_SOON_MS { OVERVIEW_SOON_MS } else { rest })
 }
 
 // A round can finish dozens of account checks together. Each answer goes back at once,

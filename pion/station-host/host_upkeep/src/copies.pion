@@ -600,11 +600,12 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
     for k in st.heard_formerly.keys() { hf.push(k) }
     (t, c, ks, st.empty, st.export_error, st.export_tries, st.restorable.get(ws), st.home, hf.to_imm())
   })
+  let names = peer_names_in(w, data, ws)
   let keepers : Array[base_codec::Json] = []
   for k in keepers_snap {
     keepers.push(base_codec::json_obj([
       ("station", base_codec::json_str(k.station)),
-      ("name", base_codec::json_str(peer_name_in(w, data, ws, k.station))),
+      ("name", base_codec::json_str(peer_name_of(names, k.station))),
       ("path", base_codec::json_str(k.path)),
       ("tier", base_codec::json_str(k.tier)),
       ("to", base_codec::json_int64(k.to)),
@@ -661,7 +662,7 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
   }
   let formerly : Array[base_codec::Json] = []
   for s in formerly_list { formerly.push(base_codec::json_str(s)) }
-  let backup = compact_status(self.s3_settings(w, data, ws), manage)
+  let backup = compact_status(self.s3_settings(w, data, ws, names=Some(names)), manage)
   let (retiring, taking) = retire_overview_for(w, data, ws, home_ws)
   base_codec::json_obj([
     ("to", base_codec::json_int64(to)),

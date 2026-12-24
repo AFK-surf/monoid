@@ -580,13 +580,18 @@ fn catalog_lookup(find : (String) -> Option[base_codec::Json], model : String) -
   None
 }
 
-fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
-  // json_get scans the catalog. Index it once for all the models this viewer may see.
+// json_get scans the catalog. Index it once for all the models asked of it.
+fn catalog_by_id(models : base_codec::Json) -> Map[String, base_codec::Json] {
   let by_id : Map[String, base_codec::Json] = Map::new()
   match models {
     Obj(fields) => { for pair in fields { if !by_id.contains(pair.0) { by_id.set(pair.0, pair.1) } } }
-    _ => return base_codec::json_obj([])
+    _ => ()
   }
+  by_id
+}
+
+fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match index { Some(m) => m; None => catalog_by_id(models) }
   let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let out : Array[(String, base_codec::Json)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -970,14 +975,16 @@ fn run_catalog_and_feed_watcher(
 }
 
 // overview.ts modelWindows. Resolve aliases against the same catalog used at launch.
-fn catalog_context_caps_from(models : Option[base_codec::Json], profiles : Array[base_codec::Json]) -> base_codec::Json {
+fn catalog_context_caps_from(models : Option[base_codec::Json], profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match (index, models) { (Some(m), _) => m; (None, Some(all)) => catalog_by_id(all); (None, None) => Map::new() }
+  let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let windows : Array[(String,base_codec::Json)] = []
   let seen : Map[String,Bool] = Map::new()
   for p in profiles {
     for m in string_items(prop(p,"models")) {
       if seen.contains(m) { continue }
       seen.set(m,true)
-      if model_window(models,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
+      if model_window_by(find,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
     }
   }
   base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES.to_array())),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
