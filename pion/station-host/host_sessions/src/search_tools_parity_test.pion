@@ -272,12 +272,10 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
       fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
       fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
       fn(ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
-        let q = host_mesh::ReplyQueue::new(ids.length())
-        for i in 0..<ids.length() {
-          asked2 += 1
-          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, refused: reply.refused, unreached: reply.unreached, stopped: reply.stopped, stopping: reply.stopping, no_bytes: reply.no_bytes })
-        }
-        collect_peer_search_replies(ids, q, clock_monotonic_us() / 1000L + 5000L, "did not answer")
+        asked2 += ids.length()
+        let out : Array[SearchPeerOutcome] = []
+        for _ in ids { out.push(peer_reply_to_search_outcome(reply)) }
+        out
       },
     ) {
       Ok(s) => s

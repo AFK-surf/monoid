@@ -1,0 +1,18 @@
+import "base_codec"
+
+// A chat opened on another station, both halves (`peer_opening`, `PeerOpening::opened`) with `ask_peer` answering between
+// them as that station would.
+fn create_peer_chat_with(
+  call : StationTool,
+  cloud : base_codec::Json,
+  ws : String,
+  args : base_codec::Json,
+  resolve_station : (String) -> Result[String,String],
+  load_preset : (String) -> Option[base_codec::Json],
+  ask_peer : (String, base_codec::Json) -> Result[base_codec::Json,String],
+  send_first : (PeerChatTarget, base_codec::Json, String) -> Result[Unit,String],
+  now_ms : Int64,
+) -> Result[String,String] {
+  let (opening,body) = peer_opening(call,cloud,ws,args,resolve_station,load_preset,now_ms)?
+  opening.opened(call,ask_peer(opening.station,body)?,send_first)
+}

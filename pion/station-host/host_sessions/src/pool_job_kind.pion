@@ -52,6 +52,7 @@ fn job_kind(job : Job) -> String {
     ScreenSnapshot(_) => "ScreenSnapshot"
     ChangeScreenService(_, _, _) => "ChangeScreenService"
     ToolAnswered(_, _) => "ToolAnswered"
+    ToolGathered(_, _) => "ToolGathered"
     ScreenTool(_) => "ScreenTool"
     ConnectApi(_) => "ConnectApi"
     ConnectPost(_) => "ConnectPost"
