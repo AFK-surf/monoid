@@ -4096,3 +4096,260 @@ test "recap: paused 0Hz backdrop upgrades on late register and re-captures once 
   }
   cleanup()
 }
+
+fn recap_tiny_share_near(got : Double, want : Double, eps : Double, msg : String) -> Unit {
+  let diff = got - want
+  let ad = if diff < 0.0 { -diff } else { diff }
+  if ad > eps {
+    panic(msg + ": got " + got.to_string() + ", want " + want.to_string())
+  }
+}
+
+fn recap_assert_tiny_share_summary_and_poster(summary : RecapSummary, label : String) -> Unit {
+  if summary.models.length() != 3 {
+    panic("\{label}: expected 3 retained models, got \{summary.models.length()}")
+  }
+  if summary.models[0].0 != "Big Model" || summary.models[1].0 != "Sub One Pct" || summary.models[2].0 != "Tiny Model" {
+    panic("\{label}: unexpected model order")
+  }
+  recap_tiny_share_near(summary.models[0].1, 99.56, 0.000001, "\{label}: models[0] pct")
+  recap_tiny_share_near(summary.models[1].1, 0.4, 0.000001, "\{label}: models[1] 0.4% pct")
+  recap_tiny_share_near(summary.models[2].1, 0.04, 0.000001, "\{label}: models[2] 0.04% pct")
+  if summary.models[2].2 != "" {
+    panic("\{label}: unpriced tiny model costText must stay empty")
+  }
+  if !summary.json.contains("0.04") || !summary.json.contains("0.4") {
+    panic("\{label}: summary json dropped sub-1% pct values: \{summary.json}")
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2960@stillfail",
+  )
+  t.draw()
+  let words = collections::arr_map(t.words(), fn(w) { w.0 })
+  let mut lt1_count = 0
+  for w in words {
+    if w == "0%" {
+      panic("\{label}: poster rendered 0% for positive tiny share: " + words.join("|"))
+    }
+    if w == "<1%" {
+      lt1_count += 1
+    }
+  }
+  if lt1_count < 2 {
+    panic("\{label}: expected at least 2 <1% labels (for 0.4% and 0.04%), got \{lt1_count}: " + words.join("|"))
+  }
+}
+
+test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead of 0% on both JSON and typed paths" {
+  // Pure formatter boundaries
+  if recap_format_pct(0.0) != "0%" || recap_format_pct(0.04) != "<1%" || recap_format_pct(0.4) != "<1%" || recap_format_pct(0.99) != "<1%" || recap_format_pct(1.0) != "1%" || recap_format_pct(99.96) != "100%" {
+    panic("recap_format_pct boundary mismatch")
+  }
+
+  let models_json = base_codec::json_arr([
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Big Model")),
+      ("share", base_codec::json_num(0.9956)),
+      ("costText", base_codec::json_str("$10")),
+      ("tokensText", base_codec::json_str("995.6K")),
+    ]),
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Sub One Pct")),
+      ("share", base_codec::json_num(0.004)),
+      ("costText", base_codec::json_str("$1")),
+      ("tokensText", base_codec::json_str("4K")),
+    ]),
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Tiny Model")),
+      ("share", base_codec::json_num(0.0004)),
+      ("costText", base_codec::json_str("")),
+      ("tokensText", base_codec::json_str("400")),
+    ]),
+  ])
+  let me_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+  ]))
+  let ws_val = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", me_val),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+
+  // 1) JSON path (also verify 999,600 vs 400 = 0.04% when it is top_model_pct gold tile)
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  let base = recap_test_source([])
+  let json_recap = codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String("$11")),
+    ("callsText", codec::Json::String("10 calls")),
+    ("tokensText", codec::Json::String("1M")),
+    ("activeDays", codec::Json::Number(1.0, Option::None)),
+    ("streakDays", codec::Json::Number(1.0, Option::None)),
+    ("busiestLabel", codec::Json::String("1/1")),
+    ("busiestValue", codec::Json::String("$11")),
+    ("dailyBars", codec::Json::Array([])),
+    ("monthlyBars", codec::Json::Array([])),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Big Model")),
+        ("share", codec::Json::Number(0.9956, Option::None)),
+        ("costText", codec::Json::String("$10")),
+        ("tokensText", codec::Json::String("995.6K")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Sub One Pct")),
+        ("share", codec::Json::Number(0.004, Option::None)),
+        ("costText", codec::Json::String("$1")),
+        ("tokensText", codec::Json::String("4K")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Tiny Model")),
+        ("share", codec::Json::Number(0.0004, Option::None)),
+        ("costText", codec::Json::String("")),
+        ("tokensText", codec::Json::String("400")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ]))
+  let src_json = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" {
+        sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: 1 }
+      } else if name == "me" {
+        sfbase::Topic::{ value: Some(me_val), error: Option::None, version: 1 }
+      } else if name == "workspace" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme"))]))), error: Option::None, version: 1 }
+      } else if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(json_recap), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  recap_assert_tiny_share_summary_and_poster(recap_data_of(src_json), "json-path")
+
+  // 2) Typed-bus path (999,600 vs 400 = 0.04% plus 0.4% row)
+  let head = recap_test_view_json(
+    cost_text="$11",
+    calls_text="10 calls",
+    tokens_text="1M",
+    active_days=1,
+    streak_days=1,
+    busiest_label="1/1",
+    busiest_value="$11",
+    daily_bars=[],
+    monthly_bars=[],
+  )
+  let full_base = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("dailyBars", base_codec::json_arr([])),
+    ("monthlyBars", base_codec::json_arr([])),
+    ("models", models_json),
+    ("topChats", base_codec::json_arr([])),
+  ])
+  let snap = core_bus::typed_usage_recap_from_base(full_base)
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
+  }
+  let src_typed = sfbase::Source::{
+    ..src_json,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+      } else {
+        (src_json.topic_read)(name, params)
+      }
+    },
+  }
+  recap_assert_tiny_share_summary_and_poster(recap_data_of(src_typed), "typed-path")
+
+  // 3) Top-model gold tile renders <1% (not blank or 0%) when top_model_pct is 0.04% (e.g. 400 / 1,000,000)
+  let top_tiny_recap = codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String("$10")),
+    ("callsText", codec::Json::String("10 calls")),
+    ("tokensText", codec::Json::String("1M")),
+    ("activeDays", codec::Json::Number(1.0, Option::None)),
+    ("streakDays", codec::Json::Number(1.0, Option::None)),
+    ("busiestLabel", codec::Json::String("1/1")),
+    ("busiestValue", codec::Json::String("$10")),
+    ("dailyBars", codec::Json::Array([])),
+    ("monthlyBars", codec::Json::Array([])),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Tiny Top")),
+        ("share", codec::Json::Number(0.0004, Option::None)),
+        ("costText", codec::Json::String("")),
+        ("tokensText", codec::Json::String("400")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ]))
+  let src_top_tiny = sfbase::Source::{
+    ..src_json,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(top_tiny_recap), error: Option::None, version: 1 }
+      } else {
+        (src_json.topic_read)(name, params)
+      }
+    },
+  }
+  let top_summary = recap_data_of(src_top_tiny)
+  recap_tiny_share_near(top_summary.top_model_pct, 0.04, 0.000001, "top_tiny top_model_pct")
+  let t_top = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, top_summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3090@stillfail",
+  )
+  t_top.draw()
+  let top_words = collections::arr_map(t_top.words(), fn(w) { w.0 })
+  let mut top_lt1 = 0
+  for w in top_words {
+    if w == "0%" {
+      panic("top_tiny poster rendered 0%: " + top_words.join("|"))
+    }
+    if w == "<1%" {
+      top_lt1 += 1
+    }
+  }
+  if top_lt1 < 2 {
+    panic("expected <1% on both gold tile and model row for top_model_pct=0.04%, got \{top_lt1}: " + top_words.join("|"))
+  }
+
+  sfbase::chats_typed_lookup.v = was
+  sf::set_language(Option::None)
+  recap_reset()
+}

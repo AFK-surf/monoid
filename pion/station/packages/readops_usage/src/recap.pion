@@ -848,11 +848,11 @@ pub fn usage_recap_json(
   let sorted_models = readops_core::stable_sort(
     model_list,
     fn(a : RecapModelAgg, b : RecapModelAgg) -> Int {
-      let c1 = recap_cmp_desc_i64(a.cost_nano, b.cost_nano)
+      let c1 = recap_cmp_desc_f64(a.tokens, b.tokens)
       if c1 != 0 { return c1 }
-      let c2 = recap_cmp_desc_f64(a.tokens, b.tokens)
+      let c2 = recap_cmp_desc_f64(a.calls, b.calls)
       if c2 != 0 { return c2 }
-      let c3 = recap_cmp_desc_f64(a.calls, b.calls)
+      let c3 = recap_cmp_desc_i64(a.cost_nano, b.cost_nano)
       if c3 != 0 { return c3 }
       readops_local::utf8_order(a.model, b.model)
     },
