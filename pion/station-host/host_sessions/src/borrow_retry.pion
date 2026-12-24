@@ -162,6 +162,7 @@ fn borrow_open_failed(
 }
 
 fn borrow_items(owner : TurnOwner, queue : Mutex[Map[String, BorrowRetry]]) -> Array[BorrowRetry] {
+  if queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Bool { m.is_empty() }) { return [] }
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   let items : Array[BorrowRetry] = []
   queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit {

@@ -387,7 +387,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-        owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
+        owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         return Ok(())
@@ -401,7 +401,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-    owner.active.set(dl.key,dl.run)
+    owner.active_put(dl.key,dl.run)
     sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
     return Ok(())
@@ -418,7 +418,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let spec = dl.spec
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
-  owner.active.set(key,dl.run)
+  owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
@@ -600,7 +600,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
-        owner.active.set(key,run)
+        owner.active_put(key,run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         let launch = ActorRunnerLaunch::{
@@ -631,7 +631,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
             return Ok(())
           }
           Err(e) => {
-            let _ = owner.active.remove(key)
+            owner.active_drop(key)
             sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)
@@ -652,7 +652,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       RunnerSourceState::RunnerMissing => None
       RunnerSourceState::RunnerPending => {
         if pending_long { owner.long_chat_pending.set(key, turn) }
-        owner.active.set(key, run)
+        owner.active_put(key, run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts })

@@ -62,7 +62,7 @@ fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
     let due = owner.left[id].due
     if due <= now {
       if end_left_runner_hard(station_drivers::runners_dir(owner.data,"/"),id).is_ok() {
-        let _ = owner.left.remove(id)
+        owner.left_drop(id)
       } else {
         owner.keep_left(id, now + 1000L)
         if soonest < 0L || 1000L < soonest { soonest = 1000L }
@@ -496,19 +496,19 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
 // Runner `id` of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`),
 // with what was said of its process as it was left (`agent`, "" for nothing).
 fn TurnOwner::leave_runner(self : TurnOwner, id : String, key : String, due : Int64, agent~ : String = "") -> Unit {
-  self.left.set(id, LeftRunner::{ due: due, key: key, agent: agent })
+  self.left_put(id, LeftRunner::{ due: due, key: key, agent: agent })
 }
 
 // Runner `id` left running kept until `due`, whoever's it was known to be.
 fn TurnOwner::keep_left(self : TurnOwner, id : String, due : Int64) -> Unit {
   let (key, agent) = match self.left.get(id) { Some(l) => (l.key, l.agent); None => ("", "") }
-  self.left.set(id, LeftRunner::{ due: due, key: key, agent: agent })
+  self.left_put(id, LeftRunner::{ due: due, key: key, agent: agent })
 }
 
 fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_left : Bool) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
-      let _ = owner.warm.remove(key)
+      owner.warm_drop(key)
       sync_owner_read_procs(owner)
       // (its process gone for good, not left for a turn to take up: no reopen owed it)
       if !retry_left { let _ = owner.cmft.reopen_on_end.remove(key) }
@@ -527,7 +527,7 @@ fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let now = owner.mono_ms()
   let mut all_ended = true
   for id in ids {
-    if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now); all_ended = false }
+    if end_left_runner_hard(runners,id).is_ok() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
   }
   // (no process of it left: no reopen owed)
   if all_ended && !owner.warm.contains(key) { let _ = owner.cmft.reopen_on_end.remove(key) }
@@ -537,7 +537,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) => {
       host_runtime::cancel(r.stop)
-      let _ = owner.warm.remove(key)
+      owner.warm_drop(key)
       sync_owner_read_procs(owner)
       owner.leave_runner(r.id, key, owner.mono_ms())
     }
@@ -813,16 +813,16 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
     if id.starts_with("codex-") {
       match codex {
         Some(wanted) => match wanted.get(id) {
-          Some(said) => owner.left.set(id,LeftRunner::{ due: until, key: "", agent: base_codec::json_stringify(said) })
+          Some(said) => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: base_codec::json_stringify(said) })
           None => if end_left_runner_hard(runners,id).is_err() { owner.keep_left(id, now) }
         }
         // (not read: none ended, each kept for its time, whose unknown)
-        None => owner.left.set(id,LeftRunner::{ due: until, key: "", agent: "" })
+        None => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: "" })
       }
       continue
     }
     if held.contains(id) {
-      owner.left.set(id,LeftRunner::{ due: until, key: held[id], agent: agents.get(held[id]).unwrap_or("") })
+      owner.left_put(id,LeftRunner::{ due: until, key: held[id], agent: agents.get(held[id]).unwrap_or("") })
     } else if end_left_runner_hard(runners,id).is_err() {
       // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
       owner.keep_left(id, now)
@@ -888,19 +888,19 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
   }
   match found {
     None => {
-      let _ = owner.left.remove(id)
+      owner.left_drop(id)
       Ok(LeftAdopt::SpawnFresh)
     }
     Some((socket,pid)) => {
       if matches_spec() {
         match attach(socket,pid) {
           Ok(link) => {
-            let _ = owner.left.remove(id)
+            owner.left_drop(id)
             Ok(LeftAdopt::Adopted(link))
           }
           Err(link_err) => match end_left_runner_hard(runners,id) {
             Ok(()) => {
-              let _ = owner.left.remove(id)
+              owner.left_drop(id)
               Ok(LeftAdopt::SpawnFresh)
             }
             Err(hard_err) => {
@@ -912,7 +912,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
       } else {
         match end_left_runner_hard(runners,id) {
           Ok(()) => {
-            let _ = owner.left.remove(id)
+            owner.left_drop(id)
             Ok(LeftAdopt::SpawnFresh)
           }
           Err(hard_err) => {
@@ -1023,7 +1023,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let is_adopted = match adopted { Adopted(_) => true; SpawnFresh => false }
   let lease = warm_runner_lease_for(w, owner.data, spec, profile_id, first.input.profile_home, is_adopted, said)
   let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signature,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease}
-  owner.warm.set(key,slot)
+  owner.warm_put(key,slot)
   sync_owner_read_procs(owner)
   // (a process opened or taken up for its next turn: a reopen owed the one before is no more; one kept for the next
   // turn above owes it still)

@@ -271,6 +271,7 @@ fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, 
 // The starts due to be made again now: their held messages let go of (`failed_input`), handed by the caller's
 // `deliver_pending(only_keys)`.
 fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
+  if NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Bool { m.is_empty() }) { return [] }
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   let due : Array[String] = []
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
@@ -298,6 +299,7 @@ fn net_redeliver_drop(owner : TurnOwner, key : String) -> Unit {
 
 // How long until the next start is made again (-1: none), for the actor's next wake (`waiting_delay_ms`).
 fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  if NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Bool { m.is_empty() }) { return -1L }
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   let mut best = -1L
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {

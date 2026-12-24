@@ -210,6 +210,8 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
 // a still-open turn once its declared wait elapses (with silent progress reminder when due) and clears
 // `turns.declared` so the agent must re-declare. `home` is evaluated lazily only when a due timer steers.
 fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, home~ : () -> String = fn() -> String { "" }, now_wall_ms~ : Int64 = 0L) -> Int {
+  // (none kept: the data directory's canonical path, a look at each of its parts, is not asked on every pass)
+  if MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Bool { m.is_empty() }) { return 0 }
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   let real_now_ms = clock_monotonic_us() / 1000L
   let due : Array[(String, String, MidTurnWait)] = []
@@ -519,6 +521,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     let d = if left > 0L { left } else { 0L }
     if best < 0L || d < best { best = d }
   }
+  if MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Bool { m.is_empty() }) { return best }
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   let real_now_ms = clock_monotonic_us() / 1000L
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {

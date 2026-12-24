@@ -277,9 +277,9 @@ fn suspend_workspace_actors_in_actor(
   }
   for id in left_ids {
     if owner.data == "" {
-      let _ = owner.left.remove(id)
+      owner.left_drop(id)
     } else if end_left_runner_hard(station_drivers::runners_dir(owner.data, "/"), id).is_ok() {
-      let _ = owner.left.remove(id)
+      owner.left_drop(id)
     }
   }
   Ok(matched)

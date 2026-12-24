@@ -1849,7 +1849,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(FollowedEnded(_,_,_,_,_,_)) => ()
               Some(AccountClosed(id, slot)) => {
                 match owner.accounts.get(id) {
-                  Some(a) if slot == 0 || a.slot == slot => { a.box.release(w); let _ = owner.accounts.remove(id) }
+                  Some(a) if slot == 0 || a.slot == slot => { a.box.release(w); owner.account_drop(id) }
                   _ => {
                     if slot != 0 {
                       let mut found = ""
@@ -1858,7 +1858,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       }
                       if found != "" {
                         owner.accounts[found].box.release(w)
-                        let _ = owner.accounts.remove(found)
+                        owner.account_drop(found)
                       }
                     }
                   }
@@ -2327,7 +2327,7 @@ fn actor_handle_ended_with(
   // (a compaction keeps no turn: what it is its run says, never the store)
   let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
-  let _ = owner.active.remove(key)
+  owner.active_drop(key)
   owner.unclaim(key)
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
@@ -2552,7 +2552,7 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
     for profile in owner.accounts.keys() {
       let account = owner.accounts[profile]
       if account.draining.load() == 0 && account.assigned.length() == 0 {
-        drain_codex_account(owner.accounts, profile, account)
+        owner.drain_codex(profile, account)
       }
     }
   }
@@ -2564,7 +2564,7 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
   for key in keys {
     if !(db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) is Ok(Some(_))) { continue }
     if runtime != "codex" && !owner.active.contains(key) { detach_warm_for_retry(owner, key) }
-    if owner.failed_input.contains(key) { let _ = owner.failed_input.remove(key); cleared.push(key) }
+    if owner.failed_input.contains(key) { owner.failed_drop(key); cleared.push(key) }
   }
   sync_owner_read_procs(owner)
   cleared
