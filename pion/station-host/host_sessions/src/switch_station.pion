@@ -257,7 +257,7 @@ fn handle_member_unlock_auto(
     Ok(_) => ()
   }
   if req_keys.length() == 1 && unlocked_keys.length() == 0 && pinned_keys.length() == 1 {
-    return said(409, "chat is pinned to a specific account; switch station directly or unpin the account first")
+    return unmoved_refused("chat is pinned to a specific account; switch station directly or unpin the account first")
   }
   if unlocked_keys.length() > 0 {
     let evs : Array[base_codec::Json] = []

@@ -44,7 +44,7 @@ test "a light move given on to another station says so, and one from before is n
     Ok(base_codec::json_obj(xs))
   }
   match check_remote_zero_file_open_cap(lang, "Station R", open(true, false)) {
-    Err(e) => debug_assert(e.contains("Update station Station R") && e.contains("files: \"with\""), "both ways on are named: " + e)
+    Err(e) => debug_assert(e == move_words(lang, "station.move.why.lightOldThere", [("station", "Station R")]) && e.contains("Station R"), "said in the station's words: " + e)
     Ok(_) => panic("a station from before must not be asked")
   }
   debug_assert(check_remote_zero_file_open_cap(lang, "Station R", open(false, true)).is_err(), "moving off there")

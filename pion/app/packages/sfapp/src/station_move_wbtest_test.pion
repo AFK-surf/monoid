@@ -600,14 +600,16 @@ test "a chat moved whole only where 全量迁移 is ticked first: the stations s
 }
 
 ///|
-test "a station that would refuse the chat light: faint with why, pressed asks nothing; with 全量迁移 ticked it can be chosen, unticked again faint" {
-  let why = "额度已用完：恢复后可选"
+test "a station that would refuse the chat light: faint with why, pressed asks nothing; with 全量迁移 ticked it can be chosen, one no move helps still not, unticked again faint" {
+  let why = "版本太旧：更新后可选"
+  let never = "额度已用完：恢复后可选"
   for phone in [false, true] {
     let calls : Array[Made] = []
     let t = if phone {
       wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
     } else { wide_tester(calls, mode="home-move") }
     settings::fixture_move_light(why)
+    settings::fixture_move_never(never)
     t.draw()
     t.run_for(ui::move_most_ms)
     if phone {
@@ -626,6 +628,10 @@ test "a station that would refuse the chat light: faint with why, pressed asks n
     let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sfbase::fill("web-pages.stations.move.fullSize", [("size", "3.4 GB")]) }
     move_press(t, tick)
     if t.find(why) is Some(_) { panic("said still, going whole: " + move_all_words(t)) }
+    // (one no move helps stays as it was)
+    if t.find(never) is Option::None { panic("why no move helps: " + move_all_words(t)) }
+    move_press(t, "Maple")
+    if move_calls(calls, "move.start").length() != 0 { panic("asked of a station no move helps") }
     move_press(t, tick)
     if t.find(why) is Option::None { panic("light again: " + move_all_words(t)) }
     move_press(t, tick)
@@ -633,6 +639,7 @@ test "a station that would refuse the chat light: faint with why, pressed asks n
     let asked = move_calls(calls, "move.start")
     if asked.length() != 1 || settings::text(Some(asked[0]), "files") != "with" { panic("whole: \{asked.length()} " + move_all_words(t)) }
     settings::fixture_move_light("")
+    settings::fixture_move_never("")
   }
 }
 

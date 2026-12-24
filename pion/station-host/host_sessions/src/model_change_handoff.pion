@@ -102,6 +102,9 @@ fn unmoved_code(error : String) -> Option[String] {
     "session is already handed over" | "session was already handed over" => Some("station.refused.chat.gone")
     "archived sessions cannot be handed off" => Some("station.refused.chat.archivedStays")
     "only native client chats can be switched with this action" => Some("station.refused.chat.notFromApp")
+    "session is pinned to a specific local profile" | "session is restricted to a local profile list" | "chat is pinned to a specific account; switch station directly or unpin the account first" => Some("station.refused.chat.pinnedAccount")
+    "multi-session or linked native chat cannot use zero-file handoff" | "native chat has an in-flight relay and cannot use zero-file handoff" | "native chat has active relayed external thread(s) and cannot use zero-file handoff" => Some("station.refused.chat.linkedFull")
+    "cloud-archived session cannot use zero-file handoff" => Some("station.refused.chat.cloudArchived")
     "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
     "station connect pool is full; retry shortly" => Some("station.refused.busy")
     _ => if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { Some("station.refused.chat.noAccountThere") } else { None }
