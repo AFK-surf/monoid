@@ -284,6 +284,20 @@ fn window_low(w : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// What the window's picked model row says after its name (`pick` the panel's view): where runtimes are shown and the
+/// foot has no runtime chip (one runtime, or fixed), the runtime it runs on, short as every other row says it; nothing
+/// where the foot's chip says it.
+fn triple_picked_runtime_note(pick : Option[codec::Json]) -> String {
+  if !settings::flag(pick, "showRuntime") || (!settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1) {
+    return ""
+  }
+  match settings::text(settings::field(pick, "draft"), "runtime") {
+    "" => ""
+    rt => settings::runtime_short(rt)
+  }
+}
+
+///|
 /// The core offers models another station could lend, with a filter off each time the panel opens. A station with
 /// no models of its own still opens the panel so those models can be shown and borrowed.
 fn triple_other_stations(v : Option[codec::Json]) -> Bool {
@@ -1286,14 +1300,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // Width uses the raw option even when an ACP profile supplies the selected row's id.
   let width_choice = signals::computed(fn(_) {
     let pick = v()
-    (settings::text(pick, "option"), triple_other_stations(pick))
+    (settings::text(pick, "option"), triple_other_stations(pick), triple_picked_runtime_note(pick))
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let names_w_c = signals::computed(fn(_) {
     if sheet {
       return 0.0
     }
-    let (option, borrow) = width_choice.get()
-    let w = sf::dmax(contents.names_most, triple_names_w(b, options(), option, borrow, combos(), all_efforts()))
+    let (option, borrow, cur_note) = width_choice.get()
+    let w = sf::dmax(contents.names_most, triple_names_w(b, options(), option, borrow, combos(), all_efforts(), cur_note=cur_note))
     contents.names_most = w
     w
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2524,8 +2538,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
 /// model's picked name (with room for its check icon), each model's own name with its core-computed worst-case
 /// `usualMost` (falling back to `usualText`, or widest effort label for older cores when unrun), what each has spent
 /// under it, and each frequent combination's name with how it runs, so the panel stays one width whichever option or
-/// setting is toggled in it (triple_body_node's).
-fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, has_borrow : Bool, combos : Array[codec::Json], efforts : Array[(String, String)]) -> Double {
+/// setting is toggled in it (triple_body_node's). `cur_note`: what the picked row says after its name
+/// (triple_picked_runtime_note).
+fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, has_borrow : Bool, combos : Array[codec::Json], efforts : Array[(String, String)], cur_note? : String) -> Double {
+  let cur_note = match cur_note { Some(s) => s, None => "" }
   v.words_redone() |> ignore
   let ui = sf::node_sp(v, sf::theme().t.ui)
   let meta = sf::node_sp(v, sf::theme().t.meta)
@@ -2543,9 +2559,10 @@ fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, ha
     let ov = Some(o)
     let is_cur = cur_id != "" && settings::text(ov, "model") == cur_id
     let name_str = settings::text(ov, "name")
-    let name_picked_w = sf::node_words_w(name_str, ui, weight=500)
+    let name_picked_w = sf::node_words_w(name_str, ui, weight=500) + (if is_cur && cur_note != "" { ui::Space::px(.S1_5) + note_w(cur_note) } else { 0.0 })
     let row_w = if is_cur && !has_borrow {
-      // Current row hides `usualText` (triple_model_node) and cannot become non-current without borrowable models.
+      // Current row hides `usualText` but its runtime note (triple_model_row_node) and cannot become non-current
+      // without borrowable models.
       name_picked_w + check_reserve
     } else {
       // Current row hides its live drafted `usualText`; when borrowable models exist, reserve only its non-current `usualMost`.
@@ -3504,7 +3521,8 @@ fn triple_sidekick_groups(v : Option[codec::Json]) -> Array[SidekickGroup] {
 ///|
 /// A model's row in node `r` (the model `o()`, its id `id`): its maker's mark, its name (what it has spent under it)
 /// `names_w()` wide when unpicked (picked hides `usualText` and sizes intrinsically so check space is not doubled over
-/// `usualText`), how it runs picked right after its name (cut short first where the row is short), at its end the
+/// `usualText`; in a window it keeps only the runtime the foot does not say, triple_picked_runtime_note), how it runs
+/// picked right after its name (cut short first where the row is short), at its end the
 /// station it comes from; beside it at its end its star, lit while it is starred: pressed, starred or not (`pick.like`).
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
@@ -3536,7 +3554,8 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     } else if unrunnable() {
       sf::t("web-main.model.runtimeMissing")
     } else if is_current() && contents.small {
-      ""
+      // (what the foot and the right column say is not said twice; the runtime is, where no chip at the foot says it)
+      triple_picked_runtime_note(v())
     } else {
       if plain { triple_spaced(settings::text(o(), "usualText")) } else { settings::text(o(), "usualText") }
     }
