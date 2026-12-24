@@ -316,6 +316,7 @@ fn NoticeReportJob::build_report(
   sw_parts : Array[String],
   env_names : Array[String],
   cloud : base_codec::Json,
+  stop~ : Option[IndexStop] = None,
 ) -> Result[base_codec::Json, String] {
   let text = strip_warning_prefix(self.entry_text)
   let mut sess_key = ""
@@ -329,10 +330,7 @@ fn NoticeReportJob::build_report(
   let mut turn_started = 0L
   let mut turn_ended = 0L
   let rt_sessions : Array[String] = []
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
-  }
+  let db = stopped_store_open(self.data, 2000, stop)?
   let found_res = failed_turn_of(db, self.thread_id, self.entry_at_num)
   let found = match found_res {
     Ok(f) => f
@@ -445,9 +443,9 @@ fn NoticeReportJob::build_report(
   Ok(base_codec::json_obj(out_fields))
 }
 
-fn NoticeReportJob::run(self : NoticeReportJob, w : World) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+fn NoticeReportJob::run(self : NoticeReportJob, w : World, reads~ : Option[IndexStop] = None) -> Unit {
+  if host_runtime::cancelled(self.stop) || index_stop_said(reads) {
+    self.ask.answer(503, "application/json", READ_STOPPED_BODY)
     return
   }
   let ver = current_station_version(w, self.data)
@@ -473,7 +471,13 @@ fn NoticeReportJob::run(self : NoticeReportJob, w : World) -> Unit {
   }
   let env_names = report_env_names(w, self.data)
   let cloud = match disk_json(w, self.data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => base_codec::json_null() }
-  let report_json = match self.build_report(ver, sw_fields, sw_parts, env_names, cloud) {
+  let built = self.build_report(ver, sw_fields, sw_parts, env_names, cloud, stop=reads)
+  // (never sent of a read the stop cut short, nor begun to be sent once the station stops)
+  if index_stop_said(reads) {
+    self.ask.answer(503, "application/json", READ_STOPPED_BODY)
+    return
+  }
+  let report_json = match built {
     Ok(j) => j
     Err(e) => {
       self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))

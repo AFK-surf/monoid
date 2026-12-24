@@ -4,6 +4,8 @@ import "sql_db"
 // (`sql_db::Db::stop_on`) every connection of the builder's and the keeper's is stopped on. Once said, no statement
 // begins on any of them, the one running and any wait for a lock end at SQLite's next look, and a write under way is
 // rolled back whole: a build cut short so is no failed build, and what was read then is never answered or kept as read.
+// The wait pool's jobs that only read, each on a connection of its own, are stopped the same way on a word of theirs
+// (`WaitPool::say_stop`).
 struct IndexStop {
   stopping : AtomicInt
   // (`stop_word_addr`: a `Ptr` would keep this from other threads; never freed, so it outlives every connection on it)
@@ -28,4 +30,21 @@ fn index_stop_on(stop : Option[IndexStop], db : sql_db::Db) -> Result[Unit, Stri
     Some(s) if !db.stop_on(stop_word_at(s.word)) => { db.close(); Err("the connection could not be given its stop word") }
     _ => Ok(())
   }
+}
+
+/// What a caller is told whose read the stop cut short.
+let READ_STOPPED : String = "station stopping"
+/// The same to a member's device (503).
+let READ_STOPPED_BODY : String = "{\"error\":\"station is stopping\"}"
+
+fn index_stop_said(stop : Option[IndexStop]) -> Bool {
+  match stop { Some(s) => s.said(); None => false }
+}
+
+// The station's store opened for one job's reads, stopped on `stop`'s word.
+fn stopped_store_open(data : String, wait_ms : Int, stop : Option[IndexStop]) -> Result[sql_db::Db, String] {
+  if index_stop_said(stop) { return Err(READ_STOPPED) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=wait_ms) { Ok(d) => d; Err(e) => return Err(e.message) }
+  index_stop_on(stop, db)?
+  Ok(db)
 }
