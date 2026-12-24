@@ -87,7 +87,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   blocks so the first or last static picture does not wait for a later JPEG. A keyframe request keeps working on a static tab.
   Before capture opens, the browser view samples the member's current mesh path. Node's startup rate sets both
   the encoder and pacer. The member's bitrate setting remains the ceiling for later adaptation.
-- Browser-mode vault grants install state only in the approved chat and sites. `<data>/browser/contexts.json` keeps grant metadata.
+- Browser-mode vault grants install state only in the approved chat and sites. `<data>/browser/contexts.json` keeps grants and proxies.
   On restart the vault rechecks each kept grant before browser access. Expiry may write back refreshed state only to the
   original item under its original authority. Revocation, failed cleanup, and ambiguous state suppress writeback.
 - Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons and keys before leaving or changing to watch only.

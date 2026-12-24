@@ -100,7 +100,10 @@ fn ChromeHost::context(self : ChromeHost, w : World, s : Scope, p : ChromeProces
   let ledger = browser_grant_ledger(self.data)?
   self.ensure_site_authenticator(w,s,p.ws)?
   if let Some(id) = self.contexts.get(session) { return Ok(id) }
-  let result = chrome_cdp_call(w,p,"Target.createBrowserContext",base_codec::json_obj([("disposeOnDetach",base_codec::json_bool(false))]))?
+  let fields = [("disposeOnDetach",base_codec::json_bool(false))]
+  let proxy = ledger.proxy(session)
+  if proxy != "" { fields.push(input_word("proxyServer",proxy)) }
+  let result = chrome_cdp_call(w,p,"Target.createBrowserContext",base_codec::json_obj(fields))?
   match station_common::json_str_field(result,"browserContextId") {
     Some(id) if id != "" => {
       ledger.chrome_context(session,p.ws,id)

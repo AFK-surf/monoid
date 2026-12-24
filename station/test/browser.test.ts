@@ -15,6 +15,7 @@ import { ScreenHub } from "../src/screens/hub.ts";
 import { described, letGo } from "../src/tools/screen.ts";
 import { Admin } from "../src/api/admin.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
+import { proxyOf } from "../src/browser/chat-proxy.ts";
 import { Browsers } from "../src/browser/browsers.ts";
 import { BrowserAgentHold } from "../src/browser/agent-hold.ts";
 import { Gate } from "../src/browser/gate.ts";
@@ -913,6 +914,61 @@ test("each chat has a context of its own in the one browser; a tab in it is its 
   const { gate } = await b.open("chat-1");
   assert.equal(gate.context, one);
   assert.equal(gate.contextOf("B"), two, "the gate knows another chat's tab as another's");
+  await b.close();
+});
+
+test("a chat's proxy is one address Chrome can read, or refused", () => {
+  for (const [raw, to] of [["", ""], ["socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"], ["HTTP://Proxy.Example.com:3128/", "http://proxy.example.com:3128"], ["10.0.0.2:8080", "http://10.0.0.2:8080"], ["https://[2001:DB8::1]:443", "https://[2001:db8::1]:443"], ["socks4://h:00080", "socks4://h:80"]] as const) assert.equal(proxyOf(raw), to);
+  for (const raw of ["direct://", "wat://x:1", "http://", "http://host", "http://host:0", "http://host:65536", "http://host:1x", "http://:80", "http://h:80/path", "http=a:80;https=b:80", "a:80,b:80", "2001:db8::1:80", "http://[]:80", "http://a b:80", " http://a:80"]) assert.throws(() => proxyOf(raw), /scheme:\/\/host:port/, raw);
+  assert.throws(() => proxyOf("http://lin:secret@h:80"), (e: Error) => /password/.test(e.message) && !e.message.includes("secret"));
+});
+
+test("a chat's proxy is its own context's: changed, the context goes and the next has it, after a new Chrome and a new station process too; another chat's stays", async () => {
+  const chrome = fakeChrome();
+  const { clock: c } = clock();
+  const dir = scratch();
+  const b = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  const made = () => chrome.made.at(-1)!.of("Target.createBrowserContext").map((x) => x.params.proxyServer);
+  const gone = () => chrome.made.at(-1)!.of("Target.disposeBrowserContext").map((x) => x.params.browserContextId);
+  const one = await b.context("chat-1");
+  await b.context("chat-2");
+  await b.setProxy("chat-1", "socks5://127.0.0.1:1080");
+  assert.deepEqual(gone(), [one]);
+  await b.context("chat-1");
+  await b.setProxy("chat-1", "socks5://127.0.0.1:1080");
+  assert.deepEqual(gone(), [one], "the same again changes nothing");
+  assert.deepEqual(made(), [undefined, undefined, "socks5://127.0.0.1:1080"]);
+  await b.station.stop();
+  await b.context("chat-1");
+  assert.deepEqual(made(), ["socks5://127.0.0.1:1080"], "made in the new Chrome");
+  await b.close();
+  const next = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  assert.equal(await next.proxy("chat-1"), "socks5://127.0.0.1:1080");
+  await next.closeOf("chat-1");
+  assert.equal(await next.proxy("chat-1"), "", "archived: gone with the rest");
+  await next.close();
+  assert.equal(JSON.parse(readFileSync(join(dir, "contexts.json"), "utf8")).proxies, undefined);
+});
+
+test("a chat's proxy not written down is none: no context is made meanwhile, the one it had stays, and archived it is not put back", async () => {
+  const chrome = fakeChrome();
+  const { clock: c } = clock();
+  const dir = scratch();
+  const b = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  const made = () => chrome.made[0]!.of("Target.createBrowserContext").map((x) => x.params.proxyServer);
+  await b.setProxy("chat-1", "http://a:80");
+  await b.context("chat-2");
+  // Its writes fail from here: a directory stands where the file goes.
+  rmSync(join(dir, "contexts.json"));
+  mkdirSync(join(dir, "contexts.json", "in-the-way"), { recursive: true });
+  const [set, ctx] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.context("chat-1")]);
+  assert.equal(set.status, "rejected");
+  assert.equal(ctx.status, "fulfilled");
+  assert.deepEqual(made(), [undefined, "http://a:80"], "never the one not written down");
+  assert.equal(chrome.made[0]!.of("Target.disposeBrowserContext").length, 0);
+  const [again] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.closeOf("chat-1")]);
+  assert.equal(again.status, "rejected");
+  assert.equal(await b.proxy("chat-1"), "");
   await b.close();
 });
 

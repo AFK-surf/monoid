@@ -42,8 +42,8 @@ export type TakenOut = (session: string, request: string, cookies: string, works
 
 /// Each chat's context in the Chrome that runs, kept beside it (<data>/browser/contexts.json) so the next station
 /// process takes them up with the browser: Chrome's DevTools address (which Chrome they are of) and, by session, its
-/// context.
-type Kept = { ws: string; contexts: Record<string, string>; signedIn?: Record<string, SignedIn[]> };
+/// context. `proxies`: the proxy of each chat that chose one, whichever Chrome runs.
+type Kept = { ws: string; contexts: Record<string, string>; signedIn?: Record<string, SignedIn[]>; proxies?: Record<string, string> };
 
 function parseKept(v: unknown): Kept | null {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
@@ -55,7 +55,15 @@ function parseKept(v: unknown): Kept | null {
     if (typeof val !== "string" || val === "") return null;
     contexts[k] = val;
   }
-  if (o.signedIn === undefined) return { ws: o.ws, contexts };
+  const proxies: Record<string, string> = {};
+  if (o.proxies !== undefined) {
+    if (o.proxies === null || typeof o.proxies !== "object" || Array.isArray(o.proxies)) return null;
+    for (const [k, val] of Object.entries(o.proxies as Record<string, unknown>)) {
+      if (typeof val !== "string" || val === "") return null;
+      proxies[k] = val;
+    }
+  }
+  if (o.signedIn === undefined) return { ws: o.ws, contexts, proxies };
   if (o.signedIn === null || typeof o.signedIn !== "object" || Array.isArray(o.signedIn)) return null;
   const signedIn: Record<string, SignedIn[]> = {};
   for (const [session, rawList] of Object.entries(o.signedIn as Record<string, unknown>)) {
@@ -81,7 +89,7 @@ function parseKept(v: unknown): Kept | null {
     }
     signedIn[session] = list;
   }
-  return { ws: o.ws, contexts, signedIn };
+  return { ws: o.ws, contexts, signedIn, proxies };
 }
 
 export class Browsers {
@@ -92,6 +100,10 @@ export class Browsers {
   /// Each chat's context, by session, in the Chrome at `#ws`.
   #contexts = new Map<string, string>();
   #ws: string | null = null;
+  /// The proxy of each chat that chose one, by session: its context is made with it.
+  #proxies = new Map<string, string>();
+  /// A chat's proxy being changed, by session: no context of its is made until it is written down and the old one gone.
+  readonly #proxying = new Map<string, Promise<void>>();
   #file: PrivateFile | null = null;
   /// Contexts being made, by session: asked again meanwhile, the same one.
   readonly #making = new Map<string, Promise<string>>();
@@ -159,6 +171,7 @@ export class Browsers {
   #applyKept(kept: Kept) {
     this.#ws = kept.ws;
     this.#contexts = new Map(Object.entries(kept.contexts));
+    this.#proxies = new Map(Object.entries(kept.proxies ?? {}));
     this.#signedIn.clear();
     for (const stop of this.#timers.values()) stop();
     this.#timers.clear();
@@ -642,6 +655,10 @@ export class Browsers {
   async context(session: string): Promise<string> {
     await this.#ensureReadable();
     const status = await this.#inSerialize.exit(() => this.station.endpoint());
+    if (this.#proxying.has(session)) {
+      await this.#proxySettled(session);
+      return this.context(session);
+    }
     const ws = status.ws ?? "";
     if (ws !== this.#ws) {
       // Another Chrome than the one the contexts were made in: theirs went with it, the Chrome sign-ins in them too
@@ -657,7 +674,8 @@ export class Browsers {
     const making = this.#making.get(session);
     if (making) return making;
     const made = (async () => {
-      const { browserContextId } = await this.station.send("Target.createBrowserContext", { disposeOnDetach: false });
+      const proxy = this.#proxies.get(session);
+      const { browserContextId } = await this.station.send("Target.createBrowserContext", { disposeOnDetach: false, ...(proxy === undefined ? {} : { proxyServer: proxy }) });
       if (typeof browserContextId !== "string" || browserContextId === "") throw new Error("Chrome made no browser context.");
       this.#contexts.set(session, browserContextId);
       this.#write();
@@ -722,6 +740,41 @@ export class Browsers {
     return { ...s, tabs: this.tabs(session).length };
   }
 
+  /// The proxy `session`'s chat chose, "" for none; refused while contexts.json cannot be read.
+  async proxy(session: string): Promise<string> {
+    await this.#ensureReadable();
+    return this.#proxies.get(session) ?? "";
+  }
+
+  /// `session`'s chat goes through `proxy` (chat-proxy.ts `proxyOf`; "" for none) from now on. Chrome gives a context its
+  /// proxy only as it makes it, so a context made with another goes, its tabs with it.
+  async setProxy(session: string, proxy: string): Promise<void> {
+    await this.#ensureReadable();
+    await this.#proxySettled(session);
+    const change = this.#changeProxy(session, proxy).finally(() => this.#proxying.delete(session));
+    this.#proxying.set(session, change);
+    return change;
+  }
+
+  async #proxySettled(session: string): Promise<void> {
+    for (let p = this.#proxying.get(session); p !== undefined; p = this.#proxying.get(session)) await p.catch(() => {});
+  }
+
+  async #changeProxy(session: string, proxy: string): Promise<void> {
+    const had = this.#proxies.get(session) ?? "";
+    if (proxy === had) return;
+    const set = (to: string) => (to === "" ? this.#proxies.delete(session) : this.#proxies.set(session, to));
+    set(proxy);
+    try {
+      await this.#writeDurable();
+    } catch (e) {
+      set(had);
+      throw e;
+    }
+    await this.#making.get(session)?.catch(() => {});
+    await this.stop(session);
+  }
+
   /// Closes `session`'s chat's context, its tabs with it; its sign-ins still granted are put in again when it asks.
   async stop(session: string): Promise<void> {
     this.#stopped(session);
@@ -736,8 +789,11 @@ export class Browsers {
     this.#clearRetry(session);
     this.#isolated.delete(session);
     await this.#dispose(session);
+    // (a change of its proxy that fails puts the old one back: forgotten after it)
+    await this.#proxySettled(session);
     for (const x of this.#signedIn.get(session) ?? []) this.#disarm(x.request, x.engine);
     this.#signedIn.delete(session);
+    this.#proxies.delete(session);
     for (const k of [...this.#revokedPending]) if (k.startsWith(`${session}\0`)) this.#revokedPending.delete(k);
     this.#write();
     await this.station.closeOf(session);
@@ -1140,7 +1196,7 @@ export class Browsers {
   }
 
   #payload(): string {
-    return JSON.stringify({ ws: this.#ws ?? "", contexts: Object.fromEntries(this.#contexts), signedIn: Object.fromEntries(this.#signedIn) } satisfies Kept, null, 2) + "\n";
+    return JSON.stringify({ ws: this.#ws ?? "", contexts: Object.fromEntries(this.#contexts), signedIn: Object.fromEntries(this.#signedIn), ...(this.#proxies.size === 0 ? {} : { proxies: Object.fromEntries(this.#proxies) }) } satisfies Kept, null, 2) + "\n";
   }
 
   /// What is kept in memory, written down off the station's thread (the latest only).

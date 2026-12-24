@@ -196,6 +196,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
       Ok(_) => ()
       Err(e) => { err_msg = Some("chrome_open failed: " + e); return }
     }
+    if let Err(e) = check_chat_proxy(connects, data, log_path) { err_msg = Some("chat proxy: " + e); return }
     let screen_id = "browser:" + target_id
     let s_stop = host_runtime::CancelToken::new()
     let s_box_r : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)

@@ -27,6 +27,11 @@ fn browser_grant_ledger(data : String) -> Result[BrowserGrantLedger,String] {
     _ => return Err(CONTEXTS_ERROR)
   }
   for row in contexts { if !(row.1 is Str(id) && id != "") { return Err(CONTEXTS_ERROR) } }
+  match base_codec::json_get(doc,"proxies") {
+    None => ()
+    Some(Obj(rows)) => { for row in rows { if !(row.1 is Str(proxy) && proxy != "") { return Err(CONTEXTS_ERROR) } } }
+    _ => return Err(CONTEXTS_ERROR)
+  }
   let sign_ins = match base_codec::json_get(doc,"signedIn") {
     None => []
     Some(Obj(rows)) => rows

@@ -55,6 +55,10 @@ pub fn BrowserToolRequest::to_json_value(self : BrowserToolRequest) -> base_code
     Some(_v) => _fields.push(("engine", _v.to_json_value()))
     None => ()
   }
+  match self.proxy {
+    Some(_v) => _fields.push(("proxy", base_codec::json_str(_v)))
+    None => ()
+  }
   base_codec::json_obj(_fields)
 }
 
@@ -110,12 +114,22 @@ fn BrowserToolRequest::_from_json_at(v : base_codec::Json, path : String) -> Res
       Err(e) => return Err(e)
     }
   }
+  let f_proxy = match base_codec::json_obj_get(_fs, "proxy") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "proxy") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(BrowserToolRequest::{
     session: f_session,
     action: f_action,
     tab: f_tab,
     url: f_url,
     engine: f_engine,
+    proxy: f_proxy,
   })
 }
 
