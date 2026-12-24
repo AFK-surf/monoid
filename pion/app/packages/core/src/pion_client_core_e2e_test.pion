@@ -1239,12 +1239,11 @@ fn CapPair::new(name : String, held : Int, last : Int) -> CapPair {
   }
   let client = Client::new(fn(text) {
     sent.push(text)
-    // (as `core_runtime` takes a subscription read ahead: its opening owed)
+    // (as `core_runtime` takes a subscription, read ahead or not)
     let msg = cap_json(text)
     if base_codec::json_get(msg, "subscribe") is Some(_) && base_codec::json_get(msg, "id") is Some(base_codec::Json::Num(n, _)) {
       let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CAP_ST)), ("thread", base_codec::json_int(7))] }
-      if base_codec::json_get(msg, "ahead") is Some(_) { core.chat_ahead_began(n.to_int64()) }
-      if !core.chat_ahead_owes(n.to_int64(), "attend", fn() { core.note_fresh_chat_subscribe(topic) }) { core.note_fresh_chat_subscribe(topic) }
+      if base_codec::json_get(msg, "ahead") is Some(_) { core.chat_ahead_began(n.to_int64()) } else { core.note_fresh_chat_subscribe(topic) }
     }
     match core.handle_wire(text) { Some((reply, bytes)) => deliver(reply, bytes); None => () }
   })

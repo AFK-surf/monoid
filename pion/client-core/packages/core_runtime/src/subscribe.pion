@@ -140,7 +140,6 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
     Some(sub) => sub
     None => return None
   }
-  sess.core.chat_ahead_dropped(id)
   sess.core.runtime_chat_held(id, None)
   drop_chat_stamp(sess, id)
   release_opening(removed)
@@ -267,8 +266,8 @@ fn runtime_subscribe(
   let ahead = topic.name == "chat" && slot_dev(sess).slots.ahead.contains(id)
   let opening = runtime_chat_opening(sess, id, topic, began, ahead)
   mark.sample_opening(opening)
-  if ahead { sess.core.chat_ahead_began(id) }
-  if !sess.core.chat_ahead_owes(id, "attend", fn() { sess.core.note_fresh_chat_subscribe(topic) }) { sess.core.note_fresh_chat_subscribe(topic) }
+  // (read ahead, what follows a page shown waits for it: `runtime_chat_shown`)
+  if ahead { sess.core.chat_ahead_began(id) } else { sess.core.note_fresh_chat_subscribe(topic) }
   match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
@@ -315,12 +314,8 @@ fn runtime_subscribe(
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
-      if !sess.core.chat_ahead_owes(id, "station", fn() { sess.core.station_topic_shown(topic) }) { sess.core.station_topic_shown(topic) }
-      // (a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
-      if topic.name == "chat" {
-        if !sess.core.chat_ahead_owes(id, "detail", fn() { sess.core.transcript_topic_shown(topic) }) { sess.core.transcript_topic_shown(topic) }
-        sess.core.chat_page_held(id)
-      }
+      // (and a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
+      if !ahead { sess.core.chat_topic_shown(topic) }
       if err_opt.is_some() {
         sess.core.router.kept.forget(topic)
         sess.core.router.clear_active_kept_tokens(topic)
@@ -355,9 +350,21 @@ fn runtime_subscribe(
       }
       return true
     }
-    None => sess.core.chat_ahead_shown(id)
+    None => ()
   }
   false
+}
+
+/// The page of subscription `id`, read ahead of it (`"ahead": true`), shows: what `runtime_subscribe` does for a page
+/// done now, its value made again as the chat opens and sent only where it differs.
+fn runtime_chat_shown(sess : RuntimeSession, id : Int64) -> Unit {
+  guard sess.runtime_subs.get(id) is Some(sub) && sess.core.chat_ahead_ended(id) else { return }
+  sess.core.note_fresh_chat_subscribe(sub.topic)
+  let only : Map[Int64, Bool] = Map::new()
+  only.set(id, true)
+  let _ = emit_topic_refresh_sliced(sess, "chat", only_sub_ids=Some(only), skip_core_deltas=true)
+  sess.core.chat_topic_shown(sub.topic)
+  let _ = drain_and_emit(sess)
 }
 
 /// Let go of what subscription `id` held, the runtime's or the router's, saying nothing: as `runtime_unsubscribe`

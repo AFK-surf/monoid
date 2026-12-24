@@ -134,13 +134,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         chat: r, at: at, press_ms: since(pressed_at.v), ahead_ms: if primed.v is Some(_) { since(primed_at.v) } else { -1.0 }, ahead_ready: ready,
       })
     }
-    // A quick tap has no prefetch yet. Keep a reader from the open event until the page has its own, even if the
-    // graph that first read the chat changes in a core reply before that page's first frame.
-    let early = match primed.v {
-      Some(reader) => Some(reader)
-      Option::None if !src.read_only => Some(src.lease_topic("chat", sfbase::chat_params(r)))
-      Option::None => Option::None
-    }
+    // Keep a reader from the open event until the page has its own, even if the graph that first read the chat changes in
+    // a core reply before that page's first frame. One the press read ahead shows from here, a frame before its page.
+    let early = if src.read_only { Option::None } else { Some(src.lease_topic("chat", sfbase::chat_params(r))) }
+    match primed.v { Some(ahead) => ahead.release(); Option::None => () }
     primed.v = Option::None
     let reader = match early { Some(reader) => sfbase::prepare_chat_handoff(reader); Option::None => Option::None }
     let on_line = match (down_at.v, state_at.v) {

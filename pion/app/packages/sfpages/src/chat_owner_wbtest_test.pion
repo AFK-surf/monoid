@@ -135,6 +135,20 @@ test "what a chat read ahead is told as its press lasts shows nothing" {
 }
 
 ///|
+test "a chat read ahead is told shown as its press opens it, not a frame later with its page" {
+  let (t, client, sent, item, _, page_shows, _, _, _) = owned_row_test()
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("the row reads its chat ahead") }
+  t.release(x, y)
+  if !(sent_with(sent, "\"shown\":true") == 1) { panic("told as the hand lets go: " + sent.join(" ")) }
+  if !(sent_with(sent, "\"unsubscribe\":true") == 0 && client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(item)))) is Some(_)) { panic("held till its page reads it") }
+  page_shows.set(false)
+  ui::run_let_go()
+}
+
+///|
 fn opening_owned_row(release_row : Bool) -> Unit {
   let (t, client, sent, item, page_source, page_shows, page_disposed, row_source, page_entry) = owned_row_test()
   let raw = sfbase::chat_params(row_ref(item))

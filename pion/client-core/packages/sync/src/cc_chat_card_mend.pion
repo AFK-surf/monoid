@@ -21,7 +21,7 @@ fn ClientCore::chat_card_mend(self : ClientCore, st : String, th : Int, page : C
   let id = j_str(row, "id")
   let session = j_opt_str(row, "session").unwrap_or(id)
   if id == "" || session == "" { return }
-  if self.chat_thread_ahead_owes(st, th, "card", fn() { self.chat_card_mend(st, th, page, view, row) }) { return }
+  if self.chat_only_ahead(st, th) { return }
   let events = sync.events
   let run = self.run_epoch
   let account = self.account_epoch

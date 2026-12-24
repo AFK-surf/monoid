@@ -74,12 +74,14 @@ struct ChatPage {
   mut archivable_on_answer : Bool
   /// Whether `views::row_answered` changes a `block` asker in `row.agents` while `chat_view` falls back to `chat_doc.agents` (must fail open to full refresh).
   mut block_asker_row_fallback : Bool
+  /// Whether its entries were read only ahead of a page: the chat taken as opened by the first read for one.
+  mut only_ahead : Bool
 }
 
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, only_ahead: false }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
@@ -113,7 +115,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.note_chat_entry_opened(station, thread)
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, only_ahead: false }
         }
       }
     }
@@ -124,6 +126,9 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
 }
 
 fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64, held : Option[ChatOpenHeld] = None) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  let ahead = self.chat_only_ahead(st, th)
+  if p.only_ahead && !ahead { self.note_chat_entry_opened(st, th) }
+  p.only_ahead = ahead
   match p.entries {
     Some(raw) if !p.tail_changed => return sql::SqlResult::Ok(raw)
     Some(raw) if raw.length() > 0 => {

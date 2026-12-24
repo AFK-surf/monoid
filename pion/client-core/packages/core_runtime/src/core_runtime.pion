@@ -524,8 +524,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       }
     }
     protocol::CoreRequest::Shown(id) => {
-      sess.core.chat_ahead_shown(id)
-      let _ = drain_and_emit(sess)
+      runtime_chat_shown(sess, id)
       return
     }
     protocol::CoreRequest::Unsubscribe(id, _, keep) => {

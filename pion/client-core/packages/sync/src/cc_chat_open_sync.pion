@@ -218,7 +218,8 @@ pub struct ChatOpenSyncState {
   slots_by_station : Map[String, Map[String, Bool]]
   waiting_by_station : Map[String, Map[String, Bool]]
   making : Map[String, Bool]
-  ahead : Map[Int64, ChatAhead]
+  /// The subscriptions read ahead of their pages, till each shows (`cc_chat_open_ahead.pion`).
+  ahead : Map[Int64, Bool]
   mut next_slot_id : Int64
   mut next_req_gen : Int64
 }
@@ -353,7 +354,6 @@ pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
   self.slots_by_station.clear()
   self.waiting_by_station.clear()
   self.making.clear()
-  for id in self.ahead.keys() { self.ahead.set(id, ChatAhead::{ owed: [] }) }
 }
 
 /// Drop open-chat slots ONLY for the given `stations` without disturbing other workspaces' open slots!
@@ -395,6 +395,8 @@ fn ClientCore::alloc_chat_open_req_gen(self : ClientCore) -> Int64 {
   g
 }
 
+/// The slot of chat `th` of `st`, made where it has none. One only read ahead of its page has none kept: what is made
+/// for it is let go of with what it was asked for, so nothing takes the chat as open or waiting.
 fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> ChatOpenSlot {
   let key = cos_slot_key(st, th)
   match self.chat_open_sync.slots.get(key) {
@@ -404,7 +406,7 @@ fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> C
       self.chat_open_sync.next_slot_id = sid + 1L
       let s = ChatOpenSlot::new(sid, st, th)
       s.visit_visible = self.attend_shown()
-      self.chat_open_sync.insert_slot(st, key, s)
+      if !self.chat_only_ahead(st, th) { self.chat_open_sync.insert_slot(st, key, s) }
       s
     }
   }
@@ -509,6 +511,8 @@ pub fn ClientCore::prepare_chat_open_sync(
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
   }
+  // (only read ahead of its page: made each time as if opened now, asking nothing, `chat_only_ahead`)
+  if self.chat_only_ahead(st, th) { self.chat_page_let_go(st, th) }
   let slot = self.chat_open_slot_for(st, th)
 
   // Fast path: once opened in this subscription lifecycle, perform ZERO SQL scans on non-empty opened pages
@@ -832,7 +836,7 @@ fn ClientCore::chat_open_cold_stands(
 /// Cold-open fetch (`GET /threads/<th>/entries?limit=50` + optional `GET /threads/<th>`, via `POST /batch` unless
 /// `batch_refused` is active, falling back cleanly on `404 no route`, 1:1 with `chat-reconnect.test.ts` `[1]-[4]`).
 fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int, need_summary : Bool, read_parent : Option[ChatOpenReadParent]) -> Unit {
-  if self.chat_thread_ahead_owes(st, th, "cold", fn() { self.schedule_chat_open_cold(st, th, need_summary, read_parent) }) { return }
+  if self.chat_only_ahead(st, th) { return }
   let slot = self.chat_open_slot_for(st, th)
   if slot.cold_req != 0L || slot.retry_fiber.is_some() {
     return
@@ -1309,7 +1313,7 @@ fn ClientCore::schedule_chat_open_range(
   read_parent : Option[ChatOpenReadParent] = None,
   held : Option[ChatOpenHeld] = None,
 ) -> Unit {
-  if self.chat_thread_ahead_owes(st, th, "range", fn() { self.schedule_chat_open_range(st, th, from, to, weighted, _at, _at_offset, jump_to_latest, read_parent~) }) { return }
+  if self.chat_only_ahead(st, th) { return }
   let slot = self.chat_open_slot_for(st, th)
   match slot.range_in_flight {
     Some((rf, rt, _)) if rf == from && rt == to => return
