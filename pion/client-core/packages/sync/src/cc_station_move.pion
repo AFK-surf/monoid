@@ -60,7 +60,7 @@ fn ClientCore::move_page_k(self : ClientCore, run : MoveRun) -> Unit {
       None => ""
     }
   }
-  let _ = self.station_get_k(run.st, path, "move", fn(got : StationGot) -> Unit {
+  let _ = self.station_get_reply_k(run.st, path, "move", fn(got : StationReply) -> Unit {
     if self.link_cards.seqs.get(run.key) != Some(run.seq) {
       return
     }
@@ -73,8 +73,9 @@ fn ClientCore::move_page_k(self : ClientCore, run : MoveRun) -> Unit {
       }
     }
     let answer = match got {
-      StationGot::Answered(status, said) => if status >= 200 && status < 300 { said } else { return failed(self.station_refusal(status, said)) }
-      StationGot::NotAnswered(text) => return failed(host_failure(self.lang, text))
+      StationReply::Answered(status, said) => if status >= 200 && status < 300 { said } else { return failed(self.station_refusal(status, said)) }
+      StationReply::Refused(ce) => return failed(ce)
+      StationReply::NotAnswered(text) => return failed(host_failure(self.lang, text))
     }
     if run.first.is_none() {
       run.first = Some(answer)
@@ -148,12 +149,12 @@ fn ClientCore::move_size_read(self : ClientCore, topic : protocol::Topic) -> Uni
   self.link_cards.next += 1L
   let seq = self.link_cards.next
   self.link_cards.seqs.set(key, seq)
-  let _ = self.station_get_k(st, "/move/size?item=" + encode_uri_component(item), "move", fn(got : StationGot) -> Unit {
+  let _ = self.station_get_reply_k(st, "/move/size?item=" + encode_uri_component(item), "move", fn(got : StationReply) -> Unit {
     if self.link_cards.seqs.get(key) != Some(seq) {
       return
     }
     match got {
-      StationGot::Answered(status, said) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, said) if status >= 200 && status < 300 => {
         self.link_cards.errors.remove(key)
         if self.card_now(st, "stationMove\n" + key) is Some(was) && present::cj_eq(was, said) {
           return
@@ -161,8 +162,9 @@ fn ClientCore::move_size_read(self : ClientCore, topic : protocol::Topic) -> Uni
         self.keep_card(st, "stationMove\n" + key, said)
       }
       // (a station from before says no size: none is shown, and the move goes on as it is)
-      StationGot::Answered(status, said) => self.link_cards.errors.set(key, (self.station_refusal(status, said), self.station_gen(st)))
-      StationGot::NotAnswered(text) => self.link_cards.errors.set(key, (host_failure(self.lang, text), self.station_gen(st)))
+      StationReply::Answered(status, said) => self.link_cards.errors.set(key, (self.station_refusal(status, said), self.station_gen(st)))
+      StationReply::Refused(ce) => self.link_cards.errors.set(key, (ce, self.station_gen(st)))
+      StationReply::NotAnswered(text) => self.link_cards.errors.set(key, (host_failure(self.lang, text), self.station_gen(st)))
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
   })

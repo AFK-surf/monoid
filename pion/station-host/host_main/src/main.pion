@@ -181,6 +181,11 @@ fn run_main(w : World) -> Int {
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }
+  if args.length() >= 5 && args[1] == "launch-socket" {
+    let tail : Array[String] = []
+    for i in 5..<args.length() { tail.push(args[i]) }
+    return host_native::launch_socket_run(args[2], args[3], args[4], tail)
+  }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {
       Some(cmd) => return run_hooks_tui_command(cmd, args)
@@ -897,7 +902,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
       // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
       // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
-      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }); tracker.leave("cloud_back") })
+      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(tracker)); tracker.leave("cloud_back") })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave("backup_config") })
@@ -978,7 +983,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data,xshare=Some(xshare),mcp_lane=Some(mcp_lane))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
-              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
+              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp, sessions) }
               register_host_routes(w,s,token,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))

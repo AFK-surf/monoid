@@ -142,13 +142,14 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
     station: fn(connect_id, phase, body, k) {
       let path = "/connects/" + present::encode_uri_component(connect_id) + "/hub/" + phase
       let refused = fn(e : protocol::CoreError) { k(Err(HubConnectFault::{ error: e, refused: false })) }
-      if !may() || !self.station_send_k(st, "POST", path, body, "hub-connect-move", fn(got : StationGot) -> Unit {
+      if !may() || !self.station_send_reply_k(st, "POST", path, body, "hub-connect-move", fn(got : StationReply) -> Unit {
         match got {
-          StationGot::Answered(status, value) if status >= 200 && status < 300 => k(Ok(value))
-          StationGot::Answered(409, value) if name == "connect.hubResume" && j_str(value, "error") == "Prepare this connector move again" =>
+          StationReply::Answered(status, value) if status >= 200 && status < 300 => k(Ok(value))
+          StationReply::Answered(409, value) if name == "connect.hubResume" && j_str(value, "error") == "Prepare this connector move again" =>
           refused(hub_connect_fault(lang, "hub_resume_old_station").error)
-          StationGot::Answered(status, value) => refused(station_http_error(lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin))
-          StationGot::NotAnswered(_) => refused(unavailable)
+          StationReply::Answered(status, value) => refused(station_http_error(lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin))
+          StationReply::Refused(ce) => refused(ce)
+          StationReply::NotAnswered(_) => refused(unavailable)
         }
       }, on_drop=fn() { refused(unavailable) }, may=may) {
         refused(unavailable)

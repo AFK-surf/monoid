@@ -347,15 +347,10 @@ fn Plane::stream_next(self : Plane, token : Int64) -> Unit {
   if st.want { st.want = false; self.member_ready(token) }
 }
 
-fn Plane::stream_written(self : Plane, door : Door, token : Int64, ok : Bool) -> Unit {
+fn Plane::stream_written(self : Plane, token : Int64, ok : Bool) -> Unit {
   let st = match self.members.streams.get(token) { Some(s) => s; None => return }
   st.writing = false
-  if !ok {
-    self.stream_close_zstd(st)
-    door.state.finish_request_stream(st.sid)
-    self.stream_gone(token)
-    return
-  }
+  if !ok { self.stream_cut(token, st); return }
   self.stream_next(token)
 }
 

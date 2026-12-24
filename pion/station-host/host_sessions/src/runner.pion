@@ -283,6 +283,15 @@ fn claude_refresh(w : Option[World], input : RunnerInput, credential : ActiveCre
   Ok(refused)
 }
 
+// What a frame says of the station's tools out of its reach (claude.ts `toolsLostIn`), read only of one that may.
+fn claude_tools_lost(raw : String, kind : String, calls : Array[Array[Int]]) -> Option[String] {
+  if !(kind == "user" && calls.length() > 0) && !((kind == "assistant" || kind == "system") && raw.contains("stillfail")) { return None }
+  match js_json::parse(raw) {
+    Ok(f) => match parse_claude::tools_lost_in(f,calls) { Some(why) => Some(js_json::sanitize_str(why)); None => None }
+    Err(_) => None
+  }
+}
+
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
@@ -302,6 +311,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
   let mut moving = false
   let mut moves = 0
   let live = parse_claude::Live::new()
+  // The station's tools it called and has no answer of yet.
+  let tool_calls : Array[Array[Int]] = []
   let mut renews : Option[Bool] = None
   let mut renewed = false
   let mut refused = false
@@ -377,6 +388,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => { scanner.ack_line(consumed); continue } }
         let kind = field(frame,"type")
         match tasks { Some(t) => t.heard(raw,frame); None => () }
+        match claude_tools_lost(raw,kind,tool_calls) { Some(why) => { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) }; None => () }
         if moving && awaiting_upto >= 0 && claude_holds_turn(frame) {
           moves += 1
           match write(background_request(input.turn, moves)) {

@@ -4,7 +4,7 @@
 // a connect are every connect's (routes/connects.ts). Config edits go through config.json (ConfigFile.update); what
 // answers with the overview is given it (`overview`).
 import { randomBytes } from "node:crypto";
-import { type Answer, type Request, error, param } from "../request.ts";
+import { type Answer, type Request, error, param, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -141,7 +141,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }

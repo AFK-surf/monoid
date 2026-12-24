@@ -88,6 +88,9 @@ pub struct ArcApartRow {
   pub project : Option[String]
   /// `state IS 'run'`.
   pub run : Int
+  /// Whether its columns leave open how it shows (`sql_filed_whole`): its record has to be read to say it. Of a pin of
+  /// the top always.
+  pub whole : Bool
 }
 
 /// What `arc_top_named` judges a pin of the Arc top by, of its record: the keys it names (`thread`, else `session`,
@@ -149,34 +152,56 @@ fn arc_cols(folder : String) -> String {
   "c.rowid, c.station, c.id, " + folder + ", c.thread, c.session, c.pinned_at, c.last_active, c.ord, coalesce(c.mine = 1, 0), coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched = 1, 0), coalesce(c.unread = 1, 0), c.project, (c.state IS 'run')"
 }
 
-fn arc_row_of(r : sql::SqlRow, at : Int, created : Int64) -> ArcApartRow {
+fn arc_row_of(r : sql::SqlRow, at : Int, created : Int64, whole~ : Bool = true) -> ArcApartRow {
   ArcApartRow::{
     rowid: r.col_int64(at), station: r.col_text(at + 1), id: r.col_text(at + 2), folder: r.col_opt_text(at + 3).unwrap_or(""),
     thread: r.col_opt_int64(at + 4), session: r.col_opt_text(at + 5), created_at: created, pinned_at: r.col_opt_int64(at + 6),
     last_active: r.col_int64(at + 7), ord: r.col_double(at + 8), mine: r.col_int(at + 9) != 0, hidden: r.col_int(at + 10),
     led: r.col_int(at + 11) != 0, watched: r.col_int(at + 12) != 0, unread: r.col_int(at + 13) != 0,
-    project: r.col_opt_text(at + 14), run: r.col_int(at + 15),
+    project: r.col_opt_text(at + 14), run: r.col_int(at + 15), whole,
   }
 }
 
+/// Whether filed chat `c`'s columns leave open how it shows: it asks, failed or is blocked (what its viewer let go of is
+/// in its record), it is pinned, its unread or its columns are not made yet, or it is unread by its viewer as one of
+/// theirs while its record does not say it is theirs (its `mine` column can be kept from before: `inherited`).
+/// Never read of `tone`: that column is of no viewer. What `chat_pin_folder` does not hold is looked up for this one
+/// chat: whether it asks and whether it is made in the small index of the chats that do and are not (`chat_marks`,
+/// `chat_unmade`), its record only where the question is of `mine`. So a chat costs the same however many others the
+/// account keeps, and the folders' rows stay read of `chat_pin_folder` alone.
+fn sql_filed_whole(db : sql::Sql) -> String {
+  // (named by `INDEXED BY` only once seen made as it is now: a database just made has it and has not looked)
+  let asks = if db.indexes_later.contains("chat_marks") { "coalesce(c.asks, 0) = 1" } else {
+    "EXISTS (SELECT 1 FROM chat AS m" + (if db.verified_tables.contains("chat_marks") { " INDEXED BY chat_marks" } else { "" }) +
+    " WHERE m.station = c.station AND m.archived = 0 AND m.id = c.id AND coalesce(m.led, 0) = 0 AND (m.tone IS NOT NULL OR m.asks = 1) AND m.asks = 1)"
+  }
+  let unmade = if db.indexes_later.contains("chat_unmade") { "c." + sql_chat_unmade() } else {
+    "EXISTS (SELECT 1 FROM chat AS u INDEXED BY chat_unmade WHERE u." + sql_chat_unmade() + " AND u.rowid = c.rowid)"
+  }
+  "(coalesce(c.state, 'run') <> 'run' OR coalesce(c.pinned_at, 0) <> 0 OR c.unread IS NULL OR " + asks + " OR " + unmade +
+  " OR (c.unread = 1 AND c.mine = 1 AND c.state IS NULL AND (SELECT json_type(o.json, '$.mine') FROM chat AS o WHERE o.rowid = c.rowid) IS NOT 'true'))"
+}
+
 /// Every listed chat in a personal folder of `stations`, in one statement (`chat_pin_folder`, named only once made;
-/// read of the record's JSON before its columns are filled: `personal_folder_columns`).
-pub fn sql_personal_folder_rows(db : sql::Sql) -> String {
+/// read of the record's JSON before its columns are filled: `personal_folder_columns`). Whether each has to be read of
+/// its record is asked only where the list goes by it (`judged`, `sql_filed_whole`): a list that reads every row whole
+/// pays nothing for it.
+pub fn sql_personal_folder_rows(db : sql::Sql, judged~ : Bool = true) -> String {
   let later = db.indexes_later.contains("chat_pin_folder")
   let (folder, created) = if later {
     (chat_column_of("pin_folder", "c.json"), chat_column_of("created_at", "c.json"))
   } else {
     ("c.pin_folder", "c.created_at")
   }
-  "SELECT " + arc_cols(folder) + ", coalesce(" + created + ", 0) FROM json_each(?1) AS s CROSS JOIN chat AS c" +
+  "SELECT " + arc_cols(folder) + ", coalesce(" + created + ", 0), " + (if later || !judged { "1" } else { sql_filed_whole(db) }) + " FROM json_each(?1) AS s CROSS JOIN chat AS c" +
   (if later { "" } else { " INDEXED BY chat_pin_folder" }) +
   " WHERE c.station = s.value AND c.archived = 0 AND " + folder + " IS NOT NULL"
 }
 
 /// `sql_personal_folder_rows`' rows of `stations` (none asked of none).
-pub fn query_personal_folder_rows(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ArcApartRow]] {
+pub fn query_personal_folder_rows(db : sql::Sql, stations : Array[String], judged~ : Bool = true) -> sql::SqlResult[Array[ArcApartRow]] {
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
-  rows_typed(db, sql_personal_folder_rows(db), [json_array_param(stations)], fn(r : sql::SqlRow) -> ArcApartRow { arc_row_of(r, 0, r.col_int64(16)) })
+  rows_typed(db, sql_personal_folder_rows(db, judged~), [json_array_param(stations)], fn(r : sql::SqlRow) -> ArcApartRow { arc_row_of(r, 0, r.col_int64(16), whole=r.col_int(17) != 0) })
 }
 
 /// The listed chats an Arc top's pins name (`[station, id]` each): by their ids, else every listed chat of their
@@ -251,10 +276,10 @@ pub fn arc_split(q : ChatWindowQuery, pre : Array[ArcApartRow]) -> (ChatWindowQu
   if pre.length() == 0 { return (q, []) }
   let threads : Map[String, Bool] = Map::new()
   let sessions : Map[String, Bool] = Map::new()
-  for k in q.apart_threads { threads.set(k, true) }
-  for k in q.apart_sessions { sessions.set(k, true) }
+  // (each key asked, and whether a row was found for it)
+  for k in q.apart_threads { threads.set(k, false) }
+  for k in q.apart_sessions { sessions.set(k, false) }
   let covered : Array[ArcApartRow] = []
-  let taken : Map[String, Bool] = Map::new()
   let seen : Map[Int64, Bool] = Map::new()
   for r in pre {
     if !q.stations.contains(r.station) { continue }
@@ -263,8 +288,8 @@ pub fn arc_split(q : ChatWindowQuery, pre : Array[ArcApartRow]) -> (ChatWindowQu
     let by_thread = match tk { Some(k) => threads.contains(k); None => false }
     let by_session = match sk { Some(k) => sessions.contains(k); None => false }
     if !by_thread && !by_session { continue }
-    if by_thread { taken.set("t" + tk.unwrap_or(""), true) }
-    if by_session { taken.set("s" + sk.unwrap_or(""), true) }
+    if by_thread { threads.set(tk.unwrap_or(""), true) }
+    if by_session { sessions.set(sk.unwrap_or(""), true) }
     if seen.contains(r.rowid) { continue }
     seen.set(r.rowid, true)
     covered.push(r)
@@ -272,8 +297,8 @@ pub fn arc_split(q : ChatWindowQuery, pre : Array[ArcApartRow]) -> (ChatWindowQu
   if covered.length() == 0 { return (q, []) }
   let rest_t : Array[String] = []
   let rest_s : Array[String] = []
-  for k in q.apart_threads { if !taken.contains("t" + k) { rest_t.push(k) } }
-  for k in q.apart_sessions { if !taken.contains("s" + k) { rest_s.push(k) } }
+  for k in q.apart_threads { if threads.get(k) != Some(true) { rest_t.push(k) } }
+  for k in q.apart_sessions { if sessions.get(k) != Some(true) { rest_s.push(k) } }
   (ChatWindowQuery::{ ..q, apart_threads: rest_t, apart_sessions: rest_s }, covered)
 }
 
@@ -361,7 +386,7 @@ pub fn query_chat_overlaid_with(pre : Array[ArcApartRow], db : sql::Sql, q : Cha
   let read : Map[String, Bool] = Map::new()
   for r in out { read.set(r.station + "\u{1}" + r.id, true) }
   for r in covered {
-    if arc_overlaid_keeps(r, q) && !read.contains(r.station + "\u{1}" + r.id) {
+    if arc_overlaid_keeps(r, q) && (read.length() == 0 || !read.contains(r.station + "\u{1}" + r.id)) {
       out.push(ChatWindowRow::{ station: r.station, archived: 0, id: r.id, pinned_at: r.pinned_at, last_active: r.last_active, ord: r.ord })
     }
   }

@@ -1,0 +1,91 @@
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "host_upkeep"
+
+// The files of a Feishu rich text read again over the API (quoted, or in its topic's history), as one just sent has them.
+
+fn frf_item(id : String, kind : String, content : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("message_id", base_codec::json_str(id)), ("chat_id", base_codec::json_str("oc_g")), ("msg_type", base_codec::json_str(kind)),
+    ("sender", base_codec::json_obj([("sender_type", base_codec::json_str("user")), ("id", base_codec::json_str("ou_lin"))])),
+    ("body", base_codec::json_obj([("content", base_codec::json_str(content))])),
+  ]))
+}
+
+fn frf_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
+  let both = "{\"content\":[[{\"tag\":\"text\",\"text\":\"see these\"}]],\"files\":[{\"file_key\":\"f1\",\"file_name\":\"a.pdf\"},{\"file_key\":\"d1\",\"is_folder\":true}]}"
+  let alone = "{\"files\":[{\"file_key\":\"f2\",\"file_name\":\"b.pdf\"}]}"
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (_, target, _) = fbe_read_req(w, cfd)
+    let items = if target.contains("container_id=omt_frf") {
+      frf_item("om_both", "post", both) + "," + frf_item("om_alone", "post", alone)
+    } else if target.contains("om_bare") || target.contains("container_id=omt_bare") {
+      // (naming neither its chat nor, where it was asked for by its id, itself)
+      (if target.contains("omt_bare") { "{\"message_id\":\"om_bare\"," } else { "{" }) +
+      "\"msg_type\":\"text\",\"sender\":{\"sender_type\":\"user\",\"id\":\"ou_lin\"},\"body\":{\"content\":\"{\\\"text\\\":\\\"the words\\\"}\"}}"
+    } else { frf_item("om_both", "post", both) }
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
+    } else { "{\"code\":0,\"data\":{\"has_more\":false,\"items\":[" + items + "]}}" }
+    fbe_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+test "a Feishu rich text read again has its files, and says how many could not be received" (w : World) {
+  host_shim::set_world(w)
+  let dir = rc_test_dir("feishu-files-again")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"connects\":[{\"id\":\"fs-1\",\"name\":\"Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_frf\",\"appSecret\":\"sec_frf\",\"domain\":\"feishu\"}}]}".to_bytes(),
+      384,
+    ),
+    "seed config",
+  )
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let before = env_get(w, "STILLFAIL_FEISHU_API")
+  let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), base.as_cstr(), 1)
+  let stop = AtomicInt::new(0)
+  let said = "see these\n\n" + host_upkeep::config_lang(w, dir).tr("station.feishu.filesMissed", [("n", "1")])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { frf_serve(w, lfd, stop) })
+    let quoted = host_connects::feishu_fetch_quoted_message(w, dir, "fs-1", "ws-1", "ws-1", "om_both")
+    let history = host_connects::feishu_thread_history(w, dir, "fs-1", "ws-1", "ws-1", "omt_frf", "", 10)
+    let bare = host_connects::feishu_fetch_quoted_message(w, dir, "fs-1", "ws-1", "ws-1", "om_bare")
+    let bare_history = host_connects::feishu_thread_history(w, dir, "fs-1", "ws-1", "ws-1", "omt_bare", "", 10)
+    stop.store(1)
+    let _ = tcp_connect(w, "127.0.0.1", port)
+    let (text, files) = match quoted { Ok(v) => v; Err(e) => panic("quoted: " + e) }
+    debug_assert(text == said, "quoted text: " + text)
+    debug_assert(files.contains("feishu:file:om_both:f1") && !files.contains("d1"), "quoted files: " + files)
+    let got : Array[String] = []
+    match history {
+      Ok(base_codec::Json::Arr(msgs)) => {
+        for m in msgs { got.push(field(m, "text") + "|" + base_codec::json_stringify(prop(m, "files"))) }
+      }
+      Ok(_) => panic("history: no list")
+      Err(e) => panic("history: " + e)
+    }
+    debug_assert(got.length() == 2, "history: " + got.join(" ; "))
+    debug_assert(got[0].starts_with(said + "|") && got[0].contains("feishu:file:om_both:f1"), "history, text and files: " + got[0])
+    debug_assert(got[1].starts_with("|") && got[1].contains("feishu:file:om_alone:f2"), "history, files alone: " + got[1])
+    match bare { Ok((text, _)) => debug_assert(text == "the words", "quoted, its chat unsaid: " + text); Err(e) => panic("bare: " + e) }
+    match bare_history {
+      Ok(base_codec::Json::Arr(msgs)) => debug_assert(msgs.length() == 1 && field(msgs[0], "text") == "the words", "history, its chat unsaid")
+      _ => panic("bare history")
+    }
+  })
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  }
+}

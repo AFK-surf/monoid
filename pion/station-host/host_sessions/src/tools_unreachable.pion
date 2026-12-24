@@ -423,18 +423,7 @@ fn handle_tools_unheard_turn_end(
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }
-  // Cancel any warm runner without removing it from `owner.warm`, so `warm_start` waits for it to exit and spawns fresh.
-  owner.failover.tools.clear_process_heard(key)
-  match owner.warm.get(key) {
-    Some(r) => host_runtime::cancel(r.stop)
-    None => ()
-  }
-  // A followed turn can return its runner to left before we receive Ended.
-  end_left_of(owner, key)
-  // Keep tracking a runner that did not exit, but never attach to it for the retry.
-  for id in owner.left.keys() {
-    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
-  }
+  end_toolless(owner, key)
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
@@ -469,6 +458,22 @@ fn handle_tools_unheard_turn_end(
       give_up_tools_unreachable(w_opt, db, owner, key, run.turn, sql_db::row_val(row, "started_at"), posted_out, now_ms)
       ToolsGiveUp
     }
+  }
+}
+
+// The process of `key`, which no longer reaches the station's tools, ended: its next turn opens another on them.
+fn end_toolless(owner : TurnOwner, key : String) -> Unit {
+  // Cancel any warm runner without removing it from `owner.warm`, so `warm_start` waits for it to exit and spawns fresh.
+  owner.failover.tools.clear_process_heard(key)
+  match owner.warm.get(key) {
+    Some(r) => host_runtime::cancel(r.stop)
+    None => ()
+  }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
   }
 }
 

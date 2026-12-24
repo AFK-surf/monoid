@@ -665,7 +665,7 @@ test "client telemetry retains queued spans while the Cloud origin is absent" {
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("987"), "origin restoration uploads the retained span")
 }
 
-test "client telemetry changes reporting after prefs storage succeeds" {
+test "client telemetry stops reports turned off by hand at once, refused by prefs storage or not" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -673,7 +673,7 @@ test "client telemetry changes reporting after prefs storage succeeds" {
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Err("device storage failed") })
   send(h, sess, "{\"id\":19,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(emitted("\"id\":19,\"error\":{\"code\":\"storage_error\"") == 1, "the write failure reaches the caller")
-  ct_must(sess.core.client_reporting() == Some(true), "failed persistence preserves consent")
+  ct_must(sess.core.client_reporting() == Some(false), "off is held to though not written")
   sess.core.set_on_prefs_saved(fn(_) -> Result[Unit, String] { Ok(()) })
   send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
   ct_must(sess.core.client_reporting() == Some(false), "successful persistence turns reports off")

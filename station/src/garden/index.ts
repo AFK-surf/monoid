@@ -129,7 +129,7 @@ export function activeGardenBindings(state: CloudState | null): Map<string, Clou
 }
 
 export type GardenChatSyncTarget = {
-  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>): void;
+  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>, pageBase?: (ws: string) => string): void;
 };
 
 /** Reconciles `<data>/garden/*.gitconfig` files and `ManagedMcp` dynamic `garden:<ws>` servers from `CloudState`. */
@@ -137,20 +137,22 @@ export class GardenSync {
   readonly #data: string;
   readonly #mcp: GardenMcpTarget | null;
   readonly #chatSync: GardenChatSyncTarget | null;
+  readonly #pageBase: (ws: string) => string;
   readonly #applied = new Map<string, string>();
   #chain: Promise<void> = Promise.resolve();
 
-  constructor(data: string, mcp: GardenMcpTarget | null = null, chatSync: GardenChatSyncTarget | null = null) {
+  constructor(data: string, mcp: GardenMcpTarget | null = null, chatSync: GardenChatSyncTarget | null = null, pageBase: (ws: string) => string = () => "") {
     this.#data = data;
     this.#mcp = mcp;
     this.#chatSync = chatSync;
+    this.#pageBase = pageBase;
   }
 
   /** Serialized, idempotent reconciliation called at startup and on every `Cloud` state change. */
   sync(state: CloudState | null): Promise<void> {
     // Forward active bindings synchronously so disconnects abort in-flight HTTP immediately
     // without waiting behind gitconfig I/O or MCP reconnects queued on #chain.
-    this.#chatSync?.syncBindings(state?.workspace ?? "", activeGardenBindings(state));
+    this.#chatSync?.syncBindings(state?.workspace ?? "", activeGardenBindings(state), this.#pageBase);
     const next = this.#chain.then(() => this.#reconcile(state));
     this.#chain = next.catch(() => {});
     return next;

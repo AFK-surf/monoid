@@ -1005,7 +1005,7 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
 // Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
-const SHARED_ROW_VERSION = 4;
+const SHARED_ROW_VERSION = 5;
 
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared
@@ -1344,6 +1344,7 @@ export class Events {
           this.linger();
           // Compare against the old rows so a resumed stream gets only the rows the new reader changed.
           if (this.sharedTold !== null && handed.shared?.rowVersion !== SHARED_ROW_VERSION) this.rowsChanged(null, true);
+          if (this.sessionsUp) this.recheckRunning();
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
         }
       } catch (error) {
@@ -1737,6 +1738,31 @@ export class Events {
     for (const key of of.sessions ?? []) this.dirty.items.sessions.add(key);
     for (const id of of.threads ?? []) this.dirty.items.threads.add(id);
     this.wake();
+  }
+
+  /// A session's process began or stopped running: its chat row says it, and how many messages wait only while it does
+  /// not run, so the row is read again whatever else changed.
+  runMoved(key: string) {
+    if (this.listening()) this.itemsChanged({ sessions: [key] });
+  }
+
+  /// The sessions of the process before are taken up: the rows it told as running are read again, as a session not
+  /// running here never moved here.
+  sessionsTakenUp() {
+    this.sessionsUp = true;
+    this.recheckRunning();
+  }
+
+  private sessionsUp = false;
+
+  private recheckRunning() {
+    const sessions: string[] = [];
+    for (const text of this.sharedTold?.values() ?? []) {
+      if (!text.includes('"process":"running"')) continue;
+      const { agents } = JSON.parse(text) as { agents?: { key: string; process: string }[] };
+      for (const a of agents ?? []) if (a.process === "running") sessions.push(a.key);
+    }
+    if (sessions.length > 0) this.itemsChanged({ sessions });
   }
 
   private recordOverview(ok: string, seq: number, patchJson: string | null) {

@@ -27,12 +27,12 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { facts } from "../accounts/catalog.ts";
+import { limitsAt } from "../accounts/catalog.ts";
 import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, thinksAdaptively, type PiRoute } from "./profiles.ts";
+import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, isKimiK3, kimiK3Compat, thinksAdaptively, type PiRoute } from "./profiles.ts";
 import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
@@ -79,7 +79,7 @@ function isAnthropicModel(model: string): boolean {
 }
 
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
-/// output as the model catalog says them (Pi knows nothing of a model on a provider of its own), images where the model
+/// output as its provider and the model catalog say them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
 /// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
 /// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
@@ -87,9 +87,7 @@ function isAnthropicModel(model: string): boolean {
 /// because Pi's `registerProvider` (`extensionModelFromDefinition`) copies model fields directly and ignores
 /// provider-level `compat`.
 export function piProvider(route: PiRoute, model: string, effort: string | undefined, sessionRoute: string): Json {
-  const known = facts(model);
-  const window = known?.context;
-  const output = known?.output;
+  const { context: window, output } = limitsAt(model, route.baseURL);
   const compat: Json = {};
   if (route.api === "anthropic-messages") {
     if (thinksAdaptively(model)) compat.forceAdaptiveThinking = true;
@@ -100,10 +98,13 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
   if (route.api === "openai-completions" && isAnthropicModel(model)) {
     compat.cacheControlFormat = "anthropic";
   }
+  const k3 = route.api === "openai-completions" && isKimiK3(model);
+  if (k3) Object.assign(compat, kimiK3Compat(effort));
   const entry: Json = {
     id: model,
     name: model,
-    reasoning: effort !== undefined,
+    // (a K3 always reasons, and pi-ai gives reasoning back only for a model said to)
+    reasoning: effort !== undefined || k3,
     input: seesImages(model) ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(window !== undefined && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),

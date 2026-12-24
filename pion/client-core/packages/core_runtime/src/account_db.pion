@@ -532,7 +532,8 @@ fn runtime_switch_to_unauth_memory_db(
 /// could not be read.
 fn put_device_prefs_over(sess : RuntimeSession, db : sql::Sql) -> Unit {
   if !sess.prefs_unread[0] {
-    let _ = sync_device_prefs_into_account_db(db, sess.prefs, preserve_unmentioned_ws=true)
+    adopt_account_reports_off(sess, db)
+    let _ = sync_device_prefs_into_account_db_result(db, sess.prefs, preserve_unmentioned_ws=true, undecided=slot_dev(sess).core.reports_consent().undecided)
   }
 }
 
@@ -551,8 +552,9 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   let staged_ep = db_auth_epoch(new_db)
   let _ = store::put_account_doc(new_db, "conn_seq", sess.device_conn_seq.to_string())
   let _ = store::seed_experimental_sync_if_absent(new_db)
+  adopt_account_reports_off(sess, new_db)
   let (synced_prefs, synced_mirror_ok) : (Option[base_codec::Json], Bool) = if !sess.prefs_unread[0] {
-    let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true)
+    let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true, undecided=slot_dev(sess).core.reports_consent().undecided)
     (Some(target), ok)
   } else {
     (None, true)

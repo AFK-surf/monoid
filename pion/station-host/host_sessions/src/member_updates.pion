@@ -37,7 +37,7 @@ fn updates_answer(w : World, owner : TurnOwner, pool : WaitPool, ops : MemberOps
     None => ()
   }
   let door = match ops.updates { Some(d) => d; None => return Some(said(404, words.tr("station.admin.updatesUnavailable", []))) }
-  let job = OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: UpdatesAsked(door, path) }
+  let job = OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: UpdatesAsked(door, path, owner.box) }
   if pool.submit(OpsAsked(job)) { None } else { Some(said(503, "the station is busy; try again shortly")) }
 }
 

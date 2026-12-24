@@ -169,7 +169,7 @@ MOUNTS: list[dict[str, Any]] = [
         "prefix": "",
         "methods": None,
         "strip": "",
-        "evidence": ("pion/station-host/host_sessions/src/members.pion", ["mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email)"]),
+        "evidence": ("pion/station-host/host_sessions/src/members.pion", ["mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email,mcp_told=fn() -> Unit { overview_changed(owner) })"]),
     },
     {
         "fn": "hub_move_inner",

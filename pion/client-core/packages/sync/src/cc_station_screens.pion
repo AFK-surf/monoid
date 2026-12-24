@@ -19,6 +19,8 @@ struct MemoryList {
   list : Array[base_codec::Json]
   outdated : Bool
   browser : Bool
+  /// Phones plugged in that nothing can open yet: only as said now, never kept on the disk.
+  phones : Array[base_codec::Json]
   gen : Int
 }
 
@@ -141,10 +143,14 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
     _ => []
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
+  let phones = match base_codec::json_get(said, "phones") {
+    Some(base_codec::Json::Arr(xs)) if kind == "screens" => xs
+    _ => []
+  }
   self.screens.denied.remove(k)
   self.screens.owed.remove(k)
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
-  let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
+  let held = MemoryList::{ list, outdated, browser, phones, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
   self.station_memory_keep(kind, st, held)
   self.push_station_memory(kind, st)
@@ -453,7 +459,7 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalsView", views::project_terminals(h, self.may_drive(st), confirmed, denied)), None))
   }
   let h = match held {
-    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser })
+    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
     None => None
   }
   let online = self.station_transport_of(st).is_some()

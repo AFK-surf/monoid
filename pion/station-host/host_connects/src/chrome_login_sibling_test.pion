@@ -118,6 +118,7 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
     desktop_clipboard: false,
     permission_watch: Mutex::new(None),
     watches: None,
+    stops: Mutex::new(None),
     people: PeopleNames::new(),
   }
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }

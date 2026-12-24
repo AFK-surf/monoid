@@ -59,6 +59,13 @@ struct HeldTurns {
   mut worst_faults : Option[(Int64, Int64)]
   mut worst_sched_wait_us : Option[Int64]
   mut worst_nice : Option[Int]
+  /// Over the worst turn, the µs of CPU all the process's threads ran and those the machine was suspended (none where
+  /// unknown). A process that ran well more than `cpu_ms` was not stopped as a whole through the turn. Both near 0
+  /// does not tell a stopped process from one whose threads all waited. Time suspended means the machine slept
+  /// meanwhile (`held_ms` leaves that time out).
+  mut worst_process : (Option[Int64], Option[Int64])
+  /// The two readings as a turn began (-1 where unknown or not reporting).
+  mut process_from : (Int64, Int64)
   mut faults_from : Int64
   mut sched_wait_us_from : Int64
   mut shown : (Int, Int64)
@@ -92,7 +99,7 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None, unreported: false,
   }
@@ -119,6 +126,7 @@ fn HeldTurns::held_anew(self : HeldTurns) -> Unit {
   self.worst_faults = None
   self.worst_sched_wait_us = None
   self.worst_nice = None
+  self.worst_process = (None, None)
   self.shown = (0, 0L)
 }
 
@@ -179,6 +187,7 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   h.turn_from = (sess.core.attend_shown(), if t.mark == "" { -1L } else { pion_core_thread_csw() })
   h.faults_from = if t.mark == "" { -1L } else { pion_core_thread_faults() }
   h.sched_wait_us_from = if t.mark == "" { -1L } else { pion_core_thread_sched_wait_us() }
+  h.process_from = if t.mark == "" { (-1L, -1L) } else { (pion_core_process_cpu_us(), pion_core_asleep_us()) }
 }
 
 /// The voluntary and involuntary switches between two `pion_core_thread_csw` readings (31 bits each, wrapping).
@@ -192,6 +201,13 @@ fn csw_delta(from : Int64, now : Int64) -> Option[(Int64, Int64)] {
 fn sched_wait_delta(from : Int64, now : Int64) -> Option[Int64] {
   if from < 0L || now < from { return None }
   Some(now - from)
+}
+
+/// The µs the machine was suspended between two `pion_core_asleep_us` readings: its two clocks are read one after the
+/// other, so a later reading may fall a little short of an earlier one.
+fn asleep_delta(from : Int64, now : Int64) -> Option[Int64] {
+  if from < 0L || now < 0L { return None }
+  Some(if now > from { now - from } else { 0L })
 }
 
 /// A POSIX nice value only when inside `-20..19`; `None` for `PION_CORE_NICE_UNKNOWN` or out-of-range values.
@@ -346,6 +362,8 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   h.faults_from = -1L
   let sched_wait_from = h.sched_wait_us_from
   h.sched_wait_us_from = -1L
+  let (process_from, asleep_from) = h.process_from
+  h.process_from = (-1L, -1L)
   let held_us = pion_core_mono_us() - t0_us
   let ms = held_us / 1000L
   // (a turn begun with reporting off is not counted, though it turned it on)
@@ -358,6 +376,10 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let csw_end = if ms >= HELD_MS && csw_from >= 0L { pion_core_thread_csw() } else { -1L }
   let faults_end = if ms >= HELD_MS && faults_from >= 0L { pion_core_thread_faults() } else { -1L }
   let sched_wait_end = if ms >= HELD_MS && sched_wait_from >= 0L { pion_core_thread_sched_wait_us() } else { -1L }
+  let process = (
+    if ms >= HELD_MS && process_from >= 0L { sched_wait_delta(process_from, pion_core_process_cpu_us()) } else { None },
+    if ms >= HELD_MS && asleep_from >= 0L { asleep_delta(asleep_from, pion_core_asleep_us()) } else { None },
+  )
   let nice_end = if ms >= HELD_MS { nice_known(pion_core_thread_nice()) } else { None }
   let snapshot = if ms >= HELD_MS && ms > h.worst_ms { Some(sql::turn_top(sess.sh, ms)) } else { None }
   if !wake {
@@ -400,7 +422,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let (shown, csw) = (shown_from || sess.core.attend_shown(), csw_delta(csw_from, csw_end))
   let faults = csw_delta(faults_from, faults_end)
   let sched_wait_us = sched_wait_delta(sched_wait_from, sched_wait_end)
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end) {
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process) {
     Some(attrs) => {
       let dev = slot_dev(sess)
       let cores : Array[sync::ClientCore] = [dev.core]
@@ -435,6 +457,7 @@ fn held_count(
   faults : Option[(Int64, Int64)] = None,
   sched_wait_us : Option[Int64] = None,
   nice : Option[Int] = None,
+  process : (Option[Int64], Option[Int64]) = (None, None),
 ) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
@@ -450,6 +473,7 @@ fn held_count(
     h.worst_faults = faults
     h.worst_sched_wait_us = sched_wait_us
     h.worst_nice = nice
+    h.worst_process = process
     h.worst_cpu_us = cpu_us
     h.worst_wal = None
     h.worst_dirty = match db { Some(d) => d.wal_dirty_writes(); None => 0L }
@@ -519,6 +543,12 @@ fn held_count(
   }
   if h.worst_nice is Some(n) {
     attrs.push(("stillfail.offcpu.nice", base_codec::json_int(n)))
+  }
+  if h.worst_process.0 is Some(us) {
+    attrs.push(("stillfail.offcpu.process_cpu_ms", base_codec::json_int64((us + 500L) / 1000L)))
+  }
+  if h.worst_process.1 is Some(us) {
+    attrs.push(("stillfail.offcpu.asleep_ms", base_codec::json_int64((us + 500L) / 1000L)))
   }
   if base_codec::json_get(meter_j, "writeTop") is Some(base_codec::Json::Arr(items)) && items.length() > 0 {
     let wt = held_entries(base_codec::json_arr(items), 4, writes=true)

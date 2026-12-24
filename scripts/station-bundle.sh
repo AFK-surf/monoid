@@ -129,6 +129,17 @@ if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
       cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$updater" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
       for bundle in "$app/station"/*" Helper.app"; do rm -rf "$bundle"; done; cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"; }
 fi
+# What the Helpers hold alike (all but their names and what is signed with them) is one file, which the tar then holds
+# once (2.3 MB of the download). Not where the parts are signed later: that may write one Helper's into the other's seal.
+if [ -n "$helper" ] && [ -z "${STILLFAIL_SIGN_RECORD:-}" ]; then
+  one=
+  for bundle in "$app/station"/*" Helper.app"; do
+    if [ -z "$one" ]; then one=$bundle; continue; fi
+    (cd "$bundle" && find . -type f) | while IFS= read -r f; do
+      if [ -f "$one/$f" ] && cmp -s "$one/$f" "$bundle/$f"; then ln -f "$one/$f" "$bundle/$f"; fi
+    done
+  done
+fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here
 # left workspace activity, chat export and sign-in recovery without their programs in released stations.
 cp -R "$root/station/dist/." "$app/station/"

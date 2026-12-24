@@ -529,7 +529,13 @@ RC
   # (STILLFAIL_SETUP_RAW: its raw form too, written by --pack from the files as read, the same bytes as --raw writes: a
   # Windows path, which the program's CreateFileW takes)
   STILLFAIL_SETUP_RAW=${STILLFAIL_SETUP_RAW:+$(cygpath -w "$STILLFAIL_SETUP_RAW")} \
-    "$A/out/setup-bare/setup-bare.exe" --pack "${stub[@]}" "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" || return 1
+    "$A/out/setup-bare/setup-bare.exe" --pack "${stub[@]}" "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" > "$out/pack.log" || { cat "$out/pack.log"; return 1; }
+  cat "$out/pack.log"
+  # (station.zip is a stored zip, for the installer alone to compress: scripts/app-station.ts)
+  if grep -q '^setup: stored station\.zip' "$out/pack.log"; then
+    echo "win.sh: the installer carries station.zip uncompressed: setup.c has to compress it" >&2
+    return 1
+  fi
   win_sign_pe "$to" || return 1
   # (the installer itself: its program, what it carries after it, and no redistributable it needs)
   check_machine "$to" && check_crt "$to" || return 1

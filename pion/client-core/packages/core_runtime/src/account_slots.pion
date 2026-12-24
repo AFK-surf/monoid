@@ -354,9 +354,6 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))
   core.init_client_reporting_from(dev.core)
-  if dev.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-    core.stop_client_reporting()
-  }
   match account_db {
     None => {
       let account_prefs = if dev.prefs_unread[0] { seed_core_prefs(db, dev.prefs, core, prefs_read=StorageRead::ReadError("unread"), prefs_unread=true) } else { sync_device_prefs_into_account_db(db, dev.prefs, core_opt=Some(core), preserve_unmentioned_ws=true) }
@@ -443,7 +440,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
           keep_foreign_ws=d.accounts.length() > 1 || slots_multi(d),
           defer_commit=true,
         )
-        d.device_writes.queue(d.sh, "device/prefs", device_prefs_table_doc(d.device_writes.prefs_siblings, dev_doc))
+        d.device_writes.queue_prefs(d.sh, dev_doc)
         // (the device's prefs topic is the primary's: said again as a slot's write changed them, `drain_and_emit`
         // draining every slot)
         d.core.device_touch("prefs")
@@ -731,11 +728,6 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
     let _ = sync_device_prefs_into_account_db(slot.db, dev.prefs, core_opt=Some(slot.core), preserve_unmentioned_ws=true)
   }
   for name in TOLD_CALLS {
-    // A later prefs.set can turn reports off after the last client.reports call.
-    if name == "client.reports" && (dev.core.client_reporting() == Some(false) || dev.prefs.get("reports") is Some(base_codec::Json::Str("off"))) {
-      slot.core.stop_client_reporting()
-      continue
-    }
     for key in dev.slots.told.keys() {
       match dev.slots.told.get(key) {
         Some((n, params)) => if n == name {

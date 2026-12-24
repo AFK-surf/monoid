@@ -88,6 +88,7 @@ struct SdHop {
   n : Int
   asked : Array[(String, Array[SdAskEntry])]
   said : Array[Option[(Int, base_codec::Json)]]
+  refused : Array[Option[protocol::CoreError]]
   mut left : Int
 }
 
@@ -342,8 +343,12 @@ fn ClientCore::sd_hop(self : ClientCore, w : SdWalk, n : Int, asks : Array[(Stri
     return
   }
   let said : Array[Option[(Int, base_codec::Json)]] = []
-  for _i in 0..<asks.length() { said.push(None) }
-  let hop = SdHop::{ n, asked: asks, said, left: asks.length() }
+  let refused : Array[Option[protocol::CoreError]] = []
+  for _i in 0..<asks.length() {
+    said.push(None)
+    refused.push(None)
+  }
+  let hop = SdHop::{ n, asked: asks, said, refused, left: asks.length() }
   for i in 0..<asks.length() {
     let at = asks[i].0
     let entries = asks[i].1
@@ -355,13 +360,13 @@ fn ClientCore::sd_hop(self : ClientCore, w : SdWalk, n : Int, asks : Array[(Stri
     }
     let max_depth = if SD_DEPTH_MOST - min_depth > 1 { SD_DEPTH_MOST - min_depth } else { 1 }
     let body = sd_subchats_body(keys, n, max_depth, remaining_nodes)
-    let got = fn(g : StationGot) -> Unit { self.sd_said(w, hop, i, g) }
+    let got = fn(g : StationReply) -> Unit { self.sd_said(w, hop, i, g) }
     let dropped = fn() -> Unit {
       w.stale = true
-      self.sd_said(w, hop, i, StationGot::NotAnswered("auth_stale"))
+      self.sd_said(w, hop, i, StationReply::NotAnswered("auth_stale"))
     }
-    if !self.station_send_k(at, "POST", "/sessions/subchats", body, "session-subchats", got, on_drop=dropped, reads=true, require_json=true) {
-      self.sd_said(w, hop, i, StationGot::NotAnswered("offline"))
+    if !self.station_send_reply_k(at, "POST", "/sessions/subchats", body, "session-subchats", got, on_drop=dropped, reads=true, require_json=true) {
+      self.sd_said(w, hop, i, StationReply::NotAnswered("offline"))
     }
   }
 }
@@ -476,10 +481,16 @@ fn sd_consume_items(w : SdWalk, at : String, hop : Int, entries : Array[SdAskEnt
 }
 
 /// What station `i` of a hop said, kept till all of them have; then taken in the order they were asked.
-fn ClientCore::sd_said(self : ClientCore, w : SdWalk, hop : SdHop, i : Int, g : StationGot) -> Unit {
+fn ClientCore::sd_said(self : ClientCore, w : SdWalk, hop : SdHop, i : Int, g : StationReply) -> Unit {
   hop.said[i] = match g {
-    StationGot::Answered(status, j) => Some((status, j))
-    StationGot::NotAnswered(why) => Some((0, base_codec::json_obj([("error", base_codec::json_str(why))])))
+    StationReply::Answered(status, j) => Some((status, j))
+    StationReply::Refused(ce) => {
+      if hop.n == 0 {
+        hop.refused[i] = Some(ce)
+      }
+      Some((0, base_codec::json_obj([("error", base_codec::json_str(ce.message))])))
+    }
+    StationReply::NotAnswered(why) => Some((0, base_codec::json_obj([("error", base_codec::json_str(why))])))
   }
   hop.left -= 1
   if hop.left > 0 {
@@ -502,7 +513,10 @@ fn ClientCore::sd_said(self : ClientCore, w : SdWalk, hop : SdHop, i : Int, g : 
           continue
         }
         w.failed = Some(if status == 0 {
-          self.sd_offline(at)
+          match hop.refused[k] {
+            Some(ce) => ce
+            None => self.sd_offline(at)
+          }
         } else {
           station_http_error(self.lang, status, base_codec::json_stringify(j).to_bytes(), origin=self.cloud_origin)
         })
@@ -754,9 +768,9 @@ fn ClientCore::sd_cascade_own(self : ClientCore, c : SdCascade) -> Unit {
     base_codec::json_obj([("root", base_codec::json_str(c.key)), ("keepRoot", base_codec::json_bool(true)), ("subchats", subchats)])
   }
   let canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
-  let got = fn(r : StationGot) -> Unit {
+  let got = fn(r : StationReply) -> Unit {
     match r {
-      StationGot::Answered(status, j) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, j) if status >= 200 && status < 300 => {
         self.archive_changed(canon)
         let (acked, missed, deleted_set) = sd_reconcile(j, c.own)
         c.deleted += acked
@@ -765,19 +779,20 @@ fn ClientCore::sd_cascade_own(self : ClientCore, c : SdCascade) -> Unit {
         let kept = if with_root { !is_obj || j_bool(j, "rootKept") || !deleted_set.contains(c.key) || missed > 0 } else { true }
         self.sd_cascade_done(c, kept)
       }
-      StationGot::Answered(status, j) => {
+      StationReply::Answered(status, j) => {
         if with_root && c.own.length() == 0 && sd_before(status, j) {
-          let alone = fn(r2 : StationGot) -> Unit {
+          let alone = fn(r2 : StationReply) -> Unit {
             match r2 {
-              StationGot::Answered(s2, _) if s2 >= 200 && s2 < 300 => {
+              StationReply::Answered(s2, _) if s2 >= 200 && s2 < 300 => {
                 self.archive_changed(canon)
                 self.reply_later(protocol::CoreEvent::Ok(c.id, sd_done_json(c.deleted), None))
               }
-              StationGot::Answered(s2, j2) => self.reply_later(protocol::CoreEvent::Err(c.id, station_http_error(self.lang, s2, base_codec::json_stringify(j2).to_bytes(), origin=self.cloud_origin)))
-              StationGot::NotAnswered(_) => self.reply_later(protocol::CoreEvent::Err(c.id, self.sd_offline(c.station)))
+              StationReply::Answered(s2, j2) => self.reply_later(protocol::CoreEvent::Err(c.id, station_http_error(self.lang, s2, base_codec::json_stringify(j2).to_bytes(), origin=self.cloud_origin)))
+              StationReply::Refused(ce) => self.reply_later(protocol::CoreEvent::Err(c.id, ce))
+              StationReply::NotAnswered(_) => self.reply_later(protocol::CoreEvent::Err(c.id, self.sd_offline(c.station)))
             }
           }
-          if !self.station_send_k(c.station, "DELETE", "/sessions/" + encode_uri_component(c.key), base_codec::json_null(), "session-delete", alone, on_drop=fn() { self.reply_later(protocol::CoreEvent::Err(c.id, self.auth_stale_err())) }, bare=true) {
+          if !self.station_send_reply_k(c.station, "DELETE", "/sessions/" + encode_uri_component(c.key), base_codec::json_null(), "session-delete", alone, on_drop=fn() { self.reply_later(protocol::CoreEvent::Err(c.id, self.auth_stale_err())) }, bare=true) {
             self.reply_later(protocol::CoreEvent::Err(c.id, self.sd_offline(c.station)))
           }
           return
@@ -789,7 +804,15 @@ fn ClientCore::sd_cascade_own(self : ClientCore, c : SdCascade) -> Unit {
         c.left += c.own.length()
         self.sd_cascade_done(c, true)
       }
-      StationGot::NotAnswered(_) => {
+      StationReply::Refused(ce) => {
+        if c.deleted == 0 && !c.kept_by_preview {
+          self.reply_later(protocol::CoreEvent::Err(c.id, ce))
+          return
+        }
+        c.left += c.own.length()
+        self.sd_cascade_done(c, true)
+      }
+      StationReply::NotAnswered(_) => {
         if c.deleted == 0 && !c.kept_by_preview {
           self.reply_later(protocol::CoreEvent::Err(c.id, self.sd_offline(c.station)))
           return
@@ -799,8 +822,8 @@ fn ClientCore::sd_cascade_own(self : ClientCore, c : SdCascade) -> Unit {
       }
     }
   }
-  if !self.station_send_k(c.station, "POST", "/sessions/delete", body, "session-delete", got, on_drop=fn() { self.reply_later(protocol::CoreEvent::Err(c.id, self.auth_stale_err())) }) {
-    got(StationGot::NotAnswered("offline"))
+  if !self.station_send_reply_k(c.station, "POST", "/sessions/delete", body, "session-delete", got, on_drop=fn() { self.reply_later(protocol::CoreEvent::Err(c.id, self.auth_stale_err())) }) {
+    got(StationReply::NotAnswered("offline"))
   }
 }
 

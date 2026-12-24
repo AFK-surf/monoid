@@ -372,8 +372,11 @@ fn build_overview_fields(
     ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
-    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr); None => base_codec::json_obj([]) }),
-    ("contextCaps", catalog_context_caps_from(batch_catalog_models(data, batch), profiles_arr)),
+    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr, index=batch_catalog_index(models, batch)); None => base_codec::json_obj([]) }),
+    ("contextCaps", {
+      let models = batch_catalog_models(data, batch)
+      catalog_context_caps_from(models, profiles_arr, index=match models { Some(all) => batch_catalog_index(all, batch); None => None })
+    }),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
@@ -408,7 +411,7 @@ fn build_overview_fields(
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
   if let Some(copies) = owner.copies {
-    overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages)))
+    overview.push(("copies", batch_copies(w, data, copies, viewer_ws_id, manages, batch)))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
@@ -436,8 +439,12 @@ fn overview_batch(
   machine_logins : Option[host_upkeep::MachineLogins],
   previous : Map[String, ProfileEmail],
   emails~ : Option[ProfileEmails] = None,
+  phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> OverviewBatch {
+  phase(PHASE_PUBLISH_FILES)
   let cloud = read_cloud_doc(w, data)
+  let state = profile_share_state(w, data)
+  phase(PHASE_PUBLISH_STORE)
   OverviewBatch::{
     cfg,
     cloud,
@@ -445,7 +452,7 @@ fn overview_batch(
     machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },
     processes: overview_processes_view(w, db, data),
     profiles: Map::new(),
-    state: profile_share_state(w, data),
+    state,
     statuses: statuses_kept(db),
     emails: match emails { Some(e) => e; None => ProfileEmails::new(previous) },
     session_ws: Map::new(),
@@ -468,6 +475,8 @@ fn overview_batch(
     feedback: None,
     cold_catalog_models: None,
     catalog_models: None,
+    catalog_index: None,
+    copies: Map::new(),
   }
 }
 
@@ -483,9 +492,13 @@ fn publish_overview(
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> Unit {
   if is_rig_station(w, data) { return }
+  let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {
+    let (from, cpu_from) = (clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
+    phase(PHASE_PUBLISH_FILES)
     refresh_connect_bots(owner, data, connects)
     let loaded = disk_json(w, data + "/config.json")
     let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
@@ -496,8 +509,10 @@ fn publish_overview(
         _ => ()
       }
     }
+    phase(PHASE_PUBLISH_STORE)
     owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
-    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails))
+    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
+    phase(PHASE_PUBLISH_BUILD)
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
       Ready(j) => j
       NotReady | Err(_) => return false
@@ -506,29 +521,42 @@ fn publish_overview(
     // Publish only to the local-admin SessionEvents stream so the numbered Admin
     // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
     let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
+    phase(PHASE_PUBLISH_MEMBERS)
     match member_events {
       Some(me) => {
         me.overviews.emails = batch.emails.current
         if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
         me.tell_overview(payload)
+        let made = me.overviews.cost
+        made.begin(me.clients.length())
         me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
-          match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
+          let from = clock_monotonic_us()
+          let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
             Ready(mov) => Some(base_codec::json_stringify(mov))
             NotReady | Err(_) => None
           }
+          made.view((clock_monotonic_us() - from) / 1000L)
+          view
         }, now=Some(owner.wall_ms(w)))
+        let now = clock_monotonic_us() / 1000L
+        match me.overviews.sources.told((me.overviews.source)(), now, now - from, sql_db::thread_cpu_ns() / 1000000L - cpu_from) {
+          Some(fields) => host_upkeep::station_log_info(w, "sessions", "overview publications by source", fields)
+          None => ()
+        }
       }
       None => ()
     }
+    if let Some(me) = member_events { me.overviews.made(overview_now(), (clock_monotonic_us() - began + 999L) / 1000L) }
     sent || member_events.is_some()
   }
   let shown = match owner.moves {
     Some(m) => m.shown
-    None => { let _ = publish_overview_once(); return }
+    None => { let _ = publish_overview_once(); phase(0); return }
   }
   let publish = fn() -> Bool {
     shown.begin_publish()
     let ok = publish_overview_once()
+    phase(0)
     if ok { shown.commit_publish() } else { shown.abort_publish() }
     ok
   }

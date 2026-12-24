@@ -1,0 +1,187 @@
+# What the Node station does and the Pion station does not, and why each stands (scripts/pion-station-gaps.ts).
+# One a line in key order: `<gap> | <date> | <why it stands>`. It only falls: a line that is no gap any more is refused.
+hook emitTrace | 2026-12-24 | no agent.open or turn.run span is recorded: found by this check
+hook limitAfter | 2026-12-24 | a failure that names no limit is not checked against the allowance: a gap of the 2026-12-24 audit, being closed
+hook stoppedNotice | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
+hook toolStatus | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+hook updateOldCodex | 2026-12-24 | an old Codex is not updated: a gap of the 2026-12-24 audit, being closed
+request close_stdin | 2026-12-24 | the Node station has the call and nothing of it uses it
+request thread/read | 2026-12-24 | the Node station asks Codex for the thread it goes on with; not followed yet
+setting autoArchiveKeep | 2026-12-24 | the latest conversations of a workspace are archived too: a gap of the 2026-12-24 audit, being closed
+setting bootstrapAutoChatsRevision | 2026-12-24 | a mark that a change of config.json was made once, read and written in one function
+setting hostOff | 2026-12-24 | what a host turned off stays off: apply_borrowed_pause reads and writes it in one function
+setting poolName | 2026-12-24 | a name shown to people, with no effect in the Node station either
+suite station/test/accounts-config.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/accounts-login.test.ts 4 | 2026-12-24 | partial in the ledger, which names the 4 assertions missing
+suite station/test/accounts-quota.test.ts 6 | 2026-12-24 | partial in the ledger, which names the 6 assertions missing
+suite station/test/accounts-routes.test.ts 20 | 2026-12-24 | partial in the ledger, which names the 20 assertions missing
+suite station/test/adb.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/browser.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/chat-history-pending-card.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/claude-setup-token.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/cold-hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/comma.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/connect-directory.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/devices.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/door.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/drive-helper.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/events.test.ts 14 | 2026-12-24 | partial in the ledger, which names the 14 assertions missing
+suite station/test/group-connect.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/hub-routes.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/jobs.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/load.test.ts 7 | 2026-12-24 | partial in the ledger, which names the 7 assertions missing
+suite station/test/log-export.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/managed-mcp.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/model-servers.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/model-tiers.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/permissions.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/projects-classification.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/relay.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/replica-retire.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/resources-watch.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/runtime-compat.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/screen-service.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/screens.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/search.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/slack-apps.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/usage-counter.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/vault-box-version-race.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault-personal-lock.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault-save.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
+uncalled station_connects::feishu_should_open_status_card | 2026-12-24 | Feishu's status card opens for messages that did not call the bot: a gap of the 2026-12-24 audit, being closed
+uncalled station_drivers::GO_ON_AFTER_CODEX_UPDATE | 2026-12-24 | an old Codex is not updated and its turn not gone on with: a gap of the 2026-12-24 audit, being closed
+uncalled station_drivers::GO_ON_AFTER_REFILL | 2026-12-24 | the agent is told it changed accounts after waiting for its allowance: a gap of the 2026-12-24 audit, being closed
+words station.adb.defaultDevice | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.adb.deviceName | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.adb.serverDown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.admin.badFast | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
+words station.admin.postOnlyStillfail | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.admin.updateClientForRuntime | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.claudeAuth.credentialsUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.keychainAccount | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.keychainSaveFailed | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.keychainTimeout | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.keychainUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.keychainWrite | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.lockFailed | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.noCredentials | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.claudeAuth.refreshLocked | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.cli.held | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.cli.pair.unsupported | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.done | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.member | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.need | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.noRuntime | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.notConnected | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.comma.oneModel | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.drive.manage | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.drive.tooBigToSend | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.feishu.sent | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.login.consoleUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.login.kimiUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.inKeychain | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.inKeychainUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.notInstalled | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.signedIn | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.signedInAs | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.signedInAsPlan | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.signedInPlan | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.signedOut | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.unreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.unreadableFor | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machineLogin.exited | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machineLogin.notAgain | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machineLogin.timedOut | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machineLogin.unknown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.askGone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.gone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.isRig | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.noAnswer | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.notWhole | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.onItsWay | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.previousStill | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.restartedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.running | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.stoppedChat | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
+words station.move.stoppedChatHere | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
+words station.move.stoppedHeld | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.stoppedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.notice.afreshRefused | 2026-12-24 | Codex's refusal of a conversation is not recovered: a gap of the 2026-12-24 audit, being closed
+words station.notice.cannotStart | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.notice.codexDifferentPath | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.codexNoNewVersion | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.codexStillOld | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.codexUpdateFailed | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.codexUpdating | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.codexVersionUnknown | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.notice.limitShown | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
+words station.notice.limitShownAccount | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
+words station.notice.noResultSaid | 2026-12-24 | a turn that told nobody anything is silent: a gap of the 2026-12-24 audit, being closed
+words station.notice.openTimedOut | 2026-12-24 | a start of an agent has no deadline or retry: a gap of the 2026-12-24 audit, being closed
+words station.notice.openTimedOutRetrying | 2026-12-24 | a start of an agent has no deadline or retry: a gap of the 2026-12-24 audit, being closed
+words station.preview.badAddress | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.profile.agyFailed | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
+words station.profile.checkFailed | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.profile.envName | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.profile.hermesModelsEmpty | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
+words station.profile.hermesModelsFailed | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
+words station.profile.hermesModelsLimited | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
+words station.profile.keyRequired | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.profile.lastForRuntime | 2026-12-24 | an account a connect needs can be moved off its runtime: a gap of the 2026-12-24 audit, being closed
+words station.profile.notFound | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.profile.subscriptionBySignIn | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.proposal.confirmId | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.confirmLink | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.note | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.refs | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.refsSep | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.title | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.quota.accountRestricted | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
+words station.quota.accountRestrictedSaying | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
+words station.restart.cannot | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.restart.managersOnly | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.retire.askGone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.card.declineDetail | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.session.fastOpenAiOnly | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
+words station.session.opened | 2026-12-24 | the chat that opened another is not told so: a gap of the 2026-12-24 audit, being closed
+words station.session.openedForPerson | 2026-12-24 | the chat that opened another is not told so: a gap of the 2026-12-24 audit, being closed
+words station.session.to | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.share.moveMachine | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.share.moveNotTaken | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.share.moveUnknown | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.share.moveWhere | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
+words station.share.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.slack.fileNotFetched | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.slack.fileWhileArchived | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.slack.loginRefused | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.slack.viewFigure | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
+words station.slack.viewFigureAndFiles | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
+words station.slack.viewFiles | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
+words station.status.delegating | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.editingFiles | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.planning | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.readingChat | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.readingFiles | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.readingSlack | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.readingWeb | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.runningCommand | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.searchingWeb | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.thinking | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.status.working | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+words station.updates.codexMissingHost | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.updates.codexMissingHostChat | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.updates.codexMissingHostRepair | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.updates.codexRepairNotOnPath | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.updates.codexRepaired | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
+words station.updates.downloadStalled | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.updates.notFinished | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.wait.credits | 2026-12-24 | an overloaded provider or spent key is not waited for by name: a gap of the 2026-12-24 audit, being closed
+words station.wait.overloaded | 2026-12-24 | an overloaded provider or spent key is not waited for by name: a gap of the 2026-12-24 audit, being closed

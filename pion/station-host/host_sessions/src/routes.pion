@@ -125,7 +125,9 @@ pub enum Request {
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
+  // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
+  PersonChangedOverview
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
@@ -157,6 +159,8 @@ pub enum Request {
   ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  // Tool calls that went to the background were answered (message_first.pion).
+  CallsBack
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -217,6 +221,8 @@ pub enum Request {
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
   WarmBackground(String,String,Bool)
+  // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
+  BackgroundTasks(String,String,String)
   Read(String,String)
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.

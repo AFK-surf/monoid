@@ -2,6 +2,7 @@ import "base_codec"
 import "station_sys"
 
 test "provider /v1/models metadata populates capacity, vision, and pricing with cloud catalog precedence" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("provider-model-facts")
   let entries = [
     "{\"id\":\"meta-models/Muse-Glimmer-1.5-30B\",\"context_length\":131072,\"max_completion_tokens\":32768,\"features\":{\"image_input\":true},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.0000011\",\"input\":0.3,\"output\":1.1}}",
@@ -53,5 +54,29 @@ test "provider /v1/models metadata populates capacity, vision, and pricing with 
   match catalog_price4_for(w, dir, "meta-models/Muse-Glimmer-1.5-30B") {
     Some((i, o, _, _)) => debug_assert(i == 0.5 && o == 1.5, "cloud pricing wins")
     None => panic("missing cloud pricing")
+  }
+}
+
+test "a provider's own smaller limits hold on its route alone" (w : World) {
+  let _ = w
+  let dir = scratch("provider-limits")
+  let feather = "https://api.featherless.ai/v1"
+  let cloud = "{\"models\":{\"kimi-k3.1-pro\":{\"context\":1048576,\"output\":1048576},\"small\":{\"context\":1000}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cloud.to_bytes()), "write cloud catalog")
+  let id = "moonshotai/Kimi-K3.1-Pro"
+  learn_provider_model_facts(dir, "{\"data\":[{\"id\":\"" + id + "\",\"context_length\":262144},{\"id\":\"x/small\",\"context_length\":9000},{\"id\":\"x/open\",\"context_length\":32000}]}", true, at=[Some(feather), None, Some("https://me:pw@gw.example")])
+  debug_assert(capacity_at(dir, id, Some(feather)) == (Some(262144), Some(1048576)), "the provider's smaller context")
+  debug_assert(capacity_at(dir, "x/small", Some(feather)).0 == Some(1000), "the catalog's smaller context")
+  for other in [None, Some("https://api.moonshot.ai/v1")] {
+    debug_assert(capacity_at(dir, id, other) == (Some(1048576), Some(1048576)), "another route keeps the catalog's")
+  }
+  // The same model listed by another provider with less, and nothing changed but the limits.
+  learn_provider_model_facts(dir, "{\"data\":[{\"id\":\"y/open\",\"context_length\":8000}]}", true, at=[Some("https://b.example/v1")])
+  debug_assert(capacity_at(dir, "x/open", Some(feather)).0 == Some(32000), "each provider keeps its own")
+  learn_provider_model_facts(dir, "{\"data\":[{\"id\":\"y/open\",\"context_length\":8000}]}", true, at=[Some("https://c.example/v1")])
+  debug_assert(capacity_at(dir, "y/open", Some("https://c.example/v1")).0 == Some(8000), "limits alone are written")
+  match station_sys::read_file_strict(dir + "/provider-models.json") {
+    Ok(raw) => debug_assert(!raw.to_string().contains("me:pw"), "no sign-in is kept")
+    Err(_) => panic("missing provider-models.json")
   }
 }

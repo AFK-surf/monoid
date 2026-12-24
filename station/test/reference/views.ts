@@ -684,6 +684,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       key, runtime: x.runtime, model: x.model, effort: x.effort, process: s.processes.get(x.key) ?? "cold",
       pending: stat?.pending ?? 0, lastTurn: stat?.lastTurn ? turnSummary(stat.lastTurn) : null,
     };
+    // (how many wait is said only once its process no longer runs)
+    if (v.process === "running") v.pending = 0;
     if (v.process === "coldFailed" || v.process === "warmFailed") {
       v.startFailed = true;
       v.process = v.process === "warmFailed" ? "warm" : "cold";

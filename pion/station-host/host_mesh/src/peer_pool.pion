@@ -549,7 +549,6 @@ fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : 
   for q in act {
     self.remove_active(q)
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     q.connection = -1L
     self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
   }
@@ -713,7 +712,7 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
 
 fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now : Int64, pre_write : Bool, secs : Int64 = 0L) -> Unit {
   let conn = q.connection
-  if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+  self.exchange_drop_stream(q)
   if q.close_ask() {
     self.end_unreached(q, err, now, stopped=!pre_write)
     return

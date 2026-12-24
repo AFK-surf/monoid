@@ -20,6 +20,7 @@ fn accept_move_result(db : sql_db::Db, owner : TurnOwner, ws : String, home : St
   let key = field(req, "session")
   let turn = field(req, "turn")
   let text = field(req, "text")
+  if prop(req, "call") is Bool(true) { return accept_moved_answer(db, owner, ws, home, req, now) }
   if ws == "" || ws != field(req, "workspace") || key == "" || turn == "" || text == "" { return false }
   match db.first("SELECT 1 FROM sessions s JOIN moved_notes n ON n.session=s.key WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND n.told_at IS NULL AND (SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)=?4 AND " + INBOX_SESSION_LIVE, [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws), base_codec::json_str(turn)]) {
     Ok(Some(_)) => ()
@@ -32,6 +33,19 @@ fn accept_move_result(db : sql_db::Db, owner : TurnOwner, ws : String, home : St
     Ok(true) => { abandon_waiting(owner, key); true }
     _ => false
   }
+}
+
+// The answer of a call the chat's agent made on the station it came from, which went to the background there
+// (message_first.pion): told whatever turn it is in now.
+fn accept_moved_answer(db : sql_db::Db, owner : TurnOwner, ws : String, home : String, req : base_codec::Json, now : Int64) -> Bool {
+  let key = field(req, "session")
+  let text = field(req, "text")
+  if ws == "" || ws != field(req, "workspace") || key == "" || text == "" { return false }
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(NULLIF(ws,''),?2)=?3", [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)]) {
+    Ok(Some(_)) => ()
+    _ => return false
+  }
+  owner.notices.push(db, key, text, now) is Ok(true)
 }
 
 fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, key : String, text : String) -> Unit {

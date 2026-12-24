@@ -5,12 +5,13 @@ const key = "stillfail:reporting";
 const commaLookKey = "stillfail:comma_look";
 
 export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null) {
-  // A nonnegative answer registers the host setter even before the first opt-out.
-  let preference = 1;
-  try {
-    if (storage?.getItem(key) === "0") preference = 0;
-    storage?.removeItem("stillfail:reports_account");
-  } catch { /* Storage can be unavailable in private browsing. */ }
+  // The browser's tabs share one choice, so it is read each time. Here only while it could not be written down.
+  let held: number | null = storage ? null : 1;
+  try { storage?.removeItem("stillfail:reports_account"); } catch { /* Storage can be unavailable in private browsing. */ }
+  const preference = (): number => {
+    if (held !== null) return held;
+    try { return storage?.getItem(key) === "0" ? 0 : 1; } catch { return 1; }
+  };
 
   return {
     tell(what: string, _a: string, _b: string, n: number): number {
@@ -19,12 +20,14 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
         case "bar_switch_ready":
           return 1;
         case "reporting":
-          return preference;
+          // A nonnegative answer registers the host setter even before the first opt-out.
+          return preference();
         case "set_reporting":
-          preference = n === 0 ? 0 : 1;
+          held = n === 0 ? 0 : 1;
           try {
-            if (preference === 0) storage?.setItem(key, "0");
+            if (storage && n === 0) storage.setItem(key, "0");
             else storage?.removeItem(key);
+            if (storage) held = null;
           } catch { /* The core also saves the preference. */ }
           return 0;
         case "comma_look":
@@ -47,8 +50,14 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
   };
 }
 
-export function installWebReports(): void {
+/// `moved` is told when another tab of this browser may have changed the choice (`null`: its storage was cleared).
+export function reportsMoved(event: Pick<StorageEvent, "key">, moved: () => void): void {
+  if (event.key === key || event.key === null) moved();
+}
+
+export function installWebReports(moved: () => void): void {
   let storage: Storage | null = null;
   try { storage = globalThis.localStorage; } catch { /* Browser policy. */ }
   (globalThis as { __mbreports?: ReturnType<typeof webReports> }).__mbreports = webReports(storage);
+  globalThis.addEventListener?.("storage", (event) => reportsMoved(event as StorageEvent, moved));
 }
