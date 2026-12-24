@@ -610,3 +610,47 @@ test "大屏 远程 in Comma's look, light and dark: its folders' rows and ⌘T'
     }
   }
 }
+
+///|
+/// `base` with an Android phone on Maple's USB that nobody looks at now (no `mine`, no view of anyone's).
+fn launcher_plugged_phone(base : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard name == "screens" && settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st2" else { return tp }
+    guard tp.value is Some(codec::Json::Object(_)) else { return tp }
+    let screens : Array[codec::Json] = []
+    screens.extend(settings::items(tp.value, "screens"))
+    screens.push(codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("android:R5CT0001")),
+      ("kind", codec::Json::String("simulator")),
+      ("title", codec::Json::String("Pixel 9 · Android 16")),
+      ("line", codec::Json::String("安卓设备 · 1080 × 2424")),
+    ])))
+    let whole = [("screens", codec::Json::Array(screens)), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array(whole))) }
+  } }
+}
+
+///|
+test "大屏 远程's 连接远程 with 与我有关 chosen: a phone plugged into a machine, looked at by nobody, under its machine's line as its display is, never said to run; pressed, its screen a tab" {
+  new_run()
+  let src = launcher_plugged_phone(fixture_app("place-remote-ws"))
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp/remote_launcher_wbtest_test.pion:640")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t.click(.Button, label="远程")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_shows_all("ws1") { panic("与我有关 chosen") }
+  launcher_connect_open(t, "Maple")
+  if launcher_keys(t, "Maple Pixel 9 · Android 16").length() != 1 { panic("the phone under its machine's line") }
+  if t.find("运行中") is Some(_) { panic("a phone plugged in is not said to run") }
+  // (the list beside it at rest again after the press)
+  t.run_for(ui::move_most_ms)
+  launcher_clean(t, "a machine with a phone")
+  let item = launcher_keys(t, "Maple Pixel 9 · Android 16")[0].rect
+  t.tap(item.0 + item.2 / 2.0, item.1 + item.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st2", "android:R5CT0001") { panic("pressed: its screen a tab") }
+}

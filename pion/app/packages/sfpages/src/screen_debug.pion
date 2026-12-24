@@ -228,7 +228,8 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
 ///|
 /// The device's own buttons in `k` while it is driven (each Simulator.app's shortcut: device_combos; the case's own
 /// where it has them), turning it, and its volume where nothing else has it: by the device (`beside`, where no case has
-/// them), or under the picture of one without the panel its volume is in (an Android one's).
+/// them), or under the picture of one without the panel its volume is in (an Android one's). With touch, an Android
+/// device's have this device's keyboard too.
 fn debug_device_keys_node(k : view::View, pg : ScreenPage, beside~ : Bool) -> Unit {
   let s = pg.s
   k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(slot, c) {
@@ -243,6 +244,11 @@ fn debug_device_keys_node(k : view::View, pg : ScreenPage, beside~ : Bool) -> Un
   }
   if beside {
     k.show(volume, fn(v) { debug_volume_node(v, pg) }, loc="src/sfpages/screen_debug.pion@stillfail")
+  }
+  // (an Android device's page where the system keeps its picture black, its unlock code's, shows no keyboard to press:
+  // this device's own types into it)
+  if s.android() && sf::soft_keyboard() {
+    keyboard_button_node(k, pg)
   }
   screen_round_node(k, pg, fn() { "screen-rotate" }, fn() { sf::t("web-pages.screen.device.rotate") }, fn(_) {
     debug_device_input(s, "rotate")
@@ -556,6 +562,10 @@ fn sim_debug_toggle_node(parent : view::View, pg : ScreenPage, corner? : view::L
 }
 
 ///|
+/// The least a window is across for an Android device's seven keys to stand S2 apart under its picture; S1 under it.
+let debug_keys_narrow : Double = 344.0
+
+///|
 /// Under the picture on a narrow page, in `bar`: the device's buttons while it is driven, and what debugs an app for
 /// one who may: its picture, 重启 App (the app last started again, at one press: what is restarted over and over while
 /// debugging; another: App), and the panel of the rest. On a mouse pointer (narrow workbench or side panel), grouped
@@ -601,7 +611,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
     return
   }
   bar.show(at_once=true, fn() { s.driving_now() }, fn(k) {
-    k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
+    k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.By(fn() { if k.window().0 < debug_keys_narrow { ui::Space::S1.px() } else { ui::Space::S2.px() } }), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     debug_device_keys_node(k, pg, beside=false)
   }, loc="src/sfpages/screen_debug.pion@stillfail")
   bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
