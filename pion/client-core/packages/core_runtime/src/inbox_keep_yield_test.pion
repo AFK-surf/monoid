@@ -103,16 +103,27 @@ test "inbox.keep lets chat open before ten stations carry the record on wake" {
   must_hold(fus_lines(63L).length() > 0 && !fus_lines(63L).join("").contains("\"error\""), "chat first")
   for i, st in stations { must_hold(st.count(path) == before[i], "chat left earlier tasks for wake") }
   fsl_wakes(sess)
-  for i, st in stations {
-    must_hold(st.count(path) == before[i] + 1, "one read at " + ids[i])
-    st.answer(path, 200, "{}")
+  // (a few stations at a time: whole states share a few places)
+  let done : Array[Int] = []
+  for _ in stations { done.push(0) }
+  let mut most = 0
+  for _ in 0..<40 {
+    let mut out = 0
+    for i, st in stations {
+      let asked = st.count(path) - before[i]
+      must_hold(asked - done[i] <= 1, "one request at a time at " + ids[i])
+      if asked > done[i] {
+        out += 1
+        done[i] = asked
+        st.answer(path, 200, "{}")
+      }
+    }
+    if out == 0 { break }
+    if out > most { most = out }
+    fsl_wakes(sess)
   }
-  fsl_wakes(sess)
-  for i, st in stations {
-    must_hold(st.count(path) == before[i] + 2, "one write at " + ids[i])
-    st.answer(path, 200, "{}")
-  }
-  fsl_wakes(sess)
+  must_hold(most > 0 && most < stations.length(), "never every station at once: " + most.to_string())
+  for i, _ in stations { must_hold(done[i] == 2, "one read and one write at " + ids[i] + ": " + done[i].to_string()) }
   match store::get_workspace_pref(sess.db, IT_WS1, "inboxState") {
     sql::SqlResult::Ok(Some(raw)) => {
       for id in ids { must_hold(raw.contains("\"" + id + "\""), "met " + id) }
