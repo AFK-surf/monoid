@@ -1,28 +1,28 @@
 import { readFile, stat } from "node:fs/promises";
 
-export interface MbuiValidationError {
+export interface WidgetValidationError {
   field: string;
   reason: string;
   suggestion: string;
 }
 
-const MBUI_MAX_FILE_BYTES = 8 * 1024 * 1024;
-const MBUI_MAX_DEPTH = 24;
-const MBUI_MAX_NODES = 500;
-const MBUI_MAX_STATE_KEYS = 128;
-const MBUI_MAX_STATE_BYTES = 16 * 1024;
-const MBUI_MAX_SVG_SHAPES = 64;
-const MBUI_MAX_SVG_TEXTS = 64;
-const MBUI_MAX_RANGE_LANES = 64;
+const WIDGET_MAX_FILE_BYTES = 8 * 1024 * 1024;
+const WIDGET_MAX_DEPTH = 24;
+const WIDGET_MAX_NODES = 500;
+const WIDGET_MAX_STATE_KEYS = 128;
+const WIDGET_MAX_STATE_BYTES = 16 * 1024;
+const WIDGET_MAX_SVG_SHAPES = 64;
+const WIDGET_MAX_SVG_TEXTS = 64;
+const WIDGET_MAX_RANGE_LANES = 64;
 
 // Types whose `items`/`options` the client draws as child nodes (its viz_children_of): containers, and a node with no
 // type (an implicit column). Every other type's `items`/`options` are its data (a table's, a chart's, a segmented's).
-const MBUI_CONTAINER_TYPES = new Set([
+const WIDGET_CONTAINER_TYPES = new Set([
   "", "show", "col", "column", "widget", "stack", "vstack", "row", "controls", "hstack", "grid", "card",
   "details", "collapse", "accordion",
 ]);
 
-const MBUI_KNOWN_TYPES = new Set([
+const WIDGET_KNOWN_TYPES = new Set([
   "show",
   "col", "column", "widget", "stack", "vstack",
   "row", "controls", "hstack",
@@ -104,11 +104,11 @@ export function isSafeHttpsOrTemplateUrl(raw: string): boolean {
   return true;
 }
 
-function formatErr(name: string, err: MbuiValidationError): string {
+function formatErr(name: string, err: WidgetValidationError): string {
   return `invalid .mbui attachment "${name}": [field: ${err.field}] ${err.reason}. Suggestion: ${err.suggestion}`;
 }
 
-export function validateMbuiJson(rawText: string): MbuiValidationError | null {
+export function validateWidgetJson(rawText: string): WidgetValidationError | null {
   // (a mini-program's module written as `wasm:base64:…`, as the client reads it)
   if (rawText.trimStart().startsWith("wasm:base64:")) {
     return rawText.trim().length > "wasm:base64:".length ? null : {
@@ -156,18 +156,18 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       };
     }
     const keys = Object.keys(parsed.state);
-    if (keys.length > MBUI_MAX_STATE_KEYS) {
+    if (keys.length > WIDGET_MAX_STATE_KEYS) {
       return {
         field: "state",
-        reason: `state has ${keys.length} keys (max ${MBUI_MAX_STATE_KEYS})`,
-        suggestion: `Reduce initial state keys to at most ${MBUI_MAX_STATE_KEYS}.`,
+        reason: `state has ${keys.length} keys (max ${WIDGET_MAX_STATE_KEYS})`,
+        suggestion: `Reduce initial state keys to at most ${WIDGET_MAX_STATE_KEYS}.`,
       };
     }
     const stateBytes = Buffer.byteLength(JSON.stringify(parsed.state), "utf8");
-    if (stateBytes > MBUI_MAX_STATE_BYTES) {
+    if (stateBytes > WIDGET_MAX_STATE_BYTES) {
       return {
         field: "state",
-        reason: `state size is ${stateBytes} bytes (max ${MBUI_MAX_STATE_BYTES} bytes)`,
+        reason: `state size is ${stateBytes} bytes (max ${WIDGET_MAX_STATE_BYTES} bytes)`,
         suggestion: "Keep `state` compact (at most 16 KiB serialized JSON).",
       };
     }
@@ -192,19 +192,19 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
     return null;
   }
   let nodeCount = 0;
-  const walk = (node: unknown, path: string, depth: number): MbuiValidationError | null => {
-    if (depth > MBUI_MAX_DEPTH) {
+  const walk = (node: unknown, path: string, depth: number): WidgetValidationError | null => {
+    if (depth > WIDGET_MAX_DEPTH) {
       return {
         field: path,
-        reason: `tree depth exceeds maximum of ${MBUI_MAX_DEPTH}`,
+        reason: `tree depth exceeds maximum of ${WIDGET_MAX_DEPTH}`,
         suggestion: "Flatten nested layout containers so tree depth stays <= 24.",
       };
     }
     nodeCount += 1;
-    if (nodeCount > MBUI_MAX_NODES) {
+    if (nodeCount > WIDGET_MAX_NODES) {
       return {
         field: path,
-        reason: `node count exceeds maximum of ${MBUI_MAX_NODES}`,
+        reason: `node count exceeds maximum of ${WIDGET_MAX_NODES}`,
         suggestion: "Simplify or summarize the widget tree to stay within 500 nodes.",
       };
     }
@@ -226,7 +226,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
           : "";
     const rawType = rawTypeVal.trim().toLowerCase();
     const hasCompatGuard = "fallback" in node || "minApi" in node || "requires" in node || "children" in node;
-    if (rawType !== "" && !MBUI_KNOWN_TYPES.has(rawType) && !hasCompatGuard) {
+    if (rawType !== "" && !WIDGET_KNOWN_TYPES.has(rawType) && !hasCompatGuard) {
       return {
         field: `${path}.type`,
         reason: "unknown .mbui node type",
@@ -244,7 +244,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       }
     }
     if (rawType === "button" || rawType === "action" || rawType === "btn") {
-      const checkOpenUrl = (obj: Record<string, unknown>, basePath: string): MbuiValidationError | null => {
+      const checkOpenUrl = (obj: Record<string, unknown>, basePath: string): WidgetValidationError | null => {
         const u = typeof obj.openUrl === "string" ? obj.openUrl : typeof obj.open_url === "string" ? obj.open_url : null;
         if (u !== null && !isSafeHttpsOrTemplateUrl(u)) {
           return {
@@ -294,29 +294,29 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
         };
       }
     }
-    if (rawType === "svg" && Array.isArray(node.shapes) && node.shapes.length > MBUI_MAX_SVG_SHAPES) {
+    if (rawType === "svg" && Array.isArray(node.shapes) && node.shapes.length > WIDGET_MAX_SVG_SHAPES) {
       return {
         field: `${path}.shapes`,
-        reason: `svg.shapes has ${node.shapes.length} items (max ${MBUI_MAX_SVG_SHAPES})`,
-        suggestion: `Reduce \`shapes\` to at most ${MBUI_MAX_SVG_SHAPES} primitives.`,
+        reason: `svg.shapes has ${node.shapes.length} items (max ${WIDGET_MAX_SVG_SHAPES})`,
+        suggestion: `Reduce \`shapes\` to at most ${WIDGET_MAX_SVG_SHAPES} primitives.`,
       };
     }
-    if (rawType === "svg" && Array.isArray(node.texts) && node.texts.length > MBUI_MAX_SVG_TEXTS) {
+    if (rawType === "svg" && Array.isArray(node.texts) && node.texts.length > WIDGET_MAX_SVG_TEXTS) {
       return {
         field: `${path}.texts`,
-        reason: `svg.texts has ${node.texts.length} items (max ${MBUI_MAX_SVG_TEXTS})`,
-        suggestion: `Reduce \`texts\` to at most ${MBUI_MAX_SVG_TEXTS} labels.`,
+        reason: `svg.texts has ${node.texts.length} items (max ${WIDGET_MAX_SVG_TEXTS})`,
+        suggestion: `Reduce \`texts\` to at most ${WIDGET_MAX_SVG_TEXTS} labels.`,
       };
     }
     if (rawType === "range_bar" || rawType === "timeline") {
       const filled = (k: string) => Array.isArray(node[k]) && (node[k] as unknown[]).length > 0;
       const lanesKey = filled("lanes") ? "lanes" : filled("items") ? "items" : "rows";
       const lanes = node[lanesKey];
-      if (Array.isArray(lanes) && lanes.length > MBUI_MAX_RANGE_LANES) {
+      if (Array.isArray(lanes) && lanes.length > WIDGET_MAX_RANGE_LANES) {
         return {
           field: `${path}.${lanesKey}`,
-          reason: `${rawType} has ${lanes.length} lanes (max ${MBUI_MAX_RANGE_LANES})`,
-          suggestion: `Show at most ${MBUI_MAX_RANGE_LANES} lanes; summarize the rest.`,
+          reason: `${rawType} has ${lanes.length} lanes (max ${WIDGET_MAX_RANGE_LANES})`,
+          suggestion: `Show at most ${WIDGET_MAX_RANGE_LANES} lanes; summarize the rest.`,
         };
       }
     }
@@ -332,7 +332,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
       }
       return null;
     };
-    const walkKey = (owner: Record<string, unknown>, base: string, k: string | null): MbuiValidationError | null => {
+    const walkKey = (owner: Record<string, unknown>, base: string, k: string | null): WidgetValidationError | null => {
       if (k === null) return null;
       const v = owner[k];
       if (Array.isArray(v)) {
@@ -358,7 +358,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
           }
         }
       }
-    } else if (MBUI_CONTAINER_TYPES.has(rawType) || !MBUI_KNOWN_TYPES.has(rawType)) {
+    } else if (WIDGET_CONTAINER_TYPES.has(rawType) || !WIDGET_KNOWN_TYPES.has(rawType)) {
       const kidsErr = walkKey(node, path, firstFilled(node, childKeys));
       if (kidsErr) return kidsErr;
     }
@@ -371,7 +371,7 @@ export function validateMbuiJson(rawText: string): MbuiValidationError | null {
   return walk(treeRoot, "root", 0);
 }
 
-export async function validateMbuiAttachment(filePath: string, name: string): Promise<void> {
+export async function validateWidgetAttachment(filePath: string, name: string): Promise<void> {
   if (!name.toLowerCase().endsWith(".mbui")) return;
   let size: number;
   try {
@@ -383,10 +383,10 @@ export async function validateMbuiAttachment(filePath: string, name: string): Pr
       suggestion: "Ensure the .mbui file exists and is readable.",
     }));
   }
-  if (size > MBUI_MAX_FILE_BYTES) {
+  if (size > WIDGET_MAX_FILE_BYTES) {
     throw new Error(formatErr(name, {
       field: "root",
-      reason: `.mbui file is ${size} bytes (max ${MBUI_MAX_FILE_BYTES} bytes)`,
+      reason: `.mbui file is ${size} bytes (max ${WIDGET_MAX_FILE_BYTES} bytes)`,
       suggestion: "Keep .mbui widget files under 8 MiB.",
     }));
   }
@@ -400,10 +400,10 @@ export async function validateMbuiAttachment(filePath: string, name: string): Pr
       suggestion: "Ensure the .mbui file exists and is readable.",
     }));
   }
-  if (buf.length > MBUI_MAX_FILE_BYTES) {
+  if (buf.length > WIDGET_MAX_FILE_BYTES) {
     throw new Error(formatErr(name, {
       field: "root",
-      reason: `.mbui file is ${buf.length} bytes (max ${MBUI_MAX_FILE_BYTES} bytes)`,
+      reason: `.mbui file is ${buf.length} bytes (max ${WIDGET_MAX_FILE_BYTES} bytes)`,
       suggestion: "Keep .mbui widget files under 8 MiB.",
     }));
   }
@@ -419,7 +419,7 @@ export async function validateMbuiAttachment(filePath: string, name: string): Pr
       suggestion: "Encode the .mbui JSON file as valid UTF-8.",
     }));
   }
-  const err = validateMbuiJson(text);
+  const err = validateWidgetJson(text);
   if (err !== null) {
     throw new Error(formatErr(name, err));
   }

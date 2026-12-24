@@ -137,7 +137,7 @@ pub fn kind_of(key : String) -> Option[String] {
     // scripts/native.ts keys a part by 24-hex-digit hashes, one per part in it (natives-<os>-<arch>-<shell>-<engine>
     // and -<shell>-<engine>-<ghostty-vt>): each is the id, or each build kept a kind of its own (28 of them, 807 MB on
     // main, 2026-11-19); how many there are stays in the kind, as `<24>`, for the two- and three-part caches are read
-    // by different jobs. A 16-digit one before the last stays in the kind (mbui-mac-cc-<launcher>-<inputs>).
+    // by different jobs. A 16-digit one before the last stays in the kind (app-mac-cc-<launcher>-<inputs>).
     let mut end = n - 1
     while end > 1 && parts[end - 1].length() == 24 && is_hex(parts[end - 1]) {
       end = end - 1

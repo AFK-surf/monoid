@@ -121,7 +121,7 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
     let _ = file.close()
     if size > MAX_UPLOAD.to_int64() { cleanup_staged_dirs(staged); return Err("too large (over 50 MB): " + given) }
     let base_name = nodepath::basename(sep,orig_path)
-    match validate_mbui_file(real, base_name) {
+    match validate_widget_file(real, base_name) {
       Ok(_) => ()
       Err(e) => { cleanup_staged_dirs(staged); return Err(e) }
     }

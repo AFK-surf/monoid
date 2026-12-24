@@ -74,9 +74,9 @@ test "a rolling cache's kind" {
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
-  k("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677)")
-  k("mbui-branch-mac-cc-61e77a2d557f8677-e8e9dcee15240fe7", "Some(mbui-branch-mac-cc-61e77a2d557f8677)")
-  k("mbui-mac-cc-f39ac2e5baa34bad-1234567890abcdef", "Some(mbui-mac-cc-f39ac2e5baa34bad)")
+  k("app-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(app-mac-cc-61e77a2d557f8677)")
+  k("app-branch-mac-cc-61e77a2d557f8677-e8e9dcee15240fe7", "Some(app-branch-mac-cc-61e77a2d557f8677)")
+  k("app-mac-cc-f39ac2e5baa34bad-1234567890abcdef", "Some(app-mac-cc-f39ac2e5baa34bad)")
   k(
     "gradle-home-v1|Linux-X64|check-android[2face68063188a806d63532a8cee1e9b]-09b758a048c406bf0db415ad3709264632d1cb5b",
     "Some(gradle-home-v1|Linux-X64|check-android[2face68063188a806d63532a8cee1e9b])",
@@ -417,7 +417,7 @@ test "an image's version and an apt spec in a key" {
   f("mbui-linux-store-app-sfapp-m-20261116.133.1-a19cbafad89f7953", "Some(mbui-linux-store-app-sfapp-m, true)")
   f("sf-ui-linux-store-cc1234567890ab-4aa52188713df8eadf6bdb338772e50ada19c5eb", "Some(sf-ui-linux-store, true)")
   // the Mac's launcher, cc and 16 hex digits apart: a kind of its own, not a variant
-  f("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677, false)")
+  f("app-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(app-mac-cc-61e77a2d557f8677, false)")
   // cut-build Windows fallback cache belongs to mbui-win-build-mono's family as a variant
   f("mbui-win-build-mono-moon-2f7ebb7dcb895c4a", "Some(mbui-win-build-mono, true)")
   f("mbui-win-build-mono-2f7ebb7dcb895c4a", "Some(mbui-win-build-mono, false)")
@@ -772,8 +772,8 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   k("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1)")
   f("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1, false)")
   // Regression: non-pion-ui-cas keys keep their exact existing kind and family behavior.
-  k("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677)")
-  f("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677, false)")
+  k("app-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(app-mac-cc-61e77a2d557f8677)")
+  f("app-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(app-mac-cc-61e77a2d557f8677, false)")
   // End-to-end select_prune_targets: same pion_sha with rotated lockfile hashes immediately prunes older entries.
   let h = 3600.0
   let mb = 1000000L

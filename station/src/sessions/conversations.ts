@@ -15,7 +15,7 @@ import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
 import { type Attachment, type MessageRow, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import type { Actor, DeclaredState } from "./actor.ts";
-import { validateMbuiAttachment } from "./mbui-validate.ts";
+import { validateWidgetAttachment } from "./widget-validate.ts";
 import {
   type Args,
   MAX_WAIT_SECONDS,
@@ -351,7 +351,7 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     if (!meta.isFile()) throw new Error(`not a file: ${given}`);
     if (meta.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
     const name = basename(path);
-    await validateMbuiAttachment(path, name);
+    await validateWidgetAttachment(path, name);
     checked.push({ path, name, size: meta.size });
   }
   const out: Attachment[] = [];
