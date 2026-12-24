@@ -68,9 +68,9 @@ export function tellScreens(events: EventStreams, screens: ScreenHub, store: Sta
   let waiting = false;
   const tell = () =>
     events.screens((lang) => {
-      const { browser, entries } = screens.listedEntries(lang);
+      const { entries, ...beside } = screens.listedEntries(lang);
       return (viewer: InWorkspace) => ({
-        ...(browser ? { browser: true } : {}),
+        ...beside,
         screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
       });
     });

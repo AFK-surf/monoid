@@ -56,10 +56,9 @@ fn RequestWorker::run_next(self : RequestWorker, answer_fn : () -> Unit) -> Bool
 fn run_request_worker(
   w : World,
   requests : RequestWorker,
-  data : String,
   dir : String,
   cpu_profile : CpuProfileCoordinator = g_cpu_profile,
 ) -> Unit {
-  let answer = fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) }
+  let answer = fn() -> Unit { answer_requests(w, dir, cpu_profile=cpu_profile) }
   while requests.run_next(answer) { () }
 }

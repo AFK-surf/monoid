@@ -284,9 +284,9 @@ export class Admin {
               pattern: /^\/screens$/,
               handle: async (r: Request) => {
                 await deps.screens!.refresh();
-                const { browser, entries } = deps.screens!.listedEntries(r.lang);
+                const { entries, ...beside } = deps.screens!.listedEntries(r.lang);
                 const visible = deps.store ? entries.filter((e) => screenSeen(deps.store!, r.viewer, e.source)) : entries;
-                return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
+                return json(200, JSON.stringify({ ...beside, screens: visible.map((e) => e.data) }));
               },
             },
             { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, r) },

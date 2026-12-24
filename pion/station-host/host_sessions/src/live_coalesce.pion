@@ -1,0 +1,391 @@
+import "base_codec"
+import "host_shim"
+
+// Per-session coalescing of consecutive live `step` `delta` events before broadcasting to member and local SSE
+// streams. Reduces burst rate into `PlaneInbox.input` (256 slots) and wire framing overhead while keeping `LiveNow`
+// and actor-side consumers immediate. Mirrors `sessions_agents` (`DELTAS_MS = 200`, 64 KiB cap): the first delta
+// also enters the fixed window, and visibility is re-checked fresh at flush time via `to_followers`.
+
+let LIVE_DELTA_WINDOW_MS : Int64 = 200L
+let LIVE_DELTA_MAX_BYTES : Int = 65536
+
+struct PendingTextDelta {
+  id : String
+  field : String
+  text : StringBuilder
+  mut bytes : Int
+}
+
+struct PendingTokensDelta {
+  id : String
+  field : String
+  mut tokens : Double
+}
+
+enum PendingDeltaItem {
+  Text(PendingTextDelta)
+  Tokens(PendingTokensDelta)
+  Raw(String)
+}
+
+enum ParsedLiveDelta {
+  Text(String, String, String)
+  Tokens(String, String, Double)
+  Raw(String)
+}
+
+struct PendingLiveDeltas {
+  items : Array[PendingDeltaItem]
+  mut bytes : Int
+  mut due : Int64
+}
+
+struct LiveDeltaCoalescer {
+  pending : Map[String, PendingLiveDeltas]
+  heap : Array[(Int64, String)]
+}
+
+fn LiveDeltaCoalescer::new() -> LiveDeltaCoalescer {
+  LiveDeltaCoalescer::{ pending: Map::new(), heap: [] }
+}
+
+// Whether re-encoding `raw` would lose a lone UTF-16 surrogate escape (half an emoji), which the parser reads as
+// U+FFFD. Most deltas have no `\ud` escape at all and skip the full scan.
+fn live_delta_lossy(raw : String) -> Bool {
+  (raw.contains("\\ud") || raw.contains("\\uD")) && host_shim::has_lone_surrogate(raw)
+}
+
+// Classifies a parsed live payload as a coalescable `step` `delta`, an unmergeable `Raw` delta (unknown/extra
+// fields, non-standard shape or a lone surrogate, preserved verbatim in arrival order), or `None` for any non-delta
+// event.
+fn parse_live_delta(session : String, m : base_codec::Json, raw : String) -> Option[ParsedLiveDelta] {
+  let top_fields = match m {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let mut seen_type = false
+  let mut is_step = false
+  let mut seen_event = false
+  let mut ev_opt : Option[base_codec::Json] = None
+  let mut seen_key = false
+  let mut key_matches = false
+  let mut top_extra = false
+  for kv in top_fields {
+    let (k, v) = kv
+    if k == "type" {
+      if seen_type {
+        top_extra = true
+      } else {
+        seen_type = true
+        is_step = match v { base_codec::Json::Str("step") => true; _ => false }
+      }
+    } else if k == "event" {
+      if seen_event {
+        top_extra = true
+      } else {
+        seen_event = true
+        ev_opt = Some(v)
+      }
+    } else if k == "key" {
+      if seen_key {
+        top_extra = true
+      } else {
+        seen_key = true
+        key_matches = match v { base_codec::Json::Str(s) => s == session; _ => false }
+      }
+    } else {
+      top_extra = true
+    }
+  }
+  if !is_step { return None }
+  let ev_fields = match ev_opt {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let mut seen_kind = false
+  let mut is_delta = false
+  let mut seen_id = false
+  let mut id_opt : Option[String] = None
+  let mut seen_field = false
+  let mut field_opt : Option[String] = None
+  let mut seen_text = false
+  let mut text_opt : Option[String] = None
+  let mut seen_tokens = false
+  let mut tokens_opt : Option[Double] = None
+  let mut ev_extra = false
+  for kv in ev_fields {
+    let (k, v) = kv
+    if k == "kind" {
+      if seen_kind {
+        ev_extra = true
+      } else {
+        seen_kind = true
+        is_delta = match v { base_codec::Json::Str("delta") => true; _ => false }
+      }
+    } else if k == "id" {
+      if seen_id {
+        ev_extra = true
+      } else {
+        seen_id = true
+        match v { base_codec::Json::Str(s) => id_opt = Some(s); _ => ev_extra = true }
+      }
+    } else if k == "field" {
+      if seen_field {
+        ev_extra = true
+      } else {
+        seen_field = true
+        match v { base_codec::Json::Str(s) => field_opt = Some(s); _ => ev_extra = true }
+      }
+    } else if k == "text" {
+      if seen_text {
+        ev_extra = true
+      } else {
+        seen_text = true
+        match v { base_codec::Json::Str(s) => text_opt = Some(s); _ => ev_extra = true }
+      }
+    } else if k == "tokens" {
+      if seen_tokens {
+        ev_extra = true
+      } else {
+        seen_tokens = true
+        match v { base_codec::Json::Num(n, _) => tokens_opt = Some(n); _ => ev_extra = true }
+      }
+    } else {
+      ev_extra = true
+    }
+  }
+  if !is_delta { return None }
+  if top_extra || !seen_key || !key_matches || ev_extra || live_delta_lossy(raw) {
+    return Some(ParsedLiveDelta::Raw(raw))
+  }
+  match (id_opt, field_opt, text_opt, tokens_opt) {
+    (Some(id), Some(field_name), Some(text), None) => Some(ParsedLiveDelta::Text(id, field_name, text))
+    (Some(id), Some(field_name), Some(""), Some(tok)) => Some(ParsedLiveDelta::Tokens(id, field_name, tok))
+    _ => Some(ParsedLiveDelta::Raw(raw))
+  }
+}
+
+fn live_delta_tokens_json(n : Double) -> base_codec::Json {
+  if n == n.to_int64().to_double() && n >= -9007199254740992.0 && n <= 9007199254740992.0 {
+    base_codec::json_int64(n.to_int64())
+  } else {
+    base_codec::json_num(n)
+  }
+}
+
+fn encode_pending_live_delta(session : String, item : PendingDeltaItem) -> String {
+  match item {
+    PendingDeltaItem::Raw(raw) => raw
+    PendingDeltaItem::Text(t) => {
+      let ev = base_codec::json_obj([
+        ("kind", base_codec::json_str("delta")),
+        ("id", base_codec::json_str(t.id)),
+        ("field", base_codec::json_str(t.field)),
+        ("text", base_codec::json_str(t.text.to_string())),
+      ])
+      base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("step")),
+        ("event", ev),
+        ("key", base_codec::json_str(session)),
+      ]))
+    }
+    PendingDeltaItem::Tokens(t) => {
+      let ev = base_codec::json_obj([
+        ("kind", base_codec::json_str("delta")),
+        ("id", base_codec::json_str(t.id)),
+        ("field", base_codec::json_str(t.field)),
+        ("text", base_codec::json_str("")),
+        ("tokens", live_delta_tokens_json(t.tokens)),
+      ])
+      base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("step")),
+        ("event", ev),
+        ("key", base_codec::json_str(session)),
+      ]))
+    }
+  }
+}
+
+fn MemberEvents::has_live_follower(self : MemberEvents, session : String) -> Bool {
+  let f = self.samples.followers
+  !f.running.tokens.is_empty() || f.live.contains(session) || f.local_live.contains(session)
+}
+
+fn MemberEvents::rebuild_delta_heap(self : MemberEvents) -> Unit {
+  let d = self.samples.live_deltas
+  d.heap.clear()
+  for key in d.pending.keys() {
+    rate_heap_push(d.heap, (d.pending[key].due, key))
+  }
+}
+
+fn MemberEvents::push_delta_due(self : MemberEvents, session : String, due : Int64) -> Unit {
+  let d = self.samples.live_deltas
+  rate_heap_push(d.heap, (due, session))
+  if d.heap.length() > 64 && d.heap.length() > d.pending.length() * 4 {
+    self.rebuild_delta_heap()
+  }
+}
+
+fn MemberEvents::prune_stale_delta_top(self : MemberEvents) -> Option[(Int64, String)] {
+  let d = self.samples.live_deltas
+  while d.heap.length() > 0 {
+    let top = d.heap[0]
+    match d.pending.get(top.1) {
+      Some(e) if e.due == top.0 => return Some(top)
+      _ => { let _ = rate_heap_pop(d.heap) }
+    }
+  }
+  None
+}
+
+fn MemberEvents::buffer_live_delta(self : MemberEvents, session : String, delta : ParsedLiveDelta, at : Int64) -> Unit {
+  let d = self.samples.live_deltas
+  let entry = match d.pending.get(session) {
+    Some(e) => e
+    None => {
+      let due = at + LIVE_DELTA_WINDOW_MS
+      let e = PendingLiveDeltas::{ items: [], bytes: 0, due }
+      d.pending.set(session, e)
+      self.push_delta_due(session, due)
+      e
+    }
+  }
+  match delta {
+    ParsedLiveDelta::Text(id, field_name, text) => {
+      let add_bytes = text.to_bytes().length()
+      let mut merged = false
+      if !entry.items.is_empty() {
+        match entry.items[entry.items.length() - 1] {
+          PendingDeltaItem::Text(t) if t.id == id && t.field == field_name && t.bytes + add_bytes <= LIVE_DELTA_MAX_BYTES => {
+            t.text.write_string(text)
+            t.bytes = t.bytes + add_bytes
+            merged = true
+          }
+          _ => ()
+        }
+      }
+      if !merged {
+        let sb = StringBuilder::new()
+        sb.write_string(text)
+        entry.items.push(PendingDeltaItem::Text(PendingTextDelta::{ id, field: field_name, text: sb, bytes: add_bytes }))
+      }
+      entry.bytes = entry.bytes + add_bytes
+    }
+    ParsedLiveDelta::Tokens(id, field_name, tok) => {
+      let mut merged = false
+      if !entry.items.is_empty() {
+        match entry.items[entry.items.length() - 1] {
+          PendingDeltaItem::Tokens(t) if t.id == id && t.field == field_name => {
+            t.tokens = t.tokens + tok
+            merged = true
+          }
+          _ => ()
+        }
+      }
+      if !merged {
+        entry.items.push(PendingDeltaItem::Tokens(PendingTokensDelta::{ id, field: field_name, tokens: tok }))
+        entry.bytes = entry.bytes + 64
+      }
+    }
+    ParsedLiveDelta::Raw(raw) => {
+      let add_bytes = raw.to_bytes().length()
+      entry.items.push(PendingDeltaItem::Raw(raw))
+      entry.bytes = entry.bytes + add_bytes
+    }
+  }
+  if entry.bytes >= LIVE_DELTA_MAX_BYTES {
+    self.flush_live_deltas(session)
+  }
+}
+
+fn MemberEvents::flush_live_deltas(self : MemberEvents, session : String) -> Unit {
+  let d = self.samples.live_deltas
+  let entry = match d.pending.get(session) {
+    Some(e) => e
+    None => return
+  }
+  let _ = d.pending.remove(session)
+  if entry.items.is_empty() { return }
+  let sb = StringBuilder::new()
+  for item in entry.items {
+    sb.write_string("event: live\ndata: ")
+    sb.write_string(encode_pending_live_delta(session, item))
+    sb.write_string("\n\n")
+  }
+  self.to_followers(session, sb.to_string(), lightweight=false)
+}
+
+fn MemberEvents::flush_all_live_deltas(self : MemberEvents) -> Unit {
+  let d = self.samples.live_deltas
+  if d.pending.is_empty() { return }
+  let keys = d.pending.keys()
+  for key in keys {
+    self.flush_live_deltas(key)
+  }
+  d.heap.clear()
+}
+
+fn MemberEvents::clear_live_deltas(self : MemberEvents) -> Unit {
+  let d = self.samples.live_deltas
+  d.pending.clear()
+  d.heap.clear()
+}
+
+fn MemberEvents::prune_unfollowed_live_deltas(self : MemberEvents, keys : Array[String], check_all : Bool) -> Unit {
+  if self.clients.is_empty() && self.local_clients.is_empty() {
+    self.clear_live_deltas()
+    return
+  }
+  let d = self.samples.live_deltas
+  if d.pending.is_empty() { return }
+  if check_all {
+    for key in d.pending.keys() {
+      if !self.has_live_follower(key) {
+        let _ = d.pending.remove(key)
+      }
+    }
+  } else {
+    for key in keys {
+      if d.pending.contains(key) && !self.has_live_follower(key) {
+        let _ = d.pending.remove(key)
+      }
+    }
+  }
+}
+
+// How long until the earliest buffered live delta batch is due (-1: none pending).
+fn MemberEvents::live_deltas_delay(self : MemberEvents, now : Int64) -> Int64 {
+  match self.prune_stale_delta_top() {
+    Some((due, key)) => {
+      if due <= now { return 0L }
+      let wait = due - now
+      if wait > LIVE_DELTA_WINDOW_MS {
+        if let Some(e) = self.samples.live_deltas.pending.get(key) {
+          e.due = now + LIVE_DELTA_WINDOW_MS
+          self.push_delta_due(key, e.due)
+        }
+        return LIVE_DELTA_WINDOW_MS
+      }
+      wait
+    }
+    None => -1L
+  }
+}
+
+fn MemberEvents::flush_due_live_deltas(self : MemberEvents, now : Int64) -> Unit {
+  let d = self.samples.live_deltas
+  let due_keys : Array[String] = []
+  while true {
+    match self.prune_stale_delta_top() {
+      Some((due, key)) if due <= now => {
+        let _ = rate_heap_pop(d.heap)
+        due_keys.push(key)
+      }
+      _ => break
+    }
+  }
+  for key in due_keys {
+    self.flush_live_deltas(key)
+  }
+}

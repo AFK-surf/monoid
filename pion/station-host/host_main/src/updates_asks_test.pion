@@ -1,0 +1,73 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// What `stillfail-station channel` and `replace --wait` ask in run/ (`Updates::answer_asks`).
+
+fn asks_test_dir(origin : String) -> String {
+  let root = station_sys::tmpdir() + "/stillfail-updates-asks-" + station_sys::random_hex(4).unwrap_or("0000")
+  for d in ["/app", "/mesh", "/run"] { debug_assert(station_sys::mkdir_p(root + d), "mkdir " + d) }
+  run_test_put(root, "config.json", "{\"language\":\"en\",\"updateChannel\":\"stable\"}")
+  if origin != "" { run_test_put(root, "mesh/cloud.json", "{\"origin\":\"" + origin + "\",\"station\":\"st-asks\"}") }
+  root
+}
+
+fn asks_test_updates(w : World, root : String) -> Updates {
+  Updates::new(w, root, root + "/app", host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new(), station_only=true)
+}
+
+test "updates asks: an ask written after another was taken stays, and gets its own answer" (w : World) {
+  station_sys::set_world(w)
+  let root = asks_test_dir("")
+  let u = asks_test_updates(w, root)
+  let answer = root + "/run/channel-answer"
+  scope(w, fn(s : Scope) -> Unit {
+    run_test_put(root, "run/channel-ask", "beta\n")
+    let first = take_ask(w, root + "/run/channel-ask")
+    debug_assert(first == Some(Ok("beta\n")), "the first ask taken")
+    // The next one, written before the first is answered.
+    run_test_put(root, "run/channel-ask", "nightly\n")
+    u.answer_ask(answer, u.channel_asked(w, s, first.unwrap_or(Ok(""))))
+    debug_assert(fs_read(w, answer) == Ok("ok beta\n"), "the first ask's answer")
+    debug_assert(fs_read(w, root + "/run/channel-ask") == Ok("nightly\n"), "the next ask still there")
+    u.answer_asks(w, s)
+    debug_assert(fs_read(w, answer) == Ok("error Unknown channel nightly\n"), "the next ask's own answer")
+    debug_assert(u.channel(w) == "beta", "the refused channel not kept")
+    debug_assert(take_ask(w, root + "/run/channel-ask") is None, "nothing left to take")
+
+    run_test_put(root, "run/wait-ask", "{\"wait\":1}")
+    u.answer_asks(w, s)
+    debug_assert(fs_read(w, root + "/run/wait-answer") == Ok("error wait-ask expects { wait: [...] | null }\n"), "a wait refused")
+    run_test_put(root, "run/wait-ask", "{\"wait\":null}")
+    u.answer_asks(w, s)
+    debug_assert(fs_read(w, root + "/run/wait-answer") == Ok("ok\n"), "a wait cleared")
+    debug_assert(!run_test_has(root, "run/wait-ask"), "the wait ask taken")
+  })
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "updates asks: a channel asked for has its feed read" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let root = asks_test_dir("http://127.0.0.1:" + tcp_local_port(w, lfd).to_string())
+  let u = asks_test_updates(w, root)
+  let asked : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    run_test_put(root, "run/channel-ask", "beta\n")
+    u.answer_asks(w, s)
+    debug_assert(fs_read(w, root + "/run/channel-answer") == Ok("ok beta\n"), "answered")
+    debug_assert(u.checking, "a reading under way")
+    let cfd = tcp_accept(w, lfd)
+    debug_assert(cfd >= 0, "the feed asked for")
+    let _ = asked.send(tcp_read(w, cfd, 4096))
+    let _ = tcp_write(w, cfd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    let _ = tcp_close(w, cfd)
+  })
+  let _ = tcp_close(w, lfd)
+  let head = asked.recv().unwrap_or("")
+  debug_assert(head.starts_with("GET /releases/station-beta.json "), head)
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

@@ -515,3 +515,72 @@ test "desk viewer: horizontal paging preserves zoomed pan, mouse wheel notch, mo
   t2.wheel(640.0, 400.0, -60.0)
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at viewers_desk_wbtest.mbt:502: vertical pull-to-close still works") }
 }
+
+///|
+/// A wheel over the middle of the picture as a Mac says it: `phase` 5 the fingers set down, 1 moving, 2 lifted, 3 the
+/// momentum after them, a step of the input later.
+fn mac_wheel(t : ui::Tester, dx : Double, dy : Double, phase : Int) -> Unit {
+  t.advance(ui::input_step_ms)
+  t.wheel_phase(640.0, 400.0, dy, phase, dx=dx)
+}
+
+///|
+fn viewed_name() -> String {
+  match sfbase::viewer.get() {
+    Some(v) => v.file.name
+    None => ""
+  }
+}
+
+///|
+test "desk viewer: a Mac trackpad's fingers set down and lifted turn no page of their own, one page a sweep with its momentum, the next sweep another" {
+  let t = desk_viewer_three()
+  // set down and lifted with no way between: nothing
+  for _ in 0..<3 {
+    mac_wheel(t, 0.0, 0.0, 5)
+    mac_wheel(t, 0.0, 0.0, 2)
+  }
+  if viewed_name() != "对照草图.png" || sfbase::pv_strip.way.value_at(t.time()) != 0.0 { panic("a touch alone moved the strip: \{viewed_name()}") }
+  // a short sweep let go of: the strip follows, the lift turns no page, and it goes back
+  // (its first move said as the fingers set down, with its way: a part of the sweep)
+  mac_wheel(t, 0.0, 0.0, 5)
+  mac_wheel(t, 6.0, 0.0, 5)
+  for _ in 0..<3 { mac_wheel(t, 3.0, 0.0, 1) }
+  { let at = sfbase::pv_strip.way.value_at(t.time()); if (at + 15.0).abs() > 0.5 { panic("the strip did not follow the fingers: \{at}") } }
+  mac_wheel(t, 0.0, 0.0, 2)
+  if viewed_name() != "对照草图.png" { panic("the lift turned a page") }
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() != "对照草图.png" || sfbase::pv_strip.way.value_at(t.time()).abs() >= 0.5 { panic("a short sweep did not go back") }
+  // each whole sweep, its momentum with it, one page; the second begun in the first's momentum
+  for want in ["界面草图.png", "第二版.png"] {
+    mac_wheel(t, 0.0, 0.0, 5)
+    for _ in 0..<6 { mac_wheel(t, 22.0, 0.0, 1) }
+    if viewed_name() != want { panic("the sweep did not turn to \{want}: \{viewed_name()}") }
+    mac_wheel(t, 0.0, 0.0, 2)
+    for d in [20.0, 16.0, 12.0, 9.0, 6.0, 4.0, 2.0, 1.0] { mac_wheel(t, d, 0.0, 3) }
+    if viewed_name() != want { panic("the lift or the momentum turned another page past \{want}: \{viewed_name()}") }
+  }
+}
+
+///|
+test "desk viewer: a Mac trackpad's two fingers going down take a fitted picture down and close it; stopped short it goes back" {
+  let t = desk_tester("chat-preview-image")
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  mac_wheel(t, 0.0, 0.0, 5)
+  for _ in 0..<2 { mac_wheel(t, 0.0, -20.0, 1) }
+  if !(v.zoom.pulled_at(t.time()) > 0.0) { panic("not taken down") }
+  mac_wheel(t, 0.0, 0.0, 2)
+  if sfbase::viewer.get() is None { panic("the lift closed it") }
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if v.zoom.pulled_at(t.time()) != 0.0 || sfbase::viewer.get() is None { panic("stopped short: not back") }
+  mac_wheel(t, 0.0, 0.0, 5)
+  for _ in 0..<2 { mac_wheel(t, 0.0, -50.0, 1) }
+  if sfbase::viewer.get() is Some(_) { panic("far enough down: not closed") }
+  // (with a key held, or a pinch said as a wheel: neither)
+  let t = desk_tester("chat-preview-image")
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  for held in [ui::wheel_mod_shift, ui::wheel_mod_alt] {
+    for _ in 0..<3 { mac_wheel(t, 0.0, -50.0, 1 + held * 16) }
+  }
+  if sfbase::viewer.get() is None || v.zoom.pulled_at(t.time()) != 0.0 { panic("taken down with a key held") }
+}

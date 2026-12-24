@@ -1,0 +1,218 @@
+import "crypto"
+import "host_native"
+import "host_runtime"
+import "nodepath"
+import "station_sys"
+
+extern "C" fn upkeep_is_local_http_error(err : Ptr) -> Int
+
+fn dl_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn dl_repeat(ch : String, count : Int) -> String {
+  let mut out = ""
+  for _ in 0..<count { out = out + ch }
+  out
+}
+
+fn dl_read_req_path(conn : Int64) -> String {
+  let mut raw = ""
+  while !raw.contains("\r\n\r\n") {
+    match host_native::sock_read(conn, -1, 5000) {
+      Ok(chunk) if chunk.length() > 0 => raw = raw + chunk.to_string()
+      Ok(_) => break
+      Err(e) => panic("loopback sock_read failed: " + e)
+    }
+  }
+  let line_end = raw.index_of("\r\n")
+  let first = if line_end >= 0 { raw.slice(0, line_end) } else { raw }
+  let sp1 = first.index_of(" ")
+  if sp1 < 0 { return "" }
+  let rest = first.slice(sp1 + 1, first.length())
+  let sp2 = rest.index_of(" ")
+  if sp2 < 0 { rest } else { rest.slice(0, sp2) }
+}
+
+fn dl_call_status(w : World, url : String, dest : String, limit : Int64, sha : String, connect_to : String, timeout_ms : Int) -> (Int, Int) {
+  let token = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(token)
+  dl_must(wake >= 0, "subscribe wake failed")
+  let status_ptr = ptr_alloc(4L)
+  let cause_ptr = ptr_alloc(64L)
+  ptr_write_i32(status_ptr, 0L, -99)
+  ptr_write_u8(cause_ptr, 0L, 0)
+  let rc = upkeep_download_status(url.as_cstr(), dest.as_cstr(), limit, sha.as_cstr(), connect_to.as_cstr(), wake, timeout_ms, status_ptr, cause_ptr, 64)
+  let status = ptr_read_i32(status_ptr, 0L)
+  ptr_free(status_ptr)
+  ptr_free(cause_ptr)
+  host_runtime::unsubscribe(w, token, wake)
+  (rc, status)
+}
+
+fn dl_check_no_loopback_proxy() -> Unit {
+  let has_proxy = station_sys::env_get("http_proxy").unwrap_or("") != "" || station_sys::env_get("HTTP_PROXY").unwrap_or("") != "" || station_sys::env_get("all_proxy").unwrap_or("") != "" || station_sys::env_get("ALL_PROXY").unwrap_or("") != ""
+  if !has_proxy { return }
+  let no_proxy = station_sys::env_get("no_proxy").unwrap_or("") + "," + station_sys::env_get("NO_PROXY").unwrap_or("")
+  let mut bypass = false
+  for item in no_proxy.split(",") {
+    let entry = item.trim()
+    if entry == "*" || entry == "127.0.0.1" { bypass = true }
+  }
+  dl_must(bypass, "proxy environment variable is set without 127.0.0.1 in no_proxy/NO_PROXY; unset proxy or add 127.0.0.1 to no_proxy before running loopback download tests")
+}
+
+fn dl_with_dir(w : World, f : (String) -> Unit) -> Unit {
+  let dir = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  f(dir)
+  let _ = station_sys::rmdir(dir)
+}
+
+test "download_status preserves 404 and 502 status when error body exceeds limit" (w : World) {
+  station_sys::set_world(w)
+  dl_check_no_loopback_proxy()
+  let body = dl_repeat("x", 1024)
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for status in [404, 502] {
+        let conn = match host_native::sock_accept(listener, -1, 5000) { Ok(c) => c; Err(e) => panic(e) }
+        let _path = dl_read_req_path(conn)
+        let reason = if status == 404 { "Not Found" } else { "Bad Gateway" }
+        let resp = "HTTP/1.1 " + status.to_string() + " " + reason + "\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 5000)
+        host_native::sock_close(conn)
+      }
+    })
+    dl_with_dir(w, fn(dir : String) -> Unit {
+      for status in [404, 502] {
+        let dest = nodepath::join(staging_sep(), [dir, "err-" + status.to_string()])
+        let url = "http://127.0.0.1:" + port.to_string() + "/err/" + status.to_string()
+        let (rc, got_status) = dl_call_status(w, url, dest, 16L, "", "", 5000)
+        let exists = fs_exists(w, dest)
+        let _ = fs_remove(w, dest)
+        dl_must(rc == 0, "expected rc=0 for HTTP " + status.to_string() + ", got " + rc.to_string())
+        dl_must(got_status == status, "expected status=" + status.to_string() + ", got " + got_status.to_string())
+        dl_must(!exists, "dest must not remain after HTTP " + status.to_string())
+      }
+    })
+  })
+  host_native::sock_listen_close(listener)
+}
+
+test "download_status preserves 503 status when error body is truncated or stalls" (w : World) {
+  station_sys::set_world(w)
+  dl_check_no_loopback_proxy()
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  let release_ch : Channel[Int] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Request 1: headers with Content-Length: 4096 then immediate close (truncated body).
+      let c1 = match host_native::sock_accept(listener, -1, 5000) { Ok(c) => c; Err(e) => panic(e) }
+      let _p1 = dl_read_req_path(c1)
+      let head = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n"
+      let _ = host_native::sock_write(c1, head.to_bytes(), -1, 5000)
+      host_native::sock_close(c1)
+
+      // Request 2: headers with Content-Length: 4096 then hold open until client returns.
+      let c2 = match host_native::sock_accept(listener, -1, 5000) { Ok(c) => c; Err(e) => panic(e) }
+      let _p2 = dl_read_req_path(c2)
+      let _ = host_native::sock_write(c2, head.to_bytes(), -1, 5000)
+      let _ = release_ch.recv()
+      host_native::sock_close(c2)
+    })
+    dl_with_dir(w, fn(dir : String) -> Unit {
+      let d1 = nodepath::join(staging_sep(), [dir, "trunc-503"])
+      let u1 = "http://127.0.0.1:" + port.to_string() + "/trunc"
+      let (rc1, st1) = dl_call_status(w, u1, d1, 1024L, "", "", 2000)
+      let exists1 = fs_exists(w, d1)
+      let _ = fs_remove(w, d1)
+      dl_must(rc1 == 0 && st1 == 503 && !exists1, "truncated 503 expected rc=0 status=503, got rc=" + rc1.to_string() + " status=" + st1.to_string())
+
+      let d2 = nodepath::join(staging_sep(), [dir, "stall-503"])
+      let u2 = "http://127.0.0.1:" + port.to_string() + "/stall"
+      let (rc2, st2) = dl_call_status(w, u2, d2, 1024L, "", "", 5000)
+      let _ = release_ch.send(1)
+      let exists2 = fs_exists(w, d2)
+      let _ = fs_remove(w, d2)
+      dl_must(rc2 == 0 && st2 == 503 && !exists2, "stalled 503 expected rc=0 status=503, got rc=" + rc2.to_string() + " status=" + st2.to_string())
+    })
+  })
+  host_native::sock_listen_close(listener)
+}
+
+test "download_status follows 302 to 200 with SHA, preserves 404 after 302, and preserves 304" (w : World) {
+  station_sys::set_world(w)
+  dl_check_no_loopback_proxy()
+  let ok_body = "hello-download"
+  let ok_sha = crypto::sha256_hex(ok_body.to_bytes())
+  let err_body = dl_repeat("y", 1024)
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<5 {
+        let conn = match host_native::sock_accept(listener, -1, 5000) { Ok(c) => c; Err(e) => panic(e) }
+        let path = dl_read_req_path(conn)
+        let resp = if path == "/go-ok" {
+          "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } else if path == "/ok" {
+          "HTTP/1.1 200 OK\r\nContent-Length: " + ok_body.length().to_string() + "\r\nConnection: close\r\n\r\n" + ok_body
+        } else if path == "/go-missing" {
+          "HTTP/1.1 302 Found\r\nLocation: /missing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } else if path == "/missing" {
+          "HTTP/1.1 404 Not Found\r\nContent-Length: " + err_body.length().to_string() + "\r\nConnection: close\r\n\r\n" + err_body
+        } else {
+          "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 5000)
+        host_native::sock_close(conn)
+      }
+    })
+    dl_with_dir(w, fn(dir : String) -> Unit {
+      let d1 = nodepath::join(staging_sep(), [dir, "ok.bin"])
+      let u1 = "http://127.0.0.1:" + port.to_string() + "/go-ok"
+      let (rc1, st1) = dl_call_status(w, u1, d1, ok_body.length().to_int64(), ok_sha, "", 5000)
+      let got = if fs_exists(w, d1) { fs_read(w, d1).unwrap_or("") } else { "" }
+      let _ = fs_remove(w, d1)
+      dl_must(rc1 == 1 && st1 == 0 && got == ok_body, "302->200 expected rc=1 status=0 matching body, got rc=" + rc1.to_string() + " status=" + st1.to_string())
+
+      let d2 = nodepath::join(staging_sep(), [dir, "missing.bin"])
+      let u2 = "http://127.0.0.1:" + port.to_string() + "/go-missing"
+      let (rc2, st2) = dl_call_status(w, u2, d2, 16L, "", "", 5000)
+      let exists2 = fs_exists(w, d2)
+      let _ = fs_remove(w, d2)
+      dl_must(rc2 == 0 && st2 == 404 && !exists2, "302->404 expected rc=0 status=404 no file, got rc=" + rc2.to_string() + " status=" + st2.to_string())
+
+      let d3 = nodepath::join(staging_sep(), [dir, "not-mod.bin"])
+      let u3 = "http://127.0.0.1:" + port.to_string() + "/not-modified"
+      let (rc3, st3) = dl_call_status(w, u3, d3, 16L, "", "", 5000)
+      let exists3 = fs_exists(w, d3)
+      let _ = fs_remove(w, d3)
+      dl_must(rc3 == 0 && st3 == 304 && !exists3, "304 expected rc=0 status=304 no file, got rc=" + rc3.to_string() + " status=" + st3.to_string())
+    })
+  })
+  host_native::sock_listen_close(listener)
+}
+
+test "download_status classifies invalid caPem from SSL_CERT_FILE as local error" (w : World) {
+  station_sys::set_world(w)
+  // Always verify the error classifier directly without mutating process env.
+  dl_must(upkeep_is_local_http_error("invalid caPem: no certificates found".as_cstr()) == 1, "invalid caPem empty")
+  dl_must(upkeep_is_local_http_error("invalid caPem: bad PEM data".as_cstr()) == 1, "invalid caPem malformed")
+  dl_must(upkeep_is_local_http_error("the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read".as_cstr()) == 1, "unreadable CA")
+  dl_must(upkeep_is_local_http_error("timed out".as_cstr()) == 0, "timeout stays network error")
+  dl_must(upkeep_is_local_http_error("connection refused".as_cstr()) == 0, "connect error stays network error")
+  dl_must(upkeep_is_local_http_error("".as_cstr()) == 0, "empty stays network error")
+  // Run in a separate test process with STILLFAIL_TEST_BAD_CA=1 and SSL_CERT_FILE pointing to a readable invalid PEM
+  // file to exercise the full hn_env_ca -> http.c race -> tls_config_with_strict_ca -> download.c path (never mutate
+  // the environment of other tests).
+  if station_sys::env_get("STILLFAIL_TEST_BAD_CA").unwrap_or("") != "1" { return }
+  dl_with_dir(w, fn(dir : String) -> Unit {
+    let dest = nodepath::join(staging_sep(), [dir, "bad-ca.json"])
+    // Non-empty connect_to triggers race mode in http.c -> tls_config_with_strict_ca -> "invalid caPem: ...".
+    let (rc, got_status) = dl_call_status(w, "https://127.0.0.1:1/feed.json", dest, 1024L, "", "127.0.0.1:1:127.0.0.1:1", 5000)
+    let exists = fs_exists(w, dest)
+    let _ = fs_remove(w, dest)
+    dl_must(rc == 0 && got_status == 0 && !exists, "invalid caPem expected rc=0 status=0 no file, got rc=" + rc.to_string() + " status=" + got_status.to_string())
+  })
+}

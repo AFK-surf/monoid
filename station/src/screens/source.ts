@@ -73,7 +73,7 @@ export function gamepadReleased(index: number): Gamepad {
 /// `gamut: "p3"`: the viewer shows a video tagged Display P3 as such: a source that has wider colours (this Mac's
 /// desktop) may send them; the others' stay sRGB, as they are without it.
 /// `chroma: "444"`: the viewer asked its pictures sharp to the pixel (画质 原画 with text sharp): a source that encodes
-/// full-chroma video (this Mac's desktop, HEVC Main 4:4:4 where the encoder has it) does; the others as without it.
+/// full-chroma video (this Mac's desktop and booted iOS Simulators, HEVC Main 4:4:4 where the encoder has it) does; the others as without it.
 /// `agent`: opened for an agent's computer-use tool (never uses Windows' privileged screen service).
 /// `by`: the wall time a source that `waits` gives up opening at (an opening is under what its client waits for); `signal`:
 /// it aborts as nobody is there any more to open it for (its client, the station).

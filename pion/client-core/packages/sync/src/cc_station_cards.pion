@@ -189,7 +189,7 @@ fn ClientCore::evaluate_screen_card_topic(self : ClientCore, id : Int64, topic :
   let said = self.station_memory_now("screens", st)
   let held = if said.is_some() || self.station_memory_denied("screens", st) { said } else { self.station_memory_kept("screens", st) }
   let h = match held {
-    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser })
+    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
     None => None
   }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ScreenCard", views::screen_card(self.screens_env(st), h, self.link_up(st), screen)), None))

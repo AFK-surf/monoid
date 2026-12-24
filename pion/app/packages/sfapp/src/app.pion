@@ -776,11 +776,16 @@ fn layout_name(l : sf::Layout) -> String {
 /// What the app shows as a whole in a window `width` wide (sfbase's Shown, its name shown_kind's): what the window's
 /// tree picks (app_tree's share sheet over another app, app_is, shell_is), a page the stack's top: on 小屏 the page on
 /// top, on 中屏 and 大屏 the page the pane lands on and shows (the chats' sidebar or the rail beside it are no page;
-/// sfdesk's land pushes what it lands on), a window of its own its page. What is presented over it (a sheet, a panel,
-/// a menu) is not said.
+/// sfdesk's land pushes what it lands on), a window of its own its page. The Christmas recap, open in the window, is
+/// said in the page's place: it draws the whole window at every frame, which would count as the page's. What else is
+/// presented over it (a sheet, a panel, a menu) is not said.
 fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
   if sfbase::share_over.get() {
     return sfbase::Shown::Share
+  }
+  match sfnoel::recap_stage() {
+    Some(stage) => return sfbase::Shown::Recap(stage)
+    Option::None => ()
   }
   match app_is(src) {
     AppIs::Failed | AppIs::Starting => sfbase::Shown::Starting

@@ -144,6 +144,14 @@ fn android_test_block(lines : String) -> Bytes {
   (head+lines).to_bytes()
 }
 
+// adb's lists as `android_track_blocks` cuts them, each as the devices ready to use.
+fn android_test_tracked(input : Bytes, discarding : Bool) -> (Array[Array[String]],Bytes,Int,Bool) {
+  let (lists,rest,junk,dropping) = android_track_blocks(input,discarding)
+  let devices : Array[Array[String]] = []
+  for lines in lists { devices.push(android_device_serials(lines)) }
+  (devices,rest,junk,dropping)
+}
+
 test "Android tracking reads lists however they are cut, and drops stray lines up to their end" {
   let one = android_test_block("emulator-5554\tdevice product:a\n")
   let two = android_test_block("emulator-5554\tdevice\nR5CT10ABCDE\toffline\n")
@@ -151,31 +159,31 @@ test "Android tracking reads lists however they are cut, and drops stray lines u
   let lists : Array[Array[String]] = []
   let mut carry = Bytes::new(0)
   for i in 0..<all.length() {
-    let (got,rest,junk,_) = android_track_blocks(station_common::bytes_concat_all([carry,all.slice(i,i+1)]),false)
+    let (got,rest,junk,_) = android_test_tracked(station_common::bytes_concat_all([carry,all.slice(i,i+1)]),false)
     carry = rest
     for serials in got { lists.push(serials) }
     debug_assert(junk == 0,"no stray line in a list")
   }
   debug_assert(lists == [["emulator-5554"],[],["emulator-5554"]],"the same lists, cut at every byte")
   debug_assert(carry.length() == 0,"nothing left over")
-  let (whole,_,_,_) = android_track_blocks(all,false)
+  let (whole,_,_,_) = android_test_tracked(all,false)
   debug_assert(whole == lists,"many lists at once")
   // Upper case digits are a length too.
   let upper = "001A".to_bytes()
   let lower = "001a".to_bytes()
   let rows = "emulator-5554\tdevice abcd\n".to_bytes()
-  let (up,_,_,_) = android_track_blocks(station_common::bytes_concat_all([upper,rows]),false)
-  let (low,_,_,_) = android_track_blocks(station_common::bytes_concat_all([lower,rows]),false)
+  let (up,_,_,_) = android_test_tracked(station_common::bytes_concat_all([upper,rows]),false)
+  let (low,_,_,_) = android_test_tracked(station_common::bytes_concat_all([lower,rows]),false)
   debug_assert(up == [["emulator-5554"]] && low == up,"hex digits in either case")
   // Stray lines (adb starting its server, a `0a* ` that is no length) are dropped; the lists after them are read, and a part
   // of one stays for what follows.
   let stray = "* daemon not running; starting now at tcp:5037\n0a* a line\n".to_bytes()
-  let (got,rest,junk,_) = android_track_blocks(station_common::bytes_concat_all([stray,one,one.slice(0,7)]),false)
+  let (got,rest,junk,_) = android_test_tracked(station_common::bytes_concat_all([stray,one,one.slice(0,7)]),false)
   debug_assert(got == [["emulator-5554"]] && junk == 2,"stray lines dropped")
   debug_assert(rest == one.slice(0,7),"a part of a list waits")
-  let (none,waiting,counted,_) = android_track_blocks("* daemon sta".to_bytes(),false)
+  let (none,waiting,counted,_) = android_test_tracked("* daemon sta".to_bytes(),false)
   debug_assert(none.length() == 0 && waiting == "* daemon sta".to_bytes() && counted == 1,"a stray line not ended waits for its end")
-  let (after,empty,once,_) = android_track_blocks("* daemon sta\n0000".to_bytes(),false)
+  let (after,empty,once,_) = android_test_tracked("* daemon sta\n0000".to_bytes(),false)
   debug_assert(after == [[]] && empty.length() == 0 && once == 1,"an empty list after it")
 }
 

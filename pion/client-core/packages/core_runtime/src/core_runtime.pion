@@ -25,6 +25,8 @@ extern "C" fn pion_core_thread_csw() -> Int64
 extern "C" fn pion_core_thread_faults() -> Int64
 extern "C" fn pion_core_thread_sched_wait_us() -> Int64
 extern "C" fn pion_core_thread_nice() -> Int
+extern "C" fn pion_core_process_cpu_us() -> Int64
+extern "C" fn pion_core_asleep_us() -> Int64
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
 extern "C" fn pion_core_log_open(dir : Ptr, len : Int64) -> Int

@@ -440,7 +440,7 @@ fn check_api_provider_core(
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
-      learn_provider_model_facts(data, body, true)
+      learn_provider_model_facts(data, body, true, at=[at.chat, at.responses, at.anthropic])
       if source.id == "opencode" || source.id == "opencode-go" {
         let plan = if source.id == "opencode-go" && key != "" {
           match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {

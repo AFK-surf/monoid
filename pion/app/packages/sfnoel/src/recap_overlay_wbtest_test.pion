@@ -4526,3 +4526,68 @@ test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit w
   recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
 }
+
+test "recap: its stage is said at each of card, playing, paused, finished and year, summary where the scene is not drawn, and none once closed" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:4592@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  let expect = fn(at : String, want : Option[String]) {
+    let got = signals::untracked(recap_stage)
+    if got != want {
+      panic("\{at}: said \{got.unwrap_or("none")}, not \{want.unwrap_or("none")}")
+    }
+  }
+  expect("before it opens", Option::None)
+  recap_register_3d_player(recap_fake_player([]))
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) => match sess.native {
+      Some(n) => n
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  expect("open", Some("card"))
+  nat.open_year()
+  t.frames(3)
+  expect("the year opened", Some("year"))
+  nat.close_year()
+  t.frames(3)
+  expect("back from the year", Some("card"))
+  nat.toggle()
+  t.frames(3)
+  expect("played", Some("playing"))
+  nat.toggle()
+  t.frames(3)
+  expect("paused", Some("paused"))
+  nat.play(nr_end - 0.05, resume=true)
+  t.run_for(200.0)
+  expect("played to its end", Some("finished"))
+  recap_close(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  expect("closed", Option::None)
+  // (a player that cannot start leaves the summary card)
+  recap_register_3d_player(recap_fake_player([], starts=false))
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  expect("no scene", Some("summary"))
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+  expect("reset", Option::None)
+}

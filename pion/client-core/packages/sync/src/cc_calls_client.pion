@@ -17,7 +17,12 @@ let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
 
 /// What this device was told of reporting (`inner.reporting`: None until the app says it) and what it made of it.
 struct ClientReports {
+  /// The app's last word, one voice of the decision alone (`reports_consent.pion` `consent`).
   mut on : Option[Bool]
+  mut device : ReportsConsent
+  /// What `settle_client_reporting` last saw: off, and how often the device had been turned off (`ReportsConsent.offs`).
+  mut settled_off : Bool
+  mut settled_offs : Int
   shell : shell::Shell
   mut generation : Int64
   mut random_fallback : Int64
@@ -55,7 +60,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -63,7 +68,7 @@ pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(
 }
 
 fn ClientReports::record(r : ClientReports, name : String, attrs : Array[(String, base_codec::Json)], status_code : Int = 1) -> Unit {
-  if r.on == Some(false) {
+  if r.consent() == Some(false) {
     return
   }
   let span = r.start_span(name, if name.starts_with("GET ") || name.starts_with("POST ") { 3 } else { 1 })
@@ -81,38 +86,30 @@ pub fn ClientCore::take_client_spans(self : ClientCore) -> Array[base_codec::Jso
   out
 }
 
-/// Whether this device sends what people use (None: not said yet).
+/// Whether this device sends what people use (None: not known yet).
 pub fn ClientCore::client_reporting(self : ClientCore) -> Option[Bool] {
-  self.client_reports.on
+  self.client_reports.consent()
 }
 
 fn client_params_err(id : Int64, e : protocol::CoreError) -> Option[protocol::CoreEvent] {
   Some(protocol::CoreEvent::Err(id, e))
 }
 
-/// `client.reports {on}`: kept; off, nothing more said.
+/// `client.reports {on}`: the app's word, made of the prefs it was shown; off, nothing more said. On is never the
+/// person's own choice (`prefs.set`'s `reports` is): it turns on nothing the device keeps off or has not read.
 fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [param("on", ParamKind::Bool, ParamMode::Req)]) {
     Ok(p) => p
     Err(e) => return client_params_err(id, e)
   }
-  if param_bool(p, "on") {
-    // (a writer that does not know of the switch may have counted while it was off)
-    if self.client_reports.on == Some(false) { self.drop_write_stats() }
-    self.client_reports.on = Some(true)
-    self.write_stats_on_db()
-  } else {
-    self.stop_client_reporting()
-  }
+  self.client_reports.on = Some(param_bool(p, "on"))
+  self.settle_client_reporting()
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
 }
 
 pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
-  self.clear_client_spans()
-  self.client_reports.cancel_station_traces()
-  self.write_stats_on_db()
-  self.drop_write_stats()
+  self.settle_client_reporting()
 }
 
 /// `client.error {source, message}`.
@@ -122,7 +119,7 @@ fn ClientCore::call_client_error(self : ClientCore, id : Int64, params : base_co
     Err(e) => return client_params_err(id, e)
   }
   let answer = Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
-  if self.client_reports.on == Some(false) {
+  if self.client_reports.consent() == Some(false) {
     return answer
   }
   let (source, message) = present::client_error_said(param_str(p, "source"), param_str(p, "message"))
@@ -160,7 +157,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
   }
   let attrs = present::client_metric_attrs(match base_codec::json_get(params, "attrs") { Some(a) => a; None => base_codec::Json::Null })
   let answer = Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
-  if self.client_reports.on == Some(false) {
+  if self.client_reports.consent() == Some(false) {
     return answer
   }
   let with_attrs = fn(head : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {

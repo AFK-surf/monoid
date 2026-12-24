@@ -117,7 +117,7 @@ test "longJobs batch: twelve online stations use one disk read and keep the auth
     stations.push(addr)
     for kind in kinds {
       let item = if kind == "terminals" { ljf_parse(ljf_terminal("t", "c", 0L, false, "lin@example.com")) } else { ljf_parse("{\"id\":\"s\"}") }
-      core.station_memory_keep(kind, addr, MemoryList::{ list: [item], outdated: false, browser: false, gen: core.station_gen(addr) })
+      core.station_memory_keep(kind, addr, MemoryList::{ list: [item], outdated: false, browser: false, phones: [], gen: core.station_gen(addr) })
     }
   }
   let reset = fn() -> Unit {
@@ -165,7 +165,7 @@ test "longJobs batch: twelve online stations use one disk read and keep the auth
   core.preload_station_memory_kept(kinds, stations)
   ljf_must(core.screens.looked.length() == 0, "forgot all")
   core.screens.forgot_all = false
-  core.screens.held.set(key, MemoryList::{ list: [], outdated: false, browser: false, gen: core.station_gen(st) })
+  core.screens.held.set(key, MemoryList::{ list: [], outdated: false, browser: false, phones: [], gen: core.station_gen(st) })
   core.screens.denied.set(screens_key("terminals", st), core.station_gen(st))
   core.preload_station_memory_kept(kinds, [st])
   ljf_must(core.screens.looked.length() == 0, "held and denied")
