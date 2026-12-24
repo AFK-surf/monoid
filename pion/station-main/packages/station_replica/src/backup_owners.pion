@@ -153,13 +153,14 @@ pub struct BackupStanding {
   pub wrote : (NormalizedS3Target) -> Array[String]
   /// Whether anything of a workspace it is not in is still here (station_store `cloud_has_of`).
   pub holds : (String) -> Bool
-  /// How many conversations of other workspaces are still only in a target.
-  pub others : (NormalizedS3Target) -> Int
+  /// Whether something of another workspace is still in a target, here whole or not: until its deletion went through
+  /// there, nothing else can read or delete it (station_store `cloud_left_there`).
+  pub owed : (NormalizedS3Target) -> Bool
 }
 
 /// Writes down in config.json's `fields` whose each target of `backup.s3` is, since when a workspace's chats stopped going
 /// to one that is not its own, and lets go of the targets, their keys with them, of a workspace this station left once
-/// nothing of it is here any more nor read from them. Whether anything changed.
+/// nothing of it is here any more and nothing of others is left in them. Whether anything changed.
 pub fn settle_backups(fields : Array[(String, base_codec::Json)], s : BackupStanding) -> Bool {
   let raw = base_codec::json_obj(fields)
   let before = (base_codec::json_obj_get(fields, "backup"), base_codec::json_obj_get(fields, "workspaceBackups"))
@@ -197,7 +198,7 @@ pub fn settle_backups(fields : Array[(String, base_codec::Json)], s : BackupStan
     theirs = without(theirs, ws)
     stopped = without(stopped, ws)
     for t in cur.s3 {
-      if t.legacy && t.ws == ws && (s.others)(t) == 0 {
+      if t.legacy && t.ws == ws && !(s.owed)(t) {
         gone.set(t.id, true)
         owners = without(owners, t.id)
       }

@@ -37,7 +37,7 @@ import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
-import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, cloudForgetInTx, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
@@ -3194,6 +3194,10 @@ export class Store {
   /// Number of pending remote cloud-archive deletions queued for any of `gone`.
   cloudDeletePending(gone: readonly string[]): number {
     return cloudDeletePending(this.db, gone, this.cloudDeleteRoutes?.().targets.filter(([id]) => gone.includes(id)).map(([, scope]) => scope));
+  }
+
+  cloudForget(targetId: string, scope: string, ws: string): boolean {
+    return this.#tx(() => cloudForgetInTx(this.db, targetId, scope, ws));
   }
 
   cloudDeleteUnverified(gone: readonly string[]): boolean {

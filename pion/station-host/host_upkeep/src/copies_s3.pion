@@ -287,20 +287,12 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           let slot = ws + "\n" + target.id
           if !station_replica::takes_ws(target, ws) {
             if !station_replica::reads_ws(target, ws) || host_runtime::cancelled(stop) { continue }
-            let wanted = stale_retire_wanted(real, ws, target)
+            let wanted = stale_retire_wanted(real, ws, target, config.s3)
             if wanted == 0L { continue }
             active.set(slot, true)
-            let identity = "stale:" + s3_retry_fingerprint(target)
-            let state = match targets.get(slot) {
-              Some(s) if s.identity == identity => s
-              _ => {
-                let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
-                targets.set(slot, s)
-                s
-              }
-            }
+            let state = self.stale_state(w, targets, ws, target)
             if state.again <= clock_monotonic_us() / 1000L || forced || closing {
-              self.retire_stale(w, data, real, stop, ws, head.origin, target, state, wanted, config.upload_mbps, pace)
+              let _ = self.retire_stale(w, data, real, stop, ws, head.origin, target, state, wanted, config.upload_mbps, pace)
             }
             again = earliest(again, state.again)
             continue
@@ -345,6 +337,8 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       } }
       _ => ()
     }
+    let left = self.clear_left(w, data, real, stop, config, targets, active, forced || closing, pace)
+    again = earliest(again, left)
     for slot in targets.keys() {
       if active.contains(slot) { continue }
       // (a target gone from the settings: its backoff with it)
@@ -365,7 +359,9 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
 
 // When what `ws` left in `target`, another workspace's, is to go: something of `ws` was deleted here and its Live copy
 // there is still pinned (0: nothing to do).
-fn stale_retire_wanted(real : String, ws : String, target : station_replica::NormalizedS3Target) -> Int64 {
+fn stale_retire_wanted(real : String, ws : String, target : station_replica::NormalizedS3Target, all : Array[station_replica::NormalizedS3Target]) -> Int64 {
+  // (its own target in the same place: that copy is the one kept up to date)
+  if takers_at(all, delete_target_scope(target)).contains(ws) { return 0L }
   let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return 0L }
   let wanted = station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)
   let there = wanted > 0L && station_store::cloud_pinned_ws(db, delete_target_scope(target)).unwrap_or([]).contains(ws)
@@ -373,11 +369,74 @@ fn stale_retire_wanted(real : String, ws : String, target : station_replica::Nor
   if there { wanted } else { 0L }
 }
 
+// The other workspaces whose Live copy keeps `target`, one of a workspace this station left: nothing else of theirs is
+// there any more, each with the deletion it is owed (`stale_retire_wanted`).
+fn left_there(real : String, target : station_replica::NormalizedS3Target, all : Array[station_replica::NormalizedS3Target]) -> Array[(String,Int64)] {
+  let out : Array[(String,Int64)] = []
+  let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return out }
+  let held = delete_target_scope(target)
+  let takers = takers_at(all, held)
+  for ws in station_store::cloud_pinned_ws(db, held).unwrap_or([]) {
+    if takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
+    out.push((ws, station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)))
+  }
+  db.close()
+  out
+}
+
+/// Lets go of what other workspaces left in the targets of those this station left, theirs it is in no more too: such a
+/// target goes with its keys, so their Live copies there go first, deleted from here or not, once their archives there are
+/// gone (copies.ts `clearLeft`). When to look again (-1: no need).
+fn S3Backup::clear_left(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, config : station_replica::NormalizedBackupConfig,
+  targets : Map[String,S3Keeping], active : Map[String,Bool], now : Bool, pace : station_replica::Pace) -> Int64 {
+  let mut again = -1L
+  let mut cleared = false
+  let left = left_targets(data, config.s3)
+  if left.length() == 0 { return again }
+  let owner = host_native::cloud_station_id(data)
+  if owner == "" { return again }
+  for target in left {
+    for item in left_there(real, target, config.s3) {
+      let (ws, wanted) = item
+      if host_runtime::cancelled(stop) { return again }
+      let slot = ws + "\n" + target.id
+      let state = self.stale_state(w, targets, ws, target)
+      active.set(slot, true)
+      if state.again <= clock_monotonic_us() / 1000L || now {
+        if self.retire_stale(w, data, real, stop, ws, owner, target, state, wanted, config.upload_mbps, pace) && forget_left(real, target, ws) { cleared = true }
+      }
+      again = earliest(again, state.again)
+    }
+  }
+  if cleared { settle_backup_owners(w, data) }
+  again
+}
+
+fn forget_left(real : String, target : station_replica::NormalizedS3Target, ws : String) -> Bool {
+  let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return false }
+  let gone = station_store::cloud_forget_there(db, target.id, delete_target_scope(target), ws).unwrap_or(false)
+  db.close()
+  gone
+}
+
+fn S3Backup::stale_state(self : S3Backup, w : World, targets : Map[String,S3Keeping], ws : String, target : station_replica::NormalizedS3Target) -> S3Keeping {
+  let identity = "stale:" + s3_retry_fingerprint(target)
+  let slot = ws + "\n" + target.id
+  match targets.get(slot) {
+    Some(s) if s.identity == identity => s
+    _ => {
+      let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      targets.set(slot, s)
+      s
+    }
+  }
+}
+
 /// What `ws`'s chats left in another workspace's target from when every workspace's went to each: once something of `ws`
 /// is deleted here, its Live copy there is let go whole (`retire_stale_live`), as no newer one takes its place (copies.ts
-/// `#retireStale`).
+/// `#retireStale`). Whether it is gone.
 fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, ws : String, owner : String,
-  target : station_replica::NormalizedS3Target, state : S3Keeping, wanted : Int64, mbps : Double, pace : station_replica::Pace) -> Unit {
+  target : station_replica::NormalizedS3Target, state : S3Keeping, wanted : Int64, mbps : Double, pace : station_replica::Pace) -> Bool {
   let gone = fn() -> Result[Unit,String] {
     if !cas_enter(target.id) { return Err("CAS publication in progress") }
     let made = fn() -> Result[Unit,String] {
@@ -386,6 +445,7 @@ fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : Stri
       let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let r = match retire_stale_live(db, data, reach.client, ws, owner, fn() { backup_config(w, data) },
         is_stopping=fn() { host_runtime::cancelled(stop) }, sink=Some(sink)) {
+        Ok(_) if wanted == 0L => Ok(())
         Ok(_) => match station_store::clear_retire_old_gens(db, ws, target.id, wanted) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
         Err(e) => Err(e)
       }
@@ -395,7 +455,7 @@ fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : Stri
     cas_leave(target.id)
     made
   }()
-  if host_runtime::cancelled(stop) { return }
+  if host_runtime::cancelled(stop) { return false }
   let key = ws + "\ns3:" + target.id
   match gone {
     Ok(_) => {
@@ -411,6 +471,7 @@ fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : Stri
       state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
     }
   }
+  gone.is_ok()
 }
 
 // How the worker reaches a target: its client, and its sink made as it is asked for.

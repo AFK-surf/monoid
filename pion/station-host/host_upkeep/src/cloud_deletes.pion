@@ -129,10 +129,16 @@ fn delete_pass(db : sql_db::Db, delay : Int64, drain : (Int) -> Result[Int, Stri
   Ok(delay)
 }
 
-fn drain_cloud_deletes(archive : CloudArchive, delay : Int64) -> Result[Int64, String] {
+fn drain_cloud_deletes(archive : CloudArchive, delay : Int64, on_done : () -> Unit = fn() -> Unit {}) -> Result[Int64, String] {
   let db = archive.open_store()?
-  let result = delete_pass(db, delay, fn(limit : Int) -> Result[Int, String] { archive.drain_delete_queue(db, limit=limit) })
+  let mut any = false
+  let result = delete_pass(db, delay, fn(limit : Int) -> Result[Int, String] {
+    let done = archive.drain_delete_queue(db, limit=limit)?
+    if done > 0 { any = true }
+    Ok(done)
+  })
   db.close()
+  if any { on_done() }
   result
 }
 
@@ -159,13 +165,12 @@ fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : Cl
       }
     }
     if host_runtime::cancelled(stop) { break }
-    wait = match drain_cloud_deletes(archive, delay) {
+    // (each done one may be the last that kept the target of a workspace this station left, whatever else still waits)
+    wait = match drain_cloud_deletes(archive, delay, on_done=fn() -> Unit { settle_left_backups(w, archive.cfg.data) }) {
       Ok(v) => v
       Err(_) if host_runtime::cancelled(stop) => break
       Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }
     }
-    // (nothing waits any more: a target kept for the last of a workspace this station left goes)
-    if wait < 0L { settle_left_backups(w, archive.cfg.data) }
     delay = if wait <= 0L { 1000L } else if delay < 15000L { delay * 2L } else { 30000L }
   }
 }

@@ -19,7 +19,7 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { Copies, S3_LEVEL_MIN_MS, historyFile, keptDir } from "../src/replica/copies.ts";
-import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
+import { catalogAccess, deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
 import { CloudArchive } from "../src/replica/cloud-archive.ts";
 import { cloudDeletes } from "../src/replica/cloud-deletes.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
@@ -43,7 +43,7 @@ import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { Store } from "../src/store/store.ts";
 import type { Traces } from "../src/mesh/traces.ts";
-import { markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
+import { cloudPinnedWs, markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
 import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
 import { retryGateFile, s3RetryFingerprint } from "../src/replica/retry-gate.ts";
 
@@ -1644,7 +1644,7 @@ test("cloud deletions stop at once on a process handover: what is unacknowledged
   assert.equal(await Promise.race([closed, turned]), "closed");
 });
 
-function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock()) {
+function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock(), leftCleared?: () => void) {
   const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: targets };
   const origin = sid("a"), data = dataDir("s3-close"), db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
@@ -1657,6 +1657,7 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Cl
     restart: async () => null,
     retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
     clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
+    leftCleared,
   });
   t.after(async () => {
     await copies.close();
@@ -1703,6 +1704,39 @@ for (const includeAttachments of [false, true]) test(`a partial S3 head keeps re
   assert.equal(next.to, first.to);
   assert.ok(!next.partial);
   assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a Live copy left in the target of a workspace this station left is let go, with nothing deleted here, and only then", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target();
+  let cleared = 0;
+  const { backup, origin, data, store, copies, archive } = shutdownCopies(t, [target], testClock(), () => { cleared++; });
+  chat(store, data, "chat:stay", null, 1);
+  await copies.start();
+  await copies.settle();
+  const scope = deleteTargetScope(target);
+  const held = async () => (await liveHeld(new S3Place(target), HOME, origin)).gens.length;
+  const pinned = () => cloudPinnedWs(store.db, scope);
+  assert.equal(await held(), 1);
+  // Its own yet, or another's that is still here: it stays.
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.setArchived("chat:stay", true, "p@x");
+  await archive.seal("chat:stay", target.id);
+  backup.s3[0] = { ...target, ws: "left" };
+  // (its archive there goes first)
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.deleteSession("chat:stay");
+  assert.equal(await archive.drainDeleteQueue(), 1);
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([pinned(), cleared], [[], 1]);
+  backup.s3[0] = target;
+  assert.equal(await held(), 0);
 });
 
 test("a failing S3 target with old generations to retire keeps its backoff: ordinary exports never cut it short", async t => {

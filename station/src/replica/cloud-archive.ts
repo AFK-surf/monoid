@@ -129,6 +129,8 @@ export type CloudArchiveDeps = {
   joined?: () => readonly string[];
   /// What `away` or `othersHeld` answer changed.
   changed?: () => void;
+  /// A round of clean-up ended: what waited for it may go on.
+  cleaned?: () => void;
   /// A test can set smaller limits for one round.
   most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number; homeAgain?: number };
   /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
@@ -349,7 +351,7 @@ export class CloudArchive {
     });
     if (returned > 0) done.returned = returned;
     if (this.#stopping) return done;
-    const compact = () => this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message }));
+    const compact = () => this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message })).then(() => this.#d.cleaned?.());
     // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
     const targets = this.#targets(true);
     if (targets.length === 0) {

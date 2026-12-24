@@ -14,8 +14,8 @@ import type { Store } from "../store/store.ts";
 import { type LiveStamp, StaleExport, liveStamp, openLive } from "./live-access.ts";
 import { levelLive } from "./live-publish.ts";
 import { retireFormerLive, retireStaleLive } from "./live-retire-former.ts";
-import { deleteTargetScope } from "./catalog-access.ts";
-import { cloudPinnedWs } from "../store/cloud-archive.ts";
+import { deleteTargetScope, takersAt } from "./catalog-access.ts";
+import { cloudOwedThere, cloudPinnedWs } from "../store/cloud-archive.ts";
 import { liveGenerations, liveOrigins, liveRestore } from "./live-restore.ts";
 import type { StoreChange } from "../store/rows.ts";
 import { type Places, type Told, nothingTold } from "./export.ts";
@@ -266,6 +266,8 @@ export type CopiesDeps = {
   away?: (ws: string) => { left: number; short?: number } | null;
   /// How many of other workspaces' lie only in target `id` (cloud-archive.ts `othersHeld`).
   othersHeld?: (id: string) => number;
+  /// The last of a workspace's left a target of one this station left (`clearLeft`): that target may go.
+  leftCleared?: () => void;
   /// Since when `ws`'s chats no longer go to another workspace's target (backup-config.ts `stoppedAt`).
   s3StoppedAt?: (ws: string) => number | null;
 };
@@ -1740,15 +1742,20 @@ export class Copies {
 
   /// What `ws`'s chats left in another workspace's target from when every workspace's went to each: once something of
   /// `ws` is deleted here, its Live copy there is let go whole (`retireStaleLive`), as no newer one takes its place. A
-  /// target it was never written to is not asked.
+  /// target it was never written to is not asked. A target of a workspace this station left goes with its keys, so all of
+  /// `ws` there goes first: its Live copy too, deleted here or not, once its archives there are gone.
   #retireStale(ws: string, now = false): void {
     const { store } = this.#d;
     const here = this.#d.here();
     if (this.#closed || !store || here === null) return;
-    for (const target of this.#backup().s3) {
-      if (takesWs(target, ws) || !readsWs(target, ws)) continue;
+    const { s3 } = this.#backup();
+    for (const target of s3) {
+      const scope = deleteTargetScope(target);
+      // (its own target in the same place: that copy is the one kept up to date)
+      if (!readsWs(target, ws) || takersAt(s3, scope).includes(ws)) continue;
       const wanted = this.#d.retireOldGensNeeded?.(ws, target.id) ?? 0;
-      if (wanted === 0 || !cloudPinnedWs(store.db, deleteTargetScope(target)).includes(ws)) continue;
+      const leaving = this.#leftBehind(target) && !cloudOwedThere(store.db, target.id, scope, ws);
+      if ((wanted === 0 && !leaving) || !cloudPinnedWs(store.db, scope).includes(ws)) continue;
       const key = `${ws}\ns3:${target.id}`;
       let k = this.#keeping.get(key);
       if (k === undefined) this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
@@ -1772,9 +1779,10 @@ export class Copies {
       const run = (async () => {
         try {
           await retireStaleLive(this.#s3Place(target).client, store, ws, here, this.#was, () => this.#backup(), this.#s3Stop.signal);
-          this.#d.clearRetireOldGens?.(ws, target.id, wanted);
+          if (wanted > 0) this.#d.clearRetireOldGens?.(ws, target.id, wanted);
           keeping.error = null;
           this.#retryGate.noteSuccess(key, this.#d.fibers.now());
+          if (leaving && store.cloudForget(target.id, scope, ws)) this.#d.leftCleared?.();
         } catch (e) {
           if (keeping.error === null) log.warn("copies", "a workspace's old copy in another's S3 target not let go", { ws, s3: target.id, error: (e as Error).message });
           keeping.error = (e as Error).message;
@@ -1794,6 +1802,22 @@ export class Copies {
         }
       });
     }
+  }
+
+  /// Whether `target` is one of a workspace this station left (it is still in another).
+  #leftBehind(target: NormalizedS3Target): boolean {
+    const { home, workspaces } = this.#d.places();
+    return home !== null && target.ws !== null && !workspaces.some((w) => w.workspace === target.ws);
+  }
+
+  /// Lets go of what other workspaces left in the targets of those this station left, theirs it is in no more too: each
+  /// target goes once nothing of others is in it (backup-config.ts `settleBackups`).
+  clearLeft(): void {
+    const { store } = this.#d;
+    if (this.#closed || !store) return;
+    const all = new Set(this.#backup().s3.flatMap((t) =>
+      this.#leftBehind(t) ? cloudPinnedWs(store.db, deleteTargetScope(t)).filter((ws) => ws !== t.ws) : []));
+    for (const ws of all) this.#retireStale(ws);
   }
 
   /// The stations that should hold this station's copies in `ws` now: in manual mode, the configured station ids in

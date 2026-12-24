@@ -848,6 +848,37 @@ export function cloudHasOf(db: DatabaseSync, ws: string, home: boolean): boolean
     UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 LIMIT 1`, ws, home ? 1 : 0) !== undefined;
 }
 
+// (a receipt from before scopes were kept names its target alone)
+const THERE = "(target_scope = ?2 OR (target_scope = '' AND target_id = ?1))";
+
+/// Whether anything of another workspace than `owner` is still in target `id` (of `scope`): a receipt, its conversation
+/// back on the disk or not, a deletion waiting, or a fence (its Live copy, `cloudForgetThere`). `takers`: the workspaces
+/// with a target of their own in the same place, whose copies are theirs to keep.
+export function cloudLeftThere(db: DatabaseSync, id: string, scope: string, owner: string, takers: readonly string[]): boolean {
+  const others = `ws > '' AND ws <> ?3 AND ((target_scope = ?2 AND ws NOT IN (SELECT value FROM json_each(?4))) OR (target_scope = '' AND target_id = ?1))`;
+  return one(db, `SELECT 1 FROM cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_delete_queue INDEXED BY cloud_delete_domain WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?2 AND ws <> ?3
+      AND ws NOT IN (SELECT value FROM json_each(?4)) LIMIT 1`, id, scope, owner, JSON.stringify(takers)) !== undefined;
+}
+
+/// Whether a receipt or a waiting deletion of workspace `ws` is in target `id` (of `scope`).
+export function cloudOwedThere(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  return one(db, `SELECT 1 FROM cloud_archives WHERE ws = ?3 AND ${THERE}
+    UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?3 AND ${THERE} LIMIT 1`, id, scope, ws) !== undefined;
+}
+
+/// Workspace `ws`'s Live copy was let go from target `id` (of `scope`), one written for it no more: with nothing else of
+/// it there nor any clean-up waiting, its fence there is forgotten, so nothing keeps the target for it. Whether it was.
+export function cloudForgetInTx(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  if (cloudOwedThere(db, id, scope, ws)) return false;
+  if (one(db, "SELECT 1 FROM cloud_catalog_upkeep WHERE target_scope = ? AND ws = ? AND (pending_legacy <> 0 OR pending_compaction <> 0) LIMIT 1", scope, ws)) return false;
+  for (const table of ["cloud_fence_pins", "cloud_catalog_upkeep", "cloud_compactions"]) {
+    db.prepare(`DELETE FROM ${table} WHERE target_scope = ? AND ws = ?`).run(scope, ws);
+  }
+  return true;
+}
+
 /// The workspaces whose chats this station has written to the target of `scope` (a fence there).
 export function cloudPinnedWs(db: DatabaseSync, scope: string): string[] {
   return all(db, "SELECT DISTINCT ws FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?1 LIMIT 1024", scope).map((r) => String(r.ws));

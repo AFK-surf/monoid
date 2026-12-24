@@ -80,6 +80,11 @@ export function ownedTargets(targets: readonly NormalizedS3Target[]): OwnedTarge
   return targets.flatMap((t): OwnedTarget[] => (t.ws === null ? [] : [[t.id, deleteTargetScope(t), t.ws]]));
 }
 
+/// The workspaces with a target of their own at `scope`.
+export function takersAt(targets: readonly NormalizedS3Target[], scope: string): string[] {
+  return targets.flatMap((t) => (t.ws !== null && deleteTargetScope(t) === scope ? [t.ws] : []));
+}
+
 function assertTarget(item: Pick<CloudReceipt, "targetId" | "ws" | "origin" | "archiveId" | "manifestKey">, scope: string, target: S3Connection): void {
   if (!STATION.test(item.origin) || !WORKSPACE.test(item.ws)
     || (scope ? scope !== deleteTargetScope(target) : item.targetId !== target.id)) {

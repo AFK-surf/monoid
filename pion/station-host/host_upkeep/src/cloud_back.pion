@@ -434,6 +434,8 @@ fn run_cloud_back_on(
               Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep failed: " + e)
             }
             db.close()
+            // (a clean-up that kept the target of a workspace this station left may be done)
+            settle_left_backups(w, data)
           }
           Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep db attach failed: " + e)
         }

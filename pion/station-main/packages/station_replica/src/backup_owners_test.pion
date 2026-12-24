@@ -24,12 +24,12 @@ fn BoRig::new(text : String) -> BoRig {
 fn BoRig::json(self : BoRig) -> base_codec::Json { base_codec::json_obj(self.raw) }
 
 fn BoRig::settle(self : BoRig, home : String = "home", joined : Array[String] = ["home", "other"], now : Int64 = 100L,
-  wrote : Array[String] = [], holds : String = "", others : Int = 0) -> Bool {
+  wrote : Array[String] = [], holds : String = "", owed : Bool = false) -> Bool {
   settle_backups(self.raw, BackupStanding::{
     home: home, joined: joined, now: now,
     wrote: fn(_ : NormalizedS3Target) -> Array[String] { wrote },
     holds: fn(ws : String) -> Bool { ws == holds },
-    others: fn(_ : NormalizedS3Target) -> Int { others },
+    owed: fn(_ : NormalizedS3Target) -> Bool { owed },
   })
 }
 
@@ -97,14 +97,14 @@ test "when a workspace's chats stopped going to another's target is written once
   debug_assert(s3_stopped_at(fresh.json(), "other").is_none(), "one with a target of its own")
 }
 
-test "the targets of a workspace this station left stay while its chats are here or others are read from them, then go with their keys" {
+test "the targets of a workspace this station left stay while its chats are here or something of others is in them, then go with their keys" {
   let r = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + ",{\"id\":\"later\",\"kind\":\"another\"}]},\"workspaceBackups\":{\"s3\":{\"left\":[" +
     bo_target("theirs", "second") + "]}}}")
   let _ = r.settle(home="left", joined=["left", "other"])
   let _ = r.settle(home="other", joined=["other"], holds="left")
   debug_assert(r.whose(home="other") == "r2:left* theirs:left", r.whose(home="other"))
-  let _ = r.settle(home="other", joined=["other"], others=1)
-  debug_assert(r.whose(home="other") == "r2:left*", "read by another workspace yet: " + r.whose(home="other"))
+  let _ = r.settle(home="other", joined=["other"], owed=true)
+  debug_assert(r.whose(home="other") == "r2:left*", "something of another workspace is there yet: " + r.whose(home="other"))
   let _ = r.settle(home="other", joined=["other"])
   debug_assert(r.says("backup") == "{\"s3\":[{\"id\":\"later\",\"kind\":\"another\"}]}", "one this build does not read is left alone: " + r.says("backup"))
   debug_assert(!base_codec::json_stringify(r.json()).contains(bo_key), "their keys went")

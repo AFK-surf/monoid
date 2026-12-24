@@ -78,6 +78,7 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
     },
     refresh_delete_routes: fn(world : World, d : String, startup : Bool) -> Unit {
       host_upkeep::settle_backup_owners(world, d)
+      host_upkeep::settle_left_backups(world, d)
       host_upkeep::refresh_delete_routes(world, d, startup=startup)
     },
     backup_changed: fn() -> Unit { copies.config_changed() },

@@ -16,8 +16,8 @@ import { Agents } from "../sessions/agents.ts";
 import { retiredWs } from "../sessions/hub.ts";
 import { Copies } from "./copies.ts";
 import { backupStatus, cloudDeletes, compactRequests, sessionReplays } from "./cloud-deletes.ts";
-import { cloudHasOf, cloudPinnedWs, pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
-import { deleteRoutes, deleteTargetScope } from "./catalog-access.ts";
+import { cloudHasOf, cloudLeftThere, cloudPinnedWs, pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
+import { deleteRoutes, deleteTargetScope, takersAt } from "./catalog-access.ts";
 import { CloudArchive } from "./cloud-archive.ts";
 import { transcriptCopy } from "../sessions/lifecycle.ts";
 import { readBackupConfig, settleBackups, stoppedAt } from "./backup-config.ts";
@@ -56,6 +56,7 @@ export const CopiesLive = Layer.effectDiscard(
     );
     const backup = () => readBackupConfig(agents.config.raw(), cloud.home());
     const joined = () => cloud.fullMemberships().map((m) => m.workspace);
+    let settleLeft = () => {};
     const copies = new Copies({
       data, store,
       here: () => key.id,
@@ -78,6 +79,7 @@ export const CopiesLive = Layer.effectDiscard(
       diskSpace: () => diskOf(data),
       away: (ws) => cloudArchive.away(ws),
       othersHeld: (id) => cloudArchive.othersHeld(id),
+      leftCleared: () => settleLeft(),
       s3StoppedAt: (ws) => stoppedAt(agents.config.raw(), ws),
       retireOldGensNeeded: (ws, targetId) => store.retireOldGensNeeded(ws, targetId),
       clearRetireOldGens: (ws, targetId, retiredAt) => {
@@ -137,6 +139,7 @@ export const CopiesLive = Layer.effectDiscard(
         events.overviewSoon("copies");
         settle();
       },
+      cleaned: () => settleLeft(),
     });
     // Whose each target is, written down as the station starts, joins or leaves a workspace, or its config changes
     // (backup-config.ts `settleBackups`); nothing is written where nothing changed.
@@ -146,7 +149,10 @@ export const CopiesLive = Layer.effectDiscard(
         home, joined: joined(), now: hub.now(),
         wrote: (t) => cloudPinnedWs(store.db, deleteTargetScope(t)),
         holds: (ws) => cloudHasOf(store.db, ws, ws === home),
-        others: (id) => cloudArchive.othersHeld(id),
+        owed: (t) => {
+          const scope = deleteTargetScope(t);
+          return cloudLeftThere(store.db, t.id, scope, t.ws ?? "", takersAt(backup().s3, scope));
+        },
       });
     };
     const settle = () => {
@@ -156,11 +162,13 @@ export const CopiesLive = Layer.effectDiscard(
       void agents.config.updateSoon((raw) => void settleIn(raw)).then(() => copies.configChanged(),
         (e) => log.warn("copies", "whose the backup targets are was not written down", { error: (e as Error).message }));
     };
-    // (once nothing is left here of a workspace this station left, its targets go: as its last chat does, or the last
-    // deletion owed to them is done)
-    const settleLeft = () => {
+    // (once nothing is left here of a workspace this station left, its targets go: as its last chat does, the last
+    // deletion owed to them is done, or the last Live copy others left there is gone, asked for here)
+    settleLeft = () => {
       const here = new Set(joined());
-      if (backup().s3.some((t) => t.ws !== null && !here.has(t.ws))) settle();
+      if (!backup().s3.some((t) => t.ws !== null && !here.has(t.ws))) return;
+      settle();
+      copies.clearLeft();
     };
     hub.cloudArchive = cloudArchive;
     store.cloudDeleteRoutes = () => deleteRoutes(backup(), key.id, copies.formerly(), cloud.home());
@@ -331,12 +339,14 @@ export const CopiesLive = Layer.effectDiscard(
         if (now === roster) return;
         roster = now;
         settle();
+        settleLeft();
         void copies.placesChanged().catch((e) => log.warn("copies", "the workspaces' copies not worked out again", { error: (e as Error).message }));
       })),
       (off) => Effect.sync(off),
     );
     bus.whenAttached(() => {
       roster = rosterNow();
+      settleLeft();
       void copies.start().catch((e) => log.warn("copies", "the copies did not start", { error: (e as Error).message }));
       void retire.start().catch((e) => log.warn("retire", "the retirement did not go on", { error: (e as Error).message }));
     });

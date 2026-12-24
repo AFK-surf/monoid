@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { routes } from "../src/api/routes/copies.ts";
 import { applyBackupUpdate, buildBackupView, readBackupConfig, settleBackups, stoppedAt } from "../src/replica/backup-config.ts";
-import { deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
+import { deleteRoutes, deleteTargetScope, takersAt } from "../src/replica/catalog-access.ts";
 import { CloudArchive, DAY_MS, HOME_AGAIN_MS } from "../src/replica/cloud-archive.ts";
-import { cloudAway, cloudHasOf, cloudPinnedWs } from "../src/store/cloud-archive.ts";
+import { retireStaleLive } from "../src/replica/live-retire-former.ts";
+import { cloudAway, cloudHasOf, cloudLeftThere, cloudPinnedWs } from "../src/store/cloud-archive.ts";
 import { Store } from "../src/store/store.ts";
 import { Bucket, ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
 
@@ -20,7 +21,7 @@ const own = (id: string, bucket: string) => ({ ...OLD, id, bucket });
 type Raw = Record<string, any>;
 
 const standing = (o: Partial<Parameters<typeof settleBackups>[1]> = {}) =>
-  ({ home: "home", joined: ["home", "other"], now: 100, wrote: () => [], holds: () => false, others: () => 0, ...o });
+  ({ home: "home", joined: ["home", "other"], now: 100, wrote: () => [], holds: () => false, owed: () => false, ...o });
 const ids = (raw: Raw, home = "home") => readBackupConfig(raw, home).s3.map((t) => [t.id, t.ws, t.legacy]);
 
 test("a target from before is the home workspace's, and stays its when another becomes the home one", () => {
@@ -71,7 +72,7 @@ test("when a workspace's chats stopped going to another's target is written once
   assert.equal(stoppedAt(fresh, "other"), null);
 });
 
-test("the targets of a workspace this station left stay while its chats are here or others are read from them, then go with their keys", () => {
+test("the targets of a workspace this station left stay while its chats are here or something of others is in them, then go with their keys", () => {
   const raw: Raw = { backup: { s3: [OLD, { id: "brk", kind: "broker" }] }, workspaceBackups: { s3: { left: [own("theirs", "second")] } } };
   settleBackups(raw, standing({ home: "left", joined: ["left", "other"] }));
   const away = { home: "other", joined: ["other"] };
@@ -79,8 +80,8 @@ test("the targets of a workspace this station left stay while its chats are here
     settleBackups(raw, standing({ ...away, ...kept }));
     assert.deepEqual(ids(raw, "other").map(([id]) => id), ["r2", "theirs"]);
   }
-  settleBackups(raw, standing({ ...away, others: () => 1 }));
-  assert.deepEqual(ids(raw, "other").map(([id]) => id), ["r2"], "read by another workspace yet");
+  settleBackups(raw, standing({ ...away, owed: () => true }));
+  assert.deepEqual(ids(raw, "other").map(([id]) => id), ["r2"], "something of another workspace is there yet");
   settleBackups(raw, standing(away));
   assert.deepEqual(raw.backup.s3, [{ id: "brk", kind: "broker" }], "one this build does not read is left alone");
   assert.ok(!JSON.stringify(raw).includes(OLD.encryptionKey));
@@ -97,17 +98,18 @@ function station(t: TestContext) {
   /// Whose the target is taken for: any workspace's, as a station from before took it, or (null) as it is written.
   let as: string | null = null;
   let joined = ["ws", "other"];
+  const home = () => joined[0]!;
   let disk = { free: 1e12, total: 2e12 };
   let changes = 0;
   const copies = (key: string) => join(dataDir, `${key}.jsonl`);
   const backup = () => {
-    const cfg = readBackupConfig(raw, "ws");
+    const cfg = readBackupConfig(raw, home());
     return as === null ? cfg : { ...cfg, s3: cfg.s3.map((x) => ({ ...x, ws: as })) };
   };
   const start = () => {
-    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(raw, "ws"), ORIGIN, [], "ws");
+    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(raw, home()), ORIGIN, [], home());
     return new CloudArchive({
-      store, config: () => ({ dataDir, profiles: [] }), backup, home: () => "ws", joined: () => joined, now: () => now,
+      store, config: () => ({ dataDir, profiles: [] }), backup, home, joined: () => joined, now: () => now,
       origin: () => ORIGIN, transcriptCopy: copies, client: (x) => bucket.client(x), disk: async () => disk, changed: () => { changes++; },
     });
   };
@@ -134,6 +136,11 @@ function station(t: TestContext) {
     get store() { return store; }, get cloud() { return cloud; }, get changes() { return changes; },
     now: () => now, advance: (ms: number) => { now += ms; },
     disk: (free: number) => { disk = { free, total: 1e9 }; }, leave: (ws: string) => { joined = joined.filter((x) => x !== ws); },
+    /// What module.ts `settle` does.
+    settle: () => settleBackups(raw, {
+      home: home(), joined, now, wrote: (x) => cloudPinnedWs(store.db, deleteTargetScope(x)), holds: (ws) => cloudHasOf(store.db, ws, ws === home()),
+      owed: (x) => cloudLeftThere(store.db, x.id, deleteTargetScope(x), x.ws!, takersAt(backup().s3, deleteTargetScope(x))),
+    }),
     takenFor: (ws: string | null) => { as = ws; },
     reopen: () => { store.close(); store = Store.open(join(dataDir, "stillfail.db")); cloud = start(); },
   };
@@ -286,4 +293,84 @@ test("those that lie in another workspace's target are read by the evicted recei
   assert.equal(cloudAway(s.store.db, targets, [], 2).length, 2);
   assert.equal(cloudAway(s.store.db, targets, s.theirs.slice(1).map((c) => c.key), 10).length, 1);
   assert.deepEqual(cloudAway(s.store.db, [], [], 10), []);
+});
+
+/// The owner's own chat deleted, then the owner's workspace left; what is in its target of `other` lets go of its Live copy.
+async function ownerLeaves(s: Awaited<ReturnType<typeof shared>>) {
+  s.settle();
+  s.store.deleteSession(s.mine.key);
+  assert.equal(await s.cloud.drainDeleteQueue(), 1);
+  s.leave("ws");
+  s.settle();
+}
+async function cleared(s: Awaited<ReturnType<typeof shared>>) {
+  const target = s.backup().s3.find((x) => x.id === "r2")!;
+  const scope = deleteTargetScope(target);
+  s.settle();
+  assert.equal(s.backup().s3.find((x) => x.id === "r2")?.ws, "ws", "a Live copy of another's may be there yet");
+  await retireStaleLive(s.bucket.s3Client(target, s.now), s.store, "other", ORIGIN, [], s.backup);
+  assert.ok(s.store.cloudForget("r2", scope, "other"));
+  s.settle();
+  assert.ok(!s.backup().s3.some((x) => x.id === "r2"));
+  assert.ok(!JSON.stringify(s.raw).includes(OLD.bucket), "its keys and place went too");
+}
+
+test("a target whose workspace left keeps a chat that is back here deletable there, then goes", async (t) => {
+  const s = await shared(t, 1);
+  const c = s.theirs[0]!;
+  await s.cloud.bringBack(c.key);
+  assert.equal(s.cloud.othersHeld("r2"), 0);
+  await ownerLeaves(s);
+  assert.deepEqual(s.backup().s3.map((x) => [x.id, x.ws]), [["r2", "ws"]], "its archive there can be deleted by nothing else");
+  assert.ok(!s.store.cloudForget("r2", deleteTargetScope(s.backup().s3[0]!), "other"), "not forgotten with an archive there");
+  s.store.deleteSession(c.key);
+  s.settle();
+  assert.deepEqual(s.backup().s3.map((x) => x.id), ["r2"]);
+  assert.equal(await s.cloud.drainDeleteQueue(), 1);
+  assert.deepEqual(s.store.cloudDeleteQueueList(), []);
+  await cleared(s);
+});
+
+test("a deletion waiting as the target's workspace leaves goes through there, then the target goes", async (t) => {
+  const s = await shared(t, 1);
+  const c = s.theirs[0]!;
+  await s.cloud.bringBack(c.key);
+  s.settle();
+  s.store.deleteSession(s.mine.key);
+  assert.equal(await s.cloud.drainDeleteQueue(), 1);
+  s.store.deleteSession(c.key);
+  s.leave("ws");
+  s.settle();
+  assert.deepEqual(s.backup().s3.map((x) => x.id), ["r2"]);
+  assert.equal(await s.cloud.drainDeleteQueue(), 1);
+  assert.deepEqual(s.store.cloudDeleteQueueList(), []);
+  await cleared(s);
+});
+
+test("a chat let go to its workspace's own target too is not held by the other's, which stays until its copy there is deleted", async (t) => {
+  const s = await shared(t, 1);
+  const c = s.theirs[0]!;
+  await s.cloud.bringBack(c.key);
+  s.raw.workspaceBackups = { ...s.raw.workspaceBackups, s3: { other: [own("theirs", "second")] } };
+  await s.cloud.seal(c.key, "theirs");
+  assert.ok(await s.cloud.evictNow(c.key));
+  assert.deepEqual(s.store.cloudReceipts(c.key).map((r) => r.targetId).sort(), ["r2", "theirs"]);
+  s.cloud.recountAway();
+  assert.equal(s.cloud.othersHeld("r2"), 0);
+  await ownerLeaves(s);
+  assert.deepEqual(s.backup().s3.map((x) => x.id).sort(), ["r2", "theirs"]);
+  s.store.deleteSession(c.key);
+  while (await s.cloud.drainDeleteQueue() > 0);
+  assert.deepEqual(s.store.cloudDeleteQueueList(), []);
+  await cleared(s);
+  assert.deepEqual(s.backup().s3.map((x) => x.id), ["theirs"]);
+});
+
+test("a workspace with its own target in the same place keeps none of the one that left", async (t) => {
+  const s = await shared(t, 0);
+  s.raw.workspaceBackups = { s3: { other: [{ ...OLD, id: "theirs" }] } };
+  const c = s.add("other");
+  await s.cloud.seal(c.key, "theirs");
+  await ownerLeaves(s);
+  assert.deepEqual(s.backup().s3.map((x) => x.id), ["theirs"]);
 });

@@ -360,13 +360,14 @@ export type BackupStanding = {
   wrote: (t: NormalizedS3Target) => readonly string[];
   /// Whether anything of a workspace it is not in is still here (store `cloudHasOf`).
   holds: (ws: string) => boolean;
-  /// How many conversations of other workspaces are still only in a target (cloud-archive.ts `othersHeld`).
-  others: (id: string) => number;
+  /// Whether something of another workspace is still in a target, here whole or not: until its deletion went through
+  /// there, nothing else can read or delete it (store `cloudLeftThere`; `othersHeld` counts only what is nowhere else).
+  owed: (t: NormalizedS3Target) => boolean;
 };
 
 /// Writes down whose each target of `backup.s3` is, since when a workspace's chats stopped going to one that is not
 /// its own, and lets go of the targets, their keys with them, of a workspace this station left once nothing of it is
-/// here any more nor read from them. Whether anything changed.
+/// here any more and nothing of others is left in them. Whether anything changed.
 export function settleBackups(raw: Record<string, unknown>, s: BackupStanding): boolean {
   const before = JSON.stringify([raw.backup, raw.workspaceBackups]);
   ownTargets(raw, s.home);
@@ -385,7 +386,7 @@ export function settleBackups(raw: Record<string, unknown>, s: BackupStanding): 
     if (s.holds(ws)) continue;
     delete theirs[ws];
     delete stopped[ws];
-    const gone = new Set(s3.filter((t) => t.legacy && t.ws === ws && s.others(t.id) === 0).map((t) => t.id));
+    const gone = new Set(s3.filter((t) => t.legacy && t.ws === ws && !s.owed(t)).map((t) => t.id));
     if (gone.size === 0) continue;
     for (const id of gone) delete owners[id];
     const b = raw.backup as Record<string, unknown>;
