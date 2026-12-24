@@ -394,7 +394,7 @@ test "parity(replica-path-escape-security): unplace_carried blocks on corrupt ma
 
   // Place carried files via builders_replica::carry_place using authorized_transcripts (excluding ownedsid owned by victim).
   let placed_ok = with_files(data, fn(files : builders_replica::Files) -> Result[Unit, String] {
-    let (rooms, workspaces) = carry_rooms(files, data, [key])
+    let (rooms, workspaces) = carry_rooms(files, data, [key], base_codec::json_null())
     let allowed = authorized_transcripts(files, data, [key], rt_sessions, workspaces)?
     let mut has_owned = false
     let mut has_ok = false

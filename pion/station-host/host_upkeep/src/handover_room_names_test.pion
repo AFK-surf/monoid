@@ -1,0 +1,75 @@
+import "base_codec"
+import "builders_replica"
+import "crypto"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A full move of a chat whose room is named by its whole key (one a hand-off opened, a connect's): its files are placed
+// where its rows point, and no copy names a room of another chat.
+
+fn hrn_must(ok : Bool, said : String) -> Unit { if !ok { panic(said) } }
+
+// Stages a copy of chat `key` with one file in `room` (under /old/data/sessions), and places it.
+fn hrn_place(w : World, data : String, id : String, key : String, room : String) -> Result[base_codec::Json, String] {
+  let old = "/old/data"
+  let files_dir = in_files(data, id)
+  hrn_must(station_sys::mkdir_p(files_dir), "mkdir in files")
+  let put = fn(text : String) -> String {
+    let h = crypto::sha256_hex(text.to_bytes())
+    hrn_must(station_sys::write_file_atomic(files_dir + "/" + h, text.to_bytes()), "write blob")
+    h
+  }
+  let at = old + "/sessions/" + room
+  let list = put(base_codec::json_stringify(base_codec::json_obj([
+    ("path", base_codec::json_str(at + "/workspace/notes.txt")),
+    ("hash", base_codec::json_str(put("kept"))),
+    ("size", base_codec::json_int(4)),
+    ("mode", base_codec::json_int(420)),
+    ("mtimeMs", sql_db::int64_to_json(1700000000000L)),
+  ])) + "\n")
+  let carry = put(base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(2)),
+    ("dataDir", base_codec::json_str(old)),
+    ("sessions", base_codec::json_arr([base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("workspace", base_codec::json_str(at + "/workspace")),
+      ("room", base_codec::json_str(at)),
+      ("list", base_codec::json_str(list)),
+      ("files", base_codec::json_int(1)),
+      ("bytes", base_codec::json_int(4)),
+    ])])),
+    ("gits", base_codec::json_arr([])),
+  ])))
+  place_carried(w, data, id, carry, [key], base_codec::json_arr([]), old, flushing=Some(fn(_d : String) -> Result[Unit, String] { Ok(()) }))
+}
+
+test "a chat moves with its files whatever name a station gave its room, and never into another chat's" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-hrn-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let data = base + "/data"
+  hrn_must(station_sys::mkdir_p(data), "mkdir data")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hrn_must(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  db.close()
+  let cue = "channel:c:cm:t-1"
+  let rooms = [
+    ("chat:c-1", "chat/c-1"),
+    ("chat:c-2", "chat/chat_c-2"),
+    ("bot@hub.W:C1:17.25", "bot@hub.W/C1-17-25"),
+    ("bot@hub.W:C1:18.25", "bot_hub.W/bot_hub.W_C1_18.25"),
+    (cue, "channel/c-" + crypto::sha256_hex(cue.to_bytes()).slice(0, 24)),
+  ]
+  for i in 0..<rooms.length() {
+    let (key, room) = rooms[i]
+    match hrn_place(w, data, "ho-" + i.to_string(), key, room) { Ok(_) => (); Err(e) => panic(key + ": " + e) }
+    match station_sys::read_file_strict(data + "/sessions/" + room + "/workspace/notes.txt") {
+      Ok(b) => hrn_must(b.to_string() == "kept", key + ": placed")
+      Err(_) => panic(key + ": not where its rows point: " + room)
+    }
+  }
+  let other = hrn_place(w, data, "ho-other", "chat:c-3", "chat/c-1")
+  hrn_must(match other { Err(e) => e.contains("outside session room"); Ok(_) => false }, "another chat's room is refused")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
+}

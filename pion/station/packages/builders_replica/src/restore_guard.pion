@@ -102,11 +102,9 @@ fn restore_filter_imported_data(
       }
       if workspace != "" {
         match files.session_room_of_path(data_dir, workspace) {
-          Some(room) => {
-            // Legacy workspaces used the whole session key as the directory name.
-            if files.base_of(room) == key {
-              allowed_rooms.push(files.key(room))
-            }
+          Some(_) => match files.own_session_room(data_dir, key, workspace) {
+            Some(room) => allowed_rooms.push(files.key(room))
+            None => ()
           }
           None => has_external_ws = true
         }
@@ -246,7 +244,7 @@ fn add_restore_tr_entry(
     }
     if sws != "" {
       match files.session_room_of_path(data_dir, sws) {
-        Some(ws_room) => if files.base_of(ws_room) == skey { ws_cands.push(sws) }
+        Some(_) => if files.own_session_room(data_dir, skey, sws) is Some(_) { ws_cands.push(sws) }
         None => ws_cands.push(sws)
       }
     }
@@ -335,9 +333,9 @@ fn collect_restore_tr_allowlist(
       Some(ar) => {
         match files.session_room_dir_of(data_dir, skey) { Some(r) => ar.set(files.key(r), true); None => () }
         if sws != "" {
-          match files.session_room_of_path(data_dir, sws) {
-            Some(wr) if files.base_of(wr) == skey => ar.set(files.key(wr), true)
-            _ => ()
+          match files.own_session_room(data_dir, skey, sws) {
+            Some(wr) => ar.set(files.key(wr), true)
+            None => ()
           }
         }
       }

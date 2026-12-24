@@ -173,12 +173,22 @@ pub fn drop_scratch(data : String, id : String) -> Unit {
 
 // Where each runtime session's transcripts may be placed here (carry.ts `deriveAllowedTranscripts`): by the runtime
 // sessions the sender named for these keys and the rooms they have here, never a path the copy names alone.
-// The rooms of a hand-over's chats here and their workspaces, as this station derives them from their keys, never as
-// a copy names them: what its placing and its pruning go by alike.
-fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> (Map[String,String],Map[String,String]) {
+// The rooms of a hand-over's chats here and their workspaces: where the chat's rows and paths are mapped to, the copy's
+// own room under this data directory, taken only where it is one a station makes for that key
+// (`Files::own_session_room`), else the one this station derives from the key. What placing and pruning go by alike.
+fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String], index : base_codec::Json) -> (Map[String,String],Map[String,String]) {
   let rooms : Map[String,String] = Map::new()
   let workspaces : Map[String,String] = Map::new()
-  for k in keys { match files.session_room_dir_of(data,k) { Some(r) => { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }; None => () } }
+  let put = fn(k : String, r : String) -> Unit { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }
+  for k in keys { match files.session_room_dir_of(data,k) { Some(r) => put(k,r); None => () } }
+  match jget(index,"sessions") {
+    Arr(xs) => { for s in xs {
+      let k = jstr(s,"key")
+      if !keys.contains(k) { continue }
+      match files.own_session_room(data,k,builders_replica::moved(files,jstr(s,"room"),jstr(index,"dataDir"),data)) { Some(r) => put(k,r); None => () }
+    } }
+    _ => ()
+  }
   (rooms,workspaces)
 }
 
@@ -249,7 +259,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
-    let (rooms,workspaces) = carry_rooms(files,data,keys)
+    let (rooms,workspaces) = carry_rooms(files,data,keys,index)
     match jget(index,"sessions") {
       Arr(xs) => { for s in xs {
         if !keys.contains(jstr(s,"key")) { return Err("session key not authorized for this handover") }
@@ -418,7 +428,7 @@ fn prune_carried_with_gather(
   let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
   let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
   let from = jstr(index,"dataDir")
-  let (rooms,workspaces) = carry_rooms(files,data,keys)
+  let (rooms,workspaces) = carry_rooms(files,data,keys,index)
   let room_list : Array[String] = []
   for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
   let named : Map[String,Bool] = Map::new()

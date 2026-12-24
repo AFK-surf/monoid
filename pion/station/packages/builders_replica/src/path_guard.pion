@@ -339,6 +339,39 @@ pub fn Files::session_room_dir_of(self : Files, data_dir : String, key : String)
   Some(self.join([self.resolve(data_dir), "sessions", connect, dir_name]))
 }
 
+/// A key or a connect's id as one directory's name: every byte but `[A-Za-z0-9._-]` is `_`.
+pub fn room_segment(s : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  let out = sb.to_string()
+  if out == "" || out == "." || out == ".." { "s" } else { out }
+}
+
+/// Room of a Cue dispatch's session, by a digest of its key.
+pub fn cmft_room_dir(data_dir : String, key : String) -> String {
+  data_dir + "/sessions/channel/c-" + str_slice(host_shim::sha256_hex(key.to_bytes()), 0, 24)
+}
+
+/// The room `path` is in, where it is one a station makes for session `key`: `session_room_dir_of`'s, or one named by
+/// the whole key (a chat a hand-off opened, a connect's), as it is or as `room_segment` writes it, or a Cue dispatch's.
+/// None for any other session's. Every check of whose a room is asks this: a room judged by one of its names alone
+/// refuses a chat its own files.
+pub fn Files::own_session_room(self : Files, data_dir : String, key : String, path : String) -> Option[String] {
+  if key == "" || path == "" || has_nul(key) || has_nul(path) { return None }
+  let room = match self.session_room_of_path(data_dir, path) { Some(r) => r; None => return None }
+  let name = self.base_of(room)
+  if name == key || name == room_segment(key) || self.session_room_dir_of(data_dir, key) == Some(room) ||
+  room == self.resolve(cmft_room_dir(data_dir, key)) {
+    Some(room)
+  } else {
+    None
+  }
+}
+
 fn bytes_match_pattern(rb : Bytes, pat : String) -> Bool {
   let pb = pat.to_bytes()
   if rb.length() <= pb.length() {
@@ -855,7 +888,7 @@ fn export_thread_roots(
           }
         } else if check_foreign && skey != "" && sws != "" && sws_scope.is_some() && files.absolute(sws) && !has_nul(sws) {
           match files.session_room_of_path(data_dir, sws) {
-            Some(room) if files.base_of(room) == skey || files.session_room_dir_of(data_dir, skey) == Some(room) =>
+            Some(room) if files.own_session_room(data_dir, skey, sws) is Some(_) =>
             arr_push_unique_str(foreign, room)
             Some(_) => ()
             None => if let Some(tag) = external_session_upload_tag(files, data_dir, skey, sws) {
