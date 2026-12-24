@@ -110,6 +110,8 @@ LONGER = {
     ("monoid-station-image.yml", "image"): 20,
     # Manual workflow_dispatch building org WASM once and deploying api/admin/org serially across up to two clouds.
     ("deploy-enterprise.yml", "deploy"): 20,
+    # Manual workflow_dispatch deploy waits up to ~5m for link.monoid.build Custom Domain DNS/SSL readiness after deploy.
+    ("deploy-link.yml", "deploy"): 10,
     # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
     # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
     ("pion-ui.yml", "pion-ui-check"): 5,
