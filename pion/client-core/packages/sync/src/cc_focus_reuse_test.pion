@@ -120,7 +120,8 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
   for mode in ["unread", "first", "mine"] {
     let core = focus_visit_test_core()
     let read = if mode == "unread" { 1 } else { 0 }
-    let expected = if mode == "mine" { None } else { Some(read + 1) }
+    // FB-258: chats never read in still.fail (`read <= 0`) do not show an unread divider at message 1.
+    let expected = if mode == "unread" { Some(read + 1) } else { None }
     let msgs = if mode == "mine" { [(1, 1L, true)] } else { b6e1a_att_msgs_n(3, created=1L) }
     let raw = b6e1a_att_chat(read, false, msgs)
     let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=read, now_ms=100L)

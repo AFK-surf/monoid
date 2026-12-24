@@ -1,0 +1,64 @@
+// Regression tests for FB-258 in `views::project_chat`:
+// `read = None` and `read = Some(0)` must omit `unreadLine` (while keeping `at` anchors),
+// whereas `read = Some(n)` with `n > 0` continues to place `unreadLine` on the first unread non-mine message.
+
+import "base_codec"
+import "sql"
+import "store"
+
+test "fb258 project_chat: read None and Some(0) omit unreadLine while preserving at anchor; read Some(2) emits unreadLine" {
+  let now = 1700000000000L
+  let ents : Array[(Int, String)] = [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"bob@example.com\",\"text\":\"One\",\"at\":1000}"),
+    (2, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"bob@example.com\",\"text\":\"Two\",\"at\":2000}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"bob@example.com\",\"text\":\"Three\",\"at\":3000}"),
+    (4, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"bob@example.com\",\"text\":\"Four\",\"at\":4000}"),
+  ]
+  let reads : Array[Option[Int]] = [None, Some(0), Some(2)]
+  for i in 0..<reads.length() {
+    let fake = ViewsFakeDb::new()
+    let db = match sql::Sql::open(fake.shell, "acct-fb258") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let station = "ws/st-1"
+    fake.threads.set(station + ":9", FakeThreadRow::{
+      id: 9,
+      last: Some(4),
+      read: reads[i],
+      unread: Some(if i == 2 { 2 } else { 4 }),
+      sort_at: now,
+      created_at: now - 10000L,
+      surface: Some("feishu"),
+      first_member: Some("bob@example.com"),
+      json: "{\"title\":\"Feishu\"}",
+    })
+    fake.entries.set(station + ":9", ents)
+    let md_store = store::MdStore::new(db, station)
+    let anchor : Option[Int] = if i == 1 { Some(2) } else { None }
+    let page_entries : Option[Array[(Int, base_codec::Json)]] = if i == 1 {
+      let parsed : Array[(Int, base_codec::Json)] = []
+      for pair in ents {
+        match base_codec::json_parse(pair.1) {
+          base_codec::JsonParseResult::Ok(j) => parsed.push((pair.0, j))
+          base_codec::JsonParseResult::Err(e) => panic(e)
+        }
+      }
+      Some(parsed)
+    } else {
+      None
+    }
+    let view = match project_chat(db, md_store, station, 9, "alice@example.com", now, rows=30, page_entries=page_entries, at=anchor) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if i == 2 {
+      assert_opt_eq(j_opt_int(view, "unreadLine"), Some(3))
+    } else {
+      assert_opt_eq(j_opt_int(view, "unreadLine"), None)
+    }
+    if i == 1 {
+      assert_opt_eq(j_opt_int(view, "at"), Some(2))
+    }
+  }
+}

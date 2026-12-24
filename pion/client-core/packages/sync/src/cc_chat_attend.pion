@@ -685,7 +685,8 @@ fn ClientCore::apply_slot_agent_started(
 }
 
 /// Compute `unreadLine` strictly from a snapshotted `(read_cursor, opened_at)` pair (1:1 with `attend.ts:365-369`),
-/// additionally excluding messages known to have arrived live during the current visible visit (`said_seqs`) so
+/// omitting the divider when `read_cursor <= 0` (never read in still.fail, so first open lands at the latest message),
+/// and additionally excluding messages known to have arrived live during the current visible visit (`said_seqs`) so
 /// phone-vs-station clock skew cannot flash a spurious unread divider on incoming live messages.
 fn compute_chat_unread_line(
   slot : ChatOpenSlot,
@@ -695,6 +696,9 @@ fn compute_chat_unread_line(
   opened_at : Int64,
   live_ranges : Option[Array[(Int, Int)]] = None,
 ) -> Option[Int] {
+  if read_cursor <= 0 {
+    return None
+  }
   let first_seq = if msgs.length() > 0 {
     match base_codec::json_get(msgs[0], "seq") {
       Some(base_codec::Json::Num(n, _)) => n.to_int()

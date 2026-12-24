@@ -90,9 +90,13 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
     sql::SqlResult::Ok(t) => t.rec
     _ => None
   }
-  let (at, at_offset) = match summary {
-    Some(t) if t.unread.unwrap_or(0) > 0 && t.read.is_some() => (Some(t.read.unwrap_or(0) + 1), None)
-    _ => self.chat_place_for(station, Some(thread))
+  let unread_at = match summary {
+    Some(t) => unread_open_at(t.unread.unwrap_or(0), t.read)
+    None => None
+  }
+  let (at, at_offset) = match unread_at {
+    Some(_) => (unread_at, None)
+    None => self.chat_place_for(station, Some(thread))
   }
   let mut page = ChatPage::new(weighted)
   match at {

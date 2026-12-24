@@ -708,6 +708,9 @@ pub fn AttendState::chat(
   }
   let more = cl_is_true(value, "more")
   let calc_unread_line = fn(read : Int, opened : Int64) -> Option[Int] {
+    if read <= 0 {
+      return None
+    }
     if more && (messages.length() == 0 || first_seq > read + 1) {
       return None
     }

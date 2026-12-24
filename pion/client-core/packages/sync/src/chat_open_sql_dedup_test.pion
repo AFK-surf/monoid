@@ -90,7 +90,7 @@ fn physical_eq_read(a : store::ThreadRead, b : store::ThreadRead) -> Bool {
 
 /// Thread 40 of `last` entries, `held` of them kept, read to `read`; opened with its station's stream up. Its page's
 /// first entry and place, or `None` where the opening at its unread place did not open it there.
-fn cd_unread_open(name : String, last : Int, read : Int, held : Array[Int]) -> (Option[Int], Option[Int], Option[Int]) {
+fn cd_unread_open(name : String, last : Int, read : Int, held : Array[Int], place : Option[Int] = None) -> (Option[Int], Option[Int], Option[Int]) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, name, 0)
@@ -107,7 +107,13 @@ fn cd_unread_open(name : String, last : Int, read : Int, held : Array[Int]) -> (
   let _ = core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(last)), ("entries", base_codec::json_arr(entries))]))
   let _ = core.db.flush_soon()
   // (what the opening's second read of `[from..n]` answered, as it read it)
-  let n = read + 1
+  match place {
+    Some(p) => {
+      let _ = cw_now(core, 9, "chat.place", "{\"station\":\"" + CO_ST + "\",\"thread\":40,\"seq\":" + p.to_string() + "}")
+    }
+    None => ()
+  }
+  let n = match place { Some(p) => p; None => read + 1 }
   let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
   let up_to_n = core.entry_window_numbers(CO_ST, 40, from, n, false)
   core.live = true
@@ -133,9 +139,12 @@ test "an unread opening takes what it holds up to its place of its window's read
   // holes below and above its place: the run it is in
   let holes = cd_unread_open("acct-dedup-holes", 30, 20, join([range(1, 5), range(8, 15), range(18, 21), range(25, 30)]))
   cd_must(holes.0 == holes.2 && holes.0 == Some(18) && holes.1 == Some(21), "holes: " + holes.0.unwrap_or(-1).to_string())
-  // its place the window's first (`n == from`)
-  let at_from = cd_unread_open("acct-dedup-from", 30, 0, range(1, 30))
-  cd_must(at_from.0 == at_from.2 && (at_from.0 == Some(1) || at_from.1.is_none()), "n == from: " + at_from.0.unwrap_or(-1).to_string())
+  // never read in still.fail (`read = 0`, no saved place): opens at latest without `at` (FB-258)
+  let never_read = cd_unread_open("acct-dedup-never-read", 30, 0, range(1, 30))
+  cd_must(never_read.0.is_none() && never_read.1.is_none(), "never read: " + never_read.0.unwrap_or(-1).to_string())
+  // its place the window's first (`n == from == 1`) via saved `chat.place`
+  let at_from = cd_unread_open("acct-dedup-from", 30, 0, range(1, 30), place=Some(1))
+  cd_must(at_from.0 == at_from.2 && at_from.0 == Some(1) && at_from.1 == Some(1), "n == from: " + at_from.0.unwrap_or(-1).to_string())
   // its place the window's last (`n == to`), a hole just before it
   let at_to = cd_unread_open("acct-dedup-to", 30, 29, join([range(1, 27), range(29, 30)]))
   cd_must(at_to.0 == at_to.2 && at_to.0 == Some(29) && at_to.1 == Some(30), "n == to: " + at_to.0.unwrap_or(-1).to_string())

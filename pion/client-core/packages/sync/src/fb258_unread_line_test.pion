@@ -1,0 +1,383 @@
+// Regression tests for FB-258 (R2):
+// Chats never read in still.fail (`read <= 0` / SQL `NULL`) must omit both `at` and `unreadLine`
+// across `cc_chat_open_sync`, `cc_calls_chat_pages::open_chat_page`, `cc_md_ahead::md_ahead_opens_at`,
+// `compute_chat_unread_line`, and `views::AttendState`, opening at the latest window (or saved `chat.place`),
+// while keeping list unread state, auto-read advancement, and `read > 0` incremental unread intact.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn fb258_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fb258_unread_line_test failed: " + msg)
+  }
+}
+
+fn fb258_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in: " + s)
+  }
+}
+
+fn fb258_msg_entry(seq : Int, author_kind : String, author : String, thread : Int = 77) -> base_codec::Json {
+  let ns = seq.to_string()
+  base_codec::json_obj([
+    ("n", base_codec::json_int(seq)),
+    ("thread", base_codec::json_int(thread)),
+    ("ts", base_codec::json_str("1." + ns)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str(author_kind)),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str("m" + ns)),
+    ("at", base_codec::json_int64(1000L + seq.to_int64())),
+  ])
+}
+
+fn fb258_seed_thread(
+  core : ClientCore,
+  thread : Int,
+  last : Int,
+  read : Option[Int],
+  unread : Int,
+  surface : String = "feishu",
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int(thread)),
+    ("surface", base_codec::json_str(surface)),
+    ("title", base_codec::json_str("Feishu Long")),
+    ("createdAt", base_codec::json_int64(1000L)),
+    ("last", base_codec::json_int(last)),
+    ("unread", base_codec::json_int(unread)),
+  ]
+  match read {
+    Some(r) => fields.push(("read", base_codec::json_int(r)))
+    None => ()
+  }
+  let doc = base_codec::json_stringify(base_codec::json_obj(fields))
+  let read_sql = match read {
+    Some(r) => r.to_string()
+    None => "NULL"
+  }
+  let sql_stmt = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('" +
+  CO_ST + "', " + thread.to_string() + ", 1, " + last.to_string() + ", " + read_sql + ", " + unread.to_string() +
+  ", 5000, 1000, '" + surface + "', 'k-fs', '" + doc + "')"
+  fb258_must(core.db.exec(sql_stmt) is sql::SqlResult::Ok(_), "seed thread " + thread.to_string())
+  let _ = core.db.exec("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES ('" + CO_ST + "', 'k-fs', " + thread.to_string() + ")")
+}
+
+fn fb258_seed_entries(core : ClientCore, thread : Int, last : Int, seqs : Array[Int], author_kind : String = "person", author : String = "bob@example.com") -> Unit {
+  let entries : Array[base_codec::Json] = []
+  for n in seqs {
+    entries.push(fb258_msg_entry(n, author_kind, author, thread=thread))
+  }
+  let _ = core.events.apply_thread_entries(thread, base_codec::json_obj([
+    ("last", base_codec::json_int(last)),
+    ("entries", base_codec::json_arr(entries)),
+  ]))
+  let _ = core.db.flush_soon()
+}
+
+fn fb258_range(from : Int, to : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for n in from..<(to + 1) {
+    out.push(n)
+  }
+  out
+}
+
+fn fb258_sqlite_rig(
+  name : String,
+  last : Int,
+  read : Option[Int],
+  unread : Int,
+  held : Array[Int],
+  surface : String = "feishu",
+  online_stream : Bool = false,
+) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, ChStation) {
+  let rt = effect::Runtime::new()
+  rt.advance(20000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = ChStation::new()
+  let base_tr = st.transport()
+  let tr = if online_stream {
+    StationTransport::{
+      request_k: base_tr.request_k,
+      stream_k: fn(_p : String, _h : Array[(String, String)], on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        on_chunk(": ok\n\n".to_bytes())
+      },
+    }
+  } else {
+    base_tr
+  }
+  let core = co_open(rt, s, name, 0, transport=Some(tr))
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  core.attach_station_transport(CO_ST, tr)
+  core.note_station_link(CO_ST, ConnectionState::Connected)
+  match core.events.apply_snapshot(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("k-fs")),
+    ("session", base_codec::json_str("k-fs")),
+    ("thread", base_codec::json_int(77)),
+    ("title", base_codec::json_str("Feishu Long")),
+    ("surface", base_codec::json_str(surface)),
+    ("unread", base_codec::json_bool(unread > 0)),
+    ("last", base_codec::json_obj([
+      ("seq", base_codec::json_int(last)),
+      ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("bob@example.com")),
+      ("text", base_codec::json_str("latest")),
+      ("createdAt", base_codec::json_int64(1000L + last.to_int64())),
+    ])),
+    ("lastActiveAt", base_codec::json_int64(5000L)),
+    ("agents", base_codec::json_arr([co_agent("k-fs")])),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("snapshot: " + e.to_string())
+    _ => ()
+  }
+  fb258_seed_thread(core, 77, last, read, unread, surface=surface)
+  if held.length() > 0 {
+    fb258_seed_entries(core, 77, last, held)
+  }
+  (rt, s, core, st)
+}
+
+fn fb258_int(v : base_codec::Json, key : String) -> Option[Int] {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn fb258_has_seq(view : base_codec::Json, want : Int) -> Bool {
+  let msgs = present::cj_arr(view, "messages")
+  for m in msgs {
+    match base_codec::json_get(m, "seq") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() == want => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn fb258_view_of(wire_out : String) -> base_codec::Json {
+  match base_codec::json_get(fb258_parse(wire_out), "value") {
+    Some(v) => v
+    None => panic("expected value in wire reply: " + wire_out)
+  }
+}
+
+fn fb258_assert_no_at_or_line_at_latest(view : base_codec::Json, latest : Int, label : String) -> Unit {
+  let raw = base_codec::json_stringify(view)
+  fb258_must(base_codec::json_get(view, "at").is_none(), label + ": must omit at: " + raw)
+  fb258_must(base_codec::json_get(view, "unreadLine").is_none(), label + ": must omit unreadLine: " + raw)
+  fb258_must(present::cj_bool(view, "newer") == Some(false), label + ": newer must be false: " + raw)
+  fb258_must(fb258_has_seq(view, latest), label + ": must include latest seq " + latest.to_string() + ": " + raw)
+}
+
+test "fb258: 120-msg never-read feishu chat (weighted=false & true) opens at latest without at/unreadLine, keeps list unread, auto-reads, and reopens at 121" {
+  for weighted in [false, true] {
+    let label = if weighted { "weighted=true" } else { "weighted=false" }
+    let acct = if weighted { "acct-fb258-120-w" } else { "acct-fb258-120-p" }
+    let (rt, s, core, st) = fb258_sqlite_rig(acct, 120, Some(0), 120, fb258_range(1, 120))
+    if weighted {
+      let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + CO_ST + "\",\"thread\":77,\"rows\":30}")
+    }
+
+    // List row keeps unread=true before reading.
+    let row_before = match b6e1a_cc_chats_row(core, CO_WS, "77") {
+      Some(r) => r
+      None => panic(label + ": expected chats row for thread 77")
+    }
+    fb258_must(present::cj_bool(row_before, "unread") == Some(true), label + ": chats row must stay unread before read")
+
+    // Subscribe before focus: omits at and unreadLine, newer=false, includes seq 120.
+    let sub0 = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+    fb258_assert_no_at_or_line_at_latest(fb258_view_of(sub0), 120, label + " pre-focus")
+
+    // Focus visible + at end: still omits at and unreadLine, and attend_check_due_read sends PUT /threads/77/read { n: 120 }.
+    let _ = b6e1a_cc_wire(
+      core,
+      "{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + CO_ST + "\",\"thread\":77,\"end\":true,\"endSeq\":120,\"seen\":120}}}",
+    )
+    let sub1 = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+    fb258_assert_no_at_or_line_at_latest(fb258_view_of(sub1), 120, label + " focused")
+    rt.advance(5)
+    let _ = rt.run_ready()
+    fb258_must(st.count("PUT", "/threads/77/read") == 1, label + ": attend_check_due_read must send PUT /threads/77/read")
+    fb258_must(st.body_of("PUT", "/threads/77/read").contains("120"), label + ": PUT must advance to 120: " + st.body_of("PUT", "/threads/77/read"))
+
+    // Accept read=120, leave & unsubscribe (no manual ChatPage mutation), append seq 121, reopen -> at=121, unreadLine=121, newer=false.
+    st.answer("PUT", "/threads/77/read", 200, "{\"n\":120}")
+    let _ = rt.run_ready()
+    let _ = b6e1a_cc_wire(core, "{\"id\":4,\"call\":\"client.focus\",\"params\":{\"chat\":null}}")
+    let _ = b6e1a_cc_wire(core, "{\"id\":2,\"unsubscribe\":true}")
+    fb258_must(core.chat_pages.get(chat_page_key(CO_ST, 77)).is_none(), label + ": unsubscribe drops chat_page")
+    let _ = core.db.exec("UPDATE thread SET last = 121, unread = 1 WHERE station = '" + CO_ST + "' AND id = 77")
+    fb258_seed_entries(core, 77, 121, [121])
+    let sub2 = b6e1a_cc_wire(core, "{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+    let v2 = fb258_view_of(sub2)
+    let raw2 = base_codec::json_stringify(v2)
+    fb258_must(fb258_int(v2, "unreadLine") == Some(121), label + ": reopen must show unreadLine=121: " + raw2)
+    fb258_must(fb258_int(v2, "at") == Some(121), label + ": reopen must anchor at=121: " + raw2)
+    fb258_must(present::cj_bool(v2, "newer") == Some(false), label + ": reopen must have newer=false: " + raw2)
+    fb258_must(fb258_has_seq(v2, 121), label + ": reopen must include seq 121: " + raw2)
+    s.dispose()
+  }
+}
+
+test "fb258: thread.read NULL with marks_loaded (effective_read_position == Some(0)) omits at/unreadLine and opens at latest" {
+  let (_rt, s, core, _st) = fb258_sqlite_rig("acct-fb258-null-read", 120, None, 120, fb258_range(1, 120))
+  core.read_recovery.marks_loaded.set(CO_ST, true)
+  fb258_must(core.effective_read_position(CO_ST, 77) == Some(0), "expected effective_read_position == Some(0)")
+  let sub = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  fb258_assert_no_at_or_line_at_latest(fb258_view_of(sub), 120, "read=NULL marks_loaded")
+  s.dispose()
+}
+
+test "fb258: read=0 partial cache (tail-only offline, prefix-only online jumps to latest not 1, prefix-only offline falls back cleanly)" {
+  // Tail-only [71..120] offline
+  let (_rt1, s1, core1, _st1) = fb258_sqlite_rig("acct-fb258-part-tail", 120, Some(0), 120, fb258_range(71, 120))
+  let own1 = core1.own_topic_host()
+  let off_host1 = TopicHost::{ now_ms: own1.now_ms, utc_offset_min: own1.utc_offset_min, lang: own1.lang, viewer_email: own1.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(77))] }
+  match core1.answer_chat_topic(1L, topic, off_host1) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => fb258_assert_no_at_or_line_at_latest(v, 120, "tail-only offline")
+    _ => panic("tail-only offline expected immediate view")
+  }
+  s1.dispose()
+
+  // Prefix-only [1..50] online must fetch latest [71..120], NOT jump to at=1 / from=1
+  let (rt2, s2, core2, st2) = fb258_sqlite_rig("acct-fb258-part-pfx-on", 120, Some(0), 120, fb258_range(1, 50), online_stream=true)
+  let sub_on = b6e1a_cc_wire(core2, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  fb258_must(sub_on.contains("\"waiting\":true"), "prefix-only online waits for latest page: " + sub_on)
+  let _ = rt2.run_ready()
+  let asked_paths : Array[String] = []
+  for a in st2.asked { asked_paths.push(a.0 + " " + a.1) }
+  let asked_s = asked_paths.join(", ")
+  fb258_must(st2.count("GET", "/threads/77/entries?from=71&to=120") == 1, "must fetch latest range 71..120; asked=[" + asked_s + "]")
+  fb258_must(st2.count("GET", "/threads/77/entries?from=1&to=50") == 0, "must NOT fetch from=1..50; asked=[" + asked_s + "]")
+  let tail_entries : Array[base_codec::Json] = []
+  for n in fb258_range(71, 120) { tail_entries.push(fb258_msg_entry(n, "person", "bob@example.com")) }
+  let tail_body = base_codec::json_stringify(base_codec::json_obj([("last", base_codec::json_int(120)), ("entries", base_codec::json_arr(tail_entries))]))
+  st2.answer("GET", "/threads/77/entries?from=71&to=120", 200, tail_body)
+  let _ = rt2.run_ready()
+  let after_on = b6e1a_cc_wire(core2, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  fb258_assert_no_at_or_line_at_latest(fb258_view_of(after_on), 120, "prefix-only online after fetch")
+  core2.stop()
+  s2.dispose()
+
+  // Prefix-only [1..50] offline falls back to held entries with no at, no unreadLine, newer=true
+  let (_rt3, s3, core3, _st3) = fb258_sqlite_rig("acct-fb258-part-pfx-off", 120, Some(0), 120, fb258_range(1, 50))
+  let own3 = core3.own_topic_host()
+  let off_host3 = TopicHost::{ now_ms: own3.now_ms, utc_offset_min: own3.utc_offset_min, lang: own3.lang, viewer_email: own3.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
+  match core3.answer_chat_topic(1L, topic, off_host3) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let raw = base_codec::json_stringify(v)
+      fb258_must(base_codec::json_get(v, "at").is_none(), "prefix-only offline must omit at: " + raw)
+      fb258_must(base_codec::json_get(v, "unreadLine").is_none(), "prefix-only offline must omit unreadLine: " + raw)
+      fb258_must(present::cj_bool(v, "newer") == Some(true), "prefix-only offline must set newer=true: " + raw)
+    }
+    _ => panic("prefix-only offline expected fallback view")
+  }
+  s3.dispose()
+}
+
+test "fb258: read=0 with saved chat.place opens at saved place (60), not 1; read=40 control opens at 41 with newer=true" {
+  // read=0 with saved chat.place=60
+  let (_rt1, s1, core1, _st1) = fb258_sqlite_rig("acct-fb258-place", 120, Some(0), 120, fb258_range(1, 120))
+  let _ = cw_now(core1, 9, "chat.place", "{\"station\":\"" + CO_ST + "\",\"thread\":77,\"seq\":60}")
+  let sub1 = b6e1a_cc_wire(core1, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  let v1 = fb258_view_of(sub1)
+  let raw1 = base_codec::json_stringify(v1)
+  fb258_must(fb258_int(v1, "at") == Some(60), "saved place must stay at=60: " + raw1)
+  fb258_must(base_codec::json_get(v1, "unreadLine").is_none(), "read=0 with saved place must omit unreadLine: " + raw1)
+  s1.dispose()
+
+  // read=40, unread=80, last=120 control
+  let (_rt2, s2, core2, _st2) = fb258_sqlite_rig("acct-fb258-ctrl40", 120, Some(40), 80, fb258_range(1, 120))
+  let sub2 = b6e1a_cc_wire(core2, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  let v2 = fb258_view_of(sub2)
+  let raw2 = base_codec::json_stringify(v2)
+  fb258_must(fb258_int(v2, "at") == Some(41), "read=40 control must anchor at=41: " + raw2)
+  fb258_must(fb258_int(v2, "unreadLine") == Some(41), "read=40 control must set unreadLine=41: " + raw2)
+  fb258_must(present::cj_bool(v2, "newer") == Some(true), "read=40 control must set newer=true: " + raw2)
+  s2.dispose()
+}
+
+test "fb258: open_chat_page and md_ahead_opens_at respect unread_open_at (read<=0 -> None or saved place; read=40 -> Some(41))" {
+  let (_rt, s, core, _st) = fb258_sqlite_rig("acct-fb258-helpers", 120, Some(0), 120, fb258_range(1, 120))
+  fb258_must(core.open_chat_page(CO_ST, 77, false).at.is_none(), "open_chat_page read=0 no place -> None")
+  fb258_must(core.md_ahead_opens_at(CO_ST, 77).is_none(), "md_ahead_opens_at read=0 no place -> None")
+
+  let _ = cw_now(core, 9, "chat.place", "{\"station\":\"" + CO_ST + "\",\"thread\":77,\"seq\":60}")
+  core.chat_pages.remove(chat_page_key(CO_ST, 77))
+  fb258_must(core.open_chat_page(CO_ST, 77, false).at == Some(60), "open_chat_page read=0 saved place -> Some(60)")
+  fb258_must(core.md_ahead_opens_at(CO_ST, 77) == Some(60), "md_ahead_opens_at read=0 saved place -> Some(60)")
+
+  // SQL NULL read with no saved place -> None
+  fb258_seed_thread(core, 78, 120, None, 120)
+  fb258_must(core.open_chat_page(CO_ST, 78, false).at.is_none(), "open_chat_page read=NULL -> None")
+  fb258_must(core.md_ahead_opens_at(CO_ST, 78).is_none(), "md_ahead_opens_at read=NULL -> None")
+
+  // Previously read (read=40, unread=80) -> Some(41)
+  fb258_seed_thread(core, 79, 120, Some(40), 80)
+  fb258_seed_entries(core, 79, 120, fb258_range(1, 120))
+  fb258_must(core.open_chat_page(CO_ST, 79, false).at == Some(41), "open_chat_page read=40 -> Some(41)")
+  fb258_must(core.md_ahead_opens_at(CO_ST, 79) == Some(41), "md_ahead_opens_at read=40 -> Some(41)")
+  s.dispose()
+}
+
+test "fb258: read=0 chat whose first message is mine=true still omits at/unreadLine (unified read<=0 rule)" {
+  let (_rt, s, core, _st) = fb258_sqlite_rig("acct-fb258-mine-first", 2, Some(0), 2, [], surface="chat")
+  let _ = core.events.apply_thread_entries(77, base_codec::json_obj([
+    ("last", base_codec::json_int(2)),
+    ("entries", base_codec::json_arr([
+      fb258_msg_entry(1, "person", "alice@example.com"),
+      fb258_msg_entry(2, "agent", "k-fs"),
+    ])),
+  ]))
+  let _ = core.db.flush_soon()
+  let sub = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"thread\":77}}")
+  fb258_assert_no_at_or_line_at_latest(fb258_view_of(sub), 2, "mine-first read=0")
+  s.dispose()
+}
+
+test "fb258: compute_chat_unread_line and AttendState omit unreadLine for read_cursor<=0 even with more=true first_seq=1 and live arrivals" {
+  let core = focus_visit_test_core()
+  let raw0 = b6e1a_att_chat(0, true, b6e1a_att_msgs_n(5, created=1L))
+  let v0 = core.attend_chat_view(DL_ST, 7, None, raw0, known_read=0, now_ms=100L)
+  fb258_must(b6e1a_att_unread_line(v0).is_none(), "known_read=0 with more=true first_seq=1 must omit unreadLine")
+
+  // Unfocused visible visit stays free of unreadLine when a live message arrives while read is still 0.
+  core.history_focus(w7_parse("{\"visible\":true,\"focused\":false,\"chat\":{\"station\":\"" + DL_ST + "\",\"thread\":7}}"))
+  let _ = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, b6e1a_att_msgs_n(2, created=1L)), known_read=0, now_ms=100L)
+  core.note_live_thread_entries(DL_ST, 7, [3])
+  let v_live = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, b6e1a_att_msgs_n(3, created=50L)), known_read=0, now_ms=150L)
+  fb258_must(b6e1a_att_unread_line(v_live).is_none(), "read_cursor=0 visit must keep unreadLine absent on live arrivals")
+
+  // Previously read chat (known_read=2) skips mine=true seq 3 and pins unreadLine at 4 across read advancing to 4.
+  let raw_prev = b6e1a_att_chat(2, false, [(1, 1L, false), (2, 2L, false), (3, 3L, true), (4, 4L, false)], thread=8)
+  core.history_focus(w7_parse("{\"visible\":true,\"focused\":false,\"chat\":{\"station\":\"" + DL_ST + "\",\"thread\":8}}"))
+  let v_prev = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=2, now_ms=100L)
+  fb258_must(b6e1a_att_unread_line(v_prev) == Some(4), "known_read=2 must show unreadLine=4")
+  let v_prev_after = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=101L)
+  fb258_must(b6e1a_att_unread_line(v_prev_after) == Some(4), "visit must keep unreadLine=4 after read=4 until leave")
+  core.history_focus(w7_parse("{\"chat\":null}"))
+  let v_prev_left = core.attend_chat_view(DL_ST, 8, None, raw_prev, known_read=4, now_ms=102L)
+  fb258_must(b6e1a_att_unread_line(v_prev_left).is_none(), "leaving clears unreadLine after read=4")
+
+  // views::AttendState parity check.
+  let attend = views::AttendState::new()
+  let (_, a0) = attend.chat("ws/st", None, b6e1a_att_chat(0, false, b6e1a_att_msgs_n(4, created=1L)), 1000L)
+  fb258_must(b6e1a_att_unread_line(a0).is_none(), "AttendState with read=0 must omit unreadLine")
+  let (_, a2) = attend.chat("ws/st", None, b6e1a_att_chat(2, false, [(1, 1L, false), (2, 2L, false), (3, 3L, true), (4, 4L, false)]), 1000L)
+  fb258_must(b6e1a_att_unread_line(a2) == Some(4), "AttendState with read=2 must show unreadLine=4")
+}
