@@ -888,14 +888,25 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     const [otherEnd, againEnd, thriceEnd] = await Promise.all([sOther, again, thrice].map((st) => muting(st, true, mutedNow.id!)));
     assert.deepEqual(before(again, againEnd!).filter((e) => e.id && !ov(e)).map((e) => [e.id, e.event]), [[mutedNow.id, "muted"]]);
     assert.deepEqual(before(thrice, thriceEnd!).filter((e) => e.id && !ov(e)), []);
-    // An overview told to a stream as it comes back, and to no other, is one its device was told since where it came
-    // back from. With none told since, there is none.
-    const device = before(sOther, otherEnd!).filter(ov).map((e) => seqOf(e.id!));
+    // What a stream's opening told it is numbered past where it came back from, up to the head it names. An overview in it
+    // is one, whole, the last, after what was told again; and only where the device was told another since, or it is
+    // told to the device's other stream as well (it changed just then). Past the head, both are told the same overviews.
+    const toldOther = before(sOther, otherEnd!).filter(ov).map((e) => seqOf(e.id!));
+    const device = [...toldOther];
     for (const [st, end, since] of [[again, againEnd!, sharedId], [thrice, thriceEnd!, again.headers["stillfail-head"]!]] as const) {
-      const alone = before(st, end).filter((e) => ov(e) && !device.includes(seqOf(e.id!)));
-      for (const e of alone) assert.ok(device.some((n) => n > seqOf(since) && n < seqOf(e.id!)), `none told since ${since}, yet ${e.event} ${e.id} was told again`);
-      assert.ok(alone.length <= 1 && alone.every((e) => e.event === "overview"), JSON.stringify(alone.map((e) => [e.id, e.event])));
-      device.push(...alone.map((e) => seqOf(e.id!)));
+      const head = seqOf(st.headers["stillfail-head"]!);
+      const numbered = before(st, end).filter((e) => e.id);
+      const opening = numbered.filter((e) => seqOf(e.id!) <= head);
+      assert.ok(opening.every((e, i) => seqOf(e.id!) > (i === 0 ? seqOf(since) : seqOf(opening[i - 1]!.id!))), `numbered on from ${since}: ${JSON.stringify(opening.map((e) => [e.id, e.event]))}`);
+      const caughtUp = opening.filter(ov);
+      for (const e of caughtUp) {
+        assert.equal(e.event, "overview", "a patch is never told again");
+        assert.equal(seqOf(e.id!), head, "the last its opening says");
+        assert.ok(st.events.indexOf(e) > st.events.findIndex((x) => x.event === "replay-end"), "after what was told again");
+        assert.ok(toldOther.includes(head) || device.some((n) => n > seqOf(since) && n < head), `none told since ${since}, yet ${e.id} was told`);
+        device.push(head);
+      }
+      assert.deepEqual(numbered.filter((e) => ov(e) && seqOf(e.id!) > head).map((e) => seqOf(e.id!)), toldOther.filter((n) => n > head), "told as the device's other stream is");
     }
 
     // 6. A job's log: told as it is as the stream opens, and again as it grows; a job not there, nothing.
