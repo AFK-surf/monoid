@@ -318,6 +318,7 @@ export function generateScaleReplicaFixture(
   rootHash: string;
   leafCount: number;
   chunkCount: number;
+  chunkBytes: number;
   gen: string;
   transcripts: Array<{ path: string; chunks: string[] }>;
 } {
