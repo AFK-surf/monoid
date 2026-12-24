@@ -303,3 +303,129 @@ test "the workspace's backup page reads each station's copies once for its rows,
   if copies() != 3 || asked < 12 { panic("stations' copies read: " + copies().to_string() + ", asked for " + asked.to_string()) }
   for r in read { if r.2 != 1 { panic(r.1 + " read " + r.2.to_string() + " times: " + r.0.stringify()) } }
 }
+
+///|
+/// The station "ws1/st1" as the fixture says it, with `perms` for its permissions (none where null) and reached or not;
+/// null as a whole while `away`.
+struct GrantsSaid {
+  perms : codec::Json
+  online : Bool
+  away : Bool
+}
+
+fn grants_patched(v : codec::Json, now : GrantsSaid) -> codec::Json {
+  if now.away { return codec::Json::Null }
+  guard v is codec::Json::Object(o) else { panic("the fixture's station") }
+  let st = o.copy()
+  st.set("online", if now.online { codec::Json::True } else { codec::Json::False })
+  guard collections::ordered_map_get_mapkey(st, "overview") is Some(codec::Json::Object(was)) else { panic("the fixture's overview") }
+  let ov = was.copy()
+  if now.perms is codec::Json::Null { ov.remove("permissions") |> ignore } else { ov.set("permissions", now.perms) }
+  st.set("overview", codec::Json::Object(ov))
+  codec::Json::Object(st)
+}
+
+/// Permissions whose grants not given are `asking` or not, with a screen to open or none.
+fn grants_perms(granted~ : Bool, asking~ : Bool, screen~ : String, can~ : Bool) -> codec::Json {
+  let yes = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+  let grant = fn(id : String, name : String, given : Bool) {
+    settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("line", settings::str("What " + name + " is for")), ("granted", yes(given)), ("asking", yes(asking && !given))])
+  }
+  let kv = [
+    ("grants", codec::Json::Array([grant("screen", "Screen", true), grant("accessibility", "Control", granted), grant("documents", "Documents", granted), grant("localNetwork", "Local network", granted)])),
+    ("canRequest", yes(can)),
+  ]
+  if screen != "" { kv.push(("screen", settings::str(screen))) }
+  settings::obj(kv)
+}
+
+///|
+test "the permissions of this Mac's station, on their page and on the station's, draw a stripped station as they draw its JSON, in every state" {
+  let st = "ws1/st1"
+  let yes = fn(perms : codec::Json) { GrantsSaid::{ perms: perms, online: true, away: false } }
+  let open = grants_perms(granted=false, asking=true, screen="ws1/st1", can=true)
+  let ask = grants_perms(granted=false, asking=false, screen="ws1/st1", can=true)
+  let of = "web-pages.stations.permissions."
+  // (its name, this machine's station, what it says one after the other, the words the last must show on the two pages)
+  let states : Array[(String, String, Array[GrantsSaid], String, String)] = [
+    ("granted", "st1", [yes(grants_perms(granted=true, asking=false, screen="", can=true))], of + "granted", of + "granted"),
+    ("asking, a screen to open", "st1", [yes(open)], of + "openScreen", of + "openScreen"),
+    ("asking, no screen", "st1", [yes(grants_perms(granted=false, asking=true, screen="", can=true))], of + "waiting", of + "waiting"),
+    ("may be asked for", "st1", [yes(ask)], "web-pages.permissions.allow", of + "request"),
+    ("may not be asked for", "st1", [yes(grants_perms(granted=false, asking=false, screen="", can=false))], of + "missing", of + "missing"),
+    ("offline", "st1", [GrantsSaid::{ perms: ask, online: false, away: false }], of + "missing", of + "missing"),
+    ("no station here", "st9", [yes(ask)], "", of + "request"),
+    ("a station that says none", "st1", [yes(codec::Json::Null)], "", ""),
+    ("asked for, then given", "st1", [yes(ask), yes(open), yes(grants_perms(granted=true, asking=false, screen="", can=true))], of + "granted", of + "granted"),
+    ("gone", "st1", [yes(ask), GrantsSaid::{ perms: ask, online: true, away: true }], "", ""),
+    ("gone, then back", "st1", [yes(ask), GrantsSaid::{ perms: ask, online: true, away: true }, yes(open)], of + "openScreen", of + "openScreen"),
+  ]
+  let faults : Array[String] = []
+  for state in states {
+    let (name, local, steps, on_page, on_station) = state
+    for helper in [false, true] {
+      for page in [(settings::Route::Permissions, on_page), (settings::Route::Station(st), on_station)] {
+        let (route, must) = page
+        // (the Helper asked by the app itself is a matter of the device's own page)
+        if helper && !(route is .Permissions) { continue }
+        // (a Mac's grants are said on a Mac alone)
+        for at in [(390.0, if route is .Permissions { 0 } else { 2 }), (1280.0, 0)] {
+          let (w, platform) = at
+          let host = fn(t : ui::Tester) {
+            let own = if helper { ",\"helper\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"granted\"},{\"grant\":\"control\",\"state\":\"granted\"}]}" } else { "" }
+            t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"microphone\",\"state\":\"denied\"}]}" + own + "}")
+            settings::grants_posted()
+            t.set_app_said("local_station", "{\"data\":\"/x\",\"workspace\":{\"id\":\"ws1\",\"station\":\"" + local + "\"}}")
+          }
+          // each step's picture, and what its first button asks of the station
+          let run = fn(strip : (codec::Json) -> codec::Json) -> (Array[Array[String]], Array[String], Bool) {
+            let now = signals::signal(0)
+            let asked : Array[String] = []
+            let over_pages = fn(s : sfbase::Source) {
+              sfbase::Source::{ ..s, topic_read: fn(topic, params) {
+                let got = (s.topic_read)(topic, params)
+                if topic != "station" || settings::text(Some(codec::Json::Object(params)), "station") != st { return got }
+                let said = steps[now.get()]
+                // (each a message of its own, as the core counts them: two empty heads are equal but for that)
+                sfbase::Topic::{ ..got, version: got.version + now.get(), value: collections::opt_map(got.value, fn(v) { strip(grants_patched(v, said)) }) }
+              }, call: fn(act, params, done) {
+                if act == "permissions.request" { asked.push(params.stringify()) }
+                (s.call)(act, params, done)
+              } }
+            }
+            let t = setting_tester(route, w, platform=platform, h=3600.0, ready=fn() { settings::station_parts.put(st, "settings") }, host=host, over_pages=over_pages)
+            let pictures : Array[Array[String]] = []
+            for i in 0..<steps.length() {
+              now.set(i)
+              t.run_for(ui::move_most_ms)
+              pictures.push(stripped_drawn(t))
+            }
+            let shown = must == "" || t.find(sf::t(must)) is Some(_)
+            if must == "web-pages.permissions.allow" || must == of + "request" {
+              let buttons = t.all(.Button, label=sf::t(must))
+              if buttons.is_empty() {
+                asked.push("no button " + sf::t(must))
+              } else {
+                let (x, y, bw, bh) = buttons[0].rect
+                t.tap(x + bw / 2.0, y + bh / 2.0)
+                t.run_for(ui::move_most_ms)
+              }
+            }
+            (pictures, asked, shown)
+          }
+          let here = "\{name}, \{if route is .Permissions { "权限" } else { "station" }}\{if helper { ", the Helper's own" } else { "" }} \{w.to_int()}"
+          let json = run(fn(v) { v })
+          let said = StrippedSaid::new()
+          let typed = said.found(fn() { run(fn(v) { said.strip("station", "", v) }) })
+          if !json.2 { faults.push(here + ": its JSON does not show " + must) }
+          for i in 0..<steps.length() {
+            if json.0[i] != typed.0[i] { faults.push("\{here}, step \{i}: " + stripped_first_apart(json.0[i], typed.0[i])) }
+          }
+          if json.1 != typed.1 { faults.push(here + ": asked " + json.1.join(" ") + " / stripped " + typed.1.join(" ")) }
+          if (must == "web-pages.permissions.allow" || must == of + "request") && !(json.1.length() == 1 && json.1[0].contains(st)) { faults.push(here + ": asked " + json.1.join(" ")) }
+        }
+      }
+    }
+  }
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
