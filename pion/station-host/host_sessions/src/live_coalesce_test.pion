@@ -163,6 +163,59 @@ test "live_coalesce: distinct id, field, and unknown fields never merge and pres
   ev.db.close()
 }
 
+// A `text` delta with `text` written as it stands in the JSON, escapes and all.
+fn lc_raw_delta(text : String) -> String {
+  "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"a\",\"field\":\"text\",\"text\":\"" + text + "\"},\"key\":\"home\"}"
+}
+
+test "live_coalesce: an emoji split over two deltas goes out as both came, in order" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-half-emoji")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 250000L
+  for halves in [("\\ud83d", "\\ude00"), ("\\uD83D", "\\uDE00")] {
+    let (high, low) = halves
+    let sent = [lc_raw_delta("before"), lc_raw_delta("x" + high), lc_raw_delta(low + "y"), lc_raw_delta("after")]
+    let expected = StringBuilder::new()
+    for raw in sent {
+      ev.tell_live_at("home", raw, t0)
+      expected.write_string("event: live\ndata: " + raw + "\n\n")
+    }
+    ds_must(lc_drain_member(inbox).is_empty(), "halves wait in the window as any delta")
+    ev.flush_live_deltas("home")
+    let msgs = lc_drain_member(inbox)
+    ds_must(msgs.length() == 1, "one push")
+    ds_must(msgs[0] == expected.to_string(), "each half verbatim and in order, got " + msgs[0])
+  }
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: a whole surrogate pair and an escaped backslash before ud83d still merge" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-whole-emoji")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 260000L
+  ev.tell_live_at("home", lc_raw_delta("a"), t0)
+  ev.tell_live_at("home", lc_raw_delta("\\ud83d\\ude00"), t0 + 10L)
+  ev.tell_live_at("home", lc_raw_delta("\\uD83D\\uDE80"), t0 + 20L)
+  ev.tell_live_at("home", lc_raw_delta("\\\\ud83d"), t0 + 30L)
+  ev.tick(t0 + 200L)
+  let msgs = lc_drain_member(inbox)
+  ds_must(msgs.length() == 1, "one push")
+  let frames = lc_parse_sse_data(msgs[0])
+  ds_must(frames.length() == 1, "one merged frame, got " + frames.length().to_string())
+  ds_must(live_text(prop(frames[0], "event"), "text") == "a😀🚀\\ud83d", "merged text")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
 test "live_coalesce: non-delta barriers (end, phase, start, rate, tell_live_to_member) flush pending deltas first" (w : World) {
   station_sys::set_world(w)
   let ev = lr_events("lc-barriers")

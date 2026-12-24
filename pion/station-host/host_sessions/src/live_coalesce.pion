@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 
 // Per-session coalescing of consecutive live `step` `delta` events before broadcasting to member and local SSE
 // streams. Reduces burst rate into `PlaneInbox.input` (256 slots) and wire framing overhead while keeping `LiveNow`
@@ -48,8 +49,15 @@ fn LiveDeltaCoalescer::new() -> LiveDeltaCoalescer {
   LiveDeltaCoalescer::{ pending: Map::new(), heap: [] }
 }
 
+// Whether re-encoding `raw` would lose a lone UTF-16 surrogate escape (half an emoji), which the parser reads as
+// U+FFFD. Most deltas have no `\ud` escape at all and skip the full scan.
+fn live_delta_lossy(raw : String) -> Bool {
+  (raw.contains("\\ud") || raw.contains("\\uD")) && host_shim::has_lone_surrogate(raw)
+}
+
 // Classifies a parsed live payload as a coalescable `step` `delta`, an unmergeable `Raw` delta (unknown/extra
-// fields or non-standard shape, preserved verbatim in arrival order), or `None` for any non-delta event.
+// fields, non-standard shape or a lone surrogate, preserved verbatim in arrival order), or `None` for any non-delta
+// event.
 fn parse_live_delta(session : String, m : base_codec::Json, raw : String) -> Option[ParsedLiveDelta] {
   let top_fields = match m {
     base_codec::Json::Obj(fs) => fs
@@ -147,7 +155,7 @@ fn parse_live_delta(session : String, m : base_codec::Json, raw : String) -> Opt
     }
   }
   if !is_delta { return None }
-  if top_extra || !seen_key || !key_matches || ev_extra {
+  if top_extra || !seen_key || !key_matches || ev_extra || live_delta_lossy(raw) {
     return Some(ParsedLiveDelta::Raw(raw))
   }
   match (id_opt, field_opt, text_opt, tokens_opt) {
