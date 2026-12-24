@@ -846,3 +846,186 @@ test "search sidecar e2e: stale schema_version with unchanged sig hits and sets 
   db.close()
   sse_cleanup(dir)
 }
+
+test "search sidecar e2e: ThreadsInThread coalesces PRAGMA data_version to 1 pre-savepoint check and catches external drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("dv-p1")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "LongThread")
+  // 9 distinct sidecar blocks (at 1, 70, 135, 200, 270, 335, 400, 465, 530) -> >=3 P1 yields in ThreadsInThread.
+  for n in 1..<601 {
+    if n == 2 { continue }
+    let hit = n == 1 || n == 70 || n == 135 || n == 200 || n == 270 || n == 335 || n == 400 || n == 465 || n == 530
+    sse_add_entry(
+      db, 1L, n.to_int64(), "message", None,
+      if hit { "dvp1needle hit " + n.to_string() } else { "quiet filler " + n.to_string() },
+      "[]", n.to_int64(),
+    )
+  }
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("dvp1needle"), 50, 0,
+    sidecar_db=sc_db, expected_main_file_id=fid,
+  )
+  // First yield: reads blocks 0..3 and parks in ThreadsInThread with window_revision & sidecar_state both set.
+  debug_assert(stepper.step(db, client) is Yielded, "first P1 yield")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "sidecar hit")
+
+  let sqls : Array[String] = []
+  db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+    sqls.push(sql)
+  }))
+  // Second yield runs inside ThreadsInThread: 1 merged data_version check before step_thread_sidecar_blocks' pin_snapshot_rev.
+  debug_assert(stepper.step(db, client) is Yielded, "second P1 yield in ThreadsInThread")
+  db.set_timing_hook(None)
+  let mut dv_total = 0
+  let mut dv_before_pin = 0
+  let mut saw_pin = false
+  for s in sqls {
+    if s == "SELECT 1 FROM entries LIMIT 1" { saw_pin = true }
+    if s == "PRAGMA data_version" {
+      dv_total = dv_total + 1
+      if !saw_pin { dv_before_pin = dv_before_pin + 1 }
+    }
+  }
+  debug_assert(saw_pin, "expected savepoint pin query")
+  debug_assert(dv_before_pin == 1, "ThreadsInThread must issue 1 PRAGMA data_version before savepoint pin, got " + dv_before_pin.to_string())
+  debug_assert(dv_total == 2, "ThreadsInThread total PRAGMA data_version must be 2 (1 merged + 1 pin), got " + dv_total.to_string())
+
+  // Adversarial: external second-connection commit before next ThreadsInThread step must invalidate window_revision & sidecar.
+  sse_add_entry(ext_db, 1L, 2L, "message", None, "dvp1needle external write", "[]", 601L)
+  for _ in 0..<200 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+    }
+  }
+  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "external write in ThreadsInThread triggers drift")
+  let keys = sse_hit_keys("[" + stepper.result_raw().join(",") + "]")
+  debug_assert(keys.length() == 10, "expected 10 unique hits (9 original + 1 external), got " + keys.length().to_string())
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    debug_assert(!seen.contains(k), "duplicate key after P1 drift: " + k)
+    seen.set(k, true)
+  }
+  debug_assert(seen.contains("m:1:2"), "missing external hit m:1:2")
+
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data_version while keeping savepoint boundary check" (w : World) {
+  station_sys::set_world(w)
+  let run_quiet = fn(tag : String, n_threads : Int, bounded : Bool) -> Int {
+    let dir = sse_tmp(tag)
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    for i in 1..<(n_threads + 1) {
+      // Title matches query (so wants_chat=true) while message body misses sidecar -> st.prefetched = Some([]).
+      sse_add_thread(db, i.to_int64(), "s" + i.to_string(), "quietabsentword Quiet" + i.to_string())
+      sse_add_entry(db, i.to_int64(), 1L, "message", None, "filler words only", "[]", i.to_int64())
+    }
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = rc.acquire_sidecar(dir)
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let stepper = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message", "chat"]), asker, false, builders_search::terms("quietabsentword"), 20, 0,
+      until_ms=if bounded { Some(999999L) } else { None },
+      now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=sc_db, expected_main_file_id=fid,
+    )
+    let sqls : Array[String] = []
+    db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
+      sqls.push(sql)
+    }))
+    for _ in 0..<20 {
+      match stepper.step(db, client) {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+      }
+    }
+    db.set_timing_hook(None)
+    debug_assert(stepper.sidecar_telemetry().0 == "hit", tag + ": sidecar hit")
+    let mut dv_calls = 0
+    let mut saw_pin = false
+    let mut dv_after_pin = 0
+    for s in sqls {
+      if s == "SELECT 1 FROM entries LIMIT 1" { saw_pin = true }
+      if s == "PRAGMA data_version" {
+        dv_calls = dv_calls + 1
+        if saw_pin { dv_after_pin = dv_after_pin + 1 }
+      }
+    }
+    debug_assert(saw_pin, tag + ": saw savepoint pin")
+    // Bounded isolates Sites 2+3 (no P1 yield into ThreadsInThread): pin_snapshot_rev (1) + 1 per thread.
+    // Unbounded adds 1 merged ThreadsInThread check per thread (down from 2).
+    let want_after = 1 + (if bounded { n_threads } else { 2 * n_threads })
+    debug_assert(dv_after_pin == want_after, tag + ": dv_after_pin=" + dv_after_pin.to_string() + " want=" + want_after.to_string())
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+    dv_calls
+  }
+  // Bounded 1 quiet thread: init (1) + pin_snapshot_rev (1, reused at line 1361) + t1:965 kept for loaded==true (1) = 3 (down from 4).
+  let dv1 = run_quiet("dv-win-1", 1, true)
+  debug_assert(dv1 == 3, "bounded 1-thread quiet walk must issue 3 PRAGMA data_version (down from 4), got " + dv1.to_string())
+  // Bounded 4 quiet threads: 3 + 3 extra thread_win hits (1 each, not 2) = 6 (down from 10).
+  let dv4 = run_quiet("dv-win-4", 4, true)
+  debug_assert(dv4 == 6, "bounded 4-thread quiet walk must issue 6 PRAGMA data_version (down from 10), got " + dv4.to_string())
+  // Unbounded 4 quiet threads: adds 1 merged ThreadsInThread check per thread = 10 (down from 18).
+  let dv4_unb = run_quiet("dv-win-4-unb", 4, false)
+  debug_assert(dv4_unb == 10, "unbounded 4-thread quiet walk must issue 10 PRAGMA data_version (down from 18), got " + dv4_unb.to_string())
+}
+
+test "search sidecar e2e: external write between P2 windows triggers savepoint pin drift fallback" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("dv-p2-ext")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for i in 1..<130 {
+    sse_add_thread(db, i.to_int64(), "s" + i.to_string(), "Quiet")
+    sse_add_entry(db, i.to_int64(), 2L, "message", None, "filler", "[]", 1L)
+  }
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("extwindowneedle"), 10, 0,
+    sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
+  )
+  debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "indexed window")
+  sse_add_entry(ext_db, 129L, 1L, "message", None, "extwindowneedle", "[]", 2L)
+  for _ in 0..<50 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "P2 external write detects drift")
+  debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
