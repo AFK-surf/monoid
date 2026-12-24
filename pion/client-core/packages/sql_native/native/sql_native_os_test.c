@@ -172,16 +172,16 @@ int main(int argc, char **argv) {
 
   test_win_lock_roundtrip(db, lockf, "ascii");
 
-  // Non-ASCII (Chinese UTF-8) + URI-special `#`, `?`, `%` directory path (escaped as UTF-8 hex for ASCII source).
+  // Non-ASCII (Chinese UTF-8) + URI-special `#`, `%` directory path (`?` is illegal on NTFS; escaped as UTF-8 hex for ASCII source).
   char usub[MAX_PATH + 200];
   char udb[MAX_PATH + 240];
   char ulockf[MAX_PATH + 256];
-  snprintf(usub, sizeof usub, "%s\\\xE4\xB8\xAD\xE6\x96\x87#a?b%%2", dir);
+  snprintf(usub, sizeof usub, "%s\\\xE4\xB8\xAD\xE6\x96\x87#a%%20b%%2", dir);
   snprintf(udb, sizeof udb, "%s\\acct.db", usub);
   snprintf(ulockf, sizeof ulockf, "%s-lock", udb);
-  CHECK(sqn_mkdir_p(usub) == 0, "mkdir_p unicode+#?%% failed\n");
+  CHECK(sqn_mkdir_p(usub) == 0, "mkdir_p unicode+#%% failed\n");
   CHECK(sqn_win_is_remote_path(udb) == 0, "unicode local path must not be remote\n");
-  test_win_lock_roundtrip(udb, ulockf, "unicode+#?%");
+  test_win_lock_roundtrip(udb, ulockf, "unicode+#%");
   rm_dir_utf8(usub);
 
   RemoveDirectoryA(sub);

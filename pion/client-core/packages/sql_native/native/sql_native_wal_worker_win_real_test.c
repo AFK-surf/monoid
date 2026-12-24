@@ -313,12 +313,12 @@ int main(int argc, char **argv) {
     snprintf(dir, sizeof dir, "%s\\sqn-win-real-%lu-%llu", tmp, (unsigned long)GetCurrentProcessId(),
              (unsigned long long)GetTickCount64());
     snprintf(db_ascii, sizeof db_ascii, "%s\\acct.db", dir);
-    snprintf(dir_uni, sizeof dir_uni, "%s\\\xE4\xB8\xAD\xE6\x96\x87#a?b%%2", dir);
+    snprintf(dir_uni, sizeof dir_uni, "%s\\\xE4\xB8\xAD\xE6\x96\x87#a%%20b%%2", dir);
     snprintf(db_uni, sizeof db_uni, "%s\\acct.db", dir_uni);
 
     CHECK(sqn_mkdir_p(dir_uni) == 0, "mkdir_p failed");
     run_case(db_ascii, "ascii", 1);
-    run_case(db_uni, "unicode+#?%", 0);
+    run_case(db_uni, "unicode+#%", 0);
     sqn_wal_shutdown();
     rm_dir_utf8(dir_uni);
     rm_dir_utf8(dir);
