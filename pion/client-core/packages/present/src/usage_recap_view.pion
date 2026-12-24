@@ -127,6 +127,16 @@ fn urv_dollars(nano : Int64) -> Double {
   nano.to_double() / 1000000000.0
 }
 
+fn urv_clamp_share(v : Double) -> Double {
+  if v <= 0.0 || (v - v) != 0.0 {
+    return 0.0
+  }
+  if v >= 1.0 {
+    return 1.0
+  }
+  v
+}
+
 fn urv_round3(v : Double) -> Double {
   if v <= 0.0 || (v - v) != 0.0 {
     return 0.0
@@ -187,9 +197,9 @@ fn urv_sort_models(items : Array[RecapModelBucket]) -> Unit {
     let mut j = i - 1
     while j >= 0 {
       let prev = items[j]
-      let mut cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano)
-      if cmp == 0 { cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens) }
+      let mut cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens)
       if cmp == 0 { cmp = urv_cmp_desc_f64(cur.calls, prev.calls) }
+      if cmp == 0 { cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano) }
       if cmp == 0 { cmp = if cur.title < prev.title { -1 } else if cur.title > prev.title { 1 } else { 0 } }
       if cmp < 0 {
         items[j + 1] = prev
@@ -510,16 +520,24 @@ pub fn usage_recap_view(
     }
   }
   urv_sort_models(model_list)
+  let mut tot_model_tokens : Double = 0.0
+  let mut tot_model_calls : Double = 0.0
+  for i in 0..<model_list.length() {
+    tot_model_tokens += model_list[i].tokens
+    tot_model_calls += model_list[i].calls
+  }
+  let denom_tokens = if tot_tokens >= tot_model_tokens { tot_tokens } else { tot_model_tokens }
+  let denom_calls = if tot_calls >= tot_model_calls { tot_calls } else { tot_model_calls }
   let models_arr : Array[base_codec::Json] = []
   let m_limit = if model_list.length() < 5 { model_list.length() } else { 5 }
   for i in 0..<m_limit {
     let m = model_list[i]
-    let share = if tot_cost_nano > 0L {
-      urv_round3(m.cost_nano.to_double() / tot_cost_nano.to_double())
-    } else if tot_tokens > 0.0 {
-      urv_round3(m.tokens / tot_tokens)
-    } else if tot_calls > 0.0 {
-      urv_round3(m.calls / tot_calls)
+    let share = if denom_tokens > 0.0 {
+      urv_clamp_share(m.tokens / denom_tokens)
+    } else if denom_calls > 0.0 {
+      urv_clamp_share(m.calls / denom_calls)
+    } else if tot_cost_nano > 0L {
+      urv_clamp_share(m.cost_nano.to_double() / tot_cost_nano.to_double())
     } else {
       0.0
     }

@@ -645,8 +645,7 @@ pub fn recap_poster_canvas_node(
               .gap(.Is(if compact_v { 6.0 } else { 12.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
               |> ignore
               if show_model {
-                let pct_i = (s.top_model_pct + 0.5).floor().to_int()
-                let pct_str = if pct_i > 0 { recap_format_count(pct_i) + "%" } else { "" }
+                let pct_str = if s.top_model_pct > 0.0 { recap_format_pct(s.top_model_pct) } else { "" }
                 poster_compact_tile(
                   row2,
                   oklch_gold_bg,
@@ -784,8 +783,7 @@ pub fn recap_poster_canvas_node(
                     break
                   }
                   let ci = model_colors[idx]
-                  let pct_i = (m.1 + 0.5).floor().to_int()
-                  let pct_s = recap_format_count(pct_i) + "%"
+                  let pct_s = recap_format_pct(m.1)
                   let cost_s = m.2
                   rows.box(fn(r) {
                     r
