@@ -41,11 +41,11 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper,lang=lang) }
-      else if let Some(sim) = host_connects::simulator_screen_id(id) { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=sim,datagrams=datagrams,paths=path_stats,helper=helper,simulators=Some(connects.simulators)) }
+      else if let Some(sim) = host_connects::simulator_screen_id(id) { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=sim,datagrams=datagrams,paths=path_stats,helper=helper,simulators=Some(connects.simulators),lang=lang) }
       else if let Some(android) = host_connects::android_screen_id(id) { (move connects).serve_android_screen(w,stop,app,assets,android,reader,args,read_only,datagrams=datagrams,paths=path_stats,asked_at=open.asked_at) }
       else {
         let visible = fn(session : String) -> Bool { host_sessions::browser_screen_session_visible(data,viewer,session) }
-        host_connects::serve_browser_screen(w,stop,app,data,move connects,reader,id,args,read_only,viewer.workspace,visible,datagrams=datagrams,assets=assets,paths=path_stats)
+        host_connects::serve_browser_screen(w,stop,app,data,move connects,reader,id,args,read_only,viewer.workspace,visible,datagrams=datagrams,assets=assets,paths=path_stats,lang=lang)
       }
     })
     let _ = open.pump_socket(w,mesh,prefix_to_app=open.carry,close_on_app_eof=true)

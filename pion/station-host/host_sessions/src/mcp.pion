@@ -516,7 +516,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             _ => return Some(failure(id, -32602, "unknown tool: " + call_name))
           }
         }
-        let coerced = station_tools::typed_args(call_args, decl.input_schema)
+        let coerced = station_tools::typed_args(aliased_tool_args(call_name, call_args), decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
         let tool_span = match traces { Some(tr) => tr.start_root(); None => None }
         let done = match (tool_span, mcp_trace_done) {
@@ -710,7 +710,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
             let cloud = remoting.cloud_state()
             let home = field(cloud,"workspace")
             let ws = workspace.unwrap_or(home)
-            chat_query(db,session,call_name,coerced,caller_ws=ws,home_ws=home,own_station=field(cloud,"station"),now=clock_now_ms(w))
+            chat_query(db,session,call_name,coerced,caller_ws=ws,home_ws=home,own_station=field(cloud,"station"),now=clock_now_ms(w),data=owner.data,people=owner.people,cloud=Some(cloud))
           }
         }
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }

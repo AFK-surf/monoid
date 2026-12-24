@@ -175,7 +175,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
       event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
   await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
   // R18 P1 + R20 P2: Hub connector advertising `working` receives `working` -> `post` -> `working("")` with non-empty `page_url` (`params[3]`).
-  await given("Hub received working start with page_url", () => controls.some((f) => f.type === "connect.call" && f.method === "working" && f.params?.[2] === "working" && typeof f.params?.[3] === "string" && f.params[3].includes(`/o/w1/${station.id}/`)), detail);
+  await given("Hub received working start with page_url", () => controls.some((f) => f.type === "connect.call" && f.method === "working" && f.params?.[2] === "Thinking…" && typeof f.params?.[3] === "string" && f.params[3].includes(`/o/w1/${station.id}/`)), detail);
   const hubSess = (() => {
     const d = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
     try { return d.prepare("SELECT s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='C-fixture'").get() as { token: string }; }
@@ -189,7 +189,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   writeFileSync(finishFlag, "1");
   await given("Hub received working -> post -> working('') with page_url", () => {
     const seq = controls.filter((f) => f.type === "connect.call" && f.connectId === "support").map((f) => [f.method, f.method === "working" ? f.params?.[2] : null, f.method === "working" ? f.params?.[3] : null]);
-    return seq.some(([m, s, p]) => m === "working" && s === "working" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`)) &&
+    return seq.some(([m, s, p]) => m === "working" && s === "Thinking…" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`)) &&
       seq.some(([m]) => m === "post") &&
       seq.some(([m, s, p]) => m === "working" && s === "" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`));
   }, detail);

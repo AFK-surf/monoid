@@ -585,7 +585,7 @@ fn[T] with_linux_x11_ffmpeg_frames(
     }
     Err("station stopping")
   }
-  let frames = linux_desktop_pads(w, assets, pair.env, desktop_pipe(stop, LinuxPortal, options, "jpeg", read, write, lang=words.lang))
+  let frames = linux_desktop_pads(w, assets, pair.env, desktop_pipe(stop, LinuxPortal, options, "jpeg", read, write, lang=words.lang, made=Some(ScreenMade::new("X11", encoder="ffmpeg MJPEG (software)"))))
   frames.started = true
   frames.x11_releaser = Some(linux_x11_releaser(pair.xdotool, pair.env, input_state))
   frames.on_close = Some(fn() -> Unit {
