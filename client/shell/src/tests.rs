@@ -5491,3 +5491,41 @@ fn happy_eyeballs_connects_real_loopback_with_nodelay() {
         let _ = accept.await.unwrap();
     });
 }
+
+#[test]
+fn tell_say_and_media_drop_mutex_before_invoking_callbacks() {
+    use crate::screen_tap::Tell;
+    use std::sync::atomic::AtomicBool;
+
+    struct Reentry {
+        shell: *const Shell,
+        say_ok: AtomicBool,
+        media_ok: AtomicBool,
+    }
+    extern "C" fn noop_say(_: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) {}
+    extern "C" fn noop_media(_: *mut c_void, _: u64, _: u8, _: u8, _: u64, _: u64, _: *const u8, _: usize) -> u8 { 1 }
+    extern "C" fn reenter_say(ctx: *mut c_void, _: *const u8, _: usize, _: *const u8, _: usize) {
+        let state = unsafe { &*(ctx as *const Reentry) };
+        unsafe { crate::sf_shell_set_say(state.shell, noop_say, std::ptr::null_mut()) };
+        state.say_ok.store(true, Ordering::SeqCst);
+    }
+    extern "C" fn reenter_media(ctx: *mut c_void, _: u64, _: u8, _: u8, _: u64, _: u64, _: *const u8, _: usize) -> u8 {
+        let state = unsafe { &*(ctx as *const Reentry) };
+        unsafe { crate::sf_shell_set_media(state.shell, noop_media, std::ptr::null_mut()) };
+        state.media_ok.store(true, Ordering::SeqCst);
+        1
+    }
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let state = Reentry { shell: &shell, say_ok: AtomicBool::new(false), media_ok: AtomicBool::new(false) };
+    let state_ptr = (&state as *const Reentry) as *mut c_void;
+    unsafe {
+        crate::sf_shell_set_say(&shell, reenter_say, state_ptr);
+        crate::sf_shell_set_media(&shell, reenter_media, state_ptr);
+    }
+    shell.inner.say(b"{}", None);
+    assert!(shell.inner.media(1, 2, true, 1, 100, b"x"));
+    assert!(state.say_ok.load(Ordering::SeqCst), "say callback re-entered sf_shell_set_say without deadlocking");
+    assert!(state.media_ok.load(Ordering::SeqCst), "media callback re-entered sf_shell_set_media without deadlocking");
+}

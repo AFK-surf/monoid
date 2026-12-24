@@ -257,18 +257,26 @@ pub(crate) fn stats_json() -> Value {
 
 impl Tell for Inner {
     fn media(&self, call: u64, kind: u8, key: bool, seq: u64, ts: u64, bytes: &[u8]) -> bool {
-        let Some((media, ctx)) = &*self.media.lock().unwrap() else { return false };
-        media(ctx.0, call, kind, key as u8, seq, ts, bytes.as_ptr(), bytes.len()) != 0
+        let Some((media, ctx)) = ({
+            self.media.lock().unwrap().as_ref().map(|(media, ctx)| (*media, ctx.0))
+        }) else {
+            return false;
+        };
+        media(ctx, call, kind, key as u8, seq, ts, bytes.as_ptr(), bytes.len()) != 0
     }
 
     /// A message for the app said from here (`say`), as the core says one.
     fn say(&self, text: &[u8], bytes: Option<&[u8]>) {
-        let Some((say, ctx)) = &*self.say.lock().unwrap() else { return };
+        let Some((say, ctx)) = ({
+            self.say.lock().unwrap().as_ref().map(|(say, ctx)| (*say, ctx.0))
+        }) else {
+            return;
+        };
         let (b, blen) = match bytes {
             Some(b) => (if b.is_empty() { [0u8; 1].as_ptr() } else { b.as_ptr() }, b.len()),
             None => (std::ptr::null(), 0),
         };
-        say(ctx.0, text.as_ptr(), text.len(), b, blen);
+        say(ctx, text.as_ptr(), text.len(), b, blen);
     }
 }
 
