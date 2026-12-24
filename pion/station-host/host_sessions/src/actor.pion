@@ -977,13 +977,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         })
         if auto_fired { drain_archived(w,db,owner,remoting,passwords,connects,devices=devices) }
-        watch.at_sub(SUB_AUX_EVENTS)
+        watch.at_sub(SUB_AUX_TERMINALS)
         tell_terminal_changes(remoting.events,term_ev.drain())
+        watch.at_sub(SUB_AUX_PASSWORDS)
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
+        watch.at_sub(SUB_AUX_VAULT)
         tell_vault_browser_changes(remoting.events,vault,db)
         // (a request the vault let go with no decision told, its card's outcome queued: vault request_told.pion)
         match vault { Some(door) => if door.actor.take_card_outbox_dirty() { card_worker.wake(owner.wall_ms(w)) }; None => () }
+        watch.at_sub(SUB_AUX_PLUGINS)
         tell_stt_changes(remoting.events,plugins)
+        watch.at_sub(SUB_AUX_DEVICES)
         let had_dev_ev = tell_device_changes(
           remoting.events,
           dev_ev.drain(),
@@ -994,12 +998,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
         tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
+        watch.at_sub(SUB_AUX_RIGS)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
         }
+        watch.at_sub(SUB_AUX_SCREENS)
         screens.publish(data,remoting.events,connect_pool)
-        remoting.account_summary_tick(w,owner)
+        watch.at_sub(SUB_AUX_SUMMARY)
+        remoting.account_summary_tick(w,owner,phase~)
         watch.at_sub(SUB_TIMERS)
         settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
