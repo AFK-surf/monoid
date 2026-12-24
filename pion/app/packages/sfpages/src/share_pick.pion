@@ -230,7 +230,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }
     pick.mode.set(way)
   }
-  v.box(fn(list) {
+  sf::panel_part_node(v, fn(list) {
     headless::radio_group(list, fn() { sf::t("web-pages.profiles.share.stations") }, fn() { pick.mode.get() }, choose, axis=.Vertical, selected=true, fn(g, rg) {
       g.gap(.Is(share_way_apart), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
       share_way_node(g, rg, ShareMode::All, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { sf::t("web-pages.profiles.share.futureIn") })
@@ -283,8 +283,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
       }
     }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/share_pick.pion@stillfail")
-  |> ignore
+  })
 }
 
 ///|
@@ -571,7 +570,7 @@ pub fn profiles_batch_label(rows : Array[codec::Json]) -> String {
   if shared == 0 {
     sf::t("web-pages.profiles.batch.share")
   } else if shared == rows.length() {
-    sf::t("web-pages.profiles.batch.stations")
+    sf::t("web-pages.profiles.share.stations")
   } else {
     sf::t("web-pages.profiles.batch.mixed")
   }

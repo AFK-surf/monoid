@@ -46,6 +46,18 @@ pub fn panel_part_over(parent : view::View) -> Double {
 }
 
 ///|
+/// A part of a dialog's body `parent` of a page's own making (neither a card nor a note: a list of choices, say), made
+/// by `make` in it: as far from what is over it as a card or a note stands (panel_part_over).
+pub fn panel_part_node(parent : view::View, make : (view::View) -> Unit) -> Unit {
+  let over = panel_part_over(parent)
+  parent.box(fn(b) {
+    b.padding(.Is((0.0, over, 0.0, 0.0)), loc="src/controls/panel_card_node.pion@ui") |> ignore
+    make(b)
+  }, loc="src/controls/panel_card_node.pion@ui")
+  |> ignore
+}
+
+///|
 /// A dialog's body `v` that puts `gap` between its parts itself: its cards and notes then keep none of their own over
 /// them (panel_part_over) on top of it.
 pub fn panel_parts_apart_node(v : view::View, gap : Double) -> Unit {

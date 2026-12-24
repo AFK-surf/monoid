@@ -3,7 +3,7 @@ import "dmath"
 import "halt"
 import "ui"
 
-// A dialog's body parts (a note, its cards) stand as far apart in a dialog that goes in steps as in one that does not:
+// A dialog's body parts (a note, its cards, a part of its own) stand as far apart in a dialog that goes in steps as in one that does not:
 // a step's column puts nothing between its parts itself, so a card and a note keep the body's room over them there
 // (panel_part_over). Measured as where each part's words stand under the dialog's description, at 中屏.
 
@@ -16,6 +16,7 @@ fn parts_down(steps : Bool) -> Array[Double] {
       page_note_node(v, fn() { "说明这组选择" }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
       group_node(v, fn(g) { words_node(g, fn() { "第一组" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
       group_node(v, fn(g) { words_node(g, fn() { "第二组" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
+      panel_part_node(v, fn(b) { words_node(b, fn() { "自制的一块" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore })
     })
   }
   presenters_reset()
@@ -26,7 +27,7 @@ fn parts_down(steps : Bool) -> Array[Double] {
   t.run_for(ui::move_most_ms)
   t.leave()
   t.draw()
-  collections::arr_map(["将应用于 2 个账号", "说明这组选择", "第一组", "第二组"], fn(s) {
+  collections::arr_map(["将应用于 2 个账号", "说明这组选择", "第一组", "第二组", "自制的一块"], fn(s) {
     let w = collections::arr_filter(t.words(), fn(x) { x.0 == s })
     if w.length() != 1 {
       halt::saying("no \{s}: \{w.length()}", loc="src/controls/dialog_parts_apart_wbtest.pion:32@ui")
@@ -37,12 +38,12 @@ fn parts_down(steps : Bool) -> Array[Double] {
 }
 
 ///|
-test "a dialog's note and cards stand as far apart in steps as not, the cards a body's room apart" {
+test "a dialog's note, cards and own parts stand as far apart in steps as not, the cards a body's room apart" {
   let plain = parts_down(false)
   let stepped = parts_down(true)
-  let apart = fn(ys : Array[Double]) { [dmath::round_half_up(ys[1] - ys[0]), dmath::round_half_up(ys[2] - ys[1]), dmath::round_half_up(ys[3] - ys[2])] }
+  let apart = fn(ys : Array[Double]) { [dmath::round_half_up(ys[1] - ys[0]), dmath::round_half_up(ys[2] - ys[1]), dmath::round_half_up(ys[3] - ys[2]), dmath::round_half_up(ys[4] - ys[3])] }
   let (p, s) = (apart(plain), apart(stepped))
-  if p != s { panic("in steps \{s[0]} \{s[1]} \{s[2]} vs not \{p[0]} \{p[1]} \{p[2]}") }
+  if p != s { panic("in steps \{s[0]} \{s[1]} \{s[2]} \{s[3]} vs not \{p[0]} \{p[1]} \{p[2]} \{p[3]}") }
 }
 
 ///|
