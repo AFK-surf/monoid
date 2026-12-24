@@ -71,8 +71,10 @@ def _is_queue_run(run: dict, repo: str, sha: str) -> bool:
     only the second time is not tested. It may still be running: the snapshot is there only once these tests passed, and
     if the rest fails, the queue drops every commit built on it."""
     return (type(run.get("run_attempt")) is int and run["run_attempt"] == 1 and run["event"] == "merge_group"
-            and run["head_sha"] == sha and run["conclusion"] in (None, "success")
-            and str(run["path"]).split("@")[0] == mq.WORKFLOW_PATH and run["head_repository"]["full_name"] == repo)
+            and run["head_sha"] == sha
+            and (run["status"], run["conclusion"]) in (("completed", "success"), ("in_progress", None), ("queued", None))
+            and str(run["path"]).split("@")[0] == mq.WORKFLOW_PATH
+            and (run["head_repository"] or {}).get("full_name") == repo)
 
 
 def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *,
@@ -84,7 +86,7 @@ def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *,
     listed = get(api, f"/repos/{repo}/actions/artifacts?name={name}&per_page=100", token, deadline)
     of: dict[str, list[dict]] = {}
     for artifact in listed["artifacts"]:
-        if artifact["name"] == name and artifact["expired"] is False:
+        if artifact["name"] == name and artifact["expired"] is False and artifact["workflow_run"]:
             of.setdefault(artifact["workflow_run"]["head_sha"], []).append(artifact)
     behind = {c["sha"]: c for c in get(api, f"/repos/{repo}/commits?sha={sha}&per_page={COMMITS}", token, deadline)}
     commits: list[str] = []

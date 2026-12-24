@@ -1368,6 +1368,36 @@ class WebBuildGroupTest(unittest.TestCase):
         for (lines, want), ok in zip(cases, got):
             self.assertEqual(ok, want, lines)
 
+    def test_main_says_it_is_planned_only_of_a_plan_it_goes_by(self) -> None:
+        # (the plan step's own script on a main push: a plan that failed, or is only logged, leaves every test to run)
+        plan = _job_blocks(self.text)["plan"]
+        script = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(f"name: {PLAN_STEP}", 1)[1], re.M).group(1)
+        script = "\n".join(line[10:] for line in script.split("\n"))
+        whole = [f"{k}=true" for k in ALL_KEYS]
+        for said, rc, history, mode, want in (
+            (whole, 0, 0, "", True),
+            (whole + [f"client_core_test_queue_sha={'a1' * 20}"], 0, 0, "", True),
+            (whole, 0, 0, "shadow", False),
+            (whole, 3, 0, "", False),
+            (whole + ["junk"], 0, 0, "", False),
+            (whole, 0, 1, "", False),
+        ):
+            with self.subTest(said=len(said), rc=rc, history=history, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, "pion/app/scripts"))
+                os.makedirs(os.path.join(tmp, "scripts"))
+                for name, text in (("step.sh", script), ("scripts/git-history.sh", f"exit {history}\n"),
+                                   ("pion/app/scripts/ci_plan_pion_ui.py", f"import sys\nprint({chr(10).join(said)!r})\nsys.exit({rc})\n")):
+                    with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                        f.write(text)
+                out = os.path.join(tmp, "out.txt")
+                subprocess.run(["bash", "-e", "step.sh"], cwd=tmp, check=True, capture_output=True, text=True, env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out, "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REF": "refs/heads/main", "PION_UI_MAIN_PLAN": mode, "RUNNER_TEMP": tmp})
+                with open(out, encoding="utf-8") as f:
+                    lines = f.read().split()
+                self.assertEqual(lines.count("main_planned=true"), int(want), lines)
+                self.assertTrue(set(whole) <= set(lines), lines)
+
     def test_the_queues_plan_fails_open_on_a_repeated_or_extra_line(self) -> None:
         # (the plan step's own script, run as a merge_group's under bash over a planner that says too much or fails:
         # every job runs; one that says its outputs once each is written as it said them)
@@ -5450,7 +5480,7 @@ class PlanLaneGatesTest(unittest.TestCase):
 
         # Extract the exact test_args selection block and verify every event combination under bash.
         m_args = re.search(
-            r'            (reach_in="\$HOME/\.cache/pion-reach/client-core-linux-x64/reach\.json"\n.*?^            fi)\n',
+            r'            (reach_in="\$HOME/\.cache/pion-reach/client-core-linux-x64/reach\.json"\n.*?^            fi)\n            # \(every CPU:',
             job,
             re.DOTALL | re.MULTILINE,
         )
@@ -5489,6 +5519,7 @@ class PlanLaneGatesTest(unittest.TestCase):
                         "RUNNER_TEMP": os.path.join(tmp, "rtmp"),
                         "GITHUB_EVENT_NAME": ev,
                         "GITHUB_REF": ref,
+                        "MAIN_PLANNED": "true",
                     }
                     os.makedirs(env["RUNNER_TEMP"], exist_ok=True)
                     p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
@@ -5502,7 +5533,19 @@ class PlanLaneGatesTest(unittest.TestCase):
             head, mid, old = "a" * 40, "b" * 40, "c" * 40
             pr, main = ("pull_request", "refs/pull/1/merge"), ("push", "refs/heads/main")
             mg = ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1")
-            for n, ((ev, ref), commits, main_at, queue_sha, want) in enumerate([
+            planned = re.search(r"^          MAIN_PLANNED: \$\{\{ (.*) \}\}$", job, re.MULTILINE).group(1)
+            queue_named = re.search(r"^          QUEUE_SHA: \$\{\{ (.*) \}\}$", job, re.MULTILINE).group(1)
+            self.assertEqual(queue_named, "needs.plan.outputs.client_core_test_queue_sha")
+
+            def main_planned(attempt, said):
+                was = {"github.run_attempt": attempt, "needs.plan.outputs.main_planned": said}
+                expr = re.sub(r"github\.run_attempt|needs\.plan\.outputs\.main_planned", lambda m: repr(was[m[0]]), planned)
+                self.assertRegex(expr, r"^\d == 1 && '(true)?'$")
+                return str(eval(expr.replace("&&", "and"))).replace("False", "false")
+
+            first, again, unplanned = main_planned(1, "true"), main_planned(2, "true"), main_planned(1, "")
+            self.assertEqual((first, again, unplanned), ("true", "false", ""))
+            cases = [(*c, first) for c in [
                 (pr, [head, mid], None, head, "queue"),
                 (mg, [head, mid], old, head, "queue"),
                 (mg, [head, mid], mid, head, "queue"),
@@ -5512,21 +5555,33 @@ class PlanLaneGatesTest(unittest.TestCase):
                 (main, [head, mid], old, mid, "build"),
                 (main, [head, mid], old, head, "queue"),
                 (main, [head, mid, old], mid, head, "main"),
+                # (the plan names no commit: the tests run, whatever the snapshot is of and with its commits lost too)
+                (main, [head], old, "", "queue"),
+                (main, None, old, "", "queue"),
+                (main, None, old, head, "queue"),
                 (("workflow_dispatch", "refs/heads/main"), [head], old, head, "all"),
                 (("schedule", "refs/heads/main"), [head], old, head, "all"),
-            ]):
-                with self.subTest(event=ev, commits=len(commits), main_at=main_at, queue_sha=queue_sha):
+            ]]
+            # Main run again (a rerun of its failed jobs keeps the plan's outputs), and main whose plan was off, skipped,
+            # failed or only logged, run every test, whatever snapshot there is.
+            cases += [(main, commits, main_at, queue_sha, "all", said) for said in (again, unplanned)
+                      for commits, main_at, queue_sha in (([head], old, head), ([head, mid], mid, mid), ([head], old, ""), (None, old, ""))]
+            # A pull request and the queue ask nothing of main's plan.
+            cases += [(pr, [head], old, "", "queue", unplanned), (mg, [head], old, "", "queue", again)]
+            for n, ((ev, ref), commits, main_at, queue_sha, want, said) in enumerate(cases):
+                with self.subTest(event=ev, commits=commits and len(commits), main_at=main_at, queue_sha=queue_sha, planned=said):
                     rtmp, home = os.path.join(tmp, f"queue-{n}"), os.path.join(tmp, f"home-{n}")
                     cached = os.path.join(home, ".cache", "pion-reach", "client-core-linux-x64")
                     os.makedirs(rtmp)
                     os.makedirs(cached)
-                    files = {os.path.join(rtmp, "queue-reach.json"): "queue", os.path.join(cached, "reach.json"): "main",
-                             os.path.join(rtmp, "queue-reach.commits"): "".join(f"{c}\n" for c in commits)}
+                    files = {os.path.join(rtmp, "queue-reach.json"): "queue", os.path.join(cached, "reach.json"): "main"}
+                    if commits:
+                        files[os.path.join(rtmp, "queue-reach.commits")] = "".join(f"{c}\n" for c in commits)
                     if main_at:
                         files[os.path.join(cached, "commit")] = main_at + "\n"
-                    for name, said in files.items():
+                    for name, text in files.items():
                         with open(name, "w", encoding="utf-8") as rf:
-                            rf.write(said)
+                            rf.write(text)
                     env = {
                         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                         "HOME": home,
@@ -5534,6 +5589,7 @@ class PlanLaneGatesTest(unittest.TestCase):
                         "GITHUB_EVENT_NAME": ev,
                         "GITHUB_REF": ref,
                         "QUEUE_SHA": queue_sha,
+                        "MAIN_PLANNED": said,
                     }
                     p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
                     self.assertEqual("--no-run" in p.stdout, want == "build", p.stdout)

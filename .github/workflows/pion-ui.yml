@@ -138,6 +138,7 @@ jobs:
       ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
       # (the commit whose queue run passed client_core_test on these inputs, where main refreshes only its caches)
       client_core_test_queue_sha: ${{ steps.plan.outputs.client_core_test_queue_sha }}
+      main_planned: ${{ steps.plan.outputs.main_planned }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
@@ -277,6 +278,9 @@ jobs:
             # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
+            elif [ -z "$shadow" ]; then
+              # (without it, "all" is every test too: pion-client-core-test takes no snapshot)
+              echo "main_planned=true" >> "$GITHUB_OUTPUT"
             fi
             printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: main${shadow:+ (shadow)}: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -7125,7 +7129,9 @@ jobs:
       - name: Check and test pion/client-core
         id: test
         env:
-          QUEUE_SHA: ${{ needs.plan.outputs.client_core_test_queue_sha || github.sha }}
+          # (main without a plan, or run again, runs every test. A plan that names no commit leaves main to run what differs)
+          MAIN_PLANNED: ${{ github.run_attempt == 1 && needs.plan.outputs.main_planned }}
+          QUEUE_SHA: ${{ needs.plan.outputs.client_core_test_queue_sha }}
         run: |
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
@@ -7240,12 +7246,16 @@ jobs:
             reach_in="$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
             reach_out="$RUNNER_TEMP/client-core-reach.json"
             # (queue-reach.commits: this commit and those behind it, down to the one queue-reach.json is of. Main's own
-            # snapshot is taken only where it is of a nearer one)
+            # snapshot is taken only where it is of a nearer one. Whether the queue's is there is asked once: it may come
+            # at any time, its commits before it)
             queue_in="$RUNNER_TEMP/queue-reach.json"
-            queue_at="$(tail -n 1 "$RUNNER_TEMP/queue-reach.commits" 2>/dev/null || true)"
+            queue_at=""
             main_at="$(cat "${reach_in%/*}/commit" 2>/dev/null || true)"
+            if [ -s "$queue_in" ]; then
+              queue_at="$(tail -n 1 "$RUNNER_TEMP/queue-reach.commits" 2>/dev/null || true)"
+              { [ -s "$reach_in" ] && sed '$d' "$RUNNER_TEMP/queue-reach.commits" | grep -xF -- "${main_at:-none}" > /dev/null; } || reach_in="$queue_in"
+            fi
             cat "$RUNNER_TEMP/queue-reach.log" 2>/dev/null || true
-            [ ! -s "$queue_in" ] || { [ -s "$reach_in" ] && sed '$d' "$RUNNER_TEMP/queue-reach.commits" | grep -xF -- "${main_at:-none}" > /dev/null; } || reach_in="$queue_in"
             test_args=(--release --jobs "$(nproc)")
             if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
               if [ -s "$reach_in" ]; then
@@ -7260,7 +7270,10 @@ jobs:
               fi
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
               rm -f "$reach_out"
-              if [ -s "$queue_in" ] && [ "$queue_at" = "$QUEUE_SHA" ]; then
+              if [ "$MAIN_PLANNED" != true ]; then
+                echo "No plan for this main push, or it is run again: running full suite"
+                test_args+=(--write-reach "$reach_out")
+              elif [ -n "$queue_at" ] && [ "$queue_at" = "$QUEUE_SHA" ]; then
                 # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
                 # and the CAS saved here would lack what the next commits build on)
                 echo "The merge queue passed these tests: building them for the CAS, running none"
@@ -7391,7 +7404,7 @@ jobs:
           key: ${{ steps.save-budget.outputs.key }}
 
       - name: Keep the client-core reach snapshot for later runs (merge_group)
-        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true'
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
         uses: actions/upload-artifact@v7
         timeout-minutes: 1
         continue-on-error: true

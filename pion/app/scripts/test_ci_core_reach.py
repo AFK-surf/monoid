@@ -83,9 +83,13 @@ class CoreReachTest(unittest.TestCase):
         del self.artifacts[0]
         self.assertEqual(self.take(), (6, OLD))
         self.assert_took(SHA, OLD)
-        # A run still going has passed these tests already; one that failed is passed over.
-        self.runs[6].update(status="in_progress", conclusion=None)
+        # An artifact that names no run hides none after it.
+        self.artifacts.insert(0, {**self.artifacts[0], "workflow_run": None})
         self.assertEqual(self.take(), (6, OLD))
+        # A run still going has passed these tests already; one that failed is passed over.
+        for status in ("in_progress", "queued"):
+            self.runs[6].update(status=status, conclusion=None)
+            self.assertEqual(self.take(), (6, OLD))
         self.runs[6].update(status="completed", conclusion="failure")
         self.assertEqual(self.take(), (5, OLDER))
         self.assert_took(SHA, OLD, OLDER)
@@ -104,8 +108,9 @@ class CoreReachTest(unittest.TestCase):
     def test_takes_nothing_from_another_run(self):
         good = self.runs[7]
         for change in ({"event": "pull_request"}, {"event": "push"}, {"conclusion": "failure"}, {"conclusion": "cancelled"},
+                       {"conclusion": None}, {"status": "in_progress"},
                        {"head_sha": OLD}, {"path": ".github/workflows/other.yml"},
-                       {"head_repository": {"full_name": "fork/app"}}, {"run_attempt": 2}, {"run_attempt": 0},
+                       {"head_repository": {"full_name": "fork/app"}}, {"head_repository": None}, {"run_attempt": 2}, {"run_attempt": 0},
                        {"run_attempt": True}, {"run_attempt": None}):
             with self.subTest(change):
                 self.runs[7] = {**good, **change}
