@@ -156,7 +156,10 @@ pub fn bitwarden_save_dialog(
     |> ignore
   }, foot=fn(v, close) {
     sf::foot_spacer_node(v)
-    sf::button_node(v, fn() { tr("common.cancel") }, fn() { close() }, tone=.Ghost, disabled=fn() { saving.get() }) |> ignore
+    dialog_leave_node(v, fn() {
+      closed.set(true)
+      close()
+    }, fn() { saving.get() })
     v.pick(unlocked, fn(p, is_unlocked) {
       if !is_unlocked {
         sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.ask.unlock") }, fn() {
@@ -223,18 +226,16 @@ pub fn bitwarden_save_dialog(
         saving.set(true)
         error.set("")
         (core.call)("password.saveFromVault", obj(pairs), fn(res) {
-          if closed.untracked() {
-            return
-          }
+          let left = closed.untracked()
           saving.set(false)
           match res {
             Ok(data) => {
               let saved_name = text(Some(data), "name")
               let display = if saved_name != "" { saved_name } else { name }
-              close()
+              if !left { close() }
               (core.say)(fill("web-pages.plugins.bitwarden.saveSuccess", [("name", display)]))
             }
-            Err(e) => error.set(error_text(e))
+            Err(e) => if left { act_answer(core, tr("web-pages.plugins.bitwarden.saveConfirm"), Err(e)) } else { error.set(error_text(e)) }
           }
         })
       }

@@ -1,0 +1,158 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// A dialog whose write a station answers (settings' dialog_write.pion): it can be left while the write is on its way,
+// and what comes of the write is said all the same.
+
+///|
+/// The settings `route` drawn, `held` keeping the answer of each `op` for the test to give.
+fn dialog_write_tester(route : settings::Route, op : String, held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  setting_tester(route, 1280.0, platform=0, mode="settings", over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        let top = (s.topic_read)(name, params)
+        if name == "stations" {
+          return sfbase::Topic::{ ..top, value: rpc_patch_stations_online(top.value, ["ws1/st1", "ws1/st2"]) }
+        }
+        match top.value {
+          Some(codec::Json::Object(ws)) if name == "workspace" => {
+            let next = ws.copy()
+            next.set("role", settings::str("owner"))
+            sfbase::Topic::{ ..top, value: Some(codec::Json::Object(next)) }
+          }
+          _ => top
+        }
+      },
+      call: fn(name, params, done) {
+        if name == op { held.push(done) } else { (s.call)(name, params, done) }
+      },
+    }
+  })
+}
+
+///|
+fn dialog_write_must(on : Bool, what : String) -> Unit {
+  if !on { panic(what + ": " + sfbase::toast_words()) }
+}
+
+///|
+fn dialog_write_refusal() -> Result[codec::Json, codec::Json] {
+  Err(settings::obj([("code", settings::str("station_offline")), ("message", settings::str("the laptop is asleep"))]))
+}
+
+///|
+/// 迁出连接 opened and sent.
+fn dialog_write_drain(held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  let t = dialog_write_tester(.Station("ws1/st1"), "connect.drain", held)
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  rpc_click_menu(t, sf::t("web-pages.station.drain"))
+  dialog_write_must(t.find(sf::t("common.cancel")) is Some(_), "取消 before it is sent")
+  t.click(.Button, label=sf::t("web-pages.station.drain.do"))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(held.length() == 1, "sent once")
+  dialog_write_must(t.find(sf::t("common.cancel")) is None, "no 取消 once it is sent: leaving takes nothing back")
+  t
+}
+
+///|
+test "a dialog waiting for its station is left at once, and a refusal that comes after is said" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_drain(held)
+  t.tap_text(sf::t("common.close"))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(!sf::presenting(), "left while it waits")
+  dialog_write_must(sfbase::toast_words() == "", "nothing said before the answer")
+  held[0](dialog_write_refusal())
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(sfbase::toast_words().contains(sf::t("web-pages.station.drain.do")), "the refusal said, naming what was not done")
+  t.dispose()
+}
+
+///|
+test "a dialog left by Escape says those its station did not move, each with why" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_drain(held)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(!sf::presenting(), "left by Escape")
+  held[0](Ok(rpc_parse("{\"moved\":[],\"failed\":[{\"id\":\"kx\",\"error\":\"token revoked\"}]}")))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(sfbase::toast_words().contains("token revoked"), "why it did not move")
+  t.dispose()
+}
+
+///|
+test "a dialog kept open says the refusal in itself, and can be sent again" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_drain(held)
+  held[0](dialog_write_refusal())
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(sf::presenting() && sfbase::toast_words() == "", "said in the dialog alone")
+  dialog_write_must(t.find(sf::t("common.cancel")) is Some(_), "取消 again")
+  t.click(.Button, label=sf::t("web-pages.station.drain.do"))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(held.length() == 2, "sent again")
+  t.dispose()
+}
+
+///|
+/// 新建 Skill's panel filled in and sent.
+fn dialog_write_skill(held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> ui::Tester {
+  let t = dialog_write_tester(.Memories, "memory.create", held)
+  t.click(.Button, label=sf::t("web-main.memory.create.title"))
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label=sf::t("web-main.memory.create.name"))
+  t.type_text("release-notes")
+  t.click(.Button, label=sf::t("web-main.memory.create.submit"))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(held.length() == 1, "sent once")
+  t.tap_text(sf::t("common.close"))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(!sf::presenting(), "left while it waits")
+  t
+}
+
+///|
+test "a skill made after its panel was left is said, and opens nothing over where the person is" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_skill(held)
+  let at = sfbase::app.nav.top()
+  held[0](Ok(settings::obj([("ok", codec::Json::True)])))
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(sfbase::toast_words() == sf::t("web-main.memory.create.done"), "made: said")
+  dialog_write_must(sfbase::app.nav.top() == at, "the person stays where they are")
+  t.dispose()
+}
+
+///|
+test "a skill refused after its panel was left is said" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_skill(held)
+  held[0](dialog_write_refusal())
+  t.run_for(ui::move_most_ms)
+  dialog_write_must(sfbase::toast_words().contains(sf::t("web-main.memory.create.title")), "refused: said")
+  t.dispose()
+}
+
+///|
+test "what a refusal says is where the person can read it: in the dialog while open, else in a toast" {
+  let said : Array[String] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, say: fn(w) { said.push(w) } }
+  let open = signals::ref_new(true)
+  let error = signals::signal("")
+  let e = settings::obj([("message", settings::str("refused"))])
+  settings::dialog_refused(core, open, error, "移动", e, words="没有移动")
+  dialog_write_must(error.untracked() == "没有移动" && said.length() == 0, "in the dialog, in its words")
+  open.v = false
+  error.set("")
+  settings::dialog_refused(core, open, error, "移动", e)
+  dialog_write_must(error.untracked() == "" && said.length() == 1 && said[0].contains("移动"), "in a toast")
+}
