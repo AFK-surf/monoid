@@ -24,9 +24,8 @@ fn Nudging::new() -> Nudging {
   Nudging::{count:0,answer:"",since:base_codec::json_null(),posted:false,lost:false,lost_heard:-1}
 }
 
-// A turn's result, said by its runner before its end (runner.pion). An empty one leaves what was said before.
+// A turn's result, said by its runner before its end (runner.pion).
 fn heard_answer(owner : TurnOwner, key : String, turn : String, text : String) -> Unit {
-  if text.trim() == "" { return }
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
   match owner.nudging.get(key) {
     Some(n) => { n.answer = text }
