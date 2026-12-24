@@ -474,7 +474,7 @@ fn ProfileDoor::edit_profile_with(
                   ""
                 }
                 if resolved_key == "" && (kind == "anthropic-api" || kind == "openai-api" || kind == "opencode-go") {
-                  return Err("bad:access.key is required")
+                  return Err("bad:" + words.tr("station.profile.keyRequired",[]))
                 }
                 let out_acc : Array[(String, base_codec::Json)] = []
                 for f in next_fs {

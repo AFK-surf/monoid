@@ -1,0 +1,45 @@
+// The spans of a session's turns and processes (traces.pion `session_span_attrs`; actor.ts `emitTrace`).
+
+fn span_attrs_text(row : base_codec::Json) -> String {
+  match base_codec::json_get(row, "attributes") { Some(a) => base_codec::json_stringify(a); None => "" }
+}
+
+test "a turn's and a process's spans are kept with what they say of it, and nothing of its chat" (w : World) {
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  let said = fn(name : String, attrs : Array[(String, base_codec::Json)], failed : Bool) -> Unit {
+    record_trace_payload(Some(tr), base_codec::json_obj([
+      ("name", base_codec::json_str(name)),
+      ("startMs", base_codec::json_int(1000)),
+      ("endMs", base_codec::json_int(1500)),
+      ("attributes", base_codec::json_obj(attrs)),
+      ("failed", base_codec::json_bool(failed)),
+      ("alwaysKeep", base_codec::json_bool(true)),
+      ("slowMs", base_codec::json_int(-1)),
+    ]))
+  }
+  said("turn.run", [
+    ("stillfail.runtime", base_codec::json_str("claude")),
+    ("stillfail.tools_count", base_codec::json_int(3)),
+    ("stillfail.outcome", base_codec::json_str("done")),
+    ("stillfail.model", base_codec::json_str("claude-opus-5-6")),
+    ("stillfail.ttft_ms", base_codec::json_int(250)),
+    ("stillfail.session", base_codec::json_str("chat:c-secret")),
+    ("error.type", base_codec::json_str("/home/lin/secret")),
+  ], false)
+  debug_assert(tr.spans.length() == 1, "the turn's span kept though it was quick")
+  debug_assert(base_codec::json_get(tr.spans[0], "name") is Some(Str("turn.run")), "its name")
+  let run = span_attrs_text(tr.spans[0])
+  for want in ["stillfail.runtime", "claude-opus-5-6", "stillfail.tools_count", "stillfail.outcome", "stillfail.ttft_ms"] { debug_assert(run.contains(want), want + ": " + run) }
+  debug_assert(!run.contains("secret"), "no key or path: " + run)
+  said("agent.open", [
+    ("stillfail.runtime", base_codec::json_str("codex")),
+    ("stillfail.kind", base_codec::json_str("recover")),
+    ("stillfail.take_across", base_codec::json_bool(true)),
+    ("error.type", base_codec::json_str("auth")),
+  ], true)
+  let open = span_attrs_text(tr.spans[1])
+  for want in ["codex", "recover", "stillfail.take_across", "auth"] { debug_assert(open.contains(want), want + ": " + open) }
+  debug_assert(base_codec::json_stringify(tr.spans[1]).contains("\"status\":{\"code\":2"), "a failed one says so")
+  said("chat.text", [("stillfail.runtime", base_codec::json_str("claude"))], false)
+  debug_assert(tr.spans.length() == 2, "no other name is taken")
+}

@@ -47,6 +47,8 @@ pub struct MachineLogins {
   shell_waiters : Mutex[Map[String, Array[Channel[String]]]]
   // A worker's asks (none: readings are made in the asker's thread).
   asks : Option[Channel[Bool]]
+  // The station's data directory, whose config.json says its language ("": none, the default one).
+  data : String
   // How often each CLI was started (what a test counts).
   runs : Mutex[Map[String,Int]]
   // Cancelled as the station stops: a CLI or shell under way is ended, never waited for.
@@ -59,16 +61,16 @@ pub struct MachineLogins {
 // ANSWER_MS); past it, not known yet, as Node takes a login it has not read (live.ts `?? true`).
 let WAIT_MOST_MS : Int64 = 25000L
 
-fn MachineLogins::made(asks : Option[Channel[Bool]]) -> MachineLogins {
-  MachineLogins::{known:Mutex::new(Map::new()),waiters:Mutex::new([]),enders:Mutex::new([]),shell_waiters:Mutex::new(Map::new()),asks:asks,runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new(),told:Mutex::new([])}
+fn MachineLogins::made(asks : Option[Channel[Bool]], data~ : String = "") -> MachineLogins {
+  MachineLogins::{data:data,known:Mutex::new(Map::new()),waiters:Mutex::new([]),enders:Mutex::new([]),shell_waiters:Mutex::new(Map::new()),asks:asks,runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new(),told:Mutex::new([])}
 }
 
 pub fn MachineLogins::new() -> MachineLogins { MachineLogins::made(None) }
 
 // One with a worker of its own in `s`, which reads once at once (warmed before anything asks) and again as asked.
-pub fn MachineLogins::start(w : World, s : Scope) -> MachineLogins {
+pub fn MachineLogins::start(w : World, s : Scope, data~ : String = "") -> MachineLogins {
   let ch : Channel[Bool] = Channel::new(1)
-  let m = MachineLogins::made(Some(ch))
+  let m = MachineLogins::made(Some(ch),data=data)
   spawn(s, fn() -> Unit { host_mesh::owner_thread("machine_logins", fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } }) })
   m.known.with_lock(fn(k) {
     k.set("reading","1")
@@ -410,11 +412,12 @@ fn runtime_cli_name(runtime : String) -> (String, String) {
 // finds it (`path_for`), else the one a desktop app brings, run by its own path (desktop_apps.pion).
 fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String) -> (Bool, String) {
   let (cli, label) = runtime_cli_name(runtime)
+  let words = config_lang(w,self.data)
   let (path, desktop) = match self.path_for(w,cli) {
     Some(p) => (p, None)
     None => match resolve_desktop_cli(w,runtime) {
       Some(bin) => (env_of(w,"PATH").unwrap_or(""), Some(bin))
-      None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed"))
+      None => return (false, machine_login_json(runtime, false, false, None, None, false, words.tr("station.machine.notInstalled",[("name",label)])))
     }
   }
   self.runs.with_lock(fn(r) {
@@ -438,7 +441,7 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     match command(w,t,args,CLI_MS) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
-          if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))) }
+          if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)])))) }
           let email : Option[String] = match base_codec::json_get(j, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
           let usable = claude_creds_usable_for(w, t, station_sys::os_name(), path)
           if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
@@ -452,12 +455,12 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
             if s != "" { s } else { match file_creds { Some(c) => c.rate_limit_tier; None => "" } }
           }
           let plan = claude_plan_normalize(sub_type, rate_tier)
-          let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-          if usable { (true, machine_login_json(runtime, true, true, email, plan, true, line, kinds=["subscription"])) } else { or_key((true, machine_login_json(runtime, true, true, email, plan, false, line))) }
+          let line = login_line(words,label,email,plan)
+          if usable { (true, machine_login_json(runtime, true, true, email, plan, true, line, kinds=["subscription"])) } else { or_key((true, machine_login_json(runtime, true, true, email, plan, false, words.tr("station.machine.inKeychainUnreadable",[("text",line)])))) }
         }
-        Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
+        Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.unreadableFor",[("name",label)]))))
       }
-      Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
+      Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.unreadableFor",[("name",label)]))))
     }
   } else if runtime == "codex" {
     let codex = codex_machine_home(w)
@@ -470,22 +473,33 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
         // (one of a key, "Logged in using an API key" in an older one, is no sign-in: the terminal's key says it)
         let ok = said.contains("logged in") && !said.contains("not logged in") && codex_auth_key(text_at(w,codex + "/auth.json")) == ""
         if !ok && keyed { return keyed_login(runtime,label,["env"]) }
-        if !ok { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+        if !ok { return (false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)]))) }
         let (email, plan, usable) = codex_auth_email_plan(w, codex)
         if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
-        let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-        (true, machine_login_json(runtime, true, true, email, plan, usable, line, kinds=if usable { ["subscription"] } else { [] }))
+        let line = login_line(words,label,email,plan)
+        (true, machine_login_json(runtime, true, true, email, plan, usable, if usable { line } else { words.tr("station.machine.inKeychain",[("text",line)]) }, kinds=if usable { ["subscription"] } else { [] }))
       }
-      Err(_) => if keyed { keyed_login(runtime,label,["env"]) } else { (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+      Err(_) => if keyed { keyed_login(runtime,label,["env"]) } else { (false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)]))) }
     }
   } else {
     match self.later_login(w,runtime,path) {
       Some(email) => {
-        let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
+        let line = login_line(words,label,email,None)
         (true, machine_login_json(runtime, true, true, email, None, true, line))
       }
-      None => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
+      None => (false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)])))
     }
+  }
+}
+
+// Who is signed in, and on which plan (accounts/machine.ts `said`).
+fn login_line(words : Words, name : String, email : Option[String], plan : Option[String]) -> String {
+  let called = match plan { Some(p) if p != "" => Some(ascii_upper(p.slice(0,1)) + p.slice(1,p.length())); _ => None }
+  match (email,called) {
+    (Some(e),Some(p)) => words.tr("station.machine.signedInAsPlan",[("name",name),("email",e),("plan",p)])
+    (Some(e),None) => words.tr("station.machine.signedInAs",[("name",name),("email",e)])
+    (None,Some(p)) => words.tr("station.machine.signedInPlan",[("name",name),("plan",p)])
+    (None,None) => words.tr("station.machine.signedIn",[("name",name)])
   }
 }
 

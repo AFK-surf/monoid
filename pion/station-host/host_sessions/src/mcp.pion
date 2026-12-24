@@ -934,7 +934,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           } else {
             match letter_paths(coerced) {
               Err(e) => text_result(e,true)
-              Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home,on_rows=owner_rows_sink(owner))
+              Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home,on_rows=owner_rows_sink(owner),data=owner.data)
               Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done,now=clock_now_ms(w),caller_ws=ws,target_ws=target_ws,home_ws=home,drive_state=remoting.connects_drive) {
                 None => return None
                 Some(why) => text_result(why,true)

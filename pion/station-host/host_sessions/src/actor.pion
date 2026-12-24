@@ -192,7 +192,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
-  let comma_bridge = host_connects::CommaBridge::new()
+  let comma_bridge = host_connects::CommaBridge::new(data=data)
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   // (the wakes of schedules the process before opened and never told: told now, each once)
   schedule_wakes_retold(db, jobs, notices)
@@ -306,6 +306,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     )
     let trace_tx = TraceExportQueue::new(4)
     remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
+    if traces_enabled {
+      owner.failover.spans.bind(fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(traces), payload) }, fn() -> Int64 { clock_now_ms(w) })
+      engine.hooks.spans = Some(owner.failover.spans)
+    }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop))
@@ -1406,6 +1410,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(base_codec::Json::Arr(rows)) if rows.length() > 0 => told_rows(owner, rows)
                 _ => ()
               }
+              Some(AgentOpened(key)) => owner.failover.spans.opened(key)
+              Some(LetterWent(raw)) => letter_went(db, owner, data, raw, clock_now_ms(w))
               Some(SharesChanged(raw)) => actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw)
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
               Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,s,engine,db,owner,done,overview_for,connects_reload,publish,profiles.pending_overviews) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
