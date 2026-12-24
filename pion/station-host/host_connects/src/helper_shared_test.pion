@@ -1,3 +1,4 @@
+import "host_runtime"
 import "station_sys"
 
 fn shared_test_dir(name : String) -> String {
@@ -19,6 +20,20 @@ test "Helper place: what install says is read, and nothing else is taken for a p
   for raw in ["", "{}", "{\"error\":\"no\"}", "{\"shared\":true}", "{\"shared\":true,\"dir\":\"\",\"app\":\"x\"}"] {
     debug_assert(shared_helper_said(raw) is Err(_), "taken for a place: " + raw)
   }
+}
+
+test "Helper place: the release's copy is asked, one no team signed stays the station's own" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = shared_test_dir("helper-asked")
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let helper = DesktopHelper::with_hooks(base + "/data", app)
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(helper.share(w, stop, app) is Ok(None) && shared_helper(app) is None, "its own")
+  // One that cannot be run is said, never taken for one that stays the station's own.
+  debug_assert(station_sys::chmod(app + HELPER_PROGRAM, 384), "not runnable")
+  debug_assert(helper.share(w, stop, app) is Err(_), "said")
+  helper_rm_tree(base)
 }
 
 test "Helper shared by a person's programs: one install for every view, this station's own copy left once" {

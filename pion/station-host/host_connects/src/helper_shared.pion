@@ -2,7 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
-import "station_sys"
 
 // The still.fail Helper a person's programs on this Mac share (station/src/helper/app.ts `Share`): their stations and
 // the still.fail app, whoever needs it first putting it in `~/Library/Application Support/<its name>/`: one a
@@ -93,7 +92,8 @@ fn DesktopHelper::share_with(self : DesktopHelper, bundle : String, install : ()
 }
 
 fn DesktopHelper::share(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, bundle : String) -> Result[Option[SharedHelper], String] {
-  if station_sys::os_name() != "darwin" || self.test_launch_mode.load() != 0 { return Ok(None) }
+  // (asked on every system, though only a Mac has a Helper: what the tests run on Linux is what a Mac runs)
+  if self.test_launch_mode.load() != 0 { return Ok(None) }
   self.share_with(
     bundle,
     fn() -> Result[String, String] { host_upkeep::command(w, stop, [bundle + "/Contents/MacOS/stillfail-helper", "install"], 15000) },
