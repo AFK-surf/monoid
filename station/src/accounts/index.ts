@@ -361,6 +361,8 @@ export type AccountsDeps = {
     allowanceReset?(id: string): void | Promise<void>;
     /// A profile's allowance was updated: active sessions that crossed into overage credits are told once.
     quotaUpdated?(id: string): void;
+    /// A profile's allowance was read, the same as before or not: sessions waiting for a refill are looked at again.
+    quotaRead?(id: string): void;
     /// A profile signed in anew (here, or on the station it is borrowed from): its sessions' processes, which keep the
     /// sign-in they started with, are started again (an idle one now, a busy one once its turn is over).
     profileLoginChanged?(id: string): void | Promise<void>;
@@ -1675,6 +1677,7 @@ export class Accounts {
     if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
     this.#queueStatusWrite(id, { quota, quotaHour: written }, immediate);
     if (notifyHub) this.deps.hub?.quotaUpdated?.(id);
+    this.deps.hub?.quotaRead?.(id);
   }
 
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its

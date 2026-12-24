@@ -256,6 +256,8 @@ pub struct Actor {
   pub mut refill : Option[Int]
   pub mut refills : Int
   pub mut refill_at : Double
+  // (the soonest a wait after a failure may end by a reading of an allowance)
+  pub mut refill_floor : Double
   pub mut refill_failures : Int
   pub mut steered : Array[base_codec::Json]
   pub mut steered_for : Array[Working]
@@ -841,6 +843,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         refill: None,
         refills: 0,
         refill_at: 0.0,
+        refill_floor: 0.0,
         refill_failures: 0,
         steered: [],
         steered_for: [],

@@ -1565,7 +1565,10 @@ export class Accounts {
     const row = this.deps.store.getSession(key);
     const now = this.deps.clock.currentTimeMillisUnsafe();
     if (!row) return now + SPENT_FOR_MS;
-    const own = this.refillOf(row.profile, row.model, this.deps.store.lastTurn(key)?.endedAt ?? now);
+    const since = this.deps.store.lastTurn(key)?.endedAt ?? now;
+    // (its own account read since the limit with room again: refilled, whatever time was expected)
+    const refilled = Number(this.healthOf(row.profile).quota?.checkedAt) > since && this.isWithinWindows(row.profile, row.model) && this.can(row.profile, row.model);
+    const own = refilled ? now : this.refillOf(row.profile, row.model, since);
     const config = this.deps.config();
     const runtime = runtimeNamed(row.runtime);
     const same = this.others(row).filter((p) => signsIn(this.healthOf(p.id)));
@@ -1622,9 +1625,10 @@ export class Accounts {
     return this.sameAccount(id, row.profile) || [...this.others(row), ...this.acrossOthers(row)].some((p) => this.sameAccount(id, p.id));
   }
 
-  /// Whether `id`'s base windows are currently within their included allowance (`usedPercent < 100`).
-  isWithinWindows(id: string): boolean {
-    const quota = this.healthOf(id).quota;
+  /// Whether `id`'s base windows are currently within their included allowance (`usedPercent < 100`); `model`: those it
+  /// runs under alone.
+  isWithinWindows(id: string, model?: string | null): boolean {
+    const quota = model === undefined ? this.healthOf(id).quota : this.modelQuota(id, this.healthOf(id).quota, model);
     return quota?.state === "ok" && withinWindows(quota, this.deps.clock.currentTimeMillisUnsafe());
   }
 
