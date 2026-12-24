@@ -544,7 +544,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
 }
 
 ///|
-/// A live view on a link of 57 ms through 北京中继, as pengxiao's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
+/// A live view on a link of 57 ms through 北京中继, as a person's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
 /// station saying it lost `loss` of what went to this device (None: a station before it says none), this device's own
 /// count of its connection `net_loss` (stationNet's, as the core words it); a phone's, or with keyboard and mouse.
 fn lossy_rig(loss : Option[Double], net_loss? : codec::Json, mouse? : Bool) -> ScreenRig {
@@ -1609,7 +1609,7 @@ test "screen.view and 手柄 sub-panel read gamepad pref screenGamepadMouse \"on
 fn switch_terminals(open : Bool, cwd? : String) -> codec::Json {
   let cwd = match cwd { Some(v) => v, None => "~/still.fail/station" }
 
-  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("左子健")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("周知远")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
 }
 
 ///|

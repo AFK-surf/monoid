@@ -32,7 +32,7 @@ fn stories_u12(_tips : sf::TipLayer) -> Array[Story] {
           let len : Int = states.length()
           ["已打开", "草稿", "已合并", "已关闭"][idx % len]
         }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点在金丝雀版本上的几处问题：助手、交接、时钟与日志" }, fn() {
-          [.Person("zuozijian", ""), .Size(128, 46), .Chip("12 个文件"), .Checks("passed", "18 项检查通过")]
+          [.Person("zhou-yuan", ""), .Size(128, 46), .Chip("12 个文件"), .Checks("passed", "18 项检查通过")]
         }, fn(e) { sfbase::peek_copy_node(e, fn() { "https://github.com/AFK-surf/monoid/pull/7279" }, "common.link.copy", story_copied) }, loc="src/sfstorybook/stories_u12.mbt:35:15-60:16@stillfail")
       })
       sf::button_node(card, fn() { "切换状态" }, fn() { state.set(state.get() + 1) }, tone=.Ghost, loc="src/sfstorybook/stories_u12.mbt:62:13-62:100@stillfail") |> ignore

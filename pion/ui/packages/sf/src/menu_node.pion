@@ -1835,7 +1835,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
         }
         Option::None => ()
       }
-      // (ticked, its check at its end where the menu says so (a chat's 抄送: 左子健's), what it is shown in stretching
+      // (ticked, its check at its end where the menu says so (a chat's 抄送's), what it is shown in stretching
       // to the row's end)
       if check_end {
         into.show(fn() { item().chosen == Some(true) }, fn(at) {

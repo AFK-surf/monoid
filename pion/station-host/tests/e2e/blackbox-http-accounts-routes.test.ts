@@ -1071,11 +1071,11 @@ const case4 = lane(async () => {
     // cancellation" (the command's words and the sign-in's own home; the page in the station's browser is not asked)
     await owner("PUT", "/profiles/sub1", { name: "Claude 1", runtime: "claude", access: { kind: "subscription" } });
     mkdirSync(join(s.data, "homes/sub1"), { recursive: true });
-    writeFileSync(join(s.data, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "cuesurf1@proton.me" } }));
+    writeFileSync(join(s.data, "homes/sub1/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "sub1@example.com" } }));
     await owner("POST", "/profiles/sub1/login");
     await wait("sub1", "needs_code");
     await owner("DELETE", "/profiles/sub1/login");
-    await owner("PUT", "/profiles/sub2", { name: "cuesurf2@proton.me", runtime: "claude", access: { kind: "subscription" } });
+    await owner("PUT", "/profiles/sub2", { name: "sub2@example.com", runtime: "claude", access: { kind: "subscription" } });
     await owner("POST", "/profiles/sub2/login");
     await wait("sub2", "needs_code");
     await owner("DELETE", "/profiles/sub2/login");
@@ -1085,8 +1085,8 @@ const case4 = lane(async () => {
     await owner("DELETE", "/profiles/sub3/login");
     const lines = readFileSync(join(s.out, "args.log"), "utf8").trim().split("\n");
     assert.deepEqual(lines.slice(-3), [
-      "auth login --claudeai --email cuesurf1@proton.me",
-      "auth login --claudeai --email cuesurf2@proton.me",
+      "auth login --claudeai --email sub1@example.com",
+      "auth login --claudeai --email sub2@example.com",
       "auth login --claudeai",
     ]);
     const loginOf = async (id: string) => ((await owner("GET", "/overview"))[1].logins ?? []).find((l: any) => l.id === id);

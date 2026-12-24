@@ -1456,8 +1456,8 @@ test("the pool shares sessions by what each account would lose, and keeps them o
     detail: null,
     checkedAt: 0,
   });
-  // As the station's accounts were on 2026-10-19 before the evening: cuesurf3 and cuesurf4 had the most of their week
-  // to lose; every session went to one of them in turn, and ran its five hours out.
+  // As the station's accounts were on 2026-10-19 before the evening: two of them had the most of their week
+  // to lose; every session went to one of the two in turn, and ran its five hours out.
   const health: Record<string, any> = {
     s1: { check: ok("ok"), quota: windows([0, 5], [4, 119]) },
     s2: { check: ok("ok"), quota: windows([0, 5], [1, 146]) },

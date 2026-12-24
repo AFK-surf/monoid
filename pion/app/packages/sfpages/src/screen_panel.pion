@@ -197,7 +197,7 @@ fn level_rank(level : String) -> Int {
 
 ///|
 /// How the view's link goes, as the signal mark and the viewer's bar say it: the worst of its round trip's level and
-/// what it lost (a link of 57 ms that loses a quarter of what goes is not good: pengxiao, 2026-11-17). What it lost
+/// what it lost (a link of 57 ms that loses a quarter of what goes is not good: 2026-11-17). What it lost
 /// only makes it worse; before the round trip is known, none.
 fn screen_link_level(st : Option[codec::Json], net : Option[codec::Json]) -> String {
   let mut worst = settings::text(settings::field(net, "rtt"), "level")

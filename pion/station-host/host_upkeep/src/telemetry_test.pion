@@ -9,8 +9,8 @@ test "parity(telemetry): paths under home directories lose the home; quoted text
 }
 
 test "parity(telemetry): Windows home directories lose the home too, as written, as a URL and as JSON escapes them" {
-  let home = "C:\\Users\\pengx"
-  debug_assert(scrub_paths("at C:\\Users\\pengx\\still\\hub.ts:12:3", home) == "at ~\\still\\hub.ts:12:3", "own Windows home scrubbed")
+  let home = "C:\\Users\\pennl"
+  debug_assert(scrub_paths("at C:\\Users\\pennl\\still\\hub.ts:12:3", home) == "at ~\\still\\hub.ts:12:3", "own Windows home scrubbed")
   debug_assert(scrub_paths("ENOENT: open 'C:\\Users\\bob\\.ember\\x.json'", home) == "ENOENT: open '~\\.ember\\x.json'", "other Windows home scrubbed")
   debug_assert(scrub_paths("file:///C:/Users/carol/a.ts", home) == "file:///~/a.ts", "Windows file URL home scrubbed")
   debug_assert(scrub_paths("{\"path\":\"D:\\\\Users\\\\dan\\\\x\"}", home) == "{\"path\":\"~\\\\x\"}", "JSON-escaped Windows home scrubbed")
