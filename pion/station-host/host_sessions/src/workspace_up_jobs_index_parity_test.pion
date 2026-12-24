@@ -484,7 +484,8 @@ test "workspace-up-jobs-index parity: concurrent new jobs and services do not ke
   db3.close()
 }
 
-test "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared workspace lookup seek in O(1) VM steps across 40/400/4000" {
+test "workspace-up-jobs-index parity: old-job rowid, same-port, and prepared workspace lookup seek in O(1) VM steps across 40/400/4000" (w : World) {
+  station_sys::set_world(w)
   // 1. Old-job rowid batch seek: mirrors private `builders_index::workspace_old_rowids("guard_last", "guard_end", false)`
   //    (exact SQL string pinned by `builders_index/src/builders_index_test.pion`).
   let old_vms : Array[Int] = []

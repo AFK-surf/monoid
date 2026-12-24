@@ -484,6 +484,7 @@ test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace r
 }
 
 test "xshare deep parity: dual-workspace host routes session.read/session.file to outside without hijacking same-ws or bare keys, and session_history explains refusal" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host `st-host` is in ws_B (home) AND ws_A (shared with caller `st-caller`).
   let ws_a = ("ws_A", "Alpha", [("st-caller", "Caller"), ("st-host", "Host")])
