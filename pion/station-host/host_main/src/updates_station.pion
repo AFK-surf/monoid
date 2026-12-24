@@ -195,13 +195,72 @@ fn windows_update_script(run_dir : String, given : Array[(String, String)], task
   host_upkeep::windows_update_script(run_dir, given, task)
 }
 
-fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String]) -> base_codec::Json {
-  host_upkeep::update_started_json(at, from, boot_id)
+fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None) -> base_codec::Json {
+  host_upkeep::update_started_json(at, from, boot_id, to=to)
+}
+
+fn update_backoff_delay_ms(failures : Int) -> Int64 {
+  if failures <= 1 {
+    UPDATE_BACKOFF_1_MS
+  } else if failures == 2 {
+    UPDATE_BACKOFF_2_MS
+  } else {
+    UPDATE_BACKOFF_MAX_MS
+  }
+}
+
+fn read_update_backoff(w : World, data : String) -> Option[UpdateBackoff] {
+  let text = match fs_read(w, data + UPDATE_BACKOFF_FILE) { Ok(t) => t; Err(_) => return None }
+  let j = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return None }
+  let version = match base_codec::json_get(j, "version") { Some(Str(v)) if v != "" => v; _ => return None }
+  let failures = match base_codec::json_get(j, "failures") { Some(Num(n, _)) if n.to_int() > 0 => n.to_int(); _ => return None }
+  let next_retry_at = match base_codec::json_get(j, "nextRetryAt") { Some(Num(n, _)) => n.to_int64(); _ => return None }
+  Some(UpdateBackoff::{ version: version, failures: failures, next_retry_at: next_retry_at })
+}
+
+fn write_update_backoff(data : String, b : UpdateBackoff) -> Bool {
+  let j = base_codec::json_obj([
+    ("version", base_codec::json_str(b.version)),
+    ("failures", base_codec::json_int(b.failures)),
+    ("nextRetryAt", base_codec::json_int64(b.next_retry_at)),
+  ])
+  station_sys::write_file_atomic(data + UPDATE_BACKOFF_FILE, base_codec::json_stringify(j).to_bytes())
+}
+
+fn Updates::clear_backoff(self : Updates, w : World) -> Unit {
+  match self.backoff {
+    Some(b) => {
+      if self.tried == Some(b.version) { self.tried = None }
+      if self.retry_at == b.next_retry_at { self.retry_at = -1L }
+    }
+    None => ()
+  }
+  self.backoff = None
+  let _ = fs_remove(w, self.data + UPDATE_BACKOFF_FILE)
+}
+
+fn Updates::record_update_failure(self : Updates, w : World, version : String, now : Int64) -> Option[UpdateBackoff] {
+  if version == "" { return None }
+  let prev = match read_update_backoff(w, self.data) { Some(b) => Some(b); None => self.backoff }
+  let failures = match prev {
+    Some(b) if b.version == version => b.failures + 1
+    _ => 1
+  }
+  let delay = update_backoff_delay_ms(failures)
+  let next = UpdateBackoff::{ version: version, failures: failures, next_retry_at: now + delay }
+  let _ = write_update_backoff(self.data, next)
+  self.backoff = Some(next)
+  host_upkeep::station_log_info(w, "updates", "station auto-update backing off after failed attempt", [
+    ("to", base_codec::json_str(version)),
+    ("failures", base_codec::json_int(failures)),
+    ("retryInMs", base_codec::json_int64(delay)),
+  ])
+  Some(next)
 }
 
 fn start_installer_windows(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
   let from = station_version_in(w, app)
-  if !host_upkeep::start_windows_installer(w, data, app, script, given, from, at) {
+  if !host_upkeep::start_windows_installer(w, data, app, script, given, from, at, to=Some(version)) {
     return Err(said("station.updates.couldNotStart", []))
   }
   host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version))])
@@ -214,7 +273,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
-  let started = update_started_json(at, from, station_sys::boot_id())
+  let started = update_started_json(at, from, station_sys::boot_id(), to=Some(version))
   if !station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(started).to_bytes()) {
     host_upkeep::station_log_warn(w, "updates", "update.started not written; a handover or restart will not say how the update went", [])
   }
@@ -277,6 +336,7 @@ fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[
   let j = match base_codec::json_parse(said_text) { Ok(j) => j; Err(_) => return }
   let at = match base_codec::json_get(j, "at") { Some(Num(n, _)) => n.to_int64(); _ => return }
   let from = match base_codec::json_get(j, "from") { Some(Str(f)) => Some(f); _ => None }
+  let to = match base_codec::json_get(j, "to") { Some(Str(t)) if t != "" => t; _ => "" }
   let saved_boot_id = match base_codec::json_get(j, "bootId") { Some(Str(b)) if b != "" => Some(b); _ => None }
   let has_exit = match fs_read(w, dir + "/update.exit") { Ok(c) if c.trim() != "" => true; _ => false }
   let stale_boot = match (saved_boot_id, current_boot_id) {
@@ -289,12 +349,14 @@ fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[
     let _ = fs_remove(w, dir + "/update.step")
     return
   }
+  if to != "" { self.tried = Some(to) }
   host_upkeep::station_log_info(w, "updates", "following the station's update started before this process", [])
-  self.follow(w, StartedUpdate::{ version: "", from: from, at: at })
+  self.follow(w, StartedUpdate::{ version: to, from: from, at: at })
 }
 
 fn Updates::follow(self : Updates, w : World, st : StartedUpdate) -> Unit {
   self.following = Some(st)
+  self.retry_at = -1L
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(st.at); i.step = None; i.progress = None; i.percent = None; i.failed = None; i.done = None })
   self.follow_at = clock_now_ms(w)
 }
@@ -340,7 +402,23 @@ fn Updates::look_follow(self : Updates, w : World) -> Unit {
   }
   host_upkeep::station_log_info(w, "updates", "the station's update ended", end_fields)
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.progress = None; i.percent = None; i.failed = failed; i.done = done })
+  let mut backoff_now : Option[UpdateBackoff] = None
+  if code == Some("0") {
+    self.clear_backoff(w)
+  } else if failed is Some(_) {
+    let target = if st.version != "" { st.version } else { self.tried.unwrap_or("") }
+    if target != "" { backoff_now = self.record_update_failure(w, target, now) }
+  }
   self.on_follow_finished(now, code, failed, done)
+  match backoff_now {
+    Some(b) => {
+      self.retried = None
+      self.retry_due = None
+      self.retry_at = b.next_retry_at
+      self.next_look = b.next_retry_at
+    }
+    None => ()
+  }
 }
 
 /// Pure follow-completion state transition (used by `look_follow`): timeout or success cancels retry;

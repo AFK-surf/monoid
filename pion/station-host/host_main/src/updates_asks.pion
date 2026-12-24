@@ -180,7 +180,10 @@ fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Optio
     match self.runtime_updating() { Some(r) => return refuse("station.updates.runtimeBusy", [("name", kind_name(r))]); None => () }
     match self.update_station(w, s, to, words) {
       Err(e) => { let _ = reply.send(Err(e)) }
-      Ok(_) => self.planning = Some(reply)
+      Ok(_) => {
+        self.clear_backoff(w)
+        self.planning = Some(reply)
+      }
     }
     return
   }
