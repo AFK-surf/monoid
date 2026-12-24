@@ -1230,7 +1230,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
         let marked = fn() { collections::opt_map(ws(), sfpages::workspace_marked).unwrap_or(false) }
         k.sq.pick(fn() { if here_pinned() { 2 } else if marked() { 1 } else { 0 } }, fn(m, which) {
           if which == 2 {
-            sf::icon_node(m, "chevrons-up-down", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+            sf::moving_icon_node(m, fn() { "chevrons-up-down" }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
           } else if which == 1 {
             sf::station_mark_node(m, fn() { collections::opt_map(ws(), fn(x) { x.emoji }).unwrap_or("") }, fn() { collections::opt_map(ws(), fn(x) { x.icon }).unwrap_or("") }, rail_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfdesk/rail_node.pion@stillfail")
           } else {

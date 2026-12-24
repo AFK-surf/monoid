@@ -7,7 +7,7 @@ import "view"
 
 // An icon that moves as what it shows moves in life (a bell rings, a gear turns): Invar's own act of it
 // (desktop_tokens::icon_gesture), played once and to its end each time `plays` comes on. At rest it is icon_node's drawing,
-// so is one Invar gives no act, a solid one, one that is not Invar's, and all of them where motion is reduced.
+// (one that has two states, a crossed-out eye, goes to its other and comes back), so is one Invar gives no act, a solid one, one that is not Invar's, and all of them where motion is reduced.
 
 ///|
 /// Icon `name` as icon_node draws it, acting once as `plays` comes on (never as it is made with `plays` on already).
@@ -31,12 +31,12 @@ pub fn moving_icon_node(parent : view::View, name : () -> String, size : Double,
     i.reacts(plays, fn(on) {
       let told = signals::untracked(name)
       guard on && !signals::untracked(ui::reduced_motion) && !signals::untracked(acts) else { return }
-      guard invar_icon_of(told) is Some((of, false)) && desktop_tokens::icon_motion(of) == desktop_tokens::IconMotion::Script else { return }
+      guard invar_icon_of(told) is Some((of, false)) && moving_icon_way(of) is Some((from, lasts, turns)) else { return }
       acted.set(told)
-      desktop_tokens::go_way_from(clock, i, desktop_tokens::icon_begins(of), 1.0, motion::tween_to(duration=desktop_tokens::icon_duration(of), ease=motion::linear), lands=false)
+      desktop_tokens::go_way_from(clock, i, from, 1.0, motion::tween_to(duration=lasts, ease=motion::linear), lands=false)
       if !made.contains(told) {
         made.push(told)
-        let glyph = desktop_ui::AnimatedGlyph(i, name=of, size~, ink_by=tint, progress=fn() { if acted.get() == told { clock.shown(i) } else { 0.0 } }, style=desktop_tokens::IconStyle::Invar)
+        let glyph = desktop_ui::AnimatedGlyph(i, name=of, size~, ink_by=tint, progress=fn() { if acted.get() == told { moving_icon_at(clock.shown(i), turns) } else { 0.0 } }, style=desktop_tokens::IconStyle::Invar)
         glyph
         .over(.Is(true), loc="src/controls/moving_icon_node.pion@ui")
         .alpha(.By(fn() { if acted.get() == told && acts() { 1.0 } else { 0.0 } }), loc="src/controls/moving_icon_node.pion@ui")
@@ -44,4 +44,24 @@ pub fn moving_icon_node(parent : view::View, name : () -> String, size : Double,
       }
     }, at_start=false)
   }, loc="src/controls/moving_icon_node.pion@ui")
+}
+
+///|
+/// How Invar's icon `of` acts: the share of its clock it begins at, how long all of it takes (ms), and the share at which
+/// one with two states turns back (1: an act that ends where it began). None: it has no act.
+fn moving_icon_way(of : String) -> Option[(Double, Double, Double)] {
+  match desktop_tokens::icon_motion(of) {
+    desktop_tokens::IconMotion::Script => Some((desktop_tokens::icon_begins(of), desktop_tokens::icon_duration(of), 1.0))
+    desktop_tokens::IconMotion::StateMorph => {
+      let (there, back) = desktop_tokens::icon_state_ms(of)
+      Some((0.0, there + back, there / (there + back)))
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// How far an act is as its clock is at `k`: there and back again where it `turns` before its end.
+fn moving_icon_at(k : Double, turns : Double) -> Double {
+  if turns >= 1.0 { k } else if k < turns { k / turns } else { (1.0 - k) / (1.0 - turns) }
 }

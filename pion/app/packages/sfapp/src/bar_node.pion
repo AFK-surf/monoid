@@ -1290,6 +1290,14 @@ fn bar_more_key() -> String {
 }
 
 ///|
+/// Whether the last slot's icon, drawn by `n`, is to act: its place was picked in the menu, and the glass has folded back
+/// so far that the tabs are seen again (an act under the menu would be over before anyone saw it).
+fn bar_more_plays(n : view::View) -> Bool {
+  let key = bar_more_key()
+  key != "" && bar.chosen.get() == key && bar_menu.tabs_shown_at(bar_moment(n, .Menu, bar_menu.morph_ends())) > 0.8
+}
+
+///|
 /// Laid-out left edge of slot `i` at resting notch position for capsule width `w`.
 fn bar_x_laid(w : Double, i : Int) -> Double {
   bar_part_said(.Notch) |> ignore
@@ -1363,13 +1371,13 @@ fn bar_more_mirror_node(at : view::View, icon : () -> String, glance : () -> Opt
         p.width(.Is(Some(28.0)), loc="src/sfapp/bar_node.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
         p.show(at_once=true, fn() { glance() is Option::None }, fn(i) {
           i.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
-          sf::icon_node(i, "", 28.0, .By(color), name_now=icon, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
+          sf::moving_icon_node(i, icon, 28.0, color, fn() { bar_more_plays(i) }, loc="src/sfapp/bar_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/bar_node.pion@stillfail")
         p.show(at_once=true, fn() { glance() is Some(_) }, fn(g) {
           g.over(.Is(true), loc="src/sfapp/bar_node.pion@stillfail") |> ignore
           sf::station_glyph_node(g, fn() {
             glance().unwrap_or(sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 })
-          }, 28.0, color, fn() { sf::theme().p.red }, loc="src/sfapp/bar_node.pion@stillfail")
+          }, 28.0, color, fn() { sf::theme().p.red }, plays=fn() { bar_more_plays(g) }, loc="src/sfapp/bar_node.pion@stillfail")
           |> ignore
         }, loc="src/sfapp/bar_node.pion@stillfail")
       }, loc="src/sfapp/bar_node.pion@stillfail")
@@ -1519,7 +1527,7 @@ fn bar_places_node(holder : view::View, w : () -> Double, row_top : () -> Double
             bar.open_menu(false, 0.0, t)
           }
           bar_retell(t)
-        }, chosen=fn(n) { bar.more_chosen.value_at(bar_moment(n, .More, bar.more_chosen.ends_at())) }, chosen_at=fn(t) { bar.more_chosen.value_at(t) }, chosen_move=fn(n, f) { bar_moved(n, .More, fn() { bar.more_chosen.ends_at() }, f) }, loc="src/sfapp/bar_node.pion@stillfail")
+        }, chosen=fn(n) { bar.more_chosen.value_at(bar_moment(n, .More, bar.more_chosen.ends_at())) }, chosen_at=fn(t) { bar.more_chosen.value_at(t) }, chosen_move=fn(n, f) { bar_moved(n, .More, fn() { bar.more_chosen.ends_at() }, f) }, plays=bar_more_plays, loc="src/sfapp/bar_node.pion@stillfail")
       })
       |> ignore
     }, loc="src/sfapp/bar_node.pion@stillfail")

@@ -10,7 +10,7 @@ import "view"
 // or pressed.
 
 ///|
-/// The rail of workspace ws1 whose places are 对话 and 文件, 文件 open, the pointer off it.
+/// The rail of workspace ws1 whose places are 对话, 文件 and 已隐藏, 文件 open, the pointer off it.
 fn rail_met_window() -> ui::Tester {
   sfbase::reset()
   let o = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
@@ -18,7 +18,7 @@ fn rail_met_window() -> ui::Tester {
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
       "workspaces" => Some(codec::Json::Array([o([("loaded", codec::Json::True), ("account", o([("email", s("lin@example.com"))])), ("workspaces", codec::Json::Array([o([("id", s("ws1")), ("name", s("W"))])]))])]))
-      "prefs" => Some(o([("workspace", s("ws1")), ("railView", o([("all", o([("items", codec::Json::Array([s("chats"), s("files")]))]))]))]))
+      "prefs" => Some(o([("workspace", s("ws1")), ("railView", o([("all", o([("items", codec::Json::Array([s("chats"), s("files"), s("hidden")]))]))]))]))
       _ => Option::None
     }
   })
@@ -72,6 +72,11 @@ test "a rail icon acts once each time the pointer comes on it, and the open plac
     t.move_to(600.0, 400.0)
     if rail_met_moves(t, rest) != 0 { panic("chats acts as the pointer goes") }
   }
+  // (hidden: an icon of two states goes to its other and comes back)
+  t.move_to(27.0, 115.0)
+  if rail_met_moves(t, rest) == 0 { panic("hidden does not act as it is met") }
+  t.move_to(600.0, 400.0)
+  t.run_for(500.0)
   // (files: the one shown)
   for _ in 0..<3 {
     t.move_to(27.0, 71.0)

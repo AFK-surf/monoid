@@ -1415,6 +1415,8 @@ fn BarModel::open_menu(self : BarModel, tracking : Bool, y : Double, t : Double)
   }
   menu.rise(t)
   menu.open.set(true)
+  // (what was chosen has acted: its icon does not again as the tabs come back)
+  self.chosen.set("")
   menu.tracking = tracking
   menu.in_rows = false
   menu.open_y = if tracking { Some(y) } else { Option::None }
@@ -1529,6 +1531,7 @@ fn BarModel::pick_row(self : BarModel, i : Int, t : Double) -> Unit {
   self.close_menu(t)
   sfbase::bar_more_shown(told.ws, place)
   if Option::Some(place) != told.active {
+    self.chosen.set(place)
     go_place(t, place, [told.flat], 0)
   }
 }
