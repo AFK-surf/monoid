@@ -2659,3 +2659,74 @@ test "automatic model panel updates the loading notice in place" {
     if shown(sf::t("web-main.model.pendingStation")) != (n == 1) { panic("singular notice") }
   }
 }
+
+///|
+/// A phone's panel of many models, two starred, and what it was asked; a row held, then what its menu offers pressed.
+fn model_pop_starred(calls : Array[(String, codec::Json)]) -> (ui::Tester, (String, String) -> Unit) {
+  let base = sfapp::fixture_app("newchat-providers-model-liked")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push((name, params))
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(ui::move_most_ms)
+  (t, fn(row, act) {
+    let (x, y, w, h) = t.get(.Button, label=row).rect
+    t.right_click(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    // (one thing to do is a menu, more a sheet)
+    if t.query(.MenuItem, label=act) is Some(_) { t.click(.MenuItem, label=act) } else { t.click(.Button, label=act) }
+    t.run_for(ui::move_most_ms)
+  })
+}
+
+///|
+test "small, many models: a model's star taken off from its row's menu takes its row out at once, the rest and its configurations as they were" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  if t.query(.Button, label="Kimi For Coding") is None || t.query(.Button, label="Sonnet 5") is None { panic("both starred have a row") }
+  menu("Kimi For Coding", "取消收藏")
+  let said = collections::arr_filter(calls, fn(c) { c.0 == "pick.like" })
+  if said.length() != 1 || settings::flag(Some(said[0].1), "liked") || settings::text(Some(said[0].1), "model") != "kimi-for-coding" { panic("its star is taken off once") }
+  if t.query(.Button, label="Kimi For Coding") is Some(_) { panic("no longer starred, its row is still there") }
+  if t.query(.Button, label="Sonnet 5") is None || t.query(.Button, label="Kimi For Coding · High") is None { panic("another row went with it") }
+}
+
+///|
+test "small, many models: the model picked keeps its row as its star is taken off, starred again from there" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  t.click(.Button, label="Kimi For Coding")
+  t.run_for(ui::move_most_ms)
+  let at = t.get(.Button, label="Kimi For Coding").rect.1
+  menu("Kimi For Coding", "取消收藏")
+  if t.get(.Button, label="Kimi For Coding").rect.1 != at { panic("the one picked left its place") }
+  menu("Kimi For Coding", "收藏")
+  menu("Kimi For Coding", "取消收藏")
+  if sffixture::new_fix.liked != ["claude-sonnet-5"] { panic("not taken off") }
+}
+
+///|
+test "small, many models: the star a row shows is pressed to take it off, not its model picked, and put back from what is said of it" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  let asked = fn(what : String) { collections::arr_filter(calls, fn(c) { c.0 == what && settings::field(Some(c.1), "model").is_some() }) }
+  let star = t.get(.Button, label="取消收藏 Kimi For Coding").rect
+  if star.2 < 44.0 || star.3 < 44.0 { panic("too small for a finger: \{star.2} by \{star.3}") }
+  let row = t.get(.Button, label="Kimi For Coding").rect
+  if star.0 < row.0 + row.2 * 0.7 { panic("in the way of the row's own press") }
+  // (at the edge of its room, past the star itself)
+  t.tap(star.0 + 4.0, row.1 + row.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if asked("pick.like").length() != 1 || !asked("pick.set").is_empty() { panic("its star pressed does not take it off alone") }
+  if t.query(.Button, label="Kimi For Coding") is Some(_) { panic("its row is still there") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 Kimi For Coding") is None { panic("not put back") }
+  // (a configuration's as a model's)
+  menu("GPT-6 Astra · High", "收藏")
+  t.click(.Button, label="取消收藏 GPT-6 Astra · High")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 GPT-6 Astra · High") is Some(_) { panic("a configuration's star stays") }
+  if t.query(.Button, label="GPT-6 Astra · High") is None { panic("used most, it is still there") }
+}
