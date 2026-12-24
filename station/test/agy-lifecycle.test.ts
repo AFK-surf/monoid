@@ -950,7 +950,7 @@ test("opening Antigravity sessions keeps --gemini-dir/config/hooks.json enabled 
   assert.match(cmd, platform.os === "windows" ? /^call ".*" ".*" 2>nul \|\| echo \{\}$/ : /\|\| printf '\{\}'$/);
   assert.equal(cmd, AGY_REPO_RULES_COMMAND);
   assert.equal(hooks.stillfail.PostInvocation[0].command, AGY_POST_INVOCATION_COMMAND);
-  if (platform.os !== "windows") assert.match(AGY_POST_INVOCATION_COMMAND, /^set -- "\$\{TMPDIR:-\$\{TMP:-\$\{TEMP:-\/tmp\}\}\}"\/stillfail-repo-rules\/agy-waiting\/\*; if \[ -e "\$1" \]; then .+; else printf '\{\}'; fi$/);
+  if (platform.os !== "windows") assert.match(AGY_POST_INVOCATION_COMMAND, /^set -- "\$\{TMPDIR:-\$\{TMP:-\$\{TEMP:-\/tmp\}\}\}"\/stillfail-repo-rules\/agy-waiting\/\*; if \[ -e "\$1" \]; then .+; else cat >\/dev\/null; printf '\{\}'; fi$/);
   else assert.equal(AGY_POST_INVOCATION_COMMAND, cmd);
   const stopCmd: string = hooks.stillfail.Stop[0].command;
   assert.equal(stopCmd.includes(AGY_STOP_HOOK), true);
