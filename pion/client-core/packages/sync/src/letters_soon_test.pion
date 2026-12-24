@@ -342,10 +342,10 @@ fn ls189_bytes_eq(a : Bytes, b : Bytes) -> Bool {
   true
 }
 
-fn ls189_sqlite_full_case(world : World, use_put_other : Bool) -> Unit {
+fn ls189_sqlite_full_case(use_put_other : Bool) -> Unit {
   // Keeping the transaction open after SQLITE_FULL depends on thread_digest_drop_upd; thread_settle_soon now handles both paths.
   let tag = if use_put_other { "put-other" } else { "raise-last" }
-  let (_, sh, c, _, _, _, _, path) = w193_open_wal(world, "full-" + tag)
+  let (_, sh, c, _, _, _, _, path) = w193_open_wal("full-" + tag)
   let db = c.db
   prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',11,1,1,'{\"id\":11,\"letters\":0,\"lettersLast\":0}')")
   prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{\"id\":12,\"letters\":0,\"lettersLast\":0}')")
@@ -372,7 +372,7 @@ fn ls189_sqlite_full_case(world : World, use_put_other : Bool) -> Unit {
   db.observe_errors(fn(_msg : String) -> Unit {
     if saw_code[0] == 0 {
       saw_code[0] = sh.last_err_code
-      saw_autocommit[0] = raw.autocommit().unwrap_or(true)
+      saw_autocommit[0] = raw.autocommit()
     }
   })
   sh.last_err_code = 0
@@ -407,9 +407,9 @@ fn ls189_sqlite_full_case(world : World, use_put_other : Bool) -> Unit {
   w193_cleanup(path)
 }
 
-fn ls189_autorollback_case(world : World, mode : Int) -> Unit {
+fn ls189_autorollback_case(mode : Int) -> Unit {
   let tag = if mode == 0 { "settle" } else if mode == 1 { "raise-last" } else { "put-other" }
-  let (_, sh, c, _, _, _, _, path) = w193_open_wal(world, "auto-" + tag)
+  let (_, sh, c, _, _, _, _, path) = w193_open_wal("auto-" + tag)
   let db = c.db
   prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',11,1,1,'{\"id\":11,\"letters\":0,\"lettersLast\":0}')")
   prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{\"id\":12,\"letters\":0,\"lettersLast\":0}')")
@@ -435,7 +435,7 @@ fn ls189_autorollback_case(world : World, mode : Int) -> Unit {
   db.observe_errors(fn(_msg : String) -> Unit {
     if saw_code[0] == 0 {
       saw_code[0] = sh.last_err_code
-      saw_autocommit[0] = raw.autocommit().unwrap_or(false)
+      saw_autocommit[0] = raw.autocommit()
     }
   })
   sh.last_err_code = 0
@@ -451,7 +451,7 @@ fn ls189_autorollback_case(world : World, mode : Int) -> Unit {
   }
   cws_must(saw_code[0] == 13 && saw_autocommit[0], "expected SQLITE_FULL (13) with SQLite auto-rollback, got " + saw_code[0].to_string())
   cws_must(db.full_error.is_some(), "full_error recorded")
-  cws_must(!batch_ok(db.in_transaction()) && raw.autocommit().unwrap_or(false) && !db.has_soon_open(), "auto-rollback cleared tx and soon_open")
+  cws_must(!batch_ok(db.in_transaction()) && raw.autocommit() && !db.has_soon_open(), "auto-rollback cleared tx and soon_open")
   cws_must(!store::thread_json_is_pending(db, OR_ST, 11), "pending cleared on auto-rollback")
   cws_must(db.soon_rollback_count() == losses + 1L, "rollback counter incremented once")
   if mode == 1 {
@@ -474,15 +474,15 @@ fn ls189_autorollback_case(world : World, mode : Int) -> Unit {
   w193_cleanup(path)
 }
 
-test "letters soon: SQLITE_FULL during thread_settle_soon keeps transaction intact until atomic rollback" (world : World) {
-  ls189_sqlite_full_case(world, false)
-  ls189_sqlite_full_case(world, true)
+test "letters soon: SQLITE_FULL during thread_settle_soon keeps transaction intact until atomic rollback" {
+  ls189_sqlite_full_case(false)
+  ls189_sqlite_full_case(true)
 }
 
-test "letters soon: SQLITE_FULL auto-rollback without trigger aborts settle and prevents partial writes" (world : World) {
-  ls189_autorollback_case(world, 0)
-  ls189_autorollback_case(world, 1)
-  ls189_autorollback_case(world, 2)
+test "letters soon: SQLITE_FULL auto-rollback without trigger aborts settle and prevents partial writes" {
+  ls189_autorollback_case(0)
+  ls189_autorollback_case(1)
+  ls189_autorollback_case(2)
 }
 
 test "letters soon: history_in_tx auto-rollback on history_raise_last_in_burst keeps staged outbox unresolved" {

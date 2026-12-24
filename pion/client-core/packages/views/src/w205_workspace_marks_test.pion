@@ -22,11 +22,11 @@ struct W205vProbe {
   mut fail_moved_any : Bool
 }
 
-fn w205v_wal_probed(world : World, tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, W205vProbe, String, String) {
+fn w205v_wal_probed(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, W205vProbe, String, String) {
   let (dir, path) = w200_tmp_dir(tag)
   let raw = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(world, path)
-  raw.keep_wal_file(tag, path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  raw.keep_wal_file(tag, path)
   let probe = W205vProbe::{ sqls: [], fail_said_many: false, fail_moved_any: false }
   let wrapped = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -115,8 +115,8 @@ fn w205v_has_key(items : Array[(String, base_codec::Json)], key : String, needle
   false
 }
 
-test "w205 answered_ahead near cap hits, dedup, SQL error retention, eviction keeps batch hits, and rollback invalidates" (world : World) {
-  let (db, raw, probe, dir, path) = w205v_wal_probed(world, "w205-ahead")
+test "w205 answered_ahead near cap hits, dedup, SQL error retention, eviction keeps batch hits, and rollback invalidates" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-ahead")
   let st = w200_st(1)
   let _ = w200_ok(db.run("BEGIN"))
   for th in 1..<541 {
@@ -223,8 +223,8 @@ test "w205 answered_ahead near cap hits, dedup, SQL error retention, eviction ke
   w200_wal_cleanup(dir, path)
 }
 
-test "w205 answered_ahead shrinks oversized cache to batch hits when unknown is empty" (world : World) {
-  let (db, raw, probe, dir, path) = w205v_wal_probed(world, "w205-shrink")
+test "w205 answered_ahead shrinks oversized cache to batch hits when unknown is empty" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-shrink")
   let st = w200_st(1)
   let _ = w200_ok(db.run("BEGIN"))
   for th in 1..<521 {
@@ -264,8 +264,8 @@ test "w205 answered_ahead shrinks oversized cache to batch hits when unknown is 
   w200_wal_cleanup(dir, path)
 }
 
-test "w205 marks_kept_read_items_with_meta guards unlisted pruning by moved_has_any and keeps parity" (world : World) {
-  let (db, raw, probe, dir, path) = w205v_wal_probed(world, "w205-prune")
+test "w205 marks_kept_read_items_with_meta guards unlisted pruning by moved_has_any and keeps parity" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-prune")
   w200_roster(db, 2)
   let st1 = w200_st(1)
   let st2 = w200_st(2)
@@ -342,8 +342,8 @@ test "w205 marks_kept_read_items_with_meta guards unlisted pruning by moved_has_
   w200_wal_cleanup(dir, path)
 }
 
-test "w205 marks_kept_rows batches corrupt, wrong-lang and v1 states into one get_chats_by_keys and preserves by_session fallback" (world : World) {
-  let (db, raw, probe, dir, path) = w205v_wal_probed(world, "w205-corrupt")
+test "w205 marks_kept_rows batches corrupt, wrong-lang and v1 states into one get_chats_by_keys and preserves by_session fallback" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-corrupt")
   w200_roster(db, 1)
   let st1 = w200_st(1)
   w200_must(db.verified_tables.contains("chat_row"), "chat_row verified")

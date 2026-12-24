@@ -4,7 +4,7 @@ import "base_codec"
 import "effect"
 import "sfbase"
 import "sql"
-import "sqlite"
+import "sqlite_ffi"
 import "sync"
 import "ui"
 
@@ -20,12 +20,16 @@ fn fs_chat_count(fs : Fs) -> Int {
 
 // Build the indexed corpus once per size. Each click starts with the same two
 // station chats and a fresh in-memory copy so even identical messages must appear exactly once.
-fn fs_send_setup(fs : Fs, n : Int, snapshot : sqlite::Db, first : Bool) -> Int64 {
+fn fs_send_setup(fs : Fs, n : Int, snapshot : sqlite_ffi::Db, first : Bool) -> Int64 {
   let th = fs_chat_of_three(fs)
   fs.st.chat("k-2", "标题")
   fs.run(3000, frame_ms=100)
   let db = fs.core.db
   if db.flush_soon() is sql::SqlResult::Err(e) { panic(e.message) }
+  let conn = match fs.sh.open_beside("account-u-alice") {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
   if first {
     let stmt = sync::sql_chat_upsert()
     if db.exec("BEGIN") is sql::SqlResult::Err(e) { panic(e.message) }
@@ -43,20 +47,11 @@ fn fs_send_setup(fs : Fs, n : Int, snapshot : sqlite::Db, first : Bool) -> Int64
     }
     if db.exec("COMMIT") is sql::SqlResult::Err(e) { panic(e.message) }
     while fs.core.chat_find_turn() {}
-    let conn = match fs.sh.open_beside("account-u-alice") {
-      Ok(c) => c
-      Err(e) => panic(e)
-    }
     if snapshot.backup_from(conn) is Err(e) { panic(e.message) }
-    let _ = conn.close()
   } else {
-    let conn = match fs.sh.open_beside("account-u-alice") {
-      Ok(c) => c
-      Err(e) => panic(e)
-    }
     if conn.backup_from(snapshot) is Err(e) { panic(e.message) }
-    let _ = conn.close()
   }
+  conn.close()
   fs_open(fs)
   fs.run(1200, frame_ms=100)
   if fs_chat_count(fs) != n { panic("unexpected corpus size: \{fs_chat_count(fs)}") }
@@ -132,7 +127,7 @@ fn fs_check_words(t : ui::Tester) -> Unit {
   }
 }
 
-fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite::Db, first : Bool) -> Array[Int64] {
+fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite_ffi::Db, first : Bool) -> Array[Int64] {
   let times = FsClick::{ take_enq: 0L, take_deq: 0L, take_ok: 0L, send_enq: 0L, send_deq: 0L, send_ok: 0L, take_req: "", send_req: "", take_reply: "", send_reply: "" }
   let fs = Fs::new(seed, observe=Some(fn(req, event) { times.observe(req, event) }))
   let th = fs_send_setup(fs, n, snapshot, first)
@@ -206,7 +201,7 @@ test "mention_send: a real click reaches chat.send during a live chatSearch" {
   let sizes = if bench { [1000, 10000] } else { [1000] }
   let labels = ["click_to_frame_us", "click_to_take_enq_us", "click_to_take_deq_us", "take_ok_to_send_enq_us", "click_to_send_enq_us", "click_to_send_deq_us", "click_to_send_ok_us", "walk_parts"]
   for n in sizes {
-    let snapshot = match sqlite::Db::open_in_memory(busy_timeout_ms=0) {
+    let snapshot = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE) {
       Ok(db) => db
       Err(e) => panic(e.message)
     }
@@ -221,7 +216,7 @@ test "mention_send: a real click reaches chat.send during a live chatSearch" {
       round[0] += 1
       None
     })
-    let _ = snapshot.close()
+    snapshot.close()
     for slot in 0..<2 {
       let parts : Array[String] = []
       if samples[slot].length() != count { panic("missing samples") }

@@ -80,8 +80,8 @@ fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
   true
 }
 
-test "text read where SQLite holds it: every length around a word, every bad UTF-8 at every offset, as it is or decoded lossily" (w : World) {
-  let r = rig(w)
+test "text read where SQLite holds it: every length around a word, every bad UTF-8 at every offset, as it is or decoded lossily" {
+  let r = rig()
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, b BLOB)"))
   let cases : Array[Bytes] = []
@@ -172,8 +172,8 @@ test "text read where SQLite holds it: every length around a word, every bad UTF
   r.done()
 }
 
-test "blobs, nulls, numbers and optional numbers read where they stand, and nested reads leave each row's text whole" (w : World) {
-  let r = rig(w)
+test "blobs, nulls, numbers and optional numbers read where they stand, and nested reads leave each row's text whole" {
+  let r = rig()
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, s TEXT, b BLOB, i INTEGER, f REAL)"))
   let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?, ?, ?, ?)", params=[sql::SqlParam::Int(1), sql::SqlParam::Text(""), sql::SqlParam::Blob(Bytes::new(0)), sql::SqlParam::Null, sql::SqlParam::Double(2.5)]))

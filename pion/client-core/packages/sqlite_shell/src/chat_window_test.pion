@@ -70,9 +70,7 @@ fn check_visible(db : sql::Sql, q : store::ChatWindowQuery, with_counts : Bool, 
     }
     _ => panic("missing meter")
   }
-  // Pure-Pion SQLite VM step accounting on 12-station tied-boundary fallback reaches 13,901 at limit=50
-  // (still strictly O(limit) vs >100k for a 6,000-row full scan).
-  must(steps > 0 && steps < q.limit * 280 + 1000, "steps " + steps.to_string())
+  must(steps > 0 && steps < q.limit * 250 + 1000, "steps " + steps.to_string())
 }
 
 test "visible windows use exact counts, skip empty stations and switch only after the index commits" {

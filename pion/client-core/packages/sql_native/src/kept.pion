@@ -1,15 +1,16 @@
-// A connection's prepared statements, the one used least recently let go first, one at a time:
-// recency a doubly linked list over slot indices (no statement refers to another, so no reference cycle),
-// a use and a letting go O(1).
+// A connection's prepared statements, the one used least recently let go first, one at a time, as
+// pion/station/packages/sql_db's `Kept` keeps a station connection's: recency a doubly linked list over slot indices
+// (no statement refers to another, so no reference cycle), a use and a letting go O(1).
 
-import "sqlite"
+import "sqlite_ffi"
 
-/// One statement kept: its SQL (its key), its fingerprint, and whether a call steps it now (a row
+/// One statement kept: its SQL (its key), its fingerprint and meter entry, and whether a call steps it now (a row
 /// reader running another statement of the same SQL prepares one of its own meanwhile).
 struct KeptStmt {
-  stmt : sqlite::Stmt
+  stmt : sqlite_ffi::Stmt
   sql : String
-  print : Print
+  print : sqlite_ffi::Print
+  mut entry : Int
   mut slot : Int
   mut busy : Bool
 }

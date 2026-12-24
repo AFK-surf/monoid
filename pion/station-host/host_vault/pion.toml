@@ -24,7 +24,7 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-
 js_json = { path = "../../station/packages/js_json" }
 jscase = { path = "../../station/packages/jscase" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
-net = { std = true }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/net" }
 
 [link.linux]
 c_sources = ["native/run_socket.c"]

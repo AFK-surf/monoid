@@ -1144,8 +1144,7 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 // Standalone C hosts link core_runtime_direct. Initialize both packages before installing the driver.
 #ifndef PION_CORE_IN_PION_APP
 extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
-extern void *pion_world_init(int argc, char **argv);
-extern void pion_sql_native_install(void *world);
+extern void pion_sql_native_install(void);
 #endif
 extern int mb_core_started_for_push(void);
 extern int32_t pion_core_runtime_start(
@@ -1231,7 +1230,7 @@ static _Atomic int g_bridge_active = 0;
 static void init_pion_consts_once(void) {
 #ifndef PION_CORE_IN_PION_APP
     pion_pkg_0L21_core_uruntime_udirect_init_consts();
-    pion_sql_native_install(pion_world_init(0, NULL));
+    pion_sql_native_install();
 #endif
 }
 
