@@ -53,7 +53,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     history: history,
     retry_gate: RetryGate::load(base, 0L),
   }
-  CopiesHandle::{keeper_views:Mutex::new(Map::new()),
+  CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3,
     wake: Channel::new(1),
     woken: AtomicInt::new(0),

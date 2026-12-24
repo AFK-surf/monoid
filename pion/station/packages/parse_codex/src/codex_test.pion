@@ -183,12 +183,12 @@ test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud
   )
   assert_eq_codex(
     cstr(js_json::JValue::Arr(ev1)),
-    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"working\"}},{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"m\\ud800\",\"step\":\"tool\",\"tool\":\"shell\",\"input\":\"\"}}]",
+    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"working\"}},{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"m\\ud800\",\"step\":\"tool\",\"tool\":\"shell\",\"input\":\"\"}},{\"type\":\"item\",\"id\":\"m\\ud800\",\"open\":true,\"by\":\"codex\"}]",
     "start ud800",
   )
   assert_eq_codex(
     cstr(js_json::JValue::Arr(ev2)),
-    "[{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"m\\ud801\",\"step\":\"text\"}}]",
+    "[{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"m\\ud801\",\"step\":\"text\"}},{\"type\":\"item\",\"id\":\"m\\ud801\",\"open\":true,\"by\":\"said\"}]",
     "start ud801",
   )
   let sb = StringBuilder::new()
@@ -205,7 +205,7 @@ test "parse_codex: lone surrogate round-trip preserves distinct \\ud800 and \\ud
   )
   assert_eq_codex(
     cstr(js_json::JValue::Arr(end1)),
-    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m\\ud800\"}}]",
+    "[{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m\\ud800\"}},{\"type\":\"item\",\"id\":\"m\\ud800\",\"open\":false}]",
     "end ud800 only",
   )
   assert_eq_codex(cstr(again.state()), "{\"open\":[\"m\\ud801\"],\"phase\":\"requesting\",\"model\":[\"m\\ud801\"]}", "ud801 still open")

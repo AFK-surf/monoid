@@ -4,6 +4,7 @@
 // station that starts again takes its sessions up from the runners (`adopt`), from what the previous one left
 // (`snapshot`) or, after a crash, from what the runner kept unread.
 import type { Router } from "./mb-agents.ts";
+import type { RunnerInfo } from "./runner.ts";
 import { startEnv } from "../ops/agent-env.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 
@@ -32,8 +33,9 @@ export class ModelUnsupportedError extends Error {
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-/// `silent` marks a timeout. Do not retry it as a network failure.
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean };
+/// `silent` marks a timeout. Do not retry it as a network failure. `unanswered`: its runtime never said whether it began, so
+/// what it was given is not given again by the station.
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean; unanswered?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =
@@ -432,6 +434,9 @@ export interface AgentDriver {
   /// The runners (./runner.ts ids) of the processes it holds now, those it is starting or taking up too: a runner of an
   /// agent's that no driver holds is nobody's, and ended (sessions/hub.ts `takeUp`, `orphanRunner`).
   ownedRunners?(): ReadonlySet<string>;
+  /// Told as the hub begins to end a runner no driver holds (sessions/hub.ts `endRunnerOf`): not to be taken up while it
+  /// goes, which would end it under who took it.
+  endingRunner?(info: RunnerInfo): void;
   /// The machine short of memory: what it keeps running with no turn on it and no session opening on it (Codex's
   /// app-servers) ended now, its sessions closed to open again with their next turn; how many processes were.
   evictIdle?(): Promise<number>;

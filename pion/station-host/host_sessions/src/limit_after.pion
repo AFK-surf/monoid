@@ -1,0 +1,126 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+
+// A turn whose failure names no limit (`model: …`) is where its account's allowance may show one: a runtime's words for
+// a limit change. The allowance is asked again before the turn ends (accounts.ts `limitAfter`, sessions_actors
+// `on_turn_ended_k`), the turn still under way meanwhile and nothing steered into it. One it shows ends the turn failed
+// `limit:<the model whose own limit it is, "" the account's>: <what the runtime said>`, whose notice offers 重新分配账号.
+struct LimitCheck {
+  turn : String
+  profile : String
+  error : String
+  fail_kind : TurnFailKind
+  due_mono_ms : Int64
+  mut answered : Bool
+}
+
+let LIMIT_CHECK_MOST_MS : Int64 = 60000L
+
+// Whether the end of `turn` waits for its account's allowance, asked by `ask` (`quota_again`).
+fn limit_asked(owner : TurnOwner, key : String, turn : String, error : Option[String], fail_kind : TurnFailKind, now_mono_ms : Int64, ask : (String) -> Option[Bool]) -> Bool {
+  let run = match owner.active.get(key) { Some(r) if r.turn == turn && !r.compact => r; _ => return false }
+  let said = match error { Some(e) => e; None => return false }
+  // (what a new process or a new Codex mends is no limit, and is known by its own words: stall_reopen.pion, codex_update.pion)
+  if codex_too_old(said) || auth_reopen_message(said) != said { return false }
+  // (nor is one that did not start, or was not heard from: told apart by its kind, whatever it said)
+  if (fail_kind is TurnFailKind::OpenTimeout) || (fail_kind is TurnFailKind::Unanswered) || (fail_kind is TurnFailKind::Silent) { return false }
+  if run.profile == "" || limit_moot(owner, key, run) || !failure_detail(fail_kind, said).starts_with("model:") { return false }
+  let answered = match ask(run.profile) { Some(v) => v; None => return false }
+  run.steerable = false
+  owner.failover.turn_ends.limit_checks.set(key, LimitCheck::{ turn, profile: run.profile, error: said, fail_kind, due_mono_ms: now_mono_ms + LIMIT_CHECK_MOST_MS, answered })
+  true
+}
+
+// A turn being stopped ends as it is, at once.
+fn limit_moot(owner : TurnOwner, key : String, run : Running) -> Bool {
+  owner.stopping.get(key) == Some(run.turn) || owner.suspending.get(key) == Some(run.turn) || host_runtime::cancelled(run.stop)
+}
+
+// The allowance of the profile `done` is of was read, or could not be: whether an end waited for it.
+fn limit_answered(owner : TurnOwner, done : ProfileDone) -> Bool {
+  let id = match done { QuotaChecked(_, p, _, _, _) | Probed(_, p, _, _, _, _) | HostSaid(_, p, false, _, _, _) => p; _ => return false }
+  let checks = owner.failover.turn_ends.limit_checks
+  let mut any = false
+  for key in checks.keys() { if checks[key].profile == id { checks[key].answered = true; any = true } }
+  any
+}
+
+fn limit_checks_delay(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  let checks = owner.failover.turn_ends.limit_checks
+  let mut best = -1L
+  for key in checks.keys() {
+    let c = checks[key]
+    let run = match owner.active.get(key) { Some(r) if r.turn == c.turn => r; _ => { let _ = checks.remove(key); continue } }
+    let left = if c.answered || limit_moot(owner, key, run) || c.due_mono_ms <= now_mono_ms { 0L } else { c.due_mono_ms - now_mono_ms }
+    if best < 0L || left < best { best = left }
+  }
+  best
+}
+
+// The ends that wait no longer, each with what it failed with.
+fn limit_checks_due(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, now_ms : Int64) -> Array[(String, String, Option[String], TurnFailKind)] {
+  let checks = owner.failover.turn_ends.limit_checks
+  let due : Array[(String, String, Option[String], TurnFailKind)] = []
+  for key in checks.keys() {
+    let c = checks[key]
+    let moot = match owner.active.get(key) { Some(r) if r.turn == c.turn => limit_moot(owner, key, r); _ => true }
+    if !c.answered && !moot && c.due_mono_ms > now_mono_ms { continue }
+    let _ = checks.remove(key)
+    let shown = if c.answered && !moot { limit_shown_on(w_opt, db, owner, key, c.profile, now_ms) } else { None }
+    due.push((key, c.turn, Some(match shown { Some(name) => "limit:" + name + ": " + c.error; None => c.error }), c.fail_kind))
+  }
+  due
+}
+
+// The ends still waiting as the station stops: each as it failed, of a turn still under way.
+fn limit_checks_left(owner : TurnOwner) -> Array[(String, String, Option[String], TurnFailKind)] {
+  let checks = owner.failover.turn_ends.limit_checks
+  let left : Array[(String, String, Option[String], TurnFailKind)] = []
+  for key in checks.keys() {
+    match owner.active.get(key) {
+      Some(r) if r.turn == checks[key].turn => left.push((key, checks[key].turn, Some(checks[key].error), checks[key].fail_kind))
+      _ => ()
+    }
+  }
+  checks.clear()
+  left
+}
+
+fn limit_window_full(ws : Array[station_drivers::QuotaWindow], now_ms : Int64) -> Option[station_drivers::QuotaWindow] {
+  for w in ws { if w.used_percent >= 100 && !(w.resets_at is Some(at) && at <= now_ms) { return Some(w) } }
+  None
+}
+
+// The limit profile `id`'s allowance shows for what session `key` runs: "" the account's, else the model's by its name.
+fn limit_shown_on(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, id : String, now_ms : Int64) -> Option[String] {
+  let q = match ProfileStatusSnapshot::load_one(db, id).health_at(id, None, now_ms).quota { Some(v) if v.state == "ok" => v; _ => return None }
+  let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r, "model")); _ => None }
+  match station_drivers::quota_for_model(Some(station_drivers::ProfileQuota::{ ..q, scoped: [] }), model) {
+    Some(own) if limit_window_full(own.windows, now_ms).is_some() => return Some("")
+    _ => ()
+  }
+  let runs = match model { Some(m) => Some(m); None => match profile_from_config(w_opt, owner.data, id) { Some(p) => optional(field(p, "model")); None => None } }
+  if runs.is_none() { return None }
+  match station_drivers::quota_for_model(Some(station_drivers::ProfileQuota::{ ..q, windows: [] }), runs) {
+    Some(own) => match limit_window_full(own.windows, now_ms) { Some(w) => w.model_scope; None => None }
+    None => None
+  }
+}
+
+// Profile `id`'s allowance asked again now (accounts/index.ts `readQuota`): None where it cannot be, else whether the
+// answer is there already (what is kept of it: a login probed a moment ago, or nothing asked in the background, hub_rig).
+fn ProfileDoor::quota_again(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64) -> Option[Bool] {
+  let p = match profile_from_config(w_opt, self.data, id) { Some(v) => v; None => return None }
+  if self.tokens.suppress_bg_io { return Some(true) }
+  if !is_borrowed(p) && is_local_claude_setup_token_at(self.data, p, now_ms) {
+    // (one probed a moment ago is not probed again: what it told stands; one being probed now is waited for)
+    let probed = self.tokens.probing.contains(id)
+    return match self.token_quota_at(w_opt, db, owner, id, true, None, now_ms) {
+      None => Some(false)
+      Some(r) => if r.status == 200 { Some(!probed) } else { None }
+    }
+  }
+  if (if is_borrowed(p) { self.submit_ask_host(id, false, None) } else { self.submit_quota(id, p, None) }) { Some(false) } else { None }
+}

@@ -142,14 +142,18 @@ test "POST /move goes light only where files says so, and refuses what a light m
   let lang = host_upkeep::config_lang(w, dir)
   let h = MoveHandle::new_inert(dir)
   let plane = host_mesh::PlaneInbox::new()
-  let ask = fn(back : Bool, more : String) -> host_http::Reply {
-    h.begin(w, dir, lang, plane, "ws-1", back, "{\"to\":\"st-b\",\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"s-1\"," + more + "}", "u-1")
-  }
-  for bad in ["\"files\":\"fast\"", "\"files\":\"without\",\"withNeeds\":true", "\"files\":\"without\",\"all\":true", "\"files\":\"without\",\"history\":\"with\""] {
-    let r = ask(false, bad)
-    debug_assert(r.status == 400 && r.body.contains("files"), bad + ": " + r.body)
-  }
-  debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let ask = fn(back : Bool, more : String) -> host_http::Reply {
+      h.begin(w, dir, lang, plane, "ws-1", back, "{\"to\":\"st-b\",\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"s-1\"," + more + "}", "u-1")
+    }
+    for bad in ["\"files\":\"fast\"", "\"files\":\"without\",\"withNeeds\":true", "\"files\":\"without\",\"all\":true", "\"files\":\"without\",\"history\":\"with\""] {
+      let r = ask(false, bad)
+      debug_assert(r.status == 400 && r.body.contains("files"), bad + ": " + r.body)
+    }
+    debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
+    plane.input.close()
+  })
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
