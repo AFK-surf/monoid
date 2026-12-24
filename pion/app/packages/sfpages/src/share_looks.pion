@@ -368,8 +368,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
   let total = fn() { collections::arr_last(stats()) }
   look_box(c, flat, sf::share_receipt_ground, fn(c) {
     c.box(style=receipt_head(), fn(c) {
-      c.rich(product_runs(fn(s, dot) { if dot { text::span(s, mono=true, color=sf::share_receipt_orange) } else { text::span(s, mono=true) } }), style=receipt_brand)
-      |> ignore
+      c.rich_by(fn() { product_runs(fn(s, dot) { if dot { text::span(s, mono=true, color=sf::share_receipt_orange) } else { text::span(s, mono=true) } }) }, style=receipt_brand)
       code_words(c, fn() { settings::text(fleet(), "at") }, receipt_dim)
     })
     |> ignore

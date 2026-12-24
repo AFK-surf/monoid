@@ -175,8 +175,8 @@ fn night_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   c.box(style=if flat { pic_box_flat() } else { pic_box() }, fn(c) {
     c.box(style=pic_head(), fn(c) {
       c.box(style=pic_grow(), fn(c) {
-        let words = product_runs(fn(s, dot) { if dot { text::span(s, color=sf::share_orange) } else { text::span(s) } })
-        c.rich(words, style=pic_brand, face=sfbase::share_face_given()) |> ignore
+        let words = fn() { product_runs(fn(s, dot) { if dot { text::span(s, color=sf::share_orange) } else { text::span(s) } }) }
+        c.rich_by(words, style=pic_brand, face=sfbase::share_face_given())
       })
       |> ignore
       pic_words(c, fn() { settings::text(fleet(), "at") }, pic_at)

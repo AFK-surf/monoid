@@ -20,18 +20,30 @@
 // agent's turn, a job), a restart goes on in the background, apart from the caller: the drain waits for the caller's
 // own turn to end, which does not end while it waits. A station already on this release is left as it is.
 
-import { tr, type Lang } from "./i18n.ts";
-import { PRODUCTS } from "../../client/i18n/brand.ts";
+import { trOf, type Lang } from "./i18n.ts";
+import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
 import { WEB_DELTA } from "./release-names.ts";
 export { tuiInstallScript } from "./install-tui.ts";
+
+/**
+ * An installer's words, the product's name and its command in them the script's own to say as it runs: `name` and
+ * `command` stand for them. A release carries one installer for every product's stations, and a station gone on with
+ * from still.fail keeps that command, so neither is known where the script is made.
+ */
+export function installWords(lang: Lang, key: string, args: Record<string, string>, name: string, command: string): string {
+  // (the station come from still.fail is still.fail's, its command too, whatever cloud says so)
+  if (key === "cloud.install.goesOn") return trOf(STILLFAIL, lang, key, args);
+  // (marks first: a `{` in what stands for them is not one of the words' own arguments)
+  return trOf({ ...STILLFAIL, name: "\u0001", id: "\u0002" }, lang, key, args).replaceAll("\u0001", () => name).replaceAll("\u0002", () => command);
+}
 
 /**
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
  * test channel's (beta/, scripts/release.sh --beta). STILLFAIL_CHANNEL where it runs says otherwise.
  */
 export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
-  return script((key, args) => tr(lang, key, args)).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
+  return script((key, args = {}) => installWords(lang, key, args, "${product_name}", "${product}")).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
 }
 
 /** The installer's `case "$origin"` for each product other than still.fail (client/i18n/brand.ts): its id and reverse
@@ -213,7 +225,7 @@ export function releaseType(file: string): string | null {
 // What it says is in the language it was asked for (?lang=, Accept-Language); `say` gives it, with what the shell puts
 // in ($names, $(commands)) given as arguments.
 const script = (say: (key: string, args?: Record<string, string>) => string) => `#!/bin/sh
-# Installs the still.fail station on this machine and joins it to a workspace in still.fail cloud:
+# Installs the station on this machine and joins it to a workspace:
 #   curl __ORIGIN__/i | sh
 #   curl -fsSL __ORIGIN__/install.sh | sh -s -- <token> [<lock>] [rig:<person>]
 # /i (index.ts) is this script asking for a code: the six characters 「添加 station」 shows, asked for at the terminal
@@ -222,7 +234,7 @@ const script = (say: (key: string, args?: Record<string, string>) => string) => 
 # <lock>: the workspace lock's hash the station pins (a locked workspace's command gives it).
 # rig:<person>: the machine joins as a rig (a station that only runs tasks), its person's own lock's hash pinned (a rig's command gives it).
 # STILLFAIL_CHANNEL=beta gets the test channel's release (stable: the usual one); this copy defaults to __CHANNEL__.
-# The token comes from 「添加 station」 in still.fail. Running it again updates it and keeps its data (~/.stillfail).
+# The token comes from 「添加 station」 in the app. Running it again updates it and keeps its data.
 set -eu
 origin="__ORIGIN__"
 token="\${1:-}"

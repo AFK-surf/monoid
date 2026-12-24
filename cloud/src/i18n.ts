@@ -75,13 +75,18 @@ export function cloudProduct(): Product {
 
 /** The words for `key` in a language, with `args` put in for `{name}`; `n` chooses between `one` and `other`. */
 export function tr(language: Lang, key: string, args?: Args): string {
+  return trOf(cloudProduct(), language, key, args);
+}
+
+/** `tr`, naming `product` whichever cloud this is. */
+export function trOf(product: Product, language: Lang, key: string, args?: Args): string {
   const fallback = language === "ja" || language === "ko" ? (CATALOG.en[key] ?? CATALOG.zh[key]) : CATALOG.zh[key];
   const found = CATALOG[language][key] ?? fallback;
   let text: string;
   if (found === undefined) text = key;
   else if (typeof found === "string") text = found;
   else text = (args && Number(args.n) === 1 ? found.one : undefined) ?? found.other;
-  text = branded(text, cloudProduct());
+  text = branded(text, product);
   if (!args) return text;
   return text.replace(/\{(\w+)\}/g, (all, name: string) => (name in args ? String(args[name]) : all));
 }
