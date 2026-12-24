@@ -356,6 +356,19 @@ test "poster: one no maker can make is told apart from one cut off, stopped or l
     if !(known(e) is Ok(None)) { panic("the maker ended, no poster comes of it") }
   }
   if !(known(Err("ffmpeg failed or was cancelled")) is Err(_)) { panic("cut off by its time, told as none") }
+  // One maker cut off, the next not here; and one made whole that could not be put in its place (a directory is there).
+  let both = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] == "qlmanage" { Err("qlmanage failed or was cancelled") } else { Err("ENOENT: " + args[0]) }
+  })
+  if (session_poster_known(both, film, data + "/thumbs") is Ok(None)) == (station_sys::os_name() == "darwin") { panic("the first maker cut off, told by the second alone") }
+  if !station_sys::mkdir_p(poster_path_for(film, data + "/thumbs") + "/taken") { panic("in its place") }
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let unkept = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] != "ffmpeg" { return Err("ENOENT: " + args[0]) }
+    if station_sys::clone_file(jpg, args[args.length() - 1], true).is_err() { panic("jpeg") }
+    Ok("")
+  })
+  if !(session_poster_known(unkept, film, data + "/thumbs") is Err(_)) { panic("made but not kept, told as none") }
   let stopped = video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 255") })
   host_runtime::cancel(stopped.stop)
   if !(session_poster_known(stopped, film, data + "/thumbs") is Err(_)) { panic("stopped, told as none") }

@@ -620,19 +620,26 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String)
   }, wait=work.deadline == 0L)
 }
 
-// The same, telling a movie no poster comes of (`Ok(None)`: the maker ran to its end, or is not here) from one whose
-// poster is not known (`Err`: the maker cut off by its time or a stop, another's making waited on that gave none).
+// The same, telling a movie no poster comes of (`Ok(None)`: each maker tried ran to its end with none, or is not here)
+// from one whose poster is not known (`Err`: a maker cut off by its time or a stop, one made but not kept, another's
+// making waited on that gave none).
 fn session_poster_known(work : PosterWork, video : String, thumbs_dir : String) -> Result[Option[String],String] {
-  let ended = [false]
+  let tried = [false]
+  let unknown = [false]
   let seen = PosterWork::{ ..work, run: fn(args : Array[String], ms : Int) -> Result[String,String] {
     let r = (work.run)(args,ms)
-    // (`run_output`'s words: one that exited by itself, one not installed)
-    ended[0] = match r { Ok(_) => true; Err(e) => e.starts_with("exit ") || e.starts_with("ENOENT: ") }
+    tried[0] = true
+    match r {
+      // (what each writes is its last argument: a whole JPEG there and no poster after is one that could not be kept)
+      Ok(_) => if poster_ready(args[args.length() - 1]) { unknown[0] = true }
+      // (`run_output`'s words: one that exited by itself, one not installed)
+      Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
+    }
     r
   } }
   match ensure_session_poster(seen, video, thumbs_dir) {
     Some(p) => Ok(Some(p))
-    None => if ended[0] && !host_runtime::cancelled(work.stop) { Ok(None) } else { Err("the poster could not be made") }
+    None => if tried[0] && !unknown[0] && !host_runtime::cancelled(work.stop) { Ok(None) } else { Err("the poster could not be made") }
   }
 }
 
