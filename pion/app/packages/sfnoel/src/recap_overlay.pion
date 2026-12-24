@@ -20,6 +20,44 @@ let recap_btn_dark_border : Int64 = 0xFFFFFF29L
 let recap_backdrop_blur_pt : Double = 10.0
 let recap_enter_ms : Double = 320.0
 
+struct RecapBackdropKey {
+  valid : Bool
+  w : Int
+  h : Int
+  dpr : Double
+  dark : Bool
+  comma : Bool
+  gpu_ep : Int
+  vid_at : Int
+  vid_gen : Int
+}
+
+fn recap_backdrop_key_empty() -> RecapBackdropKey {
+  RecapBackdropKey::{ valid: false, w: 0, h: 0, dpr: 0.0, dark: false, comma: false, gpu_ep: -1, vid_at: -1, vid_gen: -1 }
+}
+
+fn RecapBackdropKey::matches(
+  self : RecapBackdropKey,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  dark : Bool,
+  comma : Bool,
+  gpu_ep : Int,
+  vid_at : Int,
+  vid_gen : Int,
+) -> Bool {
+  self.valid &&
+  self.w == w &&
+  self.h == h &&
+  self.dpr == dpr &&
+  self.dark == dark &&
+  self.comma == comma &&
+  self.gpu_ep == gpu_ep &&
+  self.vid_at == vid_at &&
+  self.vid_gen == vid_gen
+}
+
 ///|
 struct RecapSession {
   id : Int
@@ -37,6 +75,12 @@ struct RecapSession {
   copied : signals::Signal[Bool]
   ///| The scene drawn by a registered `Recap3dPlayer`, else the summary card.
   mut native : Option[RecapNative]
+  ///| One-shot half-res frozen blurred backdrop replacing live root `.blur(10.0)` while native scene is open.
+  frozen_backdrop_ready : signals::Signal[Bool]
+  backdrop_rev : signals::Signal[Int]
+  mut backdrop_tgt : Option[ui::ShaderTarget]
+  mut backdrop_key : RecapBackdropKey
+  mut backdrop_pending : Bool
   mut disposed : Bool
   // (the night coming in over the app as it opens: 0 the app as it was, 1 the recap's whole)
   enter : motion::Way
@@ -44,6 +88,12 @@ struct RecapSession {
 
 ///|
 let recap_session : ui::WindowSlot[Option[RecapSession]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let recap_backdrop_node : ui::WindowSlot[Option[view::View]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let recap_backdrop_node_ver : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
 
 ///|
 let recap_seq : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
@@ -55,18 +105,193 @@ let recap_seen_window : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false 
 let recap_src_slot : ui::WindowSlot[Option[sfbase::Source]] = ui::WindowSlot::new(fn() { Option::None })
 
 ///|
+/// Registers the underlying app content node captured once as the recap's frozen blurred backdrop
+///| (excluding the recap overlay itself so resize/theme changes never self-reference).
+pub fn recap_register_backdrop_node(v : view::View) -> Unit {
+  recap_backdrop_node.set(Some(v))
+  recap_backdrop_node_ver.set(recap_backdrop_node_ver.untracked() + 1)
+  let vid = v.id()
+  v.owns(fn() {
+    match recap_backdrop_node.untracked() {
+      Some(cur) if cur.id().at == vid.at && cur.id().gen == vid.gen => {
+        recap_backdrop_node.set(Option::None)
+        recap_backdrop_node_ver.set(recap_backdrop_node_ver.untracked() + 1)
+      }
+      _ => ()
+    }
+  })
+  |> ignore
+}
+
+///|
 /// Whether the 2026 Christmas Recap full-window overlay is open in the current window.
 pub fn recap_open() -> Bool {
   recap_session.get() is Some(_)
 }
 
 ///|
-/// Gaussian blur radius (pt) applied to the underlying app while the see-through native 3D Christmas Recap is open,
-/// easing in with the scene's first frame and staying 0.0 when closed or showing the opaque fallback summary card.
+/// Gaussian blur radius (pt) applied to the underlying app while the see-through native 3D Christmas Recap is open.
+/// Returns 0.0 once the one-shot frozen blurred backdrop texture is ready so the root tree avoids live whole-window
+/// blur re-captures on every frame; falls back to `10.0 * enter` only when offscreen capture/shaders are unavailable.
 pub fn recap_backdrop_blur(v : view::View) -> Double {
   match recap_session.get() {
-    Some(sess) if sess.native is Some(_) && sess.fallback_reason.get() == "" => recap_backdrop_blur_pt * sess.enter.shown_on(v)
+    Some(sess) if sess.native is Some(_) && sess.fallback_reason.get() == "" && !sess.frozen_backdrop_ready.get() =>
+    recap_backdrop_blur_pt * sess.enter.shown_on(v)
     _ => 0.0
+  }
+}
+
+///|
+/// Portable GLSL ES 3.00 separable 1D Gaussian blur using bilinear-paired taps (covers up to +/-44 texels at 0.5x
+/// physical resolution, matching 10pt Gaussian softness up to 3x DPR with clamp-to-edge and alpha normalization).
+/// `u0 = (step_x, step_y, sigma_px, 0.0)`, `u1 = (half_src_x, half_src_y, 0.0, 0.0)`.
+fn recap_blur_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec2 step_uv = u0.xy;\n" +
+  "  float sigma = max(u0.z, 0.5);\n" +
+  "  float inv2s2 = 0.5 / (sigma * sigma);\n" +
+  "  vec2 half_px = u1.xy;\n" +
+  "  vec4 c = invar_tex0(clamp(uv, half_px, vec2(1.0, 1.0) - half_px));\n" +
+  "  vec3 sum_rgb = c.rgb;\n" +
+  "  float sum_a = c.a;\n" +
+  "  for (int i = 1; i <= 22; i++) {\n" +
+  "    float t0 = float(i * 2 - 1);\n" +
+  "    float t1 = float(i * 2);\n" +
+  "    float w0 = exp(-t0 * t0 * inv2s2);\n" +
+  "    float w1 = exp(-t1 * t1 * inv2s2);\n" +
+  "    float wp = w0 + w1;\n" +
+  "    if (wp < 0.0005) {\n" +
+  "      break;\n" +
+  "    }\n" +
+  "    float off = (t0 * w0 + t1 * w1) / wp;\n" +
+  "    vec2 u_pos = clamp(uv + step_uv * off, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec2 u_neg = clamp(uv - step_uv * off, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec4 sp = invar_tex0(u_pos);\n" +
+  "    vec4 sn = invar_tex0(u_neg);\n" +
+  "    sum_rgb += (sp.rgb + sn.rgb) * wp;\n" +
+  "    sum_a += (sp.a + sn.a) * wp;\n" +
+  "  }\n" +
+  "  if (sum_a > 0.005) {\n" +
+  "    return vec4(sum_rgb / sum_a, 1.0);\n" +
+  "  }\n" +
+  "  return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "}\n"
+}
+
+fn recap_theme_bg_rgba() -> (Double, Double, Double, Double) {
+  let c = sf::theme().p.bg
+  let r = ((c >> 24) & 0xFFL).to_double() / 255.0
+  let g = ((c >> 16) & 0xFFL).to_double() / 255.0
+  let b = ((c >> 8) & 0xFFL).to_double() / 255.0
+  (r, g, b, 1.0)
+}
+
+fn recap_release_backdrop(sess : RecapSession) -> Unit {
+  sess.backdrop_key = recap_backdrop_key_empty()
+  sess.backdrop_pending = false
+  match sess.backdrop_tgt {
+    Some(tgt) => {
+      sess.backdrop_tgt = Option::None
+      sess.frozen_backdrop_ready.set(false)
+      sess.backdrop_rev.set(sess.backdrop_rev.untracked() + 1)
+      tgt.destroy()
+    }
+    None => sess.frozen_backdrop_ready.set(false)
+  }
+}
+
+fn recap_backdrop_capture(sess : RecapSession, w : Int, h : Int, dpr : Double, dark : Bool, comma : Bool, gpu_ep : Int) -> Unit {
+  if sess.disposed || w <= 0 || h <= 0 || sess.fallback_reason.untracked() != "" {
+    return
+  }
+  let bg_node = match recap_backdrop_node.untracked() {
+    Some(node) if node.alive() => node
+    _ => {
+      // Never fall back to whole-window capture_frame_snapshot(): stay on live blur so the overlay never self-captures.
+      recap_release_backdrop(sess)
+      return
+    }
+  }
+  let sc = if dpr > 0.0 { dpr } else { 1.0 }
+  let vid = bg_node.id()
+  if sess.backdrop_key.matches(w, h, sc, dark, comma, gpu_ep, vid.at, vid.gen) {
+    sess.backdrop_pending = false
+    return
+  }
+  let (_, _, nw, nh) = bg_node.rect()
+  if nw <= 0.0 || nh <= 0.0 {
+    // Wait until the remounted app node (e.g. during comma_look switch) finishes layout so we never self-capture.
+    sess.backdrop_pending = true
+    if sess.native is Some(nat) {
+      nat.pump_active.set(true)
+    }
+    return
+  }
+  sess.backdrop_pending = false
+  let key = RecapBackdropKey::{ valid: true, w, h, dpr: sc, dark, comma, gpu_ep, vid_at: vid.at, vid_gen: vid.gen }
+  sess.backdrop_key = key
+  let snap = match ui::capture_node_snapshot(bg_node, scale=sc * 0.5, bg=recap_theme_bg_rgba()) {
+    Some(s) => s
+    None => {
+      recap_release_backdrop(sess)
+      sess.backdrop_key = key
+      return
+    }
+  }
+  let (sw, sh) = snap.phys_size()
+  let pw = (w.to_double() * sc).round().to_int().max(1)
+  let ph = (h.to_double() * sc).round().to_int().max(1)
+  let bw = (pw / 2).max(1)
+  let bh = (ph / 2).max(1)
+  if sw <= 0 || sh <= 0 {
+    snap.release()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
+    return
+  }
+  let blur_sh = match ui::CustomShader::compile_portable(recap_blur_shader_src()) {
+    Ok(sh_prog) => sh_prog
+    Err(_) => {
+      snap.release()
+      recap_release_backdrop(sess)
+      sess.backdrop_key = key
+      return
+    }
+  }
+  let tmp = ui::ShaderTarget::new(bw, bh)
+  let out = ui::ShaderTarget::new(bw, bh)
+  if !tmp.is_alive() || !out.is_alive() {
+    tmp.destroy()
+    out.destroy()
+    blur_sh.destroy()
+    snap.release()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
+    return
+  }
+  let sigma_half = recap_backdrop_blur_pt * sc * 0.5
+  let u_h : Array[Double] = [1.0 / bw.to_double(), 0.0, sigma_half, 0.0, 0.5 / sw.to_double(), 0.5 / sh.to_double(), 0.0, 0.0]
+  let ok1 = blur_sh.run(tmp, uniforms=u_h, inputs=[snap.texture_id()])
+  let u_v : Array[Double] = [0.0, 1.0 / bh.to_double(), sigma_half, 0.0, 0.5 / bw.to_double(), 0.5 / bh.to_double(), 0.0, 0.0]
+  let ok2 = ok1 && blur_sh.run(out, uniforms=u_v, inputs=[tmp.texture_id()])
+  snap.release()
+  tmp.destroy()
+  blur_sh.destroy()
+  if ok2 {
+    let old = sess.backdrop_tgt
+    sess.backdrop_tgt = Some(out)
+    sess.backdrop_rev.set(sess.backdrop_rev.untracked() + 1)
+    sess.frozen_backdrop_ready.set(true)
+    match old {
+      Some(prev) => prev.destroy()
+      None => ()
+    }
+  } else {
+    out.destroy()
+    recap_release_backdrop(sess)
+    sess.backdrop_key = key
   }
 }
 
@@ -74,6 +299,7 @@ pub fn recap_backdrop_blur(v : view::View) -> Double {
 fn recap_dispose_session(sess : RecapSession) -> Unit {
   if !sess.disposed {
     sess.disposed = true
+    recap_release_backdrop(sess)
     match (sess.native, recap_3d_player()) {
       (Some(nat), Some(p)) => nat.dispose(p)
       _ => ()
@@ -146,6 +372,11 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
       exporting: signals::signal(false, same=fn(a, b) { a == b }),
       copied: signals::signal(false, same=fn(a, b) { a == b }),
       native,
+      frozen_backdrop_ready: signals::signal(false, same=fn(a, b) { a == b }),
+      backdrop_rev: signals::signal(0, same=fn(a, b) { a == b }),
+      backdrop_tgt: Option::None,
+      backdrop_key: recap_backdrop_key_empty(),
+      backdrop_pending: false,
       disposed: false,
       enter: motion::Way::new(0.0),
     }),
@@ -182,6 +413,8 @@ pub fn recap_maybe_auto_open(src : sfbase::Source) -> Unit {
 /// Resets per-window recap state (for tests).
 pub fn recap_reset() -> Unit {
   recap_close(mark_seen=false)
+  recap_backdrop_node.set(Option::None)
+  recap_backdrop_node_ver.set(0)
   recap_seen_window.set(false)
   recap_seq.set(0)
   recap_src_slot.set(Option::None)
@@ -260,10 +493,13 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         // and the card's ground the same, so the two meet without a seam.
         _ => sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
       }
-      // A scene that fails before its first frame falls back to the card with the night coming in as before.
+      // A scene that fails before or after its first frame releases its frozen backdrop and falls back to the card.
       n.reacts(fn() { sess.fallback_reason.get() }, fn(r) {
-        if r != "" && sess.native is Some(_) && sess.enter.target() < 1.0 {
-          sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        if r != "" {
+          recap_release_backdrop(sess)
+          if sess.native is Some(_) && sess.enter.target() < 1.0 {
+            sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+          }
         }
       }, at_start=false)
 
@@ -285,6 +521,29 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           top
         }
       }
+
+      // Static frozen blurred backdrop directly beneath the see-through 3D scene (zero per-frame blur recompute).
+      n.pick(fn() {
+        if native_on() && sess.frozen_backdrop_ready.get() {
+          sess.backdrop_rev.get()
+        } else {
+          0
+        }
+      }, fn(bg, rev) {
+        if rev == 0 {
+          return
+        }
+        match sess.backdrop_tgt {
+          Some(tgt) if tgt.is_alive() => {
+            bg
+            .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+            ui::shader_view(bg, tgt, fit=2) |> ignore
+          }
+          _ => ()
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
 
       n.pick(fn() {
         let reason = sess.fallback_reason.get()
