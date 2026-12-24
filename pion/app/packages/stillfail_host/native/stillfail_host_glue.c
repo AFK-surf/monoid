@@ -33,6 +33,10 @@
 #endif
 
 #include "pion_core_engine.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+/* (an update straight from a preview made before the rename: its feed and channel under their old names) */
+#include "linux_env_carry.h"
+#endif
 
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
@@ -374,10 +378,14 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * populate default `STILLFAIL_LOCALE` / `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
+ * on Linux carry the update feed and channel given under their old names (`linux_env_carry.h`), then populate default
+ * `STILLFAIL_LOCALE` / `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
  * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `INVAR_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    stillfail_linux_env_carry();
+#endif
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
 #elif defined(_WIN32)
