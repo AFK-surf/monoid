@@ -51,6 +51,8 @@ pub struct HandoverFile {
   pub sessions : Array[base_codec::Json]
   pub kept_sends : Array[base_codec::Json]
   pub account_leases : Array[base_codec::Json]
+  /// Ends of turns the store had not taken as the station stopped (station-host's owed_ends.pion).
+  pub owed_ends : Array[base_codec::Json]
 }
 
 pub fn encode_handover_json(file : HandoverFile) -> String {
@@ -60,6 +62,9 @@ pub fn encode_handover_json(file : HandoverFile) -> String {
   }
   if file.account_leases.length() > 0 {
     fields.push(("accountLeases", base_codec::json_arr(file.account_leases)))
+  }
+  if file.owed_ends.length() > 0 {
+    fields.push(("owedEnds", base_codec::json_arr(file.owed_ends)))
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -78,8 +83,12 @@ pub fn decode_handover_json(raw : String) -> Result[HandoverFile, String] {
             Some(base_codec::Json::Arr(al)) => al
             _ => []
           }
+          let owed_ends : Array[base_codec::Json] = match base_codec::json_get(j, "owedEnds") {
+            Some(base_codec::Json::Arr(oe)) => oe
+            _ => []
+          }
           match base_codec::json_get(j, "sessions") {
-            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items, kept_sends: kept_sends, account_leases: account_leases })
+            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items, kept_sends: kept_sends, account_leases: account_leases, owed_ends: owed_ends })
             Some(_) => Err("invalid handover.json: sessions must be an array")
             None => Err("invalid handover.json: missing sessions array")
           }

@@ -68,7 +68,7 @@ fn finish_compaction(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, 
   finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.store("setRunning", [k, base_codec::json_bool(false)]) })
 }
 
-fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
+fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = false) -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
@@ -76,6 +76,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
   }
+  let mut unsaid : Option[(String, station_store::EntryNotice)] = None
   match error {
     Some(msg) => {
       let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
@@ -88,7 +89,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
       }
       let profile_opt : Option[String] = if turn_profile != "" { Some(turn_profile) } else { None }
       let (text, coded) = failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
-      let _ = post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data)
+      if post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) is Err(_) { unsaid = Some((text, coded)) }
     }
     None => ()
   }
@@ -97,24 +98,46 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     None => base_codec::json_null()
   }
   let stop_key = if keep_running { None } else { Some(key) }
-  finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, if error.is_none() { "completed" } else { "failed" }, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) })?
+  let status = if error.is_none() { "completed" } else { "failed" }
+  match finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) }) {
+    Ok(_) => ()
+    Err(why) => {
+      if owe {
+        e.owed.by.set(key, OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: unsaid, due_mono_ms: 0L, tries: 0 })
+      }
+      return Err(why)
+    }
+  }
   if keep_running { return Ok(None) }
   Ok(Some(row))
 }
 
-fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, quiet~ : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
+// `owe`: an end the store does not take is owed, and written later (owed_ends.pion); its caller lets the turn go.
+fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, quiet~ : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = false) -> Result[Unit,String] {
   let words = match w_opt {
     Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
     _ => None
   }
-  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, quiet=quiet, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data,lengths~)? {
+  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, quiet=quiet, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data,lengths~,owe~)? {
     Some(r) => r
     None => return Ok(())
   }
+  finish_told(w_opt, db, key, turn, row, error, comma_bridge~, group_bridge~, data~, s_opt~, opener~, remote_live~, slack_live~, owner~)
+  Ok(())
+}
+
+// What a turn's end tells once the store has it. `latest` false: a turn began after it, whose chat shows that one.
+fn finish_told(
+  w_opt : Option[World], db : sql_db::Db, key : String, turn : String, row : Map[String, base_codec::Json], error : Option[String],
+  comma_bridge~ : Option[host_connects::CommaBridge] = None, group_bridge~ : Option[host_connects::GroupBridge] = None, data~ : String = "",
+  s_opt~ : Option[Scope] = None, opener~ : Option[(String,String,String,String) -> Unit] = None,
+  remote_live~ : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None,
+  slack_live~ : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner~ : Option[TurnOwner] = None, latest~ : Bool = true,
+) -> Unit {
   let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   // (a title turn said no working, so it clears none: Node's status lines are its messages' threads alone, `working_for`)
   match (w_opt, group_bridge) {
-    (Some(w), Some(gb)) if data != "" && text_column(row, "kind") != "title" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
+    (Some(w), Some(gb)) if latest && data != "" && text_column(row, "kind") != "title" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
     _ => ()
   }
   let decl = text_column(row,"declared")
@@ -122,7 +145,7 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     (Some(tell),Some((state,words))) => tell(turn,key,state,words)
     _ => ()
   }
-  if error.is_some() || decl == "" { return Ok(()) }
+  if !latest || error.is_some() || decl == "" { return }
   let about_tid : Option[Int64] = match sql_db::row_val(row, "about_thread") {
     Num(d, _) if d > 0.0 => Some(d.to_int64())
     _ => None
@@ -135,7 +158,6 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     }
     _ => ()
   }
-  Ok(())
 }
 
 // `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.

@@ -531,7 +531,7 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false) -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
@@ -542,6 +542,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
+    if written { written_steers_read_in_tx(t, key, pending)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }

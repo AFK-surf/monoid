@@ -7,6 +7,8 @@ import "station_drivers"
 struct Nudging {
   mut count : Int
   mut answer : String
+  // The turn that said it: one that went on with a message its first reply left unread says both.
+  mut said_in : String
   // When the first of them started: an agent's post since then is a reply, and nothing is forwarded.
   mut since : base_codec::Json
   // Whether its process was told the station's tools at a station before this one's address (a turn taken up under way
@@ -22,8 +24,10 @@ struct Nudging {
 fn heard_answer(owner : TurnOwner, key : String, turn : String, text : String) -> Unit {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return }
   match owner.nudging.get(key) {
-    Some(n) => { if n.answer == "" { n.answer = text } }
-    None => owner.nudging.set(key,Nudging::{count:0,answer:text,since:base_codec::json_null(),lost:false,lost_heard:-1})
+    Some(n) => {
+      if n.answer == "" { n.answer = text; n.said_in = turn } else if n.said_in == turn { n.answer = n.answer + "\n\n" + text }
+    }
+    None => owner.nudging.set(key,Nudging::{count:0,answer:text,said_in:turn,since:base_codec::json_null(),lost:false,lost_heard:-1})
   }
 }
 
@@ -34,7 +38,7 @@ fn heard_tools_lost(owner : TurnOwner, key : String, turn : String, _why : Strin
   let heard = owner.failover.tools.heard_of(key)
   match owner.nudging.get(key) {
     Some(n) => { n.lost = true; n.lost_heard = heard }
-    None => owner.nudging.set(key,Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:true,lost_heard:heard})
+    None => owner.nudging.set(key,Nudging::{count:0,answer:"",said_in:"",since:base_codec::json_null(),lost:true,lost_heard:heard})
   }
 }
 
@@ -99,7 +103,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let n = match owner.nudging.get(key) {
     Some(n) => n
-    None => { let fresh = Nudging::{count:0,answer:"",since:base_codec::json_null(),lost:false,lost_heard:-1}; owner.nudging.set(key,fresh); fresh }
+    None => { let fresh = Nudging::{count:0,answer:"",said_in:"",since:base_codec::json_null(),lost:false,lost_heard:-1}; owner.nudging.set(key,fresh); fresh }
   }
   if n.lost && n.lost_heard >= 0 && owner.failover.tools.heard_of(key) > n.lost_heard { n.lost = false }
   // (told again in that process it would reach nobody again: actor_run_turn.pion `resolve_lost`)

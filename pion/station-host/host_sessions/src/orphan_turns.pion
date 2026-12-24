@@ -4,39 +4,67 @@ import "sql_db"
 
 let ORPHAN_RETRY_MS : Int64 = 500L
 
-// Turns left open that nothing runs: their session is idle (not running, active or suspended), so no end will ever come
-// for them. An open latest turn hides the state of the turn before it, a wait among them: its timer was dropped as it
-// came due, and a restart restored none.
+// How many sessions' open turns are closed in one transaction as the station starts.
+let ORPHAN_BATCH : Int = 200
 
-// Closes the open turns of `key`, an idle session. The latest one, where the turn that ran beside it ended after it
+// Turns left open that nothing runs, so no end will ever come for them: those of an idle session (not active or
+// suspended), of one archived or handed to another station, and those beside the turn a session runs. An open latest
+// turn hides the state of the turn before it, a wait among them: its timer was dropped as it came due, and a restart
+// restored none.
+
+// Closes the open turns of `key` that nothing runs. The latest one, where the turn that ran beside it ended after it
 // began, takes that turn's end and state: that is where the chat stands. It begins there too, so its time is not counted
-// twice (`session_work`). Any other is closed as cut off.
+// twice (`session_work`). Any other is closed as cut off, never later than the turn that runs now: that one is where the
+// chat stands. Tells nobody, and leaves the session's own row, so its place in a list, as it is.
 fn close_orphan_turns(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool, sql_db::SqlError] {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) { return Ok(false) }
-  let k = base_codec::json_str(key)
   let mut closed = 0
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND COALESCE(running,0)=0 AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [k])? is None { return Ok(()) }
-    closed = t.run_outflow_session(
-      "UPDATE turns SET (started_at,ended_at,outcome,detail,declared,wait_seconds,wait_for,need,about_thread,about_n,about_ts,wait_watch)=" +
-      "(SELECT p.ended_at,p.ended_at,p.outcome,p.detail,p.declared,p.wait_seconds,p.wait_for,p.need,p.about_thread,p.about_n,p.about_ts,p.wait_watch" +
-      " FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at ORDER BY p.ended_at DESC,p.rowid DESC LIMIT 1)" +
-      " WHERE ended_at IS NULL AND session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1)" +
-      " AND EXISTS (SELECT 1 FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at)",
-      [k], key)?
-    closed += t.run_outflow_session("UPDATE turns SET ended_at=started_at,outcome='aborted',detail='other: cut off' WHERE session_key=?1 AND ended_at IS NULL", [k], key)?
+    closed = close_orphans_in(t, owner, key)?
     Ok(())
   })?
   Ok(closed > 0)
 }
 
-// Every idle session's, as the station starts: after the turns left under way were taken up, before the waits are.
+fn close_orphans_in(t : sql_db::Db, owner : TurnOwner, key : String) -> Result[Int, sql_db::SqlError] {
+  if has_suspended_turn(owner, key) { return Ok(0) }
+  let k = base_codec::json_str(key)
+  if let Some(run) = owner.active.get(key) {
+    return t.run_outflow_session(
+      "UPDATE turns SET (started_at,ended_at,outcome,detail)=(SELECT MIN(turns.started_at,r.started_at-1),MIN(turns.started_at,r.started_at-1),'aborted','other: cut off' FROM turns r WHERE r.id=?2)" +
+      " WHERE session_key=?1 AND ended_at IS NULL AND id<>?2 AND EXISTS (SELECT 1 FROM turns r WHERE r.id=?2 AND r.session_key=?1 AND r.ended_at IS NULL)",
+      [k, base_codec::json_str(run.turn)], key)
+  }
+  // (one coming from another station is written by its move alone; one marked running with no turn here is being taken up)
+  if t.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(running,0)=0 AND (ws IS NULL OR ws NOT LIKE 'coming:%')", [k])? is None { return Ok(0) }
+  let taken = t.run_outflow_session(
+    "UPDATE turns SET (started_at,ended_at,outcome,detail,declared,wait_seconds,wait_for,need,about_thread,about_n,about_ts,wait_watch)=" +
+    "(SELECT p.ended_at,p.ended_at,p.outcome,p.detail,p.declared,p.wait_seconds,p.wait_for,p.need,p.about_thread,p.about_n,p.about_ts,p.wait_watch" +
+    " FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at ORDER BY p.ended_at DESC,p.rowid DESC LIMIT 1)" +
+    " WHERE ended_at IS NULL AND session_key=?1 AND id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1)" +
+    " AND EXISTS (SELECT 1 FROM turns p WHERE p.session_key=?1 AND p.ended_at>=turns.started_at AND p.started_at<=turns.started_at)",
+    [k], key)?
+  Ok(taken + t.run_outflow_session("UPDATE turns SET ended_at=started_at,outcome='aborted',detail='other: cut off' WHERE session_key=?1 AND ended_at IS NULL", [k], key)?)
+}
+
+// Every session's, as the station starts: after the turns left under way were taken up, before the waits are. Many at
+// once cost a few transactions, not one each.
 fn close_all_orphan_turns(db : sql_db::Db, owner : TurnOwner) -> Unit {
-  let rows = match db.all("SELECT DISTINCT t.session_key AS key FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.ended_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0", []) {
-    Ok(xs) => xs
+  let keys : Array[String] = []
+  match db.all("SELECT DISTINCT session_key AS key FROM turns WHERE ended_at IS NULL", []) {
+    Ok(rows) => { for r in rows { keys.push(text_column(r, "key")) } }
     Err(_) => return
   }
-  for row in rows { let _ = close_orphan_turns(db, owner, text_column(row, "key")) }
+  let mut from = 0
+  while from < keys.length() {
+    let to = if from + ORPHAN_BATCH < keys.length() { from + ORPHAN_BATCH } else { keys.length() }
+    let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in from..<to { let _ = close_orphans_in(t, owner, keys[i])? }
+      Ok(())
+    })
+    // (one the store refuses holds back none of the others)
+    if done.is_err() { for i in from..<to { let _ = close_orphan_turns(db, owner, keys[i]) } }
+    from = to
+  }
 }
 
 // The process of `key`'s idle session went by itself with work in its background (one let go here never has any): that

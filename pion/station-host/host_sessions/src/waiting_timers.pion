@@ -680,6 +680,11 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => { borrow_abandon(owner, key); continue }
     }
     if has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
+    if e.owed.by.contains(key) {
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: timer.seconds })
+      continue
+    }
     // (an open turn nothing runs would hide the turn that waits)
     match close_orphan_turns(db, owner, key) {
       Err(err) => {

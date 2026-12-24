@@ -1,0 +1,178 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+
+// A turn's end the store did not take (locked by another writer past the wait for it). The turn is over: nothing runs
+// it, and what its end did in memory was done. Its last write alone is owed, with the end it had then, and is tried
+// again. Nothing waits for it: a new turn of the session writes it first, in its own transaction
+// (`SessionEngine::start_turn_for`). A stopping station hands on what is still owed; one that crashed leaves it to
+// `close_all_orphan_turns`.
+struct OwedEnd {
+  key : String
+  turn : String
+  status : String
+  detail : base_codec::Json
+  declared : base_codec::Json
+  wait_seconds : base_codec::Json
+  // When it ended (wall ms), and why it failed.
+  at : Int64
+  error : Option[String]
+  // What its chat was to be told of the failure, where that was not written either.
+  mut notice : Option[(String, station_store::EntryNotice)]
+  mut due_mono_ms : Int64
+  mut tries : Int
+}
+
+struct OwedEnds {
+  // By session: a session runs one turn at a time.
+  by : Map[String, OwedEnd]
+  // Those written by the turn that began after them, not told yet.
+  mut landed : Array[OwedEnd]
+}
+
+let OWED_END_FIRST_MS : Int64 = 1000L
+
+let OWED_END_MOST_MS : Int64 = 30000L
+
+fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [] } }
+
+fn OwedEnd::args(self : OwedEnd) -> Array[base_codec::Json] {
+  [base_codec::json_str(self.turn), base_codec::json_str(self.status), self.detail, self.declared, self.wait_seconds]
+}
+
+fn OwedEnd::to_json(self : OwedEnd) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(self.key)),
+    ("turn", base_codec::json_str(self.turn)),
+    ("status", base_codec::json_str(self.status)),
+    ("detail", self.detail),
+    ("declared", self.declared),
+    ("waitSeconds", self.wait_seconds),
+    ("at", sql_db::int64_to_json(self.at)),
+    ("error", match self.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+  ])
+}
+
+// What the process before handed on, owed here from now.
+fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit {
+  for j in handed {
+    let (key, turn, status) = (field(j, "key"), field(j, "turn"), field(j, "status"))
+    let at = match prop(j, "at") { Num(n, _) if n > 0.0 => n.to_int64(); _ => continue }
+    if key == "" || turn == "" || status == "" { continue }
+    self.by.set(key, OwedEnd::{
+      key, turn, status, at,
+      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"),
+      error: match prop(j, "error") { Str(e) => Some(e); _ => None },
+      notice: None, due_mono_ms: 0L, tries: 0,
+    })
+  }
+}
+
+fn OwedEnds::hand_on(self : OwedEnds) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for key in self.by.keys() { out.push(self.by[key].to_json()) }
+  out
+}
+
+fn OwedEnd::put_off(self : OwedEnd, now_mono_ms : Int64) -> Unit {
+  let mut wait = OWED_END_FIRST_MS
+  for _ in 0..<self.tries { if wait < OWED_END_MOST_MS { wait = wait * 2L } }
+  self.tries += 1
+  self.due_mono_ms = now_mono_ms + (if wait < OWED_END_MOST_MS { wait } else { OWED_END_MOST_MS })
+}
+
+// How long until the next is tried or told (-1: none).
+fn OwedEnds::delay(self : OwedEnds, now_mono_ms : Int64) -> Int64 {
+  if self.landed.length() > 0 { return 0L }
+  let mut least = -1L
+  for key in self.by.keys() {
+    let left = self.by[key].due_mono_ms - now_mono_ms
+    let wait = if left > 0L { left } else { 0L }
+    if least < 0L || wait < least { least = wait }
+  }
+  least
+}
+
+// The ends owed that are due, written, and each told once as it is. `last`: every one, waiting for the store as any
+// write does, as the station stops or takes up what was handed on; else a store still locked is not waited for.
+fn settle_owed_ends(
+  w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64,
+  last~ : Bool = false,
+  slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
+  lengths~ : Option[TranscriptLengthsGatherer] = None,
+) -> Unit {
+  let landed = e.owed.landed
+  e.owed.landed = []
+  for o in landed { owed_end_told(w_opt, db, owner, o, slack_live, false) }
+  let due : Array[OwedEnd] = []
+  for key in e.owed.by.keys() {
+    let o = e.owed.by[key]
+    if last || o.due_mono_ms <= now_mono_ms { due.push(o) }
+  }
+  for o in due {
+    match write_owed_end(w_opt, e, db, owner, o, last, lengths) {
+      Ok(wrote) => {
+        let _ = e.owed.by.remove(o.key)
+        if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) }
+      }
+      Err(why) => {
+        o.put_off(now_mono_ms)
+        owed_end_log(w_opt, o.key, o.turn, why)
+      }
+    }
+  }
+}
+
+// (names the turn, never what was said in it)
+fn owed_end_log(w_opt : Option[World], key : String, turn : String, why : String) -> Unit {
+  match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, tried again: " + why); None => () }
+}
+
+// Whether it was written here: not where something else ended the turn meanwhile.
+fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, wait : Bool, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, String] {
+  let k = base_codec::json_str(o.key)
+  let write = fn() -> Result[Bool, sql_db::SqlError] {
+    let row = match db.first("SELECT kind,thread,profile FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? {
+      Some(r) => r
+      None => return Ok(false)
+    }
+    match o.notice {
+      Some((text, code)) => {
+        post_failure_notice_at(db, o.key, o.turn, row, text, code, o.at, Some(owner), w_opt, owner.data)?
+        o.notice = None
+      }
+      None => ()
+    }
+    e.app.gen().counters.now = o.at.to_double()
+    let ended = finish_with_length(lengths, db, o.key, clock_monotonic_us() / 1000L, w_opt, fn() -> Result[Unit, String] {
+      e.end_turn(o.turn, o.status, o.detail, o.declared, o.wait_seconds, stop_key=Some(o.key))
+    })
+    match ended { Ok(_) => Ok(true); Err(why) => Err(sql_db::sql_error(5, why)) }
+  }
+  let clock = e.app.gen().counters.now
+  let done = if wait { write() } else {
+    // (both connections: the engine writes on its own)
+    station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] {
+      match e.app.gen().resources.db { Some(own) => station_store::try_now_db(own, write); None => write() }
+    })
+  }
+  e.app.gen().counters.now = clock
+  match done { Ok(wrote) => Ok(wrote); Err(err) => Err(err.message) }
+}
+
+// What follows a turn's end once the store has it, which was not done as the write failed. `latest` false: a turn began
+// after it, and where the chat stands is that one's to say.
+fn owed_end_told(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedEnd, slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit], latest : Bool) -> Unit {
+  let k = base_codec::json_str(o.key)
+  let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(o.turn), k]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  // (the state it ended in, whatever a card closed since made of it)
+  row.set("declared", o.declared)
+  finish_told(w_opt, db, o.key, o.turn, row, o.error, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, slack_live=slack_live, owner=Some(owner), latest~)
+  if !latest { return }
+  surface_asked(db, owner, o.key)
+  cloud_notify_turn_ended(w_opt, db, owner.data, owner, o.key, o.at)
+}

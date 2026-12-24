@@ -99,6 +99,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
           Ok(_) => ()
           Err(why) => {
+            written_steers_ended(db, key, turn, fn(msg : String) -> Unit { io_eprintln(w, msg) })
             if stop_this {
               let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
             } else {
@@ -124,6 +125,8 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   adopt_owed_reopens(owner, runners, reopen)
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
   follow_codex_turns(w, s, e, db, owner, handed, recover_cut_off~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
+  // (before any of the rest ends its turn)
+  written_steers_left(db, owner, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   for key in owner.active.keys() { cmft_mount(key) }
   for key in cmft_idle { cmft_mount(key) }
   resume_handed_switching(owner, switching, stop_requested~)
@@ -230,7 +233,8 @@ fn adopt_cut_off_turns_with(
     Err(err) => log_err("handover: the sessions marked running not read: " + err.message)
   }
   for key in rest.keys() {
-    if owner.active.contains(key) { continue }
+    // (nor one that is over, its end yet to be written: owed_ends.pion)
+    if owner.active.contains(key) || e.owed.by.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
@@ -515,7 +519,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{ compact: compact, data: owner.data, data_slot: owner.data_slot, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   owner.left_drop(id)
-  if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }) }
+  if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", said_in: "", since: base_codec::json_null(), lost: true, lost_heard: -1 }) }
   owner.warm_put(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
@@ -532,6 +536,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
+  match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
   owner.active_put(key, adopted_run)
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn) }

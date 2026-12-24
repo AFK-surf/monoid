@@ -1,0 +1,154 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+struct OweRig {
+  data : String
+  db : sql_db::Db
+  owner : TurnOwner
+  engine : SessionEngine
+  // What the turn's opener was told, "<turn>:<state>" each.
+  told : Array[String]
+}
+
+// A session "s" whose turn "t" began at 1000 and declared it was done; no connection waits for a lock.
+fn owe_rig(name : String) -> OweRig {
+  let data = scratch(name)
+  let db = wt_setup_db(data)
+  ot_session(db, "s", 1L)
+  r2_seed_turn(db, "s", "t", "cc", "input", 1000L)
+  jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id='t'", [])
+  let rig = owe_station(data, db)
+  rig.owner.active.set("s", r2_make_run("cc", "t", ["cc"]))
+  rig
+}
+
+fn owe_station(data : String, db : sql_db::Db) -> OweRig {
+  let owner = wt_test_owner(data)
+  let told : Array[String] = []
+  owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { told.push(turn + ":" + state) })
+  let engine = r2_test_engine(data, owner.events)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  match engine.app.gen().resources.db { Some(own) => debug_assert(own.set_busy_timeout_ms(0).is_ok()); None => panic("no store") }
+  OweRig::{ data, db, owner, engine, told }
+}
+
+// Another connection holds the store's write lock while `body` runs.
+fn owe_locked(db : sql_db::Db, body : () -> Unit) -> Unit {
+  let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+  body()
+  debug_assert(other.exec("ROLLBACK").is_ok(), "let go")
+  let _ = other.close()
+}
+
+fn OweRig::ends(self : OweRig, error : Option[String], at : Int64) -> Unit {
+  owe_locked(self.db, fn() -> Unit {
+    let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "s", "t", error, self.data, at, 10000L)
+  })
+}
+
+fn OweRig::turn(self : OweRig, id : String) -> String {
+  let r = ot_turn(self.db, "s", id)
+  let at = int_column(r, "ended_at")
+  text_column(r, "outcome") + "/" + text_column(r, "declared") + "/" + (if at < 0L { "open" } else { at.to_string() })
+}
+
+fn OweRig::close(self : OweRig) -> Unit {
+  self.engine.close()
+  self.db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.data)
+}
+
+test "owed_ends: a turn whose end met a locked store ends as it did once the store takes it" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_rig("owed-retry")
+  r.ends(None, 61000L)
+  debug_assert(r.turn("t") == "/all_done/open", "the store was locked: " + r.turn("t"))
+  debug_assert(!r.owner.active.contains("s") && r.told.length() == 0, "the turn is let go, nothing told")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 10999L)
+  debug_assert(r.turn("t") == "/all_done/open", "not before it is due")
+  owe_locked(r.db, fn() -> Unit { settle_owed_ends(None, r.engine, r.db, r.owner, 11000L) })
+  debug_assert(r.engine.owed.delay(11000L) == 2000L, "locked again: a longer wait")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 13000L)
+  debug_assert(r.turn("t") == "completed/all_done/61000", "its own end, not the retry's: " + r.turn("t"))
+  debug_assert(ot_said(r.db, "SELECT CAST(running AS TEXT) AS said FROM sessions WHERE key='s'") == "0")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 99000L)
+  debug_assert(r.told.join(",") == "t:all_done", "told once: " + r.told.join(","))
+  debug_assert(r.engine.owed.delay(99000L) == -1L, "nothing owed")
+  r.close()
+}
+
+test "owed_ends: a failed turn keeps its error, and its chat is told of it once" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_rig("owed-failed")
+  jno_must_run(r.db, "UPDATE turns SET declared=NULL WHERE id='t'", [])
+  jno_must_run(r.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','s',1)", [])
+  r.ends(Some("the tool broke"), 61000L)
+  settle_owed_ends(None, r.engine, r.db, r.owner, 20000L)
+  settle_owed_ends(None, r.engine, r.db, r.owner, 90000L)
+  debug_assert(r.turn("t") == "failed//61000", r.turn("t"))
+  debug_assert(text_column(ot_turn(r.db, "s", "t"), "detail").contains("the tool broke"))
+  debug_assert(ot_said(r.db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM entries WHERE thread=1") == "1", "one notice")
+  r.close()
+}
+
+test "owed_ends: a turn that begins meanwhile waits for nothing and ends the one before it as it ended" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_rig("owed-next")
+  r.ends(None, 61000L)
+  debug_assert(r.engine.start_turn_for(70000L, "t2", base_codec::json_str("s"), "input", base_codec::json_null()).is_ok())
+  debug_assert(r.turn("t") == "completed/all_done/61000", "not cut off: " + r.turn("t"))
+  debug_assert(r.turn("t2") == "//open", "the new one runs: " + r.turn("t2"))
+  settle_owed_ends(None, r.engine, r.db, r.owner, 20000L)
+  settle_owed_ends(None, r.engine, r.db, r.owner, 90000L)
+  debug_assert(r.told.join(",") == "t:all_done", "told once: " + r.told.join(","))
+  debug_assert(r.turn("t2") == "//open" && ot_said(r.db, "SELECT CAST(running AS TEXT) AS said FROM sessions WHERE key='s'") == "1", "nothing ends the new one")
+  r.close()
+}
+
+test "owed_ends: a wait that is over meanwhile does not call the turn cut off" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_rig("owed-wait")
+  jno_must_run(r.db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id='t'", [])
+  r.ends(None, 61000L)
+  r.owner.waiting.set("s", WaitingTimer::{ due_mono_ms: 10500L, seconds: 60L })
+  scope(w, fn(s : Scope) -> Unit { fire_due_waiting(w, s, r.engine, r.db, r.owner, 10500L) })
+  debug_assert(r.turn("t") == "/waiting/open", r.turn("t"))
+  debug_assert(r.owner.waiting.contains("s"), "the wait is kept")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+  debug_assert(r.turn("t") == "completed/waiting/61000", r.turn("t"))
+  r.close()
+}
+
+test "owed_ends: a station that stops meanwhile writes the end, or hands it to the next" (w : World) {
+  station_sys::set_world(w)
+  // The store is free again by the time it stops.
+  let r = owe_rig("owed-stop")
+  r.ends(None, 61000L)
+  let _ = settle_for_handover_at(None, r.engine, r.db, r.owner, r.owner.box, fn() -> Int64 { 70000L }, wait_ms=0L)
+  debug_assert(r.turn("t") == "completed/all_done/61000", r.turn("t"))
+  debug_assert(r.engine.owed.hand_on().length() == 0, "nothing to hand on")
+  r.close()
+  // It is still locked.
+  let old = owe_rig("owed-handed")
+  old.ends(None, 61000L)
+  owe_locked(old.db, fn() -> Unit {
+    let (left, told) = settle_for_handover_at(None, old.engine, old.db, old.owner, old.owner.box, fn() -> Int64 { 70000L }, wait_ms=0L)
+    let _ = hand_over(w, old.data, old.db, old.owner, left, told, owed_ends=old.engine.owed.hand_on())
+  })
+  debug_assert(old.turn("t") == "/all_done/open" && old.told.length() == 0, old.turn("t"))
+  old.engine.close()
+  let next = owe_station(old.data, old.db)
+  let (handed, _) = claim_handover_file(old.data + "/run")
+  next.engine.owed.take_up(handed.owed_ends)
+  settle_owed_ends(None, next.engine, next.db, next.owner, 5L, last=true)
+  close_all_orphan_turns(next.db, next.owner)
+  debug_assert(next.turn("t") == "completed/all_done/61000", next.turn("t"))
+  debug_assert(next.told.join(",") == "t:all_done", "told once: " + next.told.join(","))
+  next.close()
+}
