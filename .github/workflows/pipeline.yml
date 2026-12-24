@@ -6860,6 +6860,8 @@ jobs:
             /pion/station/scripts/ensure-pionc.sh
             /pion/updater/
             /pion/base/packages/base_codec/
+            # (names the published Helper by its sources' hashes in git's index, not their files)
+            /scripts/native.ts
           sparse-checkout-cone-mode: false
           fetch-depth: '20'
         timeout-minutes: 1
@@ -6931,6 +6933,7 @@ jobs:
             /client/shell/
             /client/i18n/
             /libs/mesh-transport/
+            /station/native/helper/
             /vendor/
             /shared/
             /web/public/avatars/
@@ -7260,6 +7263,8 @@ jobs:
             /shared/
             /pion/app/variants.json
             /pion/app/scripts/
+            # (what the Helper beside the app is signed with: mac-app.sh)
+            /station/native/helper/entitlements.plist
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1

@@ -1335,6 +1335,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/git-history.test.mjs",
     "scripts/git-sparse-expand.test.mjs",
     "scripts/github-ci-wait-test.sh",
+    "scripts/helper-version.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",

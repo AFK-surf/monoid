@@ -174,7 +174,7 @@ fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::
 
 fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int]) -> Result[Unit, String] {
   self.helper.ensure(w, stop)?
-  let token = helper_token(self.helper.data)?
+  let token = self.helper.token()?
   let fd = self.helper.dial(w)
   if fd < 0 { return Err("still.fail Helper did not answer") }
   let result = if reactor.add(w, fd, 1, net::EV_READ | net::EV_WRITE) {
@@ -189,9 +189,11 @@ fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtim
 fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int], fd : Int, wire : String) -> Result[Unit, String] {
   let output = host_runtime::Stream::new(fd)
   if !output.enqueue(wire) { return Err("invalid Helper watch request") }
+  let dir = self.helper.dir()
   let mut input = ""
   let mut watching = false
-  while !host_runtime::cancelled(stop) {
+  // (elsewhere since the station is in another product's cloud: that one's Helper is watched next)
+  while !host_runtime::cancelled(stop) && self.helper.dir() == dir {
     let mut refresh = false
     let mut recheck_files = false
     for event in reactor.wait(w, if watching { -1 } else { 3000 })? {
