@@ -82,6 +82,15 @@ put() {
   fi
 }
 
+# station_forward <station.json | station-beta.json> <file>: fails, said why, when the station's feed in the bucket is of
+# a newer build, of another commit's same build, or not read (scripts/release-put.sh, the one rule for CI's puts and
+# these). Into RELEASE_DIR nothing is asked: its put looks. A look, then a put: nothing keeps a release by hand from
+# running beside CI's, so it is asked at the start and again just before the put (put_feed).
+station_forward() {
+  [ -z "${RELEASE_DIR:-}" ] || return 0
+  sh "$root/scripts/release-put.sh" --check-feed "$1" "$2"
+}
+
 # Where the releases are now, for the deltas from the builds before (monoid's: its own cloud's, below).
 deltas_from=${RELEASES:-https://app.still.fail/releases}
 # put_feed <file> <name in the bucket> <content type> [<a package's name in the bucket>=<its file>…]: a feed, after the
@@ -107,6 +116,12 @@ put_feed() {
     if r2 put "$name" --file "$out/deltas-made/$name" --content-type "$ctype"; then echo "uploaded $name ($(du -h "$out/deltas-made/$name" | cut -f1))"
     else whole=""; echo "release.sh: $name not put: $feed_name is put without its deltas" >&2; fi
   done
+  case $feed_name in station.json | station-beta.json)
+    station_forward "$feed_name" "$feed_file" || {
+      # (promote's: a newer release went out while it copied)
+      [ -n "${feed_packages:-}" ] || echo "release.sh: the packages promoted are in the bucket under the feed of the release now out: put that release again (re-run its put job)" >&2
+      exit 2; } ;;
+  esac
   # (the station's packages, named the same each release (feed_packages=yes): put only now, side by side, after the
   # deltas and archives to them and just before the feed naming them, so that a release cut while it was built or its
   # deltas made leaves the packages and the feed of the release before as they were)
@@ -129,8 +144,12 @@ if [ "${1:-}" = promote ]; then
   for what in ${*:-station}; do
     case $what in
       # The tarballs first, the feed that says they are out last: the test channel's without its deltas (from the test
-      # channel's builds), with the deltas from the stable channel's own builds before it (put_feed).
+      # channel's builds), with the deltas from the stable channel's own builds before it (put_feed). It is read and
+      # looked at before any tarball is copied: they go over the stable ones under the same names.
       station)
+        if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
+        node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
+        station_forward station.json "$out/station.json" || exit 2
         for platform in darwin-arm64 linux-x64 linux-arm64; do
           copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip
           if [ -n "${RELEASE_DIR:-}" ]; then
@@ -156,8 +175,6 @@ if [ "${1:-}" = promote ]; then
           fi
         done
         for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done
-        if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
-        node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
         put_feed "$out/station.json" station.json application/json
         ;;
       *) echo "promote what? only the station (the beta apps are apps of their own: release.sh desktop or android releases the stable ones), not $what" >&2; exit 2 ;;
@@ -230,6 +247,13 @@ if [ -n "${STILLFAIL_BUILD:-}" ]; then
 else
   build=$(git -C "$root" rev-list --count HEAD)
 fi
+# A station that would be refused is refused before anything is built or put (put_feed looks again, once it is built).
+for platform in $platforms; do
+  case $platform in android | desktop | desktop-win | desktop-win-arm64 | rescue) continue ;; esac
+  printf '{"build":%s,"commit":"%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/station-next.json"
+  station_forward "station${beta:+-beta}.json" "$out/station-next.json" || exit 2
+  break
+done
 releases=${RELEASES-https://app.still.fail/releases}
 # Whether the releases have <name> already: in RELEASE_DIR, or where they are read from.
 released() {
