@@ -3059,7 +3059,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     assert.match(block, /if: runner\.environment != 'self-hosted' && matrix\.cache_part != ''/, file);
     // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
     assert.match(block, /key: native-cargo-reg-v3-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
-    // v4 target caches for shell, mesh and rescue (falling back to v3 and native-mac-cargo-v1)
+    // target caches for shell, mesh and rescue (falling back to the version before and native-mac-cargo-v1)
     for (const [fam, lock] of [
       ["shell", "'client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
       ["mesh", "'station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],

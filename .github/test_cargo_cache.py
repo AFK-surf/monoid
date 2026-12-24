@@ -740,7 +740,7 @@ class CargoMtimeTest(unittest.TestCase):
                         self.assertEqual(tail.count("hashFiles("), 1)
         self.assertGreaterEqual(seen, 15)
 
-    def test_target_restores_fall_back_to_the_v3_targets(self):
+    def test_target_restores_fall_back_to_the_older_targets(self):
         # (v4 wraps the same target path in one sorted tar.zst: a v4 restore falls back to main's v3 directory, so the
         # first v4 save after it is a warm build packed as an archive, not a cold one)
         workflows = Path(__file__).parent / "workflows"

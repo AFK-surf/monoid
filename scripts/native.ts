@@ -479,7 +479,9 @@ function verifyDarwinBuiltOutput(part: string, dir: string): void {
 /// A Rust crate of its own (station/native/*), for a station platform: Linux from a Mac with cargo-zigbuild, for
 /// glibc 2.28 and later (Debian 10, Ubuntu 20.04, RHEL 8 on); Windows with it too, as MinGW's (napi-rs finds Node's
 /// symbols in the process at run time, so no MSVC import library is needed). `name`: the file kept, by target.
-function stationCrate(dir: string, artifact: (t: Target) => string, name: string | ((t: Target) => string), extra: string[] = []): Part {
+/// `program`: an executable nothing links to, so macOS's loses its global symbols too, as `strip = true` does elsewhere
+/// (the linker's -x keeps them: 1.6 MB of rescue, 0.3 gzipped).
+function stationCrate(dir: string, artifact: (t: Target) => string, name: string | ((t: Target) => string), extra: string[] = [], program = false): Part {
   const named = (t: Target) => (typeof name === "string" ? name : name(t));
   return {
     files: (t) => [named(t)],
@@ -489,7 +491,7 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
       cargo: cargoCommand(t),
       artifact: artifact(t),
       name: named(t),
-      ...(t === "darwin-arm64" ? { strip: "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
+      ...(t === "darwin-arm64" ? { strip: program ? "ld, strip" : "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
     }),
     build(t, out) {
       const target = stationTargetDir(dir, t);
@@ -499,8 +501,14 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
         ...(WIN(t) ? noLibnode(target) : {}),
       });
       copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), join(out, named(t)));
+      if (program && t === "darwin-arm64") darwinStrip(join(out, named(t)));
     },
   };
+}
+/// Apple's strip (never llvm-objcopy: DARWIN_LD_STRIP_RUSTFLAGS), and the ad hoc signature arm64 runs nothing without.
+function darwinStrip(file: string, ...flags: string[]) {
+  run("strip", [...flags, file]);
+  run("codesign", ["--force", "--sign", "-", file]);
 }
 /// Concurrent station targets must not share Cargo's artifact lock in a CI job.
 const stationTargetDir = (dir: string, t: Target) => targetDir(join(ROOT, dir, "target"), `${basename(dir)}-${t}`);
@@ -730,7 +738,7 @@ const PARTS: Record<string, Part> = {
     },
   }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"], true), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),
@@ -998,7 +1006,7 @@ const PARTS: Record<string, Part> = {
     targets: ["darwin-arm64"],
     env: "STILLFAIL_HELPER",
     inputs: ["station/native/helper", "vendor/PermissionFlow", "vendor/serve-sim"],
-    recipe: () => ({ swift: SWIFT_BUILD, apps: HELPER_APPS, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
+    recipe: () => ({ swift: SWIFT_BUILD, strip: "-S -x", apps: HELPER_APPS, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
     build(_t, out) {
       const dir = join(ROOT, "station/native/helper");
       const scratch = process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "native", "helper") : join(dir, ".build");
@@ -1006,6 +1014,8 @@ const PARTS: Record<string, Part> = {
       const app = join(out, HELPER_APPS[0]!);
       mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
       copyFileSync(swiftProduct(scratch, "stillfail-helper"), join(app, "Contents/MacOS/stillfail-helper"));
+      // (its local symbols, half of it; the global ones still name what a crash report says)
+      darwinStrip(join(app, "Contents/MacOS/stillfail-helper"), "-S", "-x");
       copyFileSync(join(dir, "Info.plist"), join(app, "Contents/Info.plist"));
       const iconset = join(out, "AppIcon.iconset");
       mkdirSync(iconset);
