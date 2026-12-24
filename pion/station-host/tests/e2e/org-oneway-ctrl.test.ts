@@ -8,7 +8,7 @@
 //    wrapping replies in `[BEGIN/END EXTERNAL WORKSPACE DATA]` and stamping B's persisted messages with
 //    B's trusted local `inbound_controllers` label (`[External workspace: Alpha / alpha-1]`).
 // 4. Reverse isolation: B has no `org_control` tool (`-32602`) and A refuses B’s session.list on the wire.
-// 5. Real-time revocation: clearing the control edge stops B's running task immediately and refuses A's next call.
+// 5. Real-time revocation: clearing the control edge stops B's running task immediately, and both A's tool and B itself refuse A's next call.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -358,6 +358,7 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
     }
 
     // 8. Real-time revocation: clearing the control edge stops B's running task and refuses A's next org_control call.
+    assert.equal(bJobState(), "running", "the task still runs as the edge goes");
     edgeActive = false;
     p.push();
     await given(
@@ -379,6 +380,28 @@ test("org one-way control: dual-station mesh isolation, external markers, origin
       },
       () => `${detail()}\nB job state: ${bJobState()}`,
     );
+
+    // A's own key, past A's tools: B itself refuses what it answered before.
+    const direct = await addon.bind({
+      secretKey: readFileSync(join(a.data, "mesh", "secret.key")),
+      relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0",
+    });
+    try {
+      assert.equal(direct.id(), a.id);
+      const conn = await direct.connect({ id: b.id, relays: [], ips: bIps }, Buffer.from("stillfail/station/2"));
+      try {
+        const stream = await conn.openBi();
+        await writeLine(stream, { workspace: "ws_b", request: { method: "session.list", session: chatB.key, args: { limit: 1 } } });
+        await stream.finish();
+        const reply = await new LineReader(stream).line();
+        assert.equal(reply?.error, "peer not admitted", JSON.stringify(reply));
+        assert.equal(reply.result, undefined);
+      } finally {
+        conn.close(0, "");
+      }
+    } finally {
+      direct.close();
+    }
 
     const afterRevoke = await mcpCall(chatA.port, chatA.token, 13, "tools/call", { name: "org_control", arguments: { action: "list" } });
     assert.equal(afterRevoke?.error?.code, -32602, JSON.stringify(afterRevoke));
