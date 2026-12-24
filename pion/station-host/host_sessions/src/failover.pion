@@ -684,6 +684,8 @@ fn maybe_failover_before_turn_with_config(
   pinned : Bool,
   // (subscriptions alone: tried first where another station may still have one free, `preturn_prepare_turn`)
   only_paid~ : Bool = false,
+  // (any account with something left, however little: `leave_team_account`)
+  any_room~ : Bool = false,
 ) -> (String, String) {
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
@@ -711,7 +713,7 @@ fn maybe_failover_before_turn_with_config(
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   let only_paid = only_paid || (owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt))
   // (at the caller's clock and config: the pick it judged by, never a second read of them)
-  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=true, snap~, speed=text_column(row, "speed"))
+  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=!any_room, snap~, speed=text_column(row, "speed"))
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       let allow_pinned = pinned && !in_among
@@ -947,7 +949,16 @@ fn spend_profile_commit(
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving=true, only_paid~, speed=text_column(row, "speed")) {
+  let pick = fn(moving : Bool) -> Result[station_drivers::Profile, String] { select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving~, only_paid~, speed=text_column(row, "speed")) }
+  let picked = match pick(true) {
+    // (a refused Team account is left for one with little left too, once no other station may be asked: `leave_team_account`)
+    Err(_) if !only_paid && team_held(w, db, owner, failed_profile, runtime, model.unwrap_or(""), now_ms) > 0L => match pick(false) {
+      Ok(p) if on_subscription && station_drivers::billed_per_use(p) => Err("billed per use")
+      other => other
+    }
+    other => other
+  }
+  match picked {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {

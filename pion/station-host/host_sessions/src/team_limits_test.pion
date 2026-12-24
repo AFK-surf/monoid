@@ -235,3 +235,45 @@ test "team limit: a wait that is over does not try the account before its time" 
   debug_assert(held("team", due + 3000L) == every - 3000L, "another chat tries it: it waits again")
   a.end()
 }
+
+test "team limit: what a Comma connect's program sends waits, though it comes as a person's" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-comma", [("team", "", 10, "", "")])
+  let db = a.store.db
+  let key = "channel:c:cc:router"
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  a.refuse(key, "team", HR_TEAM, HR_NOW)
+  let k = base_codec::json_str(key)
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'chat','c-9','1',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9,?1,'chat',1)", [k]).is_ok(), "in it")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(9,1,'message','1','person','channel:cc','a batch',?1)", [sql_db::int64_to_json(HR_NOW + 500L)]).is_ok(), "sent")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(9,1,?1)", [k]).is_ok(), "to it")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 1000L).length() == 0, "held")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k]) is Ok(Some(_)), "and kept")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + host_upkeep::TEAM_TRY_MS + 1000L).length() == 1, "given as the time is over")
+  a.end()
+}
+
+test "team limit: a chat leaves the account for one with little left, as no other limit lets it" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-leave", [("team", "", 10, "", ""), ("own", "", 97, "", "")])
+  let db = a.store.db
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  let left = fn(percent : Int) -> Unit { fo_set_status(db, "own", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + percent.to_string() + "}],\"checkedAt\":100}") }
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  debug_assert(fo_session_profile(db, "s-1") == "own", "as its turn is refused")
+  // With nothing left there it waits, and leaves as there is.
+  left(100)
+  a.refuse("s-2", "team", HR_TEAM, HR_NOW)
+  debug_assert(fo_session_profile(db, "s-2") == "team", "nowhere to go")
+  debug_assert(a.owner.notices.push(db, "s-2", "a job ended", HR_NOW).is_ok(), "a notice")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 1000L).length() == 0 && fo_session_profile(db, "s-2") == "team", "held")
+  left(97)
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 2000L).length() == 1 && fo_session_profile(db, "s-2") == "own", "it goes on there")
+  a.end()
+  // Another account's limit: 3% is still too little to move for.
+  let b = hr_station("tl-stay", [("first", "", 10, "", ""), ("own", "", 97, "", "")])
+  b.refuse("s-1", "first", "⚠ Individual quota reached. Resets in 1h4m1s.", HR_NOW)
+  debug_assert(fo_session_profile(b.store.db, "s-1") == "first", "it waits for its own refill")
+  b.end()
+}
