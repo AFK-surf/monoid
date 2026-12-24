@@ -70,6 +70,18 @@ fn same_view(a : Option[view::View], b : Option[view::View]) -> Bool {
 }
 
 ///|
+/// Whether a submenu stays for the hand though the pointer is off it: what it holds is dragged (gone down in it), even
+/// let go outside it, till the pointer is back on it. `grabbed` keeps it between changes.
+fn submenu_grabbed(grabbed : signals::Ref[Bool], open : Bool, inside : Bool, down : Bool) -> Bool {
+  if !open {
+    grabbed.v = false
+  } else if inside {
+    grabbed.v = down
+  }
+  grabbed.v
+}
+
+///|
 /// Whether visible keyboard focus currently resides inside `holder`.
 pub fn key_focus_in_node(holder : view::View) -> Bool {
   let (fid, visible) = holder.tree.focused_now()
@@ -81,11 +93,12 @@ pub fn key_focus_in_node(holder : view::View) -> Bool {
 
 ///|
 /// A row opening the next menu beside it in `parent` (submenu_row's): `label`, `icon` before it where it has one, a
-/// chevron toward `side` at its end; `items` the menu's, as they are as it opens. Laid out as a panel's row where it
+/// chevron toward `side` at its end, `note` before that; `items` the menu's, as they are as it opens (`follows`: as they
+/// change while it is open, a choice made in it checked there), `words_in` panel_row_by's. Laid out as a panel's row where it
 /// stands (panel_row_by, a menu's row: a small panel's, a sheet's, at a dialog's foot). Outside a presented panel its
 /// menu is its own alone, made in `parent`'s layer.
 
-pub fn submenu_row_node(parent : view::View, label : () -> String, items : () -> Array[Option[MenuItem]], icon? : () -> String, side? : view::Side, loc~ : String = "") -> Unit {
+pub fn submenu_row_node(parent : view::View, label : () -> String, items : () -> Array[Option[MenuItem]], icon? : () -> String, side? : view::Side, note? : () -> String, follows~ : Bool = false, words_in? : Double, loc~ : String = "") -> Unit {
   let icon = match icon { Some(x) => x, None => fn() { "" } }
   let side = match side { Some(x) => x, None => view::Side::Right }
 
@@ -189,7 +202,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
     } else {
       open(r, r.focus_shown(), false)
     }
-  }, icon, fn() { "" }, if side == view::Side::Left { "chevron-left" } else { "chevron-right" }, false, plain=true, made=fn(r) {
+  }, icon, note.unwrap_or(fn() { "" }), if side == view::Side::Left { "chevron-left" } else { "chevron-right" }, false, plain=true, words_in?=words_in, made=fn(r) {
     row_ref.v = Some(r)
     // (its menu made as it opens, as it was opened then: by the keyboard or not; let go at once as it closes; made in
     // the panel's layer, in what lives as long as its row does (View::lives_with: its scope the row's, as a tip's in
@@ -197,17 +210,19 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
     let holder = layer.box(fn(h) { h.over(view::Live::Is(true), loc="src/controls/submenu_row_node.pion@ui") |> ignore }, loc="src/controls/submenu_row_node.pion@ui").lives_with(r)
     holder_ref.v = Some(holder)
     let was_on_row = signals::ref_new(false)
+    let grabbed = signals::ref_new(false)
     let hover_state = fn() {
       let is_open = same_view(open_row.get(), Some(r))
       let on_row = hovered_node(r)
       if !is_open {
-        (false, on_row, false)
+        (false, on_row, false, r.window_held())
       } else {
-        (true, on_row, holder.pointed_in())
+        (true, on_row, holder.pointed_in(), r.window_held())
       }
     }
     r.reacts(hover_state, at_start=false, fn(st) {
-      let (is_open, on_row, on_menu) = st
+      let (is_open, on_row, on_menu, down) = st
+      let has_hold = submenu_grabbed(grabbed, is_open, on_menu, down)
       let at = r.cause_at()
       let entered_row = on_row && !was_on_row.v
       let left_row = was_on_row.v && !on_row
@@ -221,7 +236,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
         if !inside_transient {
           transient_release(sub_id.v)
         }
-        if entered_row && !small() && ui::pointing() is .Mouse {
+        if entered_row && !down && !small() && ui::pointing() is .Mouse {
           stop_open()
           let sibling_open = open_row.untracked() is Some(_)
           let in_sibling_corridor = match aim_slot.v {
@@ -249,7 +264,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
         return
       }
       stop_open()
-      if on_row || on_menu {
+      if on_row || on_menu || has_hold {
         stop_close()
       } else if ui::pointing() is .Mouse && !by_hand.v && !key_focus_in_node(holder) && close_due.v is Option::None {
         let delay = if left_row && in_aim_corridor(r) { submenu_corridor_ms } else { submenu_close_ms }
@@ -296,7 +311,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
         Some(h) if h.alive() => (Some(h.id()), floating_surface_gap)
         _ => (None, panel_pad + floating_surface_gap)
       }
-      menu_node_by(m, fn() { true }, fn(_) { r }, fn() { items_now }, "", view::Along::Start, sub_offset, by_key.v, false, fn(item) {
+      menu_node_by(m, fn() { true }, fn(_) { r }, fn() { if follows { items() } else { items_now } }, "", view::Along::Start, sub_offset, by_key.v, false, fn(item) {
         close(r)
         (item.select)()
       }, fn() { close(r) }, max_w=submenu_max_w, side=side, modal=false, false, panel_ref=menu_panel_ref, host?=sub_host)

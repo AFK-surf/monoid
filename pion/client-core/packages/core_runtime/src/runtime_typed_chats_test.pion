@@ -51,6 +51,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Drive(_)) => other.write_string("f")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => other.write_string("w")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(_)) => other.write_string("r")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Usage(_)) => other.write_string("g")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WsRecords(_)) => other.write_string("r")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationRecords(_)) => other.write_string("s")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notices(_)) => other.write_string("n")

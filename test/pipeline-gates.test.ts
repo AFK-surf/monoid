@@ -476,12 +476,55 @@ test("pipeline: station-host-macos guards external fixtures and static source sc
   assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
-  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*\{"host_upkeep", "host_plugins"\}\.issubset\(names\)/, "skipped=0 bypass requires both host_upkeep and host_plugins");
+  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*required = \{"host_upkeep", "host_plugins"\}[\s\S]*required\.issubset\(names\)/, "skipped=0 bypass requires both host_upkeep and host_plugins");
   assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*each periodic step has one caller in the station, so none runs twice/);
   assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/);
   assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*connect \(1\): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module/);
   assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 2/, "host_upkeep guard fails closed if fewer than 2 tests run");
   assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 1/, "host_plugins guard fails closed if fewer than 1 test runs");
+  const pyMatch = run.match(/if python3 - "\$hm_out" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(pyMatch, "embedded host_upkeep/host_plugins guard bypass python script");
+  const runGuardCheck = (summary: unknown) => {
+    const tmp = mkdtempSync(join(tmpdir(), "hm-guard-"));
+    try {
+      const file = join(tmp, "hm.out");
+      writeFileSync(file, `${JSON.stringify(summary)}\n`);
+      return spawnSync("python3", ["-c", pyMatch[1]!, file], { encoding: "utf8" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const basePkgs = [
+    { package: "host_native", candidates: 16, selected: 0, skipped: 16 },
+    { package: "host_runtime", candidates: 26, selected: 0, skipped: 26 },
+    { package: "host_http", candidates: 19, selected: 0, skipped: 19 },
+    { package: "host_upkeep", candidates: 1383, selected: 1383, skipped: 0 },
+    { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 },
+    { package: "host_static_guards", candidates: 26, selected: 0, skipped: 26 },
+  ];
+  assert.equal(runGuardCheck({ ok: true, total: 1540, selection: { mode: "affected", packages: basePkgs } }).status, 0, "untouched non-guard packages skipped => bypass guards");
+  assert.equal(runGuardCheck({ ok: true, total: 1539, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_upkeep" ? { ...p, selected: 1382, skipped: 1 } : p)) } }).status, 1, "host_upkeep skipped > 0 => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1539, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, selected: 156, skipped: 1 } : p)) } }).status, 1, "host_plugins skipped > 0 => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1383, selection: { mode: "affected", packages: basePkgs.filter((p) => p.package !== "host_plugins") } }).status, 1, "missing host_plugins => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1541, selection: { mode: "affected", packages: basePkgs } }).status, 1, "total mismatch => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1540, selection: { mode: "all", packages: basePkgs } }).status, 1, "non-affected mode => fail closed");
+  assert.equal(runGuardCheck({ ok: false, total: 1540, selection: { mode: "affected", packages: basePkgs } }).status, 1, "ok=false => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1383, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, candidates: 0, selected: 0, skipped: 0 } : p)) } }).status, 1, "zero-candidate guard package => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1697, selection: { mode: "affected", packages: [...basePkgs, { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 }] } }).status, 1, "duplicate guard package => fail closed");
+  const macTestCmds = run.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macTestCmds.length, 3, "expected main, host_upkeep guard, and host_plugins guard pionc commands");
+  for (const line of macTestCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(run, /export PION_NO_PROVENANCE/);
+  const macSessionsStep = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
+  const macSessionsRun = String(macSessionsStep.run ?? "");
+  const macSessCmds = macSessionsRun.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macSessCmds.length, 2, "expected host_sessions and darwin guard pionc commands");
+  for (const line of macSessCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(macSessionsRun, /export PION_NO_PROVENANCE/);
 });
 
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
@@ -639,12 +682,12 @@ test("put-*: a `--failed` rerun after monoid-api failed finds every handover its
   attempt({}); // monoid-api rerun green; every put needs it, so each runs again with the builds' old keys
 });
 
-test("put-*: a feed never goes backward between rounds while no superseded main run is run again: every put-* is inside main's one serialized concurrency group", () => {
+test("put-*: a feed never goes backward between rounds: put through the look that refuses an older build, every put-* is inside main's one serialized concurrency group", () => {
   assert.match(pipeline, /^concurrency:\n  group: \$\{\{ github\.event_name == 'pull_request' && format\('pipeline-pr-\{0\}', github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'merge_group' && format\('pipeline-mq-\{0\}', github\.ref\) \|\| format\('pipeline-\{0\}', github\.ref\)\) \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
     "main's runs wait for the one going on, never cancel it");
   for (const name of Object.keys(PUTS)) assert.doesNotMatch(jobBlock(pipeline, name), /^    concurrency:/m, `${name} takes no group of its own`);
   assert.doesNotMatch(after, /release-put\.sh|^  put/m, "no put after the run, outside its group");
-  assert.match(pipeline, /provided no superseded main run is ever run again/, "the precondition is said where the puts are");
+  assert.match(jobBlock(pipeline, "put-android"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "put-steps' feed through the put that refuses an older build");
 });
 
 test("done: deployed/beta moves only once every part the plan said to release is out", () => {
@@ -1975,10 +2018,9 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
     assert.match(stopHelpers.run ?? "", /native-keys.*app-station/);
     assert.match(stopHelpers.run ?? "", /case "\$wp" in ''\|\*\[!0-9\]\*\|0\) ;; \*\) taskkill \/\/F \/\/T \/\/PID "\$wp"/);
 
-    if (job === "desktop-win") {
-      const nodeStep = steps.find(s => s.id === "node")!;
-      assert.doesNotMatch(nodeStep.run ?? "", /native-keys|nohup/);
-    }
+    const nodeStep = steps.find(s => s.uses === "./.github/actions/node");
+    assert.ok(nodeStep, `${job}: should use ./.github/actions/node`);
+    assert.equal(nodeStep.with?.["allow-preinstalled"], "true", `${job}: should reuse preinstalled Node 24.x`);
   });
 }
 
@@ -2365,7 +2407,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
   for (const name of ["launcher-windows", "bundle", "desktop-win", "desktop-win-arm64"]) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-    assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
+    assert.equal(saves.length, 1, name);
     count += saves.length;
     for (const save of saves) {
       if (name === "launcher-windows") {
@@ -2382,7 +2424,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
       assert.equal(restore?.if, save.if!.replace("github.event_name !=", "github.event_name =="), name);
     }
   }
-  assert.equal(count, 5);
+  assert.equal(count, 4);
 });
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read

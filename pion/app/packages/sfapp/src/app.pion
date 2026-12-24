@@ -1334,6 +1334,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
     let over = which % 2 == 1
     o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(o) }), loc="src/sfapp/app.pion@stillfail") |> ignore
+    sfnoel::recap_register_backdrop_node(o)
     if over {
       over_tree(o, src)
     } else {
@@ -1983,6 +1984,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       // kept on top) never moves the first's, nor is this one's left where the look moved it)
       ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
+      sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
     if sfbase::window_here_page(wid) is Some(.Chat(_)) {

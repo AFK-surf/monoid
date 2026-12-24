@@ -363,7 +363,7 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
     read_login_sessions_k(sess, account, fn() -> Unit { () })
   }
   match login_sessions_doc(sess, account, "login_sessions") {
-    Some(v) => protocol::CoreEvent::Value(id, v, None)
+    Some(v) => protocol::CoreEvent::Value(id, sess.core.present_times_for_host(v, runtime_topic_host(sess)), None)
     None =>
     match ls.refused {
       Some(err) => protocol::CoreEvent::Err(id, err)

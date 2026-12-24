@@ -591,6 +591,8 @@ pub struct GroupPaging {
   pub mut extra : Map[String, Int]
   /// Out: the rows the list was made showing, `window_limit` and the share of each group just opened.
   pub mut first_made : Int
+  /// How the Arc sidebar's folders are ordered on this device (`store::folder_sort_text`).
+  pub folder_sort : String
 }
 
 /// A `groupCollapsed` as the prefs keep it (`""` none; one that cannot be read collapses none): all collapsed but those
@@ -648,8 +650,8 @@ pub fn collapse_state_union(a : String, b : String) -> String {
 
 /// The paging of a workspace's list (`#chatsMade`'s): its prefs' `groupCollapsed` as written (`""` none; one that
 /// cannot be read collapses none), the chat open in it (`openChat`'s station and key: `thread:<n>` its thread, else its
-/// session), each group's rows told (`chats.window`).
-pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int], expand_all : Bool = false, basis? : String, folder_order : String = "") -> GroupPaging {
+/// session), each group's rows told (`chats.window`), how this device orders its folders.
+pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int], expand_all : Bool = false, basis? : String, folder_order : String = "", folder_sort : String = "") -> GroupPaging {
   let (all, except) = collapsed_of(collapsed)
   let mut station = ""
   let mut thread : Option[Int] = None
@@ -696,6 +698,7 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     manual,
     top: [],
     extra: Map::new(),
+    folder_sort,
   }
 }
 

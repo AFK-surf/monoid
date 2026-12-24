@@ -11,7 +11,7 @@
 // `./t --bench <old|bg> <dir> [rounds]` measures one side of the change (`old`: EXCLUSIVE with SQLite's own checkpoint
 // after 4000 frames; `bg`: this worker), one process a side, run in turns (A B B A) by whoever compares them; the
 // threshold is the build's (`-DSQN_THRESHOLD_FRAMES=1000`).
-// (Linux and macOS: the worker is not built for Windows.)
+// (Linux and macOS; Windows is tested by `sql_native_wal_worker_win_test.c` and `sql_native_wal_worker_win_real_test.c`.)
 
 #define _GNU_SOURCE
 #include "sql_native_wal_worker.c"
@@ -85,7 +85,7 @@ static int64_t open_core(const char *path, int64_t *h) {
         stq_close(db);
         return -1;
     }
-    *h = sqn_wal_attach(db, uri);
+    *h = sqn_wal_attach(db, uri, 1);
     return db;
 }
 

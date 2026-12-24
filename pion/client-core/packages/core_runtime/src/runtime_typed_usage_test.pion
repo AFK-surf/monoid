@@ -1,0 +1,106 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtu_value(cost : String, hidden : String, partial : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("split", base_codec::json_str("models")),
+    ("empty", base_codec::json_bool(false)),
+    ("partial", base_codec::json_bool(partial)),
+    ("top", base_codec::json_int(20)),
+    ("wait", base_codec::json_obj([
+      ("reading", base_codec::json_bool(false)),
+      ("failing", base_codec::json_arr([])),
+      ("empty", base_codec::json_bool(false)),
+    ])),
+    ("tiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("Cost")),
+        ("value", base_codec::json_str(cost)),
+        ("hidden", base_codec::json_str(hidden)),
+      ]),
+    ])),
+    ("series", base_codec::json_arr([])),
+    ("daily", base_codec::json_arr([])),
+    ("lists", base_codec::json_arr([])),
+    ("notes", base_codec::json_arr([])),
+    ("basis", base_codec::json_str("List price")),
+  ])
+}
+
+fn rtu_head(partial : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("split", base_codec::json_str("models")),
+    ("empty", base_codec::json_bool(false)),
+    ("partial", base_codec::json_bool(partial)),
+    ("top", base_codec::json_int(20)),
+    ("basis", base_codec::json_str("List price")),
+  ])
+}
+
+fn rtu_frames(whole : base_codec::Json, stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 45L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Usage(v)) => {
+        if v.tiles.length() != 1 { panic("usage tiles") }
+        let is_partial = core_bus::bus_json_equal(v.head, core_bus::from_base(rtu_head(true)))
+        if !is_partial && !core_bus::bus_json_equal(v.head, core_bus::from_base(rtu_head(false))) { panic("usage head") }
+        out.write_string(v.tiles[0].value + (if is_partial { "!" } else { "" }))
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      core_bus::CoreFrameKind::Waiting(_) => panic(stage + ": Waiting")
+      core_bus::CoreFrameKind::Same(_) => panic(stage + ": Same")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => panic(stage + ": Delta")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => panic(stage + ": Unsubscribed")
+      core_bus::CoreFrameKind::Err(_, _) => panic(stage + ": Err")
+      core_bus::CoreFrameKind::Ok(_, _) => panic(stage + ": Ok")
+      core_bus::CoreFrameKind::Typed(_, _) => panic(stage + ": another Typed view")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: usage goes whole and typed on first frame and updates, suppressing hidden-only changes" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtu_value("$10", "v1", false)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "usage" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":45,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + IT_WS1 + "\",\"days\":7},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "usage")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rtu_frames(v, "refresh " + base_codec::json_stringify(v))
+  }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rtu_frames(now[0], "first subscription") != "$10" || sess.router_typed.views.length() != 1 { panic("first usage value: " + emitted_text()) }
+  if refresh(rtu_value("$10", "v1", false)) != "" { panic("unchanged") }
+  if refresh(rtu_value("$10", "v2", false)) != "" { panic("hidden field changed alone") }
+  if refresh(rtu_value("$12", "v2", false)) != "$12" { panic("tile changed") }
+  if refresh(rtu_value("$12", "v2", true)) != "$12!" { panic("partial changed") }
+  let _ = core_bus::enable(typed=false)
+  let off = rtu_value("$15", "v2", true)
+  if refresh(off) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rtu_value("$10", "v2", false)) != "$10" || sess.router_typed.views.length() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":45,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
+  core_bus::disable()
+}

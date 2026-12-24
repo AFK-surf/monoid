@@ -108,7 +108,7 @@ import { rowsMadeWith } from "../read/views.ts";
 import { ColdRooms } from "./cold.ts";
 import { Hub } from "./hub.ts";
 import { LiveLocator } from "./live-locator.ts";
-import { peekPackedProgram } from "./packed-mb.ts";
+import { closeBackgroundPackedProgram, peekBackgroundPackedProgram, peekPackedProgram } from "./packed-mb.ts";
 import { buildWorkspaceActivity } from "./workspace-activity-builder.ts";
 import { buildConversationBackfill } from "./conversation-backfill.ts";
 import { buildSessionCounts } from "./session-count-builder.ts";
@@ -1141,10 +1141,11 @@ export const AgentsLive = (control: Control) =>
       // The program that puts transcripts and workspaces away (sessions/packed-mb.ts), when one was made: let go under the
       // machine's pressure while nothing is asked of it, and ended with the agents (an ask under way failed, as at a
       // handover: the next process does it again).
-      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0) + (peekFootprintProgram()?.trimIdle() ?? 0));
+      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0) + (peekBackgroundPackedProgram()?.trimIdle() ?? 0) + (peekFootprintProgram()?.trimIdle() ?? 0));
       yield* Effect.addFinalizer(() => Effect.promise(async () => {
         await Promise.all([
           peekPackedProgram()?.close() ?? Promise.resolve(),
+          closeBackgroundPackedProgram(),
           closeFootprintProgram(),
         ]);
       }));

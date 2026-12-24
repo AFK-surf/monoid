@@ -130,50 +130,93 @@ fn usage_reads(here : settings::Here, days : Int, split : String, only : (String
 
 ///|
 /// The part picked in this chart, if the pick belongs to its split.
-fn usage_chart_only(v : Option[codec::Json]) -> String {
+fn usage_chart_only(v : Option[core_bus::TypedUsageView]) -> String {
   let (list, key) = usage_pick.only.get()
-  if list != "" && list == settings::text(v, "split") { key } else { "" }
+  match v {
+    Some(uv) if list != "" && list == uv.split => key
+    _ => ""
+  }
 }
 
 ///|
 /// What was spent, made up, for what the page shows while it is read (usage_shown in its bones): the totals, a week's
 /// days, a few chats and the makeup.
-fn usage_sample() -> codec::Json {
-  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+fn usage_sample() -> core_bus::TypedUsageView {
+  let w = fn(n : Int) { sf::sample_words(n) }
   let costs = [3.0, 5.0, 2.0, 6.0, 4.0, 7.0, 5.0]
   let top = 8.0
-  let items = fn(n : Int) {
-    codec::Json::Array(collections::arr_mapi([0.5, 0.3, 0.15, 0.05], fn(i, share) {
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", codec::Json::Number(share, Option::None))]; collections::ordered_map_from_array(pairs) }))
-    }))
+  let shares = [0.5, 0.3, 0.15, 0.05]
+  let tiles : Array[core_bus::TypedUsageTile] = []
+  for _ in 0..<4 {
+    tiles.push(core_bus::TypedUsageTile::{ label: w(2), value: w(4), change: Option::None, sub: Some(w(5)), trend: "" })
   }
-  let list = fn(key : String, n : Int) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(pairs) }))
-  }
-  codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map([0, 1, 2, 3], fn(_) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(pairs) })) }))), ("daily", codec::Json::Array(collections::arr_mapi(costs, fn(i, cost) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", codec::Json::Number(cost, Option::None))]; collections::ordered_map_from_array(pairs) }))
-  }))), ("top", codec::Json::Number(top, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top / 2.0, Option::None)), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top, Option::None)), ("label", w(2))]))])), ("lists", codec::Json::Array([list("people", 0), list("chats", 1), list("profiles", 2), list("models", 3)])), ("basis", w(24))]))
-}
-
-///|
-/// A list of numbers of `v`'s at `key` (none where it is not one).
-fn numbers(v : Option[codec::Json], key : String) -> Array[Double] {
-  match settings::field(v, key) {
-    Some(codec::Json::Array(xs)) =>
-    collections::arr_map(xs, fn(x) {
-      match x {
-        codec::Json::Number(n, _) => n
-        _ => 0.0
-      }
+  let daily : Array[core_bus::TypedUsageDay] = []
+  for i, cost in costs {
+    daily.push(core_bus::TypedUsageDay::{
+      day: "sample" + i.to_string(),
+      label: "",
+      cost,
+      cost_text: w(4),
+      calls: Option::None,
+      calls_text: Some(w(3)),
+      name: w(3),
+      tick: w(3),
+      shares: [].take_imm(),
+      parts_text: [].take_imm(),
     })
-    _ => []
+  }
+  let mk_list = fn(key : String, n : Int) -> core_bus::TypedUsageList {
+    let items : Array[core_bus::TypedUsageItem] = []
+    let parts : Array[core_bus::TypedUsagePart] = []
+    for i, share in shares {
+      let k = "sample\{n}/\{i}"
+      items.push(core_bus::TypedUsageItem::{
+        key: k,
+        title: w(4),
+        sub: Some(w(6)),
+        cost_text: w(3),
+        share,
+        share_text: w(2),
+        tokens_text: "",
+        chat: Option::None,
+        top_model: Option::None,
+        billing: Option::None,
+        deleted: false,
+      })
+      parts.push(core_bus::TypedUsagePart::{ key: k })
+    }
+    core_bus::TypedUsageList::{ key, title: w(2), items: items.take_imm(), total: Option::None, parts: parts.take_imm() }
+  }
+  core_bus::TypedUsageView::{
+    split: "",
+    only: Option::None,
+    wait: Option::None,
+    empty: false,
+    tiles: tiles.take_imm(),
+    versus: "",
+    period: "",
+    series: [].take_imm(),
+    daily: daily.take_imm(),
+    many: false,
+    top,
+    lists: [mk_list("people", 0), mk_list("chats", 1), mk_list("profiles", 2), mk_list("models", 3)].take_imm(),
+    notes: [].take_imm(),
+    basis: w(24),
+    prices: Option::None,
+    summary: Option::None,
+    details_preparing: false,
+    history_reading: false,
+    partial: false,
+    has_auto_owner: false,
+    cost_split: Option::None,
+    head: core_bus::BusJson::Null,
   }
 }
 
 ///|
 /// A part's colour: the first four's own, the rest's (其他, no key) the theme's grey.
-fn usage_series_ink(series : Array[codec::Json], i : Int) -> Int64 {
-  if i < series.length() && settings::text(Some(series[i]), "key") == "" {
+fn usage_series_ink(series : ImmArray[core_bus::TypedUsageSeries], i : Int) -> Int64 {
+  if i < series.length() && series[i].key == "" {
     sf::theme().p.subtle
   } else {
     sf::usage_series(i)

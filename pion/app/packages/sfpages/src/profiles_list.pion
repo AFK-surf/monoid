@@ -58,10 +58,15 @@ fn console_managed_row_node(g : view::View, icon_size : Double) -> Unit {
 /// given), in the frame it is given: the workspace's (`only` "") as the core's `profiles` says them now, or station
 /// `only`'s as that part of its overview says them; each section's heading and each account's row a block of its own (a
 /// row a piece of its section's card), by its key, so one coming or going comes and goes where it is. Adding one (on a
-/// station online) at its title's end, where the frame does not hold it itself (a place's notch names the page:
-/// `frame().named`), or in a frame's bar (`bar_actions`). `here`: who and where, as that changes. 概览 pressed:
+/// station online) appears as an inline row unless `bar_owns_add` is true (narrow bottom-bar `Place("profiles")` owns
+/// the floating ＋ action); `bar_actions` holds the top-bar share action when the frame owns the title bar
+/// (`frame().named`). `here`: who and where, as that changes. 概览 pressed:
 /// `on_show_overview` (a pushed page's own by default; the bottom bar's place says its own).
-pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, only : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
+pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, only : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, bar_owns_add? : Bool) -> Unit {
+  let bar_owns_add = match bar_owns_add {
+    Some(v) => v
+    Option::None => false
+  }
   let tips = match tips {
     Some(t) => t
     Option::None => sf::TipLayer::new(fn() { Some(v) })
@@ -328,12 +333,12 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         Some(_) if list.length() == 0 && (settings::flag(wait(), "reading") || settings::items(wait(), "failing").length() > 0) => return ["waiting"]
         _ => ()
       }
-      // Three-tier architecture: 1. Collection (Overview + Batch Management), 2. Add Profile (only when the frame
-      // does not own the bottom-bar ＋ action), 3. Individual accounts.
+      // Three-tier architecture: 1. Collection (Overview + Batch Management), 2. Add Profile (only when the bottom bar
+      // does not own the ＋ action), 3. Individual accounts.
       if list.length() > 0 {
         out.push("collection")
       }
-      if add() && !frame().named {
+      if add() && !bar_owns_add {
         out.push("add")
       }
       if list.length() == 0 {

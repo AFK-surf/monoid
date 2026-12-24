@@ -1,0 +1,182 @@
+# Manual PITR bookmark restore drill against a disposable, isolated Worker (`monoid-link-pitr-drill`).
+#
+# Security boundaries (mirrors deploy-link.yml):
+# - Never touches `monoid-link-server`, `link.monoid.build`, or `deploy-link.yml`.
+# - Job `build` NEVER enters `environment: production` and never receives `MONOID_CLOUDFLARE_API_TOKEN`.
+#   It validates `inputs.commit_sha` is a 40-hex commit on `AFK-surf/monoid-link` `origin/main`, runs
+#   `workers/server` checks and builds only allowlisted `dist-bundle/`.
+# - Job `drill` enters `environment: production`, installs pinned `wrangler` from `cloud/`, generates an
+#   ephemeral high-entropy `PITR_ADMIN_TOKEN` in memory (masked, stdin-only), runs the drill against
+#   `monoid-link-pitr-drill.*.workers.dev`, and unconditionally (`if: always()`) deletes the disposable
+#   Worker and verifies its absence plus production `/healthz` 200.
+name: pitr-drill-link
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "40-char lowercase hex commit SHA already on AFK-surf/monoid-link origin/main"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate bundle and render config with wrangler --dry-run without deploying"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate commit_sha format
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha must be a 40-character lowercase hex SHA" >&2
+            exit 1
+          fi
+
+      - name: Checkout monoid (validator and pinned toolchain setup)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Run monoid.link deploy and PITR drill guard unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir cloud install --frozen-lockfile --prefer-offline
+          python3 -m unittest -v cloud/monoid-link/deploy_test.py
+          python3 -m unittest -v cloud/monoid-link/pitr_drill_test.py
+
+      - name: Checkout AFK-surf/monoid-link (read-only deploy key)
+        uses: actions/checkout@v7
+        with:
+          repository: AFK-surf/monoid-link
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.MONOID_LINK_DEPLOY_KEY }}
+          persist-credentials: false
+          path: monoid-link
+
+      - name: Require commit_sha on origin/main and detach HEAD
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if ! git -C monoid-link rev-parse --verify 'origin/main^{commit}' >/dev/null; then
+            echo "::error::origin/main not found in AFK-surf/monoid-link checkout" >&2
+            exit 1
+          fi
+          if ! git -C monoid-link cat-file -e "${COMMIT_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::commit ${COMMIT_SHA} was not found in AFK-surf/monoid-link" >&2
+            exit 1
+          fi
+          if ! git -C monoid-link merge-base --is-ancestor "$COMMIT_SHA" origin/main; then
+            echo "::error::commit ${COMMIT_SHA} is not an ancestor of AFK-surf/monoid-link origin/main" >&2
+            exit 1
+          fi
+          git -C monoid-link checkout --detach "$COMMIT_SHA"
+          actual="$(git -C monoid-link rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out ${actual}, expected ${COMMIT_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Check and build workers/server bundle
+        working-directory: monoid-link/workers/server
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run check
+          pnpm run build:bundle
+
+      - name: Verify dist-bundle allowlist before upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/pitr_drill.py \
+            --bundle-dir "$GITHUB_WORKSPACE/monoid-link/workers/server/dist-bundle" \
+            --verify-bundle-only
+
+      - name: Upload verified dist-bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-pitr-drill-bundle
+          path: monoid-link/workers/server/dist-bundle
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+
+  drill:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: monoid-link-pitr-drill
+      cancel-in-progress: false
+    # scripts/ci-timeouts.py LONGER: deploys disposable Worker, verifies live DO PITR restore, deletes Worker.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Install pinned wrangler from cloud/
+        shell: bash
+        run: pnpm --dir cloud install --frozen-lockfile --prefer-offline
+
+      - name: Download verified dist-bundle artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-pitr-drill-bundle
+          path: ${{ runner.temp }}/monoid-link-pitr-drill-bundle
+
+      - name: Run PITR restore drill against disposable Worker
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ !inputs.dry_run && secrets.MONOID_CLOUDFLARE_API_TOKEN || '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 cloud/monoid-link/pitr_drill.py \
+              --bundle-dir "$RUNNER_TEMP/monoid-link-pitr-drill-bundle" \
+              --dry-run
+          else
+            PITR_ADMIN_TOKEN="$(openssl rand -hex 32)"
+            echo "::add-mask::${PITR_ADMIN_TOKEN}"
+            export PITR_ADMIN_TOKEN
+            python3 cloud/monoid-link/pitr_drill.py \
+              --bundle-dir "$RUNNER_TEMP/monoid-link-pitr-drill-bundle"
+          fi
+
+      - name: Guarantee deletion of disposable Worker
+        if: always() && !inputs.dry_run
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/pitr_drill.py --cleanup-only

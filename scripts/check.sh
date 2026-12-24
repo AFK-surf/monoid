@@ -616,10 +616,10 @@ if part ts; then
   if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
     step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
   fi
-  # Guarded monoid.link Worker deploy script, strict config allowlist, and real wrangler --dry-run tests.
-  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/deploy-link\.yml$)'; then
+  # Guarded monoid.link Worker deploy and PITR drill scripts, strict config allowlists, and real wrangler --dry-run tests.
+  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|pitr-drill-link)\.yml$)'; then
     prep cloud deps cloud
-    step "monoid.link Worker deploy guards" after cloud python3 -m unittest cloud/monoid-link/deploy_test.py
+    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py'
   fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
@@ -792,7 +792,7 @@ if part ts; then
       step "release signing and pruning" node --test scripts/release-included.test.ts test/release-prune.test.ts test/tui-release.test.ts
     fi
   fi
-  # What the bucket refuses: a name written once put over, a station's feed going back (its tests, fake R2).
+  # What the bucket refuses: a name written once put over, a feed going back (its tests, fake R2).
   if [ $tests_ran = 0 ] && touches '^scripts/release(-put)?\.sh$|^test/release-(station-feed|by-hand|write-once|hand)\.test\.ts$'; then
     step "release put" node --test test/release-station-feed.test.ts test/release-by-hand.test.ts test/release-write-once.test.ts test/release-hand.test.ts
   fi

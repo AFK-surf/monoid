@@ -29,7 +29,7 @@ import { clean, inside, segments } from "../ops/paths.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { link as symlinkOrStandIn } from "../ops/links.ts";
 import { platform } from "../platform/index.ts";
-import { PackAborted, type PackedProgram, packedProgram, runPackedOnce } from "./packed-mb.ts";
+import { PackAborted, type PackedProgram, packedProgram, runPackedBackground } from "./packed-mb.ts";
 
 export type ArchiveProgramOpts = { program?: PackedProgram };
 export type PackFileOpts = ArchiveProgramOpts & {
@@ -554,7 +554,7 @@ export async function packWorkspaceIf(
     // Into `temp`, every entry read back to the end of the zstd stream and its checksum, and the workspace found as it
     // was before (each path's size and modification time) before any original is touched.
     try {
-      await runPackedOnce("workspace.pack", { dir: workspace, out: temp }, { background: true, signal: opts?.signal });
+      await runPackedBackground("workspace.pack", { dir: workspace, out: temp }, { signal: opts?.signal });
     } catch (error) {
       await unlockWorktrees(room).catch(() => {});
       if (opts?.signal?.aborted || error instanceof PackAborted) return;

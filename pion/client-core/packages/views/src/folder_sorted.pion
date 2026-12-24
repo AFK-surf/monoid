@@ -1,0 +1,71 @@
+import "base_codec"
+import "store"
+
+/// The status a chat's row shows (`store::folder_sort_statuses`), as the app draws it (`sfbase::row_tone`): at work but
+/// only waiting on something is `waiting`, nothing to say `idle`.
+fn folder_row_status(row : base_codec::Json) -> String {
+  match j_str(row, "tone") {
+    "busy" => if j_str(row, "stateLead") == "wait" { "waiting" } else { "busy" }
+    "alert" => "alert"
+    "done" => "done"
+    "wait" => "wait"
+    _ => "idle"
+  }
+}
+
+/// A folder's rows as this device orders them (`store::folder_sort_text`): `rows`, in their order by hand, where it says none.
+/// `active` is when each was last talked in, by `station/id` (a list's row says no such time); one it does not name is
+/// only just made here, newer than any. Rows alike keep the latest talked in first, then their order by hand; those
+/// made at one time, or by stations that say none, go as they do by hand (`folder_loose_before`).
+fn folder_sorted(rows : Array[DayRow], sort : String, active : Map[String, Int64]) -> Array[DayRow] {
+  let how = store::folder_sort_parse(sort)
+  if how is Manual { return rows }
+  let keyed : Array[FolderSortRow] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let told = active.get(j_str(r.row, "station") + "/" + j_str(r.row, "id"))
+    let last = match told { Some(at) => Some(at); None => j_opt_int64(r.row, "lastActiveAt") }
+    let rank = match how {
+      Status(order) => folder_status_rank(order, folder_row_status(r.row))
+      _ => 0
+    }
+    keyed.push(FolderSortRow::{ row: r, rank, last: last.unwrap_or(0L), fresh: last.is_none(), at: i })
+  }
+  let later = fn(a : FolderSortRow, b : FolderSortRow) -> Bool {
+    if a.fresh != b.fresh { return a.fresh }
+    if a.last != b.last { return a.last > b.last }
+    a.at < b.at
+  }
+  let made_later = fn(a : FolderSortRow, b : FolderSortRow) -> Bool {
+    let fa = a.fresh && a.row.created_at == 0L
+    let fb = b.fresh && b.row.created_at == 0L
+    if fa != fb { return fa }
+    folder_loose_before(a.row, b.row, true)
+  }
+  sort_chat_rows(keyed, fn(a : FolderSortRow, b : FolderSortRow) -> Bool {
+    match how {
+      Manual => a.at < b.at
+      Created(up) => if up { made_later(b, a) } else { made_later(a, b) }
+      Updated(up) => if up { later(b, a) } else { later(a, b) }
+      Status(_) => if a.rank != b.rank { a.rank < b.rank } else { later(a, b) }
+    }
+  })
+  let out : Array[DayRow] = []
+  for k in keyed { out.push(k.row) }
+  out
+}
+
+/// A row as `folder_sorted` weighs it: its status's place, when it was last talked in (`fresh`: not known yet, only just
+/// made here) and its place by hand.
+struct FolderSortRow {
+  row : DayRow
+  rank : Int
+  last : Int64
+  fresh : Bool
+  at : Int
+}
+
+fn folder_status_rank(order : Array[String], status : String) -> Int {
+  for i in 0..<order.length() { if order[i] == status { return i } }
+  order.length()
+}

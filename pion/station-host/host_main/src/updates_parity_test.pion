@@ -40,6 +40,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     latest_release: None,
     latest_included: None,
     tried: None,
+    backoff: None,
     retry_due: None,
     retried: None,
     retry_at: -1L,
