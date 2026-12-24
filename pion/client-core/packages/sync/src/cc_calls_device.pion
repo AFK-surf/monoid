@@ -61,6 +61,18 @@ fn ClientCore::commit_prefs_doc(
   defer_commit : Bool = false,
   existing_db_prefs : Option[(base_codec::Json, Int64)] = None,
 ) -> Result[base_codec::Json, String] {
+  // (before anything is written, the device's record first of all)
+  let read_db = fn() -> sql::SqlResult[base_codec::Json] {
+    match existing_db_prefs {
+      Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
+      _ => store::get_device_prefs(self.db)
+    }
+  }
+  let unsettled = if self.reports_unsettled() { Some(read_db()) } else { None }
+  let next_prefs = match unsettled {
+    Some(own) => match self.keep_unsettled_off(next_prefs, own) { Ok(kept) => kept; Err(msg) => return Err(msg) }
+    None => next_prefs
+  }
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, _)) => {
@@ -97,10 +109,7 @@ fn ClientCore::commit_prefs_doc(
     self.prefs_override = Some(next_prefs)
     return Ok(next_prefs)
   }
-  let cur_db = match existing_db_prefs {
-    Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
-    _ => store::get_device_prefs(self.db)
-  }
+  let cur_db = match unsettled { Some(own) => own; None => read_db() }
   let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
       Some(base_codec::Json::Str(s)) => s
@@ -615,7 +624,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
         Err(_) => { self.pending_device_meta = Some((told_obj, eff_lang)) }
       }
     }
-    None => { self.pending_device_meta = Some((told_obj, eff_lang)) }
+    None => {
+      self.pending_device_meta = Some((told_obj, eff_lang))
+      self.hold_prefs_write()
+    }
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)

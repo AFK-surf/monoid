@@ -19,6 +19,8 @@
   copy or `client.reports`: while it is not known, what is recorded and counted is held in memory, for however long.
   Every write of `device/prefs` goes through `DeviceWrites::queue_prefs`, which says while it is undecided
   (`reportsUndecided`), so a restart never takes a record written early for the person's choice.
+  An account's prefs that cannot be read are never taken as not off: meanwhile a write of the prefs is refused before
+  anything is written (`commit_prefs_doc`), the chats opened and what the app said of itself held and written after.
 
 ## Authorization and what is kept
 

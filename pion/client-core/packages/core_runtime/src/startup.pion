@@ -604,6 +604,7 @@ fn sync_device_prefs_into_account_db_result(
   keep_foreign_ws : Bool = false,
   force_mirror_write : Bool = false,
   defer_commit : Bool = false,
+  undecided : Bool = false,
 ) -> (base_codec::Json, Bool) {
   if !db.is_read_only() {
     let _ = store::seed_experimental_sync_if_absent(db)
@@ -630,6 +631,12 @@ fn sync_device_prefs_into_account_db_result(
       }
       None => ()
     }
+  }
+  // (the account's own off, not taken as the device's yet: `reports_consent.pion`)
+  let undecided = undecided || (match core_opt { Some(c) => c.reports_consent().undecided; None => false })
+  if undecided && prefs_map.get("reports").is_none() && sync::prefs_reports_off(existing) {
+    base_pairs.push(("reports", base_codec::json_str("off")))
+    pairs.push(("reports", base_codec::json_str("off")))
   }
   let dev_ws = match prefs_map.get("workspace") {
     Some(base_codec::Json::Str(s)) => s

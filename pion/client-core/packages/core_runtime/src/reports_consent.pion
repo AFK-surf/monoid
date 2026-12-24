@@ -11,8 +11,16 @@ import "sync"
 
 let PREFS_UNDECIDED : String = "reportsUndecided"
 
+/// An account's own word, None where it cannot be read: never taken as not off.
+fn db_reports_word(db : sql::Sql) -> Option[Bool] {
+  match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(doc) => Some(sync::prefs_reports_off(doc))
+    sql::SqlResult::Err(_) => None
+  }
+}
+
 fn db_reports_off(db : sql::Sql) -> Bool {
-  store::get_device_prefs(db) is sql::SqlResult::Ok(doc) && sync::prefs_reports_off(doc)
+  db_reports_word(db) == Some(true)
 }
 
 /// `device/prefs` never kept, or kept while undecided.
@@ -43,21 +51,24 @@ fn settle_slots_reporting(sess : RuntimeSession) -> Unit {
 }
 
 /// The device's reports off as it is held to in memory, written down: the device's record first, then each account's
-/// copy. Not written (its own prefs unread), it is held to all the same and tried again (`note_accounts_unread`); a
-/// record the storage refuses is written again as any is (`DeviceWrites`).
-fn keep_reports_off(raw_sess : RuntimeSession) -> Unit {
+/// copy. Not written (its own prefs unread), it is held to all the same and tried again later (`note_accounts_unread`),
+/// nothing told again meanwhile; a record the storage refuses is written again as any is (`DeviceWrites`).
+fn keep_reports_off(raw_sess : RuntimeSession) -> Bool {
   let sess = slot_dev(raw_sess)
   let consent = sess.core.reports_consent()
   let undecided = consent.undecided
+  let held = consent.kept_off || consent.person_off
   consent.undecided = false
-  if sess.core.write_reports_off() {
+  let written = sess.core.write_reports_off()
+  sess.prefs.set("reports", base_codec::json_str("off"))
+  if written {
     consent.keep(true)
     consent.accounts_unread = false
   } else {
     consent.undecided = undecided
-    if !consent.person_off { consent.keep(true) }
+    if held { return false }
+    consent.keep(true)
   }
-  sess.prefs.set("reports", base_codec::json_str("off"))
   settle_slots_reporting(sess)
   for s in all_slots(sess) {
     if !physical_equal(s, sess) {
@@ -65,23 +76,55 @@ fn keep_reports_off(raw_sess : RuntimeSession) -> Unit {
     }
     s.core.refresh_prefs_topic()
   }
+  written
+}
+
+/// Each account's own word, while undecided: false where one could not be read or an off not written.
+fn read_accounts_word(sess : RuntimeSession) -> Bool {
+  let consent = sess.core.reports_consent()
+  let mut unread = sess.startup_sync_pending
+  let mut refused = false
+  for a in sess.accounts {
+    match slot_of(sess, a.sub) {
+      Some(s) => match db_reports_word(s.db) {
+        Some(true) => return keep_reports_off(sess)
+        Some(false) => ()
+        None => refused = true
+      }
+      None => unread = true
+    }
+  }
+  consent.accounts_unread = unread || refused
+  if !unread && !refused && sess.accounts.length() > 0 { consent.undecided = false }
+  !refused
+}
+
+/// The prefs' writes refused meanwhile, written now (`ClientCore::write_held_prefs`): another account's copy first
+/// brought to the device's prefs, which were written without it.
+fn write_held(sess : RuntimeSession) -> Bool {
+  let mut written = true
+  for s in all_slots(sess) {
+    if !s.core.prefs_write_held() { continue }
+    if !physical_equal(s, sess) {
+      let _ = sync_device_prefs_into_account_db(s.db, sess.prefs, core_opt=Some(s.core), preserve_unmentioned_ws=true)
+    }
+    if s.core.write_held_prefs() { s.core.refresh_prefs_topic() } else { written = false }
+  }
+  written
 }
 
 /// Whether an account signed in here may yet say off for the device (`ReportsConsent.undecided`): one no slot runs, or
-/// the accounts themselves not read. Each of them read and none off, it is decided. An off not written yet is tried
-/// again.
+/// the accounts themselves not read, or one whose own prefs could not be. Each of them read and none off, it is decided.
+/// What was refused (an off not written, an account's prefs not read) is tried again once it is due.
 fn note_accounts_unread(raw_sess : RuntimeSession) -> Unit {
   let sess = slot_dev(raw_sess)
   if sess.prefs_unread[0] || sess.comma.is_some() { return }
   let consent = sess.core.reports_consent()
-  if consent.person_off || (consent.undecided && consent.kept_off) { keep_reports_off(sess) }
-  if consent.undecided {
-    let mut unread = sess.startup_sync_pending
-    for a in sess.accounts {
-      if slot_of(sess, a.sub).is_none() { unread = true }
-    }
-    consent.accounts_unread = unread
-    if !unread && sess.accounts.length() > 0 { consent.undecided = false }
+  let now = sess.sh.rt.now()
+  if now >= consent.again_at.unwrap_or(now) {
+    let owed = consent.person_off || (consent.kept_off && (consent.undecided || consent.again_at.is_some()))
+    let refused = (owed && !keep_reports_off(sess)) || (!owed && consent.undecided && !read_accounts_word(sess)) || !write_held(sess)
+    if refused { consent.refused(now) } else { consent.taken() }
   }
   if sess.device_writes.prefs_marked && !consent.undecided {
     sess.device_writes.queue_prefs(sess.sh, prefs_map_to_json(sess.prefs))
@@ -94,7 +137,7 @@ fn adopt_account_reports_off(raw_sess : RuntimeSession, db : sql::Sql) -> Unit {
   let sess = slot_dev(raw_sess)
   let consent = sess.core.reports_consent()
   if !sess.prefs_unread[0] && consent.undecided && !consent.kept_off && db_reports_off(db) {
-    keep_reports_off(sess)
+    if keep_reports_off(sess) { consent.taken() } else { consent.refused(sess.sh.rt.now()) }
   }
 }
 

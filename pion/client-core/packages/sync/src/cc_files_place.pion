@@ -51,10 +51,14 @@ struct DevicePages {
   /// them (`cc_moving_gate.pion`); and each `move.start` of one chat on its way, by its call.
   moves_asked : Map[String, Map[String, MoveAsked]]
   move_starts : Map[Int64, MoveStartAsked]
+  /// A write of the prefs was refused while reports are undecided, and the chats opened meanwhile, to be written
+  /// (`reports_consent.pion` `write_held_prefs`).
+  mut prefs_held : Bool
+  mut places_held : Array[base_codec::Json]
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, chat_shaped: Map::new(), chat_shaped_order: [], places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, chat_shaped: Map::new(), chat_shaped_order: [], places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new(), prefs_held: false, places_held: [] }
 }
 
 fn DevicePages::put_chat_shaped(

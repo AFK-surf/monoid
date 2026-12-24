@@ -16,9 +16,17 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let clear = proto_str(params, "newChat").unwrap_or("")
   let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
   if opened.is_none() && !may_clear { return }
+  // (one opened before still waits to be written: this one after it)
+  if self.device_pages.places_held.length() > 0 {
+    self.hold_place(params)
+    return
+  }
   let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(_) => {
+      self.hold_place(params)
+      return
+    }
   }
   let before = base_codec::json_get(prefs, "openChat").unwrap_or(base_codec::json_obj([]))
   let paths = base_codec::json_get(prefs, "lastChat").unwrap_or(base_codec::json_obj([]))
@@ -46,7 +54,10 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   let docs = self.db.table_generation("account_doc")
   let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
   match self.commit_prefs_doc(next, defer_commit=true) {
-    Err(_) => return
+    Err(_) => {
+      self.hold_place(params)
+      return
+    }
     Ok(_) => ()
   }
   if plain && self.prefs_override.is_none() && order == self.db.table_generation("workspace_pref") &&

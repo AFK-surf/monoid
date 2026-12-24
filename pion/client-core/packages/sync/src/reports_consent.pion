@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "sql"
+import "store"
 
 pub struct ReportsConsent {
   /// `device/prefs` not read yet: the host's own cell (`RuntimeSession.prefs_unread`).
@@ -22,10 +23,28 @@ pub struct ReportsConsent {
   mut undecided : Bool
   /// So it is, and an account signed in here has its database yet to be read.
   mut accounts_unread : Bool
+  /// When what the storage or a database refused of it is tried again, and how long that waits: None, nothing refused.
+  mut again_at : Option[Int64]
+  mut again_ms : Int64
+}
+
+let REPORTS_AGAIN_MS : Int64 = 1000L
+let REPORTS_AGAIN_MOST_MS : Int64 = 60000L
+
+/// Refused at `now`: tried again a while later, each time twice as long.
+pub fn ReportsConsent::refused(c : ReportsConsent, now : Int64) -> Unit {
+  let doubled = c.again_ms * 2L
+  c.again_ms = if c.again_ms == 0L { REPORTS_AGAIN_MS } else if doubled > REPORTS_AGAIN_MOST_MS { REPORTS_AGAIN_MOST_MS } else { doubled }
+  c.again_at = Some(now + c.again_ms)
+}
+
+pub fn ReportsConsent::taken(c : ReportsConsent) -> Unit {
+  c.again_at = None
+  c.again_ms = 0L
 }
 
 fn ReportsConsent::new() -> ReportsConsent {
-  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false }
+  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false, again_at: None, again_ms: 0L }
 }
 
 /// Off as it is kept (or no longer): it stands for the person's own press.
@@ -76,6 +95,7 @@ fn ClientCore::reports_choice_kept(self : ClientCore, off : Bool) -> Unit {
   c.keep(off)
   c.undecided = false
   c.accounts_unread = false
+  c.taken()
   self.settle_client_reporting()
 }
 
@@ -101,4 +121,57 @@ pub fn ClientCore::settle_client_reporting(self : ClientCore) -> Unit {
   r.settled_off = off
   r.settled_offs = r.device.offs
   self.write_stats_on_db()
+}
+
+/// Whether a write of the prefs is to look at this account's own word first (`keep_unsettled_off`): nothing is read
+/// for it once decided, nor for the person's own choice.
+fn ClientCore::reports_unsettled(self : ClientCore) -> Bool {
+  let c = self.client_reports.device
+  c.undecided && !c.unread[0]
+}
+
+/// `next` as written while reports are undecided: with the off of this account's own prefs (`own`, as just read),
+/// refused where they could not be read.
+fn ClientCore::keep_unsettled_off(self : ClientCore, next : base_codec::Json, own : sql::SqlResult[base_codec::Json]) -> Result[base_codec::Json, String] {
+  match own {
+    sql::SqlResult::Ok(doc) => Ok(if prefs_reports_off(doc) { j_set_field(next, "reports", base_codec::json_str("off")) } else { next })
+    sql::SqlResult::Err(e) => {
+      self.hold_prefs_write()
+      Err("sql_error:" + e.to_string())
+    }
+  }
+}
+
+/// A write refused while undecided: what the app said of itself (`pending_device_meta`) and the chats opened are
+/// written once the prefs can be read (`write_held_prefs`).
+fn ClientCore::hold_prefs_write(self : ClientCore) -> Unit {
+  if self.client_reports.device.undecided { self.device_pages.prefs_held = true }
+}
+
+let PLACES_HELD_MOST : Int = 32
+
+fn ClientCore::hold_place(self : ClientCore, params : base_codec::Json) -> Unit {
+  let held = self.device_pages.places_held
+  if !self.client_reports.device.undecided && held.length() == 0 { return }
+  self.device_pages.prefs_held = true
+  let kept : Array[base_codec::Json] = []
+  for at in held { if !base_codec::json_eq(at, params) { kept.push(at) } }
+  kept.push(params)
+  if kept.length() > PLACES_HELD_MOST { let _ = kept.remove(0) }
+  self.device_pages.places_held = kept
+}
+
+pub fn ClientCore::prefs_write_held(self : ClientCore) -> Bool {
+  self.device_pages.prefs_held
+}
+
+/// What was held is written, in its order: false where it is refused again, and still held.
+pub fn ClientCore::write_held_prefs(self : ClientCore) -> Bool {
+  if self.current_prefs_doc() is sql::SqlResult::Err(_) || store::get_device_prefs(self.db) is sql::SqlResult::Err(_) { return false }
+  let places = self.device_pages.places_held
+  self.device_pages.places_held = []
+  self.device_pages.prefs_held = false
+  self.flush_pending_device_meta()
+  for params in places { self.remember_focus_place(params) }
+  !self.device_pages.prefs_held
 }

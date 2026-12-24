@@ -202,7 +202,6 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64], later : Bo
   let next = client_startup_trace_turn(sess, next)
   let t = sess.telemetry
   // (off said through another account's core: nothing recorded here meanwhile waits for it to be on again)
-  note_accounts_unread(sess)
   sess.core.settle_client_reporting()
   let gen = sess.core.client_trace_generation()
   if t.generation != gen {
