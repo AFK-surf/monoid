@@ -709,21 +709,14 @@ test "profiles row menu: 打开 opens the account it was opened on after its row
       _ => pushed.push("other")
     }
   }
-  let row_of = fn(id : String, name : String) -> Option[core_bus::TypedProfile] {
-    Some(typed_profile_from(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("group", codec::Json::String("key"))]))))
-  }
-  // (a station's row showing A as its menu opens, then taken by B)
-  let pv : signals::Signal[Option[core_bus::TypedProfile]] = signals::signal(row_of("a", "A"))
-  let (named, open, target) = pl_station_menu_of(push, "ws/st", signals::untracked(fn() { pv.get() }))
+  let row_of = fn(id : String, name : String) { ProfileRow::{ ..no_profile_row, station: "ws/st", key: id, id, name, group: "key" } }
+  // (a row showing A as its menu opens, then taken by B)
+  let pv : signals::Signal[ProfileRow] = signals::signal(row_of("a", "A"))
+  let (named, open, target) = pl_menu_of(push, signals::untracked(fn() { pv.get() }))
   pv.set(row_of("b", "B"))
   open()
   if !(named == "A" && target == "a") { panic("menu opened on \{named}/\{target}") }
   if !(pushed == ["ws/st/a"]) { panic("打开 opened " + pushed.join(",")) }
-  // (a workspace row's menu: what it opens is the account of its row as it opened)
-  let open_ws = pl_menu_open_of(push, "ws/st2", "acc-1")
-  open_ws()
-  if !(pushed == ["ws/st/a", "ws/st2/acc-1"]) { panic("打开 opened " + pushed.join(",")) }
-
   // (moves of key k2, opened at the middle of three)
   let keys : signals::Signal[Array[String]] = signals::signal(["k1", "k2", "k3"])
   let can : signals::Signal[Bool] = signals::signal(true)

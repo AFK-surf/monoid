@@ -272,15 +272,13 @@ pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> 
 /// Whether model_triple_node shows pick `v`'s allowance itself (its account's profile's chips, beside the model it
 /// runs): what says the same allowance beside it leaves it out (sfdesk's history head).
 pub fn pick_shows_quota(v : Option[codec::Json]) -> Bool {
-  let account = settings::field(v, "account")
-  let profile = settings::field(account, "profile")
-  pick_offers(v) && profile is Some(codec::Json::Object(_)) && sfbase::has_quota(settings::field(profile, "quota"))
+  pick_offers(v) && sfbase::has_quota(sfbase::profile_quota_of(settings::field(settings::field(settings::field(v, "account"), "profile"), "quota")))
 }
 
 ///|
 /// Whether a window `w` of an allowance runs low (amber or red).
-fn window_low(w : Option[codec::Json]) -> Bool {
-  let level = sf::chip_str(w, "level")
+fn window_low(w : Option[core_bus::TypedPickQuotaWindow]) -> Bool {
+  let level = sfbase::quota_level(w)
   level == "amber" || level == "red"
 }
 
@@ -913,16 +911,8 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     // pointed at: a window running low (amber, red) kept past every other part, left out whole only before the model's
     // name is cut; the others as the account's. What needs seeing to beside the control says it here alone,
     // pick_shows_quota)
-    let windows = fn() {
-      if full() && account() is Some(codec::Json::Object(_)) && marked() && sfbase::has_quota(settings::field(profile(), "quota")) {
-        match sf::chip_field(settings::field(profile(), "quota"), "windows") {
-          Some(codec::Json::Array(ws)) => ws
-          _ => []
-        }
-      } else {
-        []
-      }
-    }
+    let quota = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(profile(), "quota")) }, loc="src/sfpages/model_triple.pion@stillfail")
+    let windows = fn() { if full() && sfbase::has_quota(quota.get()) { sfbase::quota_windows(quota.get()) } else { [] } }
     r.each(fn() { collections::arr_makei(windows().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
       let k = i.untracked()
       let w = fn() { collections::arr_get(windows(), k) }

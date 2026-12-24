@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -100,14 +101,20 @@ fn peek_name_of(stations : Option[codec::Json], address : String) -> String {
 ///|
 /// A station down, why and what comes of it, as the core says it: down for a security mode, why (its `blocked`); gone
 /// for its update, that it comes back by itself (its first problem's words); else how to bring it back.
-fn peek_down(s : Option[codec::Json]) -> String {
-  let blocked = text(s, "blocked")
-  if blocked != "" {
-    return blocked
+fn peek_down(s : Option[core_bus::TypedStationView]) -> String {
+  match s {
+    Some(v) => {
+      let blocked = v.blocked.unwrap_or("")
+      if blocked != "" {
+        return blocked
+      }
+      if v.problems.length() > 0 && v.problems[0].key == "updating" {
+        return v.problems[0].text
+      }
+    }
+    Option::None => ()
   }
-  match field(s, "problems") {
-    j => match j { Option::Some(codec::Json::Array(xs)) => if xs.length() >= 1 { let el = xs[0]; match el { first0 => if ({ let first = first0; text(Some(first), "key") == "updating" }) { { let first = first0; text(Some(first), "text") } } else { match j { _ => fill("android-settings.stations.offline", [("app", sf::product())]) } }, _ => match j { _ => fill("android-settings.stations.offline", [("app", sf::product())]) } } } else { match j { _ => fill("android-settings.stations.offline", [("app", sf::product())]) } }, _ => match j { _ => fill("android-settings.stations.offline", [("app", sf::product())]) } }
-  }
+  fill("android-settings.stations.offline", [("app", sf::product())])
 }
 
 ///|
@@ -330,22 +337,23 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
 ///|
 /// Its files as its card's 文件 offers them (`drive`, its overview's): all of them; where it lends only some folders,
 /// under a heading each of those. Pressed, opened (the card closed first).
-fn peek_file_items(core : Core, address : String, drive : Option[codec::Json], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
+fn peek_file_items(core : Core, address : String, drive : Option[core_bus::TypedDriveRoots], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
   let files : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(tr("web-pages.drive.viewAll"), icon="folder", fn() {
     close()
     (core.open_drive)(address)
   }))]
-  let roots = items(drive, "roots")
-  if !flag(drive, "anywhere") && !roots.is_empty() {
-    files.push(Option::None)
-    files.push(Some(sf::menu_item_of(tr("web-pages.drive.pinnedFolders"), heading=true, fn() { })))
-    for root in roots {
-      let r = Some(root)
-      files.push(Some(sf::menu_item_of(text(r, "name"), icon="folder", fn() {
-        close()
-        (core.open_folder)(address, text(r, "path"))
-      })))
+  match drive {
+    Some(d) if d.anywhere != Some(true) && d.roots.length() > 0 => {
+      files.push(Option::None)
+      files.push(Some(sf::menu_item_of(tr("web-pages.drive.pinnedFolders"), heading=true, fn() { })))
+      for r in d.roots {
+        files.push(Some(sf::menu_item_of(r.name, icon="folder", fn() {
+          close()
+          (core.open_folder)(address, r.path)
+        })))
+      }
     }
+    _ => ()
   }
   files
 }
@@ -367,13 +375,8 @@ fn peek_file_items(core : Core, address : String, drive : Option[codec::Json], c
 
 ///|
 /// It said what this core cannot read: no reading is on its way, so nothing shows as if one were.
-fn unreadable(s : Option[codec::Json]) -> Bool {
-  for p in items(s, "problems") {
-    if text(Some(p), "key") == "incompatible" {
-      return true
-    }
-  }
-  false
+fn unreadable(s : Option[core_bus::TypedStationView]) -> Bool {
+  peek_has_problem(s, "incompatible")
 }
 
 ///|
@@ -396,13 +399,27 @@ pub fn station_updating(s : Option[codec::Json]) -> Bool {
 /// `relay`, `waiting` (coming back, or a way still being chosen), `offline`, or "" while there is no reading of it.
 /// One answer wherever a station's dot says it: its tile in a chat's bar, its card.
 pub fn station_via(s : Option[codec::Json]) -> String {
-  if !flag(s, "online") {
+  via_of(flag(s, "online"), station_updating(s), flag(s, "reconnecting"), text(field(s, "way"), "via"))
+}
+
+///|
+/// The same of a station read (station_via).
+fn station_view_via(s : Option[core_bus::TypedStationView]) -> String {
+  match s {
+    Some(v) => via_of(v.online, peek_has_problem(s, "updating"), v.reconnecting, collections::opt_bind(v.way, fn(w) { w.via }).unwrap_or(""))
+    Option::None => via_of(false, false, false, "")
+  }
+}
+
+///|
+fn via_of(online : Bool, updating : Bool, reconnecting : Bool, via : String) -> String {
+  if !online {
     // (gone for its update, back by itself: never said 离线 where it is shown, `station_updating`)
-    if station_updating(s) { "updating" } else { "offline" }
-  } else if flag(s, "reconnecting") {
+    if updating { "updating" } else { "offline" }
+  } else if reconnecting {
     "waiting"
   } else {
-    match text(field(s, "way"), "via") {
+    match via {
       "direct" => "direct"
       "relay" => "relay"
       "choosing" => "waiting"
@@ -426,8 +443,10 @@ fn station_peek_node(
   let tips = match v.lent(sf::panel_tips_lent) { Some(tl) => tl, None => sf::TipLayer::new(fn() { Some(v) }) }
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
-  let s = fn() { peek_station_of(stations.get().value, address) }
-  let online = fn() { flag(s(), "online") && offline_note() == "" }
+  let row = fn() { peek_station_of(stations.get().value, address) }
+  let read = signals::computed(fn(_) { (station_view_read.v)(row()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+  let s = fn() { read.get() }
+  let online = fn() { peek_online(s()) && offline_note() == "" }
   let stations_err = fn() {
     let r = stations.get()
     match (r.value, r.error) {
@@ -446,9 +465,9 @@ fn station_peek_node(
     b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
       sf::style_node(w, fn() { peek_words().then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
-      w.show(fn() { station_console_only(s()) || station_console_managed(s()) }, at_once=true, fn(t) {
+      w.show(fn() { station_console_only(row()) || station_console_managed(row()) }, at_once=true, fn(t) {
         t.row(.Is(true), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
-        t.pick(fn() { station_console_only(s()) }, at_once=true, fn(k, is_co) {
+        t.pick(fn() { station_console_only(row()) }, at_once=true, fn(k, is_co) {
           if is_co {
             let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfapp/settings/station_peek.pion@stillfail")
             sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore

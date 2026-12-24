@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "headless"
 import "settings"
 import "sf"
@@ -30,14 +31,8 @@ fn pb_invar_icon_button(parent : view::View, name : String, label : () -> String
   }) |> ignore
 }
 
-fn label_pairs(labels : Option[codec::Json]) -> Array[(String, String)] {
-  let pairs : Array[(String, String)] = []
-  if labels is Some(codec::Json::Object(m)) {
-    for k in m.keys() {
-      pairs.push((k, settings::text(labels, k)))
-    }
-  }
-  pairs
+fn label_pairs(labels : ImmArray[core_bus::TypedStrEntry]) -> Array[(String, String)] {
+  collections::arr_map(labels.to_array(), fn(x) { (x.key, x.value) })
 }
 
 fn label_text(pair : (String, String)) -> String {
@@ -67,7 +62,7 @@ fn pb_label_dot_node(parent : view::View, key : () -> String, size~ : Double = 6
   }) |> ignore
 }
 
-fn labels_node(t : view::View, labels : () -> Option[codec::Json]) -> Unit {
+fn labels_node(t : view::View, labels : () -> ImmArray[core_bus::TypedStrEntry]) -> Unit {
   let pairs = fn() { label_pairs(labels()) }
   t.show(at_once=true, fn() { !pairs().is_empty() }, fn(row) {
     sf::style_node(row, fn() { pf_tags() })
@@ -87,7 +82,7 @@ fn label_draft_row(key : String, value : String) -> LabelRow {
   LabelRow::{ key: ui::Field::new(text=key), value: ui::Field::new(text=value) }
 }
 
-fn label_rows(labels : Option[codec::Json]) -> signals::Signal[Array[LabelRow]] {
+fn label_rows(labels : ImmArray[core_bus::TypedStrEntry]) -> signals::Signal[Array[LabelRow]] {
   signals::signal_by(collections::arr_map(label_pairs(labels), fn(x) { label_draft_row(x.0, x.1) }), same=fn(a, b) { physical_equal(a, b) })
 }
 
@@ -134,7 +129,7 @@ fn label_fields(k : view::View, rows : signals::Signal[Array[LabelRow]], keys_on
   }) |> ignore
 }
 
-fn labels_editor_node(k : view::View, labels : Option[codec::Json], busy : () -> Bool, save : (codec::Json) -> Unit) -> Unit {
+fn labels_editor_node(k : view::View, labels : ImmArray[core_bus::TypedStrEntry], busy : () -> Bool, save : (codec::Json) -> Unit) -> Unit {
   let rows = label_rows(labels)
   let error = signals::signal("")
   label_fields(k, rows, false, error)

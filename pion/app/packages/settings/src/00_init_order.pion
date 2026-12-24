@@ -15213,6 +15213,8 @@ let key_ask_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark
 // origin: vault_prompts.mbt:301:1:37:37
 let key_ask_where : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
 
-/// A `station` or `stationPart` value as the JSON this package reads: itself where it came so, else what it reads of the
-/// typed view it came with (its own fields stripped), put here by sfbase (its station_json.pion).
-pub let typed_said : signals::Ref[(codec::Json) -> codec::Json] = signals::ref_new(fn(v) { v })
+/// A station (a `station` value or a `stations` row) and the sign-ins under way on it (a `stationPart`'s `logins`), read
+/// typed: sfbase's readers, which this package cannot import, put here by it.
+pub let station_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationView]] = signals::ref_new(fn(_) { Option::None })
+
+pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })
