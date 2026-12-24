@@ -1237,6 +1237,60 @@ test "Duo's short column: the open side panel's close in the column, last of the
 }
 
 ///|
+test "Duo's short column keeps the side panel + (openPanelTab) visible while hiding only panel-close" {
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  for comma in [false, true] {
+    let t = native_chat(466.0, 678.0, true, side=70.0)
+    let open_tab = sf::t("web-pages.chat.openPanelTab")
+    let close = sf::t("web-pages.chat.closePanel")
+    sf::set_comma_look(comma)
+    side_change(r, "open", Some("s-c1"))
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Panel) { panic("comma=\{comma}: expected Panel") }
+    match t.query(.Button, label=open_tab) {
+      Some(btn) => {
+        if !(btn.rect.0 + btn.rect.2 <= 466.0 - 70.0 + 0.5) {
+          sf::set_comma_look(false)
+          panic("comma=\{comma}: openPanelTab under native column: right=\{btn.rect.0 + btn.rect.2}")
+        }
+      }
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("comma=\{comma}: openPanelTab (+) missing in Duo short column")
+      }
+    }
+    if collections::arr_iter(t.semantics()).any(fn(s) { s.label == close && !s.hidden }) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: panel-close should remain hidden in Duo short column")
+    }
+    if !(t.corner_faults() == []) {
+      let faults = t.corner_faults().join("; ")
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: corner faults: " + faults)
+    }
+    t.click(.Button, label=open_tab)
+    t.run_for(ui::move_most_ms)
+    if !(t.find(sf::t("web-pages.chat.files")) is Some(_) || t.find(sf::t("web-pages.chat.jobs")) is Some(_)) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: tapping + did not open panel tab menu")
+    }
+    sf::set_comma_look(false)
+  }
+  // Unfolded Duo (951x669) keeps both + and panel-close visible
+  let tu = native_chat(951.0, 669.0, true, side=84.0)
+  let open_tab = sf::t("web-pages.chat.openPanelTab")
+  let close = sf::t("web-pages.chat.closePanel")
+  side_change(r, "open", Some("s-c1"))
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
+  tu.frame()
+  tu.run_for(ui::move_most_ms)
+  if !(tu.query(.Button, label=open_tab) is Some(_)) { panic("unfolded Duo: openPanelTab missing") }
+  if !(tu.query(.Button, label=close) is Some(_)) { panic("unfolded Duo: closePanel missing") }
+}
+
+///|
 test "Duo chat menu covers sidebar glass until its exit finishes" {
   let t = native_chat(669.0, 951.0, true)
   if !(t.nav_said().contains("workspace-switch")) { panic("assertion failed at duo_wbtest.mbt:1181: expected true") }

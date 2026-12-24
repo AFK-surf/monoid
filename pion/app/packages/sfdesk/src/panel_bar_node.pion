@@ -225,9 +225,9 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
       }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
-    // the panel's switch stays in its top right corner, open or closed; in the short column, the column's
+    // the panel's + stays in the bar in every width; only panel-close moves to the short column
     // (histories_ticked)
-    bar.show(at_once=true, fn() { !column_short.get() }, fn(e) {
+    bar.box(fn(e) {
       e.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
       // (in Comma's look its two keys gap-xs apart, as RightSidebar's actions: their grounds never meet)
       if comma {
@@ -240,9 +240,13 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           Option::None => ()
         }
       }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(act, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
-      |> ignore
+      e.show(at_once=true, fn() { !column_short.get() }, fn(cl) {
+        cl.shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+        sf::icon_button_node(cl, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(act, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
   |> ignore
 }
