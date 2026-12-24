@@ -278,6 +278,7 @@ let bar : BarModel = BarModel::{
   scroll_acc: 0.0,
   scroll_page_key: "",
   more_chosen: motion::Way::new(0.0),
+  chosen: signals::signal("", same=fn(a, b) { a == b }),
   told: Option::None,
   icon_swap: glide(1.0),
 }

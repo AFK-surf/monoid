@@ -1,0 +1,122 @@
+import "base_codec"
+import "sql_db"
+
+// What moving one chat takes, said to who is about to move it (`GET /move/size`): what a light move sends (its rows as
+// they go, sized by who hands them over) and what a full one does (its room and transcripts of the ledger, and its rows).
+// Answered at once with what was measured last, whether it is being measured again beside it; an asked chat is measured
+// on a thread of its own, ahead of the ledger's backlog and during a move turn too: a person waits for that one alone.
+
+// A chat that goes on working is measured again at most this often: each measure is told, and read again once told.
+let ONE_KEPT_MS : Int64 = 30000L
+
+pub struct ChatSize {
+  pub light : Option[Double]
+  pub full : Option[Double]
+  pub at_least : Bool
+  pub measuring : Bool
+}
+
+fn opt_num(j : base_codec::Json, k : String) -> Option[Double] { match jget(j, k) { Num(n, _) => Some(n); _ => None } }
+
+// The stamps `keys` stand at now, the stale one where one is.
+fn stamps_locked(m : Map[String, String], keys : Array[String]) -> String {
+  let out : Array[String] = []
+  for k in keys {
+    out.push(match m.get("s:" + k) {
+      Some(s) => s
+      None => match m.get("l:" + k) { Some(raw) => match parse_size_line(raw) { Some(j) => jstr(j, "stamp"); None => "" }; None => "" }
+    })
+  }
+  out.join("\n")
+}
+
+// The size of chat `id`, which goes whole with sessions `keys` (their stamps seen just before): asked to be measured
+// where it was not, or it changed since and was not a moment ago. `measuring`: wake who runs `measure_asked`.
+fn MoveSizes::one(self : MoveSizes, id : String, keys : Array[String], now : Int64) -> ChatSize {
+  self.state.with_lock(fn(m) {
+    let kept = match m.get("w:" + id) { Some(raw) => parse_size_line(raw); None => None }
+    let stands = match kept {
+      Some(j) => jstr(j, "stamp") == stamps_locked(m, keys) || now - opt_num(j, "at").unwrap_or(0.0).to_int64() < ONE_KEPT_MS
+      None => false
+    }
+    if !stands {
+      let ks : Array[base_codec::Json] = []
+      for k in keys { ks.push(base_codec::json_str(k)) }
+      m.set("a:" + id, base_codec::json_stringify(base_codec::json_arr(ks)))
+    }
+    match kept {
+      Some(j) => ChatSize::{ light: opt_num(j, "light"), full: opt_num(j, "full"), at_least: jtrue(j, "atLeast"), measuring: !stands }
+      None => ChatSize::{ light: None, full: None, at_least: false, measuring: true }
+    }
+  })
+}
+
+// `GET /move/size`'s chat, checked of workspace `ws` in the store at `db_path` and its stamps read: None, no such chat.
+pub fn MoveSizes::one_of(self : MoveSizes, db : sql_db::Db, db_path : String, home : String, ws : String, id : String, now : Int64) -> Option[ChatSize] {
+  if chat_movable(db, home, ws, id).is_err() { return None }
+  let keys = self.seed_keys_from_db(db_path, home, ws, handover_together(db, id))
+  Some(self.one(id, keys, now))
+}
+
+// Measures each chat asked, `told` after each: what the ledger holds as it stands is not walked again. One that could not
+// be measured is kept so, and not tried again before it changes.
+pub fn MoveSizes::measure_asked(self : MoveSizes, db_path : String, light_of : (String) -> Option[Double], now : () -> Int64, told : () -> Unit, log_warn : Option[(String) -> Unit] = None, cancelled : Option[() -> Bool] = None) -> Unit {
+  while !is_cancelled(cancelled) {
+    let ids : Array[String] = []
+    let keys : Array[String] = []
+    let stale : Array[String] = []
+    let stamp = self.state.with_lock(fn(m) {
+      for k in m.keys() { if k.starts_with("a:") { ids.push(k.slice(2, k.length())); break } }
+      if ids.length() == 0 { "" } else {
+        match base_codec::json_parse(m.get("a:" + ids[0]).unwrap_or("[]")) { Ok(Arr(xs)) => { for x in xs { match x { Str(s) => keys.push(s); _ => () } } }; _ => () }
+        let _ = m.remove("a:" + ids[0])
+        for k in keys { if m.contains("s:" + k) || !m.contains("l:" + k) { stale.push(k) } }
+        stamps_locked(m, keys)
+      }
+    })
+    if ids.length() == 0 { return }
+    let id = ids[0]
+    let stamps = stamp.split("\n")
+    let got = measure_batch(self.data, db_path, stale, log_warn)
+    let light = light_of(id)
+    self.state.with_lock(fn(m) {
+      for i in 0..<keys.length() {
+        match got.get(keys[i]) { Some(g) if i < stamps.length() => self.measured_locked(m, keys[i], stamps[i], g); _ => () }
+      }
+      let fields = [("stamp", base_codec::json_str(stamp)), ("at", base_codec::json_num(now().to_double()))]
+      match light { Some(b) => fields.push(("light", base_codec::json_num(b))); None => () }
+      let mut bytes = light.unwrap_or(0.0)
+      let mut whole = keys.length() > 0
+      let mut at_least = false
+      for k in keys {
+        match m.get("l:" + k) {
+          Some(raw) => match parse_size_line(raw) {
+            Some(j) => { bytes += opt_num(j, "bytes").unwrap_or(0.0); if !jtrue(j, "complete") { at_least = true } }
+            None => whole = false
+          }
+          None => whole = false
+        }
+      }
+      if whole {
+        fields.push(("full", base_codec::json_num(bytes)))
+        fields.push(("atLeast", base_codec::json_bool(at_least)))
+      }
+      m.set("w:" + id, base_codec::json_stringify(base_codec::json_obj(fields)))
+    })
+    told()
+  }
+}
+
+// A session as `carry_sizes` measured it, in the ledger at the stamp it was asked at; one seen again meanwhile with
+// another stamp keeps the newer for a later pass.
+fn MoveSizes::measured_locked(self : MoveSizes, m : Map[String, String], key : String, stamp : String, got : base_codec::Json) -> Unit {
+  if m.get("s:" + key) == Some(stamp) { let _ = m.remove("s:" + key) }
+  let fields : Array[(String, base_codec::Json)] = [("bytes", base_codec::json_num(opt_num(got, "bytes").unwrap_or(0.0)))]
+  match opt_num(got, "transcriptBytes") { Some(tb) => fields.push(("transcriptBytes", base_codec::json_num(tb))); None => () }
+  fields.push(("complete", base_codec::json_bool(jtrue(got, "complete"))))
+  fields.push(("stamp", base_codec::json_str(stamp)))
+  fields.push(("room", jget(got, "room")))
+  fields.push(("transcripts", match jget(got, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }))
+  m.set("l:" + key, base_codec::json_stringify(base_codec::json_obj(fields)))
+  let _ = self.measured.fetch_add(1)
+}

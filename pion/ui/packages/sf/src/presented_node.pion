@@ -37,10 +37,10 @@ fn pick_menu_of(count : Int, search : Bool) -> Bool {
 
 ///|
 /// A short pick's choices as a menu's items: the one `chosen` checked where one is, else each its icon; chosen, `choose`
-/// told its key.
-fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -> Unit) -> Array[Option[MenuItem]] {
+/// told its key. Its `tick` after them under a line, as it is now, what it comes to with its title (`title`) over them.
+fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -> Unit, title : String, tick~ : Option[PickTick] = Option::None) -> Array[Option[MenuItem]] {
   let one_chosen = collections::arr_iter(choices).any(fn(x) { x.key == chosen })
-  collections::arr_map(choices, fn(x) {
+  let items = collections::arr_map(choices, fn(x) {
     Some(MenuItem::{
       label: x.label,
       icon: if one_chosen { "" } else { x.icon },
@@ -59,15 +59,34 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       submenu_panel: Option::None,
     })
   })
+  match tick {
+    Some(k) => {
+      let on = (k.on)()
+      if k.sum is Some(sum) {
+        // (its title's row its own, so that a sum come later moves no row)
+        items.insert(0, Some(menu_item_of(collections::arr_filter([title, sum()], fn(s) { s != "" }).join(" · "), fn() { }, heading=true)))
+      }
+      items.push(Option::None)
+      items.push(Some(menu_item_of(k.label, fn() { (k.turn)(!signals::untracked(k.on)) }, checked=on, stays_open=true)))
+    }
+    Option::None => ()
+  }
+  items
 }
 
 ///|
 /// What each of a short pick's choices has besides its item, as a menu's row (pick_menu_items'): what it is under its
 /// words, its value at its row's end, its own mark.
-fn pick_menu_extras(choices : Array[Choice]) -> (Int) -> MenuExtra {
-  fn(i) {
+fn pick_menu_extras(choices : Array[Choice], tick~ : Option[PickTick] = Option::None) -> (Int) -> MenuExtra {
+  let headed = if tick is Some(k) && k.sum is Some(_) { 1 } else { 0 }
+  fn(at) {
+    let i = at - headed
+    if tick is Some(k) && i == choices.length() + 1 {
+      return MenuExtra::{ note: "", note_by: Some(k.note), value: "", mark: Option::None, end: Option::None }
+    }
+    if i < 0 { return menu_no_extra }
     match collections::arr_get(choices, i) {
-      Some(x) => MenuExtra::{ note: x.note, value: x.value, mark: x.mark, end: Option::None }
+      Some(x) => MenuExtra::{ note: x.note, note_by: Option::None, value: x.value, mark: x.mark, end: Option::None }
       Option::None => menu_no_extra
     }
   }
@@ -165,7 +184,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
     }
     // Ownership follows the request even when a narrow window presents it as a sheet.
     let activates = match p.shows {
-      Shows::Menu(_, _, _, _) | .Pick(_, _, _, _, _, _, _) => true
+      Shows::Menu(_, _, _, _) | .Pick(_, _, _, _, _, _, _, _) => true
       .Panel(x) => !(p.from is .Unanchored) && !x.form && !x.stage
       _ => false
     }
@@ -268,19 +287,18 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
         let (anchor, _, _, _) = signals::untracked(fn() { menu_anchor_now(p.from) })
         panel_node(row, open, anchor, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone)
       }
-      .Pick(title, choices, chosen, choose, along, side, search) if !pick_menu_of(choices.length(), search) => {
+      .Pick(title, choices, chosen, choose, along, side, search, _) if !pick_menu_of(choices.length(), search) => {
         // (a panel with its search over its list: pick_node)
         // (panel_offset off what opened it, a point too: @kit.popover's, as a long pick gives no other)
         let (anchor, _, _, _) = signals::untracked(fn() { menu_anchor_now(p.from) })
         let offset = panel_offset
         pick_node(row, open, anchor, title, choices, chosen, p.line, along, offset, fn(k) { done(fn() { choose(k) }) }, fn() { dismissed_now(serial) }, shown=shown, gone=gone, side=side)
       }
-      .Pick(title, choices, chosen, choose, along, side, _) => {
+      .Pick(title, choices, chosen, choose, along, side, _, tick) => {
         // (a menu of its choices, a short pick's: the one chosen checked where one is, else each its icon;
         // what each is under its words, its value at its row's end, its own mark after its check)
         let (anchor, by_key, offset, keep_field) = signals::untracked(fn() { menu_anchor_now(p.from) })
-        let items = pick_menu_items(choices, chosen, choose)
-        menu_node_by(row, open, anchor, fn() { items }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, side=side, shown=shown, gone=gone, extras=pick_menu_extras(choices), min_w=chooser_menu_w, presented=true, false)
+        menu_node_by(row, open, anchor, fn() { pick_menu_items(choices, chosen, choose, title, tick=tick) }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, side=side, shown=shown, gone=gone, extras=pick_menu_extras(choices, tick=tick), min_w=chooser_menu_w, presented=true, false)
       }
       _ => panic("unreachable")
     }

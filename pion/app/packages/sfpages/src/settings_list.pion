@@ -243,7 +243,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
-  work_rows.push(settings_row(.Progress, "progress", "wait", sf::t("web-pages.progress.title"), words=settings_words_progress))
+  work_rows.push(settings_row(.Progress, "progress", "clock", sf::t("web-pages.progress.title"), words=settings_words_progress))
   parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
   // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
   // says there is none, so the rows under it never move up a row while looked at), and the vault; then what is kept of the work: when

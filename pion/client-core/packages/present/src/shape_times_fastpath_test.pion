@@ -813,7 +813,7 @@ fn rs_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
         RsWalked::Fits(y) => {
           let left_out = fields[j].skip_none && y is base_codec::Json::Null
           if out is None && (left_out || !physical_equal(y, x)) {
-            out = Some(sh_out_upto(fs, p, nf - j))
+            out = Some(sh_out_upto(fs, p, fields, j, all_default))
           }
           match out {
             Some(o) => if !left_out { o.push((fields[j].name, y)) }
@@ -833,7 +833,7 @@ fn rs_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
         continue
       }
       if out is None {
-        out = Some(sh_out_upto(fs, p, nf - j))
+        out = Some(sh_out_upto(fs, p, fields, j, all_default))
       }
       match out {
         Some(o) =>

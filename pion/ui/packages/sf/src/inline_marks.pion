@@ -589,7 +589,7 @@ pub fn icon_inline_drawing(name : String, icon_em? : Double, gap_em? : Double) -
 /// Leading device mark for a station mention before its name: its registered station glyph (`glyph:<name>[:<colour>]`,
 /// drawn in its own colour unless `on_primary` overrides to `accent` for contrast), else its emoji when present, else
 /// the built-in `"monitor"` (for this machine) or `"server"` icon in `accent`. Returns false (pushing nothing) only
-/// when the host registered no station glyphs or icons, so the caller can fall back to `#`.
+/// where neither can be drawn, so the caller can fall back to `#`.
 pub fn station_lead_runs(out : Array[text::Run], link : String, accent : Int64, emoji : String, icon : String, is_this_machine : Bool, bold? : Bool, emph? : Bool, italic? : Bool, strike? : Bool, scale? : Double, bg? : Int64, ground? : Option[text::Ground], on_primary? : Bool) -> Bool {
   let bold = bold.unwrap_or(false)
   let emph = emph.unwrap_or(false)

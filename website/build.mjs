@@ -43,8 +43,8 @@ export const pageUrl = (cfg, loc) => cfg.origin + loc.prefix;
 export const SITES = {
   "monoid.build": { name: "monoid", app: "https://app.monoid.build", cloud: "https://app.monoid.build", beta: false, style: "monoid" },
   "monoid.zone": { name: "monoid", app: "https://app.monoid.zone", cloud: "https://app.monoid.build", beta: true, style: "monoid" },
-  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, style: "classic", head: "still", tail: ".fail" },
-  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, style: "classic", head: "youdid", tail: ".wtf" },
+  "still.fail": { name: "still.fail", app: "https://app.still.fail", cloud: "https://app.still.fail", beta: false, next: "monoid.build", style: "classic", head: "still", tail: ".fail" },
+  "youdid.wtf": { name: "youdid.wtf", app: "https://app.youdid.wtf", cloud: "https://app.still.fail", beta: true, next: "monoid.zone", style: "classic", head: "youdid", tail: ".wtf" },
 };
 export const TEMPLATE_SITE = "monoid.build";
 
@@ -497,6 +497,12 @@ function buildClassic(site, outDir, out) {
     "{{MAC_URL}}": `${s.cloud}/releases/latest/mac${suf}`,
     "{{WIN_URL}}": `${s.cloud}/releases/latest/win${suf}`,
     "{{ANDROID_URL}}": `${s.cloud}/releases/latest/android${suf}`,
+    // (where someone new goes instead, stillfail/main.js: monoid's site of the same channel)
+    "{{NEXT_SITE}}": `https://${s.next}/`,
+    "{{NEXT_APP}}": SITES[s.next].app,
+    "{{NEXT_MAC}}": `${SITES[s.next].cloud}/releases/latest/mac${suf}`,
+    "{{NEXT_WIN}}": `${SITES[s.next].cloud}/releases/latest/win${suf}`,
+    "{{NEXT_ANDROID}}": `${SITES[s.next].cloud}/releases/latest/android${suf}`,
     "{{ANDROID_QR}}": `/assets/android-qr-${site}.svg`,
     "{{OG_IMAGE}}": `https://${site}/assets/og/${site}/og.png`,
     "{{CANONICAL}}": `https://${site}/`,

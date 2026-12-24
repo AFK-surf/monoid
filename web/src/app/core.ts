@@ -81,6 +81,7 @@ function reportClientError(source: string, message: string): void {
 
 let errorsHeard = false;
 let firstFrameDrawn = false;
+let pendingNavigate: string | null = null;
 const backendTracker = createHostBackendTracker((state, fromEvent) => {
   (globalThis as { __stillfailBackend?: typeof state }).__stillfailBackend = state;
   if (fromEvent && state.fallbackReason !== null) {
@@ -378,6 +379,11 @@ function scheduleDeferredCarried(): void {
 // app.html's mark while the app comes, taken away only while both the first frame and a live worker are ready (boot.ts)
 bootGoesWithFirstFrame(host() as never, () => {
   firstFrameDrawn = true;
+  if (pendingNavigate !== null) {
+    const next = pendingNavigate;
+    pendingNavigate = null;
+    handleStillfailNavigate(next);
+  }
   scheduleDeferredCarried();
 }, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb) });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
@@ -469,6 +475,14 @@ interface MbHostPush {
 /// cloud's key, given to the app as its push token (`web`), which registers it with the accounts as its `notify` says
 /// (sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
 /// notification clicked opens its chat in the app.
+function givePushToken(token: string): void {
+  const h = host() as (MbHost & MbHostPush) | undefined;
+  if (!h) return;
+  h.pushService = "web";
+  h.pushToken = token;
+  h.requestFrame?.();
+}
+
 const pushes = new PushSubscriber({
   allowed: () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && Notification.permission === "granted" && host() !== undefined,
   key: async () => {
@@ -486,13 +500,7 @@ const pushes = new PushSubscriber({
     const subscription = same ? current : await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     return subscription.toJSON();
   },
-  give: (token) => {
-    const h = host() as (MbHost & MbHostPush) | undefined;
-    if (!h) return;
-    h.pushService = "web";
-    h.pushToken = token;
-    h.requestFrame?.();
-  },
+  give: givePushToken,
   onOnline: (listener) => addEventListener("online", listener),
   onVisible: (listener) => document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") listener();
@@ -518,10 +526,23 @@ function handleStillfailNavigate(opens: unknown): boolean {
 
 // The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
 // that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
-// and a notice tapped opened here.
+// a notice tapped opened here (queued if the app has not presented its first frame yet), and rotated push subscriptions.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
-  if (!firstFrameDrawn) return;
-  const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
+  const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown; stillfailPushChanged?: unknown; token?: unknown } | null;
+  if (data?.stillfailPushChanged) {
+    if (typeof data.token === "string" && data.token !== "" && host() !== undefined) {
+      givePushToken(data.token);
+    } else {
+      void subscribePush();
+    }
+    return;
+  }
+  if (!firstFrameDrawn) {
+    if (typeof data?.stillfailNavigate === "string" && data.stillfailNavigate !== "") {
+      pendingNavigate = data.stillfailNavigate;
+    }
+    return;
+  }
   if (data?.stillfailShowing) {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
     return;

@@ -264,6 +264,12 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
             back_in.v = true
             // (what holds it giving way as it does: the old row's had none of its own)
             e.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+            // (the system's back closes the find, not the chat)
+            e.takes_back(fn() {
+              (sfpages::chat_find_list(r).forget)()
+              sfpages::find_close()
+            })
+            |> ignore
             sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), tips)
             |> ignore
           } else {
@@ -1142,7 +1148,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
             Some(v) if v.agents.length() > 0 => side_change(src, r, "open", Some(v.agents[0].key))
             _ => ()
           }
-        }, tips=tips, shortcut="chat.history", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, tips=tips, shortcut="chat.history", pane=.Far(fn() { side_come_page_key(src, p, sfpages::chat_key(r), side_drawn_open(src, r)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         me.v = Some(btn)
         btn.on_menu(fn(_) {
           match me.v {
