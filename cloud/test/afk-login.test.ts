@@ -5,10 +5,11 @@ import { harness } from "./harness.ts";
 
 type Cloud = Awaited<ReturnType<typeof harness>>;
 const callback = "http://127.0.0.1:32145/oauth/callback";
-async function start(h: Cloud, provider = "afk", headers = {}, prompt?: string) {
+async function start(h: Cloud, provider = "afk", headers = {}, prompt?: string, stay = false) {
   const state = randomSecret(), verifier = randomSecret();
   const query = new URLSearchParams({ state, redirect_uri: callback, code_challenge: await digest(verifier), code_challenge_method: "S256" });
   if (prompt) query.set("prompt", prompt);
+  if (stay) query.set("stay", "1");
   const response = await h.fetch(`/v1/auth/${provider}/start?${query}`, { redirect: "manual", headers });
   return { response, verifier, state };
 }
@@ -130,7 +131,7 @@ test("device and guest sign-ins use the AFK client alongside the operator's own 
   const own = await h.login("example");
   assert.match(own.subject, /^oi-/);
   const headers = { "x-stillfail-forwarded-origin": guest, "x-stillfail-forward-secret": secret };
-  const { response } = await start(h, "afk", headers);
+  const { response } = await start(h, "afk", headers, undefined, true);
   assert.equal(new URL(response.headers.get("location")!).searchParams.get("redirect_uri"), guest + "/v1/auth/afk/callback");
   const id = randomSecret(), verifier = randomSecret();
   const started = await h.fetch("/v1/auth/device", { method: "POST", headers: { "content-type": "application/json" },

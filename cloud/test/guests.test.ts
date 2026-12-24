@@ -47,7 +47,7 @@ test("a request a guest forwarded is answered as made on its origin; a wrong sec
 test("signing in on a guest's origin goes by its Google client and calls back there, and its tokens are good on this cloud's", async () => {
   const h = await harness({ origin: "https://app.monoid.build", guests, forwardSecret: SECRET });
   try {
-    const start = new URLSearchParams({ state: "s".repeat(43), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+    const start = new URLSearchParams({ state: "s".repeat(43), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256", stay: "1" });
     const asGuest = await h.fetch(`/v1/auth/google/start?${start}`, { redirect: "manual", headers: forwarded() });
     assert.equal(asGuest.status, 302, "no move to this cloud's own origin");
     const google = new URL(asGuest.headers.get("location")!);
@@ -251,7 +251,7 @@ test("a forwarded organization origin is rejected without the enterprise plugin 
   const org = "https://org.still.fail";
   const h = await harness({ origin: "https://app.monoid.build", guests: guests.map((g) => ({ ...g, org })), forwardSecret: SECRET });
   try {
-    const start = new URLSearchParams({ state: "o".repeat(43), redirect_uri: org + "/auth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+    const start = new URLSearchParams({ state: "o".repeat(43), redirect_uri: org + "/auth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256", stay: "1" });
     const path = "/v1/auth/google/start?" + start;
     const begin = await h.fetch(path, { redirect: "manual", headers: forwarded(org) });
     assert.equal(begin.status, 421);

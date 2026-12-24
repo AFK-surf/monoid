@@ -31,6 +31,7 @@ import { logAdminDenied } from "./admin";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
+import { beforeDownload, beforeSignIn } from "./newcomers";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
@@ -371,6 +372,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     // The apps' latest builds at links that stay (the site's download buttons; under /releases/, which cloud's routes send here).
     const app = /^\/releases\/latest\/(mac|android|win|mac-beta|android-beta|win-beta|android-mbui|mac-mbui|win-mbui|linux-mbui|linux-arm64-mbui|win-arm64|win-arm64-beta|win-arm64-mbui)$/.exec(path)?.[1];
     if (app) {
+      const asked = beforeDownload(request, app);
+      if (asked) return asked;
       const latest = await latestDownload(env.RELEASES, app);
       if (latest.kind === "unavailable") return unavailable(`latest/${app}`, latest.error);
       if (latest.kind === "missing" || !releaseType(latest.file)) return notFound();
@@ -426,6 +429,12 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return adminApi(request, env, path);
     }
     if (!CONSOLE_CALLS.has(path)) return notFound();
+  }
+  // Someone new to still.fail is asked whether they go to monoid (newcomers.ts; a device's sign-in: login.ts, which knows
+  // whose it is).
+  if (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start") {
+    const asked = beforeSignIn(request);
+    if (asked) return asked;
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
   if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);

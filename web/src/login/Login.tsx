@@ -4,9 +4,11 @@
 // own, and was stuck at 正在登录… for good (2026-10-09).
 import { useEffect, useState } from "preact/hooks";
 import { t } from "@stillfail/ui/i18n.ts";
+import { newcomersGoTo } from "../../../client/i18n/newcomers.ts";
 import { Button } from "@stillfail/ui/button.tsx";
 import { StandPage, type Illustration } from "@stillfail/ui/standPage.tsx";
 import { NAME } from "../channel.ts";
+import { willSelectAccount } from "./select-account.ts";
 import { begin, complete, deviceName, pendingReturn, returnTo, SignInError } from "./signin.ts";
 
 /** How long the sign-in's last step may take before the page offers a way out: it takes a second or two. */
@@ -24,8 +26,22 @@ export function Page({ title, lead, children }: { title: string; lead?: string |
   return <StandPage illustration={SIGN_IN} title={title} lead={lead} actions={children} />;
 }
 
-/** /login: on to still.fail cloud's sign-in at once; should that fail, a way to try again. */
+/** /login: on still.fail someone who may be new is asked first whether they go to monoid (cloud/src/newcomers.ts says
+ * why), here rather than by the cloud so that they come to the same page there: an invitation's token is in the
+ * fragment, which no server is told. Then the sign-in. */
 export function SignIn() {
+  const [next, setNext] = useState(() => (willSelectAccount(location.search) ? null : newcomersGoTo(location.origin)));
+  if (next === null) return <GoSignIn />;
+  return (
+    <Page title={t("web-login.newcomer.title")} lead={t("web-login.newcomer.body")}>
+      <Button variant="primary" onClick={() => location.assign(next + returnTo(location.search))}>{t("web-login.newcomer.open")}</Button>
+      <Button onClick={() => setNext(null)}>{t("web-login.newcomer.stay")}</Button>
+    </Page>
+  );
+}
+
+/** On to still.fail cloud's sign-in at once; should that fail, a way to try again. */
+function GoSignIn() {
   const title = t("web-login.title", { name: NAME });
   const lead = t("web-login.lead");
   const [error, setError] = useState<string | null>(null);

@@ -5,6 +5,7 @@ import { asOrigin } from "./guests.ts";
 import { asProductOf } from "./here.ts";
 import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleName, sealAppleToken } from "./apple";
 import { mailConfigured, sendCode } from "./mail";
+import { beforeSignIn } from "./newcomers";
 import { API_KEY_RATE } from "./limits";
 import { passwordAccounts, passwordIdentity } from "./password";
 export { devicePage } from "./page";
@@ -319,6 +320,8 @@ export class LoginAttempt extends DurableObject<Env> {
       const lang = request.method === "GET" ? requestLang(request) : (attempt?.lang ?? requestLang(request));
       if (!attempt?.device || attempt.expires <= nowSeconds() || attempt.phase !== "waiting") return endedPage(lang, "cloud.login.ended.title", undefined, undefined, attempt ? this.identityClientOf(attempt) : null);
       if (request.method === "GET") {
+        const asked = attempt.identityClient ? null : beforeSignIn(request);
+        if (asked) return asked;
         const browser = randomSecret();
         attempt.browserHash = await digest(browser);
         attempt.lang = lang;

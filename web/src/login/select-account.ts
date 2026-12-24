@@ -11,6 +11,13 @@ export function markSelectAccount(): void {
   try { sessionStorage.setItem(KEY, "1"); } catch { /* storage refused: it asks nothing */ }
 }
 
+/** Whether the sign-in begun next asks which account (the mark kept, or the page's own `query` says so): its person is
+ *  here already. */
+export function willSelectAccount(query: string): boolean {
+  if (new URLSearchParams(query).get("prompt") === "select_account") return true;
+  try { return sessionStorage.getItem(KEY) === "1"; } catch { return false; }
+}
+
 /** Whether this sign-in asks which account, the mark let go of. */
 export function takeSelectAccount(): boolean {
   try {
