@@ -504,7 +504,8 @@ test "parity(golden-corpus): dirsync linkInside, submoduleUrl, IGNORED directory
   debug_assert(ran == 1, "expected 1 dirsync-rules case in dirsync.jsonl")
 }
 
-test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send=<heldId> release to all_done" {
+test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send=<heldId> release to all_done" (w : World) {
+  station_sys::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/steer-unread.jsonl")
   let mut ran = 0
   for c in cases {

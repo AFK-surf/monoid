@@ -2,9 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "js_json"
 import "parse_codex"
-import "sql_db"
-import "station_ops"
-import "station_store"
 
 // How long a Codex turn waits on its app-server, so that every wait ends, and ends with words a person can act on:
 // - `initialize`, opening the thread, checking its tools: `CODEX_START_MS` in all, from the turn being taken until its
@@ -25,6 +22,8 @@ import "station_store"
 // app-server is ended, and with it that turn, so the station goes on as its failure says (another account, a retry).
 // Kept for the turns beside it, that turn may be at work still: `Unanswered`, whatever it was given up on for, so nothing
 // goes on by itself beside it.
+// Its words count as given once Codex answers `turn/start` (`codex_given`), but a turn ended with that answer still out
+// may have them at work: they count as given then too (`codex_words_out`). Only what Codex refused is given again.
 
 let CODEX_START_MS : Int64 = 120000L
 let CODEX_STOP_MS : Int64 = 5000L
@@ -70,12 +69,14 @@ struct CodexWaits {
   clock : CodexClock
   // Threads whose turn was given up on and not heard to end, with its turn id once interrupted ("": not known).
   strays : Map[String,String]
+  // Threads still loaded there with no turn or session on them, let go of as it is replaced (codex_accounts.pion).
+  left : Map[String,Bool]
   // Turns to interrupt that no session waits on any more: thread, turn id.
   interrupts : Array[(String,String)]
 }
 
 fn CodexWaits::new() -> CodexWaits {
-  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), interrupts: [] }
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), left: Map::new(), interrupts: [] }
 }
 
 // One turn's waits, in its loop's time (`CodexClock`).
@@ -115,6 +116,12 @@ fn CodexWait::streamed_over(self : CodexWait) -> Unit {
   for id in self.open.keys() { if self.open.get(id) == Some(true) { let _ = self.open.remove(id) } }
 }
 
+// Its prompt was refused and its thread is opened again: nothing of it is at work, and opening has its own time.
+fn CodexWait::reopening(self : CodexWait, at : Int64) -> Unit {
+  self.given = at
+  self.asked = -1L
+}
+
 fn CodexWait::prompted(self : CodexWait, at : Int64) -> Unit {
   self.asked = at
   self.heard = at
@@ -128,45 +135,6 @@ fn codex_gave_up(turn : ThreadTurn) -> Option[(String,TurnFailKind)] {
 
 fn codex_error_info(raw : base_codec::Json) -> Option[js_json::JValue] {
   match js_json::parse(base_codec::json_stringify(raw)) { Ok(j) => Some(j); _ => None }
-}
-
-// How a failure of Codex's ends its turn, `reason` as parse_codex `classify_error` says it.
-fn codex_fail_kind(reason : String, said : String) -> TurnFailKind {
-  match reason {
-    "rate_limit" => TurnFailKind::RateLimit
-    "overloaded" => TurnFailKind::Overloaded
-    "auth" => TurnFailKind::Auth
-    "refused" => TurnFailKind::Refused
-    "blocked" => TurnFailKind::Blocked
-    "denied" => TurnFailKind::Denied
-    "context" => TurnFailKind::Context
-    "exited" => TurnFailKind::Exited
-    "model" | "network" | "other" if upstream_failed(TurnFailKind::Other, said) => TurnFailKind::Overloaded
-    "network" => TurnFailKind::Network
-    "model" => TurnFailKind::Model
-    _ => TurnFailKind::Other
-  }
-}
-
-// A request of the turn's refused: ended with Codex's own words, `otherwise` where it gives none.
-fn codex_refused(state : CodexState, turn : ThreadTurn, error : base_codec::Json, otherwise : String) -> Unit {
-  let said = field(error, "message").trim()
-  let info = prop(prop(error, "data"), "codexErrorInfo")
-  let reason = parse_codex::classify_error(codex_error_info(info), said)
-  if reason == "model_unsupported" {
-    codex_finish(state, turn, Some(if said != "" { "model_unsupported: " + said } else { reason }))
-  } else {
-    let kind = codex_fail_kind(reason, said + " " + base_codec::json_stringify(info))
-    codex_finish(state, turn, Some(if said != "" { said } else { otherwise }), fail_kind=kind)
-  }
-}
-
-// Whether opening its thread was refused, the turn ended so. One stopped meanwhile ends as stopped (`codex_opened`).
-fn codex_open_refused(state : CodexState, turn : ThreadTurn, frame : base_codec::Json) -> Bool {
-  let error = prop(frame, "error")
-  if matches_null(error) || host_runtime::cancelled(turn.request.stop) { return false }
-  codex_refused(state, turn, error, "Codex could not open its thread")
-  true
 }
 
 // An error Codex says it retries itself: whether the station stops waiting on it.
@@ -237,11 +205,31 @@ fn codex_unconfirmed(clock : CodexClock, turn : ThreadTurn, stopping : Bool, now
   clock.over(w.left_at, CODEX_START_MS)
 }
 
+// A turn ended with its `turn/start` written and not answered: its words may be at work, so they are never given again.
+fn codex_words_out(state : CodexState, turn : ThreadTurn) -> Unit {
+  let input = turn.request.input
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Started(t) if t.request.input.turn == input.turn => { let _ = input.report(Request::Written(input.key,input.turn)); return }
+      _ => ()
+    }
+  }
+}
+
+// Its session does not count on its thread being loaded any more, which it may still be.
+fn codex_unloaded(state : CodexState, turn : ThreadTurn) -> Unit {
+  let _ = state.loaded.remove(turn.request.input.key)
+  if turn.thread_id != "" { state.waits.left.set(turn.thread_id, true) }
+}
+
 // A turn not heard to end, ended here: as stopped, or as `gave_up` says. Its thread takes no other while it may be at work.
 fn codex_leave(state : CodexState, turn : ThreadTurn, gave_up : Option[(String,TurnFailKind)]) -> Unit {
-  let _ = state.loaded.remove(turn.request.input.key)
+  codex_unloaded(state, turn)
   // (its prompt never written, nothing is at work)
-  if turn.wait.asked >= 0L && turn.thread_id != "" { state.waits.strays.set(turn.thread_id, turn.turn_id) }
+  if turn.wait.asked >= 0L && turn.thread_id != "" {
+    state.waits.strays.set(turn.thread_id, turn.turn_id)
+    codex_words_out(state, turn)
+  }
   match gave_up {
     Some((err, kind)) => codex_finish(state, turn, Some(err), fail_kind=if state.turns.length() > 1 { TurnFailKind::Unanswered } else { kind })
     None => codex_finish(state, turn, Some("agent stopped"))
@@ -253,19 +241,13 @@ fn codex_stage(state : CodexState, turn : ThreadTurn) -> String {
   for id in state.pending.keys() {
     match state.pending[id] {
       Open(t) | OpenRetried(t) if t.request.input.turn == turn.request.input.turn => return if turn.thread_id == "" { "thread/start" } else { "thread/resume" }
-      CheckTools(t, _, _) if t.request.input.turn == turn.request.input.turn => return "mcpServerStatus/list"
+      CheckTools(t, _, _) | CheckAgain(t, _, _) if t.request.input.turn == turn.request.input.turn => return "mcpServerStatus/list"
       Release(t) | ReleaseForTools(t) if t.request.input.turn == turn.request.input.turn => return "thread/unsubscribe"
       Started(t) if t.request.input.turn == turn.request.input.turn => return if turn.request.input.compact { "thread/compact/start" } else { "turn/start" }
       _ => ()
     }
   }
   "model"
-}
-
-// `Request::CodedNotice`: said in the turn's thread, once.
-fn coded_turn_notice(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, word : String) -> Unit {
-  let coded = station_store::EntryNotice::coded(station_ops::notice_code(word))
-  let _ = turn_notice(w, db, key, turn, host_upkeep::config_lang(w, owner.data).tr(word, []), notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=owner.data)
 }
 
 fn codex_waited_out(profile : String, stage : String, thread : String, waited : Int64) -> String {
@@ -277,12 +259,11 @@ fn codex_waited_out(profile : String, stage : String, thread : String, waited : 
 fn codex_wait_over(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, on_log : (String) -> Unit) -> Result[Bool,String] {
   let w = turn.wait
   let clock = state.waits.clock
-  let key = turn.request.input.key
   if host_runtime::cancelled(turn.request.stop) || codex_gave_up(turn).is_some() { return Ok(false) }
   if w.asked < 0L {
     if !clock.over(w.given, CODEX_START_MS) { return Ok(false) }
     on_log(codex_waited_out(state.profile, codex_stage(state, turn), turn.thread_id, clock.at - w.given))
-    let _ = state.loaded.remove(key)
+    codex_unloaded(state, turn)
     codex_finish(state, turn, Some(CODEX_START_SLOW), fail_kind=TurnFailKind::OpenTimeout)
     return Ok(true)
   }
@@ -290,8 +271,9 @@ fn codex_wait_over(write : (String) -> Result[Unit,String], state : CodexState, 
   if stage != "model" && turn.turn_id == "" {
     if !clock.over(w.asked, CODEX_START_MS) { return Ok(false) }
     on_log(codex_waited_out(state.profile, stage, turn.thread_id, clock.at - w.asked))
-    let _ = state.loaded.remove(key)
+    codex_unloaded(state, turn)
     state.waits.strays.set(turn.thread_id, "")
+    codex_words_out(state, turn)
     codex_finish(state, turn, Some(CODEX_NO_ANSWER), fail_kind=TurnFailKind::Unanswered)
     return Ok(true)
   }

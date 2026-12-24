@@ -369,12 +369,12 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
       self.job_told(st, id)
     }
   }
-  let sent = self.station_get_k(st, "/jobs/" + present::encode_uri_component(id), "job", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, "/jobs/" + present::encode_uri_component(id), "job", fn(got : StationReply) -> Unit {
     if !stands() {
       return
     }
     match got {
-      StationGot::Answered(status, body) => if status >= 200 && status < 300 {
+      StationReply::Answered(status, body) => if status >= 200 && status < 300 {
         // (what it is, held: written as one shown is, `putJob`'s `keepClosed`)
         self.jobs_kept.errors.remove(key)
         let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -389,7 +389,13 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
         }
         over()
       }
-      StationGot::NotAnswered(why) => if attempt < HISTORY_RETRIES {
+      StationReply::Refused(ce) => {
+        if store::job_held(self.db, st, id).is_none() {
+          self.jobs_kept.errors.set(key, (None, ce, self.station_gen(st)))
+        }
+        over()
+      }
+      StationReply::NotAnswered(why) => if attempt < HISTORY_RETRIES {
         self.job_again(st, id, attempt, stands)
       } else {
         if store::job_held(self.db, st, id).is_none() {

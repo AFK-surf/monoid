@@ -21,6 +21,8 @@ struct CpRig {
   asked : Array[(String, String, base_codec::Json)]
   ended : Array[(String, Option[String], TurnFailKind)]
   worked : Array[String]
+  // Turns told their words were given, and ended, in the order it was said.
+  told : Array[String]
   // Words told by their key: turn, key.
   coded : Array[(String, String)]
   logs : Array[String]
@@ -48,7 +50,7 @@ fn cp_rig() -> CpRig {
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let sessions = cns_mailbox()
   let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
-  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], coded: [], logs: [], ms: 1000L }
+  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], told: [], coded: [], logs: [], ms: 1000L }
 }
 
 // The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
@@ -57,7 +59,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => rig.ended.push((turn, why, kind)); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
+      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
     }
   }
   let io = AgentIo::{
@@ -240,6 +242,122 @@ test "patience: a stop not confirmed leaves its thread too: what is said next go
   debug_assert(cut.length() == 1 && field(cut[0].1, "threadId") == "thr-1" && field(cut[0].1, "turnId") == "late", "the late turn is interrupted")
   let next = rig.state.turns["chat:a"]
   debug_assert(next.request.input.turn == "a-2" && next.thread_id == "thr-3" && next.turn_id != "late", "and is not the new turn's")
+}
+
+test "patience: words Codex may have at work are never given again as their turn ends unanswered, those it refused are" (w : World) {
+  station_sys::set_world(w)
+  for how in ["unanswered", "stopped", "given up on", "refused"] {
+    let rig = cp_rig()
+    let said = cp_threads()
+    let (first, _, _) = cx_make_turn("", "chat:a", "a-1", "", "{}", user_line("hi"), false, rig.sessions)
+    debug_assert(rig.box.send(first), "given")
+    let mut held = false
+    let _ = cp_run(rig, 300, fn(method : String, id : String, _ : base_codec::Json) -> String {
+      if method == "turn/start" && !held {
+        held = true
+        return if how == "refused" { "{\"id\":" + id + ",\"error\":{\"message\":\"not now\"}}" } else { "" }
+      }
+      said(method, id)
+    }, fn(n : Int) -> Unit {
+      // (another chat on the same app-server, so it is kept)
+      if n == 5 { rig.give("chat:b", "b-1", "") }
+      if n == 20 {
+        debug_assert(!rig.told.contains("given a-1"), how + ": not before Codex answers")
+        if how == "stopped" { host_runtime::cancel(first.stop) }
+        if how == "given up on" { rig.out.push("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"\",\"willRetry\":true,\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}") }
+      }
+    })
+    let of_a : Array[String] = []
+    for t in rig.told { if t.ends_with(" a-1") { of_a.push(t) } }
+    let want = if how == "refused" { ["ended a-1"] } else { ["given a-1", "ended a-1"] }
+    debug_assert(of_a == want, how + ": " + of_a.join(","))
+  }
+}
+
+test "patience: a thread opened again as Codex no longer had it has its own time to open" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut asked = ""
+  rig.give("chat:a", "a-1", "thr-old")
+  let _ = cp_run(rig, 300, fn(method : String, id : String, params : base_codec::Json) -> String {
+    if field(params, "threadId") == "thr-old" && method == "thread/resume" {
+      return if rig.asks("thread/resume").length() > 1 { "" } else { "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr-old\",\"path\":\"\"}}}" }
+    }
+    if field(params, "threadId") == "thr-old" && method == "turn/start" { asked = id; return "" }
+    base(method, id)
+  }, fn(n : Int) -> Unit {
+    if n == 5 { rig.give("chat:b", "b-1", "") }
+    if n == 100 { rig.out.push("{\"id\":" + asked + ",\"error\":{\"message\":\"thread not found: thr-old\"}}") }
+    if n == 200 { debug_assert(rig.asks("thread/resume").length() == 2 && rig.end_of("a-1").is_none(), "120 s from being opened again") }
+  })
+  debug_assert(rig.end_of("a-1") is Some((_, OpenTimeout)), "not open in time, so it starts again by itself")
+  debug_assert(!rig.state.waits.strays.contains("thr-old"), "nothing is at work in it")
+  debug_assert(!rig.told.contains("given a-1"), "its words are still to be given")
+}
+
+test "patience: a thread whose turn may be at work on an app-server being replaced is not opened on the next" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut held = false
+  let next_on = fn(id : String) -> CpRig {
+    let next = cp_rig()
+    next.account.follows(rig.account)
+    next.give("chat:a", id, "thr-1")
+    let _ = cp_run(next, 5, cp_answers(cp_threads()), cp_quiet)
+    next
+  }
+  let (first, _, _) = cx_make_turn("", "chat:a", "a-1", "", "{}", user_line("hi"), false, rig.sessions)
+  debug_assert(rig.box.send(first), "given")
+  let _ = cp_run(rig, 60, fn(method : String, id : String, _ : base_codec::Json) -> String {
+    if method == "turn/start" && !held { held = true; return "" }
+    base(method, id)
+  }, fn(n : Int) -> Unit {
+    if n == 5 { rig.give("chat:b", "b-1", "") }
+    if n == 20 { host_runtime::cancel(first.stop) }
+    if n == 30 { debug_assert(rig.state.waits.strays.contains("thr-1"), "its thread is left"); rig.account.draining.store(1) }
+    if n == 35 {
+      let next = next_on("a-2")
+      debug_assert(next.asks("thread/resume").length() == 0 && next.asks("thread/start").length() == 1 && next.asks("turn/start").length() == 1, "gone on with in a new thread")
+      debug_assert(next.coded == [("a-2", "station.notice.afreshContinuing")], "and says so, once")
+      let compact = cp_rig()
+      compact.account.follows(rig.account)
+      let (t, _, _) = cx_make_turn("", "chat:a", "a-3", "thr-1", "{}", user_line("/compact"), true, compact.sessions)
+      debug_assert(compact.box.send(t), "given")
+      let _ = cp_run(compact, 5, cp_answers(cp_threads()), cp_quiet)
+      debug_assert(compact.end_of("a-3") is Some((CODEX_THREAD_LEFT, _)), "nothing to compact in a new one")
+      rig.out.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"late\",\"status\":\"interrupted\"}}}")
+    }
+    if n == 40 {
+      let gone = rig.asks("thread/unsubscribe")
+      debug_assert(gone.length() == 1 && field(gone[0].1, "threadId") == "thr-1", "let go of once it ended")
+      let next = next_on("a-4")
+      debug_assert(next.asks("thread/resume").length() == 1 && next.asks("thread/start").length() == 0 && next.coded.length() == 0, "then it is resumed as ever")
+    }
+  })
+  debug_assert(rig.end_of("b-1").is_none(), "the turn beside it goes on")
+}
+
+test "patience: a turn ended as it waited for its thread is not opened after" (w : World) {
+  station_sys::set_world(w)
+  let old = cp_rig()
+  let rig = cp_rig()
+  rig.account.follows(old.account)
+  rig.give("chat:a", "a-1", "thr-1")
+  let held : Map[String, CodexHeldTurn] = Map::new()
+  let _ = cp_run(rig, 3, cp_answers(cp_threads()), fn(n : Int) -> Unit {
+    if n == 2 {
+      let turn = rig.state.turns["chat:a"]
+      held.set("chat:a", CodexHeldTurn::{ turn: turn, until: 0L })
+      codex_finish(rig.state, turn, Some("ended elsewhere"))
+      old.account.holds.gone()
+    }
+  })
+  let sent : Array[String] = []
+  debug_assert(codex_open_held(fn(line : String) -> Result[Unit, String] { sent.push(line); Ok(()) }, rig.state, rig.account, held, 1L).is_ok(), "looked at")
+  debug_assert(held.length() == 0 && sent.length() == 0 && rig.asks("thread/resume").length() == 0, "nothing is opened for it")
+  debug_assert(rig.ended.length() == 1, "ended once")
 }
 
 test "patience: given up on and not confirmed, nothing goes on by itself while its app-server is kept" (w : World) {

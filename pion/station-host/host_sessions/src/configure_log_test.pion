@@ -93,3 +93,24 @@ test "cfglog: local and peer chat_configure attribute changes to the calling age
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "cfglog: a model picked is taken though every account's last check failed, never one signed out" (w : World) {
+  station_sys::set_world(w)
+  for state in [("{\"state\":\"failed\",\"reason\":\"transient\"}", true), ("{\"state\":\"login\"}", false)] {
+    let dir = fo_temp("cfg-away")
+    let key = "chat:cfg-away"
+    let (db, owner) = cfgreg_setup(dir, key, "completed", "", "NULL")
+    for id in ["cc1", "cc2"] {
+      if db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,1)", [base_codec::json_str(id), base_codec::json_str(state.0)]) is Err(e) { panic(e.message) }
+    }
+    let picker = profile_picker_at(None, db, owner, "w1", 3000L)("w1")
+    match (picker.run)("claude", Some("claude-sonnet-5-5"), "", "") {
+      Ok(p) => if !state.1 || (p.id != "cc1" && p.id != "cc2") { panic("picked " + p.id) }
+      Err(e) => if state.1 || e.message != "no profile to run on" { panic("refused: " + e.message) }
+    }
+    // (none of them runs it)
+    if (picker.run)("claude", Some("claude-none"), "", "") is Ok(p) { panic("runs none: " + p.id) }
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}

@@ -70,7 +70,8 @@ test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUU
   }
 }
 
-test "parity(projects-classification): need_human about pointing to a proposal entry is refused" {
+test "parity(projects-classification): need_human about pointing to a proposal entry is refused" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s','claude','cc','/w','t1',1,1,'ws1')", []).is_ok(), "session")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1)", []).is_ok(), "thread")

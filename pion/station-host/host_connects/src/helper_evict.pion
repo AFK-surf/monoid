@@ -68,7 +68,7 @@ fn DesktopHelper::hello_probe(
   wanted : String = "",
 ) -> HelperHello {
   if host_runtime::cancelled(stop) { return HelloCancelled }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(_) => return HelloDown }
+  let token = match self.token() { Ok(t) => t; Err(_) => return HelloDown }
   let fd = self.dial(w)
   if fd < 0 {
     return if host_runtime::cancelled(stop) { HelloCancelled } else { HelloDown }

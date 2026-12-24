@@ -263,6 +263,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.font_calls_let_go()
   self.drive_replies_stale(drive_replies)
   self.rows_memo = views::RowsMemo::new()
+  self.archive_shown = ArchiveShown::new()
   self.project_pages.clear()
   self.clear_dirty_rows()
   self.viewer_marks = views::ViewerMarks::new("")

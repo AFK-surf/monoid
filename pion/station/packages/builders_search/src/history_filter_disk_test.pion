@@ -1,0 +1,88 @@
+// Block filters of transcripts as they lie on the disk: what a search would find in the text is never said to be absent,
+// with NULs and bytes that are not UTF-8 in it too. (The station's own reader and packed ones need its shell:
+// `read_index_history_filter_long_test.pion` of host_sessions.)
+
+import "fs"
+
+/// The text a search is given of `path`.
+fn bd_text(path : String, io : TranscriptReads) -> String {
+  let id = match (io.open)(path) { Ok(Some(id)) => id; _ => panic("not opened") }
+  let sb = StringBuilder::new()
+  while true {
+    match (io.next)(id) {
+      Ok(Some(t)) => sb.write_string(t)
+      Ok(None) => break
+      Err(e) => panic(e)
+    }
+  }
+  (io.close)(id)
+  sb.to_string()
+}
+
+test "block filter: random askings of transcripts on the disk" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [0x5851F42D4C957F2DUL]
+  let letters = "qwertyuiopasdfghjklzxcvbnm"
+  let mut there = 0
+  let mut absent = 0
+  for i in 0..<3 {
+    let raw : Array[String] = []
+    let said : Array[String] = []
+    let path = dir + "/t" + i.to_string() + ".jsonl"
+    let whole = StringBuilder::new()
+    while whole.length() < 1200000 {
+      let from = raw.length()
+      bf_random_text(rng, 2000, raw, said, odd=true)
+      for k in from..<raw.length() { whole.write_string(raw[k]) }
+    }
+    // Bytes no character has, a character cut in two, here and there.
+    let bytes = whole.to_string().to_bytes()
+    for _ in 0..<3000 {
+      let at = (pf_next_rand(rng) % bytes.length().to_int64().to_uint64()).to_int()
+      bytes[at] = ([0x00, 0x80, 0xC3, 0xE4, 0xF0, 0xFF][(pf_next_rand(rng) % 6UL).to_int()] as Byte)
+    }
+    bf_write(w, path, bytes)
+    let st = match (bo_reads(w, 0L, bd_open).stamp_of)(path) { Some(Some(st)) => st; _ => panic("no stamp") }
+    let wall = st.ctime_ms + 5000L
+    let io = bo_reads(w, wall, bd_open)
+    let made = make_history_filter_with(path, dir + "/index", None, io, fn() -> HistPrefilterWarmOutcome { panic("the small one's") })
+    bf_expect(made is HistoryFilterOutcome::Built(_), "made")
+    let text = bd_text(path, io)
+    bf_expect(text.contains("\u{FFFD}") && text.contains("\u{0}"), "both kinds are in it")
+    for _ in 0..<200 {
+      let ms : Array[WordMatcher] = []
+      let mut real = true
+      for _ in 0..<(1 + (pf_next_rand(rng) % 2UL).to_int()) {
+        // (of the text itself mostly, wherever it is cut)
+        let word = if pf_next_rand(rng) % 3UL > 0UL {
+          let at = (pf_next_rand(rng) % (text.length() - 40).to_int64().to_uint64()).to_int()
+          text.slice(bd_edge(text, at), bd_edge(text, at + 12))
+        } else { bf_random_word(rng, said) + letters.slice((pf_next_rand(rng) % 20UL).to_int(), 26) }
+        let m = make_word_matcher(word)
+        if !matcher_matches(m, text) { real = false }
+        ms.push(m)
+      }
+      if real { there = there + 1 }
+      match block_filter_ask(path, st, BlockFilterPlan::of(ms), true, wall) {
+        FilterAnswer::Absent => {
+          bf_expect(!real, "said absent, and is there: file " + i.to_string())
+          absent = absent + 1
+        }
+        FilterAnswer::Maybe => ()
+        _ => panic("its filter was not asked")
+      }
+    }
+  }
+  io_println(w, "askings on the disk: there=" + there.to_string() + " absent=" + absent.to_string())
+  bf_expect(there > 100 && absent > 100, "both kinds were asked")
+  bf_done(w, dir)
+}
+
+fn bd_open(open : () -> Option[fs::File]) -> Option[fs::File] { open() }
+
+/// The start of the character at or after `at`.
+fn bd_edge(s : String, at : Int) -> Int {
+  let mut i = at
+  while i < s.length() && (s.code_unit_at(i) & 192) == 128 { i = i + 1 }
+  i
+}

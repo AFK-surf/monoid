@@ -8,6 +8,7 @@ import "builders_search"
 import "sql_db"
 import "station_drivers"
 import "station_store"
+import "station_sys"
 
 fn fb216_store() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -204,7 +205,8 @@ test "fb216: local chat_configure reads handed:<ws> with handedOver status, refu
   db.close()
 }
 
-test "fb216: peer_configure_at handles handed:<ws> read + write cleanly and isolates other ws and coming:" {
+test "fb216: peer_configure_at handles handed:<ws> read + write cleanly and isolates other ws and coming:" (w : World) {
+  station_sys::set_world(w)
   let db = fb216_store()
   let cloud = fb216_cloud()
   let owner = wt_test_owner("/tmp")

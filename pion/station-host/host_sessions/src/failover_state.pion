@@ -79,6 +79,8 @@ struct FailoverState {
   mut on_mark_borrow_unavailable : Option[(String, Bool) -> Unit]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
+  // Turns whose Codex is being updated for their model (codex_update.pion)
+  codex_updates : CodexUpdates
   // profile_id -> logical login_generation recorded when submitting CheckAny
   last_recheck_gen : Map[String, Int64]
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
@@ -106,6 +108,8 @@ struct FailoverState {
   overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
+  // Why the last move off an account passed each other one over (pick_reasons.pion).
+  passed : PassedOver
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
   mut waits : Option[WaitPool]
   // Background tasks stopped with a session's leaving process, keyed by session key.
@@ -203,6 +207,7 @@ fn FailoverState::new() -> FailoverState {
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,
     auth_recheck_waiters: Map::new(),
+    codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
     in_flight_claims: Map::new(),
@@ -217,6 +222,7 @@ fn FailoverState::new() -> FailoverState {
     cap_redeliver_pending: false,
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
+    passed: PassedOver::new(),
     waits: None,
     stopped_tasks: Map::new(),
     going_tasks: Map::new(),

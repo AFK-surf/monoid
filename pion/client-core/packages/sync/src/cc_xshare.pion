@@ -595,7 +595,7 @@ fn ClientCore::xshare_request_k(
                 message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(station))]),
               }))
             } else {
-              k(XshareAnswer::Unreached(host_failure(lang, text)))
+              k(XshareAnswer::Unreached(station_transport_failure(e, lang, self.cloud_origin)))
             }
           }
           effect::Exit::Succeeded(reply) =>

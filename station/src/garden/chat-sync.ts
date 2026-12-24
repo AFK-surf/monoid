@@ -1585,6 +1585,8 @@ export class GardenChatSync {
       const chosenLines: string[] = [];
       let bytes = 0;
       const pushLines = (lines: readonly string[]): boolean => {
+        // (a record to be cut begins a segment: cut beside others it would not fit, and be cut again for the next one)
+        if (chosenLines.length > 0 && lines.some((l) => Buffer.byteLength(l, "utf8") > this.#maxRecordBytes)) return false;
         const framed = frameSegments(lines, Number.MAX_SAFE_INTEGER, this.#maxRecordBytes);
         const chunk = framed[0] ?? "";
         if (chunk === "") return true;

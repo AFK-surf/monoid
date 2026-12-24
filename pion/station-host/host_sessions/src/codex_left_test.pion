@@ -1,0 +1,102 @@
+// A Codex app-server the process before left (codex_accounts.pion `taken_up`): threads loaded there that no turn here
+// names, and the version it runs.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "codex left: a thread it may have loaded is resumed elsewhere only once it answered letting go of it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-left")
+  let codex = fake_codex()
+  let left = codex.account.taken_up(dir, "codex-p")
+  left.draining.store(1)
+  let next = fake_codex().account
+  next.follows(left)
+  let (turn, _, _) = cx_make_turn(dir, "k", "t1", "thr-1", "{}", rdl_prompt_json("hi"), false, codex.state.sessions)
+  let sent : Array[String] = []
+  let mut ask = ""
+  let mut looks = 0
+  let held = fn() -> Bool { next.held_before("thr-2") }
+  let io = AgentIo::{
+    write: fn(line) {
+      let f = match base_codec::json_parse(line) { Ok(f) => f; Err(e) => panic(e) }
+      sent.push(field(f, "method") + " " + field(prop(f, "params"), "threadId"))
+      if ask == "" { ask = base_codec::json_stringify(prop(f, "id")) }
+      Ok(())
+    },
+    read: fn() {
+      looks += 1
+      if looks == 1 {
+        debug_assert(held() && sent.length() == 0, "another chat's thread, asked of it now")
+        return Ok(Idle)
+      }
+      if looks < 5 {
+        debug_assert(sent == ["thread/unsubscribe thr-2"], "asked once to let go of that one alone: " + sent.join(", "))
+        debug_assert(held() && next.held_before("thr-1"), "both held: one not answered, one with a turn on it")
+        return Ok(Idle)
+      }
+      if looks == 5 { return Ok(Out(("{\"id\":" + ask + ",\"result\":{}}\n").to_bytes())) }
+      if looks == 6 { return Ok(Idle) }
+      if looks == 7 {
+        debug_assert(!held() && next.held_before("thr-1"), "let go of; the turn's own thread stays")
+        return Ok(Out((fake_completed("thr-1", "srv", "") + "\n").to_bytes()))
+      }
+      debug_assert(looks < 20, "it ends once its turn did")
+      Ok(Idle)
+    },
+    consumed: fn(_) { () },
+    pid: 0,
+  }
+  let run = CodexRun::{ ..CodexRun::none(), taken: true, stale: true, followed: [(turn, "srv")] }
+  let res = codex_actor_loop_on(io, left, codex.state, None, run)
+  codex_actor_cleanup(left, codex.state, result=res)
+  debug_assert(!next.held_before("thr-1") && !next.held_before("thr-3"), "gone, it holds nothing")
+  rl_rm_tree(dir)
+}
+
+test "codex left: the version it runs is read from its own output, for a turn refused as too old" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-left-version")
+  let dir = rig.owner.data
+  let said = "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.91.0 (test)\"}}\n{\"method\":\"other\"}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/codex-old.out", said.to_bytes()), "its output")
+  let bare = AccountRunner::{ ..fake_codex().account, assigned: [("s", "t", "")].to_imm(), program: "/opt/codex" }
+  rig.owner.accounts.set("old", bare.taken_up(dir, "codex-old"))
+  rig.end("t", 100L)
+  debug_assert(rig.asked().running == "0.91.0", "told apart from the one on disk now")
+  rig.close()
+}
+
+test "codex left: of two left on one account, the one that serves waits for the other, whichever is taken up first" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-left-two")
+  for old_first in [true, false] {
+    let owner = wt_test_owner(dir)
+    let old = fake_codex().account.taken_up(dir, "codex-p")
+    old.draining.store(1)
+    old.holds.say([])
+    let serving = fake_codex().account.taken_up(dir, "codex-p.2")
+    let order = if old_first { [(old, "codex-p", true), (serving, "codex-p.2", false)] } else { [(serving, "codex-p.2", false), (old, "codex-p", true)] }
+    let keys : Array[String] = []
+    for one in order { keys.push(codex_taken_up_put(owner, "p", one.1, one.0, one.2)) }
+    let said = if old_first { "the old one first" } else { "the old one last" }
+    debug_assert(keys.contains("p") && keys.contains(codex_drain_key("p", "codex-p")), said + ": each at its own key: " + keys.join(","))
+    let codex = fake_codex()
+    let sent : Array[String] = []
+    let write = fn(line : String) -> Result[Unit, String] {
+      sent.push(match base_codec::json_parse(line) { Ok(f) => field(f, "method"); Err(e) => panic(e) })
+      Ok(())
+    }
+    let held : Map[String, CodexHeldTurn] = Map::new()
+    let (turn, _, _) = cx_make_turn(dir, "k", "t1", "thr-2", "{}", rdl_prompt_json("hi"), false, codex.state.sessions)
+    let waiting = ThreadTurn::{ request: turn, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-2", restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
+    codex.state.turns.set("k", waiting)
+    match codex_open_when_free(write, codex.state, serving, held, waiting, 0L) { Ok(_) => (); Err(e) => panic(e) }
+    debug_assert(sent.length() == 0 && held.contains("k"), said + ": not resumed while the old one may have it: " + sent.join(","))
+    old.holds.note("thr-2", CodexLetGo::Gone)
+    match codex_open_held(write, codex.state, serving, held, 1L) { Ok(_) => (); Err(e) => panic(e) }
+    debug_assert(sent == ["thread/resume"], said + ": resumed once it let go: " + sent.join(","))
+  }
+  rl_rm_tree(dir)
+}

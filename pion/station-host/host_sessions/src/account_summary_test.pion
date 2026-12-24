@@ -152,7 +152,10 @@ test "the station counts its usable accounts for each workspace from config.json
   sched_must(own.length() == 4 && field(own[0], "id") == "acct-a" && sched_num(prop(prop(own[0], "health"), "globalActiveSessions")) == 9.0 && sched_num(prop(prop(own[0], "health"), "maxConcurrentSessions")) == 8.0 && field(own[1], "id") == "acct-b" && sched_num(prop(prop(own[1], "health"), "globalActiveSessions")) == 7.0, "its own accounts with their sessions: " + base_codec::json_stringify(base_codec::json_arr(own)))
   sched_must(field(own[2], "id") == "acct-key" && field(own[2], "runtime") == "claude" && base_codec::json_get(prop(own[2], "health"), "maxConcurrentSessions").is_none() && field(own[3], "id") == "acct-key" && field(own[3], "runtime") == "mar" && base_codec::json_get(prop(own[3], "health"), "maxConcurrentSessions").is_none(), "a key billed per use has no cap")
   // What the plane is told: each workspace's, and the station's turns since config.json caps its sessions.
-  let told = match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("config.json reads") }
+  // (what it is on said as it goes, for the line of a stall there)
+  let on : Array[String] = []
+  let told = match account_summaries_text(None, db, owner, 1800000000000L, phase=fn(p : Int) -> Unit { on.push(phase_name(p)) }) { Some(t) => sched_j(t); None => panic("config.json reads") }
+  sched_must(on == ["config", "accounts", "workspaces"], "each part said once, in order")
   sched_must(values(prop(prop(told, "summaries"), "w1")).length() == 3 && values(prop(prop(told, "summaries"), "w2")).length() == 2 && sched_num(prop(told, "activeSessions")) == 0.0, "told: " + base_codec::json_stringify(told))
   // The workspace's policy in force says one subscription is metered and never borrowed: it leaves the subscriptions'
   // bucket for one of its own, as the hub and the apps (which see no profile id) must read it.

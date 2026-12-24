@@ -25,6 +25,12 @@ fn frame_io(chunks : Array[Bytes], offsets : Array[Int64], writes : Array[String
   }
 }
 
+// Nothing asked is left without its answer, but for the threads let go of as the app-server is left.
+fn frame_answered(state : CodexState) -> Bool {
+  for id in state.pending.keys() { match state.pending[id] { Let(_) => (); _ => return false } }
+  true
+}
+
 fn frame_total(chunks : Array[Bytes]) -> Int64 {
   let mut total = 0L
   for chunk in chunks { total = total + chunk.length().to_int64() }
@@ -152,8 +158,9 @@ test "agent_frame_bounds Codex fails only the matching open and accepts another 
   debug_assert(box.send(b),"queue B")
   let chunks = ["{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":\"".to_bytes()]
   frame_fill(chunks,513)
-  chunks.push(("\"}\n{\"id\":3,\"result\":{\"thread\":{\"id\":\"two\"}}}\n" + frame_done("two")).to_bytes())
-  chunks.push(("{\"id\":5,\"result\":{\"thread\":{\"id\":\"three\"}}}\n" + frame_done("three")).to_bytes())
+  // (each thread's tools are looked at before its turn, and both are let go of at the end)
+  chunks.push(("\"}\n{\"id\":3,\"result\":{\"thread\":{\"id\":\"two\"}}}\n{\"id\":4,\"result\":{\"data\":[]}}\n" + frame_done("two")).to_bytes())
+  chunks.push(("{\"id\":6,\"result\":{\"thread\":{\"id\":\"three\"}}}\n{\"id\":7,\"result\":{\"data\":[]}}\n" + frame_done("three")).to_bytes())
   let offsets : Array[Int64] = []
   let writes : Array[String] = []
   let io = frame_io(chunks,offsets,writes)
@@ -177,7 +184,7 @@ test "agent_frame_bounds Codex fails only the matching open and accepts another 
       _ => ()
     }
   }
-  debug_assert(ended == ["a","b","c"] && state.pending.length() == 0 && writes.length() == 5,"same actor served B and C")
+  debug_assert(ended == ["a","b","c"] && frame_answered(state) && writes.length() == 9,"same actor served B and C")
   debug_assert(offsets[offsets.length()-1] == frame_total(chunks),"all bytes acknowledged")
 }
 
@@ -373,7 +380,7 @@ test "agent_frame_bounds Codex resumes a long thread only for a successful reply
     let offsets : Array[Int64] = []
     let run = CodexRun::{ ..CodexRun::none(), taken: true, stale: true }
     match codex_actor_loop_on(frame_io(chunks,offsets,writes),account,state,Some(t),run) { Err(e) => panic(e); Ok(_) => () }
-    debug_assert(writes[0].contains("thread/resume") && state.pending.length() == 0,"resume answered")
+    debug_assert(writes[0].contains("thread/resume") && frame_answered(state),"resume answered")
     debug_assert(offsets[offsets.length()-1] == frame_total(chunks),"resume counted once")
     let reports : Array[String] = []
     for r in rdl_drain_requests(sessions) {
@@ -384,8 +391,8 @@ test "agent_frame_bounds Codex resumes a long thread only for a successful reply
       }
     }
     if key == "result" {
-      debug_assert(writes.length() == 3 && writes[1].contains("mcpServerStatus/list") && writes[2].contains("turn/start") && writes[2].contains("one"),"prompt on resumed thread after stationToolsFailed check")
-      debug_assert(state.loaded.get("a") == Some(("one","{}")) && reports == ["one","done"],"thread loaded")
+      debug_assert(writes.length() == 4 && writes[1].contains("mcpServerStatus/list") && writes[2].contains("turn/start") && writes[2].contains("one"),"prompt on resumed thread after stationToolsFailed check")
+      debug_assert(writes[3].contains("thread/unsubscribe") && writes[3].contains("one") && reports == ["one","done"],"thread loaded, let go of at the end")
     } else {
       debug_assert(writes.length() == 1 && !state.loaded.contains("a") && reports == ["other: oversized Codex reply"],"resume refused")
     }

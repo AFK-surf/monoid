@@ -274,7 +274,7 @@ struct PeerRead {
 fn PeerRead::run(
   self : PeerRead,
   w : World,
-  put_fwd : PeerPutForwardPool,
+  forwards : PeerForwards,
   read_conn~ : Option[host_upkeep::SearchReadConn] = None,
   reads~ : Option[IndexStop] = None,
 ) -> Unit {
@@ -351,13 +351,13 @@ fn PeerRead::run(
         db.close()
         reply_peer(self.ask,match op { Ok(v) => Ok(v); Err(e) => Err(e.message) })
       }
-      PutForward(data,dest_station,forward_ws,from,to,id,req,raw_req) => {
+      PutForward(station,forward_ws) => {
         db.close()
         match self.plane {
-          Some(p) => put_fwd.submit(data,dest_station,forward_ws,from,to,id,req,raw_req,p)
+          Some(p) => forwards.put(p,self.data,self.ask,station,forward_ws,request)
           None => {
-            req.discard_spool()
-            req.answer(Err("no session " + to + " on this station (it may have been deleted)"))
+            self.ask.discard_spool()
+            self.ask.answer(Err("no session " + field(request,"to") + " on this station (it may have been deleted)"))
           }
         }
       }

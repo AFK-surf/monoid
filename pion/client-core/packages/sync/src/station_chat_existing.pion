@@ -571,9 +571,10 @@ fn UntrackedKept::taken(self : UntrackedKept) -> Option[UntrackedKept] {
   Some(UntrackedKept::{ all: false, keys: self.keys.copy(), threads: self.threads.copy() })
 }
 
-fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, session : String = "", thread : Option[Int] = None, named_dropped : Bool = false) -> Unit {
+fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, arch~ : Int = 1, session : String = "", thread : Option[Int] = None, named_dropped : Bool = false) -> Unit {
   self.rows_told_chat_writes += writes
   self.rows_told_untracked = 2
+  if arch != 0 { self.untracked_archived = true }
   self.untracked_kept.note_row(id, session, thread)
   if named_dropped { self.rows_told_opened_named.note_gen(self.db, id=id, session=session) }
 }
@@ -582,6 +583,7 @@ fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, 
 fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64) -> Unit {
   self.rows_told_chat_writes += writes
   self.rows_told_untracked = 2
+  self.untracked_archived = true
   self.untracked_kept.note_all()
 }
 
@@ -595,6 +597,7 @@ struct UnreadTold {
 /// Untracked rows told with the burst's consecutive `chat_opened_named` generation span attached for the callback alone.
 fn StationEvents::tell_untracked(
   self : StationEvents,
+  untracked_archived : Bool,
   kept : Option[UntrackedKept],
   known : Bool,
   untracked_level : Int,
@@ -612,6 +615,7 @@ fn StationEvents::tell_untracked(
   self.untracked_opened = if known { opened_named } else { (-1L, -1L, []) }
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = untracked_archived
   let arch_unbounded = archived.touched && (archived.all || archived.keys.length() == 0)
   if known && untracked_level == 2 && !arch_unbounded && kept is Some(k) {
     if archived.touched { self.untracked_archived_keys = archived.keys.copy() }
@@ -624,5 +628,6 @@ fn StationEvents::tell_untracked(
   (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = false
   self.untracked_opened = (-1L, -1L, [])
 }

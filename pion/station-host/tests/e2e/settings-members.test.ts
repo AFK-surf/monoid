@@ -134,8 +134,9 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.deepEqual(overview.network, { congestion: "cubic", dht: false, dhtDefault: false, dhtEnvOff: true, canEdit: true });
     assert.equal(overview.search.personal, true);
 
-    // The cloud origin: only a home's managers, only from a legacy still.fail origin (this one is the test's own).
-    assert.equal((await ask(joined, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403, "a joined workspace's owner");
+    // The cloud origin: any workspace's managers, only from a legacy still.fail origin (this one is the test's own).
+    assert.equal((await ask(member, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403, "a member");
+    assert.equal((await ask(joined, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 409, "a joined workspace's owner may, but it is not a legacy origin");
     assert.equal((await ask(owner, "POST", "/station/cloud-origin", { origin: "https://evil.example" })).json.error, "origin: expected https://app.monoid.build");
     assert.equal((await ask(owner, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 409, "not a legacy origin");
     assert.equal(readJson(join(a.data, "mesh", "cloud.json")).origin, p.origin, "cloud.json as it was");

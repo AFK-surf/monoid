@@ -23,14 +23,36 @@ pub fn pick_model_key(m : Option[String], acp : Bool, profile : Option[String]) 
   }
 }
 
+/// Who lends an account by `share`, as an option names it: the pool by its name (its host is in no list here), else the
+/// station.
+fn lender_mark(share : base_codec::Json, stations : Map[String, ChooseStation]) -> base_codec::Json {
+  if ps_pooled(share) { return station_mark_of(None, ps_pool_name(share)) }
+  let host = cj_string(share, "host").unwrap_or("")
+  station_mark_of(stations.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+}
+
+/// Whether profile `p` is an account lent here whose host cannot be reached now: still picked, since a turn waits for
+/// the host to come back, but said, and another station that runs the model comes first.
+pub fn profile_away(p : base_codec::Json) -> Bool {
+  let share = cj_at(p, "share")
+  if cj_string(share, "role") != Some("user") { return false }
+  let check = cj_at(p, "check")
+  cj_false(share, "reachable") || (cj_string(check, "state") == Some("failed") && cj_string(check, "reason") == Some("transient"))
+}
+
+/// Whether an option had elsewhere can run now: some of its allowance left, by an account within reach.
+fn elsewhere_ready(o : base_codec::Json) -> Bool {
+  cj_none(cj_at(o, "spent")) && !cj_true(o, "away")
+}
+
 /// Station `s` as a choice of where to go (`ModelStation` with its address).
 pub fn station_choice(s : ChooseStation) -> base_codec::Json {
   cj_with(station_mark_of(Some(s), s.name), "station", base_codec::json_str(s.station))
 }
 
 /// The models of `stations` that `have` has none of, one option a model: of the first station with it, or the first
-/// whose account is not used up. `profiles_of`: a station's profiles serving this workspace, as `borrowable` reads
-/// them; `runs`: whether a runtime can start a chat there (asked only of a station with a model to offer); `first`:
+/// whose account is not used up nor `away`. `profiles_of`: a station's profiles serving this workspace, as `borrowable`
+/// reads them, those out of reach marked `away`; `runs`: whether a runtime can start a chat there (asked only of a station with a model to offer); `first`:
 /// only whether there is any, the first found alone given back. `asked`: the model picked (its key), whose `borrow.at`
 /// names every station to go to for it where there are several (those used up only where all are), and which is
 /// `prefer`'s where that station is one of them, by an account that runs it on `runtime` where there is one.
@@ -57,7 +79,7 @@ pub fn elsewhere_options(
   let on_asked = fn(o : base_codec::Json) -> Bool { match runtime { Some(r) => ch_has(ch_strings(cj_arr(o, "runtimes")), r); None => true } }
   // (which of two of one model is offered: some left first; of the one asked, the station chosen, then its runtime)
   let rank = fn(o : base_codec::Json, station : String, is_asked : Bool) -> Int {
-    (if cj_none(cj_at(o, "spent")) { 4 } else { 0 }) + (if is_asked && station == prefer { 2 } else { 0 }) + (if is_asked && on_asked(o) { 1 } else { 0 })
+    (if elsewhere_ready(o) { 4 } else { 0 }) + (if is_asked && station == prefer { 2 } else { 0 }) + (if is_asked && on_asked(o) { 1 } else { 0 })
   }
   for s in stations {
     let mark = station_choice(s)
@@ -74,7 +96,7 @@ pub fn elsewhere_options(
         let k = pick_model_key(Some(m), acp, None)
         if taken.contains(k) { continue }
         match at.get(k) {
-          Some(i) => if (k != asked || (here == 2 && on_asked(out[i]))) && cj_none(cj_at(out[i], "spent")) { continue }
+          Some(i) => if (k != asked || (here == 2 && on_asked(out[i]))) && elsewhere_ready(out[i]) { continue }
           None => ()
         }
         fresh.push(m)
@@ -85,11 +107,13 @@ pub fn elsewhere_options(
       let up : Array[String] = []
       for r in rts { if runs(s.station, r) { up.push(r) } }
       if up.length() == 0 { continue }
-      for o in lent(s.station, if up.length() == rts.length() { p } else { cj_with(p, "runtimes", ch_str_arr(up)) }, fresh) {
+      let away = cj_true(p, "away")
+      for made_of in lent(s.station, if up.length() == rts.length() { p } else { cj_with(p, "runtimes", ch_str_arr(up)) }, fresh) {
+        let o = if away { cj_with(made_of, "away", base_codec::json_bool(true)) } else { made_of }
         let k = elsewhere_key(o)
         let held = at.get(k)
         if taken.contains(k) { continue }
-        let used_up = !cj_none(cj_at(o, "spent"))
+        let used_up = !elsewhere_ready(o)
         if k == asked { here = if used_up { if here == 0 { 1 } else { here } } else { 2 } }
         let keeps = match held {
           None => false

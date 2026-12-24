@@ -8,13 +8,17 @@
 # there atomically and a later invocation matching that SHA-256 skips unpacking and re-verifying.
 # Where every program is signed so already, not one byte of the tar changes (an app's delta then holds nothing of its
 # station). Else each is signed again under the identifier it has, a bundle after what is in it (it seals that), and the
-# tar is replaced whole once all of them verify: a failure leaves it as it was. What is not macOS's (the Helper's
+# tar is replaced whole once all of them verify: a failure leaves it as it was. A Helper is signed as the station's
+# release signs it (.github/sign-station.sh): fail.still.helper, with its microphone entitlement, read back; one that
+# does not say so is signed again too, though the notary would take it. What is not macOS's (the Helper's
 # stillfail-duo-hid, for the iOS simulator) and the symlinks stay as they are.
 # (macOS's bash 3.2: no heredoc inside $( ), no bash 4 syntax)
 set -euo pipefail
 export LC_ALL=C
 # (no ._* files beside what has extended attributes: bsdtar)
 export COPYFILE_DISABLE=1
+D=$(cd "$(dirname "$0")" && pwd)
+. "$D/helper-signature.sh"
 check_only=0
 if [ "${1:-}" = --check-only ]; then
   check_only=1
@@ -155,6 +159,8 @@ while IFS= read -r -d '' target && IFS= read -r -d '' fallback; do
 done < "$work/targets"
 [ "${#targets[@]}" -gt 0 ] || { echo "mac-sign-station-tar.sh: no macOS program in $TAR" >&2; exit 1; }
 
+# Whether TARGET, a path and the identifier for one that has none, is a Helper's bundle.
+is_helper() { [ -d "$1" ] && [ "$2" = fail.still.helper ]; }
 # Whether TARGET, of which `codesign -dvvv` said SAID, is signed as the notary asks.
 notarizable() {
   local target=$1 said=$2 flags
@@ -171,6 +177,11 @@ for i in "${!targets[@]}"; do
   # (one not signed at all exits non-zero and says no identifier)
   said=$(codesign -dvvv "${targets[$i]}" 2>&1) || true
   identifier=$(printf '%s\n' "$said" | sed -n 's/^Identifier=//p' | sed -n 1p)
+  if is_helper "${targets[$i]}" "${fallbacks[$i]}"; then
+    identifiers+=(fail.still.helper)
+    notarizable "${targets[$i]}" "$said" && helper_signature "${targets[$i]}" 2> /dev/null || again=$((again + 1))
+    continue
+  fi
   identifiers+=("${identifier:-${fallbacks[$i]}}")
   notarizable "${targets[$i]}" "$said" || again=$((again + 1))
 done
@@ -188,8 +199,14 @@ if [ "$check_only" = 1 ]; then
 fi
 
 for i in "${!targets[@]}"; do
-  codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" --identifier "${identifiers[$i]}" "${targets[$i]}"
+  if is_helper "${targets[$i]}" "${fallbacks[$i]}"; then
+    codesign --force --options runtime --timestamp --entitlements "$D/../../../station/native/helper/entitlements.plist" \
+      --sign "$MAC_SIGN_IDENTITY" --identifier fail.still.helper "${targets[$i]}"
+  else
+    codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" --identifier "${identifiers[$i]}" "${targets[$i]}"
+  fi
   codesign --verify --strict "${targets[$i]}"
+  ! is_helper "${targets[$i]}" "${fallbacks[$i]}" || helper_signature "${targets[$i]}" || exit 1
 done
 next=$(mktemp "$TAR.XXXXXX")
 tar -C "$work/root" -cf "$next" stillfail

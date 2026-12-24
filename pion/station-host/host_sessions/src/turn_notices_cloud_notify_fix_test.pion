@@ -180,7 +180,7 @@ test "F-26: Codex turn/completed frames propagate auth+profile, context, and ove
       Ok(Some(Request::Ended(_, _, why, kind))) => (why, kind)
       _ => panic("expected Request::Ended for " + tid)
     }
-    debug_assert(why_opt == Some("Codex turn failed"), tid + " preserves sanitized Codex message")
+    debug_assert(why_opt == Some(err_msg), tid + " keeps Codex's own words")
     debug_assert(finish_turn_core(engine, db, "s-cx", tid, why_opt, ts + 1L, fail_kind=fk, words=Some(words)).is_ok(), "finish " + tid)
     let row = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='" + tid + "'")
     let j = match base_codec::json_parse(text_column(row, "notice")) { Ok(v) => v; Err(e) => panic(e) }

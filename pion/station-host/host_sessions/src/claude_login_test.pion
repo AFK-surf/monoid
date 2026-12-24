@@ -51,7 +51,8 @@ test "claude login: the machine's is read once on the pool, then given from what
   debug_assert(cl_jobs(pool) == 1, "one read asked")
 }
 
-test "claude login: a token due when the read arrives waits for one renewal" {
+test "claude login: a token due when the read arrives waits for one renewal" (w : World) {
+  station_sys::set_world(w)
   for late in [0L, 1L] {
     let owner = wt_test_owner("/d")
     let pool = WaitPool::new(1, 16)

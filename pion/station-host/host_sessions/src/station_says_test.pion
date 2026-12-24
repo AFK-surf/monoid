@@ -520,6 +520,7 @@ test "record_station_said_ts_status rejects stale out-of-order receipt with Conf
 }
 
 test "PendingStationSaidTs stops on first BusyErr or StorageErr, backs off, preserves order, and enforces drain budget" (w : World) {
+  station_sys::set_world(w)
   let dir = cc_deep_tmp_dir("said-ts-busy")
   let path = dir + "/stillfail.db"
   let db_a = ss_full_schema_db(path, wait_ms=250)
@@ -620,6 +621,7 @@ struct SsTestClock {
 }
 
 test "PendingStationSaidTs re-reads monotonic clock after failure and computes next_delay_ms" (w : World) {
+  station_sys::set_world(w)
   let dir = cc_deep_tmp_dir("said-ts-clock")
   let path = dir + "/stillfail.db"
   let db_a = ss_full_schema_db(path, wait_ms=250)
