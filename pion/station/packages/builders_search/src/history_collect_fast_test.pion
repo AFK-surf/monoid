@@ -55,11 +55,28 @@ test "words_allow_collect_raw_prefilter enforces zero-false-negative safety rule
   cf_expect(words_allow_collect_raw_prefilter(["collect_ms", "p3c", "timeout", "error", "station"]), "multi normal words")
   cf_expect(words_allow_collect_raw_prefilter(["_edge", "edge_", "foo-bar", "v2beta"]), "single edge underscore allowed globally")
   cf_expect(words_allow_collect_raw_prefilter(["a,b", "foo:"]), "normal punctuation words stay prefilterable")
+  cf_expect(words_allow_collect_raw_prefilter(["中文", "部署", "性能优化", "SQLite索引", "デプロイ", "배포", "中文！", "_索引", "索引_"]), "safe non-ASCII and mixed words allowed")
 
   let blocked = [
     "",
-    "中文",
     "café",
+    "\u{0130}",
+    "ß",
+    "é",
+    "Ä",
+    "А",
+    "Ａ",
+    "\u{212a}",
+    "i\u{0307}",
+    "\u{0307}",
+    "\u{fffd}",
+    "\u{2026}",
+    "部署\u{2026}",
+    "\u{0085}",
+    "\u{00a0}",
+    "\u{3000}",
+    "\u{2028}",
+    "\u{2029}",
     "a\"b",
     "a\\b",
     "a/b",
@@ -135,6 +152,9 @@ test "contains_ascii_ci_bmh_range respects exact slice bounds and word_prefilter
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_foo")) == 4, "leading _ flag")
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("bar_")) == 4, "trailing _ flag")
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_ki_")) == 7, "all flags")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("部署")) == 8, "non-ascii flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("SQLite索引")) == 10, "i + non-ascii flags")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_k索引")) == 13, "k + edge_ + non-ascii flags")
 }
 
 test "mar can_skip_record_bytes and can_skip_record_str_range match mar_entry_with" {
@@ -240,7 +260,7 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
   cf_check_expect("grok", "{\"type\":\"tool_result\",\"content\":\"" + big_pad + "\"}", [], Some(1), "grok tool_result")
   cf_check_expect("grok", "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"use_tool\"}]}", [], None, "grok tool_calls edge_us")
   let grok_tc = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\"},{\"name\":\"read\"}]}"
-  cf_expect(try_count_line_entries_fast_with("grok", grok_tc, 0, grok_tc.length(), ReadState::new(), [], false, false, false) == Some(3), "grok tool_calls without edge_us")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_tc, 0, grok_tc.length(), ReadState::new(), [], false, false, false, false) == Some(3), "grok tool_calls without edge_us")
 
   // Escapes, special Unicode, malformed JSON, trailing garbage, depth 1024/1025
   cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0066oo\"}}", [], None, "backslash-u")
@@ -272,9 +292,9 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
   let grok_u2 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}"
   let grok_u4 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}]}"
   let grok_plain = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"plain\\\\n\\\"}\"}]}"
-  cf_expect(try_count_line_entries_fast_with("grok", grok_u2, 0, grok_u2.length(), ReadState::new(), [], false, false, false) == None, "grok tool_calls double-encoded \\\\u")
-  cf_expect(try_count_line_entries_fast_with("grok", grok_u4, 0, grok_u4.length(), ReadState::new(), [], false, false, false) == None, "grok tool_calls deeper \\\\\\\\u")
-  cf_expect(try_count_line_entries_fast_with("grok", grok_plain, 0, grok_plain.length(), ReadState::new(), [], false, false, false) == Some(2), "grok tool_calls normal escapes stay fast")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u2, 0, grok_u2.length(), ReadState::new(), [], false, false, false, false) == None, "grok tool_calls double-encoded \\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u4, 0, grok_u4.length(), ReadState::new(), [], false, false, false, false) == None, "grok tool_calls deeper \\\\\\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_plain, 0, grok_plain.length(), ReadState::new(), [], false, false, false, false) == Some(2), "grok tool_calls normal escapes stay fast")
   for rt in ["cursor", "agy"] {
     cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\u006fo\\\"}\"}", [], None, rt + " result double-encoded \\\\u")
     cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\\\\\u006fo\\\"}\"}", [], None, rt + " result deeper \\\\\\\\u")
@@ -295,6 +315,74 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
   cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"f\\\\\\\\u006fo\"}}", [], None, "claude user str \\\\\\\\u")
   cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"ok\\\\n\\\"q\\\"\"}}", [], Some(1), "claude user str normal escapes stay fast")
   cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"a\\\\u0062\",\"input\":\"x\"}}", [], None, "read_plain_str \\\\u")
+
+  // P3f: safe \uXXXX, backslash parity runs, non-ASCII text classification, and claude attachment.
+  let cf_with_flags = fn(
+    runtime : String,
+    line : String,
+    ck : Bool,
+    ci : Bool,
+    ce : Bool,
+    na : Bool,
+    want : Option[Int],
+    label : String,
+  ) -> Unit {
+    let got = try_count_line_entries_fast_with(runtime, line, 0, line.length(), ReadState::new(), [], ck, ci, ce, na)
+    cf_expect(got == want, label + " got=" + cf_opt_int_str(got) + " want=" + cf_opt_int_str(want))
+  }
+  // Safe control/space/DEL escapes (allowed for both ASCII and non-ASCII queries).
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\u001b[32mok\\u001B[0m\"}}", false, false, false, false, Some(1), "ansi u001b ascii")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\u001b[32mok\\u001B[0m\"}}", false, false, false, true, Some(1), "ansi u001b non-ascii")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0000\\u0020\\u007f\"}}", false, false, false, true, Some(1), "u0000 u0020 u007f non-ascii")
+  // \b/\t/\n/\f/\r code points must fall back because quote_units re-encodes them with letters.
+  for ctrl_u in ["\\u0008", "\\u0009", "\\u000a", "\\u000c", "\\u000d"] {
+    cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"x" + ctrl_u + "y\"}}", false, false, false, false, None, "ctrl letter escape " + ctrl_u)
+  }
+  // Non-ASCII \uXXXX: skipped for pure ASCII (unless Kelvin/dotted-I requested), rejected for non-ASCII.
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u4e2d\"}}", false, false, false, false, Some(1), "u4e2d ascii skip")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u4e2d\"}}", false, false, false, true, None, "u4e2d non-ascii fallback")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\ud83d\\ude00\"}}", false, false, false, false, Some(1), "surrogate pair ascii skip")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\ud83d\"}}", false, false, false, false, Some(1), "lone surrogate ascii skip")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\ud83d\\ude00\"}}", false, false, false, true, None, "surrogate pair non-ascii fallback")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u212a\"}}", false, false, false, false, Some(1), "u212a no-k skip")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u212a\"}}", true, false, false, false, None, "u212a with-k fallback")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0130\"}}", false, false, false, false, Some(1), "u0130 no-i skip")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0130\"}}", false, true, false, false, None, "u0130 with-i fallback")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0061\"}}", false, false, false, false, None, "u0061 ascii fallback")
+  // Malformed escapes.
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u12\"}}", false, false, false, false, None, "truncated u12")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u123g\"}}", false, false, false, false, None, "bad hex u123g")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\x\"}}", false, false, false, false, None, "invalid escape \\x")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\\\\\x\"}}", false, false, false, false, None, "invalid escape \\\\\\x")
+  // Backslash parity runs.
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\"b\"}}", false, false, false, true, Some(1), "odd 3 backslashes before quote continues")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\\\"}}", false, false, false, true, Some(1), "even 4 backslashes before quote closes")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\\\"}}", false, false, false, false, Some(1), "even 4 backslashes before quote closes ascii")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\\n\"}}", false, false, false, true, Some(1), "even 4 backslashes before n")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\\/b\"}}", false, false, false, true, Some(1), "even 4 backslashes before slash")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\"b\"}}", false, false, false, false, Some(1), "odd 3 backslashes before quote continues ascii")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\x\"}}", false, false, false, false, Some(1), "even 2 backslashes before x is literal backslash + x")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\"}}", false, false, false, false, None, "unclosed string after 3 backslashes")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\u0061\"}}", false, false, false, false, None, "2 backslashes + u rejected")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\u0061\"}}", false, false, false, false, None, "3 backslashes + u rejected")
+  cf_with_flags("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"a\\\\\\\\u0061\"}}", false, false, false, false, None, "4 backslashes + u rejected")
+  // Chinese user string and pure-Chinese classify_str_trimmed.
+  cf_with_flags("claude", "{\"type\":\"user\",\"message\":{\"content\":\"部署到生产环境\"}}", false, false, false, true, Some(1), "claude chinese user str fast")
+  cf_with_flags("claude", "{\"type\":\"user\",\"message\":{\"content\":\"  \\u001b部署\"}}", false, false, false, true, Some(1), "claude ansi leading chinese user str fast")
+  cf_with_flags("claude", "{\"type\":\"user\",\"message\":{\"content\":\"\u{00a0}部署\"}}", false, false, false, true, Some(1), "claude nbsp leading chinese user str fast")
+  cf_with_flags("claude", "{\"type\":\"user\",\"message\":{\"content\":\"\\u00a0<command-name>/x</command-name>\"}}", false, false, false, false, None, "claude escaped nbsp cmd fallback")
+  cf_with_flags("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"部署成功\"}]}}", false, false, false, true, Some(1), "codex pure chinese classify_str_trimmed")
+  cf_with_flags("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"\\u001b\"}}", false, false, false, true, Some(1), "codex ansi classify_str_trimmed")
+  cf_with_flags("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"\\u0020\"}}", false, false, false, true, Some(0), "codex u0020 empty classify_str_trimmed")
+  cf_with_flags("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"\\u00a0\"}}", false, false, false, false, None, "codex escaped nbsp ambiguous fallback")
+  // Claude attachment non-queued_command fast path + duplicate-key last-wins.
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_response\",\"output\":\"x\"}}", false, false, false, true, Some(0), "claude attachment hook_response")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":null}", false, false, false, true, Some(0), "claude attachment null")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"type\":\"hook_response\"}}", false, false, false, true, Some(0), "claude attachment dup type last wins non-queued")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_response\",\"type\":\"queued_command\"}}", false, false, false, true, None, "claude attachment dup type last wins queued")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\"},\"attachment\":{\"type\":\"other\"}}", false, false, false, true, Some(0), "claude dup attachment last wins non-queued")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"hook_response\\u001b\"}}", false, false, false, true, None, "claude attachment escaped type fallback")
+  cf_with_flags("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"other\"},\"type\":\"user\",\"message\":{\"content\":\"hi\"}}", false, false, false, true, Some(1), "claude attachment overwritten by user")
 }
 
 test "zero-copy collect loop preserves CRLF/LF splitting and respects standard_parse_line=false" {

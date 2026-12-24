@@ -280,6 +280,9 @@ test "HistStats tracks 6 mutually exclusive stages and exact work counts across 
   hs_expect(st.files == 3, "files=3 (attempted opens including missing)")
   let expected_bytes = (miss_text.length() + hit_text.length()).to_int64()
   hs_expect(st.bytes == expected_bytes, "bytes=" + st.bytes.to_string() + " expected=" + expected_bytes.to_string())
+  hs_expect(st.collect_bytes == hit_text.length().to_int64(), "collect_bytes=" + st.collect_bytes.to_string() + " expected=" + hit_text.length().to_string())
+  hs_expect(st.collect_fast_lines == 0, "collect_fast_lines=0 on mock driver")
+  hs_expect(st.collect_fallback_lines == 1, "collect_fallback_lines=1 on single hit line, got " + st.collect_fallback_lines.to_string())
 }
 
 test "HistStats deterministically attributes match_us without overlapping driver stages" {
@@ -641,6 +644,7 @@ test "HistStats does not count session when deadline expires immediately after P
   hs_expect(stepper.expired, "expected stepper.expired")
   hs_expect(hs.sessions == 0 && hs.total_sessions == 2, "expected sessions=0 total=2, got " + hs.sessions.to_string() + "/" + hs.total_sessions.to_string())
   hs_expect(hs.files == 0 && hs.bytes == 0L, "expected files=0 bytes=0")
+  hs_expect(hs.collect_bytes == 0L && hs.collect_fast_lines == 0 && hs.collect_fallback_lines == 0, "expected zero collect counts")
   let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
   hs_expect(sum_us == clock_us[0], "sum_us=" + sum_us.to_string() + " clock_us=" + clock_us[0].to_string())
 }

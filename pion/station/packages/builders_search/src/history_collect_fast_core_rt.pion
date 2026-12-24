@@ -13,6 +13,8 @@ fn fast_count_claude(fj : FastJson, stack : Array[Int]) -> Option[Int] {
   let mut msg_is_str = false
   let mut msg_str_may_cmd = false
   let mut msg_unknown = false
+  let mut attach_is_queued = false
+  let mut attach_unknown = false
   let mut first = true
   while true {
     fj.skip_ws()
@@ -27,7 +29,7 @@ fn fast_count_claude(fj : FastJson, stack : Array[Int]) -> Option[Int] {
         return None
       }
       if type_kind == 3 {
-        return None
+        return if !attach_unknown && !attach_is_queued { Some(0) } else { None }
       }
       if type_kind == 0 || is_meta {
         return Some(0)
@@ -81,6 +83,62 @@ fn fast_count_claude(fj : FastJson, stack : Array[Int]) -> Option[Int] {
         return None
       }
       is_meta = fj.range_eq_ascii(v_start, fj.pos, "true")
+    } else if fj.range_eq_ascii(ks, ke, "attachment") {
+      attach_is_queued = false
+      attach_unknown = false
+      if !fj.is_obj_start() {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+      } else {
+        fj.pos = fj.pos + 1
+        let mut afirst = true
+        while true {
+          fj.skip_ws()
+          if fj.pos >= fj.end {
+            return None
+          }
+          let ach = fj.s.code_unit_at(fj.pos)
+          if ach == 0x7D {
+            fj.pos = fj.pos + 1
+            break
+          }
+          if !afirst {
+            if ach != 0x2C {
+              return None
+            }
+            fj.pos = fj.pos + 1
+          }
+          afirst = false
+          let (aks, ake) = fj.expect_key_colon()
+          if aks < 0 {
+            return None
+          }
+          if fj.range_eq_ascii(aks, ake, "type") {
+            attach_is_queued = false
+            attach_unknown = false
+            if fj.is_str_start() {
+              let (avs, ave) = fj.read_plain_str()
+              if avs == -1 {
+                return None
+              }
+              if avs < 0 {
+                attach_unknown = true
+              } else {
+                attach_is_queued = fj.range_eq_ascii(avs, ave, "queued_command")
+              }
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
+            }
+          } else {
+            if !fj.skip_value(stack, 2) {
+              return None
+            }
+          }
+        }
+      }
     } else if fj.range_eq_ascii(ks, ke, "message") {
       msg_has = false
       msg_cnt = 0
