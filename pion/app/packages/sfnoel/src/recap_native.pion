@@ -116,6 +116,9 @@ struct RecapNative {
   ///| `None` before, so a recap opened and closed unseen leaves nothing behind).
   mut handle : Int
   mut target : Option[ui::ShaderTarget]
+  ///| `recap_3d_via` of the scene, and when it was made (ms).
+  mut via : String
+  mut made_at : Double
   ///| card / opening / playing / paused / finished / year
   mode : signals::Signal[String]
   ///| What the frame shows: film time (or the cover's idle clock), and whether it is the cover.
@@ -381,7 +384,7 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   }
 }
 
-///| Non-blocking frame step for an async native player: uploads pixels on `Ready`, returns `Pending`
+///| Non-blocking frame step for an async native player: puts the frame on the target as one is ready, returns `Pending`
 ///| without touching `fails` while the background worker compiles or renders, and `Failed` on error.
 fn RecapNative::draw_step(
   self : RecapNative,
@@ -408,19 +411,38 @@ fn RecapNative::draw_step(
     entry_idle: if has_entry { self.entry_idle } else { 0.0 },
     entry_start: if has_entry { self.entry_start } else { 0.0 },
   }
-  match step_fn(self.handle, w.to_int().max(1), h.to_int().max(1), dpr, t, frame) {
-    .Ready(pw, ph, px) => {
-      if !target.upload_rgba(px, pw, ph) {
-        return .Failed
-      }
+  let step = recap_put(target, step_fn(self.handle, w.to_int().max(1), h.to_int().max(1), dpr, t, frame))
+  match step {
+    .Ready(_, _, _) | .Paint(_, _, _) => {
       self.shown_t.set(t)
       self.shown_cover.set(cover)
       self.year_shown.set(self.oi)
-      .Ready(pw, ph, px)
     }
-    .Pending => .Pending
-    .Unavailable => .Unavailable
-    .Failed => .Failed
+    _ => ()
+  }
+  step
+}
+
+///| Puts a player's frame on the target it is shown from. Answers `got` where it is there now, `Pending` where the UI's
+///| device takes it a frame later (the target keeps the picture it has), `Failed` where it could not be put there; a step
+///| that brings no frame as it is.
+fn recap_put(target : ui::ShaderTarget, got : Recap3dStep) -> Recap3dStep {
+  match got {
+    .Ready(w, h, px) => if target.upload_rgba(px, w, h) { got } else { .Failed }
+    .Paint(w, h, draw) => {
+      let (w0, h0) = (target.width(), target.height())
+      target.resize(w, h)
+      let put = draw(target)
+      if !(put is Drawn) {
+        target.resize(w0, h0)
+      }
+      match put {
+        Drawn => got
+        Later => .Pending
+        Failed => .Failed
+      }
+    }
+    _ => got
   }
 }
 
@@ -466,6 +488,8 @@ fn RecapNative::start(self : RecapNative, p : Recap3dPlayer) -> Bool {
       return false
     }
     self.handle = h
+    self.via = recap_3d_via(h)
+    self.made_at = ui::clock_now()
   }
   true
 }
@@ -489,6 +513,41 @@ fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
   }
 }
 
+///| The first picture is there: the recap shows.
+fn RecapNative::begin(self : RecapNative, src : sfbase::Source, sess : RecapSession) -> Unit {
+  self.ready.set(true)
+  sess.ready.set(true)
+  self.tell_way(src, false)
+}
+
+///| Leaves the scene for the summary card, for `reason`.
+fn RecapNative::leave(self : RecapNative, p : Recap3dPlayer, src : sfbase::Source, sess : RecapSession, reason : String) -> Unit {
+  self.dispose(p)
+  self.tell_way(src, true)
+  sess.fallback_reason.set(reason)
+}
+
+///| Tells the core which way the scene's frames reach the screen (`recap_3d_via`): once a playback, at its first picture
+///| (how long that took), and once more as `failed` where the scene is left for the summary card.
+fn RecapNative::tell_way(self : RecapNative, src : sfbase::Source, left : Bool) -> Unit {
+  if self.via == "" {
+    return
+  }
+  let attrs : Array[(String, codec::Json)] = [("via", codec::Json::String(self.via))]
+  if left {
+    attrs.push(("failed", codec::Json::True))
+  }
+  (src.call)(
+    "client.metric",
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String("recap")),
+      ("duration_ms", codec::Json::Number(sf::dmax(0.0, ui::clock_now() - self.made_at), Option::None)),
+      ("attrs", codec::Json::Object(collections::ordered_map_from_array(attrs))),
+    ])),
+    sfbase::answer_unread,
+  )
+}
+
 ///| The native playback for a session, or `None` where no player is registered. Its scene is made as it is mounted
 ///| (`RecapNative::start`), never before: a recap opened in a window with no room yet and closed holds nothing.
 fn recap_native_new(dark : Bool) -> Option[RecapNative] {
@@ -499,6 +558,8 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     dark,
     handle: 0,
     target: None,
+    via: "",
+    made_at: 0.0,
     mode: signals::signal("card", same=fn(a, b) { a == b }),
     shown_t: signals::signal(0.0, same=fn(a, b) { a == b }),
     shown_cover: signals::signal(true, same=fn(a, b) { a == b }),
@@ -708,8 +769,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     }
     if !nat.start(p) {
       // (a player that cannot start leaves the recap its summary card, as with none registered)
-      nat.dispose(p)
-      sess.fallback_reason.set("native")
+      nat.leave(p, src, sess, "native")
       return
     }
     match p.step {
@@ -720,29 +780,16 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           nat.pump_audio()
           match hooks_opt {
             Some((poll_fn, in_flight_fn)) =>
-            match poll_fn(nat.handle) {
-              .Ready(pw, ph, px) => {
-                let uploaded = match nat.target {
-                  Some(tg) => tg.upload_rgba(px, pw, ph)
-                  None => false
-                }
+            match recap_put(target, poll_fn(nat.handle)) {
+              .Ready(_, _, _) | .Paint(_, _, _) => {
                 nat.async_in_flight = in_flight_fn(nat.handle)
-                if !uploaded {
-                  nat.fails = nat.fails + 1
-                  if !is_ready || nat.fails >= nr_fails_max {
-                    nat.dispose(p)
-                    sess.fallback_reason.set("webgl")
-                  }
-                  return
-                }
                 nat.fails = 0
                 nat.shown_t.set(nat.dispatched_t)
                 nat.shown_cover.set(nat.dispatched_cover)
                 nat.year_shown.set(nat.dispatched_year)
                 if !is_ready {
                   nat.last_ms = at
-                  nat.ready.set(true)
-                  sess.ready.set(true)
+                  nat.begin(src, sess)
                 }
                 if !nat.leaving_year &&
                 !nat.async_in_flight &&
@@ -774,16 +821,14 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
               .Unavailable => {
                 nat.async_in_flight = false
-                nat.dispose(p)
-                sess.fallback_reason.set("native")
+                nat.leave(p, src, sess, "native")
                 return
               }
               .Failed => {
                 nat.async_in_flight = in_flight_fn(nat.handle)
                 nat.fails = nat.fails + 1
                 if !is_ready || nat.fails >= nr_fails_max {
-                  nat.dispose(p)
-                  sess.fallback_reason.set("webgl")
+                  nat.leave(p, src, sess, "webgl")
                 }
                 return
               }
@@ -822,13 +867,12 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           }
         }
         match step_res {
-          .Ready(_, _, _) => {
+          .Ready(_, _, _) | .Paint(_, _, _) => {
             nat.fails = 0
             nat.async_in_flight = now_in_flight
             if !now_ready {
               nat.last_ms = at
-              nat.ready.set(true)
-              sess.ready.set(true)
+              nat.begin(src, sess)
             }
             if is_paused && !nat.leaving_year && nat.ready.untracked() {
               if now_in_flight {
@@ -875,8 +919,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           .Unavailable => {
             // (no 3D backend on this host: the summary card, as a sync `create() <= 0` leaves it)
             nat.async_in_flight = false
-            nat.dispose(p)
-            sess.fallback_reason.set("native")
+            nat.leave(p, src, sess, "native")
           }
           .Failed => {
             nat.async_in_flight = now_in_flight
@@ -885,8 +928,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             }
             nat.fails = nat.fails + 1
             if !now_ready || nat.fails >= nr_fails_max {
-              nat.dispose(p)
-              sess.fallback_reason.set("webgl")
+              nat.leave(p, src, sess, "webgl")
             }
           }
         }
@@ -901,8 +943,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         if nat.draw(p, w, h, dpr, f) {
           nat.fails = 0
           if !nat.ready.untracked() {
-            nat.ready.set(true)
-            sess.ready.set(true)
+            nat.begin(src, sess)
           }
           if is_paused && nat.ready.untracked() {
             if !was_leaving && !nat.leaving_year && !f.1 && f.0 == nat.film && nat.oi == 0.0 {
@@ -923,8 +964,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           // while its sound plays on)
           nat.fails = nat.fails + 1
           if !nat.ready.untracked() || nat.fails >= nr_fails_max {
-            nat.dispose(p)
-            sess.fallback_reason.set("webgl")
+            nat.leave(p, src, sess, "webgl")
           }
         }
       }

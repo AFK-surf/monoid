@@ -129,9 +129,14 @@ pub fn RecapDrawOptions::at(t : Double) -> RecapDrawOptions {
 ///| `xs`: the last caption's start.
 let caption_last : Double = oe_ + 8.52
 
+///| When in the film geometry not seen before comes up: the string's sparks, the fireworks, the sleigh.
+let warm_times : Array[Double] = [1.07, 23.87, 37.5]
+
 ///| The 2026 Christmas recap scene (`Ju`'s closure): build once, then `draw` frames.
 pub struct RecapScene {
   renderer : threep::WebGLRenderer
+  ///| Where the scene is recorded, its frames drawn elsewhere (`record`); `None` for one with a device of its own.
+  recorder : Option[RecapRecorder]
   scene : threep::Object3D
   camera : threep::Object3D
   u : Map[String, threep::Uniform]
@@ -150,6 +155,8 @@ pub struct RecapScene {
   mut ratio : Double
   ///| The samples of the post's `r` the pipelines were made for (`compile`), -1 before the first frame.
   mut compiled_for : Int
+  ///| What the film uploads only as it comes to it was uploaded ahead (`warm_up`).
+  mut warmed : Bool
 }
 
 ///| `tu()`: the shared uniforms and the 512 x 512 noise texture.
@@ -224,7 +231,7 @@ fn b64_decode(s : String) -> Bytes {
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
   let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
   // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
-  match recap_scene_build(n, width, height, dpr, dark) {
+  match recap_scene_build(n, None, width, height, dpr, dark) {
     Ok(scene) => Ok(scene)
     Err(e) => {
       n.dispose()
@@ -233,7 +240,22 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
   }
 }
 
-fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
+///| The same scene with no device: each `draw` adds its commands to `recorder`, and the drawing buffer is
+///| `recap_screen_target`, of the size `drawing_buffer_size` says.
+pub fn RecapScene::record(recorder : RecapRecorder, width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
+  // (the screen target has one sample and no depth: both are the post's own targets' alone)
+  let n = threep::WebGLRenderer::new_with_backend(recorder.backend(), width.max(1), height.max(1), antialias=false)
+  recap_scene_build(n, Some(recorder), width, height, dpr, dark)
+}
+
+fn recap_scene_build(
+  n : threep::WebGLRenderer,
+  recorder : Option[RecapRecorder],
+  width : Int,
+  height : Int,
+  dpr : Double,
+  dark : Bool,
+) -> Result[RecapScene, String] {
   n.set_clear_color(threep::Color::black(), alpha=0.5)
   let s = threep::Scene::new()
   let r = threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0)
@@ -287,6 +309,7 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
   let ll = snow(pp, a, ss.r.texture)
   let scene = RecapScene::{
     renderer: n,
+    recorder,
     scene: s,
     camera: r,
     u: a,
@@ -304,6 +327,7 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
     height,
     ratio: 1.0,
     compiled_for: -1,
+    warmed: false,
   }
   scene.resize(width, height, dpr~)?
   Ok(scene)
@@ -355,6 +379,53 @@ fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
   }
 }
 
+///| What of the film's scene has no bounding sphere yet: the renderer makes it as it first shows an object.
+fn RecapScene::unmeasured(self : RecapScene) -> (Array[threep::BufferGeometry], Array[threep::Instances]) {
+  let geometries : Array[threep::BufferGeometry] = []
+  let instances : Array[threep::Instances] = []
+  self.scene.traverse(fn(o) {
+    match o.kind {
+      .InstancedMesh(_, i) if i.bounding_sphere is None => instances.push(i)
+      _ => ()
+    }
+    match o.drawable() {
+      Some(d) if d.geometry.bounding_sphere is None => geometries.push(d.geometry)
+      _ => ()
+    }
+  })
+  (geometries, instances)
+}
+
+///| Before a recorded scene's first frame, the one at `t`: has the renderer upload what the film shows only later
+///| (`warm_times`), so it all comes with the first frame, while the picture is waited for, and none of it in the middle
+///| of the film. The scene is a function of the time but for the sphere the renderer sorts and culls an object by, which
+///| it keeps of the first frame that shows the object: the frame at `t` is drawn first, and the spheres kept of the
+///| others are forgotten, so the film's own frames still decide them all.
+fn RecapScene::warm_up(self : RecapScene, t : Double, options : RecapDrawOptions) -> Result[Unit, String] {
+  let r = match self.recorder {
+    Some(r) if !self.warmed => r
+    _ => return Ok(())
+  }
+  let quiet = fn(t : Double, options : RecapDrawOptions) {
+    let drawn = self.draw(t, options)
+    r.drop_drawing()
+    drawn
+  }
+  quiet(t, options)?
+  let (geometries, instances) = self.unmeasured()
+  for later in warm_times {
+    quiet(later, RecapDrawOptions::{ ..options, cover: false, entry: None, year_view: 0.0 })?
+  }
+  for g in geometries {
+    g.bounding_sphere = None
+  }
+  for i in instances {
+    i.bounding_sphere = None
+  }
+  self.warmed = true
+  Ok(())
+}
+
 ///| `D(w, h, maxRatio)`.
 pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1.0, max_ratio~ : Double = 2.0) -> Result[Unit, String] {
   let w = e.max(1)
@@ -363,6 +434,12 @@ pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1
   // (the size is the scene's only once the renderer took it: a refused one is asked again)
   self.renderer.set_pixel_ratio(ratio)?
   self.renderer.set_size(w, h)?
+  if self.recorder is Some(_) {
+    // (let go of for a moment, so the renderer says the size its own drawing buffer would have)
+    self.renderer.set_external_target(None)
+    let (sw, sh) = self.renderer.drawing_buffer_size()
+    self.renderer.set_external_target(Some((threep::RenderTargetId::{ id: recap_screen_target }, sw, sh)), has_depth=false)
+  }
   self.width = w
   self.height = h
   self.ratio = ratio

@@ -460,6 +460,17 @@ test "client.metric: a chat opened and a first page shown whole after it was let
   ch_must(spans.contains("\"name\":\"app.first_page_ready\"") && spans.contains("\"stillfail.duration_ms\":2311") && spans.contains("\"stillfail.in_view_ms\":2040") && spans.contains("\"stillfail.core_kind\":\"pion\""), "first_page_ready: " + spans)
 }
 
+test "client.metric: each 3D recap says the way its frames reach the screen" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"recap\",\"duration_ms\":903.4,\"attrs\":{\"via\":\"direct:metal\",\"title\":\"secret\"}}")
+  let _ = ch_call(core, 2, "client.metric", "{\"kind\":\"recap\",\"duration_ms\":12,\"attrs\":{\"via\":\"readback:webgpu\",\"failed\":true}}")
+  let spans = bc_s(base_codec::json_arr(core.take_client_spans()))
+  ch_must(spans.contains("\"name\":\"ui.recap\"") && spans.contains("\"stillfail.duration_ms\":903") && spans.contains("\"stillfail.via\":\"direct:metal\"") && !spans.contains("secret"), "the first: " + spans)
+  ch_must(spans.contains("\"stillfail.via\":\"readback:webgpu\"") && spans.contains("\"stillfail.failed\":true"), "the second: " + spans)
+}
+
 test "driveBrowse uses the host's name ranks and falls back when the host has none" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

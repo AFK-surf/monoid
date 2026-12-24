@@ -3,6 +3,7 @@
 
 import "film"
 import "host"
+import "host_gpu3d"
 import "hostapi"
 import "settings"
 import "sf"
@@ -111,9 +112,10 @@ fn parse_pos_int_strict(s : String) -> Option[Int] {
 
 fn main() -> Unit {
   host::install()
+  host_gpu3d::install() |> ignore
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
-  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_player())
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_inline_player(whole_frames=true))
   view::faults_stop.v = false
   view::fault_told.v = Some(fn(msg : String) -> Unit { film::say("fault: " + msg) })
 

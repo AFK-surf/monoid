@@ -1,0 +1,779 @@
+// Runs recorded frames (`RecapGpuCmd`) on the UI's own device, on the render thread: the recorder's ids name
+// `ui::Gpu3d*` handles here, its targets are `ui::ShaderTarget`s, and the screen target is the one the UI shows.
+//
+// A frame is run in three parts. What it makes comes first (`is_setup`), a bounded part of it a turn (`prepare`): each
+// command once, and let go of only as the device took it. Then its updates and passes, all in one turn (`draw`): where
+// the device takes no more in the middle (`QueueFull`), the next turn runs them again from the first. What it lets go of
+// comes last, so nothing a second run needs is gone. A frame is never left out: where a newer one comes before it was
+// drawn, only its passes are (`begin`).
+
+import "gpu"
+import "sfnoel"
+import "ui"
+
+///| The bytes a turn uploads at most. A buffer or texture above it takes a turn alone: neither is made in parts.
+let recap_turn_bytes : Int = 2 * 1024 * 1024
+
+///| How long a turn goes on making things (ms), looked at after each: under half a frame at 120 Hz. The bytes above are
+///| for a machine whose clock says nothing of what an upload costs it later.
+let recap_turn_ms : Double = 3.0
+
+///| A texture id of the recorder's: a texture, or a name for a target's color or depth.
+enum RecapReplayTexture {
+  Own(ui::Gpu3dTexture)
+  Attachment(Int64, Bool)
+}
+
+struct RecapReplayTarget {
+  target : ui::ShaderTarget
+  has_depth : Bool
+  sample_count : Int
+}
+
+///| Why the UI's device refused a call.
+enum RecapGpuError {
+  ///| It takes no more calls this frame. Nothing is wrong with this one: it is made again in a later frame.
+  QueueFull
+  ///| The device is lost, and all made on it: `ui::gpu_surface_epoch` moves as there is another.
+  ContextLost
+  Invalid
+}
+
+///| Asked right after a refused call. Until invar says why it refused one, none of its hosts refuses for a reason that
+///| passes.
+fn recap_gpu_error() -> RecapGpuError {
+  .Invalid
+}
+
+///| How far the UI's device is with a pipeline it was given.
+enum RecapPipelineState {
+  ///| Still compiled: nothing is drawn with it yet.
+  Pending
+  Ready
+  Failed
+}
+
+///| `new_batch` compiles as it is called today, so one alive is one ready.
+fn recap_pipeline_state(p : ui::Gpu3dPipeline) -> RecapPipelineState {
+  if p.is_alive() { .Ready } else { .Failed }
+}
+
+///| What is not done yet of the frames handed over.
+struct RecapReplayFrame {
+  mut width : Int
+  mut height : Int
+  mut pipelines : Array[(Int64, RecapPipeline)]
+  ///| Made up to `made`.
+  mut setup : Array[RecapGpuCmd]
+  mut made : Int
+  ///| Updates and passes.
+  mut drawing : Array[RecapGpuCmd]
+  mut gone : Array[RecapGpuCmd]
+}
+
+///| How far the frame handed over is.
+enum RecapReplayStep {
+  ///| There is none.
+  Idle
+  ///| More turns are needed before it can be drawn.
+  Waiting
+  ///| `draw` puts it on a target of this size.
+  Ready(Int, Int)
+  Failed
+}
+
+///| What one generation has on the UI's device.
+struct RecapReplay {
+  buffers : Map[Int64, ui::Gpu3dBuffer]
+  textures : Map[Int64, RecapReplayTexture]
+  samplers : Map[Int64, ui::Gpu3dSampler]
+  targets : Map[Int64, RecapReplayTarget]
+  pipelines : Map[Int64, ui::Gpu3dPipeline]
+  mut frame : Option[RecapReplayFrame]
+  ///| The device is lost: nothing more is asked of it.
+  mut lost : Bool
+  last_error : () -> RecapGpuError
+  pipeline_state : (ui::Gpu3dPipeline) -> RecapPipelineState
+  ///| What a turn is timed by (ms).
+  clock : () -> Double
+  turn_ms : Double
+}
+
+fn RecapReplay::new(
+  last_error~ : () -> RecapGpuError = recap_gpu_error,
+  pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
+  clock~ : () -> Double = ui::work_clock_now,
+  turn_ms~ : Double = recap_turn_ms,
+) -> RecapReplay {
+  RecapReplay::{
+    buffers: Map::new(),
+    textures: Map::new(),
+    samplers: Map::new(),
+    targets: Map::new(),
+    pipelines: Map::new(),
+    frame: None,
+    lost: false,
+    last_error,
+    pipeline_state,
+    clock,
+    turn_ms,
+  }
+}
+
+///| A frame is here that is not drawn yet, or one cannot be until the device is back.
+fn RecapReplay::busy(self : RecapReplay) -> Bool {
+  self.lost || self.frame is Some(_)
+}
+
+///| Takes the next frame. Over one not drawn yet it is the one drawn: of the last, the passes are dropped, and what it
+///| makes, writes and lets go of is still done first, being asked for once.
+fn RecapReplay::begin(self : RecapReplay, width : Int, height : Int, cmds : ImmArray[RecapGpuCmd]) -> Unit {
+  let f = match self.frame {
+    Some(f) => {
+      f.left_over()
+      f
+    }
+    None => RecapReplayFrame::{ width, height, pipelines: [], setup: [], made: 0, drawing: [], gone: [] }
+  }
+  f.width = width
+  f.height = height
+  for c in cmds {
+    match c {
+      .CreatePipeline(id, p) => f.pipelines.push((id, p))
+      .UpdateBuffer(_, _, _) | .GenerateMipmaps(_) => f.drawing.push(c)
+      .Pass(id, pass, draws) =>
+      if id == recap_screen_target {
+        f.push_screen_pass(pass, draws)
+      } else {
+        f.drawing.push(c)
+      }
+      _ => if c.is_setup() { f.setup.push(c) } else { f.gone.push(c) }
+    }
+  }
+  self.frame = Some(f)
+}
+
+///| Drops the frame's passes, and with them what was only theirs: buffers it both asks for and lets go of, not made yet,
+///| and writes to buffers it lets go of.
+fn RecapReplayFrame::left_over(self : RecapReplayFrame) -> Unit {
+  let gone : Map[Int64, Bool] = Map::new()
+  for c in self.gone {
+    match c {
+      .DestroyBuffer(id) => gone.set(id, true)
+      _ => ()
+    }
+  }
+  let never : Map[Int64, Bool] = Map::new()
+  let setup : Array[RecapGpuCmd] = []
+  for i, c in self.setup {
+    if i < self.made {
+      continue
+    }
+    match c {
+      .CreateBuffer(id, _, _) if gone.contains(id) => never.set(id, true)
+      _ => setup.push(c)
+    }
+  }
+  self.setup = setup
+  self.made = 0
+  let drawing : Array[RecapGpuCmd] = []
+  for c in self.drawing {
+    match c {
+      .UpdateBuffer(id, _, _) if !gone.contains(id) => drawing.push(c)
+      _ => ()
+    }
+  }
+  self.drawing = drawing
+  let left : Array[RecapGpuCmd] = []
+  for c in self.gone {
+    match c {
+      .DestroyBuffer(id) if never.contains(id) => ()
+      _ => left.push(c)
+    }
+  }
+  self.gone = left
+}
+
+///| Whether a draw of `draws` reads buffer `id`.
+fn recap_reads(draws : ImmArray[RecapDraw], id : Int64) -> Bool {
+  for d in draws {
+    if d.index_buffer == Some(id) {
+      return true
+    }
+    for b in d.vertex_buffers {
+      if b == id {
+        return true
+      }
+    }
+    for u in d.uniforms {
+      if u.1 == id {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///| Adds a pass on the screen target. The picture is composed there in more than one pass, the later drawing over the
+///| earlier: those become one, the frame's last, so the target holds either the whole picture or the one before it.
+///| Not where a write or a pass came between them that the earlier one must not see: updates and passes take effect in
+///| the order they were asked for.
+fn RecapReplayFrame::push_screen_pass(self : RecapReplayFrame, pass : gpu::RenderPassDesc, draws : ImmArray[RecapDraw]) -> Unit {
+  let mut at = -1
+  for i, c in self.drawing {
+    match c {
+      .Pass(id, _, _) if id == recap_screen_target => at = i
+      _ => ()
+    }
+  }
+  let mut apart = at < 0 || pass.clear_color is Some(_)
+  if !apart {
+    let under = match self.drawing[at] {
+      .Pass(_, _, under) => under
+      _ => return
+    }
+    for i in (at + 1)..<self.drawing.length() {
+      apart = apart || (match self.drawing[i] {
+        .UpdateBuffer(id, _, _) => recap_reads(under, id)
+        _ => true
+      })
+    }
+  }
+  if apart {
+    self.drawing.push(.Pass(recap_screen_target, pass, draws))
+    return
+  }
+  match self.drawing[at] {
+    .Pass(_, first, under) => {
+      let all = under.to_array()
+      for d in draws {
+        all.push(d)
+      }
+      self.drawing.remove(at) |> ignore
+      self.drawing.push(.Pass(recap_screen_target, first, all.to_imm()))
+    }
+    _ => ()
+  }
+}
+
+///| One turn of making what the frame draws with: `budget` bytes of it at most, and nothing after `turn_ms`, but one
+///| thing always. The frame's pipelines go first, in one batch and a turn of their own, so a device that compiles in the background has the uploads' turns for it.
+fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
+  if self.lost {
+    return .Waiting
+  }
+  let f = match self.frame {
+    Some(f) => f
+    None => return .Idle
+  }
+  let start = (self.clock)()
+  let mut used = 0
+  if !f.pipelines.is_empty() {
+    match self.submit_pipelines(f.pipelines) {
+      Drawn => ()
+      Later => return .Waiting
+      Failed => return .Failed
+    }
+    f.pipelines = []
+    used = recap_turn_bytes
+    if (self.clock)() - start >= self.turn_ms {
+      return .Waiting
+    }
+  }
+  while f.made < f.setup.length() {
+    let c = f.setup[f.made]
+    let n = c.upload_bytes()
+    if n > 0 && used > 0 && n > budget - used {
+      return .Waiting
+    }
+    if !self.make(c) {
+      return match self.refused() {
+        Failed => .Failed
+        _ => .Waiting
+      }
+    }
+    used = used + n
+    f.made = f.made + 1
+    // (the last one too: the passes are a frame's work of their own)
+    if (self.clock)() - start >= self.turn_ms {
+      return .Waiting
+    }
+  }
+  match self.pipelines_ready() {
+    Some(true) => .Ready(f.width, f.height)
+    Some(false) => .Waiting
+    None => .Failed
+  }
+}
+
+///| What a call the device just refused comes to.
+fn RecapReplay::refused(self : RecapReplay) -> sfnoel::Recap3dPaint {
+  match (self.last_error)() {
+    QueueFull => .Later
+    ContextLost => {
+      self.lost = true
+      .Later
+    }
+    Invalid => .Failed
+  }
+}
+
+///| Whether every pipeline can be drawn with: `None` where one never will be, though others are still compiled. The one
+///| place that asks, and before every frame: a pass with a pipeline not ready is refused, which would fail the scene.
+fn RecapReplay::pipelines_ready(self : RecapReplay) -> Option[Bool] {
+  let mut ready = true
+  for p in held(self.pipelines) {
+    match (self.pipeline_state)(p) {
+      Ready => ()
+      Pending => ready = false
+      Failed => return None
+    }
+  }
+  Some(ready)
+}
+
+fn RecapReplay::submit_pipelines(self : RecapReplay, asked : Array[(Int64, RecapPipeline)]) -> sfnoel::Recap3dPaint {
+  let descs : Array[ui::Gpu3dPipelineDesc] = []
+  let options : Array[Option[ui::Gpu3dPipelineOptions]] = []
+  for a in asked {
+    let (desc, option) = match recap_ui_pipeline(a.1) {
+      Some(p) => p
+      None => return .Failed
+    }
+    descs.push(desc)
+    options.push(Some(option))
+  }
+  match ui::Gpu3dPipeline::new_batch(descs, options~) {
+    Some(made) => {
+      for i, p in made {
+        self.pipelines.set(asked[i].0, p)
+      }
+      .Drawn
+    }
+    None => self.refused()
+  }
+}
+
+///| Runs one command that makes something.
+fn RecapReplay::make(self : RecapReplay, c : RecapGpuCmd) -> Bool {
+  match c {
+    .CreateBuffer(id, usage, data) =>
+    match ui::Gpu3dBuffer::new(recap_ui_usage(usage), data.to_bytes()) {
+      Some(b) => {
+        self.buffers.set(id, b)
+        true
+      }
+      None => false
+    }
+    .CreateTexture(id, w, h, format, mipmaps, data) =>
+    match recap_ui_texture_format(format) {
+      Some(fmt) =>
+      match ui::Gpu3dTexture::new(w, h, fmt, data.to_bytes(), mipmaps~) {
+        Some(t) => {
+          self.textures.set(id, .Own(t))
+          true
+        }
+        None => false
+      }
+      None => false
+    }
+    .CreateSampler(id, d) =>
+    match ui::Gpu3dSampler::new(recap_ui_sampler(d)) {
+      Some(s) => {
+        self.samplers.set(id, s)
+        true
+      }
+      None => false
+    }
+    .CreateTarget(id, d) => {
+      let target = ui::ShaderTarget::new(d.width, d.height, float16=d.color_format is Some(Rgba16Float), mipmaps=d.mipmaps)
+      if !target.is_alive() {
+        return false
+      }
+      self.targets.set(id, RecapReplayTarget::{ target, has_depth: d.depth_format is Some(_), sample_count: d.sample_count })
+      true
+    }
+    .TargetTexture(id, target, depth) => {
+      self.textures.set(id, .Attachment(target, depth))
+      true
+    }
+    _ => false
+  }
+}
+
+///| Draws the frame `prepare` said is ready into `screen`, already of its size. After `Failed` the generation is of no
+///| more use.
+fn RecapReplay::draw(self : RecapReplay, screen : ui::ShaderTarget) -> sfnoel::Recap3dPaint {
+  let f = match self.frame {
+    Some(f) if !self.lost && f.pipelines.is_empty() && f.made == f.setup.length() => f
+    _ => return .Later
+  }
+  for c in f.drawing {
+    if !self.run(c, screen) {
+      return self.refused()
+    }
+  }
+  for c in f.gone {
+    self.let_go(c)
+  }
+  self.frame = None
+  .Drawn
+}
+
+fn RecapReplay::run(self : RecapReplay, c : RecapGpuCmd, screen : ui::ShaderTarget) -> Bool {
+  match c {
+    .UpdateBuffer(id, at, data) =>
+    match self.buffers.get(id) {
+      Some(b) => b.update(at, data.to_bytes())
+      None => false
+    }
+    // (invar makes a texture's levels as it is made and a target's after each pass)
+    .GenerateMipmaps(id) => self.textures.contains(id)
+    .Pass(id, pass, draws) => self.pass(id, pass, draws, screen)
+    _ => false
+  }
+}
+
+fn RecapReplay::let_go(self : RecapReplay, c : RecapGpuCmd) -> Unit {
+  match c {
+    .DestroyBuffer(id) => {
+      match self.buffers.get(id) {
+        Some(b) => b.release()
+        None => ()
+      }
+      self.buffers.remove(id)
+    }
+    .DestroyTexture(id) => {
+      match self.textures.get(id) {
+        // (a target's attachment goes with the target: this drops a name of it alone)
+        Some(Own(t)) => t.release()
+        _ => ()
+      }
+      self.textures.remove(id)
+    }
+    .DestroySampler(id) => {
+      match self.samplers.get(id) {
+        Some(s) => s.release()
+        None => ()
+      }
+      self.samplers.remove(id)
+    }
+    .DestroyTarget(id) => {
+      match self.targets.get(id) {
+        Some(t) => t.target.destroy()
+        None => ()
+      }
+      self.targets.remove(id)
+    }
+    .DestroyPipeline(id) => {
+      match self.pipelines.get(id) {
+        Some(p) => p.release()
+        None => ()
+      }
+      self.pipelines.remove(id)
+    }
+    _ => ()
+  }
+}
+
+fn RecapReplay::pass(
+  self : RecapReplay,
+  id : Int64,
+  pass : gpu::RenderPassDesc,
+  draws : ImmArray[RecapDraw],
+  screen : ui::ShaderTarget,
+) -> Bool {
+  let (target, has_depth, sample_count) = if id == recap_screen_target {
+    (screen, false, 1)
+  } else {
+    match self.targets.get(id) {
+      Some(t) => (t.target, t.has_depth, t.sample_count)
+      None => return false
+    }
+  }
+  let out : Array[ui::Gpu3dDrawCall] = []
+  for d in draws {
+    match self.draw_call(d) {
+      Some(call) => out.push(call)
+      None => return false
+    }
+  }
+  target.draw_3d(ui::Gpu3dPassDesc::{
+    has_depth,
+    sample_count,
+    clear_color: pass.clear_color,
+    clear_depth: pass.clear_depth,
+    viewport: Some((pass.viewport_x, pass.viewport_y, pass.viewport_w, pass.viewport_h)),
+    draws: out,
+  })
+}
+
+fn RecapReplay::draw_call(self : RecapReplay, d : RecapDraw) -> Option[ui::Gpu3dDrawCall] {
+  let pipeline = self.pipelines.get(d.pipeline)?
+  let vertex_buffers : Array[ui::Gpu3dBuffer] = []
+  for b in d.vertex_buffers {
+    vertex_buffers.push(self.buffers.get(b)?)
+  }
+  let index_buffer = match d.index_buffer {
+    Some(b) => Some(self.buffers.get(b)?)
+    None => None
+  }
+  let uniforms : Array[(Int, ui::Gpu3dBuffer)] = []
+  for u in d.uniforms {
+    uniforms.push((u.0, self.buffers.get(u.1)?))
+  }
+  let textures : Array[(Int, Int, Int, ui::Gpu3dSampler)] = []
+  for t in d.textures {
+    let tex = match self.textures.get(t.2)? {
+      Own(o) => o.texture_id()
+      Attachment(target, depth) => {
+        let of = self.targets.get(target)?.target
+        if depth { of.depth_texture_id() } else { of.texture_id() }
+      }
+    }
+    textures.push((t.0, t.1, tex, self.samplers.get(t.3)?))
+  }
+  Some(ui::Gpu3dDrawCall::{
+    pipeline,
+    vertex_buffers,
+    index_buffer,
+    count: d.count,
+    first: d.first,
+    instance_count: d.instance_count,
+    uniforms,
+    textures,
+    scissor: d.scissor,
+  })
+}
+
+fn held[T](of : Map[Int64, T]) -> Array[T] {
+  let out : Array[T] = []
+  for id in of.keys() {
+    match of.get(id) {
+      Some(v) => out.push(v)
+      None => ()
+    }
+  }
+  out
+}
+
+///| Lets go of all of it, the frame not drawn too.
+fn RecapReplay::release(self : RecapReplay) -> Unit {
+  self.frame = None
+  self.lost = false
+  for p in held(self.pipelines) {
+    p.release()
+  }
+  for b in held(self.buffers) {
+    b.release()
+  }
+  for t in held(self.textures) {
+    match t {
+      Own(o) => o.release()
+      Attachment(_, _) => ()
+    }
+  }
+  for s in held(self.samplers) {
+    s.release()
+  }
+  for t in held(self.targets) {
+    t.target.destroy()
+  }
+  self.pipelines.clear()
+  self.buffers.clear()
+  self.textures.clear()
+  self.samplers.clear()
+  self.targets.clear()
+}
+
+fn recap_ui_usage(u : gpu::BufferUsage) -> ui::Gpu3dBufferUsage {
+  match u {
+    Vertex => .Vertex
+    Index16 => .Index16
+    Index32 => .Index32
+    Uniform => .Uniform
+  }
+}
+
+fn recap_ui_texture_format(f : gpu::TextureFormat) -> Option[ui::Gpu3dTextureFormat] {
+  match f {
+    Rgba8Unorm => Some(.Rgba8Unorm)
+    Rgba8UnormSrgb => Some(.Rgba8UnormSrgb)
+    Rg16Float => Some(.Rg16Float)
+    Rgba16Float => Some(.Rgba16Float)
+    Rgba32Float => Some(.Rgba32Float)
+    Depth24Stencil8 | Depth32Float => None
+  }
+}
+
+fn recap_ui_address(a : gpu::AddressMode) -> ui::Gpu3dAddressMode {
+  match a {
+    ClampToEdge => .ClampToEdge
+    Repeat => .Repeat
+    MirroredRepeat => .MirroredRepeat
+  }
+}
+
+fn recap_ui_filter(f : gpu::FilterMode) -> ui::Gpu3dFilterMode {
+  match f {
+    Nearest => .Nearest
+    Linear => .Linear
+    LinearMipmapLinear => .LinearMipmapLinear
+    NearestMipmapNearest => .NearestMipmapNearest
+    LinearMipmapNearest => .LinearMipmapNearest
+    NearestMipmapLinear => .NearestMipmapLinear
+  }
+}
+
+fn recap_ui_compare(c : gpu::CompareFunc) -> ui::Gpu3dCompareFunc {
+  match c {
+    None => .None
+    Never => .Never
+    Less => .Less
+    Equal => .Equal
+    LessEqual => .LessEqual
+    Greater => .Greater
+    NotEqual => .NotEqual
+    GreaterEqual => .GreaterEqual
+    Always => .Always
+  }
+}
+
+fn recap_ui_sampler(d : gpu::SamplerDesc) -> ui::Gpu3dSamplerDesc {
+  ui::Gpu3dSamplerDesc::{
+    wrap_s: recap_ui_address(d.wrap_s),
+    wrap_t: recap_ui_address(d.wrap_t),
+    mag_filter: recap_ui_filter(d.mag_filter),
+    min_filter: recap_ui_filter(d.min_filter),
+    compare: recap_ui_compare(d.compare),
+  }
+}
+
+fn recap_ui_blend(f : gpu::BlendFactor) -> ui::Gpu3dBlendFactor {
+  match f {
+    Zero => .Zero
+    One => .One
+    SrcColor => .SrcColor
+    OneMinusSrcColor => .OneMinusSrcColor
+    SrcAlpha => .SrcAlpha
+    OneMinusSrcAlpha => .OneMinusSrcAlpha
+    DstColor => .DstColor
+    OneMinusDstColor => .OneMinusDstColor
+    DstAlpha => .DstAlpha
+    OneMinusDstAlpha => .OneMinusDstAlpha
+  }
+}
+
+fn recap_ui_blend_op(o : gpu::BlendOp) -> ui::Gpu3dBlendOp {
+  match o {
+    Add => .Add
+    Subtract => .Subtract
+    ReverseSubtract => .ReverseSubtract
+    Min => .Min
+    Max => .Max
+  }
+}
+
+fn recap_ui_attrs(attrs : ImmArray[gpu::VertexAttr]) -> Array[ui::Gpu3dVertexAttr] {
+  let out : Array[ui::Gpu3dVertexAttr] = []
+  for a in attrs {
+    let format : ui::Gpu3dVertexFormat = match a.format {
+      Float32 => .Float32
+      Float32x2 => .Float32x2
+      Float32x3 => .Float32x3
+      Float32x4 => .Float32x4
+      Uint32 => .Uint32
+    }
+    out.push(ui::Gpu3dVertexAttr::{ location: a.location, format, offset: a.offset })
+  }
+  out
+}
+
+///| `None` for a color format no pass of the UI's draws into.
+fn recap_ui_pipeline(p : RecapPipeline) -> Option[(ui::Gpu3dPipelineDesc, ui::Gpu3dPipelineOptions)] {
+  let color_format : ui::Gpu3dTargetFormat = match p.color_format {
+    Rgba8Unorm => .Rgba8
+    Rgba16Float => .Rgba16Float
+    _ => return None
+  }
+  let (hlsl, hlsl_vertex_entry, hlsl_fragment_entry) = match p.hlsl {
+    Some(h) => (h.source, h.vertex_entry, h.fragment_entry)
+    None => ("", "", "")
+  }
+  let (wgsl, wgsl_vertex_entry, wgsl_fragment_entry) = match p.wgsl {
+    Some(w) => (w.source, w.vertex_entry, w.fragment_entry)
+    None => ("", "", "")
+  }
+  let vertex_streams : Array[ui::Gpu3dVertexStream] = []
+  for s in p.vertex_streams {
+    vertex_streams.push(ui::Gpu3dVertexStream::{
+      stride: s.stride,
+      step_mode: match s.step_mode {
+        Vertex => .Vertex
+        Instance => .Instance
+      },
+      attrs: recap_ui_attrs(s.attrs),
+    })
+  }
+  let b = p.blend_state
+  let (factor, units) = p.polygon_offset.unwrap_or((0.0, 0.0))
+  Some(
+    (
+      ui::Gpu3dPipelineDesc::{
+        shader: ui::Gpu3dShaderSource::per_backend(
+          msl=p.msl_source,
+          msl_vertex_entry=p.msl_vertex_entry,
+          msl_fragment_entry=p.msl_fragment_entry,
+          glsl_vertex=p.glsl_vertex,
+          glsl_fragment=p.glsl_fragment,
+          hlsl~,
+          hlsl_vertex_entry~,
+          hlsl_fragment_entry~,
+          wgsl~,
+          wgsl_vertex_entry~,
+          wgsl_fragment_entry~,
+        ),
+        uniform_blocks: p.uniform_blocks.to_array(),
+        texture_bindings: p.texture_bindings.to_array(),
+        vertex_layout: ui::Gpu3dVertexLayout::{ stride: p.vertex_layout.stride, attrs: recap_ui_attrs(p.vertex_layout.attrs) },
+        color_format,
+        has_depth: p.has_depth,
+        sample_count: p.sample_count,
+        topology: match p.topology {
+          TriangleList => .TriangleList
+          LineList => .LineList
+          PointList => .PointList
+        },
+        cull_mode: match p.cull_mode {
+          None => .None
+          Front => .Front
+          Back => .Back
+        },
+        front_face: match p.front_face {
+          Ccw => .Ccw
+          Cw => .Cw
+        },
+        depth_state: ui::Gpu3dDepthState::{
+          test_enabled: p.depth_state.test_enabled,
+          write_enabled: p.depth_state.write_enabled,
+          compare: recap_ui_compare(p.depth_state.compare),
+        },
+        blend_state: ui::Gpu3dBlendState::{
+          enabled: b.enabled,
+          src_rgb: recap_ui_blend(b.src_rgb),
+          dst_rgb: recap_ui_blend(b.dst_rgb),
+          op_rgb: recap_ui_blend_op(b.op_rgb),
+          src_alpha: recap_ui_blend(b.src_alpha),
+          dst_alpha: recap_ui_blend(b.dst_alpha),
+          op_alpha: recap_ui_blend_op(b.op_alpha),
+        },
+      },
+      ui::Gpu3dPipelineOptions::{
+        polygon_offset_enabled: p.polygon_offset is Some(_),
+        polygon_offset_factor: factor,
+        polygon_offset_units: units,
+        vertex_streams,
+      },
+    ),
+  )
+}

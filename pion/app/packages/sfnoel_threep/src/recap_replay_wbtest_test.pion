@@ -1,0 +1,1142 @@
+// Tests of recorded frames run on the UI's device. The device is a made-up one (`FakeGpu`) that draws numbers: a
+// target's picture is a number made of all its passes were given (the bytes of every buffer, texture and shader, never
+// an id), so two runs with the same picture asked a real device for the same pixels.
+
+import "gpu"
+import "hostapi"
+import "sfnoel"
+import "threep"
+import "ui"
+
+let seed : Int64 = 1469598103934665603L
+
+fn mix(h : Int64, v : Int64) -> Int64 {
+  (h ^ v) * 1099511628211L
+}
+
+fn mix_bytes(h : Int64, b : Bytes) -> Int64 {
+  let mut out = mix(h, b.length().to_int64())
+  let whole = b.length() / 4
+  for i in 0..<whole {
+    out = mix(out, b.read_i32_le(i * 4).to_int64())
+  }
+  for i in (whole * 4)..<b.length() {
+    out = mix(out, b[i].to_int().to_int64())
+  }
+  out
+}
+
+///| A buffer of the made-up device, with the number of its bytes once asked for.
+struct FakeBuffer {
+  bytes : Bytes
+  usage : Int
+  mut sum : Option[Int64]
+}
+
+struct FakeGpu {
+  buffers : Map[Int, FakeBuffer]
+  textures : Map[Int, Int64]
+  samplers : Map[Int, Int64]
+  pipelines : Map[Int, Int64]
+  ///| Color and depth by layer.
+  pictures : Map[Int, (Int64, Int64)]
+  ///| Where a test says it, the vertex streams of a pipeline: of one that steps by instance a pass then reads its
+  ///| instances alone, the rest of the buffer being left from other frames.
+  streams : Map[Int, ImmArray[RecapVertexStream]]
+  ///| Calls that make something (a batch of pipelines is one), updates and passes the device took.
+  mut makes : Int
+  ///| Writes and passes as they came, one refused left out.
+  said : Array[String]
+  ///| The pipelines as the device was given them.
+  blobs : Array[Bytes]
+  mut batches : Int
+  mut updates : Int
+  mut passes : Int
+  ///| Bytes of the buffers and textures made since the last look (`turn`), and how many had any.
+  mut bytes : Int
+  mut uploads : Int
+  ///| The call that is refused, counted down over what `refuse_what` names, and why.
+  mut refuse_in : Int
+  mut refuse_what : String
+  mut why : RecapGpuError
+  ///| How far it is with the pipelines it holds, as one that compiles in the background says it.
+  mut compiled : RecapPipelineState
+}
+
+fn FakeGpu::new() -> FakeGpu {
+  FakeGpu::{
+    buffers: Map::new(),
+    textures: Map::new(),
+    samplers: Map::new(),
+    pipelines: Map::new(),
+    pictures: Map::new(),
+    streams: Map::new(),
+    makes: 0,
+    said: [],
+    blobs: [],
+    batches: 0,
+    updates: 0,
+    passes: 0,
+    bytes: 0,
+    uploads: 0,
+    refuse_in: 0,
+    refuse_what: "",
+    why: .Invalid,
+    compiled: .Ready,
+  }
+}
+
+fn FakeGpu::state_of(self : FakeGpu, p : ui::Gpu3dPipeline) -> RecapPipelineState {
+  if p.is_alive() { self.compiled } else { .Failed }
+}
+
+///| The `nth` call of this kind from now (`make`, `update`, `pass`) is refused, once.
+fn FakeGpu::refuse(self : FakeGpu, what : String, nth : Int, why : RecapGpuError) -> Unit {
+  self.refuse_what = what
+  self.refuse_in = nth
+  self.why = why
+}
+
+fn FakeGpu::takes(self : FakeGpu, what : String) -> Bool {
+  if self.refuse_in > 0 && self.refuse_what == what {
+    self.refuse_in = self.refuse_in - 1
+    return self.refuse_in > 0
+  }
+  true
+}
+
+fn FakeGpu::made(self : FakeGpu, bytes : Int) -> Bool {
+  if !self.takes("make") {
+    return false
+  }
+  self.makes = self.makes + 1
+  if bytes > 0 {
+    self.bytes = self.bytes + bytes
+    self.uploads = self.uploads + 1
+  }
+  true
+}
+
+fn FakeGpu::held(self : FakeGpu) -> Int {
+  self.buffers.length() + self.textures.length() + self.samplers.length() + self.pipelines.length()
+}
+
+fn FakeGpu::sum_of(self : FakeGpu, id : Int) -> Int64 {
+  match self.buffers.get(id) {
+    Some(b) =>
+    match b.sum {
+      Some(n) => n
+      None => {
+        let n = mix_bytes(mix(seed, b.usage.to_int64()), b.bytes)
+        b.sum = Some(n)
+        n
+      }
+    }
+    None => panic("a pass reads buffer \{id}, which is not there")
+  }
+}
+
+fn FakeGpu::stream_sum(self : FakeGpu, pipeline : Int, stream : Int, id : Int, instances : Int) -> Int64 {
+  match (self.streams.get(pipeline), self.buffers.get(id)) {
+    (Some(of), Some(b)) =>
+    if stream < of.length() && of[stream].step_mode is Instance {
+      return mix_bytes(seed, b.bytes.slice(0, (of[stream].stride * instances).min(b.bytes.length())))
+    }
+    _ => ()
+  }
+  self.sum_of(id)
+}
+
+fn FakeGpu::texture_sum(self : FakeGpu, tid : Int) -> Int64 {
+  if tid >= hostapi::gpu3d_tex_base {
+    return match self.textures.get(tid - hostapi::gpu3d_tex_base) {
+      Some(n) => n
+      None => panic("a pass reads a texture that is not there")
+    }
+  }
+  let depth = tid > hostapi::layer_depth_tex_base
+  let lid = tid - (if depth { hostapi::layer_depth_tex_base } else { hostapi::layer_tex_base })
+  match self.pictures.get(lid) {
+    Some(p) => if depth { p.1 } else { p.0 }
+    None => panic("a pass reads a target nothing drew on")
+  }
+}
+
+///| Reads a pass as `ui::ShaderTarget::draw_3d` writes it.
+fn FakeGpu::pass(self : FakeGpu, lid : Int, w : Int, h : Int, flags : Int, blob : Bytes) -> Bool {
+  recap_check(self.compiled is Ready, "a pass is asked for before its pipelines are ready")
+  if !self.takes("pass") {
+    return false
+  }
+  self.passes = self.passes + 1
+  self.said.push("pass")
+  let at = [0]
+  let next = fn() {
+    let v = blob.read_i32_le(at[0])
+    at[0] = at[0] + 4
+    v
+  }
+  let clears = blob.read_i32_le(0) == 1
+  let before = if clears {
+    seed
+  } else {
+    match self.pictures.get(lid) {
+      Some(p) => p.0
+      None => panic("a pass keeps a picture nothing drew")
+    }
+  }
+  let mut n = mix(mix(mix(before, w.to_int64()), h.to_int64()), flags.to_int64())
+  for _ in 0..<11 {
+    n = mix(n, next().to_int64())
+  }
+  let draws = next()
+  for _ in 0..<draws {
+    let mut d = seed
+    let pipeline = next()
+    d = mix(d, match self.pipelines.get(pipeline) {
+      Some(p) => p
+      None => panic("a draw with a pipeline that is not there")
+    })
+    let vertex_buffers : Array[Int] = []
+    let streams = next()
+    for _ in 0..<streams {
+      vertex_buffers.push(next())
+    }
+    let index = next()
+    d = mix(d, if index > 0 { self.sum_of(index) } else { 0L })
+    let mut instances = 0
+    for _ in 0..<4 {
+      // (the index's width, the count, the first, the instances)
+      instances = next()
+      d = mix(d, instances.to_int64())
+    }
+    for i, b in vertex_buffers {
+      d = mix(d, self.stream_sum(pipeline, i, b, instances))
+    }
+    let uniforms = next()
+    for _ in 0..<uniforms {
+      d = mix(d, next().to_int64())
+      d = mix(d, self.sum_of(next()))
+    }
+    let textures = next()
+    for _ in 0..<textures {
+      d = mix(d, next().to_int64())
+      d = mix(d, next().to_int64())
+      d = mix(d, self.texture_sum(next()))
+      d = mix(d, match self.samplers.get(next()) {
+        Some(s) => s
+        None => panic("a draw with a sampler that is not there")
+      })
+    }
+    for _ in 0..<5 {
+      d = mix(d, next().to_int64())
+    }
+    n = mix(n, d)
+  }
+  recap_check(at[0] == blob.length(), "the pass is read to its end")
+  self.pictures.set(lid, (n, mix(n, 1L)))
+  true
+}
+
+fn FakeGpu::install(self : FakeGpu) -> Unit {
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets | hostapi::gpu3d_cap_float_msaa | hostapi::gpu3d_cap_depth_sample | hostapi::gpu3d_cap_depth_resolve_4x },
+    fn(id, usage, data) {
+      if !self.made(data.length()) {
+        return false
+      }
+      self.buffers.set(id, FakeBuffer::{ bytes: data.slice(0, data.length()), usage, sum: None })
+      true
+    },
+    fn(id, off, data) {
+      if !self.takes("update") {
+        return false
+      }
+      self.updates = self.updates + 1
+      self.said.push("write \{data[0].to_int()}")
+      match self.buffers.get(id) {
+        Some(b) => {
+          recap_check(off + data.length() <= b.bytes.length(), "an update stays inside its buffer")
+          recap_check(b.usage != 1 && b.usage != 2, "no index buffer is written in part")
+          for i in 0..<data.length() {
+            b.bytes[off + i] = data[i]
+          }
+          b.sum = None
+          true
+        }
+        None => panic("an update of a buffer that is not there")
+      }
+    },
+    fn(id) { self.buffers.remove(id) },
+    fn(id, a, b, c, d, e) {
+      if !self.made(0) {
+        return false
+      }
+      let mut n = seed
+      for v in [a, b, c, d, e] {
+        n = mix(n, v.to_int64())
+      }
+      self.samplers.set(id, n)
+      true
+    },
+    fn(id) { self.samplers.remove(id) },
+    fn(_, _) { panic("a pipeline made by itself") },
+    fn(id) { self.pipelines.remove(id) },
+    fn(lid, w, h, flags, blob) { self.pass(lid, w, h, flags, blob) },
+    fn() {
+      self.buffers.clear()
+      self.textures.clear()
+      self.samplers.clear()
+      self.pipelines.clear()
+      self.pictures.clear()
+    },
+    pipelines_create=Some(fn(ids, blob) {
+      if !self.made(0) {
+        return false
+      }
+      self.batches = self.batches + 1
+      let mut at = 4
+      for id in ids {
+        let n = blob.read_i32_le(at)
+        let one = blob.slice(at + 4, at + 4 + n)
+        self.blobs.push(one)
+        self.pipelines.set(id, mix_bytes(seed, one))
+        at = at + 4 + n
+      }
+      true
+    }),
+    texture_create=Some(fn(id, w, h, format, mipmaps, data) {
+      if !self.made(data.length()) {
+        return false
+      }
+      self.textures.set(id, mix_bytes(mix(mix(mix(mix(seed, w.to_int64()), h.to_int64()), format.to_int64()), if mipmaps { 1L } else { 0L }), data))
+      true
+    }),
+    texture_destroy=Some(fn(id) { self.textures.remove(id) }),
+    backend_name=Some(fn() { "metal" }),
+  )
+}
+
+///| Runs `body` with a made-up device under the UI, and checks that it leaves nothing on it.
+fn with_gpu(body : (FakeGpu) -> Unit) -> Unit {
+  let t = ui::Tester::tree(fn(root) { root.width(10.0).height(10.0) |> ignore })
+  let g = FakeGpu::new()
+  g.install()
+  let targets = ui::shader_target_live_count()
+  body(g)
+  recap_check(ui::gpu3d_live_count() == 0, "\{ui::gpu3d_live_count()} objects left on the UI's device")
+  recap_check(g.held() == 0, "\{g.held()} objects left on the device itself")
+  recap_check(ui::shader_target_live_count() == targets, "a target is left")
+  t.dispose()
+  hostapi::reset_gpu3d_hooks()
+}
+
+///| What the UI's device loses with its surface.
+fn lose_device() -> Unit {
+  ui::view_outside_event(22, 0, 0) |> ignore
+}
+
+fn screen_picture(g : FakeGpu, screen : ui::ShaderTarget) -> Int64 {
+  match g.pictures.get(screen.layer_id()) {
+    Some(p) => p.0
+    None => 0L
+  }
+}
+
+///| One turn: what `prepare` and, where it says so, `draw` come to.
+fn turn(r : RecapReplay, screen : ui::ShaderTarget, budget : Int) -> String {
+  match r.prepare(budget) {
+    Idle => "idle"
+    Waiting => "waiting"
+    Failed => "failed"
+    Ready(w, h) => {
+      screen.resize(w, h)
+      match r.draw(screen) {
+        Drawn => "drawn"
+        Later => "later"
+        Failed => "failed"
+      }
+    }
+  }
+}
+
+///| Turns until the frame is drawn, at most `most`.
+fn until_drawn(r : RecapReplay, screen : ui::ShaderTarget, budget : Int, most~ : Int = 64) -> Int {
+  for k in 1..=most {
+    match turn(r, screen, budget) {
+      "drawn" => return k
+      "waiting" | "later" => ()
+      other => panic("turn \{k}: " + other)
+    }
+  }
+  panic("not drawn after \{most} turns")
+}
+
+///| The first frames of a film, as the worker records them.
+fn film_frames(times : Array[Double], backend~ : String = "metal") -> Array[(Int, Int, ImmArray[RecapGpuCmd])] {
+  let s = recorded_scene(RecapRecorder::new(backend), 64, 40, 1.0)
+  let out : Array[(Int, Int, ImmArray[RecapGpuCmd])] = []
+  for t in times {
+    match recap_draw_frame(s, t, film_at(t)) {
+      Ok(Commands(w, h, cmds)) => out.push((w, h, cmds))
+      _ => panic("a frame at \{t}")
+    }
+  }
+  s.dispose()
+  out
+}
+
+///| The pictures of `frames` on a device that takes every call, and how much it was asked to make.
+fn pictures_of(frames : Array[(Int, Int, ImmArray[RecapGpuCmd])]) -> (Array[Int64], Int) {
+  let out : Array[Int64] = []
+  let makes = [0]
+  with_gpu(fn(g) {
+    let r = RecapReplay::new()
+    let screen = ui::ShaderTarget::new(1, 1)
+    for f in frames {
+      r.begin(f.0, f.1, f.2)
+      until_drawn(r, screen, 2147483647) |> ignore
+      out.push(screen_picture(g, screen))
+    }
+    makes[0] = g.makes
+    r.release()
+    screen.destroy()
+  })
+  (out, makes[0])
+}
+
+test "the first frame is made over turns of bounded bytes, its pipelines in one batch, and drawn in one" {
+  let frames = film_frames([0.0, 0.1])
+  let (want, makes) = pictures_of(frames)
+  with_gpu(fn(g) {
+    let r = RecapReplay::new()
+    let screen = ui::ShaderTarget::new(1, 1)
+    let budget = 256 * 1024
+    r.begin(frames[0].0, frames[0].1, frames[0].2)
+    recap_check(turn(r, screen, budget) == "waiting" && g.batches == 1 && g.bytes == 0, "the first turn is the pipelines'")
+    let mut turns = 1
+    let mut alone = 0
+    while g.passes == 0 {
+      g.bytes = 0
+      g.uploads = 0
+      recap_check(turn(r, screen, budget) != "failed", "no turn fails")
+      turns = turns + 1
+      recap_check(g.bytes <= budget || g.uploads == 1, "\{g.uploads} uploads of \{g.bytes} bytes in one turn")
+      if g.bytes > budget {
+        alone = alone + 1
+      }
+    }
+    recap_check(turns > 8 && alone > 0, "many turns, got \{turns}, \{alone} with one large buffer")
+    recap_check(!r.busy() && screen_picture(g, screen) == want[0], "the same picture as in one turn")
+    r.begin(frames[1].0, frames[1].1, frames[1].2)
+    recap_check(turn(r, screen, budget) == "waiting" || !r.busy(), "the next frame is drawn too")
+    if r.busy() {
+      until_drawn(r, screen, budget) |> ignore
+    }
+    recap_check(g.batches == 1 && g.makes == makes && screen_picture(g, screen) == want[1], "nothing is made twice")
+    r.release()
+    screen.destroy()
+  })
+}
+
+test "a turn stops as its time is up, whatever its bytes, and makes one thing at least" {
+  let frames = film_frames([0.0, 0.1])
+  let (want, makes) = pictures_of(frames)
+  // What the clock says a thing takes to make, and the most a turn then makes.
+  let mut before = 0
+  for slow in [(0.0, 2147483647), (0.5, 6), (1.0, 3), (50.0, 1)] {
+    let turns = [0]
+    with_gpu(fn(g) {
+      let r = RecapReplay::new(clock=fn() { g.makes.to_double() * slow.0 })
+      let screen = ui::ShaderTarget::new(1, 1)
+      for k, f in frames {
+        r.begin(f.0, f.1, f.2)
+        while r.busy() {
+          let (made, done) = (g.makes, match r.frame { Some(fr) => fr.made None => 0 })
+          let got = turn(r, screen, 2147483647)
+          turns[0] = turns[0] + 1
+          recap_check(got != "failed" && g.makes - made <= slow.1, "\{g.makes - made} made in a turn of \{slow.0} ms each")
+          recap_check(got == "drawn" || g.makes > made || done < (match r.frame { Some(fr) => fr.made None => 0 }), "no turn stands still")
+        }
+        recap_check(screen_picture(g, screen) == want[k], "the picture of frames made in one turn")
+      }
+      recap_check(g.makes == makes, "all is made, once")
+      r.release()
+      screen.destroy()
+    })
+    recap_check(turns[0] > before, "the slower the clock, the more turns: \{turns[0]} after \{before}")
+    before = turns[0]
+  }
+}
+
+test "a call refused for this frame alone is made again, and nothing twice" {
+  let frames = film_frames([0.0, 0.1])
+  let (want, makes) = pictures_of(frames)
+  // (the pipelines, the first upload, one in the middle; then the third pass and an update between passes)
+  for at in [("make", 1), ("make", 2), ("make", 60), ("pass", 3), ("update", 1), ("pass", 1)] {
+    with_gpu(fn(g) {
+      let r = RecapReplay::new(last_error=fn() { g.why })
+      let screen = ui::ShaderTarget::new(1, 1)
+      for k, f in frames {
+        r.begin(f.0, f.1, f.2)
+        let before = screen_picture(g, screen)
+        g.refuse(at.0, if k == 0 { at.1 } else { 1 }, .QueueFull)
+        let mut turns = 0
+        while r.busy() {
+          turns = turns + 1
+          let was = turn(r, screen, 2147483647)
+          recap_check(was != "failed" && turns < 8, "\{at.0} \{at.1}: " + was)
+          recap_check(!r.busy() || screen_picture(g, screen) == before, "the last picture stays until the frame is whole")
+        }
+        recap_check(g.refuse_in > 0 || turns >= 2, "\{at.0} \{at.1} was refused and the frame took another turn")
+        g.refuse_in = 0
+        recap_check(screen_picture(g, screen) == want[k], "\{at.0} \{at.1}: the picture of frame \{k}")
+      }
+      recap_check(g.makes == makes, "\{at.0} \{at.1}: \{g.makes} made, not \{makes}")
+      r.release()
+      screen.destroy()
+    })
+  }
+}
+
+test "a newer frame over one put off is drawn alone, with all that one made and wrote" {
+  let frames = film_frames([0.0, 0.1, 0.2, 0.3])
+  let (want, makes) = pictures_of(frames)
+  for at in [("make", 1), ("make", 60), ("pass", 3), ("pass", 1)] {
+    for k in 0..<3 {
+      with_gpu(fn(g) {
+        let r = RecapReplay::new(last_error=fn() { g.why })
+        let screen = ui::ShaderTarget::new(1, 1)
+        for i in 0..<k {
+          r.begin(frames[i].0, frames[i].1, frames[i].2)
+          until_drawn(r, screen, 2147483647) |> ignore
+        }
+        r.begin(frames[k].0, frames[k].1, frames[k].2)
+        g.refuse(at.0, at.1, .QueueFull)
+        // (a call of that kind and number is not in every frame)
+        if turn(r, screen, 2147483647) == "drawn" {
+          g.refuse_in = 0
+        }
+        r.begin(frames[k + 1].0, frames[k + 1].1, frames[k + 1].2)
+        until_drawn(r, screen, 2147483647) |> ignore
+        recap_check(screen_picture(g, screen) == want[k + 1], "\{at.0} \{at.1}: the picture of frame \{k + 1}")
+        for i in (k + 2)..<4 {
+          r.begin(frames[i].0, frames[i].1, frames[i].2)
+          until_drawn(r, screen, 2147483647) |> ignore
+          recap_check(screen_picture(g, screen) == want[i], "\{at.0} \{at.1}: and frame \{i} after it")
+        }
+        recap_check(g.makes <= makes, "\{at.0} \{at.1}: nothing is made twice")
+        r.release()
+        screen.destroy()
+      })
+    }
+  }
+}
+
+test "a frame's updates never follow a pass that read their buffer, so a frame can be run again from its first" {
+  for f in film_frames([0.0, 1.1, 24.0, 37.6]) {
+    let read : Map[Int64, Bool] = Map::new()
+    for c in f.2 {
+      match c {
+        .UpdateBuffer(id, _, _) => recap_check(!read.contains(id), "buffer \{id} is written after it was read")
+        .Pass(_, _, draws) => {
+          for d in draws {
+            for b in d.vertex_buffers {
+              read.set(b, true)
+            }
+            for u in d.uniforms {
+              read.set(u.1, true)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+///| A frame made by hand: a target of its own and the screen are drawn on with one uniform buffer, written before each.
+fn shared_uniform_frame(second_on_screen : Bool) -> ImmArray[RecapGpuCmd] {
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  let vertices = done((back.create_buffer)(.Vertex, Bytes::new(36)), "vertices")
+  let uniform = done((back.create_buffer)(.Uniform, Bytes::new(16)), "uniform")
+  let desc = gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: "vertex void v() {}",
+    msl_vertex_entry: "v",
+    msl_fragment_entry: "f",
+    uniform_blocks: [(0, "U")],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{ stride: 12, attrs: [gpu::VertexAttr::{ location: 0, format: .Float32x3, offset: 0 }] },
+    color_format: .Rgba8Unorm,
+    has_depth: false,
+    sample_count: 1,
+    topology: .TriangleList,
+    cull_mode: .None,
+    front_face: .Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: .Always },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: .One,
+      dst_rgb: .Zero,
+      op_rgb: .Add,
+      src_alpha: .One,
+      dst_alpha: .Zero,
+      op_alpha: .Add,
+    },
+  }
+  let pipeline = done((back.create_pipeline_with)(desc, gpu::PipelineOptions::default()), "pipeline")
+  let rt = done(target_of(rec, Some(.Rgba8Unorm), false, 1), "target")
+  let screen = threep::RenderTargetId::{ id: recap_screen_target }
+  let mut nth = 0
+  for target in [if second_on_screen { screen } else { rt }, screen] {
+    nth = nth + 1
+    let data = Bytes::new(16)
+    data[0] = nth.to_byte()
+    recap_check((back.update_buffer)(uniform, 0, data) is Ok(_), "update")
+    let draw = threep::BackendInstancedDraw::{
+      call: threep::BackendDrawCall::{
+        pipeline,
+        vertex_buffer: vertices,
+        index_buffer: None,
+        index_is_u32: false,
+        count: 3,
+        first: 0,
+        uniforms: [(0, uniform)],
+        textures: [],
+        scissor: None,
+      },
+      extra_vertex_buffers: [],
+      instance_count: 1,
+    }
+    recap_check((back.render_pass_instanced)(target, pass_of(nth == 1 || !second_on_screen, false), [draw]) is Ok(_), "pass")
+  }
+  rec.take()
+}
+
+test "updates and passes run in the order they were asked for, though passes share a uniform buffer" {
+  for second_on_screen in [false, true] {
+    let cmds = shared_uniform_frame(second_on_screen)
+    let want : Array[String] = []
+    for c in cmds {
+      match c {
+        .UpdateBuffer(_, _, data) => want.push("write \{data[0].to_int()}")
+        .Pass(_, _, _) => want.push("pass")
+        _ => ()
+      }
+    }
+    recap_check(want.join(", ") == "write 1, pass, write 2, pass", "recorded in order: " + want.join(", "))
+    with_gpu(fn(g) {
+      let r = RecapReplay::new(last_error=fn() { g.why })
+      let screen = ui::ShaderTarget::new(1, 1)
+      // (put off at the second pass, the frame is run again from its first write)
+      for refused in [false, true] {
+        let f = if refused { shared_uniform_frame(second_on_screen) } else { cmds }
+        let mine = if refused {
+          r.release()
+          r
+        } else {
+          r
+        }
+        mine.begin(8, 8, f)
+        g.said.clear()
+        if refused {
+          g.refuse("pass", 2, .QueueFull)
+        }
+        until_drawn(mine, screen, 2147483647) |> ignore
+        let once = "write 1, pass, write 2, pass"
+        let got = g.said.join(", ")
+        recap_check(got == (if refused { "write 1, pass, write 2, " + once } else { once }), "run as " + got)
+      }
+      r.release()
+      screen.destroy()
+    })
+  }
+}
+
+///| Whether `part`'s bytes are somewhere in `whole`.
+fn holds(whole : Bytes, part : String) -> Bool {
+  let n = part.length()
+  for at in 0..=(whole.length() - n) {
+    let mut k = 0
+    while k < n && whole[at + k].to_int() == part[k].to_int() {
+      k = k + 1
+    }
+    if k == n {
+      return true
+    }
+  }
+  false
+}
+
+test "for WebGPU every pipeline carries WGSL with its entries, handed to the UI's device, and none draws points" {
+  with_gpu(fn(g) {
+    let rec = RecapRecorder::new("webgpu")
+    let s = recorded_scene(rec, 64, 40, 1.0)
+    drawn(s, 30.0)
+    let cmds = rec.take()
+    let r = RecapReplay::new()
+    r.begin(64, 40, cmds)
+    recap_check(r.prepare(2147483647) is Ready(_, _), "the UI's device takes them")
+    let mut seen = 0
+    for c in cmds {
+      match c {
+        .CreatePipeline(_, p) => {
+          recap_check(!(p.topology is PointList), "no point sprites")
+          let w = match p.wgsl {
+            Some(w) => w
+            None => panic("a pipeline without WGSL")
+          }
+          recap_check(w.source.contains("fn " + w.vertex_entry) && w.source.contains("fn " + w.fragment_entry), "its entries are in it")
+          // (its three parts one after another, each after its length)
+          recap_check(holds(g.blobs[seen], w.source) && holds(g.blobs[seen], w.vertex_entry) && holds(g.blobs[seen], w.fragment_entry), "handed over")
+          seen = seen + 1
+        }
+        _ => ()
+      }
+    }
+    recap_check(seen > 0 && seen == g.blobs.length(), "\{seen} pipelines of \{g.blobs.length()}")
+    r.release()
+    s.dispose()
+  })
+}
+
+test "a texture of 32-bit floats is read by its nearest pixel alone, and the depth of a target by no draw" {
+  for backend in ["metal", "webgpu"] {
+    let floats : Map[Int64, Bool] = Map::new()
+    let depths : Map[Int64, Bool] = Map::new()
+    let samplers : Map[Int64, gpu::SamplerDesc] = Map::new()
+    let mut reads = 0
+    for f in film_frames([0.0, 24.0, 38.0], backend~) {
+      for c in f.2 {
+        match c {
+          .CreateTexture(id, _, _, Rgba32Float, _, _) => floats.set(id, true)
+          .TargetTexture(id, _, true) => depths.set(id, true)
+          .CreateSampler(id, d) => samplers.set(id, d)
+          .Pass(_, _, draws) => {
+            for d in draws {
+              for t in d.textures {
+                recap_check(!depths.contains(t.2), "a depth is read")
+                if floats.contains(t.2) {
+                  reads = reads + 1
+                  match samplers.get(t.3) {
+                    Some(s) => recap_check(s.mag_filter is Nearest && s.min_filter is Nearest, "a float texture is filtered")
+                    None => panic("a draw with no sampler")
+                  }
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    recap_check(floats.length() == 2 && depths.length() == 1 && reads > 0, "\{floats.length()} float textures, read \{reads} times")
+  }
+}
+
+///| The numbers of the pictures of a scene that did, or did not, upload ahead, and the most a frame after its first
+///| uploads.
+fn film_pictures(ahead : Bool, from_cover : Bool, step : Double) -> (Array[Int64], Int) {
+  let out : Array[Int64] = []
+  let most = [0]
+  with_gpu(fn(g) {
+    let s = recorded_scene(RecapRecorder::new("metal"), 64, 40, 2.0)
+    s.warmed = !ahead
+    let r = RecapReplay::new()
+    let screen = ui::ShaderTarget::new(1, 1)
+    let cover = recap_cover0()
+    let film = sfnoel::Recap3dFrame::{ ..cover, cover: false }
+    let look = fn(t : Double, f : sfnoel::Recap3dFrame) {
+      match recap_draw_frame(s, t, frame_options(t, f)) {
+        Ok(Commands(w, h, cmds)) => {
+          let first = out.is_empty()
+          g.bytes = 0
+          r.begin(w, h, cmds)
+          recap_check(r.prepare(2147483647) is Ready(_, _), "made in one turn")
+          for c in cmds {
+            match c {
+              .CreatePipeline(id, p) =>
+              match r.pipelines.get(id) {
+                Some(made) => g.streams.set(made.id(), p.vertex_streams)
+                None => panic("a pipeline is missing")
+              }
+              _ => ()
+            }
+          }
+          recap_check(turn(r, screen, 2147483647) == "drawn", "drawn in one turn")
+          out.push(screen_picture(g, screen))
+          if !first {
+            most[0] = most[0].max(g.bytes)
+          }
+        }
+        _ => panic("a frame at \{t}")
+      }
+    }
+    if from_cover {
+      look(0.0, cover)
+      look(1.0, cover)
+      look(1.5, sfnoel::Recap3dFrame::{ ..cover, year_view: 0.5 })
+    }
+    let mut t = 0.0
+    while t < n_end + 1.0 {
+      look(t, sfnoel::Recap3dFrame::{ ..film, has_entry: from_cover && t < 4.55, entry_idle: 3.0, entry_start: 0.0 })
+      t = t + step
+    }
+    look(t, sfnoel::Recap3dFrame::{ ..film, year_view: 1.0 })
+    r.release()
+    s.dispose()
+    screen.destroy()
+  })
+  (out, most[0])
+}
+
+test "uploading ahead changes no picture, and leaves no large upload for the middle of the film" {
+  for from_cover in [true, false] {
+    let (plain, plain_most) = film_pictures(false, from_cover, 0.25)
+    let (ahead, most) = film_pictures(true, from_cover, 0.25)
+    recap_check(plain.length() == ahead.length() && plain.length() > 200, "\{plain.length()} pictures")
+    for i, n in plain {
+      recap_check(ahead[i] == n, "picture \{i} is the same")
+    }
+    recap_check(plain_most > (if from_cover { 400 } else { 2000 }) * 1024, "without it a later frame uploads \{plain_most} bytes")
+    recap_check(most < 360 * 1024, "a later frame uploads \{most} bytes")
+  }
+}
+
+///| The player over a worker of the test's own, its frames drawn on `screen`.
+struct RecapStage {
+  state : AsyncRecapState
+  player : sfnoel::Recap3dPlayer
+  worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv]
+  screen : ui::ShaderTarget
+  mut t : Double
+  ///| What a step adds to `t`.
+  mut dt : Double
+}
+
+fn RecapStage::new(g : FakeGpu, inline~ : Bool = true) -> RecapStage {
+  let worker = recap_inline_worker(direct=true)
+  let state = AsyncRecapState::new(Some(worker), inline~, last_error=fn() { g.why }, pipeline_state=fn(p) { g.state_of(p) })
+  RecapStage::{ state, player: recap_player_of_state(state, fn() { worker }), worker, screen: ui::ShaderTarget::new(1, 1), t: 0.5, dt: 1.0 / 60.0 }
+}
+
+fn RecapStage::shown(self : RecapStage, step : sfnoel::Recap3dStep) -> String {
+  match step {
+    .Paint(w, h, draw) => {
+      self.screen.resize(w, h)
+      match draw(self.screen) {
+        Drawn => "drawn"
+        Later => "later"
+        Failed => "failed"
+      }
+    }
+    .Ready(_, _, _) => "ready"
+    .Pending => "pending"
+    .Unavailable => "unavailable"
+    .Failed => "failed"
+  }
+}
+
+fn RecapStage::step(self : RecapStage, handle : Int) -> String {
+  self.t = self.t + self.dt
+  match self.player.step {
+    Some(f) => self.shown(f(handle, 64, 40, 1.0, self.t, recap_frame0()))
+    None => panic("a player of steps")
+  }
+}
+
+fn RecapStage::until(self : RecapStage, handle : Int, want : String) -> Unit {
+  for _ in 0..<32 {
+    let got = self.step(handle)
+    if got == want {
+      return
+    }
+    recap_check(got == "pending" || got == "later", "waiting for " + want + ", got " + got)
+  }
+  panic("never " + want)
+}
+
+fn RecapStage::end(self : RecapStage) -> Unit {
+  self.screen.destroy()
+}
+
+test "after a lost device the scene starts from nothing, and the handle stays" {
+  with_gpu(fn(g) {
+    for told in [true, false] {
+      let st = RecapStage::new(g)
+      st.dt = 0.0
+      let h = (st.player.create)(true)
+      st.until(h, "drawn")
+      let want = screen_picture(g, st.screen)
+      let gen = st.state.gen
+      if told {
+        // (the device says so in the middle of a frame, before the UI hears of it)
+        g.refuse("pass", 2, .ContextLost)
+        recap_check(st.step(h) == "later", "the frame is put off")
+        let (makes, passes) = (g.makes, g.passes)
+        for _ in 0..<3 {
+          recap_check(st.step(h) == "pending", "nothing until there is a device")
+        }
+        recap_check(g.makes == makes && g.passes == passes && st.state.gen == gen, "a lost device is asked for nothing")
+      }
+      lose_device()
+      let batches = g.batches
+      st.until(h, "drawn")
+      recap_check(st.state.gen > gen && g.batches == batches + 1, "another generation, its pipelines made again")
+      recap_check(screen_picture(g, st.screen) == want, "the picture of a device never lost")
+      (st.player.dispose)(h)
+      st.end()
+    }
+  })
+}
+
+test "a frame of the generation before is never run" {
+  with_gpu(fn(g) {
+    let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+    let state = AsyncRecapState::new(Some(worker))
+    let player = recap_player_of_state(state, fn() { worker })
+    let screen = ui::ShaderTarget::new(1, 1)
+    let h = (player.create)(true)
+    let step = fn() {
+      match player.step {
+        Some(f) => f(h, 64, 40, 1.0, 0.5, recap_frame0())
+        None => panic("a player of steps")
+      }
+    }
+    recap_check(step() is Pending && state.is_in_flight(h), "a frame is asked for")
+    let old = state.gen
+    // The device is lost while the worker still draws for the generation before.
+    lose_device()
+    recap_check(step() is Pending && state.gen == old + 1, "another generation is asked for")
+    worker.close()
+    RecapSceneWorker::new(direct=true).run(ctx)
+    let events = worker.take_events()
+    let mut of_old = 0
+    for pair in events {
+      match pair.1 {
+        .Frame(gen, w, hh, cmds) =>
+        if gen == old {
+          of_old = of_old + 1
+          ctx.emit(.Frame(gen, w, hh, cmds))
+        }
+        _ => ()
+      }
+    }
+    recap_check(of_old == 1, "the old generation's frame comes late")
+    state.poll(h) |> ignore
+    recap_check(!state.replay.busy() && g.makes == 0, "it is not run")
+    (player.dispose)(h)
+    screen.destroy()
+  })
+}
+
+test "a scene closed while its first frame is made leaves nothing, and touches the device no more" {
+  with_gpu(fn(g) {
+    let st = RecapStage::new(g)
+    for turns in [1, 2, 4] {
+      let h = (st.player.create)(true)
+      for _ in 0..<turns {
+        recap_check(st.step(h) == "pending", "still being made")
+      }
+      recap_check(turns == 1 || ui::gpu3d_live_count() > 0, "part of it is there")
+      (st.player.dispose)(h)
+      recap_check(ui::gpu3d_live_count() == 0 && g.held() == 0, "all of it is let go of")
+      let (makes, passes) = (g.makes, g.passes)
+      recap_check(st.step(h) == "failed" && st.shown(st.state.poll(h)) == "failed", "a closed handle shows nothing")
+      recap_check(g.makes == makes && g.passes == passes, "and asks the device for nothing")
+    }
+    st.end()
+  })
+}
+
+test "a first frame that fails can be tried again" {
+  with_gpu(fn(g) {
+    let st = RecapStage::new(g)
+    for what in ["make", "pass"] {
+      let h = (st.player.create)(true)
+      g.refuse(what, 1, .Invalid)
+      st.until(h, "failed")
+      recap_check(ui::gpu3d_live_count() == 0, "what it made is let go of")
+      (st.player.dispose)(h)
+      let again = (st.player.create)(true)
+      recap_check(again != h, "another handle")
+      st.until(again, "drawn")
+      (st.player.dispose)(again)
+    }
+    st.end()
+  })
+}
+
+test "a pipeline that dies later fails the scene" {
+  with_gpu(fn(_) {
+    let st = RecapStage::new(FakeGpu::new())
+    let h = (st.player.create)(true)
+    st.until(h, "drawn")
+    for p in held(st.state.replay.pipelines) {
+      p.release()
+      break
+    }
+    recap_check(st.step(h) == "failed", "it is not waited for")
+    (st.player.dispose)(h)
+    st.end()
+  })
+}
+
+test "a first frame whose pipelines are compiled is waited for, however long, and shown once they are" {
+  with_gpu(fn(g) {
+    for paused in [false, true] {
+      let st = RecapStage::new(g)
+      g.compiled = .Pending
+      let h = (st.player.create)(true)
+      let passes = g.passes
+      for _ in 0..<40 {
+        recap_check(st.step(h) == "pending", "nothing to show, and nothing failed")
+      }
+      let (makes, batches) = (g.makes, g.batches)
+      recap_check(st.step(h) == "pending" && g.makes == makes && g.passes == passes, "all is made: it only waits")
+      recap_check(st.state.is_in_flight(h), "and is still on its way, so a paused film goes on asking")
+      g.compiled = .Ready
+      let got = if paused { st.shown(st.state.poll(h)) } else { st.step(h) }
+      recap_check(got == "drawn" && g.batches == batches && g.makes == makes, "drawn at once, nothing made again")
+      if paused {
+        recap_check(!st.state.is_in_flight(h) && st.state.poll(h) is Pending, "the paused frame is there, no other on its way")
+      }
+      (st.player.dispose)(h)
+      st.end()
+    }
+  })
+}
+
+test "a pipeline that comes in the middle of the film keeps the frame shown till it is compiled" {
+  let frames = film_frames([0.5, 0.52])
+  with_gpu(fn(g) {
+    let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+    let state = AsyncRecapState::new(Some(worker), turn_bytes=2147483647, pipeline_state=fn(p) { g.state_of(p) })
+    let player = recap_player_of_state(state, fn() { worker })
+    let st = RecapStage::{ state, player, worker, screen: ui::ShaderTarget::new(1, 1), t: 0.5, dt: 0.0 }
+    let h = (player.create)(true)
+    recap_check(st.step(h) == "pending", "the first frame is asked for")
+    ctx.emit(.Frame(state.gen, frames[0].0, frames[0].1, frames[0].2))
+    st.until(h, "drawn")
+    let (shown, passes) = (screen_picture(g, st.screen), g.passes)
+    let cmds : Array[RecapGpuCmd] = []
+    for c in frames[0].2 {
+      match c {
+        .CreatePipeline(_, p) => {
+          cmds.push(.CreatePipeline(1000000L, p))
+          break
+        }
+        _ => ()
+      }
+    }
+    recap_check(cmds.length() == 1, "a pipeline of the film")
+    for c in frames[1].2 {
+      cmds.push(c)
+    }
+    g.compiled = .Pending
+    ctx.emit(.Frame(state.gen, frames[1].0, frames[1].1, ImmArray::from_array(cmds)))
+    let batches = g.batches
+    for _ in 0..<20 {
+      recap_check(st.step(h) == "pending", "the frame waits")
+    }
+    recap_check(g.batches == batches + 1 && g.passes == passes, "the pipeline is given once, and nothing is drawn")
+    recap_check(screen_picture(g, st.screen) == shown, "what was shown stays")
+    g.compiled = .Ready
+    recap_check(st.step(h) == "drawn" && screen_picture(g, st.screen) != shown, "then the frame that waited")
+    (player.dispose)(h)
+    st.end()
+  })
+}
+
+test "a pipeline that cannot be compiled fails the scene, and another try starts from nothing" {
+  with_gpu(fn(g) {
+    let st = RecapStage::new(g)
+    g.compiled = .Pending
+    let h = (st.player.create)(true)
+    for _ in 0..<20 {
+      recap_check(st.step(h) == "pending", "it waits while it is compiled")
+    }
+    g.compiled = .Failed
+    recap_check(st.step(h) == "failed" && ui::gpu3d_live_count() == 0, "failed, and what it made is let go of")
+    (st.player.dispose)(h)
+    g.compiled = .Ready
+    let again = (st.player.create)(true)
+    st.until(again, "drawn")
+    (st.player.dispose)(again)
+    st.end()
+  })
+}
+
+test "a scene closed or a device lost while pipelines are compiled leaves nothing" {
+  with_gpu(fn(g) {
+    for lost in [false, true] {
+      let st = RecapStage::new(g)
+      g.compiled = .Pending
+      let h = (st.player.create)(true)
+      for _ in 0..<20 {
+        recap_check(st.step(h) == "pending", "it waits while it is compiled")
+      }
+      recap_check(!st.state.replay.pipelines.is_empty(), "pipelines are there")
+      if lost {
+        let gen = st.state.gen
+        lose_device()
+        recap_check(ui::gpu3d_live_count() == 0, "the handles are dead with their device")
+        recap_check(st.step(h) == "pending" && st.state.gen == gen + 1, "another generation is asked for")
+        g.compiled = .Ready
+        st.until(h, "drawn")
+      }
+      (st.player.dispose)(h)
+      recap_check(ui::gpu3d_live_count() == 0 && g.held() == 0, "all of it is let go of")
+      let makes = g.makes
+      g.compiled = .Ready
+      recap_check(st.step(h) == "failed" && g.makes == makes, "one compiled later is not asked about")
+      st.end()
+    }
+  })
+}
+
+test "with one thread a film's every frame is shown in the step that asks for it" {
+  with_gpu(fn(g) {
+    // (however long its uploads take)
+    let player = recap_inline_player(true, direct=true, clock=fn() { g.makes.to_double() * 50.0 })
+    let screen = ui::ShaderTarget::new(1, 1)
+    let h = (player.create)(true)
+    for k in 0..<3 {
+      match player.step {
+        Some(f) =>
+        match f(h, 64, 40, 1.0, k.to_double() / 30.0, recap_frame0()) {
+          .Paint(w, hh, draw) => {
+            screen.resize(w, hh)
+            recap_check(draw(screen) is Drawn, "frame \{k} is drawn")
+          }
+          _ => panic("frame \{k} is not there")
+        }
+        None => panic("a player of steps")
+      }
+    }
+    (player.dispose)(h)
+    screen.destroy()
+  })
+}
+
+test "as shipped every backend reads the scene back, and the metric says so" {
+  for backend in ["metal", "d3d11", "webgl2", "webgpu", "gles3"] {
+    for platform in 0..<6 {
+      recap_check(recap_route(backend, platform) is Readback, "\{backend} on \{platform} is read back")
+      let via = recap_via(backend, platform)
+      recap_check(via == "readback:" + backend, "got " + via)
+    }
+  }
+  // (what the hosts' own workers start with, whichever way it is said)
+  recap_check(!RecapSceneWorker::new().direct, "a worker made plainly reads back")
+}
+
+test "the way a scene takes is said with the UI's backend" {
+  for c in [("metal", 0, "direct:metal"), ("webgl2", 4, "direct:webgl2"), ("webgpu", 4, "readback:webgpu"), ("gles3", 2, "readback:gles3"), ("", 5, "readback:none")] {
+    let via = recap_via(c.0, c.1, direct=true)
+    recap_check(via == c.2, "got " + via)
+  }
+}

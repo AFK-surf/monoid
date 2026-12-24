@@ -1,114 +1,214 @@
-// Asynchronous single-background-thread 3D recap player on ThreeP.
+// The recap's 3D player on ThreeP: the scene is computed by a worker and shown by the render thread.
 //
-// Invariant: `RecapScene` (and its `!Send` GPU context / shaders / render targets) is created,
-// resized, compiled, drawn, read back, and disposed strictly as a local variable inside
-// `recap_worker_run()` on one dedicated background OS thread. Only `Send` value messages
-// (`RecapWorkerCmd` / `RecapWorkerEv`) cross the thread boundary via `ui::Worker::pair()`, and
-// `EventQueue::emit` wakes the UI render loop via `hostapi::wake_now()`.
+// Invariant: `RecapScene` (and its `!Send` renderer and device, if it has one) is made, resized, drawn, recorded or read
+// back, and disposed only by the `RecapSceneWorker` that owns it: on a background OS thread of its own (native hosts), or
+// inline on the only thread there is (`ui::Worker::inline`: web, films). Only `Send` values (`RecapWorkerCmd`,
+// `RecapWorkerEv`) go between it and `AsyncRecapState`, which alone touches the UI's device. `EventQueue::emit` wakes the
+// UI render loop via `hostapi::wake_now()`.
 
 import "sfnoel"
 import "ui"
 
 ///| Commands sent from the UI render thread to the background GPU worker (`Send`).
 pub enum RecapWorkerCmd {
-  Start(Int, Bool)
+  ///| (generation, dark, the 3D backend of the UI's own device: `""` where it draws no 3D pass, `ui::platform()`, which
+  ///| the render thread alone may read)
+  Start(Int, Bool, String, Int)
   Render(Int, Int, Int, Double, Double, sfnoel::Recap3dFrame)
   Dispose(Int)
 }
 
 ///| Events emitted from the background GPU worker back to the UI render thread (`Send`).
 pub enum RecapWorkerEv {
-  Frame(Int, Int, Int, Bytes)
+  ///| (generation, width, height, commands): the frame for the UI's device to draw into a target of that size. Every
+  ///| frame of the generation shown is run, in order: what a scene uploads once is in one of them alone.
+  Frame(Int, Int, Int, ImmArray[RecapGpuCmd])
+  ///| (generation, width, height, top-down premultiplied RGBA8): the frame drawn by the worker's own device.
+  Pixels(Int, Int, Int, Bytes)
   Unavailable(Int)
   Failed(Int)
 }
 
+///| How a generation's frames reach the screen, chosen once as it starts.
+enum RecapRoute {
+  ///| Recorded for the UI's device, whose backend this is.
+  Record(String)
+  ///| Drawn by a device of the worker's own and read back.
+  Readback
+}
+
+///| Whether any backend draws the recap on the UI's device. Off while a new 3D pipeline is compiled on the render
+///| thread: every scene is read back.
+let recap_direct : Bool = false
+
+///| `Record` on the backends whose 3D passes the UI's device runs. A recorded generation that fails says `Failed`: it
+///| never turns to reading back, which would hide it.
+///|
+///| `Readback`, `RecapWorkerEv::Pixels` and the choice itself go once every arm below that reads back has what it waits
+///| for.
+fn recap_route(backend : String, platform : Int, direct~ : Bool = recap_direct) -> RecapRoute {
+  if !direct {
+    return .Readback
+  }
+  match backend {
+    "metal" | "d3d11" | "webgl2" => .Record(backend)
+    "gles3" =>
+    match platform {
+      // Android: each 3D call waits for the drawing thread by itself, until invar hands it a frame at a time.
+      2 => .Readback
+      // Linux: until invar compiles pipelines in the background.
+      _ => .Readback
+    }
+    // What desktop browsers draw with by default: until threep writes WGSL.
+    "webgpu" => .Readback
+    _ => .Readback
+  }
+}
+
+///| The way a scene started now takes and the UI's 3D backend, as the recap's metric says them.
+fn recap_via(backend : String, platform : Int, direct~ : Bool = recap_direct) -> String {
+  match recap_route(backend, platform, direct~) {
+    Record(name) => "direct:" + name
+    Readback => "readback:" + (if backend == "" { "none" } else { backend })
+  }
+}
+
 let recap_worker_ctx_slot : Mutex[Option[ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]]] = Mutex::new(None)
 
-///| Background worker loop: owns `RecapScene` exclusively on this thread and never sends it across threads.
-pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
-  let mut scene : Option[RecapScene] = None
-  let mut scene_gen = 0
-  let mut unavailable_gen = 0
-  let mut size = SizeTaken::new()
-  ctx.run_loop(fn(cmd, emit) {
-    match cmd {
-      .Start(gen, dark) => {
-        match scene {
-          Some(prev) => {
-            prev.dispose()
-            scene = None
-            scene_gen = 0
+///| What answers `RecapWorkerCmd`s, on whichever thread it is made and only there: the scene is never sent across.
+struct RecapSceneWorker {
+  direct : Bool
+  mut scene : Option[RecapScene]
+  mut scene_gen : Int
+  mut unavailable_gen : Int
+  mut size : SizeTaken
+}
+
+fn RecapSceneWorker::new(direct~ : Bool = recap_direct) -> RecapSceneWorker {
+  RecapSceneWorker::{ direct, scene: None, scene_gen: 0, unavailable_gen: 0, size: SizeTaken::new() }
+}
+
+///| Lets go of the scene. (A recorded one's last commands go nowhere: who runs a generation's commands lets go of all it
+///| made.)
+fn RecapSceneWorker::drop_scene(self : RecapSceneWorker) -> Unit {
+  match self.scene {
+    Some(s) => s.dispose()
+    None => ()
+  }
+  self.scene = None
+  self.scene_gen = 0
+  self.size = SizeTaken::new()
+}
+
+fn RecapSceneWorker::handle(self : RecapSceneWorker, cmd : RecapWorkerCmd, emit : (RecapWorkerEv) -> Unit) -> Unit {
+  match cmd {
+    .Start(gen, dark, backend, platform) => {
+      self.drop_scene()
+      self.unavailable_gen = 0
+      match recap_route(backend, platform, direct=self.direct) {
+        Record(name) =>
+        match RecapScene::record(RecapRecorder::new(name), 16, 16, dark~) {
+          Ok(s) => {
+            self.scene = Some(s)
+            self.scene_gen = gen
           }
-          None => ()
+          Err(_) => emit(.Failed(gen))
         }
-        unavailable_gen = 0
-        size = SizeTaken::new()
+        Readback =>
         match RecapScene::new(16, 16, dark~) {
           Ok(s) => {
-            scene = Some(s)
-            scene_gen = gen
+            self.scene = Some(s)
+            self.scene_gen = gen
           }
           Err(_) => {
-            unavailable_gen = gen
+            self.unavailable_gen = gen
             emit(.Unavailable(gen))
           }
         }
       }
-      .Render(gen, w, h, dpr, t, f) => {
-        if gen != scene_gen {
-          if scene is None {
-            if gen == unavailable_gen {
-              emit(.Unavailable(gen))
-            } else {
-              emit(.Failed(gen))
-            }
+    }
+    .Render(gen, w, h, dpr, t, f) => {
+      if gen != self.scene_gen {
+        if self.scene is None {
+          if gen == self.unavailable_gen {
+            emit(.Unavailable(gen))
+          } else {
+            emit(.Failed(gen))
           }
-          return
         }
-        match scene {
-          Some(s) => {
-            if !size.ask(w, h, dpr, fn() { s.resize(w, h, dpr~) is Ok(_) }) {
-              emit(.Failed(gen))
-              return
-            }
-            match s.draw(t, frame_options(t, f)) {
-              Ok(_) =>
-              match s.read_rgba() {
-                Ok(px) => {
-                  let (bw, bh) = s.drawing_buffer_size()
-                  emit(.Frame(gen, bw, bh, px))
-                }
-                Err(_) => emit(.Failed(gen))
-              }
-              Err(_) => emit(.Failed(gen))
-            }
-          }
-          None => emit(.Failed(gen))
-        }
+        return
       }
-      .Dispose(gen) => {
-        if gen == unavailable_gen {
-          unavailable_gen = 0
-        }
-        if gen == scene_gen {
-          match scene {
-            Some(s) => {
-              s.dispose()
-              scene = None
-              scene_gen = 0
-              size = SizeTaken::new()
-            }
-            None => ()
+      match self.scene {
+        Some(s) => {
+          if !self.size.ask(w, h, dpr, fn() { s.resize(w, h, dpr~) is Ok(_) }) {
+            emit(.Failed(gen))
+            return
           }
+          emit(match recap_draw_frame(s, t, frame_options(t, f)) {
+            Ok(Commands(bw, bh, cmds)) => .Frame(gen, bw, bh, cmds)
+            Ok(Picture(bw, bh, px)) => .Pixels(gen, bw, bh, px)
+            Err(_) => .Failed(gen)
+          })
+        }
+        None => emit(.Failed(gen))
+      }
+    }
+    .Dispose(gen) => {
+      if gen == self.unavailable_gen {
+        self.unavailable_gen = 0
+      }
+      if gen == self.scene_gen {
+        self.drop_scene()
+      }
+    }
+  }
+}
+
+///| A drawn frame, with its size.
+enum RecapDrawn {
+  Commands(Int, Int, ImmArray[RecapGpuCmd])
+  Picture(Int, Int, Bytes)
+}
+
+fn recap_draw_frame(s : RecapScene, t : Double, options : RecapDrawOptions) -> Result[RecapDrawn, String] {
+  match s.recorder {
+    Some(r) => {
+      s.warm_up(t, options)?
+      match s.draw(t, options) {
+        Ok(_) => {
+          let (bw, bh) = s.drawing_buffer_size()
+          Ok(.Commands(bw, bh, r.take()))
+        }
+        Err(e) => {
+          // (what the frame made goes with the next one: the renderer never asks for it again)
+          r.drop_drawing()
+          Err(e)
         }
       }
     }
-  })
-  match scene {
-    Some(s) => s.dispose()
-    None => ()
+    None => {
+      s.draw(t, options)?
+      let px = s.read_rgba()?
+      let (bw, bh) = s.drawing_buffer_size()
+      Ok(.Picture(bw, bh, px))
+    }
   }
+}
+
+///| Background worker loop: owns `RecapScene` exclusively on this thread and never sends it across threads.
+pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
+  RecapSceneWorker::new().run(ctx)
+}
+
+fn RecapSceneWorker::run(w : RecapSceneWorker, ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
+  ctx.run_loop(fn(cmd, emit) { w.handle(cmd, emit) })
+  w.drop_scene()
+}
+
+///| The same worker on the caller's thread: a command is answered as it is sent.
+fn recap_inline_worker(direct~ : Bool = recap_direct) -> ui::Worker[RecapWorkerCmd, RecapWorkerEv] {
+  let w = RecapSceneWorker::new(direct~)
+  ui::Worker::inline(fn(cmd, emit) { w.handle(cmd, emit) })
 }
 
 ///| C thread entry point invoked by `stillfail_host`'s `pion_sfnoel_spawn_recap_worker()`.
@@ -128,11 +228,23 @@ pub extern "C" fn pion_sfnoel_recap_worker_entry() -> Unit {
   }
 }
 
+///| The render thread's side of the player: one scene at a time, by the handle `create` gave last.
+///|
+///| A recorded generation's commands are run here (`RecapReplay`), each frame once and in order, on the handles made for
+///| that generation. A device lost or a frame that could not be run ends the generation, not the handle: all it made is
+///| let go of and the next generation starts from nothing (`restart`), what is still on its way from the last one dropped.
 struct AsyncRecapState {
   mut worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]]
-  mut sync_fallback : Option[sfnoel::Recap3dPlayer]
-  mut next_gen : Int
-  mut active_gen : Int
+  ///| The worker answers as it is asked: no frame is asked for ahead.
+  mut inline : Bool
+  ///| The bytes a turn uploads at most (`RecapReplay::prepare`).
+  turn_bytes : Int
+  mut last_gen : Int
+  mut handle : Int
+  mut gen : Int
+  mut dark : Bool
+  mut surface : Int
+  replay : RecapReplay
   mut in_flight : Bool
   mut ready_frame : Option[(Int, Int, Bytes)]
   mut unavailable : Bool
@@ -140,17 +252,54 @@ struct AsyncRecapState {
   mut first_frame_delivered : Bool
 }
 
-fn AsyncRecapState::new(worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]]) -> AsyncRecapState {
+fn AsyncRecapState::new(
+  worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]],
+  inline~ : Bool = false,
+  turn_bytes~ : Int = recap_turn_bytes,
+  turn_ms~ : Double = recap_turn_ms,
+  clock~ : () -> Double = ui::work_clock_now,
+  last_error~ : () -> RecapGpuError = recap_gpu_error,
+  pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
+) -> AsyncRecapState {
   AsyncRecapState::{
     worker,
-    sync_fallback: None,
-    next_gen: 0,
-    active_gen: 0,
+    inline,
+    turn_bytes,
+    last_gen: 0,
+    handle: 0,
+    gen: 0,
+    dark: false,
+    surface: 0,
+    replay: RecapReplay::new(last_error~, pipeline_state~, clock~, turn_ms~),
     in_flight: false,
     ready_frame: None,
     unavailable: false,
     failed: false,
     first_frame_delivered: false,
+  }
+}
+
+///| Lets go of what the generation shown has here, and of what it still says.
+fn AsyncRecapState::end_generation(self : AsyncRecapState) -> Unit {
+  self.replay.release()
+  self.gen = 0
+  self.in_flight = false
+  self.ready_frame = None
+  self.unavailable = false
+  self.failed = false
+}
+
+fn AsyncRecapState::start_generation(self : AsyncRecapState, worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv]) -> Bool {
+  self.last_gen = self.last_gen + 1
+  self.gen = self.last_gen
+  self.surface = ui::gpu_surface_epoch()
+  worker.send(.Start(self.gen, self.dark, ui::gpu3d_backend_name(), ui::platform()))
+}
+
+fn AsyncRecapState::restart(self : AsyncRecapState, worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
+  self.end_generation()
+  if !self.start_generation(worker) {
+    self.failed = true
   }
 }
 
@@ -160,45 +309,47 @@ fn AsyncRecapState::drain_events(
 ) -> Unit {
   for pair in worker.take_events() {
     match pair.1 {
-      .Frame(ev_gen, bw, bh, px) => {
-        if ev_gen == self.active_gen {
-          self.in_flight = false
-          self.ready_frame = Some((bw, bh, px))
-        }
+      .Pixels(ev_gen, bw, bh, px) =>
+      if ev_gen == self.gen {
+        self.in_flight = false
+        self.ready_frame = Some((bw, bh, px))
       }
-      .Unavailable(ev_gen) => {
-        if ev_gen == self.active_gen {
-          self.in_flight = false
-          self.unavailable = true
-        }
+      .Frame(ev_gen, bw, bh, cmds) =>
+      if ev_gen == self.gen {
+        self.in_flight = false
+        self.replay.begin(bw, bh, cmds)
       }
-      .Failed(ev_gen) => {
-        if ev_gen == self.active_gen {
-          self.in_flight = false
-          self.failed = true
-        }
+      .Unavailable(ev_gen) =>
+      if ev_gen == self.gen {
+        self.in_flight = false
+        self.unavailable = true
+      }
+      .Failed(ev_gen) =>
+      if ev_gen == self.gen {
+        self.in_flight = false
+        self.failed = true
       }
     }
   }
 }
 
-///| Exact in-flight status owned by the async worker state (never guessed by the UI layer).
+///| Exact in-flight status owned by the async worker state (never guessed by the UI layer): a frame is asked for, or
+///| is here and not drawn yet.
 fn AsyncRecapState::is_in_flight(self : AsyncRecapState, handle : Int) -> Bool {
-  self.sync_fallback is None && handle > 0 && handle == self.active_gen && self.in_flight
+  handle > 0 && handle == self.handle && (self.in_flight || self.replay.busy())
 }
 
-///| Non-dispatching event drain for settled-pause waits: delivers `Ready` / `Unavailable` / `Failed`
-///| without queueing a redundant `.Render` behind a paused target frame.
-fn AsyncRecapState::poll(self : AsyncRecapState, handle : Int) -> sfnoel::Recap3dStep {
-  if self.sync_fallback is Some(_) {
-    return .Pending
-  }
-  if handle <= 0 || handle != self.active_gen {
-    return .Failed
-  }
-  let worker = match self.worker {
-    Some(wk) => wk
-    None => return .Failed
+///| What there is to show now, asking for nothing: `drawn` runs after a recorded frame is on its target, `later` after
+///| the device put it off.
+fn AsyncRecapState::take_step(
+  self : AsyncRecapState,
+  worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv],
+  drawn : () -> Unit,
+  later : () -> Unit,
+) -> sfnoel::Recap3dStep {
+  if self.surface != ui::gpu_surface_epoch() {
+    // (the UI's device lost all it held; a scene read back has a device of its own, and starts again as well)
+    self.restart(worker)
   }
   self.drain_events(worker)
   if self.unavailable {
@@ -209,137 +360,151 @@ fn AsyncRecapState::poll(self : AsyncRecapState, handle : Int) -> sfnoel::Recap3
     self.failed = false
     return .Failed
   }
+  match self.replay.prepare(self.turn_bytes) {
+    Idle => ()
+    Waiting => return .Pending
+    Failed => {
+      self.restart(worker)
+      return .Failed
+    }
+    Ready(w, h) =>
+    return .Paint(w, h, fn(target) {
+      let paint = self.replay.draw(target)
+      match paint {
+        Drawn => drawn()
+        Later => later()
+        Failed => self.restart(worker)
+      }
+      paint
+    })
+  }
   match self.ready_frame {
     Some((bw, bh, px)) => {
       self.ready_frame = None
-      self.first_frame_delivered = true
       .Ready(bw, bh, px)
     }
     None => .Pending
   }
 }
 
-fn recap_threep_async_player_from_state(
-  state : AsyncRecapState,
-  ensure_worker : () -> Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]],
-) -> sfnoel::Recap3dPlayer {
-  let step_fn = fn(handle : Int, w : Int, h : Int, dpr : Double, t : Double, f : sfnoel::Recap3dFrame) -> sfnoel::Recap3dStep {
-    match state.sync_fallback {
-      Some(fb) => {
-        if !(fb.resize)(handle, w, h, dpr) {
-          return .Failed
-        }
-        match (fb.render_to_rgba)(handle, t, f) {
-          Some((bw, bh, px)) => .Ready(bw, bh, px)
-          None => .Failed
-        }
-      }
-      None => {
-        if handle <= 0 || handle != state.active_gen {
-          return .Failed
-        }
-        let worker = match state.worker {
-          Some(wk) => wk
-          None => return .Failed
-        }
-        state.drain_events(worker)
-        if state.unavailable {
-          state.unavailable = false
-          return .Unavailable
-        }
-        if state.failed {
-          state.failed = false
-          return .Failed
-        }
-        match state.ready_frame {
-          Some((bw, bh, px)) => {
-            state.ready_frame = None
-            if state.first_frame_delivered {
-              // Steady-state single-in-flight pipelining: dispatch next frame while presenting this one.
-              if !state.in_flight {
-                if worker.send(.Render(handle, w, h, dpr, t, f)) {
-                  state.in_flight = true
-                }
-              }
-            } else {
-              state.first_frame_delivered = true
-            }
-            .Ready(bw, bh, px)
-          }
-          None => {
-            if !state.in_flight {
-              if !worker.send(.Render(handle, w, h, dpr, t, f)) {
-                return .Failed
-              }
-              state.in_flight = true
-            }
-            .Pending
-          }
-        }
-      }
+///| Non-dispatching event drain for settled-pause waits: delivers what came (`Ready`, `Paint`, `Unavailable`, `Failed`)
+///| without queueing a redundant `.Render` behind a paused target frame.
+fn AsyncRecapState::poll(self : AsyncRecapState, handle : Int) -> sfnoel::Recap3dStep {
+  if handle <= 0 || handle != self.handle {
+    return .Failed
+  }
+  let worker = match self.worker {
+    Some(wk) => wk
+    None => return .Failed
+  }
+  let step = self.take_step(worker, fn() { self.first_frame_delivered = true }, fn() { })
+  if step is Ready(_, _, _) {
+    self.first_frame_delivered = true
+  }
+  step
+}
+
+///| Asks for a frame unless one is on its way.
+fn AsyncRecapState::ask(self : AsyncRecapState, worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv], render : RecapWorkerCmd) -> Bool {
+  if self.in_flight {
+    return true
+  }
+  self.in_flight = true
+  if worker.send(render) {
+    return true
+  }
+  self.in_flight = false
+  false
+}
+
+///| One display frame of `handle`: what came is shown and the next frame asked for, one ahead at most.
+fn AsyncRecapState::step(
+  self : AsyncRecapState,
+  handle : Int,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  t : Double,
+  f : sfnoel::Recap3dFrame,
+) -> sfnoel::Recap3dStep {
+  if handle <= 0 || handle != self.handle {
+    return .Failed
+  }
+  let worker = match self.worker {
+    Some(wk) => wk
+    None => return .Failed
+  }
+  // (the first frame asks for none: the film begins as it is seen)
+  let ahead = fn() {
+    if self.first_frame_delivered && !self.inline {
+      self.ask(worker, .Render(self.gen, w, h, dpr, t, f)) |> ignore
     }
   }
+  let shown = fn() {
+    ahead()
+    self.first_frame_delivered = true
+  }
+  match self.take_step(worker, shown, ahead) {
+    .Ready(bw, bh, px) => {
+      shown()
+      .Ready(bw, bh, px)
+    }
+    .Pending => {
+      if self.is_in_flight(handle) {
+        return .Pending
+      }
+      if !self.ask(worker, .Render(self.gen, w, h, dpr, t, f)) {
+        return .Failed
+      }
+      if self.inline {
+        self.take_step(worker, shown, ahead)
+      } else {
+        .Pending
+      }
+    }
+    other => other
+  }
+}
+
+fn recap_player_of_state(state : AsyncRecapState, ensure_worker : () -> ui::Worker[RecapWorkerCmd, RecapWorkerEv]) -> sfnoel::Recap3dPlayer {
   sfnoel::Recap3dPlayer::{
     create: fn(dark) {
-      match state.sync_fallback {
-        Some(fb) => (fb.create)(dark)
-        None =>
-        match ensure_worker() {
-          Some(worker) => {
-            state.next_gen = state.next_gen + 1
-            let gen = state.next_gen
-            state.active_gen = gen
-            state.in_flight = false
-            state.ready_frame = None
-            state.unavailable = false
-            state.failed = false
-            state.first_frame_delivered = false
-            if !worker.send(.Start(gen, dark)) {
-              return 0
-            }
-            sfnoel::recap_register_3d_poll(
-              gen,
-              fn(h) { state.poll(h) },
-              in_flight=fn(h) { state.is_in_flight(h) },
-            )
-            gen
-          }
-          None => {
-            let fb = recap_threep_player()
-            state.sync_fallback = Some(fb)
-            (fb.create)(dark)
-          }
-        }
+      let worker = ensure_worker()
+      state.end_generation()
+      state.dark = dark
+      state.first_frame_delivered = false
+      if !state.start_generation(worker) {
+        return 0
       }
+      state.handle = state.gen
+      sfnoel::recap_register_3d_poll(
+        state.handle,
+        fn(h) { state.poll(h) },
+        in_flight=fn(h) { state.is_in_flight(h) },
+        via=recap_via(ui::gpu3d_backend_name(), ui::platform()),
+      )
+      state.handle
     },
     resize: fn(_, _, _, _) { true },
     render_to_rgba: fn(_, _, _) { None },
     dispose: fn(handle) {
-      match state.sync_fallback {
-        Some(fb) => {
-          (fb.dispose)(handle)
-          return
-        }
-        None => ()
-      }
       if handle <= 0 {
         return
       }
       sfnoel::recap_unregister_3d_poll(handle)
-      if handle == state.active_gen {
-        state.active_gen = 0
-        state.in_flight = false
-        state.ready_frame = None
-        state.unavailable = false
-        state.failed = false
+      // (an earlier handle's generation ended as the one after it started)
+      let gen = if handle == state.handle { state.gen } else { handle }
+      if handle == state.handle {
+        state.end_generation()
+        state.handle = 0
         state.first_frame_delivered = false
       }
       match state.worker {
-        Some(worker) => ignore(worker.send(.Dispose(handle)))
+        Some(worker) => ignore(worker.send(.Dispose(gen)))
         None => ()
       }
     },
-    step: Some(step_fn),
+    step: Some(fn(handle, w, h, dpr, t, f) { state.step(handle, w, h, dpr, t, f) }),
   }
 }
 
@@ -347,8 +512,7 @@ fn recap_threep_async_player_from_state(
 pub fn recap_threep_async_player_with_worker(
   worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv],
 ) -> sfnoel::Recap3dPlayer {
-  let state = AsyncRecapState::new(Some(worker))
-  recap_threep_async_player_from_state(state, fn() { state.worker })
+  recap_player_of_state(AsyncRecapState::new(Some(worker)), fn() { worker })
 }
 
 ///| Builds an asynchronous ThreeP recap player paired with its non-dispatching `poll` callback (tests).
@@ -356,29 +520,51 @@ pub fn recap_threep_async_player_with_worker_and_poll(
   worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv],
 ) -> (sfnoel::Recap3dPlayer, (Int) -> sfnoel::Recap3dStep) {
   let state = AsyncRecapState::new(Some(worker))
-  let player = recap_threep_async_player_from_state(state, fn() { state.worker })
-  (player, fn(h) { state.poll(h) })
+  (recap_player_of_state(state, fn() { worker }), fn(h) { state.poll(h) })
 }
 
 ///| Asynchronous ThreeP recap player for native hosts (`stillfail_host`): lazily spawns the
 ///| background GPU worker thread on first `create()`, keeping UI rendering non-blocking.
-///| Falls back transparently to synchronous `recap_threep_player()` if thread spawning fails.
+///| Where no thread can be had the same worker answers on the render thread.
 pub fn recap_threep_async_player(spawn_worker : () -> Bool) -> sfnoel::Recap3dPlayer {
   let state = AsyncRecapState::new(None)
-  recap_threep_async_player_from_state(state, fn() {
+  recap_player_of_state(state, fn() {
     match state.worker {
-      Some(wk) => Some(wk)
+      Some(wk) => wk
       None => {
-        let (wk, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+        let (paired, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
         recap_worker_ctx_slot.update(fn(_) { Some(ctx) })
-        if spawn_worker() {
-          state.worker = Some(wk)
-          Some(wk)
+        let wk = if spawn_worker() {
+          paired
         } else {
           recap_worker_ctx_slot.update(fn(_) { None })
-          None
+          state.inline = true
+          recap_inline_worker()
         }
+        state.worker = Some(wk)
+        wk
       }
     }
   })
+}
+
+///| The player of a host with one thread (`stillfail_web`, `sffilm`): a frame is computed and shown in the step that
+///| asks for it. `whole_frames`: also where it uploads much (a film's frames, none of which may wait); else such a frame
+///| takes the turns it needs, as on the native hosts.
+pub fn recap_threep_inline_player(whole_frames~ : Bool = false) -> sfnoel::Recap3dPlayer {
+  recap_inline_player(whole_frames)
+}
+
+fn recap_inline_player(
+  whole_frames : Bool,
+  direct~ : Bool = recap_direct,
+  clock~ : () -> Double = ui::work_clock_now,
+) -> sfnoel::Recap3dPlayer {
+  let worker = recap_inline_worker(direct~)
+  let state = if whole_frames {
+    AsyncRecapState::new(Some(worker), inline=true, turn_bytes=2147483647, turn_ms=1.0e300, clock~)
+  } else {
+    AsyncRecapState::new(Some(worker), inline=true, clock~)
+  }
+  recap_player_of_state(state, fn() { worker })
 }
