@@ -1,0 +1,83 @@
+import "station_sys"
+
+// A Codex installed without the program its code mode runs its tools in (station/src/updates/codex-repair.ts): it
+// starts and answers, but none of its tools work, the station's among them. The updates page says so of the one on the
+// PATH, and no app-server is started on one (host_sessions `codex_recover.pion`).
+
+let CODEX_CODE_MODE_HOST : String = "codex-code-mode-host"
+
+// ELF, Mach-O (32, 64, universal; both endiannesses).
+fn codex_is_native(path : String) -> Bool {
+  match station_sys::read_range(path, 0L, 4L) {
+    Some(bs) if bs.length() == 4 => {
+      let b0 = bs[0].to_int() & 0xFF
+      let b1 = bs[1].to_int() & 0xFF
+      let b2 = bs[2].to_int() & 0xFF
+      let b3 = bs[3].to_int() & 0xFF
+      (b0 == 0x7F && b1 == 0x45 && b2 == 0x4C && b3 == 0x46) ||
+      (b0 == 0xFE && b1 == 0xED && b2 == 0xFA && (b3 == 0xCF || b3 == 0xCE)) ||
+      ((b0 == 0xCF || b0 == 0xCE) && b1 == 0xFA && b2 == 0xED && b3 == 0xFE) ||
+      (b0 == 0xCA && b1 == 0xFE && b2 == 0xBA && b3 == 0xBE) ||
+      (b0 == 0xBE && b1 == 0xBA && b2 == 0xFE && b3 == 0xCA)
+    }
+    _ => false
+  }
+}
+
+/// The program Codex at `real` (its command, links followed) runs: itself, or its npm package's build for this machine.
+pub fn codex_binary_path(real : String) -> Option[String] {
+  if codex_is_native(real) { return Some(real) }
+  if !real.replace("\\", "/").ends_with("/node_modules/@openai/codex/bin/codex.js") { return None }
+  let target = station_sys::os_name() + "-" + station_sys::arch_name()
+  let triple = match target {
+    "linux-x64" => "x86_64-unknown-linux-musl"
+    "linux-arm64" => "aarch64-unknown-linux-musl"
+    "darwin-x64" => "x86_64-apple-darwin"
+    "darwin-arm64" => "aarch64-apple-darwin"
+    _ => return None
+  }
+  let mut dir = parent_of(real)
+  while true {
+    let pkg = dir + "/node_modules/@openai/codex-" + target
+    if station_sys::stat_raw(pkg + "/package.json").is_some() {
+      let at = pkg + "/vendor/" + triple + "/bin/codex"
+      if codex_is_native(at) { return station_sys::realpath(at) }
+      return None
+    }
+    let parent = parent_of(dir)
+    if parent == dir || parent == "" { return None }
+    dir = parent
+  }
+  None
+}
+
+/// Whether `codex features list` says its code mode runs in that program.
+pub fn codex_features_wants_host(output : String) -> Bool {
+  for raw in output.split("\n") {
+    let line = raw.trim()
+    if !line.starts_with("code_mode_host") { continue }
+    let rest = line.slice(14, line.length())
+    if rest.length() == 0 { continue }
+    let c0 = rest.code_unit_at(0)
+    if c0 != 32 && c0 != 9 { continue }
+    let trimmed = rest.trim()
+    if trimmed.starts_with("removed") { continue }
+    if trimmed == "true" || trimmed.ends_with(" true") || trimmed.ends_with("\ttrue") { return true }
+  }
+  false
+}
+
+/// Where Codex at `real` misses its code mode host; None where it has it, does not use it, or cannot be told
+/// (`features`: what its `features list` says, asked only where the program is not there).
+pub fn codex_missing_host_with(real : String, os : String, features : () -> Result[String, String]) -> Option[String] {
+  let binary = match codex_binary_path(real) { Some(b) => b; None => return None }
+  let helper = parent_of(binary) + "/" + (if os == "win32" { CODEX_CODE_MODE_HOST + ".exe" } else { CODEX_CODE_MODE_HOST })
+  match station_sys::stat_raw_err(helper) {
+    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(helper)) => return None
+    _ => ()
+  }
+  match features() {
+    Ok(out) if codex_features_wants_host(out) => Some(helper)
+    _ => None
+  }
+}

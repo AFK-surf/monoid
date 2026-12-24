@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 
 // The station's updates as other parts reach them (station/src/updates/updates.ts `Updates`): host_main's updates
@@ -171,10 +172,20 @@ fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
   base_codec::json_obj(f)
 }
 
+/// What a turn refused by a Codex too old asks: the version its app-server said it runs and the command it was started
+/// by ("": not known). Answered `{}` once a newer one is in place, else `{why, code?}`.
+pub struct OldCodexAsk {
+  pub running : String
+  pub program : String
+  pub reply : host_mesh::Reply
+}
+
 /// What a page asks of the updates (api/routes/updates.ts): each answered with the lines as they are after it, or
 /// refused with a status and words already said in the asker's language.
 pub enum UpdatesAsk {
   RuntimeMissing(String)
+  // A turn's Codex is too old for its model: updated, or already newer than what it ran on.
+  OldCodex(OldCodexAsk)
   CheckNow(String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutChannel(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   PutAuto(Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
@@ -367,6 +378,15 @@ pub fn UpdatesDoor::runtime_missing(self : UpdatesDoor, kind : String) -> Unit {
     if self.input.send(move msg) { let _ = self.wake_bell.bell.try_send(true) }
     else { let _ = self.slots.send(0) }
   }
+}
+
+/// `OldCodex` asked without waiting; false where the actor cannot take it now.
+pub fn UpdatesDoor::old_codex(self : UpdatesDoor, running : String, program : String, reply : host_mesh::Reply) -> Bool {
+  if self.stopped.load() != 0 || !(self.slots.try_recv() is Ok(Some(_))) { return false }
+  let msg = UpdatesAsk::OldCodex(OldCodexAsk::{ running, program, reply })
+  if !self.input.send(move msg) { let _ = self.slots.send(0); return false }
+  let _ = self.wake_bell.bell.try_send(true)
+  true
 }
 
 pub fn UpdatesDoor::note_runtime_changed(self : UpdatesDoor, kind : String, installed : Bool, replaced : Bool) -> Unit {
