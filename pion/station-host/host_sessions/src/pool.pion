@@ -163,8 +163,10 @@ enum Job {
   RigAdd(RigAddJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
-  // A tool's ask of another station answered, with more to fetch from it (tool_asks.pion).
+  // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
   ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
+  // What several stations, or the hub for them, answered a tool that goes on with it (tool_gather.pion).
+  ToolGathered(ToolGather, ImmArray[Option[host_mesh::PeerReply]])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
   StationVersion(StationVersionJob)
   Grant(GrantJob)
@@ -479,7 +481,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -589,11 +591,9 @@ fn WaitPool::run_worker(
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
-      Some(Tool(call)) => match call.step(w,reads=reads) {
-        ToolSaid(said) => answer(call.id,said,call.done)
-        ToolAsked(ask) => if !tool_asks.give(ask) { answer(call.id,ask.wait(),call.done) }
-      }
-      Some(ToolAnswered(ask,got)) => ask.say(got)
+      Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
+      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
+      Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
       Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -768,11 +768,13 @@ fn WaitPool::start(
 // a pool that is full or stopping.
 fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
-// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
-fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false) -> Bool {
+// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping. One the pool took before
+// and comes back to with what it waited for (`again`) is not refused for want of room, which `held` alone keeps: the queue
+// has no bound of its own, so no thread ever waits for one here.
+fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false, again : Bool = false) -> Bool {
   if self.stopped.load() != 0 { return false }
   let limit = if immediate && self.threads < self.most { self.threads } else { self.most }
-  if self.held.fetch_add(1) >= limit { let _ = self.held.fetch_add(-1); return false }
+  if self.held.fetch_add(1) >= limit && !again { let _ = self.held.fetch_add(-1); return false }
   let mut sent = false
   self.lazy.with_lock(fn(st) {
     if st.stopped {
@@ -846,7 +848,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     HandoffWork(j) => refuse_handoff_pool_job(j)
     HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
-    ToolAnswered(a, _) => a.say(Err("station stopping"))
+    ToolAnswered(a, got) => a.say_stopping(got)
+    ToolGathered(g, _) => answer(g.call.id, Err("station stopping"), g.call.done)
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -978,7 +981,7 @@ fn answer(rid : String, value : Result[String,String], done : host_http::Pending
 
 // Run whole on the calling thread, waiting for the station it asks.
 fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = None) -> Result[String,String] {
-  match self.step(w,reads~) { ToolSaid(said) => said; ToolAsked(ask) => ask.wait() }
+  self.step(w,reads~).settled()
 }
 
 fn StationTool::step(self : StationTool, w : World, reads~ : Option[IndexStop] = None) -> ToolStep {
