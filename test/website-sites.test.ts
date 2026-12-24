@@ -129,6 +129,30 @@ test("still.fail and youdid.wtf build the classic single-page site with real app
   }
 });
 
+test("a test channel's site says it is the beta and asks search engines not to list it, letting them in to read that; the stable sites neither", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const tmp = mkdtempSync(join(tmpdir(), "site-robots-test-"));
+  try {
+    for (const [site, cfg] of Object.entries(SITES) as [string, { beta: boolean; style: string }][]) {
+      const out = join(tmp, site);
+      execFileSync(process.execPath, [new URL("../website/build.mjs", import.meta.url).pathname, "--site", site, "--out", out], { stdio: "ignore" });
+      const everyPath = readFileSync(join(out, "_headers"), "utf8").split(/^\/\*$/m)[1]!;
+      assert.equal(/^ {2}X-Robots-Tag: noindex$/m.test(everyPath), cfg.beta, site);
+      // … and says it is the beta in its bar, in every language; still.fail's has a name of its own for it.
+      if (cfg.style === "monoid") for (const loc of ["", "zh/", "zh-tw/", "ja/", "ko/"]) {
+        const badges = readFileSync(join(out, loc, "index.html"), "utf8").match(/aria-label="monoid Beta">.*?<span class="beta">Beta<\/span><\/a>/g) ?? [];
+        assert.equal(badges.length, cfg.beta ? 1 : 0, `${site}/${loc}: beta badge`);
+      }
+      assert.match(readFileSync(join(out, "robots.txt"), "utf8"), /^Allow: \/$/m, site);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("monoid.build rebrands support pages with monoid, AFK AI, Inc., and hi@monoid.build", async () => {
   const { readFileSync } = await import("node:fs");
   const zh = legal(readFileSync(new URL("../web/public/support.html", import.meta.url), "utf8"), "monoid.build");

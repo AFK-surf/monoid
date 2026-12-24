@@ -64,6 +64,16 @@ export function rebrand(html, site) {
     .replace(/(?<![\w./-])monoid(?![\w-]|\.\w)/g, name);
 }
 
+/** A test channel's page with "Beta" beside the name in its bar, for the page is otherwise the stable site's: the one word
+ *  in every language, as the apps' channel. The stable sites' pages as they are. */
+export function withBeta(html, site) {
+  const { name, beta } = SITES[site];
+  if (!beta) return html;
+  const brand = `aria-label="${name}"><img src="/assets/mark.svg" alt="" width="24" height="24"><span class="wordmark">${name}</span>`;
+  if (!html.includes(brand)) throw new Error("index.html: the bar's brand not found");
+  return html.replace(brand, () => `${brand.replace(`"${name}"`, `"${name} Beta"`)}<span class="beta">Beta</span>`);
+}
+
 /** Who runs monoid, as its legal pages say it where still.fail's say its operator (web/public's `data-operator`):
  *  cloud/deploy.py CLOUDS' `operator`, the same words. */
 export const MONOID_OPERATOR = { zh: "在美国特拉华州注册成立的公司 AFK AI, Inc.", en: "AFK AI, Inc., a Delaware corporation" };
@@ -477,6 +487,9 @@ const SECURITY_HEADERS = [
   "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   "  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 ];
+/** … and a test channel's, that no search engine lists it: it is the stable site's page again and would compete with it.
+ * robots.txt still lets crawlers in, or they would never read this. */
+const siteHeaders = (site) => [...SECURITY_HEADERS, ...(SITES[site].beta ? ["  X-Robots-Tag: noindex"] : [])];
 
 function buildClassic(site, outDir, out) {
   const s = SITES[site];
@@ -569,7 +582,7 @@ function buildClassic(site, outDir, out) {
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     "/assets/shots/*", "  Cache-Control: public, max-age=86400",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", ...SECURITY_HEADERS, "",
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
 }
 
@@ -672,7 +685,7 @@ function main(argv) {
     }
     const dir = out + loc.prefix.slice(1);
     mkdirSync(dir, { recursive: true });
-    const page = rebrand(finish(html, css, js, cfg), site);
+    const page = withBeta(rebrand(finish(html, css, js, cfg), site), site);
     writeFileSync(dir + "index.html", page);
     console.log(`${outDir}${loc.prefix}index.html`.padEnd(36) + `${kb(bytes(page))}  (gzip ${kb(gzipSync(page).length)})`);
   }
@@ -709,7 +722,7 @@ function main(argv) {
   writeFileSync(out + "_headers", [
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", ...SECURITY_HEADERS, "",
+    "/*", ...siteHeaders(site), "",
   ].join("\n"));
   for (const f of faces) console.log(`${f.padEnd(36)}${kb(statSync(out + `assets/fonts/${f}.woff2`).size)}`);
 }
