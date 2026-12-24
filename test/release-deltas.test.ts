@@ -7,10 +7,10 @@ import type { AddressInfo } from "node:net";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { crc32, deflateRawSync, gunzipSync, zstdCompressSync } from "node:zlib";
 import { applyFile, ensureNativeDelta, ensureNativeDeltaAsync, storedZip, treeFiles } from "../scripts/delta.ts";
-import { compileDeltaJava, mergeDeltas, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
+import { compileDeltaJava, mergeDeltas, parsePlatforms, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
 
 // scripts/release-deltas.ts on a release directory of every kind of feed, the releases "published" before it a
 // directory too (--releases): the deltas made, each giving the package's raw form from what an installed build has
@@ -181,9 +181,64 @@ const fast = await ensureNativeDeltaAsync(process.env.STILLFAIL_TEST_TMP || tool
 if (fast) process.env.STILLFAIL_DELTA_FAST_BIN = fast;
 let classes: string | undefined;
 const javaClasses = () => classes ??= compileDeltaJava(tools);
-function java(args: string[]) {
-  const r = spawnSync("java", ["-Xmx256m", "-cp", javaClasses(), "dev.mbui.Delta", ...args], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
+type JavaTool = { proc: ReturnType<typeof spawn>; pending: ((err: string | null) => void) | null; buf: string; err: string };
+let javaTool: JavaTool | undefined;
+let javaQueue: Promise<void> = Promise.resolve();
+function closeJava() {
+  const t = javaTool;
+  javaTool = undefined;
+  if (!t) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    if (t.proc.exitCode !== null || t.proc.signalCode !== null) return resolve();
+    t.proc.once("close", () => resolve());
+    try { t.proc.stdin!.end(); } catch { resolve(); }
+  });
+}
+process.on("exit", () => { try { javaTool?.proc.kill("SIGKILL"); } catch {} });
+function ensureJava(): JavaTool {
+  if (javaTool) return javaTool;
+  const proc = spawn("java", ["-Xmx256m", "-cp", javaClasses(), "dev.mbui.DeltaBatch"], { stdio: ["pipe", "pipe", "pipe"] });
+  const t: JavaTool = { proc, pending: null, buf: "", err: "" };
+  proc.stderr!.on("data", (d: Buffer) => { t.err = (t.err + d.toString("utf8")).slice(-2000); });
+  proc.stdout!.on("data", (d: Buffer) => {
+    t.buf += d.toString("utf8");
+    const nl = t.buf.indexOf("\n");
+    if (nl >= 0) {
+      const line = t.buf.slice(0, nl).replace(/\r$/, "");
+      t.buf = t.buf.slice(nl + 1);
+      const cb = t.pending;
+      t.pending = null;
+      if (cb) cb(line === "OK" ? null : line.startsWith("ERR ") ? line.slice(4) : line || "unexpected Java batch response");
+    }
+  });
+  proc.on("close", (code, sig) => {
+    if (javaTool === t) javaTool = undefined;
+    const cb = t.pending;
+    t.pending = null;
+    if (cb) cb(t.err.trim().split("\n").at(-1) || `java batch exited (${code ?? sig})`);
+  });
+  proc.on("error", (e) => {
+    if (javaTool === t) javaTool = undefined;
+    const cb = t.pending;
+    t.pending = null;
+    if (cb) cb(e.message);
+  });
+  return (javaTool = t);
+}
+function java(args: string[]): Promise<void> {
+  const req = args[0] === "repack" && args.length === 3
+    ? `${args[1]}\t${args[2]}\n`
+    : args[0] === "apply" && args.length === 4
+      ? `${args[1]}\t${args[2]}\t${args[3]}\n`
+      : null;
+  assert.ok(req !== null && args.slice(1).every((a) => !/[\t\r\n]/.test(a)), `unsupported java args: ${args.join(" ")}`);
+  const next = javaQueue.then(() => new Promise<void>((resolve, reject) => {
+    const t = ensureJava();
+    t.pending = (err) => err === null ? resolve() : reject(new assert.AssertionError({ message: err }));
+    t.proc.stdin!.write(req);
+  }));
+  javaQueue = next.catch(() => {});
+  return next;
 }
 
 /** The station's archives of build n (tar.gz and zip, stillfail/ in each) and its feed, signed. */
@@ -244,10 +299,10 @@ function world(t: { after(f: () => void): void }) {
   return { tmp, pub: join(tmp, "pub"), rel: join(tmp, "rel"), stationWords, prevStationWords };
 }
 // Android, repacked by the app's own code (platform/apk), as releases are.
-function addAndroid(w: { tmp: string; pub: string; rel: string }) {
+async function addAndroid(w: { tmp: string; pub: string; rel: string }) {
   for (const [dir, n] of [[w.pub, 100], [w.rel, 101]] as const) {
     put(w.tmp, `${n}.apk`, apkZip(n));
-    java(["repack", join(w.tmp, `${n}.apk`), join(w.tmp, `${n}.re.apk`)]);
+    await java(["repack", join(w.tmp, `${n}.apk`), join(w.tmp, `${n}.re.apk`)]);
     put(dir, APK(n), readFileSync(join(w.tmp, `${n}.re.apk`)));
     put(dir, "android/beta/latest.json", { versionCode: n, versionName: `0.1.${n}`, ...file(APK(n), readFileSync(join(dir, APK(n)))) });
   }
@@ -368,6 +423,7 @@ async function serve(t: { after(f: () => void | Promise<void>): void }, pub: str
 
 /** run, without blocking this process: its server answers the script. */
 describe("release-deltas", { concurrency: 2 }, () => {
+  after(() => closeJava());
   for (const arch of ["x64", "arm64"]) test(`Windows preview (${arch}) checks the handoff before moving the feed`, async t => {
     const tmp = mkdtempSync(join(tmpdir(), "preview-win-"));
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -415,10 +471,10 @@ describe("release-deltas", { concurrency: 2 }, () => {
     echo "$key" >> "$BUCKET/deletes"
     rm -f "$obj"
   elif [ -n "$upload" ]; then
-    mkdir -p "$(dirname "$obj")"
+    mkdir -p "\${obj%/*}"
     cp "$upload" "$obj"
     echo "$key" >> "$BUCKET/puts"
-    if command -v md5sum >/dev/null; then tag=$(md5sum "$obj" | cut -d' ' -f1); else tag=$(md5 -q "$obj"); fi
+    if command -v md5sum >/dev/null; then tag=$(md5sum "$obj"); tag=\${tag%% *}; else tag=$(md5 -q "$obj"); fi
     printf '{"etag":"%s"}' "$tag"
   elif [ -f "$obj" ]; then
     cp "$obj" "$out"
@@ -464,7 +520,9 @@ describe("release-deltas", { concurrency: 2 }, () => {
     t.after(() => rmSync(cases, { recursive: true, force: true }));
     await parallel(["publish", "disabled", "failed", "missing", "wrong", "missingRaw", "wrongRaw", "tampered", "signature", "receipt"].map(mode => async () => {
       const dir = join(cases, mode);
-      cpSync(tmp, dir, { recursive: true });
+      mkdirSync(dir);
+      const entries = mode === "publish" ? ["bin", "pion", "scripts", "shared", "split", "old"] : ["bin", "pion", "scripts", "shared", "split"];
+      for (const name of entries) cpSync(join(tmp, name), join(dir, name), { recursive: true });
       await check(dir, mode);
     }));
 
@@ -553,7 +611,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
 
   test("every feed's deltas: made from what an installed build has, giving the raw package, the feeds amended", { skip: noJava }, async (t) => {
     const w = world(t);
-    addAndroid(w);
+    await addAndroid(w);
     // (--zst CLI is covered end-to-end by beta.sh win inside Windows preview)
     const { out } = await run(w.rel, w.pub, true);
 
@@ -591,7 +649,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const apk = json(w.rel, "android/beta/latest.json");
     assert.equal(apk.raw, undefined);
     assert.equal(apk.deltas.length, 1);
-    java(["apply", join(w.pub, APK(100)), join(w.rel, apk.deltas[0].file), join(w.tmp, "made.apk")]);
+    await java(["apply", join(w.pub, APK(100)), join(w.rel, apk.deltas[0].file), join(w.tmp, "made.apk")]);
     assert.ok(readFileSync(join(w.tmp, "made.apk")).equals(readFileSync(join(w.rel, APK(101)))));
 
     // The station: each platform's delta from 100 (found under the name it was put, and under its own), saying its
@@ -696,7 +754,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const w = world(t);
     const into = join(w.tmp, "into");
     const before = snapshot(w.rel);
-    await cliAsync(w.rel, w.pub, "--into", into);
+    await cliAsync(w.rel, w.pub, "--into", into, "--jobs", "2");
     assert.deepEqual(snapshot(w.rel), before);
     const made = Object.keys(snapshot(into));
     assert.ok(made.includes("mac/beta/latest.json") && made.includes("station-beta.json"));
@@ -770,7 +828,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     cpSync(w.rel, local, { recursive: true });
     await run(local, w.pub);
     const s = await serve(t, w.pub);
-    const r = await node(w.rel, "--releases", s.url);
+    const r = await node(w.rel, "--releases", s.url, "--jobs", "1");
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(snapshot(w.rel), snapshot(local), "the same deltas and feeds as from the directory");
     assert.ok(s.served.some((x) => x.status === 301) && s.served.some((x) => x.status === 307), "redirected");
@@ -891,7 +949,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const pub = join(tmp, "pub"), rel = join(tmp, "rel");
     for (const n of [98, 99, 100]) {
       put(tmp, `${n}.apk`, apkZip(n));
-      java(["repack", join(tmp, `${n}.apk`), join(tmp, `${n}.re.apk`)]);
+      await java(["repack", join(tmp, `${n}.apk`), join(tmp, `${n}.re.apk`)]);
       put(pub, APK(n), readFileSync(join(tmp, `${n}.re.apk`)));
     }
     // Base 97 is corrupt (not a valid zip): worker + DeltaBatch must reject it cleanly and still succeed on 100, 99, 98.
@@ -901,7 +959,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
       deltas: [99, 98, 97].map((from) => ({ from, file: `${APK(100)}.from-${from}.delta`, sha256: "c".repeat(64), size: 10 })),
     });
     put(tmp, "101.apk", apkZip(101));
-    java(["repack", join(tmp, "101.apk"), join(tmp, "101.re.apk")]);
+    await java(["repack", join(tmp, "101.apk"), join(tmp, "101.re.apk")]);
     put(rel, APK(101), readFileSync(join(tmp, "101.re.apk")));
     put(rel, "android/beta/latest.json", { versionCode: 101, versionName: "0.1.101", ...file(APK(101), readFileSync(join(rel, APK(101)))) });
     // --jobs 1 forces a single persistent worker + single DeltaBatch JVM; share javaClasses to avoid a duplicate javac.
@@ -911,7 +969,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     assert.match(out, /from 97 failed/);
     for (const d of feed.deltas) {
       const madeOut = join(tmp, `applied-${d.from}.apk`);
-      java(["apply", join(pub, APK(d.from)), join(rel, d.file), madeOut]);
+      await java(["apply", join(pub, APK(d.from)), join(rel, d.file), madeOut]);
       assert.ok(readFileSync(madeOut).equals(readFileSync(join(rel, APK(101)))), `android from ${d.from}`);
     }
   });
@@ -925,11 +983,13 @@ describe("release-deltas", { concurrency: 2 }, () => {
   });
 
   test("--platform rejects empty and unknown entries", async () => {
-    await parallel(["", "linux-x64,", "linux-x64,unknown"].map(p => async () => {
-      const r = await node("unused", "--platform", p);
-      assert.match(r.err, /usage: release-deltas/);
-      assert.notEqual(r.status, 0);
-    }));
+    for (const p of ["", "linux-x64,"]) {
+      assert.equal(parsePlatforms(["--platform", p]), null, `should reject ${JSON.stringify(p)}`);
+    }
+    assert.deepEqual(parsePlatforms(["--platform", "linux-x64,win32-x64,linux-x64"]), ["linux-x64", "win32-x64", "linux-x64"]);
+    const r = await node("unused", "--platform", "linux-x64,unknown");
+    assert.match(r.err, /usage: release-deltas/);
+    assert.notEqual(r.status, 0);
   });
 
   test("station shards before signing produce the same archives, deltas, fragments and merged feed", async (t) => {

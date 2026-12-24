@@ -60,8 +60,57 @@ CORE=${STILLFAIL_CORE:-pion}
 export STILLFAIL_CORE=$CORE
 ORIGIN=${STILLFAIL_ORIGIN:-https://app.still.fail}
 mkdir -p "$C"
-now() { python3 -c 'import time;print(time.time())'; }
-secs() { python3 -c "print(f'{$(now)-$1:.1f}')"; }
+now() {
+  local t
+  t=$(date +%s%N 2>/dev/null || true)
+  case "$t" in
+    ''|*[!0-9]*) python3 -c 'import time;print(time.time())' ;;
+    *)
+      if [ "${#t}" -ge 16 ]; then
+        echo "$t"
+      else
+        python3 -c 'import time;print(time.time())'
+      fi ;;
+  esac
+}
+secs() {
+  local t1 t0=$1 s1 f1 s0 f0 diff_ns abs tenths
+  case "$t0" in
+    ''|*[!0-9]*)
+      python3 -c "import time;print(f'{time.time()-$t0:.1f}')"
+      return ;;
+  esac
+  if [ "${#t0}" -lt 16 ]; then
+    python3 -c "import time;print(f'{time.time()-$t0:.1f}')"
+    return
+  fi
+  t1=$(date +%s%N 2>/dev/null || true)
+  case "$t1" in
+    ''|*[!0-9]*)
+      python3 -c "import time;print(f'{time.time()-$t0/1e9:.1f}')"
+      return ;;
+  esac
+  if [ "${#t1}" -lt 16 ]; then
+    python3 -c "import time;print(f'{time.time()-$t0/1e9:.1f}')"
+    return
+  fi
+  # Nanoseconds from GNU date +%s%N: split seconds and 9-digit ns, forcing base 10 against octal leading zeros.
+  s1=${t1:0:${#t1}-9}; f1=${t1:${#t1}-9}
+  s0=${t0:0:${#t0}-9}; f0=${t0:${#t0}-9}
+  diff_ns=$(( (10#${s1:-0} - 10#${s0:-0}) * 1000000000 + 10#${f1:-0} - 10#${f0:-0} ))
+  if [ "$diff_ns" -lt 0 ]; then
+    abs=$(( -diff_ns ))
+    tenths=$(( (abs + 50000000) / 100000000 ))
+    if [ "$tenths" -eq 0 ]; then
+      printf '0.0\n'
+    else
+      printf -- '-%d.%d\n' $(( tenths / 10 )) $(( tenths % 10 ))
+    fi
+  else
+    tenths=$(( (diff_ns + 50000000) / 100000000 ))
+    printf '%d.%d\n' $(( tenths / 10 )) $(( tenths % 10 ))
+  fi
+}
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_STEP_SUMMARY"; echo "$*"; }
 setenv() { export "$1=$2"; [ -z "${GITHUB_ENV:-}" ] || echo "$1=$2" >> "$GITHUB_ENV"; }
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
