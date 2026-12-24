@@ -797,7 +797,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   // (a station of another workspace a chat is shared with or from, asked in its workspace: outside.pion;
   // `owed` only permits outbound `xshare.changed { gone: true }` removal notices, never other queued asks)
   let outside_owed=method=="xshare.changed" && base_codec::json_get(request,"gone") is Some(Bool(true))
-  let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed)
+  let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed,asked_as=station_common::json_str_field(request,"as").unwrap_or(""))
   let mut used_ctrl_notify = false
   let (ws,peer,used_rig,used_moved_offered)=match outside {
     Some(ws) => (ws,outside_peer(store,id,secs),false,false)

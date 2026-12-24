@@ -40,8 +40,8 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   `share.` part) as `PeerRequest::outside` only for `OUTSIDE_METHODS`, only in a workspace this station is a full one of, only while the roster is current (a file's bytes
   for `session.put` alone, spooled as the workspace's own stations' are); everything else stays `peer not admitted`.
   Which of them it may ask (and in which workspace) is that part's word (`PlaneInbox::reach`, the pool's
-  `reach_pool`, `Reaches`), set before it asks: an ask in a workspace not this station's goes there only while reached, dialed at the addresses a shared
-  workspace lists, and its exchanges (asked or heard) end once that no longer holds (`outside_still`).
+  `reach_pool`, `Reaches`), set before it asks: an ask in a workspace not this station's (or it is only a rig of, asked `as` another) goes there only while
+  reached, at the addresses a shared workspace lists; its exchanges end once that no longer holds (`outside_still`).
 - `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
   `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it while concurrently
   listening for an early peer answer (`Promise.race([sending, answered])` via duplex `read_call_id`/`write_call_id`),
