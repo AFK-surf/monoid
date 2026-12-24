@@ -18,7 +18,7 @@ test "station_list says open and thisChat of task-only stations alone" {
     "{\"id\":\"r3\",\"name\":\"mini\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
     "{\"id\":\"r4\",\"name\":\"new\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"waiting\":true}," +
     "{\"id\":\"r5\",\"name\":\"pool\",\"mode\":\"tasks\",\"owner\":\"u1\",\"managed\":\"org\"}," +
-    "{\"id\":\"r6\",\"name\":\"away\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"},"  +
+    "{\"id\":\"r6\",\"name\":\"away\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
     "{\"id\":\"r7\",\"name\":\"quiet\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"unanswered\":\"could not be reached\"}]}",
   )
   debug_assert(has_rig_row(listed) && access_rig_ids(listed).join(",") == "r1,r2,r3,r6,r7", "asked of the rigs a grant is for")
