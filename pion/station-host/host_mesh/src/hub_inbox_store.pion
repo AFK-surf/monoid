@@ -191,6 +191,16 @@ fn HubInboxStore::record_transient(self : HubInboxStore, key : station_store::Hu
   self.record_transient_if_unreceipted(key, reason, at)
 }
 
+fn HubInboxStore::pending_attempts(self : HubInboxStore, key : station_store::HubInboxScope) -> Result[Int64, String] {
+  match self.open()? {
+    None => Ok(0L)
+    Some(db) => match station_store::hub_inbox_pending_attempts(db, key) {
+      Ok(n) => Ok(n)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
 fn HubInboxStore::load_pending_seqs(self : HubInboxStore, hub_id : String, station_id : String) -> Result[Array[Int64], String] {
   match self.open()? {
     None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }

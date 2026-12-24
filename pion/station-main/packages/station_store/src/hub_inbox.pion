@@ -833,6 +833,20 @@ pub fn hub_inbox_record_transient_if_unreceipted(
   })
 }
 
+/// How often the pending message of `key` was noted (its deliveries and its failures); 0 with none pending.
+pub fn hub_inbox_pending_attempts(db : sql_db::Db, key : HubInboxScope) -> Result[Int64, sql_db::SqlError] {
+  let row = db.first(
+    "SELECT attempts FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+    [
+      base_codec::json_str(key.hub_id),
+      base_codec::json_str(key.station_id),
+      base_codec::json_str(key.workspace_id),
+      sql_db::int64_to_json(key.seq),
+    ],
+  )?
+  Ok(match row { Some(r) => row_i64(r, "attempts", 0L); None => 0L })
+}
+
 /// Loads all unresolved pending `(seq, workspace_id, msg_id)` entries for `(hub_id, station_id)`.
 pub fn hub_inbox_load_pending_ws_entries(
   db : sql_db::Db,

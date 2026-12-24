@@ -18,6 +18,16 @@ fn reply_peer(req : host_mesh::PeerRequest, result : Result[base_codec::Json,Str
   match result { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
 }
 
+// What `result` is to its asker. A refusal of this station's own (`reject`) is one for good: the Hub's mailbox gives the
+// same request again until it is taken or refused, so an ordinary error would come back at every reconnect and hold back
+// the acknowledgement of everything after it. A store's error stays one to try again.
+fn peer_judged(result : Result[base_codec::Json,sql_db::SqlError]) -> PeerLetterOutcome {
+  match result {
+    Ok(v) => Answered(Ok(v))
+    Err(e) => if e.code == -1 { AnsweredRejected(e.message) } else { Answered(Err(e.message)) }
+  }
+}
+
 // Peer identity comes from the mesh envelope. An "as" from another workspace needs the share path.
 fn peer_workspace(req : host_mesh::PeerRequest, request : base_codec::Json) -> Result[String,String] {
   if req.workspace == "" || req.allow_rig { return Err("workspace membership required") }
@@ -243,7 +253,11 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     }
     other => Err(reject("unknown peer write method " + other))
   }
-  reply_peer(req,match result { Ok(v) => Ok(v); Err(e) => Err(e.message) })
+  match peer_judged(result) {
+    AnsweredRejected(why) => req.reject(why)
+    Answered(answer) => reply_peer(req,answer)
+    _ => ()
+  }
   true
 }
 

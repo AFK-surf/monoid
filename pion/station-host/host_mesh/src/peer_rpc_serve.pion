@@ -109,6 +109,14 @@ fn hex_of(s : String) -> String {
   sb.to_string()
 }
 
+// The stream of an exchange ended with no answer, let go. Its connection is kept for others, so nothing else closes it:
+// each one left was a socket to the front (or a native handle) held as long as the connection was in use.
+fn Plane::exchange_drop_stream(self : Plane, q : Exchange) -> Unit {
+  if q.stream < 0L { return }
+  let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+  q.stream = -1L
+}
+
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
   let n=self.net
   let value=decoded(d.json)
@@ -201,6 +209,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
       q.body = None
       if q.read_call_id != 0L { return true }
+      self.exchange_drop_stream(q)
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
       else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
       else {
@@ -234,6 +243,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     }
     if d.error != "" || q.deadline <= now {
       self.remove_active(q)
+      self.exchange_drop_stream(q)
       if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
       else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
       else {
@@ -338,6 +348,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }
     }
+    // (an answer sent whole, its end come late, is left to be read: only its deadline passed)
+    if !(q.stage is End && d.error == "") { self.exchange_drop_stream(q) }
     self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
     return true
   }

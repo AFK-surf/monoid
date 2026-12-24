@@ -1,0 +1,73 @@
+// A mailbox message no handler can take must not hold back the acknowledgement of all after it for good: one that kept
+// failing for a day and many deliveries is refused, and nothing younger, less tried or merely not handed on is.
+
+import "base_codec"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+let HGU_WS : String = "01HGGGGGGGGGGGGGGGGGGGGGGG"
+
+let HGU_HUB : String = "hub-give-up"
+
+fn hgu_frame(seq : Int64, at : Int64) -> base_codec::Json {
+  match hid_event_frame(HGU_WS, seq, "m" + seq.to_string(), "p") {
+    Obj(fields) => { fields.push(("at", base_codec::json_int64(at))); base_codec::json_obj(fields) }
+    other => other
+  }
+}
+
+/// Seq 1, taken by the Hub at `at` (ms), failing on each of `times` connections with seq 2 applied after it: what is
+/// acknowledged at the end, and the outcome kept of seq 1.
+fn hgu_fail(tag : String, id : Int, at : Int64, secs : Int64, times : Int, busy : Bool = false) -> (Int64, String) {
+  let dir = hid_temp_dir("give-up-" + tag)
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let st = hss_hex_id(id)
+  let mut acked = 0L
+  for i in 0..<times {
+    let (p, q) = hid_make_plane(st, HGU_WS, HGU_HUB, db_path, dir)
+    p.hub_peer_welcome(secs)
+    let _ = hp_drain_outbox(p)
+    p.hub_peer_frame(hgu_frame(1L, at), 100L, secs)
+    match q.try_take() {
+      Some(r) => if busy {
+        match p.hub.inbound.get(r.token) { Some(work) => p.hub_peer_transient(work, "the station is busy; try again shortly", secs); None => panic("not under way") }
+      } else { let _ = p.hub_peer_answer(r.token, Err("no chat takes this"), secs) }
+      None => ()
+    }
+    p.hub_peer_frame(hgu_frame(2L, at), 101L, secs)
+    match q.try_take() { Some(r) => { let _ = p.hub_peer_answer(r.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), secs) }; None => () }
+    acked = p.hub.machine.inbox.acked
+    p.hub.inbox_store.close()
+  }
+  let kept = hid_receipt_outcome(biz, station_store::HubInboxScope::{ hub_id: HGU_HUB, station_id: st, workspace_id: HGU_WS, seq: 1L, msg_id: "m1" })
+  biz.close()
+  hid_cleanup(dir)
+  (acked, kept)
+}
+
+test "a mailbox message that failed for a day and many deliveries is given up, and what came after it acknowledged" (w : World) {
+  station_sys::set_world(w)
+  let secs = 1800000000L
+  let day = 86400000L
+  let (acked, kept) = hgu_fail("old", 51, secs * 1000L - day - 1000L, secs, 12)
+  hid_must(kept == "rejected", "refused for good, got '" + kept + "'")
+  hid_must(acked == 2L, "all after it acknowledged, got " + acked.to_string())
+}
+
+test "a mailbox message is kept while it is young, little tried, of no said age, or was never handed on" (w : World) {
+  station_sys::set_world(w)
+  let secs = 1800000000L
+  let old = secs * 1000L - 2L * 86400000L
+  for one in [
+    ("young", hgu_fail("young", 52, secs * 1000L - 3600000L, secs, 12)),
+    ("little tried", hgu_fail("few", 53, old, secs, 3)),
+    ("of no said age", hgu_fail("ageless", 54, 0L, secs, 12)),
+    ("never handed on", hgu_fail("busy", 55, old, secs, 12, busy=true)),
+  ] {
+    let (what, came) = one
+    let (acked, kept) = came
+    hid_must(kept == "" && acked == 0L, what + ": kept to come again, got '" + kept + "' acked " + acked.to_string())
+  }
+}
