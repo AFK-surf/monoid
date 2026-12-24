@@ -63,6 +63,9 @@ struct ComposerShapeState {
   morph : motion::NodeWay
   /// How far `morph` was last seen (its box, once made, says it by the frames that drew it).
   mut seen : () -> Double
+  /// Whether it is locked, a card in its place, as last heard: its page left, asking `locked` itself would take its chat
+  /// (subscribed no more) up again.
+  mut shut_off : Bool
   mut quiet_depth : Int
   mut quiet_focus_pending : Bool
   mut field_mounted : Bool
@@ -82,6 +85,7 @@ fn ComposerShapeState::new(morph_init : Double) -> ComposerShapeState {
     held: signals::signal(false, same=fn(a, b) { a == b }),
     morph,
     seen: fn() { morph.value_at(ui::clock_now()) },
+    shut_off: false,
     quiet_depth: 0,
     quiet_focus_pending: false,
     field_mounted: false,
@@ -433,8 +437,9 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // (the shape of the one shown before it, this one's told from here on, shut or not)
     let was_drawn = if in_side { Option::None } else { cn.drawn }
     if on && !in_side {
+      shape_state.shut_off = signals::untracked(locked)
       cn.drawn = if made is Option::None {
-        Some(fn() { if signals::untracked(locked) { Option::None } else { Some((shape_state.seen)()) } })
+        Some(fn() { if shape_state.shut_off { Option::None } else { Some((shape_state.seen)()) } })
       } else {
         Option::None
       }
@@ -1451,6 +1456,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None =>
       // Keep the draft mounted. Change layout and keyboard focus together as the move starts or ends.
       box.reacts(locked, fn(on) {
+        shape_state.shut_off = on
         box.laid_nowhere(.Is(on), loc="src/sfpages/composer_node.pion@stillfail").in_use(.Is(!on)) |> ignore
       })
     }
