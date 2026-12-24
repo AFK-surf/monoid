@@ -222,3 +222,29 @@ fn pick_option_sig(opt : base_codec::Json, uf : Bool, can_uf : Bool, can_fb : Bo
   let bits = (if uf { 4 } else { 0 }) + (if can_uf { 2 } else { 0 }) + (if can_fb { 1 } else { 0 })
   bits.to_string() + pick_choices_key(opt)
 }
+
+/// The Devin Fusion sidekicks offered beside a lead model (`PickView.sidekicks`), none first; none where it has none.
+fn choose_sidekicks(base_lead : Option[String], avail_sides : Array[String], lead_model_id : String, lang : String) -> Array[base_codec::Json] {
+  let sidekicks : Array[base_codec::Json] = []
+  match base_lead {
+    Some(bl) => if avail_sides.length() > 0 {
+      sidekicks.push(base_codec::json_obj([
+        ("id", base_codec::json_str("")),
+        ("text", base_codec::json_str(i18n::tr(lang, "core-logic.choose.sidekick.none"))),
+        ("model", base_codec::json_str(lead_model_id)),
+        ("maker", base_codec::Json::Null),
+      ]))
+      for i in 0..<avail_sides.length() {
+        let s = avail_sides[i]
+        sidekicks.push(base_codec::json_obj([
+          ("id", base_codec::json_str(s)),
+          ("text", base_codec::json_str(present::sidekick_name(s, lang))),
+          ("model", base_codec::json_str("fusion-" + bl + "-sidekick-" + s)),
+          ("maker", present::model_maker_said(Some(s), base_codec::Json::Null, lang)),
+        ]))
+      }
+    }
+    None => ()
+  }
+  sidekicks
+}

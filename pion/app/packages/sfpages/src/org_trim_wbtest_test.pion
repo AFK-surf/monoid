@@ -146,7 +146,7 @@ test "this machine is offered as a station only where the workspace's org lets p
 
 ///|
 test "a station's overview: no 屏幕, Profile or 文件 part where the workspace's org hid 远程, Profile or 文件" {
-  let s = Some(so_obj([
+  let s = typed_station_of(so_obj([
     ("station", settings::str("ws1/st1")),
     ("id", settings::str("st1")),
     ("online", codec::Json::True),
@@ -154,8 +154,9 @@ test "a station's overview: no 屏幕, Profile or 文件 part where the workspac
     ("overview", so_obj([("drive", so_obj([("roots", codec::Json::Array([]))]))])),
   ]))
   let screens = Some(so_obj([("screens", codec::Json::Array([so_obj([("id", settings::str("s1")), ("name", settings::str("Main"))])]))]))
-  let all = station_overview_keys_by(s, screens, terminals=true)
-  let trimmed = station_overview_keys_by(s, screens, terminals=true, hidden=["remote", "profiles", "files"])
+  let keys = fn(hidden : Array[String]) { station_overview_keys_by(station_online(s), station_silent(s), station_has_host(s), sfbase::station_console_only_t(s), station_has_drive(s), screens, true, false, false, hidden) }
+  let all = keys([])
+  let trimmed = keys(["remote", "profiles", "files"])
   ot_must(all.contains("allScreens") && all.contains("profiles") && all.contains("drive"), "as before: " + all.join(","))
   ot_must(!trimmed.contains("allScreens") && !trimmed.contains("profiles") && !trimmed.contains("drive"), "hidden: " + trimmed.join(","))
   ot_must(collections::arr_iter(trimmed).all(fn(k) { !k.starts_with("allScreens/") }), "no screen's row: " + trimmed.join(","))

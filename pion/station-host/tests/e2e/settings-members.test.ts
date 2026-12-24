@@ -85,10 +85,13 @@ test("members' settings and chat marks over the member door: kept where Node kee
 
     // config.json's: owners and admins alone, merged into what is there.
     assert.equal((await ask(member, "PUT", "/network/settings", { congestion: "cubic" })).status, 403);
-    assert.equal((await ask(owner, "PUT", "/network/settings", {})).json.error, "expected congestion");
+    assert.equal((await ask(owner, "PUT", "/network/settings", {})).json.error, "expected congestion or dht");
     assert.equal((await ask(owner, "PUT", "/network/settings", { congestion: "reno" })).json.error, "congestion: expected cubic or bbr");
-    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic" });
+    assert.equal((await ask(owner, "PUT", "/network/settings", { dht: "yes" })).json.error, "dht: expected a boolean");
+    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic", dht: false, dhtDefault: false, dhtEnvOff: true });
     assert.deepEqual(config().network, { other: 1, congestion: "cubic" });
+    assert.deepEqual((await ask(owner, "PUT", "/network/settings", { dht: true })).json, { congestion: "cubic", dht: false, dhtDefault: false, dhtEnvOff: true });
+    assert.deepEqual(config().network, { other: 1, congestion: "cubic", dht: true });
 
     assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
     assert.equal(config().afreshAbove, 2.5);
@@ -128,7 +131,7 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.equal((await ask(owner, "PUT", "/agent-env", { text: "A=1\n9B=2" })).status, 400);
     const overview = (await ask(owner, "GET", "/overview")).json;
     assert.deepEqual(overview.agentEnv, [{ key: "API_TOKEN", value: "sk-ab…mnop", secret: true }, { key: "NO_PROXY", value: "a,b", secret: false }], "the overview says them");
-    assert.deepEqual(overview.network, { congestion: "cubic", canEdit: true });
+    assert.deepEqual(overview.network, { congestion: "cubic", dht: false, dhtDefault: false, dhtEnvOff: true, canEdit: true });
     assert.equal(overview.search.personal, true);
 
     // The cloud origin: only a home's managers, only from a legacy still.fail origin (this one is the test's own).

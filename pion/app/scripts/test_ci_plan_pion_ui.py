@@ -348,6 +348,12 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(plan_paths([p])["ui_check"], msg=p)
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
 
+    def test_bundled_sqlite_version_runs_ui_check(self) -> None:
+        """pion-ui-check's check-structure.mjs reads the bundled SQLite's version in client/Cargo.lock (rule 25)."""
+        p = "client/Cargo.lock"
+        self.assertTrue(workflow_triggers_for(p, load_workflow_paths()))
+        self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS})
+
     def test_operations_and_shapes_run_ui_check(self) -> None:
         """pion-ui-check's check-structure.mjs reads shared/ops.ts (rule 7) and shared/shapes (rule 8)."""
         for p in ("shared/ops.ts", "shared/shapes/schema.ts", "shared/shapes/common.ts"):
@@ -5328,7 +5334,8 @@ class PlanLaneGatesTest(unittest.TestCase):
             reach_file = os.path.join(reach_dir, "reach.json")
             cases = [
                 ("pull_request", "refs/pull/1/merge", True, True, False, False),
-                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, False, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, True, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False, False, True, False),
                 ("push", "refs/heads/main", True, True, True, True),
                 ("push", "refs/heads/main", False, False, True, False),
                 ("workflow_dispatch", "refs/heads/main", True, False, True, False),
@@ -5353,6 +5360,37 @@ class PlanLaneGatesTest(unittest.TestCase):
                     self.assertEqual("--affected-from" in p.stdout, want_aff, p.stdout)
                     self.assertEqual("--write-reach" in p.stdout, want_write, p.stdout)
                     self.assertIn(f"MARKER={'1' if want_marker else '0'}", p.stdout, p.stdout)
+                    self.assertNotIn("--no-run", p.stdout)
+
+            # With the merge queue's snapshot of this commit, a main push builds every test, runs none, and saves that
+            # snapshot as its own. Any other event ignores the file.
+            for ev, ref, taken in [
+                ("push", "refs/heads/main", True),
+                ("workflow_dispatch", "refs/heads/main", False),
+                ("schedule", "refs/heads/main", False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False),
+                ("pull_request", "refs/pull/1/merge", False),
+            ]:
+                with self.subTest(event=ev, queue_snapshot=True):
+                    rtmp = os.path.join(tmp, f"queue-{ev}")
+                    os.makedirs(rtmp)
+                    with open(os.path.join(rtmp, "queue-reach.json"), "w", encoding="utf-8") as rf:
+                        rf.write("queue")
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "HOME": os.path.join(tmp, "home"),
+                        "RUNNER_TEMP": rtmp,
+                        "GITHUB_EVENT_NAME": ev,
+                        "GITHUB_REF": ref,
+                    }
+                    p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                    self.assertEqual("--no-run" in p.stdout, taken, p.stdout)
+                    out = os.path.join(rtmp, "client-core-reach.json")
+                    self.assertEqual(os.path.exists(out), taken)
+                    if taken:
+                        self.assertNotIn("--affected-from", p.stdout)
+                        self.assertNotIn("--write-reach", p.stdout)
+                        self.assertIn("MARKER=1", p.stdout)
 
         # pack-ci skips --used-since when an incremental main push ran.
         m_used = re.search(

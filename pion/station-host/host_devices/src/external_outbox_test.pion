@@ -25,11 +25,11 @@ test "external card outbox: phone and rig decisions leave heads for sessions and
     device_name: None, card_session: Some("parent"), target_station: None,
   }
   if !store.db.exec("CREATE TRIGGER refuse_rig BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'refused'); END").is_ok() { panic("trigger") }
-  update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if !update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q]).is_err() { panic("expected refused rig enqueue error") }
   if q.take_card_outbox_wake() || rn_count(store, "SELECT COUNT(*) FROM closed_cards WHERE n=900") != 0L ||
   rn_count(store, "SELECT COUNT(*) FROM rig_requests WHERE id='r1'") != 0L { panic("failed enqueue must roll back") }
   if !store.db.exec("DROP TRIGGER refuse_rig").is_ok() { panic("drop trigger") }
-  update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if let Err(e) = update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q]) { panic("rig decision: " + e) }
   if !q.take_card_outbox_wake() || store.card_outcome_heads_count().unwrap_or(0) != 2 { panic("rig head") }
   if rn_count(store, "SELECT COUNT(*) FROM card_outbox WHERE field='rig' AND agent='parent' AND close_card=1 AND ts='rig-ts' AND outcome LIKE '%denied%'") != 1L { panic("rig author and outcome") }
   store.external_card_outbox = false
@@ -37,7 +37,7 @@ test "external card outbox: phone and rig decisions leave heads for sessions and
   if store.card_outcome_heads_count().unwrap_or(-1) != 0 ||
   rn_count(store, "SELECT COUNT(*) FROM entries WHERE kind='edit' AND target=900 AND card LIKE '%rig%denied%' AND author='parent'") != 1L { panic("standalone rig edit") }
   let bare = match DevicesStore::open(":memory:", "work") { Ok(s) => s; Err(e) => panic(e) }
-  update_and_close_rig_card_host(bare, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if let Err(e) = update_and_close_rig_card_host(bare, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q]) { panic("standalone rig decision: " + e) }
   if rn_count(bare, "SELECT COUNT(*) FROM rig_requests WHERE id='r1' AND status='denied'") != 1L ||
   bare.card_outcome_heads_count().unwrap_or(-1) != 0 || q.take_card_outbox_wake() { panic("standalone request without entries") }
   bare.close()

@@ -40,6 +40,7 @@ import { totalmem } from "node:os";
 import { log } from "../ops/log.ts";
 import { PROBE_WORD } from "./agent-scope.ts";
 import { platform } from "../platform/index.ts";
+import { productName } from "../ops/i18n.ts";
 
 const GiB = 1024 ** 3;
 
@@ -126,7 +127,7 @@ export const FENCE = [
 
 /// What a job's log is told when its scope was killed: at its own ceiling, or (`total`) at all the jobs' together.
 export const killedNote = (limits: MemoryLimits, total: number | null = null): string =>
-  `[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of ${Math.round(limits.max / 1024 ** 2)} MiB`
+  `[${productName()}] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of ${Math.round(limits.max / 1024 ** 2)} MiB`
   + (total !== null ? ` or at all jobs' together of ${Math.round(total / 1024 ** 2)} MiB` : "");
 
 /// The job's shell (`[sh, ["-c", script, name, command, exit, log]]`) under `fence`, its marker at `marker`.

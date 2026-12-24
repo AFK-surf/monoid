@@ -538,7 +538,7 @@ pub fn render_weixin_options_card(text : String, options : Array[String]) -> Str
 
 /// Renders an `options`, `text`, or `login` card as plain text for WeChat
 /// (1:1 with `station/src/weixin/surface.ts` `formatWeixinCard`).
-pub fn format_weixin_card(message : String, card : base_codec::Json, multi_hint : String = "", rec_tag : String = "recommended") -> String {
+pub fn format_weixin_card(message : String, card : base_codec::Json, multi_hint : String = "", rec_tag : String = "recommended", login_app : String = "Complete sign-in in the still.fail app.") -> String {
   let card_type = json_str_or(card, "type")
   if card_type == "" {
     return message
@@ -607,7 +607,7 @@ pub fn format_weixin_card(message : String, card : base_codec::Json, multi_hint 
       login_lines.push("Code: " + code)
     }
     if login_lines.length() == 0 {
-      login_lines.push("Complete sign-in in the still.fail app.")
+      login_lines.push(login_app)
     }
     parts.push(station_common::join_strings(login_lines, "\n"))
   }

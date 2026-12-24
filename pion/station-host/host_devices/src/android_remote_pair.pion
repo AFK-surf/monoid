@@ -138,7 +138,7 @@ pub fn tv_unreachable_code(said : String, host : String, port : Int, os : String
   Some(station_ops::notice_code("station.refused.device.tvUnreachable", args=[("host", base_codec::json_str(station_ops::notice_quote(host))), ("port", base_codec::json_int(port))]))
 }
 
-fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int, pairing : Bool) -> Result[(TvRemoteLink,base_codec::Json),station_devices::AndroidTvError] {
+fn tv_connect(name : String, identity : base_codec::Json, host : String, port : Int, wake : Int, pairing : Bool) -> Result[(TvRemoteLink,base_codec::Json),station_devices::AndroidTvError] {
   let args = base_codec::json_obj([
     ("host",base_codec::json_str(host)),("port",base_codec::json_int(port)),
     ("pairing",base_codec::json_bool(pairing)),
@@ -159,7 +159,7 @@ fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int
   }
   match base_codec::json_parse(raw) {
     Ok(hello) => match station_common::json_int64_field(hello,"id") {
-      Some(id) if id >= 0L => Ok((TvRemoteLink::{socket:id,carry:""},hello))
+      Some(id) if id >= 0L => Ok((TvRemoteLink::{socket:id,name,carry:""},hello))
       _ => Err(android_error("connection_error","the Android TV TLS socket did not open"))
     }
     Err(_) => Err(android_error("connection_error","the Android TV TLS socket did not return its description"))
@@ -181,8 +181,8 @@ fn tv_pair_packet(link : TvRemoteLink, wake : Int, kind : Int, step : protobuf::
 
 fn tv_pair_handshake(link : TvRemoteLink, wake : Int) -> Result[String,station_devices::AndroidTvError] {
   let request = protobuf::WireWriter::new()
-  request.write_string_field(1,"still.fail")
-  request.write_string_field(2,"still.fail")
+  request.write_string_field(1,link.name)
+  request.write_string_field(2,link.name)
   let ack = tv_pair_packet(link,wake,10,request,11,"pairing_request_ack")?
   let encoding = protobuf::WireWriter::new()
   encoding.write_int32_field(1,3)
@@ -210,7 +210,7 @@ fn tv_pair_key(own : base_codec::Json, peer : base_codec::Json) -> Result[Bytes,
   Ok(key.to_string().to_bytes())
 }
 
-fn tv_pair_open(host : String, port : Int, remote_port : Int, wake : Int) -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
+fn tv_pair_open(name : String, host : String, port : Int, remote_port : Int, wake : Int) -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
   let raw = match host_native::android_tv_tls(true,"{}",wake) {
     Ok(value) => value
     Err(e) => return Err(tv_pair_call(e,true))
@@ -219,7 +219,7 @@ fn tv_pair_open(host : String, port : Int, remote_port : Int, wake : Int) -> Res
     Ok(value) => value
     Err(_) => return Err(android_error("pair_failed","the station did not produce a client certificate"))
   }
-  let (link,peer) = tv_connect(identity,host,port,wake,true)?
+  let (link,peer) = tv_connect(name,identity,host,port,wake,true)?
   let start = fn() -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
     let secret_prefix = tv_pair_key(identity,peer)?
     let model = tv_pair_handshake(link,wake)?
@@ -236,7 +236,7 @@ fn tv_pair_open(host : String, port : Int, remote_port : Int, wake : Int) -> Res
   result
 }
 
-pub fn android_remote_pair(w : World, stop : host_runtime::CancelToken, address : String, given_port : Option[Int], given_remote_port : Option[Int] = None) -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
+pub fn android_remote_pair(w : World, stop : host_runtime::CancelToken, name : String, address : String, given_port : Option[Int], given_remote_port : Option[Int] = None) -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
   let target = adb_target(address,6467)?
   let port = given_port.unwrap_or(6467)
   let remote_port = given_remote_port.unwrap_or(6466)
@@ -245,7 +245,7 @@ pub fn android_remote_pair(w : World, stop : host_runtime::CancelToken, address 
   }
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err(android_error("connection_error","cannot watch Android TV pairing cancellation")) }
-  let paired = tv_pair_open(target.host,port,remote_port,wake)
+  let paired = tv_pair_open(name,target.host,port,remote_port,wake)
   host_runtime::unsubscribe(w,stop,wake)
   paired
 }

@@ -32,7 +32,7 @@ import { accept } from "../mesh/accept.ts";
 import type { Connection, Endpoints } from "../mesh/endpoint.ts";
 import { Reader, writeLine } from "../mesh/wire.ts";
 import { wall } from "../ops/fibers.ts";
-import { stationLang, tr } from "../ops/i18n.ts";
+import { productName, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type ChatMessage, type Handler, type InboundFile, type Member, type Person, type Place, type ThreadRef, isNotice, matchesProposalNotice, splitForSlack } from "../sessions/chat.ts";
 import type { Attachment } from "../store/store.ts";
@@ -1055,7 +1055,7 @@ export class GroupSurface extends ConnectedSurface {
   /// now on, `<space>/<topic>`. Where the anchor takes no topic of the station's, the space's lobby.
   async begin(channel: string, message: string, title = ""): Promise<{ thread: ThreadRef; ts: string }> {
     const topic = `t_${this.topicId()}`;
-    const opened = await this.say(channel, topic, "topic.open", { topic, title: topicTitle(title) || "still.fail" });
+    const opened = await this.say(channel, topic, "topic.open", { topic, title: topicTitle(title) || productName() });
     if ("refused" in opened) {
       log.warn("group", "a topic not opened for a relayed chat: its space's lobby instead", { connect: this.connect, space: channel, why: opened.refused });
       const lobby = threadOf(channel, LOBBY);

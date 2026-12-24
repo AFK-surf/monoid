@@ -274,7 +274,7 @@ test "claude_self_started_turn ignores bookkeeping and leaves the first work lin
   let bookkeeping = "{\"type\":\"rate_limit_event\"}\n{\"type\":\"system\",\"subtype\":\"task_started\"}\n{\"type\":\"system\",\"subtype\":\"task_updated\"}\n{\"type\":\"system\",\"subtype\":\"task_notification\"}\n"
   let offsets : Array[Int64] = []
   let io = frame_io([(bookkeeping + "{\"type\":\"assistant\",\"text\":\"" + ad_repeat("x",300) + "\"}\n").to_bytes()],offsets,[])
-  let idle = ClaudeIdle::{scanner:BoundedLineScanner::new(64),credential:ActiveCredential::{known:true,token:None},io:io}
+  let idle = ClaudeIdle::{scanner:BoundedLineScanner::new(64),tasks:ClaudeTasks::new(),credential:ActiveCredential::{known:true,token:None},io:io}
   let admit = fn() -> Option[WarmTurn] { host_runtime::cancel(input.stop); None }
   for _ in 0..<4 { debug_assert(idle.follow(w,input,admit) is Ok(None)) }
   debug_assert(!host_runtime::cancelled(input.stop))
@@ -315,6 +315,71 @@ test "claude_self_started_turn refuses invalidated, reopening and expired runner
   refused(expired)
   engine.close()
   db.close()
+  slot.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  ds_rm_rf(dir)
+}
+
+test "claude_self_started_turn holds its process while a background task runs, never for one its turn waited on" {
+  let tasks = ClaudeTasks::new()
+  let hear = fn(raw : String) -> Option[Bool] {
+    tasks.heard(raw,match base_codec::json_parse(raw) { Ok(j) => j; _ => panic(raw) })
+    tasks.turned()
+  }
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a\"}").is_none(),"one the turn waits on")
+  debug_assert(hear("{\"type\":\"result\",\"result\":\"ok\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b\",\"is_backgrounded\":true}") == Some(true))
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"c\",\"task_type\":\"local_agent\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"c\",\"patch\":{\"is_backgrounded\":true}}").is_none())
+  debug_assert(hear("{\"type\":\"result\",\"result\":\"ok\"}").is_none())
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b\",\"status\":\"completed\"}").is_none(),"the subagent still runs")
+  debug_assert(hear("{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"c\",\"patch\":{\"status\":\"killed\"}}") == Some(false))
+}
+
+test "claude_self_started_turn live runner says its background work before its turn ends, and its end while idle" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("claude-holds")
+  let key = "chat:k"
+  let owner = mbw_make_owner(dir)
+  let slot = osr_make_warm(key,"warm-1")
+  let script = "#!/bin/sh\nset -e\n" +
+  "read -r one\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b\",\"is_backgrounded\":true}'\n" +
+  "echo '{\"type\":\"result\",\"result\":\"one\"}'\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b\",\"status\":\"completed\"}'\n" +
+  "read -r two\n"
+  let (_,ready) = mbw_spawn_runner_script(bin,dir,station_drivers::RuntimeKind::Claude,"holds",script,949782L)
+  let input = RunnerInput::{ ..warm_input(""), data:dir, sessions:owner.box, events:owner.events }
+  let first = WarmTurn::{mar:None,input:input,prompt:user_line("first"),warm_only:false}
+  let stamp = slot.stamp
+  let box = slot.box
+  let stop = slot.stop
+  let leave = slot.leave
+  let told = slot.told
+  let socket = ready.socket
+  let pid = ready.runner
+  let seen : Array[String] = []
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let first = move first
+      let link = match runner_link(w,socket,pid,stop) { Ok(l) => l; Err(e) => panic(e) }
+      let agent = claude_agent(w,link_io(w,link),None,true,"")
+      let _ = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
+    })
+    while seen.length() < 3 {
+      match owner.box.recv_timeout(5000L) {
+        Ok(Some(WarmBackground(_,st,holding))) => { debug_assert(st == stamp); seen.push(if holding { "held" } else { "free" }) }
+        Ok(Some(Ended(_,_,None,_))) => seen.push("ended")
+        Ok(Some(_)) => ()
+        _ => { host_runtime::cancel(stop); panic("missing runner event: " + seen.join(",")) }
+      }
+    }
+    host_runtime::cancel(stop)
+  })
+  debug_assert(seen.join(",") == "held,ended,free",seen.join(","))
   slot.box.release(w)
   owner.box.release(w)
   owner.events.release(w)

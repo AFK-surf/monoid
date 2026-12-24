@@ -94,15 +94,23 @@ fn end_archived_site_signins(w : World, db : sql_db::Db, owner : TurnOwner, sess
 
 fn end_archived_site_signins_at(db : sql_db::Db, owner : TurnOwner, session : String, now : Int64) -> Array[String] {
   let errors : Array[String] = []
-  let rows = match db.all("SELECT id,body FROM signin_asks WHERE session=?1 AND status IN ('pending','filling','code','person','left') ORDER BY rowid",[base_codec::json_str(session)]) {
+  let rows = match db.all(
+    "SELECT id,status,body FROM signin_asks WHERE session=?1 AND (status IN ('pending','filling','code','person','left') OR (status='done' AND json_valid(body) AND json_type(body,'$.save')='text' AND (json_type(body,'$.kept') IS NULL OR json_extract(body,'$.kept')='pending'))) ORDER BY rowid",
+    [base_codec::json_str(session)],
+  ) {
     Ok(rows) => rows
     Err(e) => { errors.push("could not read an archived chat's sign-in requests: "+e.message); return errors }
   }
   for row in rows {
     let id = text_column(row,"id")
+    let status = text_column(row,"status")
     drop_signin_values(owner,id)
     let body = signin_parse_json_or(text_column(row,"body"),base_codec::json_obj([("id",base_codec::json_str(id))]))
-    if let Err(e) = signin_record_state(db,now,body,"ended",close=true,box=Some(owner.box)) {
+    if status == "done" {
+      if let Err(e) = signin_record_kept(db,now,body,"cancelled",box=Some(owner.box)) {
+        errors.push("could not close an archived chat's sign-in keep request: "+e)
+      }
+    } else if let Err(e) = signin_record_state(db,now,body,"ended",close=true,box=Some(owner.box)) {
       errors.push("could not close an archived chat's sign-in request: "+e)
     }
   }

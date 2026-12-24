@@ -482,7 +482,8 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-zero-hermes-test.sh": ("ui_check",),
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
-    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
+    "pion/app/scripts/ci_core_reach.py": ("ui_check", "client_core_test"),
+    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),
@@ -518,6 +519,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
+    "pion/app/scripts/test_ci_core_reach.py": ("ui_check",),
     "pion/app/scripts/test_ci_mq_artifact.py": ("ui_check",),
     "pion/app/scripts/test_ci_plan_pion_ui.py": ("ui_check",),
     "pion/app/scripts/test_ci_run_sharded_tests.py": ("ui_check",),
@@ -732,6 +734,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p.startswith("client/shell/src/"):
             # (the shell's ops: pion-ui-check's shell contract, `pion/client-core/test/shell-contract-parity.test.mjs`,
             # beside net_ops.pion's own core changes above)
+            out["ui_check"] = True
+        elif p == "client/Cargo.lock":
+            # (the bundled SQLite's version, which pion-ui-check's check-structure.mjs holds: rule 25)
             out["ui_check"] = True
         elif p == "scripts/native.ts":
             # (the contract's shell, and the web bundle's ghostty-vt.wasm, which build-stillfail.sh web fetches with it)
@@ -1059,6 +1064,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/brand-words.allow",
     "scripts/build-sw.mjs",
     "scripts/build-ui-pack-seed.sh",
     "scripts/changelog-put.sh",

@@ -70,6 +70,10 @@ pub fn default_on_software(_ws : String, _body : SoftwareBody) -> Result[form::J
   Err("software control unavailable")
 }
 
+pub fn default_on_network(_ws : String, _body : NetworkBody) -> Result[form::Json, String] {
+  Err("network control unavailable")
+}
+
 ///| Wiring contracts for Wave 12 assembly:
 ///| - `is_rig_workspace`: MUST return `false` when `cloud.removed()` is true (`station/src/rig/module.ts:171`).
 ///| - `on_pending_lock`: MUST NOT overwrite an already pinned workspace lock or an already named pending lock
@@ -83,6 +87,7 @@ pub struct RigModuleDeps {
   pub mut on_full_pending : (String, Int64) -> Result[Unit, String]
   pub mut on_join : (String, String, Option[String], String) -> Result[JoinResult, String]
   pub mut on_software : (String, SoftwareBody) -> Result[form::Json, String]
+  pub mut on_network : (String, NetworkBody) -> Result[form::Json, String]
   pub reach_device : (Device) -> Result[() -> Unit, String]
   pub stop_session : (String, String, String) -> Unit
   pub running : () -> Array[RunningChat]
@@ -385,6 +390,9 @@ pub fn view_to_json(v : RigView, meta : Option[RigOwnerMeta], has_proof : Bool) 
   if v.software_seq > 0L {
     fields.push(("softwareSeq", form::Json::Num(v.software_seq.to_double())))
   }
+  if v.network_seq > 0L {
+    fields.push(("networkSeq", form::Json::Num(v.network_seq.to_double())))
+  }
   match meta {
     Some(m) => {
       fields.push(("owner_email", form::Json::Str(m.owner_email)))
@@ -556,6 +564,14 @@ pub fn Rig::heard(
   } else if method == "rig.software" {
     match self.grants.verify_software(workspace, signed, chain) {
       Ok(s) => match (self.deps.on_software)(workspace, s.body) {
+        Ok(res) => return Ok(res)
+        Err(msg) => return Err(refusal_err(RefusalCode::Malformed, msg))
+      }
+      Err(e) => return Err(e)
+    }
+  } else if method == "rig.network" {
+    match self.grants.verify_network(workspace, signed, chain) {
+      Ok(s) => match (self.deps.on_network)(workspace, s.body) {
         Ok(res) => return Ok(res)
         Err(msg) => return Err(refusal_err(RefusalCode::Malformed, msg))
       }

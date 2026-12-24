@@ -240,6 +240,29 @@ class StatusPage(unittest.TestCase):
         self.assertNotIn('app.still.fail', page)
         self.assertNotRegex(page, r'(?<![\w.-])still\.fail(?![\w-])|still<i>')
 
+    # A link to the app shown in a chat: the picture says the product's name, so monoid's is its own.
+    def test_another_cloud_has_its_own_link_preview(self):
+        repo = Path(deploy.__file__).resolve().parent.parent
+        for cloud in ('monoid', ''):
+            with tempfile.TemporaryDirectory() as root, mock.patch.object(deploy, 'REPO', Path(root)):
+                site = Path(root) / 'dist' / 'cloud-web'
+                site.mkdir(parents=True)
+                for name in ('og-image.png', 'og-image-en.png'):
+                    (site / name).write_bytes((repo / 'web' / 'public' / name).read_bytes())
+                page = (repo / 'web' / 'app.html').read_text()
+                (site / 'index.html').write_text(page)
+                deploy.rebrand_static(cloud, ('cloud-web',))
+                out = (site / 'index.html').read_text()
+                cards = {name: (site / name).read_bytes() for name in ('og-image.png', 'og-image-en.png')}
+            if cloud:
+                self.assertEqual(cards['og-image.png'], (repo / 'website/assets/og/zh-CN.png').read_bytes())
+                self.assertEqual(cards['og-image-en.png'], (repo / 'website/assets/og/en.png').read_bytes())
+                self.assertIn('content="monoid · 所有设备，合为一体"', out)
+                self.assertIn('https://app.monoid.build/og-image.png', out)
+            else:
+                self.assertEqual(out, page)
+                self.assertEqual(cards['og-image.png'], (repo / 'web/public/og-image.png').read_bytes())
+
     def test_still_fail_deploys_its_page_as_it_is(self):
         self.assertEqual(deploy.status_site(''), Path(deploy.__file__).resolve().parent / 'status')
 

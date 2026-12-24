@@ -377,9 +377,13 @@ pub fn WorkspaceWatch::limit_bytes(self : WorkspaceWatch, session : String, stat
 // Only report a measurement for a still-working session. A partial walk can
 // establish an excess but cannot establish recovery. Limits are shared with
 // Node, including limits for the same chat on other stations.
-pub fn WorkspaceWatch::consider_disk(self : WorkspaceWatch, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
+// `stop` ends a walk at its next entry: what it saw by then is no reading, so nothing is kept, noted or said of it, and
+// the next round measures the workspace again.
+pub fn WorkspaceWatch::consider_disk(self : WorkspaceWatch, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String], stop : host_runtime::CancelToken, measure : (String, () -> Bool) -> base_codec::Json = fn(line : String, stopped : () -> Bool) -> base_codec::Json { footprint::answer_cancel(line, "/", stopped) }) -> Result[Unit,String] {
+  let stopped = fn() -> Bool { host_runtime::cancelled(stop) }
   self.consider_disk_with(session, workspace, now, working, notify, fn(walk_path : String, walk_stop : Int64) -> Result[(Int64, Bool), String] {
-    let reading = footprint::answer(FootprintAsk::{path:walk_path,stop_after:walk_stop,max_entries:1000000,max_duration_ms:60000}.to_json(),"/")
+    let reading = measure(FootprintAsk::{path:walk_path,stop_after:walk_stop,max_entries:1000000,max_duration_ms:60000}.to_json(), stopped)
+    if stopped() { return Err("workspace measuring stopped") }
     match station_common::json_int64_field(reading,"size") {
       Some(n) => Ok((n, station_common::json_bool_field(reading,"complete").unwrap_or(false)))
       None => Err("cannot measure workspace " + walk_path)

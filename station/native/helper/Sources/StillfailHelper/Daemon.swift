@@ -282,6 +282,12 @@ final class Daemon {
     return Self.grantedSince(started: started, startedFiles: startedFiles, fresh: fresh)
   }
 
+  /// The lock this process holds (main.swift), and how macOS opens the app again (a test's its own).
+  var lockHeld: Int32 = -1
+  var opens: (URL, NSWorkspace.OpenConfiguration, @escaping @Sendable (NSRunningApplication?, Error?) -> Void) -> Void = {
+    NSWorkspace.shared.openApplication(at: $0, configuration: $1, completionHandler: $2)
+  }
+
   /// This app again, a new process with the same socket and token (it takes the socket over as it starts), then this
   /// one ends: what macOS granted since is had from then on. The station's process is left as it is.
   func restart() {
@@ -289,13 +295,16 @@ final class Daemon {
     Curtain.shared.whenDown { self.reopen() }
   }
 
-  private func reopen() {
+  func reopen() {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
     configuration.activates = false
     configuration.addsToRecentItems = false
     configuration.environment = ["STILLFAIL_HELPER_SOCKET": socketPath, "STILLFAIL_HELPER_TOKEN": token, "STILLFAIL_HELPER_TAKEOVER": "1"]
-    NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+    // Let go of first: macOS says it opened once the new one is up, which it is only with the lock. Each waiting for the
+    // other, the new one gave up and both were gone.
+    if lockHeld >= 0 { _ = flock(lockHeld, LOCK_UN) }
+    opens(Bundle.main.bundleURL, configuration) { _, error in
       if let error { FileHandle.standardError.write(Data("stillfail-helper: not started again: \(error)\n".utf8)) }
       exit(0)
     }
