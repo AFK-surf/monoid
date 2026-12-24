@@ -37,6 +37,12 @@ Rules only: a file's Node source is its head comment's to say.
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
+- No thread waits for the log to be written: a line goes to host_runtime's `log_out`, whose one thread writes stderr (a
+  file on a disk that may not answer), dropped and counted when it cannot. Each package saying lines has its own
+  `io_eprintln` that hands them over (`log_line.pion`), in place of the runtime's; CLI commands write where they are.
+  Neither the actor's watch nor the thread pinging the launcher waits for the disk once the station is ready: what
+  needs it runs on a thread beside them (`run_samples`, `RequestWorker`, `HealthWrites`). Left on the
+  pinging thread: what a takeover carries is written to the vault and the passwords there, once.
 - A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
   for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over,
   counted by the launcher; agents' runners stay for it.

@@ -504,13 +504,15 @@ fn watch_failure_message(reason : String, label : String, takeover : String, pre
   "sessions actor: " + reason + ", on " + label + "; the process ends without it, " + takeover + pressure
 }
 
-fn report_watch_failure(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = []) -> Unit {
+// Says why, and ends the process: nothing here waits for the disk past `end_with_log_kept`'s time, for a disk that does
+// not answer is what a station stands still on.
+fn end_failed(w : World, data : String, version : String, msg : String, fields : Array[(String, base_codec::Json)], still : Array[String] = []) -> Unit {
   io_eprintln(w, msg)
   host_upkeep::station_log_error(w, "sessions", msg, fields)
   // The exporter may not flush before exit. The next station reads this file once.
-  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
+  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) }, crash=Some((data, host_upkeep::NodeCrash::{
     origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still,
-  })
+  })))
 }
 
 // A stall said, kept until the actor goes on: where it was as it was said (what the stall's own line names, so the two
@@ -541,17 +543,50 @@ fn StallSaid::ended(self : StallSaid, now : Int64, pressure : String, made : Ove
   fields
 }
 
+// The stacks asked for through `asks`, one at a time, on a thread of its own: the run directory, the sample's file and
+// its child all wait on the disk, which the watch never does. A sample under way as `asks` closes is ended.
+fn run_samples(w : World, data : String, asks : host_runtime::BoundedChan[Int]) -> Unit {
+  while asks.recv().is_some() {
+    match start_sample(w, data, host_shim::pid()) {
+      Some((child, file)) => {
+        let mut taking = true
+        while taking {
+          match proc::child_try_wait(w, child) {
+            Ok(None) => {
+              // timer: a child's exit has nothing to wait on here but the watch's own look
+              if asks.recv_timeout(WATCH_LOOK_MS) is Ok(None) { taking = false }
+            }
+            _ => taking = false
+          }
+        }
+        end_sample(w, Some((child, file)))
+      }
+      None => ()
+    }
+  }
+}
+
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on,
 // and once the station is ready one going on for `STALL_END_MS` ends the process. Once `shutdown_started` or `stop` is
 // told, an actor that does not begin stopping, or does not end it, has the process end without it.
+// It never waits for the disk: its lines go to the log's writer, its stacks to `run_samples`.
 fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
+  host_runtime::name_thread("actor-watch")
+  let samples : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_samples(w, data, samples) })
+    self.look(w, data, version, stop, shutdown_started, samples)
+    samples.close()
+  })
+}
+
+fn ActorWatch::look(self : ActorWatch, w : World, data : String, version : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken], samples : host_runtime::BoundedChan[Int]) -> Unit {
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut since_pressure = station_ops::pressure_now()
   let mut said : Option[StallSaid] = None
   let mut shutdown_at = -1L
   let mut enter_at = -1L
-  let mut sampling : Option[(proc::Child, String)] = None
   // (ready once the actor has left its startup: its first round comes after the station said it is ready)
   let mut ready = false
   // (a wake counted the stall from then, not again until the actor goes round)
@@ -569,27 +604,6 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
     if from != since { match said { Some(s) => said = Some(s.since(from)); None => () } }
     since = from
     renewed = renewing
-    match sampling {
-      Some((child, file)) => match proc::child_try_wait(w, child) {
-        Ok(Some(st)) => {
-          proc::child_close(w, child)
-          let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
-          if settle_sample_file(file, ok) {
-            io_eprintln(w, "sessions actor: every thread's stack in " + file)
-          }
-          sampling = None
-        }
-        Err(_) => {
-          let _ = proc::child_kill_tree(w, child)
-          let _ = proc::child_wait(w, child)
-          proc::child_close(w, child)
-          let _ = station_sys::unlink(file)
-          sampling = None
-        }
-        Ok(None) => ()
-      }
-      None => ()
-    }
     let step = self.step.load()
     let req_kind = self.request()
     if step != STEP_STARTING { ready = true }
@@ -607,9 +621,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
           let pressure_suffix = watch_pressure(since_pressure)
           let still = joining(step, sub_step, host_upkeep::sessions_threads().still_running())
           let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still), "the next station taking over", pressure_suffix)
-          report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), still=still)
-          end_sample(w, sampling)
-          host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
+          samples.close()
+          end_failed(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, phase=phase, still=still), still=still)
         }
         None => ()
       }
@@ -652,9 +665,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
         continue
       }
       let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step, phase=phase), "the launcher starting the next station", pressure_suffix)
-      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
-      end_sample(w, sampling)
-      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
+      samples.close()
+      end_failed(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step, phase=phase))
     }
     if said.is_some() || !stalled(step, now - since) { continue }
     let sub_step = self.sub_step.load()
@@ -665,7 +677,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
     // (said first: a sample takes seconds, and may not be had at all)
     io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + joining_label(step_label(step, req_kind, sub_step=sub_step, phase=phase), still) + pressure_suffix)
     host_upkeep::station_log_warn(w, "sessions", "sessions actor stalled", with_made(watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step, phase=phase, still=still), self.made, seen))
-    if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
+    // (one at a time: none asked while one is taken)
+    let _ = samples.try_send(0)
   }
-  end_sample(w, sampling)
 }

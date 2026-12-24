@@ -1,0 +1,48 @@
+// The log's writer against a disk that does not answer: a write that returns only once the test lets it.
+
+test "a log that cannot be written holds nobody: what there is no room for is dropped, and counted once it can" (w : World) {
+  let out = LogOut::new(3, 1000)
+  debug_assert(!out.offer("said before the writer runs\n"), "written where it is said")
+  debug_assert(out.begin() && !out.begin(), "one writer")
+  let entered : Channel[Unit] = Channel::new(1)
+  let release : Channel[Unit] = Channel::new(1)
+  let wrote : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut first = true
+      out.run(fn(line : String) -> Unit {
+        if first {
+          first = false
+          let _ = entered.send(())
+          let _ = release.recv()
+        }
+        wrote.with_lock(fn(xs) { xs.push(line) })
+      })
+    })
+    debug_assert(out.offer("stuck\n"), "taken")
+    // (the writer stands in its write from here on)
+    let _ = entered.recv()
+    for i in 0..<5 { debug_assert(out.offer("line " + i.to_string() + "\n"), "taken or dropped, never waited for") }
+    debug_assert(!out.flush(0L), "not written yet")
+    debug_assert(!out.end(0L), "an end does not wait past its time")
+    debug_assert(out.offer("said after the end\n"), "let go, never written where it is said")
+    release.close()
+  })
+  let said = wrote.with_lock(fn(xs) { xs.join("") })
+  debug_assert(said == "stuck\nline 0\nline 1\nline 2\nthe log could not be written in time: 2 lines dropped here\n", said)
+}
+
+test "a log's bytes are bounded too, and an end with a disk that answers has every line written" (w : World) {
+  let out = LogOut::new(100, 10)
+  let _ = out.begin()
+  debug_assert(out.offer("123456\n") && out.offer("too long\n") && out.offer("ab\n"), "taken or dropped")
+  let wrote : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { out.run(fn(line : String) -> Unit { wrote.with_lock(fn(xs) { xs.push(line) }) }) })
+    debug_assert(out.flush(60000L), "written")
+    debug_assert(out.end(60000L), "and the writer is done")
+  })
+  let said = wrote.with_lock(fn(xs) { xs.join("") })
+  debug_assert(said == "123456\nab\nthe log could not be written in time: 1 lines dropped here\n", said)
+  debug_assert(out.end(0L), "ended once")
+}
