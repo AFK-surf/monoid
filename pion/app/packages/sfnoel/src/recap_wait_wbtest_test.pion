@@ -16,6 +16,8 @@ struct RecapWait {
   mut pressed : Int
   mut made : Int
   mut disposed : Int
+  ///| A chat's draft in the app under it.
+  draft : sfbase::Writing
 }
 
 fn recap_wait(waits_unseen : Bool) -> RecapWait {
@@ -23,6 +25,8 @@ fn recap_wait(waits_unseen : Bool) -> RecapWait {
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   let src = recap_test_source([])
+  sfbase::writings_reset()
+  let draft = sfbase::writing(src, "recap:draft")
   let at : Array[RecapWait] = []
   let loc = "src/sfnoel/recap_wait_wbtest_test.pion"
   let t = ui::Tester::new(
@@ -30,6 +34,7 @@ fn recap_wait(waits_unseen : Bool) -> RecapWait {
     tree=fn(root) {
       root.box(fn(app) {
         app.grow(.Is(1.0), loc~).on_press(fn() { at[0].pressed = at[0].pressed + 1 }) |> ignore
+        ui::field(app, draft.field, placeholder="recap draft") |> ignore
       }, loc~) |> ignore
       recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
     },
@@ -38,7 +43,7 @@ fn recap_wait(waits_unseen : Bool) -> RecapWait {
     platform=0,
     loc="src/sfnoel/recap_wait_wbtest_test.pion:39@stillfail",
   )
-  let g = RecapWait::{ t, src, ready: false, failed: false, pressed: 0, made: 0, disposed: 0 }
+  let g = RecapWait::{ t, src, ready: false, failed: false, pressed: 0, made: 0, disposed: 0, draft }
   at.push(g)
   recap_register_3d_player(
     Recap3dPlayer::{
@@ -120,4 +125,68 @@ test "recap: with a player that does not wait unseen it covers the app from its 
   recap_wait_check(g.made == 2 && g.disposed == 1, "asked again, it begins afresh")
   recap_unregister_3d_player()
   recap_reset()
+}
+
+///| What the recap shows where it covers the app: its scene, or its summary card.
+fn recap_wait_card() -> Bool {
+  match recap_session.untracked() {
+    Some(sess) => sess.fallback_reason.untracked() == "webgl"
+    None => false
+  }
+}
+
+test "recap: a scene never ready gives way to the summary card, and the entry opens it again" {
+  let g = recap_wait(true)
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  // (a page in the background draws no frame: a minute there is no minute waited)
+  g.t.advance(60000.0)
+  g.t.frames(1)
+  recap_wait_check(recap_asked() && !recap_open(), "a minute without a frame is not waited out")
+  g.t.run_shown(18000.0)
+  recap_wait_check(!recap_open() && g.disposed == 0 && g.app_pressed(), "it gets ready still")
+  g.t.run_shown(3000.0)
+  recap_wait_check(recap_open() && recap_wait_card() && !g.app_pressed(), "the summary card covers the app")
+  recap_wait_check(g.made == 1 && g.disposed == 1, "its scene given back")
+  g.t.key(ui::key_escape)
+  g.t.frames(1)
+  recap_wait_check(!recap_asked() && g.app_pressed(), "Escape closes the card")
+  g.ready = true
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(3)
+  recap_wait_check(g.made == 2 && recap_open() && !recap_wait_card(), "asked for again, a new scene")
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: it covers the app between two words of an input method, and the draft stays as it was" {
+  let g = recap_wait(true)
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  g.draft.field.focus()
+  g.t.frames(1)
+  g.t.type_text("draft ")
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  g.t.compose("ni")
+  recap_wait_check(g.draft.field.composing(), "setup: it composes")
+  g.ready = true
+  g.t.run_shown(30000.0)
+  recap_wait_check(!recap_open() && g.disposed == 0, "nothing covers the app while a word is composed, however long")
+  recap_wait_check(g.draft.field.composing() && g.draft.field.focused(), "the word goes on")
+  g.t.type_text("你")
+  g.t.frames(2)
+  recap_wait_check(recap_open() && !recap_wait_card(), "the word done, the scene covers the app")
+  recap_wait_check(g.draft.field.text() == "draft 你", "the draft whole under it: " + g.draft.field.text())
+  g.t.key(ui::key_escape)
+  g.t.frames(1)
+  recap_wait_check(!recap_asked() && g.draft.field.text() == "draft 你", "and after it")
+  recap_wait_check(g.draft.field.focused(), "the draft has the focus again")
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+  sfbase::writings_reset()
 }
