@@ -250,6 +250,30 @@ fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, s
   out
 }
 
+/// Why chat `item` of `st` cannot go light to station `to` now ("": it can, or nothing here says it cannot): the station
+/// it goes to takes no chat handed to it, or refuses this one for want of an account (its `handoff_admit_local`).
+fn ClientCore::move_light_why(self : ClientCore, ws : String, to : String, agent : Option[base_codec::Json]) -> String {
+  match self.choose_overview(to) {
+    Some(o) if !store::station_switches_chats(o) => return i18n::tr(self.lang, "core-views.move.why.old")
+    _ => ()
+  }
+  let (runtime, model) = match agent {
+    Some(a) => (cj_string(a, "runtime").unwrap_or(""), cj_string(a, "model").unwrap_or(""))
+    None => return ""
+  }
+  // (not read yet: nothing says it would refuse)
+  let profiles = match self.choose_readable_profiles(to) { Some(ps) => ps; None => return "" }
+  if profile_list_fit(profiles, runtime, model, self.choose_now().to_double(), ws~) is Some(_) {
+    return ""
+  }
+  for p in profiles {
+    if profile_runs_rank(p, runtime, model, ws~) is Some(_) {
+      return i18n::tr(self.lang, "core-views.move.why.quota")
+    }
+  }
+  i18n::tr(self.lang, "core-views.move.why.account")
+}
+
 /// `#moveShown`: what was read as the page draws it, with the workspace's other stations as it has them now.
 fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> base_codec::Json {
   let st = topic_text(topic, "station")
@@ -260,6 +284,8 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let names : Array[(String, String)] = []
   let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
   let docs = self.move_overviews(ws, st, stations)
+  let item = if move_targets_only(topic) { topic_text(topic, "item") } else { "" }
+  let agent = if item != "" { self.agent_session(st, item) } else { None }
   for s in stations {
     if s.address == st {
       continue
@@ -274,6 +300,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
       ("name", base_codec::json_str(s.name)),
       ("free", base_codec::json_str(if s.online { present::move_free_text(overview, self.lang) } else { "" })),
       ("why", base_codec::json_str(why)),
+      ("light", base_codec::json_str(if s.online && item != "" { self.move_light_why(ws, s.address, agent) } else { "" })),
     ])
     names.push((s.id, s.name))
     if why == "" { first.push(row) } else { rest.push(row) }

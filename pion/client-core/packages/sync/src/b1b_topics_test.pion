@@ -156,6 +156,43 @@ test "B1b stationMove targetsOnly with a chat: what moving it takes beside its t
   ch_must(none.contains("\"name\":\"Elm\"") && !none.contains("\"measuring\"") && !none.contains("\"error\""), "no size: " + none)
 }
 
+test "B1b stationMove targetsOnly with a chat: a station that would refuse it light says why beside its room, one not read or fit says nothing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_session(core)
+  let agent = core.agent_session(ch_st("st1"), "s-1").unwrap_or(base_codec::Json::Null)
+  let (runtime, model) = (cj_string(agent, "runtime").unwrap_or(""), cj_string(agent, "model").unwrap_or(""))
+  ch_must(runtime != "" && model != "", "the chat's runtime and model: " + bc_s(agent))
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\"")
+  let mut n = 1
+  let said = fn(features : String, profiles : String) -> String {
+    ch_overview(core, "st2", "{\"move\":{\"offered\":true},\"features\":[" + features + "]" + profiles + "}")
+    core.invalidate_overview_cache(ch_st("st2"))
+    n += 1
+    for t in present::cj_arr(ch_topic(core, n, ask), "targets") {
+      if cj_string(t, "name") == Some("Elm") {
+        ch_must(cj_string(t, "why") == Some(""), "a full move is not held back")
+        return cj_string(t, "light").unwrap_or("none")
+      }
+    }
+    "no Elm"
+  }
+  let account = fn(m : String, quota : String) -> String {
+    ",\"profiles\":[{\"id\":\"p\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + m + "\"],\"check\":{\"state\":\"ok\"}" + quota + "}]"
+  }
+  let pion = "\"scheduling\""
+  let spent = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}"
+  let old = said("", account(model, ""))
+  ch_must(old == "版本太旧：更新后可选", "takes no chat: " + old)
+  ch_must(said(pion, account(model, "")) == "", "fits")
+  let used = said(pion, account(model, spent))
+  ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
+  let other = said(pion, account("another-model", ""))
+  ch_must(other == "没有账号能运行这个模型", "no account: " + other)
+  ch_must(said(pion, "") == "", "its accounts not read: nothing said")
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

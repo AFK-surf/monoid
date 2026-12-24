@@ -15,7 +15,7 @@ pub fn move_targets_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedMoveT
   let out : Array[core_bus::TypedMoveTarget] = []
   for x in settings::items(v, "targets") {
     let t = Some(x)
-    out.push(core_bus::TypedMoveTarget::{ station: settings::text(t, "station"), name: settings::text(t, "name"), free: settings::text(t, "free"), why: settings::text(t, "why") })
+    out.push(core_bus::TypedMoveTarget::{ station: settings::text(t, "station"), name: settings::text(t, "name"), free: settings::text(t, "free"), why: settings::text(t, "why"), light: settings::text(t, "light") })
   }
   out.take_imm()
 }

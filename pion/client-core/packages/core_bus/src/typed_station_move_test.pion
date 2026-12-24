@@ -1,6 +1,6 @@
 fn tsm_text() -> String {
   "{\"to\":\"willow\",\"moving\":{\"line\":\"L\"},\"targets\":[],\"targets\":[" +
-  "{\"station\":\"old\",\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"2 GB\",\"why\":\"\",\"mark\":\"hidden\"}," +
+  "{\"station\":\"old\",\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"2 GB\",\"why\":\"\",\"light\":\"spent\",\"mark\":\"hidden\"}," +
   "7,{\"name\":\"N\",\"name\":false,\"why\":\"busy\"}]," +
   "\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\",\"\",3,null,\"connects\"],\"count\":\"1 / 2\",\"opens\":true,\"action\":\"move\",\"more\":\"yes\",\"done\":1,\"total\":2," +
   "\"items\":[{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"stateText\":\"S\",\"note\":\"n\",\"action\":\"\",\"progress\":{\"done\":1,\"total\":4,\"text\":\"P\"},\"markText\":\"mt\",\"paused\":false}," +
@@ -13,8 +13,8 @@ test "a station's move compares the head and every field the page reads" {
   let text = tsm_text()
   let a = read(text)
   if !bus_json_equal(a.head, from_base(vi_base("{\"to\":\"willow\",\"moving\":{\"line\":\"L\"}}"))) { panic("head") }
-  if a.targets.length() != 3 || a.targets[0] != TypedMoveTarget::{ station: "willow", name: "Willow", free: "2 GB", why: "" } { panic("target") }
-  if a.targets[1] != TypedMoveTarget::{ station: "", name: "", free: "", why: "" } || a.targets[2].name != "" || a.targets[2].why != "busy" { panic("odd targets") }
+  if a.targets.length() != 3 || a.targets[0] != TypedMoveTarget::{ station: "willow", name: "Willow", free: "2 GB", why: "", light: "spent" } { panic("target") }
+  if a.targets[1] != TypedMoveTarget::{ station: "", name: "", free: "", why: "", light: "" } || a.targets[2].name != "" || a.targets[2].why != "busy" { panic("odd targets") }
   if a.modules.length() != 3 { panic("modules") }
   let m = a.modules[0]
   if m.id != "chats" || m.needs.length() != 3 || m.needs[1] != "" || m.needs[2] != "connects" || m.count != "1 / 2" || !m.opens || m.action != "move" || m.more { panic("module") }

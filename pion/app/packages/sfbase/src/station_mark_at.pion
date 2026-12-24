@@ -87,14 +87,14 @@ pub fn station_choice_mark(emoji : String, icon : String, address? : String, dis
 /// A station among others to choose from (a pick's or a menu's choice): by `key` (its address, or what the list
 /// chosen from names it by: its `address` then given apart), its name, and its mark as station_mark_at_node draws it
 /// (a menu's size, the words' ink, faint as its words are where it cannot be chosen); what it has to say in `value` (its room, how it is reached) and why it cannot be
-/// chosen in `note`.
-pub fn station_choice(key : String, name : String, emoji : String, icon : String, address? : String, value? : String, note? : String, disabled? : Bool) -> sf::Choice {
+/// chosen in `note` (`needs_tick`: why not till the pick's tick is on).
+pub fn station_choice(key : String, name : String, emoji : String, icon : String, address? : String, value? : String, note? : String, disabled? : Bool, needs_tick~ : String = "") -> sf::Choice {
   let address = match address { Some(v) => v, None => key }
   let value = match value { Some(v) => v, None => "" }
   let note = match note { Some(v) => v, None => "" }
   let disabled = match disabled { Some(v) => v, None => false }
 
-  sf::choice(key, name, note=note, value=value, disabled=disabled, mark=station_choice_mark(emoji, icon, address=address, disabled=disabled))
+  sf::choice(key, name, note=note, value=value, disabled=disabled, needs_tick~, mark=station_choice_mark(emoji, icon, address=address, disabled=disabled))
 }
 
 ///|

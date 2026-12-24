@@ -19,6 +19,8 @@ struct MoveFixture {
   mut stopping : Bool
   // What moving a chat takes: "" measured, "measuring", "none" (a station from before).
   mut size : String
+  // Why Cedar takes no chat light ("": it does).
+  mut light : String
 }
 
 ///|
@@ -40,6 +42,7 @@ fn move_fixture_reset() -> Unit {
   fx_move.refused = Option::None
   fx_move.stopping = false
   fx_move.size = ""
+  fx_move.light = ""
   fixture_move_asked.clear()
 }
 
@@ -62,6 +65,13 @@ pub fn fixture_move(offered? : Bool, stage? : String, off? : Bool, targets? : Bo
 /// A test's switch: what moving a chat takes, "" measured, "measuring", "none" for a station that does not say.
 pub fn fixture_move_size(size : String) -> Unit {
   fx_move.size = size
+  fx_changed()
+}
+
+///|
+/// A test's switch: why Cedar takes no chat light, "" where it does.
+pub fn fixture_move_light(why : String) -> Unit {
+  fx_move.light = why
   fx_changed()
 }
 
@@ -232,7 +242,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   // (what cannot move of the items read: 本机 Codex 登录, and 周报 once a turn moved chats)
   let cannot = if fx_move.stage == "empty" { 0 } else if mid || ended { 2 } else { 1 }
   let target = fn(id : String, name : String, free : String, why : String) {
-    obj([("station", str(id)), ("name", str(name)), ("free", str(free)), ("why", str(why))])
+    obj([("station", str(id)), ("name", str(name)), ("free", str(free)), ("why", str(why)), ("light", str(if id == "st3" && text(p, "item") != "" { fx_move.light } else { "" }))])
   }
   let targets = if fx_move.targets {
     [

@@ -218,7 +218,7 @@ fn run_light_move_outcome(
   let sent = send()
   let out = match sent {
     Replied(rep) => match light_move_error(rep) {
-      Some(e) => LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)]))
+      Some(e) => LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", unmoved_words(lang, e))]))
       None => LightMoveOutcome::Moved
     }
     Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)])) }

@@ -98,6 +98,30 @@ pub struct Choice {
   pub icon : String
   pub mark : Option[ChoiceMark]
   pub disabled : Bool
+  // (why it cannot be chosen till the pick's tick is on, said as its note meanwhile; "": it can)
+  pub needs_tick : String
+}
+
+///|
+/// Whether the choice cannot be chosen now, its pick's `tick` as it is.
+fn Choice::off(self : Choice, tick : Option[PickTick]) -> Bool {
+  self.disabled || (self.needs_tick != "" && !(tick is Some(k) && (k.on)()))
+}
+
+///|
+/// The choice's mark, a station's as faint as its words while its pick's `tick` keeps it from being chosen.
+fn Choice::marked(self : Choice, tick : Option[PickTick]) -> Option[ChoiceMark] {
+  match self.mark {
+    Some(.OfStation(emoji, icon, here, ink)) if self.needs_tick != "" =>
+    Some(.OfStation(emoji, icon, here, fn() { if self.off(tick) { theme().p.subtle } else { ink() } }))
+    m => m
+  }
+}
+
+///|
+/// What the choice says under its words now, its pick's `tick` as it is.
+fn Choice::noted(self : Choice, tick : Option[PickTick]) -> String {
+  if self.needs_tick != "" && !self.disabled && self.off(tick) { self.needs_tick } else { self.note }
 }
 
 ///|
@@ -158,13 +182,13 @@ fn choice_mark_key(m : Option[ChoiceMark]) -> String {
 }
 
 ///|
-pub fn choice(key : String, label : String, note? : String, value? : String, icon? : String, mark? : ChoiceMark, disabled? : Bool) -> Choice {
+pub fn choice(key : String, label : String, note? : String, value? : String, icon? : String, mark? : ChoiceMark, disabled? : Bool, needs_tick~ : String = "") -> Choice {
   let note = match note { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let icon = match icon { Some(v) => v, None => "" }
   let disabled = match disabled { Some(v) => v, None => false }
 
-  Choice::{ key: key, label: label, note: note, value: value, icon: icon, mark: mark, disabled: disabled }
+  Choice::{ key: key, label: label, note: note, value: value, icon: icon, mark: mark, disabled: disabled, needs_tick }
 }
 
 ///|

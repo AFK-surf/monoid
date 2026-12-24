@@ -1,8 +1,8 @@
 import "base_codec"
 
-/// A station the things may go to. Its `why` says what stands in the way.
+/// A station the things may go to. Its `why` says what stands in the way, its `light` what does of a light move alone.
 #derive(Eq)
-pub struct TypedMoveTarget { pub station : String, pub name : String, pub free : String, pub why : String }
+pub struct TypedMoveTarget { pub station : String, pub name : String, pub free : String, pub why : String, pub light : String }
 
 /// A module's item. Progress fields are empty or zero where `progress` is not an object.
 #derive(Eq)
@@ -66,17 +66,18 @@ fn move_module(j : base_codec::Json) -> TypedMoveModule {
 pub fn typed_station_move_from_base(j : base_codec::Json) -> TypedStationMoveView {
   let targets : Array[TypedMoveTarget] = []
   for t in bitems(Some(j), "targets") {
-    let mut station = ""; let mut name = ""; let mut free = ""; let mut why = ""
+    let mut station = ""; let mut name = ""; let mut free = ""; let mut why = ""; let mut light = ""
     for f in bfields(t) {
       let (k, v) = (f.0, Some(f.1))
       match k.length() {
         3 => if k == "why" { why = jtext(v) }
         4 => if k == "name" { name = jtext(v) } else if k == "free" { free = jtext(v) }
+        5 => if k == "light" { light = jtext(v) }
         7 => if k == "station" { station = jtext(v) }
         _ => ()
       }
     }
-    targets.push(TypedMoveTarget::{ station, name, free, why })
+    targets.push(TypedMoveTarget::{ station, name, free, why, light })
   }
   let modules : Array[TypedMoveModule] = []
   for m in bitems(Some(j), "modules") { modules.push(move_module(m)) }

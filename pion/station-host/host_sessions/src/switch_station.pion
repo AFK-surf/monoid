@@ -141,13 +141,13 @@ fn handle_member_handoff(
     return coded(404, "unknown session " + key, "station.refused.chat.gone")
   }
   if !(sql_db::row_val(row, "archived_at") is Null) {
-    return said(409, "archived sessions cannot be handed off")
+    return unmoved_refused("archived sessions cannot be handed off")
   }
   if !handoff_session_is_native_chat(db, key) {
-    return said(409, "only native client chats can be switched with this action")
+    return unmoved_refused("only native client chats can be switched with this action")
   }
   if owner.active.contains(key) || int_column(row, "running") != 0L {
-    return said(409, "session is currently running a turn")
+    return unmoved_refused("session is currently running a turn")
   }
   if change is Some(_) {
     if host_upkeep::handover_together(db, key).length() != 1 {
@@ -178,7 +178,7 @@ fn handle_member_handoff(
     allow_pinned_manual=true,
   ) {
     Ok(_) => later_reply(owner.data)
-    Err(err) => said(409, err)
+    Err(err) => unmoved_refused(err)
   }
 }
 
