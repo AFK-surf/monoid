@@ -108,7 +108,7 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
   let cloud = sfbase::speech_can().device
   let monoid_link_row = fn(g : view::View) {
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.monoidLink.name") }, press=fn() { (core.push)(.Plugin(monoid_link_route)) }, fn(r) {
-      r.icon("link")
+      r.icon(sfbase::place_icon("monoid-link"))
       r.title()
       r.note(fn() { sf::t("web-pages.plugins.monoidLink.summary") })
       r.value(fn() {

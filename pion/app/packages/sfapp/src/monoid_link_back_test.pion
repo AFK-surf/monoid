@@ -353,3 +353,13 @@ test "monoid.link on a phone: a page over the plugin's room is dragged off or le
     kept(t, made, "Android, called off")
   }
 }
+
+///|
+test "monoid.link: its mark is its own, in outline and solid, not the link the MCP services are marked with" {
+  let mark = sfbase::place_icon("monoid-link")
+  mlb_must(sf::icon_known(mark) && sf::icon_known(mark + "-fill"), "the mark is drawn: \{mark}")
+  for other in ["chats", "attention", "files", "remote", "profiles", "connects", "usage", "archive", "vault", "stations"] {
+    mlb_must(sfbase::place_icon(other) != mark, "\{other} has another mark")
+  }
+  mlb_must(mark != "link", "not the MCP services' mark")
+}
