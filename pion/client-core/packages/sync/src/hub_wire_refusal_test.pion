@@ -1,0 +1,38 @@
+import "base_codec"
+import "effect"
+
+fn hr_said(h : FakeHub) -> String {
+  match h.pool.hub_status("a") { Some(j) => base_codec::json_stringify(j); None => "" }
+}
+
+test "a Hub refusal is kept while its retry is on its way, and gone once welcomed" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(!hr_said(h).contains("refused"), "nothing refused yet")
+  h.control("{\"type\":\"challenge\",\"nonce\":\"n\"}")
+  h.control("{\"type\":\"error\",\"code\":\"forbidden\",\"error\":\"workspace not permitted\"}")
+  hub_must(hr_said(h).contains("\"code\":\"forbidden\""), "kept as the link closed: " + hr_said(h))
+  // The next dial says it still, until the Hub lets it in.
+  let again = match h.pool.link("a") { Some(l) => l; None => panic("no link") }
+  h.drain()
+  hub_must(h.opened == 2 && !again.welcomed && hr_said(h).contains("\"code\":\"forbidden\""), "kept over the retry: " + hr_said(h))
+  h.handshake()
+  hub_must(again.welcomed && !hr_said(h).contains("refused"), "gone once welcomed: " + hr_said(h))
+  h.stop()
+}
+
+test "a Hub refusal keeps no token, no unbounded words and no code that is not a word" {
+  let frame = fn(code : String, error : String) -> base_codec::Json {
+    base_codec::json_obj([("type", base_codec::json_str("error")), ("code", base_codec::json_str(code)), ("error", base_codec::json_str(error))])
+  }
+  let r = hub_refusal("grant-value", frame("unauthorized", "bad grant-value, Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"))
+  hub_must(r.code == "unauthorized" && !r.why.contains("grant-value") && !r.why.contains("abcdefghijklmnopqrstuvwxyz012345") && r.why.starts_with("bad [hidden]"), "no secret: " + r.why)
+  hub_must(hub_refusal("", frame("Not a word", "")).code == "unknown", "a code that is no word")
+  hub_must(hub_refusal("", frame("", "")).code == "unknown", "no code")
+  let mut long = ""
+  for _ in 0..<300 { long = long + "\u{4e2d}" }
+  // (three bytes a character: 66 of them whole within 200)
+  hub_must(hub_refusal("", frame("invalid", long)).why == long.slice(0, 198), "cut between characters")
+}

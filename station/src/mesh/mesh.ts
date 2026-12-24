@@ -419,6 +419,8 @@ export const MeshLive = Layer.effectDiscard(
           : conn.alpn().equals(ENROLLMENT_ALPN) ? enrollment.serve(conn)
           : conn.alpn().equals(TOOLS_ALPN) ? serveTools(gateways, conn)
           : serve(members, conn),
+        // (a member's device, as serve.ts's own lines name it; every other protocol's is a station's or a program's)
+        other: (conn) => (conn.alpn().equals(ALPN) ? "device" : "peer"),
         closing: STOPPING,
       });
       // (an endpoint that gives no more connections while the station runs, its driver ended, serves nothing again:

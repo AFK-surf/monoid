@@ -209,7 +209,7 @@ test("a connection is served as it comes beside the others, said as its serving 
     // One whose control stream ends with no hello: its serving fails, which is said, and it is closed.
     await (await wordless.openBi()).finish();
     assert.equal(await wordless.closed(), "station stopping");
-    assert.deepEqual(lines.map((l) => [l.level, l.fields]), [["INFO", { error: "Error: no credential" }]]);
+    assert.deepEqual(lines.map((l) => [l.level, { ...l.fields, lasted: typeof l.fields?.lasted }]), [["INFO", { error: "Error: no credential", device: device.id().slice(0, 12), lasted: "number" }]]);
     assert.equal(quiet.isClosed(), false);
     // The station stops: the one still being served is closed by it, before its endpoint is.
     await stop();

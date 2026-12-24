@@ -202,7 +202,7 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
     debug_assert(!line.contains("station stopping"), "refused device must not log station stopping")
     if line.contains("connection ended") { ended_lines.push(line) }
   }
-  debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused", "expected exact 'connection ended error=credential_refused', got " + ended_lines.join(", "))
+  debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused device=fedcba987654 lasted=0", "expected the refused device named, got " + ended_lines.join(", "))
 }
 
 test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" (w : World) {

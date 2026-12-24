@@ -712,6 +712,14 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
   self.hub_codec_done(d, now, secs)
 }
 
+// The most of a hub's refusal words the log says (hub-client.ts `REFUSAL_WORDS`).
+let HUB_REFUSAL_WORDS : Int = 200
+
+// A hub's refusal words as the log may say them: never the token this station showed it, and no longer than that.
+fn hub_refusal_words(error : String, token : String) -> String {
+  station_common::truncate_utf16(if token != "" { error.replace(token, "[token]") } else { error }, HUB_REFUSAL_WORDS)
+}
+
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
@@ -722,6 +730,13 @@ fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, s
     Stream(frame) => self.hub_member_frame(frame, now, secs)
     InvalidStream(id, _) if id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_fail(id, "Invalid Hub connector stream frame", Some(station_mesh::HUB_PROTOCOL_ERROR))
     InvalidStream(id, flags) => self.hub_bad_frame(id, flags)
+    Refused(code, error) => {
+      // (as hub-client.ts says it; the disconnect after says the code alone)
+      let fields = [("code", base_codec::json_str(code))]
+      if error != "" { fields.push(("error", base_codec::json_str(hub_refusal_words(error, match self.hub.token { Some(t) => t.token; None => "" })))) }
+      self.emit_mesh_log("WARN", "the hub refused a frame", fields)
+      self.hub_input(station_mesh::HubInput::Dropped(code), now, secs)
+    }
     Dropped(why) => {
       self.hub.token = None
       self.hub_disconnect(now, secs, why)

@@ -401,13 +401,17 @@ struct Members {
   refusal_watching : Map[Int64,Bool]
   refusal_stopped : Map[Int64,Bool]
   door_meta : Map[Int64,(String,Int64)]
+  // When each door's connection came, and what is behind its end where it ends before it is let in (the shell's error,
+  // the refusal's words).
+  door_came : Map[Int64,Int64]
+  door_cause : Map[Int64,String]
   // Doors whose device closed its connection, while why is asked: until when, and what the accept said (member_reply.pion).
   closing_why : Map[Int64,(Int64,String)]
   mut busy_warn_at : Int64
   mut busy_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
 
 fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
@@ -459,6 +463,7 @@ fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : 
   }
   let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:station_common::FifoQueue::new(),viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
   self.members.doors.set(handle,door)
+  self.members.door_came.set(handle,clock_now_ms_host())
   self.member_issue(handle,Credentials,mesh_door::direct_conn_accept_bi(handle))
 }
 
@@ -738,13 +743,17 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   let _ = self.members.closing_why.remove(door.conn)
   let meta = self.members.door_meta.get(door.conn)
   let _ = self.members.door_meta.remove(door.conn)
+  let came_ms = self.members.door_came.get(door.conn).unwrap_or(0L)
+  let _ = self.members.door_came.remove(door.conn)
+  let cause = self.members.door_cause.get(door.conn).unwrap_or("")
+  let _ = self.members.door_cause.remove(door.conn)
+  let now_ms = clock_now_ms_host()
+  let lasted_since = fn(since_ms : Int64) -> Int64 { if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L } }
   if door.viewer.is_some() {
     let (trace, since_ms) = match meta { Some(m) => m; None => ("", 0L) }
-    let now_ms = clock_now_ms_host()
-    let lasted_ms = if since_ms > 0L && now_ms >= since_ms { now_ms - since_ms } else { 0L }
-    self.log_member_ended(door.device,trace,reason,lasted_ms,None,None)
+    self.log_member_ended(door.device,trace,reason,lasted_since(since_ms),None,None)
   } else {
-    self.log_connection_ended(reason)
+    self.log_connection_ended(door.device,reason,cause,lasted_since(came_ms))
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
@@ -776,9 +785,10 @@ fn Plane::member_control_done(self : Plane, door : Door, step : MemberStep, d : 
   match step {
     CredentialRead => {
       let was_pending = door.state.is_pending_close()
+      if d.error != "" && door.viewer.is_none() && !was_pending { self.members.door_cause.set(door.conn,d.error) }
       let actions = match d.bytes {
         Some(b) if d.error == "" => door.state.feed_control(b,clock_now_ms_host(),fn(hello : base_codec::Json) -> mesh_door::AdmitResult {
-          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => mesh_door::AdmitResult::Refused(r) }
+          match self.member_line(door,hello,true,secs) { Ok(l) => mesh_door::AdmitResult::Admitted(l,Some(door.exp*1000L)); Err(r) => { self.members.door_cause.set(door.conn,r.error); mesh_door::AdmitResult::Refused(r) } }
         },fn(line : base_codec::Json) -> mesh_door::RenewOutcome {
           match self.member_line(door,line,false,secs) { Ok(l) => mesh_door::RenewOutcome::Reply(l,Some(door.exp*1000L)); Err(r) => mesh_door::RenewOutcome::SoftError(r.error) }
         })
@@ -834,7 +844,11 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     Closing => ()
     ClosedWhy => { self.member_closed_why(door,d); return true }
     Credentials => {
-      if d.error != "" || handle < 0L { self.member_close(door,0,"no credential"); return true }
+      if d.error != "" || handle < 0L {
+        if d.error != "" { self.members.door_cause.set(door.conn,d.error) }
+        self.member_close(door,0,"no credential")
+        return true
+      }
       door.control = handle
       self.member_issue(door.conn,CredentialRead,mesh_door::direct_istream_read(handle))
     }

@@ -1690,6 +1690,10 @@ test "hub wire handles error control frames on handshake, roster, and wake" {
   h1.control("{\"type\":\"challenge\",\"nonce\":\"n\"}")
   h1.control("{\"type\":\"error\",\"code\":\"unauthorized\",\"error\":\"invalid signature\"}")
   hub_must(h1.closed == 1 && h1.fallback == ["/overview"], "pre-welcome error closes immediately and falls back")
+  // The request ends as one of any lost socket (HUB_UNAVAILABLE, said `hub_down`), and the Hub's row keeps the code and words.
+  hub_must(h1.fallback_codes == ["hub_down"], "fallback code unchanged: " + h1.fallback_codes.join(","))
+  let refused = match h1.pool.hub_status("a") { Some(j) => base_codec::json_stringify(j); None => "" }
+  hub_must(refused.contains("\"refused\":{\"code\":\"unauthorized\",\"why\":\"invalid signature\"}"), "refusal kept: " + refused)
   h1.stop()
 
   // 2. Error on one workspace roster resolves pending_rosters so the link still becomes ready.

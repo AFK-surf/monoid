@@ -128,8 +128,14 @@ fn Plane::log_member_ended(self : Plane, device : String, trace : String, why : 
   self.emit_mesh_log("INFO", "a device's connection ended", fields)
 }
 
-fn Plane::log_connection_ended(self : Plane, error : String) -> Unit {
-  self.emit_mesh_log("INFO", "connection ended", [("error", base_codec::json_str(error))])
+// A connection that ended before its hello was let in (accept.ts): `error` the reason it was closed with, `cause` what
+// was behind it where that says more (the shell's error, the refusal's words), as Node's `error` says it.
+fn Plane::log_connection_ended(self : Plane, device : String, error : String, cause : String, lasted_ms : Int64) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(error))]
+  if cause != "" && cause != error { fields.push(("cause", base_codec::json_str(cause))) }
+  fields.push(("device", base_codec::json_str(short_device_id(device))))
+  fields.push(("lasted", base_codec::json_int64(lasted_ms)))
+  self.emit_mesh_log("INFO", "connection ended", fields)
 }
 
 fn Plane::drain_mesh_logs(self : Plane, w : World) -> Unit {

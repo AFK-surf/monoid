@@ -3,6 +3,7 @@
 // are given to it: the station's are mesh/mesh.ts's and rig/main.ts's; another program's server gives its door
 // (door.ts) with its own admission. scripts/mesh-base.ts keeps it so.
 import { Effect, FiberSet, type Scope } from "effect";
+import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Connection, Endpoint } from "./endpoint.ts";
 
@@ -12,8 +13,11 @@ export type Taken = {
   arrived?(conn: Connection): void;
   /// One connection, served until it ends. What it fails with (what it throws too) is given to `failed`.
   serve(conn: Connection): Promise<void>;
-  /// What is said of a connection whose serving failed: by default, the log's "connection ended" with the error.
+  /// What is said of a connection whose serving failed: by default, the log's "connection ended" with the error, the
+  /// start of the other end's id (under `other`) and how long the connection lasted (ms).
   failed?(error: unknown, conn: Connection): void;
+  /// The name the log's "connection ended" says the other end's id under: "peer" by default.
+  other?(conn: Connection): string;
   /// The reason a connection is closed with, code 0, as soon as it is served no more: however `serve` ended (it
   /// returned, it failed), and where the fibers' scope closes meanwhile (the program stopping), which is what the
   /// reason is to say. A connection `serve` closed itself before it ended keeps that close: so what is to reach the
@@ -33,6 +37,7 @@ export const accept = (endpoint: Pick<Endpoint, "accept">, how: Taken): Effect.E
     for (;;) {
       const conn = yield* Effect.promise(() => endpoint.accept());
       if (!conn) return;
+      const came = wall.now();
       how.arrived?.(conn);
       yield* FiberSet.run(
         connections,
@@ -40,7 +45,7 @@ export const accept = (endpoint: Pick<Endpoint, "accept">, how: Taken): Effect.E
           Effect.catch((e) => Effect.sync(() => {
             const error = (e as Error).cause ?? e;
             if (how.failed) how.failed(error, conn);
-            else log.info("mesh", "connection ended", { error: String(error) });
+            else log.info("mesh", "connection ended", { error: String(error), [how.other?.(conn) ?? "peer"]: conn.remoteId().slice(0, 12), lasted: wall.now() - came });
           })),
           Effect.ensuring(Effect.sync(() => conn.close(0, how.closing))),
         ),

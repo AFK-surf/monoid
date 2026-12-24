@@ -113,6 +113,7 @@ struct SharedHubLink {
   mut closed : Bool
   mut superseded : Bool
   mut token_refused : Bool
+  mut refusal : Option[HubRefusal]
   mut hello_sent : Bool
   mut welcomed : Bool
   mut connectors : Bool
@@ -723,8 +724,7 @@ fn SharedHubLink::control_k(
     "kicked" => k(effect::Exit::Failed(hub_error("hub_kicked")))
     "error" => {
       if !self.welcomed {
-        let why = j_str(frame, "error")
-        k(effect::Exit::Failed(hub_error(if why != "" { why } else { HUB_UNAVAILABLE })))
+        self.refused_k(grant, frame, k)
         return
       }
       let id = j_str(frame, "id")
@@ -1453,6 +1453,7 @@ fn HubClientPool::make_link(
     closed: false,
     superseded: false,
     token_refused: false,
+    refusal: match self.links.get(url) { Some(was) if !was.welcomed => was.refusal; _ => None },
     hello_sent: false,
     welcomed: false,
     connectors: false,
