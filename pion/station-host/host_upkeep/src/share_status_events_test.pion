@@ -252,7 +252,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   let lend_q = host_mesh::ReplyQueue::new(4)
   let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 99L, wake: 0L }
   let cases : Array[(String, Asked)] = [
-    ("LendUp", LendUp("p-1", host, "sh-1", 0, false, lend_reply)),
+    ("LendUp", LendUp("p-1", host, "sh-1", 0, "", lend_reply)),
     ("SlotRenewed", SlotRenewed(host)),
     ("PoolGet", PoolGet("sh-pool", host, 0)),
     ("Version", Version("sh-ver", host, 0)),
@@ -373,7 +373,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   s_move.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
   let move_lend_q = host_mesh::ReplyQueue::new(4)
   let move_lend_reply = host_mesh::Reply::{ queue: move_lend_q, token: 101L, wake: 0L }
-  s_move.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, move_lend_reply))
+  s_move.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, "", move_lend_reply))
   let m_lend_req = sr_pop_reply(s_move.plane)?
   s_move.ask(host, Some("w1"), req, Version("sh-1", host, 0))
   let m_ver_req = sr_pop_reply(s_move.plane)?
@@ -400,7 +400,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   s_lc.state.borrowed.set("sh-1", [("host", base_codec::json_str(host))])
   let lc_lend_q = host_mesh::ReplyQueue::new(4)
   let lc_lend_reply = host_mesh::Reply::{ queue: lc_lend_q, token: 102L, wake: 0L }
-  s_lc.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, lc_lend_reply))
+  s_lc.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, "", lc_lend_reply))
   let lc_req = sr_pop_reply(s_lc.plane)?
   lc_req.tell(Err("peer membership changed"))
   s_lc.handle_heard(None, sr_pop_heard(s_lc)?)
@@ -423,7 +423,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   let b_lend_reply = host_mesh::Reply::{ queue: b_lend_q, token: 103L, wake: 0L }
   s_busy.ask(host, Some("w1"), req, Get("sh-busy", host, 0))
   let b_get_req = sr_pop_reply(s_busy.plane)?
-  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, b_lend_reply))
+  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, "", b_lend_reply))
   let b_lend_req = sr_pop_reply(s_busy.plane)?
   b_get_req.tell_unreached(host_mesh::PEER_TRANSPORT_BUSY)
   s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
@@ -439,7 +439,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   sr_check(match b_lr.result { Err(e) => sr_clean_not_lent(e); Ok(_) => false }, "PEER_TRANSPORT_BUSY LendUp replies clean not_lent")?
   s_busy.ask(host, Some("w1"), req, Get("sh-stopped", host, 0))
   let stp_get_req = sr_pop_reply(s_busy.plane)?
-  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, b_lend_reply))
+  s_busy.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, "", b_lend_reply))
   let stp_lend_req = sr_pop_reply(s_busy.plane)?
   stp_get_req.tell_unreached("station mesh stopped")
   s_busy.handle_heard(None, sr_pop_heard(s_busy)?)
@@ -536,7 +536,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   ] {
     s_p2.ask(host, Some("w1"), req, Get("sh-loc", host, 0))
     let lg = sr_pop_reply(s_p2.plane)?
-    s_p2.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, false, p2_lend_reply))
+    s_p2.ask(host, Some("w1"), req, LendUp("p-1", host, "sh-1", 0, "", p2_lend_reply))
     let ll = sr_pop_reply(s_p2.plane)?
     lg.tell_unreached(msg)
     s_p2.handle_heard(None, sr_pop_heard(s_p2)?)

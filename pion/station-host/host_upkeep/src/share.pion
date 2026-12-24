@@ -136,9 +136,9 @@ enum Asked {
   // A copy's id, the host asked and the copy's generation then (`gens`).
   Version(String,String,Int)
   Get(String,String,Int)
-  // A lend for a process here: the profile, its host, share id and the copy's generation when asked, whether the one
-  // before was refused.
-  LendUp(String,String,String,Int,Bool,host_mesh::Reply)
+  // A lend for a process here: the profile, its host, share id, the copy's generation when asked, and any refused
+  // token ("" if none).
+  LendUp(String,String,String,Int,String,host_mesh::Reply)
   // The plane's word on the stations asked again before a login is lent (`share.lend`, a lend that waited).
   Fresh(Lending_)
   // This station's word on itself told (`share.autoChats`).
