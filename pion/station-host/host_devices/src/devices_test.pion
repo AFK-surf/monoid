@@ -746,3 +746,33 @@ test "DevicesStore::open skips write lock on already-initialized DB while anothe
     Err(e) => debug_assert(false, "DevicesStore::open must succeed without write lock on already-initialized DB: " + e)
   }
 }
+
+test "DevicesStore and rig_requests treat handed-over chats as ended across restart and restore liveness when chat returns" {
+  let db = test_db_path("handed_over_live_here")
+  let store = match DevicesStore::open(db, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.db.exec("CREATE TABLE IF NOT EXISTS handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL);").is_ok(), "handed_over table")
+  debug_assert(store.db.exec("INSERT INTO sessions(key, workspace, ws, archived_at) VALUES('s-move', '/tmp', 'ws-a', NULL);").is_ok(), "seed s-move")
+
+  // Live (and failed move): live here.
+  debug_assert(store.session_is_live_here("s-move") == Ok(true), "live session is live here")
+  debug_assert(!query_session_archived(store.db, "s-move"), "live session not archived in rig check")
+
+  // Committed handed_over (before ws flip): treated as ended.
+  debug_assert(store.db.exec("INSERT INTO handed_over(session, station, ws, at) VALUES('s-move', 'st-b', 'ws-a', 100);").is_ok(), "insert handed_over")
+  debug_assert(store.session_is_live_here("s-move") == Ok(false), "handed_over session not live here")
+  debug_assert(query_session_archived(store.db, "s-move"), "handed_over session treated as ended in rig check")
+
+  // Phase-1 style handed:<ws> without handed_over row: also treated as ended.
+  debug_assert(store.db.exec("DELETE FROM handed_over WHERE session = 's-move'; UPDATE sessions SET ws = 'handed:ws-a' WHERE key = 's-move';").is_ok(), "set handed ws")
+  debug_assert(store.session_is_live_here("s-move") == Ok(false), "handed:ws-a session not live here")
+  debug_assert(query_session_archived(store.db, "s-move"), "handed:ws-a session treated as ended in rig check")
+
+  // Returned chat: ws restored and no handed_over row -> live again.
+  debug_assert(store.db.exec("UPDATE sessions SET ws = 'ws-a' WHERE key = 's-move';").is_ok(), "restore live ws")
+  debug_assert(store.session_is_live_here("s-move") == Ok(true), "returned session live again")
+  debug_assert(!query_session_archived(store.db, "s-move"), "returned session not archived in rig check")
+  store.close()
+}

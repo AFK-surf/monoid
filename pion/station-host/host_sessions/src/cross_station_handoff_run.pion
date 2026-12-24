@@ -640,6 +640,8 @@ fn handle_cross_station_handoff_recovered(
   aborted : ImmArray[String],
   remaining : Int,
   remoting~ : Option[Remoting] = None,
+  passwords~ : Option[host_passwords::PasswordsService] = None,
+  devices~ : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   owner.failover.handoff_recover_running = false
   let now_ms = owner.wall_ms(w)
@@ -660,6 +662,7 @@ fn handle_cross_station_handoff_recovered(
         let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
       }
     }
+    match remoting { Some(rm) => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); None => () }
     let _ = owner.failover.handoff_in_flight.remove(sk)
   }
   let wake_keys : Array[String] = []
@@ -847,6 +850,9 @@ fn handle_cross_station_handoff_done(
   data : String,
   slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit],
   outcome : CrossStationHandoffOutcome,
+  remoting~ : Option[Remoting] = None,
+  passwords~ : Option[host_passwords::PasswordsService] = None,
+  devices~ : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
@@ -874,6 +880,7 @@ fn handle_cross_station_handoff_done(
     }
     // (the target took the thread: this session leaves every list and nothing here wakes it again)
     handoff_connect_retire_in_actor(db, owner, outcome.key, outcome.ws, now_ms, w_opt=Some(w))
+    match remoting { Some(rm) => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, outcome.key); None => () }
     if outcome.turn != "" {
       engine.app.gen().counters.now = now_ms.to_double()
       if engine.end_turn(outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { "other: handed_off" }), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
