@@ -179,3 +179,38 @@ test "team try: a person's ask is refused at once where there is nothing to try,
   debug_assert(door.tokens.team_tries.length() == 0, "neither is under way")
   a.end()
 }
+
+test "team limit: what no person said waits for the time or the account, a person's word does not" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-unsaid", [("team", "", 10, "", "")])
+  let db = a.store.db
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  let every = host_upkeep::TEAM_TRY_MS
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let told = fn(text : String) -> Unit { debug_assert(a.owner.notices.push(db, "s-1", text, HR_NOW).is_ok(), "a notice") }
+  let gives = fn(now : Int64) -> Int {
+    let n = fb260_run_deliver(db, a.owner, now).length()
+    let _ = a.owner.active.remove("s-1")
+    n
+  }
+  let left = fn() -> Int64 { net_redeliver_delay_ms(a.owner, a.owner.mono_ms()) }
+  told("a job ended")
+  debug_assert(gives(HR_NOW + 1000L) == 0 && a.owner.notices.pending.contains("s-1"), "held, and kept")
+  debug_assert(left() > every - 60000L && left() <= every - 1000L, "given again as the time is over")
+  debug_assert(gives(HR_NOW + every + 1000L) == 1 && left() == -1L, "its time over: the one try")
+  // Well again before its time: given at once.
+  debug_assert(gives(HR_NOW + 2000L) == 0 && left() > 0L, "held")
+  let woke : Array[Bool] = []
+  a.owner.failover.team_well(spent_key("team", "gemini"))
+  team_recovered(None, db, a.owner, on_wake=fn() -> Unit { woke.push(true) })
+  debug_assert(left() == 0L && woke.length() > 0 && gives(HR_NOW + 3000L) == 1, "well again")
+  // A person's word runs there meanwhile.
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW + 4000L)
+  debug_assert(gives(HR_NOW + 5000L) == 0, "held")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'chat','c-9','1',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9,'s-1','chat',1)", []).is_ok(), "in it")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(9,1,'message','1','person','lin@example.com','go on',?1)", [sql_db::int64_to_json(HR_NOW + 5500L)]).is_ok(), "said")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(9,1,'s-1')", []).is_ok(), "to it")
+  debug_assert(gives(HR_NOW + 6000L) == 1, "a person's word runs")
+  a.end()
+}
