@@ -313,6 +313,7 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
   }
   if capture.owner != "" { fields.push(("openedBy",base_codec::json_str(capture.owner))) }
   if capture.farview { fields.push(("farview",base_codec::json_bool(true))) }
+  if let Some(access) = capture.access { fields.push(("access",access)) }
   fields.push(("control",base_codec::json_bool(screen_control(view))))
   if let Some(v) = view {
     let by = views.changed_by(v.id)
@@ -323,22 +324,6 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
 
 fn screen_ended(reason : String) -> String {
   screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("ended",base_codec::json_str(reason))])))
-}
-
-fn screen_failure(link : SocketStream, w : World, status : Int, message : String, reason : Option[String] = None) -> Result[Unit,String] {
-  let fields = [("error",base_codec::json_str(message))]
-  if let Some(r) = reason {
-    fields.push(("reason",base_codec::json_str(r)))
-    let access_fields = [("capture",base_codec::json_bool(false)),("control",base_codec::json_bool(false)),("reason",base_codec::json_str(r))]
-    if r == "linuxPortalConsent" { access_fields.push(("asking",base_codec::json_bool(true))) }
-    if let Some(h) = linux_access_help(Some(r)) {
-      fields.push(("help",base_codec::json_str(h)))
-      access_fields.push(("help",base_codec::json_str(h)))
-    }
-    fields.push(("access",base_codec::json_obj(access_fields)))
-  }
-  let body = base_codec::json_stringify(base_codec::json_obj(fields))
-  link.write(w,"{\"status\":"+status.to_string()+",\"headers\":{\"content-type\":\"application/json\"}}\n"+body)
 }
 
 fn screen_reply(link : SocketStream, w : World, datagrams : Int64) -> Result[Unit,String] {
@@ -704,19 +689,19 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
   if host_runtime::cancelled(link.stop) { Ok(()) } else { screen_write(writer,screen_ended("finished"),stall) }
 }
 
-pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, helper : Option[DesktopHelper] = None, simulators : Option[SimulatorScreens] = None) -> Unit {
+pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, helper : Option[DesktopHelper] = None, simulators : Option[SimulatorScreens] = None, lang : String = "") -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   if let Ok(reactor) = opened {
     if tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
       let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop,received:"",eof:false}
-      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths,helper,simulators)
+      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths,helper,simulators,lang=lang)
     }
     reactor.close(w)
   }
   tcp_close(w,fd)
 }
 
-fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], shared_helper : Option[DesktopHelper], simulators : Option[SimulatorScreens]) -> Result[Unit,String] {
+fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], shared_helper : Option[DesktopHelper], simulators : Option[SimulatorScreens], lang : String = "") -> Result[Unit,String] {
   let doc = match base_codec::json_parse(ask) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = desktop_video_options(doc)
   if options.codecs.length() == 0 { return screen_failure(link,w,400,"screen.codecs: one of h265, h264, jpeg") }
@@ -736,9 +721,10 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let title = match entry { Some(sim) => sim.screen.title; None => station_sys::hostname() }
   let drop_folder = fn() -> String { screen_drop_folder(screen_home_dir(w)) }
   let timing = ViewTiming::new()
-  let words = host_upkeep::config_lang(w,data)
+  let words = host_upkeep::config_lang(w,data).in_lang(lang)
   let run_view = fn(desktop : DesktopFrames) -> Result[Unit,String] {
-    let desktop_pipe = desktop_screen_capture(desktop,title)
+    let access = match helper { Some(h) if simulator == "" => match h.cached_status() { Some(at) => mac_access(at,words); None => None }; _ => None }
+    let desktop_pipe = ScreenCapture::{..desktop_screen_capture(desktop,title),access}
     let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator,gone:match entry { Some(sim) => Some(sim.stop); None => None }} }
     let first = pipe.first_picture()?
     // (joined, and its curtain had, before its client is answered: one it replaces, closed as soon as this one is
@@ -784,11 +770,12 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   }
   let result = match entry {
     Some(sim) => match helper { Some(helper) => with_simulator_frames(w,link.stop,helper,options,sim.screen,use); None => Err("still.fail Helper is not installed on this Mac") }
-    None => with_desktop_video(w,link.stop,helper,data,assets,options,use)
+    None => with_desktop_video(w,link.stop,helper,data,assets,options,use,words=Some(words))
   }
   match result {
     Ok(_) => Ok(())
     Err(e) if !timing.started && e == NO_DESKTOP_CODEC => screen_failure(link,w,415,words.tr("station.screen.codec",[("codec",if station_sys::os_name() == "darwin" { "H.265, H.264, JPEG" } else { "H.264, JPEG" })]))
+    Err(e) if !timing.started && mac_refused_body(e).is_some() => screen_answer(link,w,503,mac_refused_body(e).unwrap_or(""))
     Err(e) if !timing.started && !host_runtime::cancelled(link.stop) => {
       let (reason, msg) = linux_split_reason(e)
       screen_failure(link,w,503,"The screen could not be opened: "+msg,reason=reason)

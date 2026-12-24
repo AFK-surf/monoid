@@ -1,4 +1,6 @@
 import "collections"
+import "sf"
+import "ui"
 
 ///|
 test "every word of the settings' table has all 5 languages (scripts/strings)" {
@@ -19,4 +21,27 @@ test "every word of the settings' table has all 5 languages (scripts/strings)" {
     }
   }
   if !(lacking == []) { panic("assert_eq failed at lang_wbtest.mbt:18") }
+}
+
+///|
+test "every word these pages say names the product they run as" {
+  let _t = ui::Tester::new(fn(_) { })
+  let keys = table_map(zh_words()).keys()
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let mut named = 0
+    for key in keys {
+      sf::set_product("still.fail")
+      let ours = (tr(key), fill(key, []))
+      sf::set_product("monoid")
+      let theirs = (tr(key), fill(key, []))
+      if theirs != (sf::branded(ours.0), sf::branded(ours.1)) { panic(lang + ": " + key + " says " + theirs.0) }
+      if theirs != ours { named += 1 }
+    }
+    if named == 0 { panic(lang + ": no words name the product") }
+  }
+  // (what a person named keeps its name)
+  if fill("android-chat.new.machine.inApp", [("app", "still.fail")]).contains("monoid") { panic("an argument was renamed") }
+  sf::set_language(Option::None)
+  sf::set_product("")
 }

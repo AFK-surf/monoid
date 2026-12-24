@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { LOCAL_NETWORK_SETTINGS, lanReach } from "../mesh/lan.ts";
+import { type Lang, tr } from "../ops/i18n.ts";
 import { platform } from "../platform/index.ts";
 import type { HelperApp } from "./app.ts";
 
@@ -83,6 +84,28 @@ export class GrantRefused extends Error {
   }
 }
 
+/// Why `grant` could not be asked for (`GrantRefused`'s key), as who asked reads it: with what to do on that Mac (Pion
+/// `mac_screen_access.pion` `permission_refused`).
+export function grantRefusedWords(lang: Lang, key: string, grant: GrantId | null): string {
+  const app = "still.fail Helper";
+  if (key === "station.permissions.noHelper") return tr(lang, "station.permissions.silent", { app });
+  if (key !== "station.permissions.none") return tr(lang, key);
+  const byHand = (list: string, named = app) => tr(lang, "station.permissions.byHand", { list: tr(lang, list), app: named });
+  if (grant === "capture") return byHand("station.helper.window.capture");
+  if (grant === "control") return byHand("station.helper.window.control");
+  if (grant === "localNetwork") return byHand("station.helper.window.localNetwork", localNetworkName());
+  // (its folder lists take no app by hand; this one covers them)
+  return byHand("station.permissions.fullDisk");
+}
+
+/// Whether nobody this station runs as is signed in to this Mac's desktop (macOS gives /dev/console to who is, to root
+/// at the login window): nothing of the helper's can show then.
+async function desktopSignedOut(): Promise<boolean> {
+  if (platform.os !== "macos") return false;
+  const seat = await lstat("/dev/console").catch(() => null);
+  return seat !== null && seat.uid !== process.geteuid?.();
+}
+
 export function grantState(s: HelperStatus, grant: GrantId): GrantState {
   if (grant === "capture" || grant === "control") return s[grant] ? "granted" : "unknown";
   const said = s.files?.[grant];
@@ -112,6 +135,7 @@ export class HelperGrants {
   #lan: GrantState | null = null;
   readonly #reach: () => Promise<"granted" | "denied" | null>;
   readonly #open: (url: string) => void;
+  readonly #signedOut: () => Promise<boolean>;
 
   constructor(options: {
     helper: HelperApp;
@@ -122,6 +146,7 @@ export class HelperGrants {
     mounts?: () => string[] | Promise<string[]>;
     reach?: () => Promise<"granted" | "denied" | null>;
     open?: (url: string) => void;
+    signedOut?: () => Promise<boolean>;
   }) {
     this.helper = options.helper;
     this.#folders = options.folders ?? true;
@@ -132,6 +157,7 @@ export class HelperGrants {
     if (options.mounts === undefined) void platform.mountsSoon();
     this.#reach = options.reach ?? (() => lanReach());
     this.#open = options.open ?? ((url) => void execFile("open", [url], () => undefined));
+    this.#signedOut = options.signedOut ?? desktopSignedOut;
     // A grant changed (its window saw it), or the helper came back: looked at again.
     options.helper.listen((event) => {
       if (event.event === "grants") {
@@ -277,7 +303,7 @@ export class HelperGrants {
     await this.refresh(true);
     if (grant === "localNetwork") return { window: this.#settings(again), screen: this.#status?.capture === true && this.#status.control === true };
     const s = this.#status;
-    if (s === null) throw new GrantRefused("station.permissions.noHelper");
+    if (s === null) throw new GrantRefused((await this.#signedOut()) ? "station.permissions.signedOut" : "station.permissions.noHelper");
     const screen = () => this.#status?.capture === true && this.#status.control === true;
     if (grantState(s, grant) === "granted") return { window: "granted", screen: screen() };
     let paths: Record<string, string> | undefined;
@@ -287,6 +313,7 @@ export class HelperGrants {
       paths = { [grant]: disk };
     }
     const window = await this.show(grant, words, paths, again);
+    if (window === "none" && (await this.#signedOut())) throw new GrantRefused("station.permissions.signedOut");
     return { window, screen: screen() };
   }
 

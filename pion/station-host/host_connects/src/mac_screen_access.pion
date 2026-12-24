@@ -1,0 +1,181 @@
+// A Mac's desktop opened for a person while macOS does not yet let still.fail Helper show or drive it
+// (`station/src/screens/desktop.ts` `open`, `#ask`, `helperBack`; `hub.ts` `accessShown`): the Helper's window goes up on
+// that Mac asking for what is missing, and who opened the screen is told so in their language, with where to go. An
+// agent is told of the `permissions` tool instead, and puts no window up by opening.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "nodepath"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+extern "C" fn hc_console_owner() -> Int
+
+/// What the Helper answers a view as it lacks Screen Recording, and as it starts again to have it (its `code`).
+let HELPER_NO_CAPTURE : String = "Screen Recording is not granted to still.fail Helper. Ask for it with the `permissions` tool (request capture)."
+let HELPER_RESTARTING : String = "still.fail Helper is starting again to take Screen Recording. Try again shortly."
+/// Before a refusal's body (`mac_refusal`), so it goes to its client as it is.
+let MAC_REFUSED : String = "SF_MAC_REFUSED:"
+let HELPER_NAME : String = "still.fail Helper"
+
+fn mac_status_flag(status : base_codec::Json, grant : String) -> Bool {
+  desktop_grant_state(status, grant) == "granted"
+}
+
+/// What is missing of the Mac's screen for a person, None when nothing is: who may not is said by the product's name,
+/// what to look for in System Settings by the name it lists.
+fn mac_access(status : base_codec::Json, words : host_upkeep::Words) -> Option[base_codec::Json] {
+  let capture = mac_status_flag(status, "capture")
+  let control = mac_status_flag(status, "control")
+  if capture && control { return None }
+  let responsible = base_codec::json_get(status, "responsible").unwrap_or(base_codec::json_null())
+  let app = match station_common::json_str_field(responsible, "name") { Some(name) if name != "" => name; _ => HELPER_NAME }
+  let asking = base_codec::json_get(status, "asking") is Some(Bool(true))
+  let who = [("app", words.product.name)]
+  let missing = if !capture && !control { words.tr("station.screen.bothOff", who) }
+  else if !capture { words.tr("station.screen.captureOff", who) }
+  else { words.tr("station.screen.controlOff", who) }
+  let next = words.tr(if asking { "station.screen.asking" } else { "station.screen.toAsk" }, [("app", app)])
+  let fields = [
+    ("capture", base_codec::json_bool(capture)),
+    ("control", base_codec::json_bool(control)),
+    // non-ui: a sentence end matched; a full-width stop needs no space after it
+    ("message", base_codec::json_str(missing + (if missing.ends_with("。") { "" } else { " " }) + next)),
+    ("app", base_codec::json_str(app)),
+  ]
+  if let Some(path) = station_common::json_str_field(responsible, "path") { if path != "" { fields.push(input_word("path", path)) } }
+  if asking { fields.push(("asking", base_codec::json_bool(true))) }
+  Some(base_codec::json_obj(fields))
+}
+
+/// A refusal as its client reads it: the words, and what is missing where that is why.
+fn mac_refusal(message : String, access : Option[base_codec::Json]) -> String {
+  let fields = [("error", base_codec::json_str(message))]
+  if let Some(a) = access { fields.push(("access", a)) }
+  MAC_REFUSED + base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn mac_refused_body(said : String) -> Option[String] {
+  if said.starts_with(MAC_REFUSED) { Some(said.slice(MAC_REFUSED.length(), said.length())) } else { None }
+}
+
+/// The refusal of a Mac whose Helper lacks Screen Recording.
+fn mac_capture_refusal(status : base_codec::Json, words : host_upkeep::Words) -> String {
+  let access = mac_access(status, words)
+  let message = match access {
+    Some(a) => station_common::json_str_field(a, "message").unwrap_or("")
+    None => words.tr("station.screen.failed", [("said", HELPER_RESTARTING)])
+  }
+  mac_refusal(message, access)
+}
+
+/// The words of the window that asks to show and drive this Mac (`windowWords`).
+fn grant_window_words(words : host_upkeep::Words) -> base_codec::Json {
+  match permission_words(words) {
+    Obj(fields) => {
+      base_codec::json_obj_set(fields, "title", base_codec::json_str(words.tr("station.helper.window.title", [])))
+      base_codec::json_obj_set(fields, "subtitle", base_codec::json_str(words.tr("station.helper.window.subtitle", [])))
+      base_codec::json_obj(fields)
+    }
+    other => other
+  }
+}
+
+/// The Helper's window up on this Mac, in its language, for what is missing to show and drive it; how it stands then.
+/// Kept as wanted until both are granted: put up again as the Helper comes back (`screen_window_again`).
+fn DesktopHelper::ask_screen(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, status : base_codec::Json) -> base_codec::Json {
+  let words = grant_window_words(host_upkeep::config_lang(w, self.data))
+  let fields = [
+    ("op", base_codec::json_str("permissions.show")),
+    ("words", words),
+    ("grants", base_codec::json_arr([base_codec::json_str("capture"), base_codec::json_str("control")])),
+  ]
+  self.screen_wanted.store(1)
+  if self.request(w, stop, fields).is_err() { return status }
+  self.until_asking(w, stop, status, fn(doc : base_codec::Json) -> Bool { base_codec::json_get(doc, "asking") is Some(Bool(true)) })
+}
+
+/// The Helper came back (macOS's Quit & Reopen after a grant, a crash) while its window asked to show and drive this Mac:
+/// up again with what is still missing.
+fn DesktopHelper::screen_window_again(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if self.screen_wanted.load() == 0 { return }
+  let status = match self.status(w, stop) { Ok(doc) => doc; Err(_) => return }
+  if desktop_screen_granted(status) { self.screen_wanted.store(0); return }
+  if base_codec::json_get(status, "asking") is Some(Bool(true)) { return }
+  let _ = self.ask_screen(w, stop, status)
+}
+
+/// A Mac's desktop viewed (`view`, given the grants as they stand): for a person (`words`, theirs) the window goes up for
+/// what is missing (a preview's never) and a refusal says so. Granted since the Helper started: it starts itself again
+/// to have it, and is asked once more.
+fn[T] DesktopHelper::view_granted(
+  self : DesktopHelper, w : World, stop : host_runtime::CancelToken, words : Option[host_upkeep::Words], peek : Bool,
+  view : (base_codec::Json) -> Result[T, String],
+) -> Result[T, String] {
+  let mut status = match (self.status(w, stop), words) {
+    (Ok(doc), _) => doc
+    (Err(_), Some(said)) if !host_runtime::cancelled(stop) => return Err(mac_refusal(permission_refused(said, helper_silent_key(), "capture"), None))
+    (Err(e), _) => return Err(e)
+  }
+  let ask = words.is_some() && !peek
+  if ask && !desktop_screen_granted(status) { status = self.ask_screen(w, stop, status) }
+  let refused = fn(at : base_codec::Json) -> Result[T, String] {
+    Err(match words { Some(said) => mac_capture_refusal(at, said); None => HELPER_NO_CAPTURE })
+  }
+  let _ = self.record_grants_ok(status)
+  if !mac_status_flag(status, "capture") { return refused(status) }
+  let pid = self.pid(w, stop).unwrap_or(0L)
+  let first = view(status)
+  let again = match first {
+    Err(e) if e == HELPER_RESTARTING && pid > 0L && self.restarted(w, stop, pid).is_ok() => {
+      self.invalidate_grants()
+      view(self.status(w, stop).unwrap_or(status))
+    }
+    other => other
+  }
+  match again {
+    Err(e) if (e == HELPER_NO_CAPTURE || e == HELPER_RESTARTING) && !host_runtime::cancelled(stop) => {
+      self.invalidate_grants()
+      let now = self.status(w, stop).unwrap_or(status)
+      refused(if ask && !desktop_screen_granted(now) { self.ask_screen(w, stop, now) } else { now })
+    }
+    other => other
+  }
+}
+
+/// Whether the person this station runs as has this Mac's desktop: without, nothing of the Helper's can show.
+fn desktop_signed_in() -> Bool {
+  let owner = hc_console_owner()
+  owner < 0 || owner == station_sys::geteuid()
+}
+
+/// Why the Helper does not answer.
+fn helper_silent_key() -> String {
+  if desktop_signed_in() { "station.permissions.noHelper" } else { "station.permissions.signedOut" }
+}
+
+/// What System Settings' Local Network list names this station by (`localNetworkName`).
+pub fn local_network_app(w : World) -> String {
+  let exe = world_args(w)[0]
+  let app = exe.index_of(".app/Contents/")
+  if app < 0 { "stillfail-station" } else { nodepath::basename("/", exe.slice(0, app)) }
+}
+
+/// Why `grant` could not be asked for (`request_grant`'s key), as who asked reads it: with what to do on that Mac.
+pub fn permission_refused(words : host_upkeep::Words, key : String, grant : String, station : String = "stillfail-station") -> String {
+  match key {
+    "station.permissions.noHelper" => words.tr("station.permissions.silent", [("app", HELPER_NAME)])
+    "station.permissions.none" => {
+      let (list, app) = match grant {
+        "capture" => ("station.helper.window.capture", HELPER_NAME)
+        "control" => ("station.helper.window.control", HELPER_NAME)
+        "localNetwork" => ("station.helper.window.localNetwork", station)
+        // (its folder lists take no app by hand; this one covers them)
+        _ => ("station.permissions.fullDisk", HELPER_NAME)
+      }
+      words.tr("station.permissions.byHand", [("list", words.tr(list, [])), ("app", app)])
+    }
+    _ => words.tr(key, [])
+  }
+}

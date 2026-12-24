@@ -94,13 +94,13 @@ test "parity(permissions): grant_report, member HTTP 200/400/409/503 responses, 
 
   // member_permission_response: 200 ok, 400 unknown, 409 noDisk (zh exact wording), 503 noHelper.
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
-  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh)
+  let r200 = member_permission_response(Ok(host_connects::HelperGrantOutcome::{ window: "up", status: drivable }), words_zh, "removable")
   debug_assert(r200.status == 200 && r200.body.contains("\"window\":\"up\"") && r200.body.contains("\"screen\":true"), "200 ok: " + r200.body)
-  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh)
+  let r400 = member_permission_response(Err("station.permissions.unknown"), words_zh, "removable")
   debug_assert(r400.status == 400, "400 unknown")
-  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh)
+  let r409 = member_permission_response(Err("station.permissions.noDisk"), words_zh, "removable")
   debug_assert(r409.status == 409 && r409.body.contains("该 Mac 未连接外接磁盘，请连接后再申请"), "409 noDisk zh: " + r409.body)
-  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh)
+  let r503 = member_permission_response(Err("station.permissions.noHelper"), words_zh, "removable")
   debug_assert(r503.status == 503, "503 noHelper")
 
   // format_agent_permission_outcome: drivable with link, drivable without pages, non-drivable, closed, granted.

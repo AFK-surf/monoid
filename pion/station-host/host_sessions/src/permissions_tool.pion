@@ -39,7 +39,7 @@ fn Remoting::agent_permission(self : Remoting, pool : WaitPool, owner : TurnOwne
   if pool.submit(Permission(job)) { None } else { Some(text_result("the station is busy; ask again shortly",true)) }
 }
 
-fn member_permission_response(res : Result[host_connects::HelperGrantOutcome, String], words : host_upkeep::Words) -> host_http::Reply {
+fn member_permission_response(res : Result[host_connects::HelperGrantOutcome, String], words : host_upkeep::Words, grant : String, station : String = "stillfail-station") -> host_http::Reply {
   match res {
     Ok(outcome) => {
       let doc = base_codec::json_obj([("window", base_codec::json_str(outcome.window)), ("screen", base_codec::json_bool(host_connects::desktop_screen_granted(outcome.status)))])
@@ -49,7 +49,7 @@ fn member_permission_response(res : Result[host_connects::HelperGrantOutcome, St
       "station.permissions.unknown" => 400
       "station.permissions.noDisk" | "station.permissions.noNetworkDisk" => 409
       _ => 503
-    }, words.tr(key, []))
+    }, host_connects::permission_refused(words, key, grant, station=station))
   }
 }
 
@@ -58,7 +58,7 @@ fn PermissionJob::run(self : PermissionJob, w : World) -> Unit {
   match self.to {
     Member(ask) => {
       let words = words.in_lang(station_ops::core_lang_of(ask.headers))
-      let response = member_permission_response(self.helper.request_grant(w, self.stop, self.grant, words, true), words)
+      let response = member_permission_response(self.helper.request_grant(w, self.stop, self.grant, words, true), words, self.grant, station=host_connects::local_network_app(w))
       ask.answer(response.status,"application/json",response.body)
     }
     Agent(rid,link,done) => answer(rid,self.agent_result(w,words,link),done)
@@ -152,8 +152,7 @@ fn PermissionJob::agent_result(self : PermissionJob, w : World, words : host_upk
   }
   let asked = match self.helper.request_grant(w,self.stop,grant,words,false) {
     Ok(outcome) => outcome
-    Err("station.permissions.none") => return Err("still.fail Helper's window could not be shown on this Mac.")
-    Err(key) => return Err(words.in_lang("en").tr(key,[]))
+    Err(key) => return Err(host_connects::permission_refused(words.in_lang("en"), key, grant, station=host_connects::local_network_app(w)))
   }
   format_agent_permission_outcome(grant, asked, link)
 }

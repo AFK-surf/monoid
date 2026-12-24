@@ -307,24 +307,27 @@ fn DesktopHelper::show_grant_window(
     user_requested,
     fn() -> Result[base_codec::Json, String] { self.status(w, stop, force=true) },
     fn(fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { self.request(w, stop, fields, timeout=3000) },
-    fn(initial : base_codec::Json) -> base_codec::Json {
-      let mut most_recent = initial
-      let deadline = clock_monotonic_us() + 2000000L
-      while clock_monotonic_us() < deadline && !host_runtime::cancelled(stop) {
-        match self.endpoint(w, stop, [("op", base_codec::json_str("status"))], 300) {
-          Ok(doc) => {
-            most_recent = doc
-            let _ = self.record_grants_ok(doc)
-            if desktop_grant_asking(doc, grant) { break }
-          }
-          Err(_) => break
-        }
-        // timer: wait for the external AppKit main thread to show the requested grant.
-        sleep_ms(w, 100)
-      }
-      most_recent
-    },
+    fn(initial : base_codec::Json) -> base_codec::Json { self.until_asking(w, stop, initial, fn(doc : base_codec::Json) -> Bool { desktop_grant_asking(doc, grant) }) },
   )
+}
+
+/// The Helper's status once its window is up as `up` reads it, looked for a moment at most; the last heard.
+fn DesktopHelper::until_asking(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, initial : base_codec::Json, up : (base_codec::Json) -> Bool) -> base_codec::Json {
+  let mut most_recent = initial
+  let deadline = clock_monotonic_us() + 2000000L
+  while clock_monotonic_us() < deadline && !host_runtime::cancelled(stop) {
+    match self.endpoint(w, stop, [("op", base_codec::json_str("status"))], 300) {
+      Ok(doc) => {
+        most_recent = doc
+        let _ = self.record_grants_ok(doc)
+        if up(doc) { break }
+      }
+      Err(_) => break
+    }
+    // timer: wait for the external AppKit main thread to show the requested grant.
+    sleep_ms(w, 100)
+  }
+  most_recent
 }
 
 fn DesktopHelper::request_grant_with(
@@ -374,7 +377,7 @@ fn DesktopHelper::request_grant_with(
 }
 
 pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, grant : String, words : host_upkeep::Words, user_requested : Bool) -> Result[HelperGrantOutcome, String] {
-  self.request_grant_with(
+  let asked = self.request_grant_with(
     grant,
     words,
     user_requested,
@@ -386,4 +389,9 @@ pub fn DesktopHelper::request_grant(self : DesktopHelper, w : World, stop : host
       match host_upkeep::command(w, stop, ["/usr/bin/open", url], 3000) { Ok(_) => Ok(()); Err(e) => Err(e) }
     },
   )
+  match asked {
+    // (nobody on that desktop: said so, and never "try again")
+    Err(key) if (key == "station.permissions.noHelper" || key == "station.permissions.none") && !desktop_signed_in() => Err("station.permissions.signedOut")
+    other => other
+  }
 }

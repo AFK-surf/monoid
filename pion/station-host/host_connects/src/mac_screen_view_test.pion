@@ -1,0 +1,101 @@
+// A Mac's Helper as the tests of its screen's permissions have it, on a loopback port, and a member's view of that screen
+// from the request to the answer.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "net"
+import "station_common"
+import "station_sys"
+
+struct FakeMac {
+  helper : DesktopHelper
+  capture : AtomicInt
+  control : AtomicInt
+  /// Whether its window is up, how often it was asked for, and what the last ask said.
+  up : AtomicInt
+  shown : AtomicInt
+  said : Mutex[String]
+  pid : AtomicInt
+}
+
+fn fake_mac_doc(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(doc) => doc; Err(e) => panic(e + ": " + text) }
+}
+
+fn fake_mac_answer(mac : FakeMac, ask : String) -> String {
+  let doc = fake_mac_doc(ask)
+  let flag = fn(n : AtomicInt) -> String { if n.load() == 1 { "true" } else { "false" } }
+  match station_common::json_str_field(doc, "op") {
+    Some("hello") => "{\"ok\":true,\"v\":1,\"pid\":" + mac.pid.load().to_string() + "}\n"
+    Some("permissions.show") => {
+      let _ = mac.shown.fetch_add(1)
+      let _ = mac.said.lock()
+      mac.said.set(ask)
+      mac.said.unlock()
+      mac.up.store(1)
+      "{\"ok\":true}\n"
+    }
+    Some("status") =>
+    "{\"capture\":" + flag(mac.capture) + ",\"control\":" + flag(mac.control) + ",\"asking\":" + flag(mac.up)
+    + ",\"asked\":[],\"responsible\":{\"pid\":7,\"path\":\"/x/still.fail Helper.app\",\"name\":\"still.fail Helper\"}}\n"
+    _ => "{\"error\":\"unknown op\"}\n"
+  }
+}
+
+/// `run` with a Mac whose Helper answers on a port of its own.
+fn with_fake_mac(w : World, name : String, run : (FakeMac, host_runtime::CancelToken) -> Unit) -> Unit {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir(name)
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data + "/helper"), "helper directory")
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let _ = install_helper_bundle_fs(app, data + "/helper")
+  let _ = ensure_helper_token(data)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let mac = FakeMac::{
+    helper: DesktopHelper::with_hooks(data, app, test_port=port), capture: AtomicInt::new(0), control: AtomicInt::new(0),
+    up: AtomicInt::new(0), shown: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100),
+  }
+  let over = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while over.load() == 0 {
+        let fd = tcp_accept(w, lfd)
+        if fd < 0 { break }
+        if over.load() == 0 { let _ = tcp_write(w, fd, fake_mac_answer(mac, tcp_read(w, fd, 65536))) }
+        tcp_close(w, fd)
+      }
+    })
+    run(mac, host_runtime::CancelToken::new())
+    over.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  tcp_close(w, lfd)
+  helper_rm_tree(base)
+}
+
+test "a member opening a Mac's screen it does not allow is answered with what is missing, its window up there" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  with_fake_mac(w, "mac-view", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let (near, far) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+    let reader = ScreenReader::{ name: "a", device: "d", client: "c", app: "a", self_id: "" }
+    let _ = tcp_set_nonblock(w, far, true)
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+    let _ = reactor.add(w, far, 0, net::EV_READ)
+    let link = SocketStream::{ fd: far, reactor, stream: host_runtime::Stream::new(far), stop, received: "", eof: false }
+    let dir = mac.helper.data
+    let _ = desktop_screen_link(w, link, dir, dir, ScreenViews::new(), reader, "{\"codecs\":[\"h264\"]}", false, "", 0L, None, Some(mac.helper), None)
+    reactor.close(w)
+    tcp_close(w, far)
+    let answer = tcp_read(w, near, 65536)
+    tcp_close(w, near)
+    debug_assert(answer.starts_with("{\"status\":503,"), answer)
+    debug_assert(answer.contains("\"access\":{\"capture\":false,\"control\":false,") && answer.contains("\"asking\":true"), answer)
+    debug_assert(mac.shown.load() == 1, "its window is up")
+  })
+}

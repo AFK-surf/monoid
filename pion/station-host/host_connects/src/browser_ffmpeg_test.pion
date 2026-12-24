@@ -341,6 +341,7 @@ test "BrowserFfmpeg unexpected exit between frames returns error and falls back 
   let enc = BrowserFfmpeg::new(opts, 2000000)
   let mut idx = 0
   let raw_cap = ScreenCapture::{
+    access: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       idx += 1
       let data = if idx == 1 { jpg1 } else { jpg2 }

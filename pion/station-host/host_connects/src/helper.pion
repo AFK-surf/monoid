@@ -53,6 +53,8 @@ pub struct DesktopHelper {
   launching : Mutex[Array[Int64]]
   installed : Mutex[Array[String]]
   requests : Mutex[Map[String, Int64]]
+  /// 1 while its window is wanted for showing and driving this Mac (`ask_screen`).
+  screen_wanted : AtomicInt
   // Grants cache: [status_json, unanswered_key] and [checked_ms, attempted_ms, has_unanswered, folders_enabled]
   grants_text : Mutex[Array[String]]
   grants_meta : Mutex[Array[Int64]]
@@ -89,6 +91,7 @@ fn DesktopHelper::with_hooks(
     launching: Mutex::new([-1000000000L, -1000000000L]),
     installed: Mutex::new(["", ""]),
     requests: Mutex::new(Map::new()),
+    screen_wanted: AtomicInt::new(0),
     grants_text: Mutex::new(["", ""]),
     grants_meta: Mutex::new([-1000000000L, -1000000000L, 0L, if folders_enabled { 1L } else { 0L }]),
     test_port: AtomicInt::new(test_port),

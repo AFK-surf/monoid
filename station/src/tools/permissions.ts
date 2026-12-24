@@ -4,7 +4,7 @@
 // screen when it can be seen and driven (its link, to post with need_human), else at the Mac itself.
 import { hostname } from "node:os";
 import { askWords } from "../helper/files.ts";
-import { GRANTS, GrantRefused, type GrantId, type HelperGrants, isGrant } from "../helper/grants.ts";
+import { GRANTS, GrantRefused, type GrantId, type HelperGrants, grantRefusedWords, isGrant } from "../helper/grants.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { Tool } from "./mcp.ts";
 
@@ -64,7 +64,7 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
         try {
           answer = await grants.request(asked, askWords(stationLang()));
         } catch (e) {
-          if (e instanceof GrantRefused) throw new Error(tr("en", e.key));
+          if (e instanceof GrantRefused) throw new Error(grantRefusedWords("en", e.key, asked));
           throw e;
         }
         const name = WHAT[asked].split(":")[0];
@@ -75,7 +75,7 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
           return `System Settings › Privacy & Security › Local Network is open on ${machine()}. A person switches ${app} on there ${where}; it takes once ${app} starts again. End your turn; call permissions again to see whether it was granted.`;
         }
         if (answer.window === "granted") return `${name} is granted already.\n\n${listed(grants)}`;
-        if (answer.window === "none") throw new Error("still.fail Helper's window could not be shown on this Mac.");
+        if (answer.window === "none") throw new Error(grantRefusedWords("en", "station.permissions.none", asked));
         if (answer.window === "closed") return `The window asking for ${name} was shown less than 3 minutes ago and closed without it; it is not shown again yet. Ask the person (chat_post kind=need_human) whether they want to grant it, and call this again in a few minutes.`;
         const link = base(session);
         const folder = asked !== "capture" && asked !== "control" ? ", then Allow in the prompt macOS shows (a folder refused before opens System Settings › Files and Folders instead, to switch it on there)" : ", then drag still.fail Helper into the list System Settings shows";

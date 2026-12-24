@@ -224,22 +224,23 @@ fn localized(key : String, args? : Array[(String, String)]) -> Option[String] {
 }
 
 ///|
-/// The words for `key`.
+/// The words for `key`, in the product's name (another product's cloud: its name for still.fail's).
 fn tr(key : String) -> String {
-  match localized(key) {
+  sf::branded(match localized(key) {
     Some(s) => s
     Option::None => words_get(zh_words(), key).unwrap_or(key)
-  }
+  })
 }
 
 ///|
 /// The words for `key` with `{name}`s put in.
 fn fill(key : String, args : Array[(String, String)]) -> String {
   // (the language read once; none of its words for `key`, then none of tr's either: Chinese's, else the key)
-  let mut s = match localized_in(sf::language(), key, args) {
+  // (the product's name said before `args` go in: what a person named still.fail stays so)
+  let mut s = sf::branded(match localized_in(sf::language(), key, args) {
     Some(w) => w
     Option::None => words_get(zh_words(), key).unwrap_or(key)
-  }
+  })
   for a in args {
     s = s.replace("{" + a.0 + "}", a.1)
   }
@@ -251,10 +252,11 @@ fn fill(key : String, args : Array[(String, String)]) -> String {
 /// the words around it by how it looks rather than by quotes, the rest in `words`'s.
 fn fill_named(key : String, args : Array[(String, String)], named : (String) -> text::Run, words : (String) -> text::Run) -> Array[text::Run] {
   // (the language read once; none of its words for `key`, then none of tr's either: Chinese's, else the key)
-  let mut s = match localized_in(sf::language(), key, args) {
+  // (the product's name said before `args` go in: what a person named still.fail stays so)
+  let mut s = sf::branded(match localized_in(sf::language(), key, args) {
     Some(w) => w
     Option::None => words_get(zh_words(), key).unwrap_or(key)
-  }
+  })
   let mut name = ""
   for a in args {
     if a.0 == "name" {
@@ -285,7 +287,8 @@ pub fn said(key : String, args : Array[(String, String)]) -> Option[String] {
 }
 
 ///|
-/// `said`'s words in `lang` (@sf.language), as one who has read it already asks (sfbase's tr: the language read once).
+/// `said`'s words in `lang` (@sf.language), as one who has read it already asks (sfbase's tr: the language read once,
+/// the product's name put in there).
 pub fn said_in(lang : String, key : String, args : Array[(String, String)]) -> Option[String] {
   match localized_in(lang, key, args) {
     Some(s) => Some(s)
