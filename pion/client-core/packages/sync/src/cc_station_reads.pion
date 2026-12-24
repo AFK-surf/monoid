@@ -17,6 +17,24 @@ enum StationGot {
   NotAnswered(String)
 }
 
+/// What a station said to a read or request, keeping structured handshake refusal errors intact.
+enum StationReply {
+  /// Its status and what it said (a refusal that is no JSON as `{ "error": <its words> }`).
+  Answered(Int, base_codec::Json)
+  /// A member-door handshake refusal (`lock_unconfirmed` / `lock_station`) with its code and localized message.
+  Refused(protocol::CoreError)
+  /// No answer: the station not reached, the link dropped (its words).
+  NotAnswered(String)
+}
+
+fn StationReply::to_got(self : StationReply) -> StationGot {
+  match self {
+    StationReply::Answered(status, body) => StationGot::Answered(status, body)
+    StationReply::Refused(ce) => StationGot::NotAnswered(ce.message)
+    StationReply::NotAnswered(why) => StationGot::NotAnswered(why)
+  }
+}
+
 /// Tracks one station's background reconnect read batch under `reconnect_bg_slots`.
 struct ReconnectBgScope {
   st : String
@@ -139,6 +157,31 @@ fn ClientCore::station_get_k(
     on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent)
 }
 
+/// As `station_get_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
+fn ClientCore::station_get_reply_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationReply) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
+  bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
+  wake : Bool = false,
+  dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
+) -> Bool {
+  self.station_read_reply_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
+    bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent)
+}
+
 /// A changed-list request is a read. Use the same transport, trace and authorization checks as a GET.
 fn ClientCore::station_read_k(
   self : ClientCore,
@@ -146,6 +189,35 @@ fn ClientCore::station_read_k(
   path : String,
   label : String,
   k : (StationGot) -> Unit,
+  held : Option[Bytes] = None,
+  on_lost_post : Option[() -> Unit] = None,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
+  bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
+  wake : Bool = false,
+  dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
+  on_headers : Option[(Array[(String, String)]) -> Unit] = None,
+  on_raw : Option[(String) -> Unit] = None,
+  read_parent : Option[ChatOpenReadParent] = None,
+  parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
+) -> Bool {
+  self.station_read_reply_k(st, path, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
+    held=held, on_lost_post=on_lost_post, on_drop=on_drop, may=may, require_json=require_json,
+    bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, parse_reply=parse_reply)
+}
+
+/// As `station_read_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
+fn ClientCore::station_read_reply_k(
+  self : ClientCore,
+  st : String,
+  path : String,
+  label : String,
+  k : (StationReply) -> Unit,
   held : Option[Bytes] = None,
   on_lost_post : Option[() -> Unit] = None,
   on_drop : () -> Unit = fn() -> Unit { () },
@@ -245,21 +317,21 @@ fn ClientCore::station_read_k(
                   match on_etag { Some(cb) => cb(Some(eff_tag)); None => () }
                   match on_headers { Some(cb) => cb(reply.headers); None => () }
                   match on_raw { Some(take) => take(entry.raw); None => () }
-                  k(StationGot::Answered(200, entry.json))
+                  k(StationReply::Answered(200, entry.json))
                 }
                 None => {
                   match on_etag { Some(cb) => cb(resp_etag); None => () }
                   match on_headers { Some(cb) => cb(reply.headers); None => () }
-                  k(StationGot::Answered(304, base_codec::json_null()))
+                  k(StationReply::Answered(304, base_codec::json_null()))
                 }
               }
             } else {
               match on_etag { Some(cb) => cb(resp_etag); None => () }
               match on_headers { Some(cb) => cb(reply.headers); None => () }
               if reply.status == 304 {
-                k(StationGot::Answered(304, base_codec::json_null()))
+                k(StationReply::Answered(304, base_codec::json_null()))
               } else if !parse_reply(reply.status) {
-                k(StationGot::Answered(reply.status, base_codec::json_null()))
+                k(StationReply::Answered(reply.status, base_codec::json_null()))
               } else {
                 let raw = bytes_to_str(reply.body)
                 match base_codec::json_parse(raw) {
@@ -279,21 +351,21 @@ fn ClientCore::station_read_k(
                       }
                     }
                     match on_raw { Some(take) => take(raw); None => () }
-                    k(StationGot::Answered(reply.status, body))
+                    k(StationReply::Answered(reply.status, body))
                   }
                   base_codec::JsonParseResult::Err(_) => {
                     if use_etag_cache && reply.status >= 400 && reply.status < 500 {
                       let _ = self.etag_cache.delete(etag_key)
                     }
                     if reply.status >= 200 && reply.status < 300 && require_json {
-                      k(StationGot::NotAnswered("bad_response"))
+                      k(StationReply::NotAnswered("bad_response"))
                     } else {
                       let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
                         base_codec::json_obj([])
                       } else {
                         base_codec::json_obj([("error", base_codec::json_str(raw))])
                       }
-                      k(StationGot::Answered(reply.status, body))
+                      k(StationReply::Answered(reply.status, body))
                     }
                   }
                 }
@@ -302,12 +374,12 @@ fn ClientCore::station_read_k(
           }
           effect::Exit::Failed(e) => {
             match (handshake_refusal_core_error(e, self.lang, self.cloud_origin), on_lost_post) {
-              (Some(ce), _) => k(StationGot::NotAnswered(ce.message))
+              (Some(ce), _) => k(StationReply::Refused(ce))
               (None, Some(lost)) if held.is_some() && is_transient_station_transport_error(e) => lost()
-              _ => k(StationGot::NotAnswered(effect_error_text(e)))
+              _ => k(StationReply::NotAnswered(effect_error_text(e)))
             }
           }
-          effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
+          effect::Exit::Interrupted => k(StationReply::NotAnswered("interrupted"))
         }
       } else {
         on_drop()

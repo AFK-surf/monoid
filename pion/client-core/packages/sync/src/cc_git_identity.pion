@@ -205,7 +205,7 @@ fn ClientCore::gi_carry(self : ClientCore, address : String, token : Int64) -> U
     self.gi_carried(address, token)
     return
   }
-  let sent = self.station_get_k(address, "/git-identities", "git-identity", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(address, "/git-identities", "git-identity", fn(got : StationReply) -> Unit {
     self.gi_read(address, ws, id, sub, epoch, token, got)
   }, on_drop=fn() -> Unit { self.gi_carried(address, token) })
   if !sent {
@@ -214,22 +214,23 @@ fn ClientCore::gi_carry(self : ClientCore, address : String, token : Int64) -> U
 }
 
 /// What a station's refusal or silence says to the person, `#updateError`'s message.
-fn ClientCore::gi_failure(self : ClientCore, got : StationGot) -> String {
+fn ClientCore::gi_failure(self : ClientCore, got : StationReply) -> String {
   match got {
-    StationGot::Answered(status, said) => self.station_refusal(status, said).message
-    StationGot::NotAnswered(text) => host_failure(self.lang, text).message
+    StationReply::Answered(status, said) => self.station_refusal(status, said).message
+    StationReply::Refused(ce) => ce.message
+    StationReply::NotAnswered(text) => host_failure(self.lang, text).message
   }
 }
 
-fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, got : StationGot) -> Unit {
+fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, got : StationReply) -> Unit {
   if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
     self.gi_carried(address, token)
     return
   }
   let prev = self.gi_held(ws, sub)
   let answered = match got {
-    StationGot::Answered(status, said) => if status >= 200 && status < 300 { Some(said) } else { None }
-    StationGot::NotAnswered(_) => None
+    StationReply::Answered(status, said) => if status >= 200 && status < 300 { Some(said) } else { None }
+    StationReply::Refused(_) | StationReply::NotAnswered(_) => None
   }
   let said = match answered {
     Some(s) => s
@@ -237,8 +238,8 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
       // (a station from before (404): from before only, never held nor met, so it is given what is kept once it is
       // brought up to date)
       let from_before = match got {
-        StationGot::Answered(status, _) => status == 404
-        StationGot::NotAnswered(_) => false
+        StationReply::Answered(status, _) => status == 404
+        StationReply::Refused(_) | StationReply::NotAnswered(_) => false
       }
       let dirty = if from_before {
         let cleared = self.gi_error(address, "")
@@ -280,9 +281,9 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
 
 /// How a station took a write, its error kept (`#updateError`): cleared for a station from before and one that took
 /// it, its words for another refusal or none.
-fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationGot) -> (views::GiWrote, Bool) {
+fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationReply) -> (views::GiWrote, Bool) {
   match got {
-    StationGot::Answered(status, said) =>
+    StationReply::Answered(status, said) =>
     if status >= 200 && status < 300 {
       (views::GiWrote::Took(said), self.gi_error(address, ""))
     } else if status == 404 {
@@ -290,7 +291,7 @@ fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationGot) -
     } else {
       (views::GiWrote::Refused(status), self.gi_error(address, self.gi_failure(got)))
     }
-    StationGot::NotAnswered(_) => (views::GiWrote::Unanswered, self.gi_error(address, self.gi_failure(got)))
+    StationReply::Refused(_) | StationReply::NotAnswered(_) => (views::GiWrote::Unanswered, self.gi_error(address, self.gi_failure(got)))
   }
 }
 
@@ -300,7 +301,7 @@ fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : S
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let clear = p.kind == "clear"
   let body = if clear { base_codec::json_null() } else { base_codec::json_obj([("gitName", words(p.name)), ("gitEmail", words(p.email))]) }
-  let sent = self.station_send_k(address, if clear { "DELETE" } else { "PUT" }, "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, if clear { "DELETE" } else { "PUT" }, "/git-identities", body, "git-identity-write", fn(got : StationReply) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
       self.gi_carried(address, token)
       return
@@ -321,7 +322,7 @@ fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : S
 fn ClientCore::gi_write_confirmed(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, value : views::GiConfirmed) -> Unit {
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let body = base_codec::json_obj([("gitName", words(value.name)), ("gitEmail", words(value.email))])
-  let sent = self.station_send_k(address, "PUT", "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, "PUT", "/git-identities", body, "git-identity-write", fn(got : StationReply) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
       self.gi_carried(address, token)
       return
