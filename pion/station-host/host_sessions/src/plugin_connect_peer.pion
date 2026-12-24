@@ -62,18 +62,21 @@ fn plugin_card_out(raw : String) -> Option[String] {
 }
 
 // A chat's post in a connect plugin's thread, sent out by the station holding the connect.
-fn plugin_post_out(job : ConnectPostJob) -> Result[String, String] {
-  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return Err("not a plugin's connect") }
+fn plugin_post_open(job : ConnectPostJob) -> RemotePostStep {
+  let refused = fn(e : String) -> RemotePostStep { RemotePosted(Err(e)) }
+  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return refused("not a plugin's connect") }
   let card = match job.card_raw {
-    Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }
+    Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return refused("a plugin's connect takes an options or text card alone") }
     None => None
   }
   let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
-  if holder == "" { return Err("no station holds the plugin " + id + "'s connect now") }
-  if holder == field(remote_connects_here(job.data), "station") { return plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) }
-  match remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.channel, job.text, card, [], held_by=holder) {
-    Some(r) => r
-    None => Err("the plugin " + id + "'s connect is not reached")
+  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
+  if holder == field(remote_connects_here(job.data), "station") {
+    return match plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) { Ok(ts) => RemotePosted(Ok(remote_post_out_plain(ts))); Err(e) => refused(e) }
+  }
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.channel, job.text, card, [], held_by=holder) {
+    Some(step) => step
+    None => refused("the plugin " + id + "'s connect is not reached")
   }
 }
 

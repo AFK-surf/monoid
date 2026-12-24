@@ -430,6 +430,35 @@ fn assert_s3_target_options(payload : codec::Json, expected : codec::Json, at : 
   }
 }
 
+test "a joined workspace's admin changes the switches and is offered no S3 target control" {
+  let words = "备份到自己的存储桶，目前只能在主工作区里设置"
+  for item in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = item
+    for workspace in [false, true] {
+      let at = (if workspace { "workspace " } else { "station " }) + width.to_string()
+      let open = fn(mode : String) {
+        let t = setting_tester(if workspace { .Backup } else { .StationBackup("ws1/st1") }, width, platform=platform, mode=mode, h=2600.0)
+        t.run_for(ui::move_most_ms)
+        t
+      }
+      // a Tester is read out before the next is made
+      let read = fn(mode : String) {
+        let t = open(mode)
+        let shown : Array[String] = []
+        for word in ["编辑", "添加", words, "Cloudflare R2"] {
+          if t.find(word) is Some(_) { shown.push(word) }
+        }
+        (shown.join(" | "), t.squeeze_faults())
+      }
+      let (home, home_faults) = read(if workspace { "settings-backup" } else { "settings-backup-station" })
+      let (joined, faults) = read(if workspace { "settings-backup-joined" } else { "settings-backup-station-joined" })
+      if home != "编辑 | 添加 | Cloudflare R2" { panic(at + ": the home workspace is offered them: " + home) }
+      if joined != words + " | Cloudflare R2" { panic(at + ": a joined workspace is told where they are set: " + joined) }
+      if faults != home_faults { panic(at + ": " + faults.join(" | ")) }
+    }
+  }
+}
+
 test "S3 target options survive rename and connection test; new and missing options default on" {
   for scenario in ["station", "workspace", "missing", "new"] {
     let workspace = scenario == "workspace"

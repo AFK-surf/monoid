@@ -1,0 +1,345 @@
+// What the block filters take on the disk, as it is: never more than their share, each file counted while it is there and
+// no longer, and none kept that can be of no more use nor let go that can.
+
+import "fs"
+import "host_shim"
+
+/// Something in `file`'s place that `remove_file` refuses, whoever asks.
+fn bo_unremovable(w : World, file : String) -> Unit {
+  let _ = fs::remove_file(w, file)
+  bf_expect(fs::create_dir(w, file) is Ok(_), "a directory")
+  bf_write(w, file + "/inside", Bytes::new(8))
+}
+
+test "block filter: a file that cannot be removed goes on counting" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [90UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let text = bf_long_text(rng)
+  let hour = 3600000L
+  let one = bf_make(dir, "/t/0", st, text, wall_ms=hour).to_int64()
+  let _ = bf_make(dir, "/t/1", st, text, wall_ms=2L * hour)
+  let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/0")
+  bo_unremovable(w, file)
+  // Room for one and a half: the longest unused cannot go, the next can.
+  let free = Some((one + one / 2L) * 50L)
+  bf_expect(block_filters_make_room(0L, free, 10L * hour), "the next one goes instead")
+  bf_expect(block_filter_stats().disk_bytes == one && block_filter_stats().entries == 1 && block_filter_has("/t/0"), "what is still there counts")
+  bf_expect(!block_filters_make_room(one, free, 10L * hour) && block_filter_stats().disk_bytes == one, "no room, and it says so")
+  let _ = fs::remove_all(w, file)
+  bf_expect(block_filters_make_room(one, free, 10L * hour) && block_filter_stats().disk_bytes == 0L, "already gone is gone")
+  bf_done(w, dir)
+}
+
+test "block filter: what a start cannot remove counts, and is tried again" (w : World) {
+  let dir = bf_dir(w)
+  let rng = [91UL]
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let one = bf_make(dir, "/t/0", st, bf_long_text(rng)).to_int64()
+  // (a half-written one, long left)
+  let file = block_filter_dir(dir) + "/x.1-1" + BLOCK_FILTER_TMP
+  bo_unremovable(w, file)
+  let size = match fs::lstat(w, file) { Ok(m) => m.size; Err(_) => panic("no directory") }
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/0", st)
+  let (loaded, dropped) = bf_load(dir, stamps, wall_ms=9000000000000L)
+  bf_expect(loaded == 1 && dropped == 0 && block_filter_stats().disk_bytes == one + size, "counted")
+  bf_expect(size > 0L || fs::is_windows(), "it takes room")
+  // (one byte short of both)
+  let free = Some((one + size - 1L) * 50L)
+  let _ = fs::remove_all(w, file)
+  bf_expect(block_filters_make_room(0L, free, 2000L) && block_filter_stats().disk_bytes == one, "gone, no filter let go for it")
+  bf_done(w, dir)
+}
+
+test "block filter: the room is asked for by what is really written" (w : World) {
+  let dir = bf_dir(w)
+  for len in [512, 1024, 4096] {
+    for path in ["/t/a", "/t/" + bo_repeat("long", 300)] {
+      match write_block_filter(dir, path, pf_stamp(size=2000000L, ino=5L), Bytes::new(len), 1000L) {
+        Some(n) => bf_expect(n == block_filter_file_bytes(path, len), "as long as said")
+        None => panic("not written")
+      }
+    }
+  }
+  clear_block_filters()
+  let rng = [92UL]
+  let sb = StringBuilder::new()
+  let kinds = "abcdefghijklmnopqrstuvwxyz0123456789"
+  for _ in 0..<450000 {
+    let mut r = pf_next_rand(rng)
+    for _ in 0..<10 {
+      let k = (r % 36UL).to_int()
+      sb.write_string(kinds.slice(k, k + 1))
+      r = r / 36UL
+    }
+  }
+  let text = sb.to_string()
+  // Text that is not UTF-8 is up to three times as long read as on disk; a packed one's length is a guess.
+  let plain = pf_stamp(size=text.length().to_int64() / 3L, ino=9L)
+  let packed = pf_stamp(is_zst=true, size=100L, ino=9L)
+  for st in [plain, packed] {
+    let make = fn(free : Option[Int64]) -> HistoryFilterOutcome {
+      bf_make_with(dir, bf_reads([Some(st)], [Ok(Some(text))], Some(st.is_zst)), free=free)
+    }
+    let real = match make(None) { HistoryFilterOutcome::Built(n) => n.to_int64(); _ => panic("not made") }
+    clear_block_filters()
+    let _ = fs::remove_all(w, block_filter_dir(dir))
+    // What was thought it would take, before a byte was read, fits; what it takes does not, by one byte.
+    let thought = block_filter_first_len(st.size * (if st.is_zst { BLOCK_FILTER_PACKED_TIMES } else { 1L })).to_int64()
+    bf_expect(thought + thought / 64L < real, "the case at hand")
+    bf_expect(make(Some((real - 1L) * 50L)) is HistoryFilterOutcome::NoRoom, "no room")
+    bf_expect(block_filter_stats().disk_bytes == 0L && !(fs::stat(w, block_filter_dir(dir)) is Ok(_)), "nothing written")
+    // (a packed one is asked for by its table too, once 1 MiB of it is read, with a little to spare)
+    let table = block_filter_first_len(text.length().to_int64()).to_int64()
+    let enough = if st.is_zst { table + table / 64L } else { real }
+    bf_expect(make(Some(enough * 50L)) is HistoryFilterOutcome::Built(_) && block_filter_stats().disk_bytes == real, "it just fits")
+    clear_block_filters()
+    let _ = fs::remove_all(w, block_filter_dir(dir))
+  }
+  bf_done(w, dir)
+}
+
+// ── Made again ──
+
+fn bo_file(dir : String, path : String) -> String { block_filter_dir(dir) + "/" + block_filter_file_name(path) }
+
+/// A filter of `len` bytes for `path`, last used at `wall_ms`; what its file takes.
+fn bo_put(dir : String, path : String, st : HistFileStamp, len : Int, wall_ms : Int64) -> Int64 {
+  match write_block_filter(dir, path, st, Bytes::new(len), wall_ms) {
+    Some(n) => n.to_int64()
+    None => panic("not written")
+  }
+}
+
+/// `/t/m.jsonl` (1.2 MB of text, its stamp's size) as `bf_make_with` reads it.
+fn bo_long(ino : Int64) -> (HistFileStamp, BfReads) {
+  let text = bo_text(false, "said").to_string()
+  let st = pf_stamp(size=text.length().to_int64(), ino=ino)
+  (st, bf_reads([Some(st)], [Ok(Some(text))], Some(false)))
+}
+
+test "block filter: one made again takes the room of the one before, and costs no other its own" (w : World) {
+  let dir = bf_dir(w)
+  let hour = 3600000L
+  let now = 10L * hour
+  let of_before = pf_stamp(size=3000000L, ino=1L)
+  // In use, and nearly all the share; two more are not in use.
+  let old = bo_put(dir, "/t/m.jsonl", of_before, 1048576, now)
+  let others = bo_put(dir, "/t/1", of_before, 131072, 1L) + bo_put(dir, "/t/2", of_before, 131072, 2L)
+  let free = Some((old + others + 1000L) * 50L)
+  // A reading that fails leaves all as it was.
+  let (st, broken) = bo_long(2L)
+  let failing = BfReads::{ ..broken, parts: [Err("io")] }
+  bf_expect(bf_make_with(dir, failing, wall_ms=now, free=free) is HistoryFilterOutcome::Failed && failing.opens == 1, "it was read")
+  bf_expect(block_filter_stats().disk_bytes == old + others && bf_exists(w, bo_file(dir, "/t/m.jsonl")), "nothing let go")
+  let (_, r) = bo_long(2L)
+  let made = match bf_make_with(dir, r, wall_ms=now, free=free) { HistoryFilterOutcome::Built(n) => n.to_int64(); _ => panic("not made") }
+  bf_expect(block_filter_has("/t/1") && block_filter_has("/t/2") && block_filter_matches("/t/m.jsonl", st), "all three")
+  bf_expect(block_filter_stats().disk_bytes == made + others, "the new one counts, the old no more")
+  // It asks for what it takes beyond the one before, no more and no less.
+  let replacing = ("/t/m.jsonl", bo_file(dir, "/t/m.jsonl"))
+  let limit = Some((made + others) * 50L)
+  bf_expect(block_filters_make_room(made, limit, now, replacing=replacing) && block_filter_stats().entries == 3, "as much again")
+  bf_expect(block_filters_make_room(made + 1L, limit, now, replacing=replacing), "a byte more")
+  bf_expect(!block_filter_has("/t/1") && block_filter_has("/t/2") && block_filter_has("/t/m.jsonl"), "costs the longest unused alone")
+  // Unused for longer than any, it is still not let go for its own sake.
+  let own = bo_put(dir, "/t/m.jsonl", st, 65536, 0L)
+  let two = block_filter_stats().disk_bytes - own
+  bf_expect(block_filters_make_room(own + 1L, Some((own + two) * 50L), now, replacing=replacing), "a byte more again")
+  bf_expect(!block_filter_has("/t/2") && block_filter_has("/t/m.jsonl"), "not its own")
+  bf_done(w, dir)
+}
+
+test "block filter: a damaged one is let go at once, and another's room is not kept for it" (w : World) {
+  let dir = bf_dir(w)
+  let now = 36000000L
+  let (st, r) = bo_long(2L)
+  let file = bo_file(dir, "/t/m.jsonl")
+  let place = fn() -> BlockFilterPlace {
+    match BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Option[BlockFilterPlace] { match x.meta.get("/t/m.jsonl") { Some(m) => Some(m.place); None => None } }) {
+      Some(p) => p
+      None => panic("no filter")
+    }
+  }
+  let counts = fn(bytes : Int64, entries : Int, msg : String) -> Unit {
+    bf_expect(block_filter_stats().disk_bytes == bytes && block_filter_stats().entries == entries, msg)
+  }
+  let ask = fn() -> Bool { bf_ask("/t/m.jsonl", st, "no_such_word", wall_ms=now) is FilterAnswer::Missing }
+  let old = bo_put(dir, "/t/m.jsonl", st, 1048576, now)
+  let zeros = Bytes::new(old.to_int())
+  bf_write(w, file, zeros)
+  bf_expect(ask() && !bf_exists(w, file), "damaged: gone from the disk")
+  counts(0L, 0, "and from the count")
+  // Gone already: the same, and the next is made where one alone has room.
+  let _ = bo_put(dir, "/t/m.jsonl", st, 1048576, now)
+  let _ = fs::remove_file(w, file)
+  bf_expect(ask(), "gone")
+  counts(0L, 0, "no more counted")
+  bf_expect(bf_make_with(dir, r, wall_ms=now + 1000L, free=Some(old * 50L)) is HistoryFilterOutcome::Built(_), "made again")
+  // One found damaged by a search that began with the one before says nothing of the one there now.
+  let before = place()
+  let _ = bo_put(dir, "/t/m.jsonl", st, 1048576, now)
+  let _ = block_filter_spoiled(w, "/t/m.jsonl", before)
+  bf_expect(bf_exists(w, file), "another's")
+  counts(old, 1, "stays")
+  // What cannot be removed goes on counting, and is tried again.
+  let last = place()
+  bo_unremovable(w, file)
+  let size = match fs::lstat(w, file) { Ok(m) => m.size; Err(_) => panic("no directory") }
+  let _ = block_filter_spoiled(w, "/t/m.jsonl", last)
+  counts(size, 0, "what is left")
+  let _ = fs::remove_file(w, file + "/inside")
+  let _ = fs::remove_all(w, file)
+  bf_expect(block_filters_make_room(old, Some(old * 50L), now), "gone by now")
+  counts(0L, 0, "nothing left")
+  bf_done(w, dir)
+}
+
+test "block filter: a file that cannot be read is not removed for it" (w : World) {
+  let dir = bf_dir(w)
+  let now = 36000000L
+  let (st, r) = bo_long(2L)
+  let file = bo_file(dir, "/t/m.jsonl")
+  let old = bo_put(dir, "/t/m.jsonl", st, 1048576, now)
+  let one = bo_put(dir, "/t/1", st, 131072, 1L)
+  let good = bf_read(w, file)
+  // (a directory in its place: there, and not to be read)
+  bo_unremovable(w, file)
+  bf_expect(bf_ask("/t/m.jsonl", st, "no_such_word", wall_ms=now) is FilterAnswer::Missing, "not read")
+  bf_expect(!block_filter_matches("/t/m.jsonl", st) && block_filter_stats().disk_bytes == old + one, "out of use, and counted")
+  let _ = fs::remove_all(w, file)
+  bf_write(w, file, good)
+  bf_expect(bf_ask("/t/m.jsonl", st, "no_such_word", wall_ms=now) is FilterAnswer::Missing && bf_exists(w, file), "still there")
+  // Made again, it needs no more room than it has; and out of use it goes before any in use, used just now or not.
+  bf_expect(bf_make_with(dir, r, wall_ms=now, free=Some((old + one) * 50L)) is HistoryFilterOutcome::Built(_) && block_filter_has("/t/1"), "made again")
+  let at = bo_put(dir, "/t/m.jsonl", st, 1048576, now)
+  let _ = block_filter_unread("/t/m.jsonl", BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int64 { x.next_id - 1L }))
+  bf_expect(block_filters_make_room(1L, Some((at + one) * 50L), now) && !block_filter_has("/t/m.jsonl") && block_filter_has("/t/1"), "goes first")
+
+  // A start: what cannot be read is passed over, counted, and there for the next.
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/1", st)
+  bo_unremovable(w, file)
+  let size = match fs::lstat(w, file) { Ok(m) => m.size; Err(_) => panic("no directory") }
+  bf_expect(bf_load(dir, stamps) == (1, 0) && bf_exists(w, file + "/inside"), "passed over")
+  bf_expect(block_filter_stats().disk_bytes == one + size, "counted")
+  // (nor one that cannot be opened: a link to itself)
+  let _ = fs::remove_all(w, file)
+  if !fs::is_windows() {
+    bf_expect(fs::symlink(w, file, file) is Ok(_), "a link")
+    bf_expect(bf_load(dir, stamps) == (1, 0) && fs::lstat(w, file) is Ok(_), "not opened, and left")
+    let _ = fs::remove_file(w, file)
+  }
+  bo_unremovable(w, file)
+  bf_expect(bf_load(dir, stamps) == (1, 0), "as before")
+  let _ = fs::remove_all(w, file)
+  bf_write(w, file, good)
+  bf_expect(!block_filters_make_room(old + one, Some((old + one) * 50L), 2L) && bf_exists(w, file), "never tried to be removed")
+  bf_expect(block_filter_stats().disk_bytes == one + old, "counted as it is now")
+  stamps.set("/t/m.jsonl", st)
+  bf_expect(bf_load(dir, stamps) == (2, 0) && bf_ask("/t/m.jsonl", st, "no_such_word") is FilterAnswer::Absent, "and serves after the next start")
+  bf_done(w, dir)
+}
+
+test "block filter: a header is refused for what was read alone" (w : World) {
+  let dir = bf_dir(w)
+  let st = pf_stamp(size=2000000L, ino=5L)
+  for path in ["/t/short", "/t/" + bo_repeat("long", 400)] {
+    let _ = bo_put(dir, path, st, 4096, 1000L)
+    let good = bf_read(w, bo_file(dir, path))
+    let size = good.length().to_int64()
+    let reads = [0]
+    // `fail_at`: which reading fails; `n`: how much of the file there is.
+    let head = fn(about : Option[(Int64, Int64)], fail_at : Int, n : Int) -> BlockFilterHeadRead {
+      reads[0] = 0
+      block_filter_head_of(fn() -> Option[(Int64, Int64)] { about }, fn(b : Bytes) -> Option[Int] {
+        reads[0] = reads[0] + 1
+        if reads[0] == fail_at { return None }
+        let m = if n < b.length() { n } else { b.length() }
+        good.blit_to(b, 0, 0, m)
+        Some(m)
+      }, Bytes::new(1024))
+    }
+    let all = good.length()
+    bf_expect(head(Some((size, 7L)), 0, all) is BlockFilterHeadRead::Whole(_), "whole")
+    let times = reads[0]
+    bf_expect(times == (if path.length() > 1000 { 2 } else { 1 }), "a long path takes another reading")
+    bf_expect(head(None, 0, all) is BlockFilterHeadRead::Unread, "its length not told")
+    for i in 1..<(times + 1) {
+      bf_expect(head(Some((size, 7L)), i, all) is BlockFilterHeadRead::Unread, "reading " + i.to_string() + " failed")
+    }
+    for n in [0, 40, 100] {
+      bf_expect(head(Some((size, 7L)), 0, n) is BlockFilterHeadRead::Wrong, "cut short")
+    }
+    bf_expect(head(Some((size - 1L, 7L)), 0, all) is BlockFilterHeadRead::Wrong, "another length")
+  }
+  bf_done(w, dir)
+}
+
+// ── Of no more use ──
+
+test "block filter: one whose transcript is gone or short now is let go; one whose transcript could not be looked at is not" (w : World) {
+  let dir = bf_dir(w)
+  let before = pf_stamp(size=3000000L, ino=1L)
+  let (st, _) = bo_long(2L)
+  let text = bo_text(false, "said").to_string()
+  let file = bo_file(dir, "/t/m.jsonl")
+  let small = pf_stamp(size=1000L, ino=1L)
+  let packed = pf_stamp(is_zst=true, size=200L, ino=1L)
+  let long : Array[Result[Option[String], String]] = [Ok(Some(text))]
+  for c in [
+    ("removed", bf_reads([None], [], Some(false)), true),
+    ("not looked at", BfReads::{ ..bf_reads([None], [], Some(false)), gone: false }, false),
+    ("removed while it was read", bf_reads([Some(st), None], long, Some(false)), true),
+    ("not looked at after", BfReads::{ ..bf_reads([Some(st), None], long, Some(false)), gone: false }, false),
+    ("cut short", bf_reads([Some(small)], [], Some(false)), true),
+    ("packed, and short", bf_reads([Some(packed)], [Ok(Some("a short one"))], Some(true)), true),
+    ("packed, and empty", BfReads::{ ..bf_reads([Some(packed)], [], Some(true)), gone: false }, true),
+    ("a reading that failed", bf_reads([Some(st)], [Err("io")], Some(false)), false),
+  ] {
+    let (what, r, goes) = c
+    let bytes = bo_put(dir, "/t/m.jsonl", before, 4096, 1000L)
+    let _ = bf_make_with(dir, r)
+    bf_expect(block_filter_has("/t/m.jsonl") != goes && bf_exists(w, file) != goes, what)
+    bf_expect(block_filter_stats().disk_bytes == (if goes { 0L } else { bytes }), what + ": the count")
+  }
+  // Another now, with no room for a filter of it: the one before says nothing any more.
+  let _ = bo_put(dir, "/t/m.jsonl", before, 512, 1000L)
+  let (_, r) = bo_long(2L)
+  bf_expect(bf_make_with(dir, r, free=Some(50000L)) is HistoryFilterOutcome::NoRoom && !bf_exists(w, file), "no room")
+  // Which it is, is asked of the disk.
+  let there = dir + "/there.jsonl"
+  let too_long = dir + "/" + bo_repeat("x", 5000)
+  bf_expect(transcript_gone(there), "nothing there")
+  bf_write(w, there + ".zst", Bytes::new(8))
+  bf_expect(!transcript_gone(there), "packed")
+  bf_expect(transcript_stamp(too_long) is Some(None) && !transcript_gone(too_long), "a name the disk refuses says nothing")
+  // So too at a start.
+  let _ = bo_put(dir, too_long, before, 4096, 1000L)
+  let _ = bo_put(dir, dir + "/none.jsonl", before, 4096, 1000L)
+  bf_expect(bf_load(dir, Map::new()) == (1, 1) && block_filter_has(too_long), "the one surely gone")
+  bf_done(w, dir)
+}
+
+test "block filter: with no room, a packed one is not opened; asking costs no other its room" (w : World) {
+  let dir = bf_dir(w)
+  let now = 36000000L
+  let text = bo_text(false, "said").to_string()
+  let packed = pf_stamp(is_zst=true, size=100000L, ino=2L)
+  let one = bo_put(dir, "/t/1", pf_stamp(size=3000000L, ino=1L), 1048576, now)
+  let long = bf_reads([Some(packed)], [Ok(Some(text))], Some(true))
+  bf_expect(bf_make_with(dir, long, wall_ms=now, free=Some(one * 50L)) is HistoryFilterOutcome::NoRoom && long.opens == 0, "not opened")
+  // One likely under 1 MiB of text still gets the small kind.
+  let little = pf_stamp(is_zst=true, size=60000L, ino=3L)
+  let short : Array[Result[Option[String], String]] = [Ok(Some("a short one"))]
+  bf_expect(bf_make_with(dir, bf_reads([Some(little)], short, Some(true)), wall_ms=now, free=Some(one * 50L)) is HistoryFilterOutcome::Small(_), "the small kind")
+  // Long unused, the other may go, and only once the packed one shows to be long.
+  let later = now + 7200000L
+  bf_expect(bf_make_with(dir, bf_reads([Some(packed)], short, Some(true)), wall_ms=later, free=Some(one * 50L)) is HistoryFilterOutcome::Small(_), "short after all")
+  bf_expect(block_filter_has("/t/1"), "and the other stays")
+  let long = bf_reads([Some(packed)], [Ok(Some(text))], Some(true))
+  clear_history_prefilter_cache()
+  bf_expect(bf_make_with(dir, long, wall_ms=later, free=Some(one * 50L)) is HistoryFilterOutcome::Built(_) && !block_filter_has("/t/1"), "a long one takes it")
+  bf_done(w, dir)
+}

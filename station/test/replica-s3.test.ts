@@ -781,7 +781,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   await copies.start();
 
   const routeList = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {} });
-  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner") => {
+  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner", home?: false) => {
     const r = routeList.find((x) => x.method === method && x.pattern.test(path));
     assert.ok(r, `route ${method} ${path} should exist`);
     const m = path.match(r.pattern)!;
@@ -791,7 +791,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
       query: new URLSearchParams(),
       headers: {},
       body: Buffer.from(bodyObj === undefined ? "" : JSON.stringify(bodyObj), "utf8"),
-      viewer: { workspace: HOME, email: "u@example.com", role, device: "dev1" } as any,
+      viewer: { workspace: HOME, email: "u@example.com", role, device: "dev1", ...(home === false ? { home } : {}) } as any,
       lang: "en",
     } as any, m);
   };
@@ -847,6 +847,32 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.equal((await call("PUT", "/copies/settings", { includeAttachments: 1 })).status, 400);
   assert.ok(!get1Text.includes(s3.secretAccessKey));
   assert.ok(!get1Text.includes(genKey));
+  assert.equal(settings.canEditS3, true);
+
+  // A joined workspace's owner: the switches are theirs, the S3 targets the home workspace's. Refused whole, nothing saved.
+  const joined = async (method: string, path: string, body?: unknown) => {
+    const r = await call(method, path, body, "owner", false);
+    return { status: r.status, json: JSON.parse(r.body.toString("utf8")) };
+  };
+  const homeOnly = { status: 403, key: "station.refused.copies.s3HomeOnly" };
+  const answer = (r: { status: number; json: Json }) => ({ status: r.status, key: r.json.errorCode?.key });
+  assert.equal((await joined("GET", "/copies/settings")).json.canEditS3, false);
+  const given = settings.s3.map((t: Json) => ({ ...t }));
+  const same = await joined("PUT", "/copies/settings", { acceptOthers: true, s3: given });
+  assert.equal(same.status, 200, JSON.stringify(same.json));
+  assert.equal(same.json.acceptOthers, true);
+  assert.equal(same.json.s3Version, settings.s3Version);
+  const kept = JSON.stringify(config.raw());
+  const other = { name: "Other", endpoint: s3.endpoint, bucket: "other", accessKeyId: "k", secretAccessKey: "s" };
+  for (const body of [
+    { s3: [...given, other], acceptOthers: false },
+    { s3: [], acceptOthers: false },
+    { s3: [{ ...given[0], name: "Renamed" }], acceptOthers: false },
+    { forceRemovePending: true, acceptOthers: false },
+  ]) assert.deepEqual(answer(await joined("PUT", "/copies/settings", body)), homeOnly, JSON.stringify(body));
+  assert.deepEqual(answer(await joined("POST", "/copies/s3/test", { id: targetId })), homeOnly);
+  assert.equal(JSON.stringify(config.raw()), kept);
+  assert.equal((await call("PUT", "/copies/settings", { acceptOthers: false })).status, 200);
 
   // PUT /copies/settings: update name & prefix while omitting accessKeyId, secretAccessKey & encryptionKey -> preserves all 3!
   const put2 = await call("PUT", "/copies/settings", {

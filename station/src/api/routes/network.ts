@@ -59,7 +59,7 @@ export const routes = ({ config, cloud, changed, restart }: { config: ConfigFile
   method: "POST",
   pattern: /^\/station\/cloud-origin$/,
   handle: async (r) => {
-    if (!managesStation(r.viewer) || r.viewer.home === false) return error(403, tr(r.lang, "station.cloudOrigin.managersOnly"));
+    if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.cloudOrigin.ownersAdminsOnly"));
     let body: any;
     try { body = JSON.parse(r.body.toString("utf8")); }
     catch { return genericError(400, "invalid JSON"); }

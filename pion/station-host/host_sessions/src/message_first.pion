@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
-import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_sys"
@@ -185,13 +184,12 @@ fn tell_moved_away(db : sql_db::Db, owner : TurnOwner, c : MovedCall, body : Str
   // (this station's files are not there: what words cannot carry is said so)
   let (text, error) = moved_answer(body, "", "")
   Ok(pool.submit(Job::HandoffWork(HandoffPoolJob::TellMoved(MovedAnswerJob::{
-    plane, stop: owner.stop, to: text_column(row, "station"), ws: text_column(row, "ws"), key: c.key, text: moved_call_said(c, text, error),
+    plane, to: text_column(row, "station"), ws: text_column(row, "ws"), key: c.key, text: moved_call_said(c, text, error),
   }))))
 }
 
 pub struct MovedAnswerJob {
   plane : host_mesh::PlaneInbox
-  stop : host_runtime::CancelToken
   to : String
   ws : String
   key : String
@@ -205,13 +203,9 @@ fn moved_answer_ask(ws : String, key : String, text : String) -> base_codec::Jso
   ])
 }
 
-fn MovedAnswerJob::run(self : MovedAnswerJob, w : World) -> Unit {
+fn MovedAnswerJob::run(self : MovedAnswerJob, w : World, forwards : PeerForwards) -> Unit {
   let ws = if self.ws != "" { self.ws } else { here_of(self.plane).1 }
-  let r = self.plane.ask_cancel_reply(self.stop, Some(ws), self.to, moved_answer_ask(ws, self.key, self.text), None)
-  match r.result {
-    Err(e) => io_eprintln(w, "a call's answer did not reach the station its chat went to: " + e)
-    Ok(_) => ()
-  }
+  forwards.ask(w, self.plane, self.to, ws, moved_answer_ask(ws, self.key, self.text), KeptTold("a call's answer did not reach the station its chat went to"))
 }
 
 // A tool's answer in words, and whether it failed. What words cannot carry (a picture, a long text) is kept in a file

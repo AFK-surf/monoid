@@ -472,6 +472,12 @@ fn handoff_is_locally_exhausted(
   }
 }
 
+// How a station asked to take a chat says it has no account for it: read by the station that asked (`handoff_unmoved`),
+// and by cores of before its refusal had a code, so never changed.
+let NO_ACCOUNT_THERE : String = "no usable account on target station"
+
+let NO_SUBSCRIPTION_THERE : String = "no usable subscription account on target station"
+
 /// Authoritative target-side local admission for Phase 1 (`session.handoff`): enforces station session cap + local account.
 fn handoff_admit_local(
   w_opt : Option[World],
@@ -501,13 +507,13 @@ fn handoff_admit_local(
   if exact {
     match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~, speed~) {
       Ok(p) => return Ok((runtime,p))
-      Err(_) => return Err("no usable account on target station")
+      Err(_) => return Err(NO_ACCOUNT_THERE)
     }
   }
   match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~) {
     Ok((rt, prof)) => Ok((rt, prof))
-    Err(_) if subscription_only => Err("no usable subscription account on target station")
-    Err(_) => Err("no usable account on target station")
+    Err(_) if subscription_only => Err(NO_SUBSCRIPTION_THERE)
+    Err(_) => Err(NO_ACCOUNT_THERE)
   }
 }
 

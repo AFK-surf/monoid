@@ -1,0 +1,69 @@
+// What a model control asks of its station (`pick.save`, a borrowed model's, a move), sent one at a time.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+
+/// A control with a save on its way, and the newest asked meanwhile.
+struct ChooseTurn {
+  mut waiting : Option[ChooseWaiting]
+}
+
+/// A save waiting for the one before it: `run` as its turn comes, `passed` where a newer one takes its place.
+struct ChooseWaiting {
+  run : () -> Unit
+  passed : () -> Unit
+}
+
+/// A control's turn is the account's, while it has the workspace: one asked before either went holds up nothing asked
+/// since, and its answer settles nothing of it (where the key is another by then).
+fn ClientCore::choose_turn_key(self : ClientCore, station : String, of_name : String) -> String {
+  self.account_epoch.to_string() + "\u{1}" + self.choose.drops.get(choose_scope_of(station)).unwrap_or(0).to_string() + "\u{1}" + choose_pick_key(station, of_name)
+}
+
+/// What control `of_name` asks of its station sent one at a time, so an earlier one slow on its way never lands over a
+/// later: sent by `send` now, or as the one before is answered, `then` told its answer. One waiting is passed over by
+/// a newer (`passed`), and refused where the account or what it may do changed as it waited, or its chat began to go.
+fn ClientCore::choose_in_turn(self : ClientCore, station : String, of_name : String, send : ((Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit, then : (Result[base_codec::Json, protocol::CoreError]) -> Unit, passed : () -> Unit) -> Unit {
+  let turn = self.choose_turn_key(station, of_name)
+  let epoch = self.account_epoch
+  let ws = choose_scope_of(station)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let answered = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    then(res)
+    self.choose_turn_over(turn)
+  }
+  let run = fn() -> Unit {
+    if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen {
+      answered(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+    } else if self.moving_gate(0L, "pick.save", base_codec::json_obj([("station", base_codec::json_str(station)), ("of", base_codec::json_str(of_name))])) is Some(protocol::CoreEvent::Err(_, e)) {
+      answered(Err(e))
+    } else {
+      send(answered)
+    }
+  }
+  match self.choose.turns.get(turn) {
+    None => {
+      self.choose.turns.set(turn, ChooseTurn::{ waiting: None })
+      run()
+    }
+    Some(t) => {
+      let before = t.waiting
+      t.waiting = Some(ChooseWaiting::{ run, passed })
+      if before is Some(w) { (w.passed)() }
+    }
+  }
+}
+
+fn ClientCore::choose_turn_over(self : ClientCore, turn : String) -> Unit {
+  match self.choose.turns.get(turn) {
+    Some(t) => match t.waiting {
+      Some(w) => {
+        t.waiting = None
+        (w.run)()
+      }
+      None => self.choose.turns.remove(turn)
+    }
+    None => ()
+  }
+}

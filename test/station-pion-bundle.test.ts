@@ -344,6 +344,8 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
         'cargo: ["build", "--lib", "--profile", "release-client", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]',
       );
   }
+  // Apply only the static shells' move to the client profile to an older base.
+  source = source.replaceAll('"rustc", "--locked", "--release", "-p", "stillfail-shell"', '"rustc", "--locked", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell"');
   const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
