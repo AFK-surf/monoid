@@ -12,7 +12,8 @@ fn ws_rows(db : sql_db::Db) -> Int64 {
 }
 
 // A station whose Claude Code was written one message (`letter`: a letter) in its turn "t" and has not read it.
-fn ws_written(tag : String, letter~ : Bool = false) -> (String, sql_db::Db, TurnOwner, Running) {
+// `told` false: its runner has not said it wrote it yet.
+fn ws_written(tag : String, letter~ : Bool = false, told~ : Bool = true) -> (String, sql_db::Db, TurnOwner, Running) {
   let dir = fo_temp("written-" + tag)
   let db = hr_open_db(dir)
   let owner = wt_test_owner(dir)
@@ -21,7 +22,7 @@ fn ws_written(tag : String, letter~ : Bool = false) -> (String, sql_db::Db, Turn
   owner.active.set(WS_KEY, run)
   dreg_insert_incoming(db, WS_KEY, letter, 100, "unread words", 2010L)
   debug_assert(pt_deliver(db, owner, WS_KEY, [], [], 2050L).is_ok() && run.input.try_recv() is Ok(Some(_)), "written to the process")
-  debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && ws_rows(db) == 1L)
+  if told { debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && ws_rows(db) == 1L) }
   debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "not delivered till read")
   (dir, db, owner, run)
 }
@@ -154,4 +155,69 @@ test "declared read: the read of a second copy, and nothing before it, clears th
   dreg_arm_wait(db, owner, WS_KEY, "t", 2160L, 60)
   debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2170L).is_ok() && declared() == "waiting", "once")
   ws_close(dir, db)
+}
+
+fn ws_stop(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  debug_assert(stop_session_at(db, owner, WS_KEY, waiting_jobs(dir), 2350L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+}
+
+// The turn ends; what waits is given. Answers the turns it began.
+fn ws_ends(dir : String, db : sql_db::Db, owner : TurnOwner) -> Array[String] {
+  let engine = r2_test_engine(dir, owner.events)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, WS_KEY, "t", None, dir, 2500L, 2500L)
+  let started : Array[String] = []
+  debug_assert(pt_deliver(db, owner, WS_KEY, [], started, 2600L).is_ok())
+  engine.close()
+  started
+}
+
+test "written steers: a person's stop lets go of a message its process holds unread, and no turn begins with it" (w : World) {
+  station_sys::set_world(w)
+  for how in ["written", "write told after", "handed over"] {
+    for letter in [false, true] {
+      let (dir, db, first, _) = ws_written("stopped", letter~, told=how != "write told after")
+      let owner = if how == "handed over" { ws_hand_over(dir, db, first); let (next, _) = ws_follow(dir, db); next } else { first }
+      ws_stop(dir, db, owner)
+      if how == "write told after" { debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2360L).is_ok()) }
+      let started = ws_ends(dir, db, owner)
+      debug_assert(started.length() == 0, how + ": a turn began after the stop")
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") >= 0L && ws_rows(db) == 0L, how + ": let go")
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "written steers: a turn stopped for a change of its run gives the message to the next" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written("switched")
+  debug_assert(stop_for_switch_now(db, owner, WS_KEY), "stopping")
+  let started = ws_ends(dir, db, owner)
+  debug_assert(started.length() == 1 && started[0].contains("unread words"), "given again")
+  ws_close(dir, db)
+}
+
+test "written steers: a thread's stop lets go of what came before it alone, a hand-over's too" (w : World) {
+  station_sys::set_world(w)
+  for before in [true, false] {
+    let (dir, db, first, _) = ws_written("upto")
+    ws_hand_over(dir, db, first)
+    let (owner, _) = ws_follow(dir, db)
+    let row = match db.first("SELECT thread,n FROM written_steers", []) { Ok(Some(r)) => r; _ => panic("nothing kept") }
+    let upto = station_store::HandedBound::{ at: if before { 2010L } else { 2009L }, thread: int_column(row, "thread"), n: int_column(row, "n") }
+    debug_assert(drop_pending(db, WS_KEY, 2350L, upto=Some(upto)).is_ok())
+    let started = ws_ends(dir, db, owner)
+    debug_assert(started.length() == (if before { 0 } else { 1 }), "given again only if it came after the stop")
+    ws_close(dir, db)
+  }
+}
+
+test "written steers: a member's stop on another station's word lets go of a message its process holds unread" (w : World) {
+  station_sys::set_world(w)
+  for over in [false, true] {
+    let (dir, db, first, _) = ws_written("member-stop")
+    let owner = if over { ws_hand_over(dir, db, first); let (next, _) = ws_follow(dir, db); next } else { first }
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = drop_pending_in_tx(t, WS_KEY, 2350L)?; Ok(()) }).is_ok())
+    debug_assert(ws_ends(dir, db, owner).length() == 0 && ws_rows(db) == 0L, "let go")
+    ws_close(dir, db)
+  }
 }

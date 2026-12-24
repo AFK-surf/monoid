@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "sql_db"
+import "station_store"
 
 // The messages written to a running Claude Code that has not said it read them. Its own queue holds them, and only its
 // process knows them: they are kept here so whoever takes the turn up, after a hand-over or a crash, neither writes them
@@ -27,7 +28,9 @@ fn written_steers_keep(db : sql_db::Db, key : String, turn : String, p : Pending
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if !written_steers_kept(t)? { t.exec(WRITTEN_STEERS_DDL)? }
     for r in refs {
-      let _ = t.run("INSERT OR REPLACE INTO written_steers(session,turn,kind,thread,n) VALUES(?1,?2,?3,?4,?5)", [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_int(r.0), r.1, r.2])?
+      let (table, mark) = WRITTEN_KINDS[r.0]
+      // (one a person's stop let go of before its write was told is not kept: `written_steers_let_go`)
+      let _ = t.run("INSERT OR REPLACE INTO written_steers(session,turn,kind,thread,n) SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM " + table + " WHERE session=?1 AND thread=?4 AND n=?5 AND " + mark + " IS NOT NULL)", [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_int(r.0), r.1, r.2])?
     }
     Ok(())
   })
@@ -38,6 +41,21 @@ fn written_steers_read_in_tx(t : sql_db::Db, key : String, p : PendingInput) -> 
   if !written_steers_kept(t)? { return Ok(()) }
   for r in written_refs(p) {
     let _ = t.run("DELETE FROM written_steers WHERE session=?1 AND kind=?2 AND thread=?3 AND n=?4", [base_codec::json_str(key), base_codec::json_int(r.0), r.1, r.2])?
+  }
+  Ok(())
+}
+
+// A person's stop let go of what `key` had yet to take, marked delivered in `t`: those among them that its process holds
+// unread, or had as a hand-over marked them, are never given back as the turn ends, or they would begin a new one.
+// `upto`: as `drop_pending`'s, one that came after it still goes back.
+fn written_steers_let_go(t : sql_db::Db, key : String, upto~ : Option[station_store::HandedBound] = None) -> Result[Unit, sql_db::SqlError] {
+  if !written_steers_kept(t)? { return Ok(()) }
+  let whose = [base_codec::json_str(key)]
+  let mut within = ""
+  match upto { Some(b) => { within = " AND (e.at,e.thread,e.n)<=(?2,?3,?4)"; for v in [b.at, b.thread, b.n] { whose.push(sql_db::int64_to_json(v)) } }; None => () }
+  for kind in 0..<2 {
+    let (table, mark) = WRITTEN_KINDS[kind]
+    let _ = t.run("DELETE FROM written_steers AS w WHERE w.session=?1 AND w.kind=" + kind.to_string() + " AND EXISTS (SELECT 1 FROM " + table + " d JOIN " + (if kind == 0 { "entries" } else { "letters" }) + " e ON e.thread=d.thread AND e.n=d.n WHERE d.session=w.session AND d.thread=w.thread AND d.n=w.n AND d." + mark + " IS NOT NULL" + within + ")", whose)?
   }
   Ok(())
 }
