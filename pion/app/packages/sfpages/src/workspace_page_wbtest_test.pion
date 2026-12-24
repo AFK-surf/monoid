@@ -846,13 +846,19 @@ test "Monoid Garden workspace settings: connect, pending 202 retry, finish, and 
     ws_press(t, .Button, "我已批准，完成连接")
     t.run_for(ui::move_most_ms)
     if !(t.find("ABCD-EFGH") is Some(_)) { panic("still pending must keep code visible") }
-    if !(t.find("尚未在浏览器完成批准，批准后再点一次。") is Some(_)) { panic("still pending hint must show: " + t.drawn_text()) }
+    if !(t.find("授权尚未生效或尚未批准，请稍后再点下方按钮重试。") is Some(_)) { panic("still pending hint must show: " + t.drawn_text()) }
     // Second click completes connection and transitions to connected view.
     ws_press(t, .Button, "我已批准，完成连接")
     t.run_for(ui::move_most_ms)
     if !(t.find("spark-lab") is Some(_)) { panic("connected tenant_slug must show: " + t.drawn_text()) }
     if !(t.find("monoid-agent") is Some(_)) { panic("connected handle must show: " + t.drawn_text()) }
     if !(t.audit() == []) { panic("connected Garden panel audit must be clean") }
+    // Reconnect from connected state shows the original handle reminder in pending view.
+    t.tap_text("重新连接")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("ABCD-EFGH") is Some(_)) { panic("reconnect pending code must show: " + t.drawn_text()) }
+    if !(t.find("monoid-agent") is Some(_)) { panic("reconnect pending must remind original handle: " + t.drawn_text()) }
+    if !(t.audit() == []) { panic("reconnect pending Garden panel audit must be clean") }
     sf::presenters_reset()
   }
 }
@@ -884,5 +890,122 @@ test "Monoid Garden workspace settings: member visibility (hidden when unbound, 
   if !(t2.find("断开连接") is Option::None) { panic("member must not see disconnect") }
   if !(t2.find("重新连接") is Option::None) { panic("member must not see reconnect") }
   if !(t2.audit() == []) { panic("member Garden panel audit must be clean") }
+  sf::presenters_reset()
+}
+
+///|
+test "Monoid Garden pending: focus return auto-finishes once, deduplicates in-flight, handles slow_down, and keeps manual button usable" {
+  let bound_garden = codec::Json::Object(collections::ordered_map_from_array([
+    ("origin", codec::Json::String("https://monoid.garden")),
+    ("tenant_slug", codec::Json::String("spark-lab")),
+    ("handle", codec::Json::String("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+  ]))
+  let calls : Array[(String, codec::Json)] = []
+  let finish_calls = signals::ref_new(0)
+  let held_finish : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let garden_state : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = setting_tester(.Workspace, 390.0, platform=2, h=960.0, over=fn(src) {
+    let wrapped = ws_changing(src, calls, workspace=fn(v) {
+      match garden_state.get() {
+        Some(g) => ws_said(v, "garden", g)
+        Option::None => v
+      }
+    })
+    sfbase::Source::{ ..wrapped, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "workspace.connectGarden" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("origin", codec::Json::String("https://monoid.garden")),
+          ("user_code", codec::Json::String("ABCD-EFGH")),
+          ("verification_uri_complete", codec::Json::String("https://monoid.garden/device?user_code=ABCD-EFGH")),
+          ("expires_at", codec::Json::Number(1796544600.0, Option::None)),
+        ]))))
+      } else if name == "workspace.finishGarden" {
+        finish_calls.v = finish_calls.v + 1
+        if finish_calls.v == 1 {
+          // Hold first finish in-flight to verify dedupe against both focus return and manual tap.
+          held_finish.v = Some(done)
+        } else if finish_calls.v == 2 {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("status", codec::Json::String("pending")),
+          ]))))
+        } else {
+          garden_state.set(Some(bound_garden))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("garden", bound_garden),
+          ]))))
+        }
+      } else {
+        (src.call)(name, params, done)
+      }
+    } }
+  })
+  t.tap_text("Monoid Garden")
+  t.run_for(ui::move_most_ms)
+  ws_press(t, .Button, "连接 Monoid Garden")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("ABCD-EFGH") is Some(_)) { panic("pending code must show") }
+  // Initial mount and redraws while focused must NOT trigger finishGarden.
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 0) { panic("initial mount/redraw must not call finishGarden, got \{finish_calls.v}") }
+
+  // Blur alone must NOT trigger finishGarden.
+  t.app_state(true, false)
+  t.draw()
+  if !(finish_calls.v == 0) { panic("blur must not call finishGarden, got \{finish_calls.v}") }
+
+  // Returning focus triggers finishGarden exactly once.
+  t.app_state(true, true)
+  t.draw()
+  if !(finish_calls.v == 1) { panic("focus return must call finishGarden once, got \{finish_calls.v}") }
+  if !(t.get(.Button, label="我已批准，完成连接").disabled) { panic("finish button must be disabled while in-flight") }
+
+  // Another blur->focus and manual tap while in-flight must be deduplicated.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.draw()
+  ws_press(t, .Button, "我已批准，完成连接")
+  t.draw()
+  if !(finish_calls.v == 1) { panic("in-flight finish must deduplicate, got \{finish_calls.v}") }
+
+  // First finish resolves with slow_down: shows wait hint and re-enables manual button.
+  match held_finish.v {
+    Some(done) => {
+      held_finish.v = Option::None
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+        ("status", codec::Json::String("pending")),
+        ("reason", codec::Json::String("slow_down")),
+      ]))))
+    }
+    Option::None => panic("expected held finish callback")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("检查过于频繁，请等待几秒后再点下方按钮重试。") is Some(_)) { panic("slow_down hint must show: " + t.drawn_text()) }
+  if t.get(.Button, label="我已批准，完成连接").disabled { panic("manual button must be enabled after slow_down") }
+
+  // Manual button retry still works when not approved yet (returns generic pending).
+  ws_press(t, .Button, "我已批准，完成连接")
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 2) { panic("manual button must call finishGarden, got \{finish_calls.v}") }
+  if !(t.find("授权尚未生效或尚未批准，请稍后再点下方按钮重试。") is Some(_)) { panic("generic pending hint must show: " + t.drawn_text()) }
+  if t.get(.Button, label="我已批准，完成连接").disabled { panic("manual button must remain enabled after pending") }
+
+  // Second blur->focus return completes connection.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.run_for(ui::move_most_ms)
+  if !(finish_calls.v == 3) { panic("second focus return must call finishGarden, got \{finish_calls.v}") }
+  if !(t.find("spark-lab") is Some(_)) { panic("connected tenant_slug must show after auto-finish: " + t.drawn_text()) }
+
+  // Once connected (no longer pending), further blur->focus must NOT call finishGarden.
+  t.app_state(true, false)
+  t.draw()
+  t.app_state(true, true)
+  t.draw()
+  if !(finish_calls.v == 3) { panic("connected state must not call finishGarden on focus return, got \{finish_calls.v}") }
   sf::presenters_reset()
 }

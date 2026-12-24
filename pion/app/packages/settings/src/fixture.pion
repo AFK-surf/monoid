@@ -1887,9 +1887,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-add-people" => up("add-people", "", 0)
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
-    // Monoid Garden's panel: unbound, pending verification code, and connected (sfpages workspace_garden.pion)
+    // Monoid Garden's panel: unbound, pending verification code, connected, and reconnect pending (sfpages workspace_garden.pion)
     "settings-garden" | "settings-garden-bound" => fixture_open.desk = "garden"
-    "settings-garden-pending" => fixture_open.desk = "garden-pending"
+    "settings-garden-pending" | "settings-garden-reconnect-pending" => fixture_open.desk = "garden-pending"
     // (and a workspace the console made letting platform operators make its keys)
     "settings-provision-keys" | "settings-provision-keys-operator" => fixture_open.desk = "provision-keys"
     "settings-serverless-new" => fixture_open.desk = "serverless-new"
@@ -2044,7 +2044,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -4116,7 +4116,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" {
+        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-reconnect-pending" {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()

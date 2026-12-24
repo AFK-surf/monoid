@@ -962,8 +962,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.readGrant(sub, workspace);
   }
 
-  gardenDeleteGrant(workspace: string) {
-    return this.#garden.deleteGrant(workspace);
+  gardenDeleteGrant(workspace: string, sub: string, sealed: string) {
+    return this.#garden.deleteGrant(workspace, sub, sealed);
   }
 
   gardenConnect(sub: string, workspace: string, granted: Parameters<DirectoryGarden["connect"]>[2]) {

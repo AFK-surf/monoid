@@ -87,7 +87,7 @@ export function gardenGitconfigContent(origin: string, token: string): string | 
 
 /** Single-line system prompt hint appended when a session's workspace has a Garden binding. */
 export function gardenPromptLine(garden: GardenPromptInfo): string {
-  return `Monoid Garden is connected at ${garden.origin} (workspace ${garden.tenant_slug}, agent ${garden.handle}): use the sf-garden MCP tools directly; git and git-lfs are already authenticated for ${garden.origin}; fetch ${garden.origin}/SKILL.md when you need full Garden workflows.`;
+  return `Monoid Garden is connected at ${garden.origin} (workspace ${garden.tenant_slug}, agent ${garden.handle}): use the sf-garden MCP tools directly; git and git-lfs are authenticated for ${garden.origin} with this agent's current permissions; fetch ${garden.origin}/SKILL.md when you need full Garden workflows.`;
 }
 
 /** Extracts active full-workspace Garden bindings from `CloudState` (ignoring rigs and oneway nodes). */

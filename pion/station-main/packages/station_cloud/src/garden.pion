@@ -179,7 +179,7 @@ pub fn garden_gitconfig_content(origin : String, token : String) -> Option[Strin
 }
 
 pub fn garden_prompt_line(origin : String, tenant_slug : String, handle : String) -> String {
-  "Monoid Garden is connected at " + origin + " (workspace " + tenant_slug + ", agent " + handle + "): use the sf-garden MCP tools directly; git and git-lfs are already authenticated for " + origin + "; fetch " + origin + "/SKILL.md when you need full Garden workflows."
+  "Monoid Garden is connected at " + origin + " (workspace " + tenant_slug + ", agent " + handle + "): use the sf-garden MCP tools directly; git and git-lfs are authenticated for " + origin + " with this agent's current permissions; fetch " + origin + "/SKILL.md when you need full Garden workflows."
 }
 
 /// Active Monoid Garden binding for full workspace `ws` (defaults to home); `None` for rigs, oneway, or disconnected.
