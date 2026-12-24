@@ -98,7 +98,8 @@ pub struct Choice {
   pub icon : String
   pub mark : Option[ChoiceMark]
   pub disabled : Bool
-  // (why it cannot be chosen till the pick's tick is on, said as its note meanwhile; "": it can)
+  // (why it cannot be chosen till the pick's tick is on, said as its note meanwhile; "": it can. A menu's and a sheet's
+  // alone: a pick with `search` takes no tick)
   pub needs_tick : String
 }
 

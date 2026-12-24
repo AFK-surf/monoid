@@ -304,6 +304,7 @@ test "model change: active app applies the selected account without pinning or c
       ("session is already moving","station.refused.chat.moving"),
       ("handoff already in progress for this session","station.refused.chat.moving"),
       ("session is currently running a turn","station.refused.chat.replying"),
+      ("session is already handed over","station.refused.chat.gone"),
       ("archived sessions cannot be handed off","station.refused.chat.archivedStays"),
       ("only native client chats can be switched with this action","station.refused.chat.notFromApp"),
       ("mesh plane unavailable","station.refused.station.starting"),

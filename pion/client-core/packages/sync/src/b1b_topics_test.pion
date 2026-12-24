@@ -173,14 +173,16 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
     for t in present::cj_arr(ch_topic(core, n, ask), "targets") {
       if cj_string(t, "name") == Some("Elm") {
         ch_must(cj_string(t, "why") == Some(""), "a full move is not held back")
-        return cj_string(t, "light").unwrap_or("none")
+        return cj_string(t, "light").unwrap_or("")
       }
     }
     "no Elm"
   }
-  let account = fn(m : String, quota : String) -> String {
-    ",\"profiles\":[{\"id\":\"p\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + m + "\"],\"check\":{\"state\":\"ok\"}" + quota + "}]"
+  let one = fn(rt : String, m : String, more : String) -> String {
+    ",\"profiles\":[{\"id\":\"p\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"" + m + "\"]" + more + "}]"
   }
+  let account = fn(m : String, quota : String) -> String { one(runtime, m, ",\"check\":{\"state\":\"ok\"}" + quota) }
+  let away = if runtime == "codex" { "claude" } else { "codex" }
   let pion = "\"scheduling\""
   let spent = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}"
   let old = said("", account(model, ""))
@@ -188,9 +190,27 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
   ch_must(said(pion, account(model, "")) == "", "fits")
   let used = said(pion, account(model, spent))
   ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
-  let other = said(pion, account("another-model", ""))
-  ch_must(other == "没有账号能运行这个模型", "no account: " + other)
+  let none = "没有账号能运行这个模型"
+  // (an account of its own runtime takes a model it does not list, unless it keeps to its list)
+  ch_must(said(pion, account("another-model", "")) == "", "not listed, taken all the same")
+  let kept = said(pion, account("another-model", ",\"modelPolicy\":\"allowlist\""))
+  ch_must(kept == none, "kept to its list: " + kept)
+  let other = said(pion, one(away, "another-model", ""))
+  ch_must(other == none, "another runtime's, not listed: " + other)
+  ch_must(said(pion, one(away, "Vendor/" + model + "-20260101", "")) == "", "another runtime's, listed in another spelling")
+  // (its station's home workspace is never among `workspaces`: `serves` says it)
+  ch_must(said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":true")) == "", "serves the home workspace")
+  let apart = said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":false"))
+  ch_must(apart == none, "serves another workspace alone: " + apart)
+  let out = said(pion, one(runtime, model, ",\"check\":{\"state\":\"login\"}"))
+  ch_must(out == none, "signed out: " + out)
   ch_must(said(pion, "") == "", "its accounts not read: nothing said")
+  // (asked with no size: its station measures nothing)
+  let sizes = st1.count("GET", "/move/size")
+  n += 1
+  let bare = bc_s(ch_topic(core, n, bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\",\"noSize\":true")))
+  let _ = rt.run_ready()
+  ch_must(bare.contains("\"name\":\"Elm\"") && !bare.contains("\"measuring\":true") && st1.count("GET", "/move/size") == sizes, "no size asked: " + bare)
 }
 
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {

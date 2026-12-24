@@ -408,7 +408,10 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
 /// A station that would refuse the chat now is faint, why under it (the core's `light`, read before the pick opens).
 fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside) -> Unit {
   let scope_ = "chat-switch/" + item.station
-  let sub = sfbase::hold(src, scope_, "stationMove", chat_move_params(item.station, session=item.session))
+  let params = chat_move_params(item.station, session=item.session)
+  // (this pick says no size)
+  params.set("noSize", codec::Json::True)
+  let sub = sfbase::hold(src, scope_, "stationMove", params)
   sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
     let read = signals::untracked(fn() { sub.get() })
     sfbase::let_go(src, scope_)

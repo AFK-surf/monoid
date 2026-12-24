@@ -172,7 +172,7 @@ fn ClientCore::move_size_read(self : ClientCore, topic : protocol::Topic) -> Uni
 
 /// The size as it is shown: measuring till its station said one, null where it says none.
 fn ClientCore::move_size_value(self : ClientCore, topic : protocol::Topic) -> base_codec::Json {
-  if topic_text(topic, "item") == "" {
+  if topic_text(topic, "item") == "" || move_no_size(topic) {
     return base_codec::Json::Null
   }
   let st = topic_text(topic, "station")
@@ -188,9 +188,14 @@ fn move_targets_only(topic : protocol::Topic) -> Bool {
   }
 }
 
+/// Whether the size of the topic's chat is left out (`noSize`): measuring it walks its files on its station.
+fn move_no_size(topic : protocol::Topic) -> Bool {
+  topic.param("noSize") is Some(base_codec::Json::Bool(true))
+}
+
 /// A `stationMove` shown: read whole, or where `targetsOnly` (its stations need no read) the size of its chat alone.
 fn ClientCore::move_shown_read(self : ClientCore, topic : protocol::Topic) -> Unit {
-  if move_targets_only(topic) { self.move_size_read(topic) } else { self.move_read(topic) }
+  if !move_targets_only(topic) { self.move_read(topic) } else if !move_no_size(topic) { self.move_size_read(topic) }
 }
 
 /// `#movesShown`: each `stationMove` of `st` shown read again (told it changed, or a move asked).
@@ -250,6 +255,48 @@ fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, s
   out
 }
 
+/// Whether two spellings may name one model: what the station's own comparison drops (a provider, a region, a date, a
+/// tier, its letters' case) leaves one within the other. Looser than the station's, never stricter.
+fn models_may_match(a : String, b : String) -> Bool {
+  let bare = fn(model : String) -> String {
+    let m = ascii_lower(model).replace(".", "-")
+    let mut at = m.length()
+    while at > 0 && m[at - 1] != 47 { at -= 1 }
+    m.slice(at, m.length())
+  }
+  let (x, y) = (bare(a), bare(b))
+  x != "" && y != "" && (x.contains(y) || y.contains(x))
+}
+
+/// Whether account `p` may take a chat of `model` on `runtime` handed to its station, its quota aside: false only where
+/// that station would surely refuse it (`handoff_admit_local`). An account of the chat's own runtime takes a model it
+/// does not list, unless it keeps to a list of its own or is Antigravity's; one of another runtime must list it. This
+/// keeps a station from being chosen, so in doubt it is true: `profile_runs_rank`, which only recommends, is stricter.
+fn profile_may_take(p : base_codec::Json, runtime : String, model : String) -> Bool {
+  let off = fn(name : String) -> Bool { base_codec::json_get(p, name) is Some(base_codec::Json::Bool(false)) }
+  if off("enabled") || off("serves") { return false }
+  let chk = present::cj_at(p, "check")
+  let state = cj_string(chk, "state").unwrap_or("")
+  if state == "failed" || state == "login" { return false }
+  if runtime == "" || model == "" { return true }
+  let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
+  if rts.length() == 0 {
+    match cj_string(p, "runtime") { Some(rt) if rt != "" => rts.push(rt); _ => return true }
+  }
+  let own = rts.contains(runtime)
+  if own && runtime != "agy" && cj_string(p, "modelPolicy") != Some("allowlist") { return true }
+  let mut native = false
+  for rt in rts { if rt != "acp" { native = true } }
+  if !own && (runtime == "acp" || !native) { return false }
+  if present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) { return false }
+  let listed = present::ch_strings(present::cj_arr(p, "models"))
+  for m in present::ch_strings(present::cj_arr(chk, "models")) { listed.push(m) }
+  match cj_string(p, "model") { Some(m) if m != "" => listed.push(m); _ => () }
+  if listed.length() == 0 { return true }
+  for m in listed { if models_may_match(m, model) { return true } }
+  false
+}
+
 /// Why chat `item` of `st` cannot go light to station `to` now ("": it can, or nothing here says it cannot): the station
 /// it goes to takes no chat handed to it, or refuses this one for want of an account (its `handoff_admit_local`).
 fn ClientCore::move_light_why(self : ClientCore, ws : String, to : String, agent : Option[base_codec::Json]) -> String {
@@ -263,14 +310,13 @@ fn ClientCore::move_light_why(self : ClientCore, ws : String, to : String, agent
   }
   // (not read yet: nothing says it would refuse)
   let profiles = match self.choose_readable_profiles(to) { Some(ps) => ps; None => return "" }
-  if profile_list_fit(profiles, runtime, model, self.choose_now().to_double(), ws~) is Some(_) {
-    return ""
-  }
+  let mut taken = false
   for p in profiles {
-    if profile_runs_rank(p, runtime, model, ws~) is Some(_) {
-      return i18n::tr(self.lang, "core-views.move.why.quota")
-    }
+    if !profile_may_take(p, runtime, model) { continue }
+    if !profile_quota_exhausted(present::profile_quota(p), model, self.choose_now().to_double()) { return "" }
+    taken = true
   }
+  if taken { return i18n::tr(self.lang, "core-views.move.why.quota") }
   i18n::tr(self.lang, "core-views.move.why.account")
 }
 
@@ -295,13 +341,15 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
       None => base_codec::Json::Null
     }
     let why = present::move_why(s.online, overview, self.lang)
-    let row = base_codec::json_obj([
+    let fields = [
       ("station", base_codec::json_str(s.id)),
       ("name", base_codec::json_str(s.name)),
       ("free", base_codec::json_str(if s.online { present::move_free_text(overview, self.lang) } else { "" })),
       ("why", base_codec::json_str(why)),
-      ("light", base_codec::json_str(if s.online && item != "" { self.move_light_why(ws, s.address, agent) } else { "" })),
-    ])
+    ]
+    let light = if s.online && item != "" { self.move_light_why(ws, s.address, agent) } else { "" }
+    if light != "" { fields.push(("light", base_codec::json_str(light))) }
+    let row = base_codec::json_obj(fields)
     names.push((s.id, s.name))
     if why == "" { first.push(row) } else { rest.push(row) }
   }

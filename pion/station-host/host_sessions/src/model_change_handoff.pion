@@ -99,6 +99,7 @@ fn unmoved_code(error : String) -> Option[String] {
   match error {
     "session is already moving" | "handoff already in progress for this session" => Some("station.refused.chat.moving")
     "session is currently running a turn" => Some("station.refused.chat.replying")
+    "session is already handed over" | "session was already handed over" => Some("station.refused.chat.gone")
     "archived sessions cannot be handed off" => Some("station.refused.chat.archivedStays")
     "only native client chats can be switched with this action" => Some("station.refused.chat.notFromApp")
     "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
@@ -113,7 +114,8 @@ fn unmoved_words(lang : host_upkeep::Words, error : String) -> String {
   match unmoved_code(error) {
     Some(key) => {
       let words = lang.tr(key, if key == "station.refused.busy" { [("status","409")] } else { [] })
-      if words.ends_with("。") { words.slice(0,words.length() - "。".length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
+      let stop = "。" // non-ui: the full stop taken off words the catalog said
+      if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
     }
     None => error
   }
