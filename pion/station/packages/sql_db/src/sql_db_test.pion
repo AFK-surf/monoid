@@ -2908,3 +2908,48 @@ test "file_stamp LRU keeps a hot entry whose seq bumped at full capacity" {
   })
   clear_file_stamp_cache()
 }
+
+test "file_stamp_decide covers Unchanged, InFlight non-mutation, missing stamp, and Changed ext_gen bump" {
+  let s0 = FileStamp::{ w0: 10L, w1: 20L, w2: 30L, w3: 40L }
+  let s1 = FileStamp::{ w0: 11L, w1: 20L, w2: 30L, w3: 40L }
+  let g0 = next_file_stamp_ext_gen()
+  let idle = FileStampState::{
+    seq: 1,
+    ext_gen: g0,
+    has_stamp: true,
+    w0: s0.w0, w1: s0.w1, w2: s0.w2, w3: s0.w3,
+    in_flight: 0,
+    wave_has_pre: false,
+    wave_pre: file_stamp_zero(),
+    wave_expected_steps: 0,
+    wave_dirty: false,
+    wave_had_overlap: false,
+  }
+  // Unchanged below LRU cap -> no write; at full cap with gap >= 4 -> bumps seq.
+  let (r_u1, n_u1) = file_stamp_decide(idle, g0, Some(s0), false, 1, 100)
+  expect(r_u1 is ExternalStampCheck::Unchanged && n_u1 is None, "unchanged below cap skips rewrite")
+  let (r_u2, n_u2) = file_stamp_decide(idle, g0, Some(s0), false, FILE_STAMPS_MAX, 1 + FILE_STAMP_LRU_BUMP_GAP)
+  expect(r_u2 is ExternalStampCheck::Unchanged && n_u2 is Some(_), "unchanged at cap bumps seq")
+  // ext_gen mismatch -> Changed without mutating.
+  let (r_g, n_g) = file_stamp_decide(idle, g0 - 1, Some(s0), false, 1, 10)
+  expect(r_g is ExternalStampCheck::Changed && n_g is None, "ext_gen mismatch changed without write")
+  // InFlight with live stamp mismatch -> InFlight and no state mutation (ext_gen and in_flight preserved).
+  let busy = FileStampState::{ ..idle, in_flight: 2 }
+  let (r_if, n_if) = file_stamp_decide(busy, g0, Some(s1), false, 1, 10)
+  expect(r_if is ExternalStampCheck::InFlight && n_if is None, "inflight keeps state untouched")
+  // InFlight with matching stamp still reports Unchanged (even if retry flag was set).
+  let (r_ifu, _) = file_stamp_decide(busy, g0, Some(s0), true, 1, 10)
+  expect(r_ifu is ExternalStampCheck::Unchanged, "inflight matching stamp unchanged")
+  // InFlight with unreadable/missing stamp (None) fails closed to Changed without clobbering in_flight.
+  let (r_ifn, n_ifn) = file_stamp_decide(busy, g0, None, false, 1, 10)
+  expect(r_ifn is ExternalStampCheck::Changed && n_ifn is None, "inflight missing stamp changed without clobber")
+  // Idle with changed stamp and !retry -> Changed and bumps ext_gen via stamp_finished.
+  let (r_ch, n_ch) = file_stamp_decide(idle, g0, Some(s1), false, 1, 10)
+  match (r_ch, n_ch) {
+    (ExternalStampCheck::Changed, Some(next)) => expect(next.ext_gen > idle.ext_gen && next.has_stamp && next.w0 == s1.w0, "idle mismatch bumps ext_gen")
+    _ => panic("expected Changed with bumped ext_gen")
+  }
+  // Idle with retry == true -> does not mutate FILE_STAMPS.
+  let (r_rt, n_rt) = file_stamp_decide(idle, g0, Some(s1), true, 1, 10)
+  expect(r_rt is ExternalStampCheck::Changed && n_rt is None, "retry skips mutation")
+}
