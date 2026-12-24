@@ -1,6 +1,6 @@
 import "base_codec"
 
-// A chat opened on another station, both halves (`peer_opening`, `PeerOpening::opened`) with `ask_peer` answering between
+// A chat opened on another station, both halves (`peer_opening`, `PeerOpening::kept`) with `ask_peer` answering between
 // them as that station would.
 fn create_peer_chat_with(
   call : StationTool,
@@ -14,5 +14,11 @@ fn create_peer_chat_with(
   now_ms : Int64,
 ) -> Result[String,String] {
   let (opening,body) = peer_opening(call,cloud,ws,args,resolve_station,load_preset,now_ms)?
-  opening.opened(call,ask_peer(opening.station,body)?,send_first)
+  let got = ask_peer(opening.station,body)?
+  opening.kept(call,got)?
+  if !(prop(got,"said") is Bool(true)) {
+    let there = PeerChatTarget::{workspace:ws,station:opening.station,key:field(got,"session"),as_ws:ws,xshare:None}
+    match send_first(there,tool_json(opening.from),opening.room) { Ok(_) => (); Err(e) => return Err(opening.unsent(got,e)) }
+  }
+  Ok(opening.told(got))
 }

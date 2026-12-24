@@ -68,6 +68,7 @@ fn ToolGather::next(self : ToolGather, got : ImmArray[Option[host_mesh::PeerRepl
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
 fn ToolGather::wait(self : ToolGather) -> ToolStep {
+  if host_runtime::cancelled(self.call.stop) { return ToolSaid(Err(READ_STOPPED)) }
   let queue = host_mesh::ReplyQueue::new(0)
   let got : Array[Option[host_mesh::PeerReply]] = []
   for _ in 0..<self.parts() { got.push(None) }

@@ -395,6 +395,8 @@ fn PeerSearch::needs(self : PeerSearch, call : StationTool, at : Int64) -> Resul
 // The search's next step on a worker.
 fn PeerSearch::step(self : PeerSearch, call : StationTool) -> ToolStep {
   if host_runtime::cancelled(call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  // (the hub answered for all of them: nothing is left to ask)
+  if self.hub is Some(raw) && tool_json(raw) is Obj(_) { return self.told(call,Map::new()) }
   let (need,search) = match self.needs(call,gather_now()) { Ok(n) => n; Err(e) => return ToolSaid(Err(e)) }
   let plane = match call.plane { Some(p) => p; None => return search.told(call,Map::new()) }
   match need {
@@ -416,8 +418,9 @@ fn PeerSearch::after_peers(self : PeerSearch, call : StationTool, ids : ImmArray
 
 // What the agent is told, of what each station came to.
 fn PeerSearch::told(self : PeerSearch, call : StationTool, outcomes : Map[String,SearchPeerOutcome]) -> ToolStep {
-  // (another search put aside meanwhile one that answered this one: its answer is told)
-  for id in outcomes.keys() { match outcomes[id] { Found(_) | Refused(_) => SEARCH_COOLDOWN.clear(id); _ => () } }
+  // (one this search asked is told as it answered this one, and put aside anew where that calls for it, whatever
+  // another search made of it meanwhile)
+  for id in outcomes.keys() { SEARCH_COOLDOWN.clear(id) }
   let mut chosen = false
   let out = peer_search_with(
     self.stations.to_array(),call.session,self.ws,tool_json(self.args),SEARCH_COOLDOWN,

@@ -121,9 +121,14 @@ test "tool-asks: a search, every station's chats, a letter and a new chat leave 
     give(asked("list"), "{\"id\":\"st-b\",\"name\":\"b\"}")
     let made_to = asked("session.create")
     own()
-    give(made_to, "{\"session\":\"far-1\",\"link\":\"\",\"said\":true}")
+    // (as its station answers one it just made: its first message is a second ask, with the worker free again)
+    give(made_to, "{\"session\":\"far-1\",\"link\":\"\",\"said\":false}")
+    let first_to = asked("session.message")
+    own()
+    debug_assert(made.try_recv().is_err(), "nothing said before the first message went")
+    give(first_to, "{}")
     let opened = said(made)
-    debug_assert(!opened.contains(READ_STOPPED), "opened: " + opened)
+    debug_assert(opened.contains("Opened far-1; its agent is far-1."), "opened: " + opened)
     let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(db.first("SELECT child FROM opened_chats WHERE child_station='st-b' AND child='far-1' AND parent='s1'", []) is Ok(Some(_)), "kept as opened from here")
     db.close()
@@ -133,6 +138,28 @@ test "tool-asks: a search, every station's chats, a letter and a new chat leave 
     let _ = asked("session.list")
     pool.stop()
     debug_assert(said(left).contains(READ_STOPPED), "as the station stops")
+    // (answered with no worker left: kept as opened, its first message not asked for)
+    let late_ch : Channel[host_http::Reply] = Channel::new(1)
+    let late = ToolAsk::{
+      call: StationTool::{
+        name: "chat_create", stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+        id: "1", args: "{}", done: host_http::Pending::waiting(late_ch), box: None,
+      },
+      plane, ws: Some("ws1"), station: "st-b", request: "{}",
+      answer: AnswerOpened(PeerOpening::{ station: "st-b", ws: "ws1", args: "{\"for\":\"me\",\"key\":\"k2\",\"text\":\"hi\"}", from: "null", room: "", now_ms: 1L }),
+    }
+    late.say_stopping(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("session", base_codec::json_str("far-2"))]), None)))
+    let unsent = said(late_ch)
+    debug_assert(unsent.contains("opened far-2") && unsent.contains(READ_STOPPED), "said as not sent: " + unsent)
+    debug_assert(plane.input.try_recv().is_err(), "nothing more asked")
+    let kept = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(kept.first("SELECT child FROM opened_chats WHERE child='far-2'", []) is Ok(Some(_)), "kept as opened")
+    // (a worker that comes to its ask once closed asks nobody, though the call itself was not told to stop)
+    pool.tool_asks.take(late.call, ToolAsked(ToolAsk::{ ..late, answer: AnswerArchive("st-b") }))
+    debug_assert(said(late_ch).contains("may already be archived") && plane.input.try_recv().is_err(), "not asked once closed")
+    pool.tool_asks.take(late.call, ToolGathers(ToolGather::{ call: late.call, plane, ws: "ws1", from: GatherPeers(["st-b"]), request: "{}", until: gather_now() + 60000L, then: GatherList(["b"], [""], [0], "{}") }))
+    debug_assert(said(late_ch).contains(READ_STOPPED) && plane.input.try_recv().is_err(), "nor several")
+    kept.close()
   })
   debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
   uc_rm_rf(dir)

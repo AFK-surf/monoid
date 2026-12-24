@@ -32,6 +32,8 @@ enum ToolAnswer {
   // (the chat as it was named, and the grant that goes with a message to one another workspace shares)
   AnswerSent(String,XshareSending)
   AnswerOpened(PeerOpening)
+  // (to the first message of a chat opened there, and what its station said as it opened it)
+  AnswerFirst(PeerOpening,String)
 }
 
 struct ToolAsk {
@@ -47,7 +49,7 @@ struct ToolAsk {
 fn ToolStep::settled(self : ToolStep) -> Result[String,String] {
   match self {
     ToolSaid(said) => said
-    ToolAsked(ask) => ask.wait()
+    ToolAsked(ask) => ask.wait().settled()
     ToolGathers(gather) => gather.wait().settled()
   }
 }
@@ -77,7 +79,16 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
       match self.call.xshare { Some(x) => x.sent(sending,got.is_ok(),stop=self.call.stop); None => () }
       match got { Ok(_) => Ok("Sent to "+to+"."); Err(e) => Err(asked_unheard(e)) }
     }
-    AnswerOpened(opening) => opening.said(self.call,self.plane,got?.json())
+    AnswerFirst(opening,made) => match got { Ok(_) => Ok(opening.told(tool_json(made))); Err(e) => Err(opening.unsent(tool_json(made),e)) }
+    AnswerOpened(_) => Err(got?.result)
+  }
+}
+
+// The tool's next step, of its answer `got`; `stopping`: nothing more is asked.
+fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false) -> ToolStep {
+  match (self.answer, got) {
+    (AnswerOpened(opening), Ok(a)) => opening.next(self.call,self.plane,a.json(),stopping)
+    _ => ToolSaid(self.told(got))
   }
 }
 
@@ -97,16 +108,30 @@ fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String
 }
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
-fn ToolAsk::wait(self : ToolAsk) -> Result[String,String] {
-  self.told(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+fn ToolAsk::wait(self : ToolAsk) -> ToolStep {
+  self.next(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
 }
 
 fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
   answer(self.call.id,self.told(got),self.call.done)
 }
 
+// Answered `got` with no worker left to go on with it, as the station stops: only what changes this station is still
+// taken in, and nothing is waited for.
+fn ToolAsk::say_stopping(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  let ask = ToolAsk::{..self,call:StationTool::{..self.call,stop:cancelled_token()}}
+  answer(self.call.id,if self.keeps() { ask.next(got,stopping=true).settled() } else { ask.told(Err(READ_STOPPED)) },self.call.done)
+}
+
+fn cancelled_token() -> host_runtime::CancelToken {
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  stop
+}
+
 struct ToolAsksHeld {
   mut open : Bool
+  mut closed : Bool
   mut next : Int64
   asks : Map[Int64,ToolAsk]
   gathers : Array[GatherHeld]
@@ -118,7 +143,7 @@ struct ToolAsks {
 }
 
 fn ToolAsks::new() -> ToolAsks {
-  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,next:0L,asks:Map::new(),gathers:[]})}
+  ToolAsks::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(ToolAsksHeld::{open:false,closed:false,next:0L,asks:Map::new(),gathers:[]})}
 }
 
 fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.asks.length()+h.gathers.length() }) }
@@ -153,18 +178,25 @@ fn ToolAsks::gather(self : ToolAsks, gather : ToolGather) -> Bool {
 fn ToolAsks::open(self : ToolAsks) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
 
 fn ToolAsks::close(self : ToolAsks) -> Unit {
-  self.held.with_lock(fn(h) { h.open = false })
+  self.held.with_lock(fn(h) { h.open = false; h.closed = true })
   self.replies.close()
 }
 
-// What a tool came to on a worker of `pool`: said, or kept until it is answered.
+// What a tool came to on a worker: said, or kept until it is answered. Closed, nothing more is asked of anyone; never
+// opened, it is waited for on this thread.
 fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit {
   let kept = match step {
     ToolSaid(_) => false
     ToolAsked(ask) => self.give(ask)
     ToolGathers(gather) => self.gather(gather)
   }
-  if !kept { answer(call.id,step.settled(),call.done) }
+  if kept { return }
+  let closed = self.held.with_lock(fn(h) { h.closed })
+  match step {
+    ToolAsked(ask) if closed => ask.say_stopping(Err(READ_STOPPED))
+    ToolGathers(_) if closed => answer(call.id,Err(READ_STOPPED),call.done)
+    _ => answer(call.id,step.settled(),call.done)
+  }
 }
 
 // The gathers whose every part answered, or whose time is up.
@@ -210,7 +242,8 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
           None => ()
           // (its caller went: nobody to tell, nothing more to fetch)
           Some(ask) => if ask.keeps() || !ask.call.done.is_gone() {
-            if !ask.for_worker(r.result) || !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say(r.result) }
+            if !ask.for_worker(r.result) { ask.say(r.result) }
+            else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
           }
         }
       }

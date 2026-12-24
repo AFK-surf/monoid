@@ -16,11 +16,6 @@ fn asked_unheard(why : String) -> String {
 // the chat's for one shared with it, xshare.pion) and the shares' part that sends it the shared way.
 struct PeerChatTarget { workspace : String; station : String; key : String; as_ws : String; xshare : Option[XshareHandle] }
 
-fn send_peer_message(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
-  let ask = peer_message_ask(plane,stop,target,sender,origin,room,args,opened)?
-  Ok(peer_ask(plane,target.xshare,stop,target.as_ws,target.station,ask)?.json())
-}
-
 // The message as it is asked, its files put there first.
 fn peer_message_ask(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
   let text = field(args,"text").trim()
@@ -142,12 +137,27 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
 // A chat asked to be opened on another station: what its answer is kept and told with.
 struct PeerOpening { station : String; ws : String; args : String; from : String; room : String; now_ms : Int64 }
 
-// The chat opened as asked: `got` is its station's answer.
-fn PeerOpening::said(self : PeerOpening, call : StationTool, plane : host_mesh::PlaneInbox, got : base_codec::Json) -> Result[String,String] {
-  self.opened(call,got,fn(there : PeerChatTarget, from : base_codec::Json, workdir : String) -> Result[Unit,String] {
-    let _ = send_peer_message(plane,call.stop,there,call.session,from,workdir,tool_json(self.args),true)?
-    Ok(())
-  })
+// The chat opened as asked (`got` is its station's answer): kept here, then its first message as the next ask, for its
+// station says a chat it just made has none (`said`: one opened before by the same key has it). None is sent as this
+// station stops: asking again with the key sends it.
+fn PeerOpening::next(self : PeerOpening, call : StationTool, plane : host_mesh::PlaneInbox, got : base_codec::Json, stopping : Bool) -> ToolStep {
+  match self.kept(call,got) { Ok(_) => (); Err(e) => return ToolSaid(Err(e)) }
+  if prop(got,"said") is Bool(true) { return ToolSaid(Ok(self.told(got))) }
+  if stopping { return ToolSaid(Err(self.unsent(got,READ_STOPPED))) }
+  let there = PeerChatTarget::{workspace:self.ws,station:self.station,key:field(got,"session"),as_ws:self.ws,xshare:None}
+  match peer_message_ask(plane,call.stop,there,call.session,tool_json(self.from),self.room,tool_json(self.args),true) {
+    Ok(ask) => ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(self.ws),station:self.station,request:base_codec::json_stringify(ask),answer:AnswerFirst(self,base_codec::json_stringify(got))})
+    Err(e) => ToolSaid(Err(self.unsent(got,e)))
+  }
+}
+
+fn PeerOpening::told(self : PeerOpening, got : base_codec::Json) -> String {
+  let child = field(got,"session")
+  "Opened "+optional(field(got,"link")).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning")))
+}
+
+fn PeerOpening::unsent(self : PeerOpening, got : base_codec::Json, why : String) -> String {
+  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but its first message was not sent: "+why+". Call chat_create again with the same key."
 }
 
 // Checks what is asked, and gives what it is asked of the station with.
@@ -217,11 +227,10 @@ fn peer_opening(
   Ok((opening,base_codec::json_obj(settings)))
 }
 
-// Keeps the chat `got` says was opened, tells its opener, and has its first message sent (`send_first`) where that station
-// did not take it with the chat.
-fn PeerOpening::opened(self : PeerOpening, call : StationTool, got : base_codec::Json, send_first : (PeerChatTarget, base_codec::Json, String) -> Result[Unit,String]) -> Result[String,String] {
+// Keeps the chat `got` says was opened, and tells its opener.
+fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::Json) -> Result[Unit,String] {
   let args = tool_json(self.args)
-  let (station,ws,now_ms) = (self.station,self.ws,self.now_ms)
+  let (station,now_ms) = (self.station,self.now_ms)
   let key = field(args,"key").trim()
   let mode = field(args,"for")
   let child = field(got,"session")
@@ -240,14 +249,7 @@ fn PeerOpening::opened(self : PeerOpening, call : StationTool, got : base_codec:
     Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms), comma_session_row(call.session)])
     Ok(_) => ()
   }
-  if !(prop(got,"said") is Bool(true)) {
-    let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
-    match send_first(there,tool_json(self.from),self.room) {
-      Ok(_) => ()
-      Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")
-    }
-  }
-  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning"))))
+  Ok(())
 }
 
 fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Array[base_codec::Json],String] {
