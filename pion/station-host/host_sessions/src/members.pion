@@ -249,10 +249,8 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
   }
-  match suggest_asked(db,ask,parts) {
-    Err(r) => return Some(r)
-    Ok(Some(thread)) => return member_suggest(owner.data,pool,ask,thread)
-    Ok(None) => ()
+  if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "suggest" {
+    return member_suggest(owner.data,remoting.suggests,ask,parts[2])
   }
   if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {

@@ -149,9 +149,6 @@ const SAID = [
   ["pion/station-host/host_sessions/src/switch_station.pion", read("pion/station-host/host_sessions/src/switch_station.pion"), [
     'parse_peer_change(prop(body, "settings"))',
   ]],
-  ["pion/station-host/host_sessions/src/member_suggest.pion", read("pion/station-host/host_sessions/src/member_suggest.pion"), [
-    'if ask.method != "POST" || parts.length() != 4 || parts[1] != "threads" || parts[3] != "suggest" { return Ok(None) }',
-  ]],
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],

@@ -576,8 +576,10 @@ let drafts_given : signals::Keyed[String] = signals::keyed()
 // origin: compose.mbt:1590:5:46:65
 pub let drag_carried : signals::Ref[() -> Option[Dragged]] = signals::ref_new(fn() { Option::None })
 
+// monoid-process-global: whether this run may ask, said once as a replay or a scripted run starts
 pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 
+// monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
 let suggested_most : Int = 64
