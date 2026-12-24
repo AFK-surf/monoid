@@ -27,7 +27,7 @@ pub fn stage_connect_files_with(
     match places.file(orig, stage_root, host_connects::PlaceAsker::agent(), MAX_UPLOAD.to_int64()) {
       Ok(p) => {
         if p != orig { staged.push((p, nodepath::dirname(sep, p))) }
-        match validate_mbui_file(p, nodepath::basename(sep, given)) {
+        match validate_widget_file(p, nodepath::basename(sep, given)) {
           Ok(_) => ()
           Err(e) => {
             cleanup_staged_dirs(staged)
