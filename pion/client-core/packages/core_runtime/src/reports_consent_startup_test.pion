@@ -33,6 +33,8 @@ struct RcHost {
   mut prefs_writes : Int
   // (statements refused, by what they begin with; and those asked of the account's documents)
   mut refuse_sql : String
+  // (how many of the next reads of the prefs' row are refused)
+  mut refuse_reads : Int
   mut doc_reads : Int
   mut doc_writes : Int
   held : Array[Int64]
@@ -58,6 +60,10 @@ fn RcHost::sql(h : RcHost, s : sqlite_shell::SqliteShell, op : String, args : ba
   }
   if h.refuse_sql != "" && stmt.starts_with(h.refuse_sql) && stmt.contains("account_doc") {
     return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+  }
+  if h.refuse_reads > 0 && stmt.starts_with("SELECT") && stmt.contains("account_doc") && base_codec::json_stringify(args).contains("[\"prefs\"]") {
+    h.refuse_reads -= 1
+    return shell::AskResult::Err(shell::ShellError::{ message: "busy" })
   }
   s.answer(op, args)
 }
@@ -116,11 +122,11 @@ fn rc_start(read : RcRead, prefs : Option[String] = None, subs : Array[String] =
 }
 
 /// One run of the app over what is kept, the runs before it included.
-fn rc_run(s : sqlite_shell::SqliteShell, storage : Map[String, Bytes], read : RcRead, subs : Array[String], hold_key : String = "") -> RcHost {
+fn rc_run(s : sqlite_shell::SqliteShell, storage : Map[String, Bytes], read : RcRead, subs : Array[String], hold_key : String = "", refuse_reads : Int = 0) -> RcHost {
   let rt = effect::Runtime::new_at(None, COLD_NOW)
   pion_rt_test_set_now_ms(COLD_NOW)
   pion_rt_test_emitted_clear()
-  let h = RcHost::{ rt, shell: [], storage, prefs_read: read, hold_key, key_held: [], refuse_writes: false, prefs_writes: 0, refuse_sql: "", doc_reads: 0, doc_writes: 0, held: [], exports: [], next_id: 100 }
+  let h = RcHost::{ rt, shell: [], storage, prefs_read: read, hold_key, key_held: [], refuse_writes: false, prefs_writes: 0, refuse_sql: "", refuse_reads, doc_reads: 0, doc_writes: 0, held: [], exports: [], next_id: 100 }
   h.shell.push(shell::Shell::stood_in(
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit { h.call(id, op, args, b) },
@@ -150,11 +156,17 @@ fn rc_sess() -> RuntimeSession {
   match current_session() { Some(s) => s; None => panic("no session") }
 }
 
+/// Both clocks moved on by `ms`.
+fn RcHost::clocks(h : RcHost, ms : Int) -> Unit {
+  pion_rt_test_set_now_ms(h.rt.now() + ms.to_int64())
+  pion_rt_test_set_mono_us(pion_core_mono_us() + ms.to_int64() * 1000L)
+}
+
 fn RcHost::pass(h : RcHost, ms : Int) -> Unit {
   let mut left = ms
   while left > 0 {
     let step = if left > 500 { 500 } else { left }
-    pion_rt_test_set_now_ms(h.rt.now() + step.to_int64())
+    h.clocks(step)
     h.rt.advance(step)
     cold_wake()
     left -= step
@@ -641,7 +653,7 @@ fn RcHost::hundred_wakes(h : RcHost, ms : Int) -> RcWork {
   let mut at_once = 0
   for _i in 0..<100 {
     if ms > 0 {
-      pion_rt_test_set_now_ms(h.rt.now() + ms.to_int64())
+      h.clocks(ms)
       h.rt.advance(ms)
     }
     if pion_core_runtime_on_wake() == 0L { at_once += 1 }
@@ -658,6 +670,7 @@ fn RcWork::at_most(w : RcWork, reads : Int, why : String, at_once : Int = 0) -> 
 
 fn rc_forget_reads(sess : RuntimeSession) -> Unit {
   sess.core.set_prefs_override(None)
+  sess.core.reports_consent().not_off.clear()
   sess.db.json_caches.clear()
   sess.db.row_caches.clear()
 }
@@ -767,22 +780,72 @@ fn rc_first_unreadable(first_off : Bool) -> RcHost {
   h
 }
 
-test "reports consent: while the first account's prefs cannot be read, a chat opens as ever and is written after" {
+test "reports consent: while the first account's prefs cannot be read, a chat opens as ever, and the next setting written says the device" {
   let h = rc_first_unreadable(false)
   let before = h.kept()
   let focus = h.send("\"client.focus\",\"params\":{\"chat\":{\"station\":\"wss1/st1\",\"session\":\"chat:c1\"}}")
-  let later = h.send("\"client.focus\",\"params\":{\"chat\":{\"station\":\"wss1/st1\",\"session\":\"chat:c2\"}}")
   let device = h.send("\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.0\",\"locale\":\"en-US\"}")
-  for id in [focus, later, device] {
+  for id in [focus, device] {
     ct_must(emitted("\"id\":" + id.to_string() + ",\"error\"") == 0 && emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1, "answered: " + emitted_text())
   }
   let set = h.send("\"prefs.set\",\"params\":{\"appearance\":\"dark\"}")
   ct_must(emitted("\"id\":" + set.to_string() + ",\"error\"") == 1, "a setting is refused: " + emitted_text())
   ct_must(h.kept() == before, "nothing written of any: " + h.kept())
   h.refuse_sql = ""
-  h.pass(61000)
-  ct_must(h.kept().contains("chat:c2") && !h.kept().contains("chat:c1") && h.kept().contains("desktop") && !h.kept().contains("dark"), "written after: " + h.kept())
+  let _ = h.send("\"prefs.set\",\"params\":{\"appearance\":\"light\"}")
+  h.pass(1000)
+  ct_must(h.kept().contains("light") && h.kept().contains("desktop"), "the device said with it: " + h.kept())
+  let _ = h.send("\"client.focus\",\"params\":{\"chat\":{\"station\":\"wss1/st1\",\"session\":\"chat:c2\"}}")
+  h.pass(1000)
+  ct_must(h.kept().contains("chat:c2") && h.kept().contains("desktop"), "the next chat noted: " + h.kept())
   h.stop()
+}
+
+test "reports consent: turned off by hand where it cannot be read for or written, nothing more is sent, and it is written later" {
+  for case in ["read", "write"] {
+    let h = rc_start(RcRead::Answer, prefs=Some(RC_EMPTY_DOC))
+    let _ = h.send(RC_ON)
+    h.pass(1000)
+    let sess = rc_sess()
+    ct_must(sess.core.client_reporting() == Some(true), "on")
+    h.exports.clear()
+    h.use_app(1)
+    let hook = sess.core.on_prefs_saved
+    if case == "read" {
+      rc_forget_reads(sess)
+      h.refuse_sql = "SELECT"
+    } else {
+      sess.core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Err("disk full") })
+    }
+    let id = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+    ct_must(emitted("\"id\":" + id.to_string() + ",\"error\"") == 1, case + ": said refused: " + emitted_text())
+    ct_must(sess.core.client_reporting() == Some(false), case + ": off at once")
+    h.use_app(2)
+    h.pass(65000)
+    h.none_sent(case)
+    ct_must(!h.kept().contains("\"reports\""), case + ": not written yet")
+    h.refuse_sql = ""
+    if case == "write" { sess.core.on_prefs_saved = hook }
+    h.pass(61000)
+    ct_must(h.kept().contains("\"reports\":\"off\""), case + ": written: " + h.kept())
+    h.hundred_wakes(1000).at_most(0, case + ": once written", at_once=100)
+    h.none_sent(case)
+    h.stop()
+  }
+}
+
+test "reports consent: a start that never decided keeps the account's off, however many reads of it are refused" {
+  for n in 1..<7 {
+    let storage : Map[String, Bytes] = Map::new()
+    storage.set("device/prefs", "{\"device\":{\"appearance\":\"dark\"},\"reportsUndecided\":true}".to_bytes())
+    let h = rc_run(rc_seed(["s1"], ["s1"]), storage, RcRead::Answer, ["s1"], refuse_reads=n)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(61000)
+    ct_must(h.kept().contains("\"reports\":\"off\""), "the first " + n.to_string() + " refused: " + h.kept())
+    h.none_sent("the first " + n.to_string() + " refused")
+    h.stop()
+  }
 }
 
 test "reports consent: turned on by hand, an account's old off never comes back" {
@@ -858,5 +921,58 @@ test "reports consent: once decided, a write of the prefs reads nothing more" {
     core.reports_consent().undecided = false
   }
   ct_must(counts[0] == counts[1], "decided " + counts[0].to_string() + ", undecided " + counts[1].to_string())
+  h.stop()
+}
+
+test "reports consent: an account read as not off is read again only once its documents moved" {
+  let key = sync::host_pending_purges_key_for_sub("s2")
+  for trusted in [true, false] {
+    let h = rc_run(rc_seed(["s1", "s2"], []), Map::new(), RcRead::Answer, ["s1", "s2"], hold_key=key)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(5000)
+    let sess = rc_sess()
+    ct_must(store::row_cache_trusted(sess.db) && sess.core.reports_consent().undecided, "the second account not opened")
+    // (a database whose rows are not kept in memory: each read asks it)
+    if !trusted { sess.db.verified_tables.remove("station_fit") }
+    h.hundred_wakes(0).at_most(0, "nothing moved")
+    h.hundred_wakes(1000).at_most(0, "nothing moved in 100 s", at_once=100)
+    match store::put_account_doc(sess.db, "prefs", "{\"reports\":\"off\"}") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+    h.pass(1000)
+    ct_must(sess.core.client_reporting() == Some(false), "its off is seen")
+    h.none_sent("off")
+    h.stop()
+  }
+}
+
+test "reports consent: what was refused is tried again however the wall's clock is set" {
+  let h = rc_first_unreadable(true)
+  h.pass(1000)
+  h.refuse_sql = ""
+  // (the wall's clock standing still, as one set back does till it catches up)
+  pion_rt_test_set_mono_us(pion_core_mono_us() + 61000000L)
+  cold_wake()
+  ct_must(rc_sess().core.client_reporting() == Some(false), "read again, and its off taken")
+  h.stop()
+}
+
+test "reports consent: turned off by hand and kept, an account's prefs never read write it no more" {
+  let h = rc_run(rc_seed(["s1", "s2"], []), Map::new(), RcRead::Answer, ["s1", "s2"], hold_key=sync::host_pending_purges_key_for_sub("s2"))
+  let _ = h.send(RC_ON)
+  h.raw("{\"id\":7,\"subscribe\":{\"topic\":\"prefs\"}}")
+  h.pass(1000)
+  let s1 = rc_sess()
+  // (the second's alone refused: the first's are held in memory)
+  let _ = store::get_device_prefs(s1.db)
+  h.refuse_sql = "SELECT"
+  h.let_key()
+  h.pass(5000)
+  ct_must(s1.core.reports_consent().again_at.is_some(), "tried again later")
+  let id = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+  ct_must(emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1, "kept: " + emitted_text())
+  h.pass(1000)
+  h.hundred_wakes(1000).at_most(0, "kept", at_once=100)
+  ct_must(h.kept().contains("\"reports\":\"off\""), "still: " + h.kept())
+  h.none_sent("off")
   h.stop()
 }

@@ -20,7 +20,8 @@
   Every write of `device/prefs` goes through `DeviceWrites::queue_prefs`, which says while it is undecided
   (`reportsUndecided`), so a restart never takes a record written early for the person's choice.
   An account's prefs that cannot be read are never taken as not off: meanwhile a write of the prefs is refused before
-  anything is written (`commit_prefs_doc`), the chats opened and what the app said of itself held and written after.
+  anything is written (`commit_prefs_doc`), what the app said of itself waits for the next write, and a chat opened is
+  not noted as the last one. The person's own off is held to at once, whatever refused its write.
 
 ## Authorization and what is kept
 

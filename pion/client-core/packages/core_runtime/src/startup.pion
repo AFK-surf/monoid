@@ -205,6 +205,7 @@ fn start_runtime_on_shell(
   // (an account's own off taken before a record that never decided is put over it; none kept, its prefs are taken whole)
   let undecided = comma.is_none() && prefs_read_undecided(prefs_read)
   if undecided && prefs_read is StorageRead::Found(_) && db_reports_off(db) { prefs_map.set("reports", base_codec::json_str("off")) }
+  core.reports_consent().undecided = undecided
   let account_prefs = seed_core_prefs(db, prefs_map, core, prefs_read=prefs_read, prefs_unread=prefs_unread[0], ws_rows_opt=if startup_ws_unreadable { None } else { Some(startup_ws_rows) }, ws_unreadable=startup_ws_unreadable, keep_foreign_ws=accounts.length() > 1)
   if comma.is_none() {
     core.init_client_reporting(prefs_map_to_json(prefs_map), trace_clock=Some(shell_native::now_ms), unread=Some(prefs_unread), undecided=undecided)

@@ -687,10 +687,7 @@ fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[I
   let from = pion_core_mono_us()
   // (the device's one decision, once for every account; what of it was refused, tried again as it is due)
   note_accounts_unread(dev)
-  let mut due = match dev.core.reports_consent().again_at {
-    Some(at) if !dev.prefs_unread[0] => earlier_due(next, Some(at))
-    _ => next
-  }
+  let mut due = earlier_due(next, reports_again_due(dev))
   for slot in all_slots(dev) {
     due = client_telemetry_turn(slot, due, later=spent || app_waits())
   }

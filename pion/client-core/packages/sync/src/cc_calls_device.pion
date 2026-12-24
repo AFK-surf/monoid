@@ -292,7 +292,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   let read = self.prefs_read_now()
   let cur_prefs = match read {
     sql::SqlResult::Ok((j, _)) => j
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      self.reports_off_refused(params, fill_flag)
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+    }
   }
   if patch_pairs.length() == 0 && classic_patch.is_some() {
     match classic_patch {
@@ -318,6 +321,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
         Err(msg) => {
           consent.undecided = undecided
+          self.reports_off_refused(params, fill_flag)
           return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         }
         Ok(doc) => doc
@@ -624,10 +628,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
         Err(_) => { self.pending_device_meta = Some((told_obj, eff_lang)) }
       }
     }
-    None => {
-      self.pending_device_meta = Some((told_obj, eff_lang))
-      self.hold_prefs_write()
-    }
+    None => { self.pending_device_meta = Some((told_obj, eff_lang)) }
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)

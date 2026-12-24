@@ -23,7 +23,10 @@ pub struct ReportsConsent {
   mut undecided : Bool
   /// So it is, and an account signed in here has its database yet to be read.
   mut accounts_unread : Bool
-  /// When what the storage or a database refused of it is tried again, and how long that waits: None, nothing refused.
+  /// The accounts read as not off while undecided, each as its documents then stood: not read again till they move.
+  not_off : Map[String, store::DbGuard]
+  /// When what the storage or a database refused of it is tried again (on the monotonic clock: the wall's may be set
+  /// back), and how long that waits: None, nothing refused.
   mut again_at : Option[Int64]
   mut again_ms : Int64
 }
@@ -44,7 +47,7 @@ pub fn ReportsConsent::taken(c : ReportsConsent) -> Unit {
 }
 
 fn ReportsConsent::new() -> ReportsConsent {
-  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false, again_at: None, again_ms: 0L }
+  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false, not_off: Map::new(), again_at: None, again_ms: 0L }
 }
 
 /// Off as it is kept (or no longer): it stands for the person's own press.
@@ -99,6 +102,15 @@ fn ClientCore::reports_choice_kept(self : ClientCore, off : Bool) -> Unit {
   self.settle_client_reporting()
 }
 
+/// The person's own off (`prefs.set`'s `reports`) that could not be read for or written: held to at once all the same,
+/// and written later (`core_runtime`'s `note_accounts_unread`). A `fill` is no press.
+fn ClientCore::reports_off_refused(self : ClientCore, params : base_codec::Json, fill : Bool) -> Unit {
+  if fill || !prefs_reports_off(params) { return }
+  self.client_reports.device.press_off()
+  self.settle_client_reporting()
+  self.refresh_prefs_topic()
+}
+
 /// The prefs written again as they stand but with reports off, the device's record first.
 pub fn ClientCore::write_reports_off(self : ClientCore) -> Bool {
   match self.current_prefs_doc() {
@@ -135,43 +147,6 @@ fn ClientCore::reports_unsettled(self : ClientCore) -> Bool {
 fn ClientCore::keep_unsettled_off(self : ClientCore, next : base_codec::Json, own : sql::SqlResult[base_codec::Json]) -> Result[base_codec::Json, String] {
   match own {
     sql::SqlResult::Ok(doc) => Ok(if prefs_reports_off(doc) { j_set_field(next, "reports", base_codec::json_str("off")) } else { next })
-    sql::SqlResult::Err(e) => {
-      self.hold_prefs_write()
-      Err("sql_error:" + e.to_string())
-    }
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
   }
-}
-
-/// A write refused while undecided: what the app said of itself (`pending_device_meta`) and the chats opened are
-/// written once the prefs can be read (`write_held_prefs`).
-fn ClientCore::hold_prefs_write(self : ClientCore) -> Unit {
-  if self.client_reports.device.undecided { self.device_pages.prefs_held = true }
-}
-
-let PLACES_HELD_MOST : Int = 32
-
-fn ClientCore::hold_place(self : ClientCore, params : base_codec::Json) -> Unit {
-  let held = self.device_pages.places_held
-  if !self.client_reports.device.undecided && held.length() == 0 { return }
-  self.device_pages.prefs_held = true
-  let kept : Array[base_codec::Json] = []
-  for at in held { if !base_codec::json_eq(at, params) { kept.push(at) } }
-  kept.push(params)
-  if kept.length() > PLACES_HELD_MOST { let _ = kept.remove(0) }
-  self.device_pages.places_held = kept
-}
-
-pub fn ClientCore::prefs_write_held(self : ClientCore) -> Bool {
-  self.device_pages.prefs_held
-}
-
-/// What was held is written, in its order: false where it is refused again, and still held.
-pub fn ClientCore::write_held_prefs(self : ClientCore) -> Bool {
-  if self.current_prefs_doc() is sql::SqlResult::Err(_) || store::get_device_prefs(self.db) is sql::SqlResult::Err(_) { return false }
-  let places = self.device_pages.places_held
-  self.device_pages.places_held = []
-  self.device_pages.prefs_held = false
-  self.flush_pending_device_meta()
-  for params in places { self.remember_focus_place(params) }
-  !self.device_pages.prefs_held
 }

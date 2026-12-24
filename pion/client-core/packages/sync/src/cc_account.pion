@@ -136,7 +136,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)
   self.device_pages.moves_asked.clear()
   self.device_pages.move_starts.clear()
-  self.device_pages.places_held = []
   self.device_pages.notices_open.clear()
   self.device_pages.focus_chats.clear()
   self.device_pages.chat_shaped.clear()
