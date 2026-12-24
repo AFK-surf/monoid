@@ -13,6 +13,8 @@ pub let GARDEN_SYNC_DB_BUSY_MS : Int = 5000
 pub let GARDEN_DELTA_PAGE_ROWS : Int = 200
 pub let GARDEN_TURN_SYNC_SEQ_BATCH : Int = 250
 pub let GARDEN_TURN_SYNC_SEQ_YIELD_MS : Int64 = 50L
+pub let GARDEN_WATCHES_CACHE_MAX_ROWS : Int = 256
+pub let GARDEN_WATCHES_CACHE_MAX_LINKS : Int = 1024
 
 pub struct GcBackfillCand {
   pub id : Int64
@@ -56,6 +58,48 @@ pub struct GcStationCaps {
   pub has_jobs_by_session : Bool
   pub has_jobs_kind : Bool
   pub has_thread_sessions_left_at : Bool
+  pub has_thread_sessions_session : Bool
+}
+
+/// Worker-private watches snapshot cache keyed by `(conn_token, PRAGMA data_version)`.
+/// Uses 2-hit hysteresis before loading all active watches so 100% `data_version` churn
+/// falls back to the zero-temp-B-tree per-thread lookup instead of rebuilding the snapshot.
+pub struct GcWatchesCache {
+  mut valid : Bool
+  mut conn_token : Int
+  mut data_version : Int64
+  mut pending_token : Int
+  mut pending_dv : Int64
+  mut overflow : Bool
+  mut has_ts_map : Bool
+  mut by_session : Map[String, Array[GcWatchRow]]
+  mut by_thread : Map[Int64, Array[GcWatchRow]]
+}
+
+pub fn GcWatchesCache::new() -> GcWatchesCache {
+  GcWatchesCache::{
+    valid: false,
+    conn_token: -1,
+    data_version: -1L,
+    pending_token: -1,
+    pending_dv: -1L,
+    overflow: false,
+    has_ts_map: false,
+    by_session: Map::new(),
+    by_thread: Map::new(),
+  }
+}
+
+pub fn GcWatchesCache::clear(self : GcWatchesCache) -> Unit {
+  self.valid = false
+  self.conn_token = -1
+  self.data_version = -1L
+  self.pending_token = -1
+  self.pending_dv = -1L
+  self.overflow = false
+  self.has_ts_map = false
+  self.by_session = Map::new()
+  self.by_thread = Map::new()
 }
 
 pub fn gc_empty_cursor_row(target_key : String, thread_id : Int64, address : String) -> GcThreadCursorRow {
@@ -163,6 +207,7 @@ pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
     ("table", "jobs"),
     ("table", "active_watch_jobs"),
     ("index", "jobs_by_session"),
+    ("index", "thread_sessions_session"),
   ]) {
     Ok(xs) => xs
     Err(e) => return Err(e.message)
@@ -195,7 +240,26 @@ pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
     has_jobs_by_session: flags[8],
     has_jobs_kind: has_jobs_kind,
     has_thread_sessions_left_at: has_thread_sessions_left_at,
+    has_thread_sessions_session: flags[9],
   })
+}
+
+pub fn gc_probe_caps_cached(
+  station_db : sql_db::Db,
+  cache : Option[(Int, Int64, GcStationCaps)],
+) -> Result[(GcStationCaps, Option[(Int, Int64, GcStationCaps)]), String] {
+  let tok = station_db.conn_token()
+  let sv = match station_db.schema_version_i64() {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  match cache {
+    Some((ctok, csv, c)) if ctok == tok && csv == sv => Ok((c, cache))
+    _ => {
+      let c = gc_probe_station_caps(station_db)?
+      Ok((c, Some((tok, sv, c))))
+    }
+  }
 }
 
 pub fn gc_turn_sync_seq_complete(station_db : sql_db::Db, caps : GcStationCaps) -> Result[Bool, String] {
@@ -730,16 +794,84 @@ pub fn gc_peer_address(
   Ok(address)
 }
 
-pub fn gc_thread_watches(
+fn gc_watch_row_of(r : Map[String, base_codec::Json]) -> GcWatchRow {
+  GcWatchRow::{
+    id: gc_map_str(r, "id"),
+    participant_id: gc_map_str(r, "participant_id"),
+    name: gc_map_str(r, "name"),
+    kind: gc_map_str(r, "kind"),
+    started_at: gc_map_i64(r, "started_at"),
+  }
+}
+
+fn gc_sort_watches(xs : Array[GcWatchRow]) -> Unit {
+  let n = xs.length()
+  if n <= 1 { return }
+  let mut gap = n / 2
+  while gap > 0 {
+    let mut i = gap
+    while i < n {
+      let cur = xs[i]
+      let mut j = i
+      while j >= gap && xs[j - gap].id > cur.id {
+        xs[j] = xs[j - gap]
+        j = j - gap
+      }
+      xs[j] = cur
+      i = i + 1
+    }
+    gap = gap / 2
+  }
+}
+
+fn gc_clone_watches(xs : Array[GcWatchRow]) -> Array[GcWatchRow] {
+  let out : Array[GcWatchRow] = []
+  for w in xs { out.push(w) }
+  out
+}
+
+fn gc_merge_watches(a : Array[GcWatchRow], b : Array[GcWatchRow]) -> Array[GcWatchRow] {
+  if a.length() == 1 && b.length() == 1 && a[0].id == b[0].id {
+    return [a[0]]
+  }
+  let out : Array[GcWatchRow] = []
+  let seen : Map[String, Bool] = Map::new()
+  for w in a {
+    if !seen.contains(w.id) {
+      seen.set(w.id, true)
+      out.push(w)
+    }
+  }
+  for w in b {
+    if !seen.contains(w.id) {
+      seen.set(w.id, true)
+      out.push(w)
+    }
+  }
+  gc_sort_watches(out)
+  out
+}
+
+fn gc_resolve_thread_home(station_db : sql_db::Db, thread_id : Int64, thread_home : Option[String]) -> Result[String, String] {
+  match thread_home {
+    Some(h) => Ok(gc_clean(h))
+    None => match station_db.first("SELECT home FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)]) {
+      Ok(Some(r)) => Ok(gc_clean(gc_map_str(r, "home")))
+      Ok(None) => Ok("")
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn gc_thread_watches_legacy_sql(
   station_db : sql_db::Db,
   caps : GcStationCaps,
   thread_id : Int64,
 ) -> Result[Array[GcWatchRow], String] {
-  if !caps.has_jobs { return Ok([]) }
   let left_cond = if caps.has_thread_sessions_left_at { " AND left_at IS NULL" } else { "" }
   let kind_expr = if caps.has_jobs_kind { "j.kind" } else { "''" }
   let join = if caps.has_active_watch_jobs {
-    "CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = p.session JOIN jobs j ON j.id = w.job"
+    "CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = p.session CROSS JOIN jobs j ON j.id = w.job"
   } else {
     let idx = if caps.has_jobs_by_session { " INDEXED BY jobs_by_session" } else { "" }
     "CROSS JOIN jobs j" + idx + " ON j.session_key = p.session"
@@ -759,33 +891,331 @@ pub fn gc_thread_watches(
     Err(e) => return Err(e.message)
   }
   let out : Array[GcWatchRow] = []
-  for r in rows {
-    out.push(GcWatchRow::{
-      id: gc_map_str(r, "id"),
-      participant_id: gc_map_str(r, "participant_id"),
-      name: gc_map_str(r, "name"),
-      kind: gc_map_str(r, "kind"),
-      started_at: gc_map_i64(r, "started_at"),
-    })
-  }
+  for r in rows { out.push(gc_watch_row_of(r)) }
   Ok(out)
 }
 
-pub fn gc_thread_links_text(station_db : sql_db::Db, caps : GcStationCaps, thread_id : Int64) -> Result[String, String] {
-  if !caps.has_runtime_sessions { return Ok("") }
-  let sb = StringBuilder::new()
-  let rows = match station_db.all(
-    "SELECT DISTINCT r.session_key AS agent, r.runtime AS runtime, r.id AS id " +
-    "FROM thread_sessions ts JOIN runtime_sessions r ON r.session_key = ts.session " +
-    "WHERE ts.thread = ?1 AND r.runtime IS NOT NULL ORDER BY r.session_key, r.at, r.id",
+/// Zero-temp-B-tree per-thread lookup against `active_watch_jobs` using forced `CROSS JOIN jobs`
+/// so SQLite never flips the join order to scan all running non-watch jobs in `jobs_state`.
+fn gc_thread_watches_direct(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  thread_home : Option[String],
+) -> Result[Array[GcWatchRow], String] {
+  let home = gc_resolve_thread_home(station_db, thread_id, thread_home)?
+  let kind_expr = if caps.has_jobs_kind { "j.kind" } else { "''" }
+  let left_cond = if caps.has_thread_sessions_left_at { " AND ts.left_at IS NULL" } else { "" }
+  let rows_ts = match station_db.all(
+    "SELECT j.id AS id, j.session_key AS participant_id, j.name AS name, " + kind_expr + " AS kind, j.started_at AS started_at " +
+    "FROM thread_sessions ts " +
+    "CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = ts.session " +
+    "CROSS JOIN jobs j ON j.id = w.job " +
+    "WHERE ts.thread = ?1" + left_cond + " AND j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0",
     [sql_db::int64_to_json(thread_id)],
   ) {
     Ok(rs) => rs
     Err(e) => return Err(e.message)
   }
+  let rows_h = if home != "" {
+    match station_db.all(
+      "SELECT j.id AS id, j.session_key AS participant_id, j.name AS name, " + kind_expr + " AS kind, j.started_at AS started_at " +
+      "FROM active_watch_jobs w INDEXED BY active_watch_jobs_session " +
+      "CROSS JOIN jobs j ON j.id = w.job " +
+      "WHERE w.session = ?1 AND j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0",
+      [base_codec::json_str(home)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    []
+  }
+  if rows_ts.length() == 0 && rows_h.length() == 0 { return Ok([]) }
+  let out : Array[GcWatchRow] = []
+  let seen : Map[String, Bool] = Map::new()
+  for r in rows_ts {
+    let w = gc_watch_row_of(r)
+    if !seen.contains(w.id) { seen.set(w.id, true); out.push(w) }
+  }
+  for r in rows_h {
+    let w = gc_watch_row_of(r)
+    if !seen.contains(w.id) { seen.set(w.id, true); out.push(w) }
+  }
+  gc_sort_watches(out)
+  Ok(out)
+}
+
+fn gc_thread_watches_cached_in_snap(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  cache : GcWatchesCache,
+  thread_id : Int64,
+  thread_home : Option[String],
+) -> Result[Array[GcWatchRow], String] {
+  let tok = station_db.conn_token()
+  let dv = match station_db.data_version() {
+    Ok(v) => v
+    Err(e) => {
+      cache.clear()
+      return Err(e.message)
+    }
+  }
+  if !cache.valid || cache.conn_token != tok || cache.data_version != dv {
+    if cache.pending_token != tok || cache.pending_dv != dv {
+      cache.clear()
+      cache.pending_token = tok
+      cache.pending_dv = dv
+      return match gc_thread_watches_direct(station_db, caps, thread_id, thread_home) {
+        Ok(xs) => Ok(xs)
+        Err(e) => {
+          cache.clear()
+          Err(e)
+        }
+      }
+    }
+    let by_s : Map[String, Array[GcWatchRow]] = Map::new()
+    let by_t : Map[Int64, Array[GcWatchRow]] = Map::new()
+    let kind_expr = if caps.has_jobs_kind { "j.kind" } else { "''" }
+    let rows = match station_db.all(
+      "SELECT w.session AS watch_session, j.id AS id, j.session_key AS participant_id, j.name AS name, " + kind_expr + " AS kind, j.started_at AS started_at " +
+      "FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job " +
+      "WHERE j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0 LIMIT " + (GARDEN_WATCHES_CACHE_MAX_ROWS + 1).to_string(),
+      [],
+    ) {
+      Ok(rs) => rs
+      Err(e) => {
+        cache.clear()
+        return Err(e.message)
+      }
+    }
+    if rows.length() > GARDEN_WATCHES_CACHE_MAX_ROWS {
+      cache.valid = true
+      cache.conn_token = tok
+      cache.data_version = dv
+      cache.overflow = true
+      cache.has_ts_map = false
+      cache.by_session = by_s
+      cache.by_thread = by_t
+    } else if rows.length() == 0 {
+      cache.valid = true
+      cache.conn_token = tok
+      cache.data_version = dv
+      cache.overflow = false
+      cache.has_ts_map = true
+      cache.by_session = by_s
+      cache.by_thread = by_t
+    } else {
+      for r in rows {
+        let ws = gc_map_str(r, "watch_session")
+        let row = gc_watch_row_of(r)
+        match by_s.get(ws) {
+          Some(xs) => xs.push(row)
+          None => by_s.set(ws, [row])
+        }
+      }
+      let sess_keys = by_s.keys()
+      for k in sess_keys {
+        match by_s.get(k) {
+          Some(xs) => gc_sort_watches(xs)
+          None => ()
+        }
+      }
+      let ps : Array[base_codec::Json] = []
+      for k in sess_keys { ps.push(base_codec::json_str(k)) }
+      let ts_idx = if caps.has_thread_sessions_session { " INDEXED BY thread_sessions_session" } else { "" }
+      let left_cond = if caps.has_thread_sessions_left_at { " AND left_at IS NULL" } else { "" }
+      let ts_rows = match station_db.all(
+        "SELECT thread, session FROM thread_sessions" + ts_idx +
+        " WHERE session IN (" + gc_placeholders(ps.length(), 1) + ")" + left_cond +
+        " LIMIT " + (GARDEN_WATCHES_CACHE_MAX_LINKS + 1).to_string(),
+        ps,
+      ) {
+        Ok(rs) => rs
+        Err(e) => {
+          cache.clear()
+          return Err(e.message)
+        }
+      }
+      let mut has_ts = true
+      if ts_rows.length() > GARDEN_WATCHES_CACHE_MAX_LINKS {
+        has_ts = false
+      } else {
+        for tr in ts_rows {
+          let tid = gc_map_i64(tr, "thread")
+          let sess = gc_map_str(tr, "session")
+          match by_s.get(sess) {
+            Some(wlist) => {
+              match by_t.get(tid) {
+                Some(xs) => { for w in wlist { xs.push(w) } }
+                None => by_t.set(tid, gc_clone_watches(wlist))
+              }
+            }
+            None => ()
+          }
+        }
+        for tid in by_t.keys() {
+          match by_t.get(tid) {
+            Some(xs) if xs.length() > 1 => gc_sort_watches(xs)
+            _ => ()
+          }
+        }
+      }
+      cache.valid = true
+      cache.conn_token = tok
+      cache.data_version = dv
+      cache.overflow = false
+      cache.has_ts_map = has_ts
+      cache.by_session = by_s
+      cache.by_thread = by_t
+    }
+  }
+  if cache.overflow {
+    return gc_thread_watches_direct(station_db, caps, thread_id, thread_home)
+  }
+  if cache.by_session.length() == 0 {
+    return Ok([])
+  }
+  let home = gc_resolve_thread_home(station_db, thread_id, thread_home)?
+  let a = if home != "" { cache.by_session.get(home) } else { None }
+  let b = if cache.has_ts_map {
+    cache.by_thread.get(thread_id)
+  } else {
+    let left_cond = if caps.has_thread_sessions_left_at { " AND left_at IS NULL" } else { "" }
+    let srows = match station_db.all(
+      "SELECT session FROM thread_sessions WHERE thread = ?1" + left_cond,
+      [sql_db::int64_to_json(thread_id)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    let collected : Array[GcWatchRow] = []
+    for sr in srows {
+      match cache.by_session.get(gc_map_str(sr, "session")) {
+        Some(xs) => { for w in xs { collected.push(w) } }
+        None => ()
+      }
+    }
+    if collected.length() > 1 {
+      let dedup : Array[GcWatchRow] = []
+      let seen : Map[String, Bool] = Map::new()
+      for w in collected {
+        if !seen.contains(w.id) {
+          seen.set(w.id, true)
+          dedup.push(w)
+        }
+      }
+      gc_sort_watches(dedup)
+      Some(dedup)
+    } else if collected.length() == 1 {
+      Some(collected)
+    } else {
+      None
+    }
+  }
+  match (a, b) {
+    (None, None) => Ok([])
+    (Some(xs), None) => Ok(gc_clone_watches(xs))
+    (None, Some(ys)) => Ok(gc_clone_watches(ys))
+    (Some(xs), Some(ys)) => Ok(gc_merge_watches(xs, ys))
+  }
+}
+
+pub fn gc_thread_watches(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  watches_cache : Option[GcWatchesCache] = None,
+  thread_home : Option[String] = None,
+) -> Result[Array[GcWatchRow], String] {
+  if !caps.has_jobs { return Ok([]) }
+  if caps.has_active_watch_jobs {
+    match watches_cache {
+      Some(cache) => {
+        if station_db.autocommit() {
+          return station_db.read_snapshot_err(
+            fn(e : sql_db::SqlError) -> String { e.message },
+            fn() -> Result[Array[GcWatchRow], String] {
+              gc_thread_watches_cached_in_snap(station_db, caps, cache, thread_id, thread_home)
+            },
+          )
+        }
+        return gc_thread_watches_cached_in_snap(station_db, caps, cache, thread_id, thread_home)
+      }
+      None => return gc_thread_watches_direct(station_db, caps, thread_id, thread_home)
+    }
+  }
+  gc_thread_watches_legacy_sql(station_db, caps, thread_id)
+}
+
+struct GcLinkRow {
+  agent : String
+  runtime : String
+  id : String
+  at : Int64
+}
+
+fn gc_link_row_less(a : GcLinkRow, b : GcLinkRow) -> Bool {
+  if a.agent != b.agent { return a.agent < b.agent }
+  if a.at != b.at { return a.at < b.at }
+  a.id < b.id
+}
+
+fn gc_sort_links(xs : Array[GcLinkRow]) -> Unit {
+  let n = xs.length()
+  if n <= 1 { return }
+  let mut gap = n / 2
+  while gap > 0 {
+    let mut i = gap
+    while i < n {
+      let cur = xs[i]
+      let mut j = i
+      while j >= gap && gc_link_row_less(cur, xs[j - gap]) {
+        xs[j] = xs[j - gap]
+        j = j - gap
+      }
+      xs[j] = cur
+      i = i + 1
+    }
+    gap = gap / 2
+  }
+}
+
+pub fn gc_thread_links_text(station_db : sql_db::Db, caps : GcStationCaps, thread_id : Int64) -> Result[String, String] {
+  if !caps.has_runtime_sessions { return Ok("") }
+  let rows = match station_db.all(
+    "SELECT r.session_key AS agent, r.runtime AS runtime, r.id AS id, r.at AS at " +
+    "FROM thread_sessions ts JOIN runtime_sessions r ON r.session_key = ts.session " +
+    "WHERE ts.thread = ?1 AND r.runtime IS NOT NULL",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 { return Ok("") }
+  if rows.length() == 1 {
+    let r = rows[0]
+    let line = gc_monoid_link(gc_map_str(r, "agent"), gc_map_str(r, "runtime"), gc_map_str(r, "id"))
+    return Ok(if line != "" { line + "\n" } else { "" })
+  }
+  let items : Array[GcLinkRow] = []
   for r in rows {
-    let j = gc_row_to_json(r)
-    let line = gc_monoid_link(gc_str(j, "agent"), gc_str(j, "runtime"), gc_str(j, "id"))
+    items.push(GcLinkRow::{
+      agent: gc_map_str(r, "agent"),
+      runtime: gc_map_str(r, "runtime"),
+      id: gc_map_str(r, "id"),
+      at: gc_map_i64(r, "at"),
+    })
+  }
+  gc_sort_links(items)
+  let sb = StringBuilder::new()
+  let seen : Map[String, Bool] = Map::new()
+  for it in items {
+    let key = it.agent.to_bytes().length().to_string() + ":" + it.agent + ":" +
+    it.runtime.to_bytes().length().to_string() + ":" + it.runtime + ":" + it.id
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    let line = gc_monoid_link(it.agent, it.runtime, it.id)
     if line != "" { sb.write_string(line + "\n") }
   }
   Ok(sb.to_string())

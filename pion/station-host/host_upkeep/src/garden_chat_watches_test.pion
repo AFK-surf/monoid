@@ -170,3 +170,379 @@ test "garden chat watches: delta planner covers watch-only chat, left_at, multi-
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir_old)
 }
+
+fn gcw_eqp_text(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic("eqp failed: " + e.message + " :: " + sql)
+  }
+  let mut out = ""
+  for r in rows { out = out + gc_map_str(r, "detail") + " | " }
+  out
+}
+
+fn gcw_watch_sig(xs : Array[GcWatchRow]) -> String {
+  let sb = StringBuilder::new()
+  for w in xs {
+    sb.write_string(w.id + "|" + w.participant_id + "|" + w.name + "|" + w.kind + "|" + w.started_at.to_string() + "\n")
+  }
+  sb.to_string()
+}
+
+fn gcw_old_links_sql(db : sql_db::Db, thread_id : Int64) -> String {
+  let sb = StringBuilder::new()
+  let rows = match db.all(
+    "SELECT DISTINCT r.session_key AS agent, r.runtime AS runtime, r.id AS id " +
+    "FROM thread_sessions ts JOIN runtime_sessions r ON r.session_key = ts.session " +
+    "WHERE ts.thread = ?1 AND r.runtime IS NOT NULL ORDER BY r.session_key, r.at, r.id",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  for r in rows {
+    let line = gc_monoid_link(gc_map_str(r, "agent"), gc_map_str(r, "runtime"), gc_map_str(r, "id"))
+    if line != "" { sb.write_string(line + "\n") }
+  }
+  sb.to_string()
+}
+
+test "garden chat watches: GcWatchesCache dual-conn WAL hit/invalidation, hysteresis, and snapshot isolation" (w : World) {
+  let dir = gct_tmp(w, "watches-cache-wal")
+  let wdb = gct_init_station_db(dir)
+  gct_must_exec(wdb, "CREATE INDEX thread_sessions_session ON thread_sessions (session)")
+  gcw_install_jobs_schema(wdb, true, true, true)
+  let rdb = match gc_open_station_db(dir, None) { Ok(d) => d; Err(e) => panic(e) }
+
+  gct_must_exec(
+    wdb,
+    "INSERT INTO sessions(key, ws) VALUES ('s-1','ws-a'),('s-2','ws-a'),('s-3','ws-a');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES " +
+    "(1,'chat','CHAT','t-1','One',100,'s-1')," +
+    "(2,'chat','CHAT','t-2','Two',100,'s-2');" +
+    "INSERT INTO thread_sessions(thread, session, left_at) VALUES (1,'s-1',NULL),(1,'s-3',NULL),(2,'s-2',NULL);",
+  )
+
+  let caps = match gc_probe_station_caps(rdb) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(caps.has_thread_sessions_session, "thread_sessions_session index detected")
+
+  // Verify forced CROSS JOIN keeps active_watch_jobs as driving table (never jobs_state).
+  let q1_plan = gcw_eqp_text(
+    rdb,
+    "SELECT w.session AS watch_session, j.id AS id, j.session_key AS participant_id, j.name AS name, j.kind AS kind, j.started_at AS started_at " +
+    "FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job " +
+    "WHERE j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0 LIMIT 257",
+    [],
+  )
+  debug_assert(
+    q1_plan.contains("active_watch_jobs") && !q1_plan.contains("jobs_state"),
+    "cache refresh must drive from active_watch_jobs: " + q1_plan,
+  )
+
+  let cache = GcWatchesCache::new()
+  let watch_sql_n = [0]
+  let ts_sql_n = [0]
+  rdb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if sql.contains("active_watch_jobs") { watch_sql_n[0] = watch_sql_n[0] + 1 }
+    if sql.contains("FROM thread_sessions") { ts_sql_n[0] = ts_sql_n[0] + 1 }
+  }))
+
+  // 0 watches: 1st call -> direct (cold hysteresis); 2nd call -> cache build (0 ts queries); 3rd..5th -> 0 SQL.
+  let r0 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 0, "empty 1st call")
+    let after1_w = watch_sql_n[0]
+    let after1_ts = ts_sql_n[0]
+    debug_assert(after1_w == 2 && after1_ts == 1, "1st cold miss uses direct lookup")
+    let b = gc_thread_watches(rdb, caps, 2L, watches_cache=Some(cache), thread_home=Some("s-2"))?
+    debug_assert(b.length() == 0, "empty 2nd call builds cache")
+    debug_assert(watch_sql_n[0] == after1_w + 1 && ts_sql_n[0] == after1_ts, "empty cache build does 1 active_watch_jobs query and 0 thread_sessions queries")
+    let after2_w = watch_sql_n[0]
+    let after2_ts = ts_sql_n[0]
+    for _k in 0..<3 {
+      let c = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+      debug_assert(c.length() == 0, "empty cache hit")
+    }
+    debug_assert(watch_sql_n[0] == after2_w && ts_sql_n[0] == after2_ts, "empty cache hits execute 0 SQL queries")
+    Ok(())
+  })
+  debug_assert(r0.is_ok(), "0-watch snapshot failed")
+
+  // Writer INSERTs watch on s-3 (joined to thread 1): reader must see it immediately on next snapshot.
+  gct_must_exec(wdb, "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES ('w-ins','s-3','Ins','t-ins','running',100,1,'process')")
+  let r1 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let before_hit_w = watch_sql_n[0]
+    let c = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(watch_sql_n[0] == before_hit_w, "3rd call hits warm cache")
+    debug_assert(a.length() == 1 && a[0].id == "w-ins" && b.length() == 1 && b[0].id == "w-ins" && c.length() == 1 && c[0].id == "w-ins", "INSERT visible immediately without stale cache")
+    Ok(())
+  })
+  debug_assert(r1.is_ok(), "INSERT visibility failed")
+
+  // Snapshot isolation: writer stops w-ins while reader holds BEGIN snapshot -> reader still sees w-ins consistently.
+  let r_iso = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let pre = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    gct_must_exec(wdb, "UPDATE jobs SET state = 'stopped' WHERE id = 'w-ins'")
+    let mid = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(pre.length() == 1 && mid.length() == 1, "snapshot isolation keeps consistent read inside BEGIN")
+    Ok(())
+  })
+  debug_assert(r_iso.is_ok(), "snapshot isolation failed")
+
+  // Next snapshot after writer stopped w-ins: immediately invisible!
+  let r2 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 0 && b.length() == 0, "UPDATE state='stopped' visible immediately")
+    Ok(())
+  })
+  debug_assert(r2.is_ok(), "UPDATE stop visibility failed")
+
+  // Writer INSERTs watch on s-3, then UPDATEs thread_sessions.left_at -> immediately invisible!
+  gct_must_exec(wdb, "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES ('w-left','s-3','Left','t-left','running',200,1,'process')")
+  let r3 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 1 && a[0].id == "w-left" && b.length() == 1 && b[0].id == "w-left", "w-left visible before left_at")
+    Ok(())
+  })
+  debug_assert(r3.is_ok(), "pre-left_at failed")
+  gct_must_exec(wdb, "UPDATE thread_sessions SET left_at = 500 WHERE thread = 1 AND session = 's-3'")
+  let r4 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 0 && b.length() == 0, "UPDATE thread_sessions.left_at invalidates cache immediately")
+    Ok(())
+  })
+  debug_assert(r4.is_ok(), "left_at visibility failed")
+
+  // Writer INSERTs watch on s-1 (home), then DELETEs it -> immediately invisible!
+  gct_must_exec(wdb, "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES ('w-del','s-1','Del','t-del','running',300,1,'schedule')")
+  let r5 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 1 && a[0].id == "w-del" && b.length() == 1 && b[0].id == "w-del", "w-del visible before DELETE")
+    Ok(())
+  })
+  debug_assert(r5.is_ok(), "pre-DELETE failed")
+  gct_must_exec(wdb, "DELETE FROM jobs WHERE id = 'w-del'")
+  let r6 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let a = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let b = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    debug_assert(a.length() == 0 && b.length() == 0, "DELETE FROM jobs invalidates cache immediately")
+    Ok(())
+  })
+  debug_assert(r6.is_ok(), "DELETE visibility failed")
+
+  // Writer drops active_watch_jobs while both caps_cache and watches_cache are warm -> fail-closed Err!
+  let (_, caps_cache0) = match gc_probe_caps_cached(rdb, None) { Ok(v) => v; Err(e) => panic(e) }
+  let r_fail = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let _ = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    let _ = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))?
+    Ok(())
+  })
+  debug_assert(r_fail.is_ok(), "warm caches before DROP TABLE")
+  gct_must_exec(wdb, "DROP TABLE active_watch_jobs")
+  let drop_res = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-1"))
+  })
+  debug_assert(drop_res.is_err() && !cache.valid, "DROP TABLE active_watch_jobs must fail-closed and clear watches_cache")
+  let (caps_after_drop, _) = match gc_probe_caps_cached(rdb, caps_cache0) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(!caps_after_drop.has_active_watch_jobs, "caps_cache must refresh automatically after DROP TABLE")
+
+  rdb.set_query_observer(None)
+  rdb.close()
+  wdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "garden chat watches: dedup, ordering, w.session != j.session_key, >256 overflow, and >1024 thread_sessions fallback" (w : World) {
+  let dir = gct_tmp(w, "watches-bounds")
+  let wdb = gct_init_station_db(dir)
+  gct_must_exec(wdb, "CREATE INDEX thread_sessions_session ON thread_sessions (session)")
+  gcw_install_jobs_schema(wdb, true, true, true)
+  let rdb = match gc_open_station_db(dir, None) { Ok(d) => d; Err(e) => panic(e) }
+
+  // 1) Home + thread_sessions overlap, multiple watches, and w.session != j.session_key
+  gct_must_exec(
+    wdb,
+    "INSERT INTO sessions(key, ws) VALUES ('s-home','ws-a'),('s-join','ws-a'),('s-real','ws-a');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES (1,'chat','CHAT','t-1','T1',100,'s-home');" +
+    "INSERT INTO thread_sessions(thread, session, left_at) VALUES (1,'s-home',NULL),(1,'s-join',NULL);" +
+    "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES " +
+    "('j-z','s-home','Z','tz','running',10,1,'process')," +
+    "('j-a','s-home','A','ta','running',20,1,'schedule')," +
+    "('j-m','s-join','M','tm','running',30,1,'process')," +
+    "('j-diff','s-real','Diff','td','running',40,1,'process');" +
+    "UPDATE active_watch_jobs SET session = 's-join' WHERE job = 'j-diff';",
+  )
+  let caps = match gc_probe_station_caps(rdb) { Ok(c) => c; Err(e) => panic(e) }
+  let expected1 = match gc_thread_watches_legacy_sql(rdb, caps, 1L) { Ok(xs) => gcw_watch_sig(xs); Err(e) => panic(e) }
+  let cache = GcWatchesCache::new()
+  let r1 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let direct = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-home"))?
+    let built = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-home"))?
+    let hit = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-home"))?
+    debug_assert(gcw_watch_sig(direct) == expected1, "direct mismatch:\n" + gcw_watch_sig(direct) + "\nvs\n" + expected1)
+    debug_assert(gcw_watch_sig(built) == expected1, "built mismatch")
+    debug_assert(gcw_watch_sig(hit) == expected1 && hit.length() == 4, "hit mismatch (must dedup s-home and preserve w.session!=j.session_key)")
+    Ok(())
+  })
+  debug_assert(r1.is_ok(), "overlap/diff parity failed")
+
+  // 2) > 1024 thread_sessions links boundary (has_ts_map == false)
+  let seed_ts = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 10..<1040 {
+      let _ = t.run(
+        "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES (?1,'chat','CHAT',?2,'M',100,'s-other')",
+        [sql_db::int64_to_json(i.to_int64()), base_codec::json_str("m-" + i.to_string())],
+      )?
+      let _ = t.run(
+        "INSERT INTO thread_sessions(thread, session, left_at) VALUES (?1,'s-join',NULL)",
+        [sql_db::int64_to_json(i.to_int64())],
+      )?
+    }
+    let _ = t.run("INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES (2000,'chat','CHAT','m-2000','U',100,'s-other')", [])?
+    let _ = t.run("INSERT INTO thread_sessions(thread, session, left_at) VALUES (2000,'s-join',999)", [])?
+    Ok(())
+  })
+  debug_assert(seed_ts.is_ok(), "seed >1024 thread_sessions")
+  let expected10 = match gc_thread_watches_legacy_sql(rdb, caps, 10L) { Ok(xs) => gcw_watch_sig(xs); Err(e) => panic(e) }
+  let r2 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let _ = gc_thread_watches(rdb, caps, 10L, watches_cache=Some(cache), thread_home=Some("s-other"))?
+    let built = gc_thread_watches(rdb, caps, 10L, watches_cache=Some(cache), thread_home=Some("s-other"))?
+    debug_assert(cache.valid && !cache.overflow && !cache.has_ts_map, ">1024 links must keep by_session with has_ts_map=false")
+    debug_assert(gcw_watch_sig(built) == expected10 && built.length() == 2, "has_ts_map=false thread 10 parity")
+    let t2000 = gc_thread_watches(rdb, caps, 2000L, watches_cache=Some(cache), thread_home=Some("s-other"))?
+    debug_assert(t2000.length() == 0, "has_ts_map=false respects left_at IS NULL")
+    Ok(())
+  })
+  debug_assert(r2.is_ok(), ">1024 boundary failed")
+
+  // 3) > 256 active watch jobs overflow boundary
+  let seed_w = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<260 {
+      let id = "ov-" + i.to_string()
+      let _ = t.run(
+        "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES (?1,'s-join',?1,?2,'running',100,1,'process')",
+        [base_codec::json_str(id), base_codec::json_str("tok-" + id)],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(seed_w.is_ok(), "seed >256 watches")
+  let expected_ov = match gc_thread_watches_legacy_sql(rdb, caps, 1L) { Ok(xs) => gcw_watch_sig(xs); Err(e) => panic(e) }
+  let r3 = rdb.read_snapshot_err(fn(e) { e.message }, fn() {
+    let _ = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-home"))?
+    let built = gc_thread_watches(rdb, caps, 1L, watches_cache=Some(cache), thread_home=Some("s-home"))?
+    debug_assert(cache.valid && cache.overflow, ">256 active watches must mark overflow=true")
+    debug_assert(gcw_watch_sig(built) == expected_ov && built.length() == 264, "overflow fallback matches legacy SQL")
+    Ok(())
+  })
+  debug_assert(r3.is_ok(), "overflow boundary failed")
+
+  rdb.close()
+  wdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "garden chat links: EQP has no TEMP B-TREE and matches DISTINCT ORDER BY byte-for-byte" (w : World) {
+  let dir = gct_tmp(w, "links-no-temp")
+  let db = gct_init_station_db(dir)
+  let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  let plan = gcw_eqp_text(
+    db,
+    "SELECT r.session_key AS agent, r.runtime AS runtime, r.id AS id, r.at AS at " +
+    "FROM thread_sessions ts JOIN runtime_sessions r ON r.session_key = ts.session " +
+    "WHERE ts.thread = ?1 AND r.runtime IS NOT NULL",
+    [sql_db::int64_to_json(1L)],
+  )
+  debug_assert(
+    plan.contains("sqlite_autoindex_thread_sessions_1") &&
+    plan.contains("sqlite_autoindex_runtime_sessions_1") &&
+    !plan.contains("TEMP B-TREE"),
+    "links query must avoid TEMP B-TREE: " + plan,
+  )
+
+  gct_must_exec(
+    db,
+    "INSERT INTO sessions(key, ws) VALUES ('s-a','ws-a'),('s-b','ws-a'),('s-c','ws-a');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES " +
+    "(1,'chat','CHAT','t-0','Zero',100,'s-c')," +
+    "(2,'chat','CHAT','t-1','One',100,'s-a')," +
+    "(3,'chat','CHAT','t-m','Many',100,'s-a');" +
+    "INSERT INTO thread_sessions(thread, session) VALUES (1,'s-c'),(2,'s-b'),(3,'s-b'),(3,'s-a');" +
+    "INSERT INTO runtime_sessions(session_key, id, profile, at, runtime) VALUES " +
+    "('s-b','rt-b1','p',50,'claude')," +
+    "('s-a','rt-a3','p',20,'codex')," +
+    "('s-a','rt-a1','p',10,'codex')," +
+    "('s-a','rt-a2','p',10,'codex')," +
+    "('s-a','rt-null','p',5,NULL)," +
+    "('s-a','','p',1,'codex');",
+  )
+  for tid in [1L, 2L, 3L] {
+    let got = match gc_thread_links_text(db, caps, tid) { Ok(s) => s; Err(e) => panic(e) }
+    let exp = gcw_old_links_sql(db, tid)
+    debug_assert(got == exp, "links mismatch tid=" + tid.to_string() + "\ngot=" + got + "\nexp=" + exp)
+  }
+  db.close()
+
+  // PK-less legacy runtime_sessions with duplicate (agent, runtime, id) at different `at` values
+  let dir_dup = gct_tmp(w, "links-dup")
+  let db_dup = match sql_db::Db::create_isolated(dir_dup + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  gct_must_exec(
+    db_dup,
+    "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, PRIMARY KEY (thread, session));" +
+    "CREATE TABLE runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, runtime TEXT);" +
+    "INSERT INTO thread_sessions(thread, session) VALUES (1,'s-a');" +
+    "INSERT INTO runtime_sessions(session_key, id, at, runtime) VALUES " +
+    "('s-a','dup-1',30,'codex'),('s-a','mid-2',20,'codex'),('s-a','dup-1',10,'codex');",
+  )
+  let caps_dup = GcStationCaps::{ ..caps, has_runtime_sessions: true }
+  let got_dup = match gc_thread_links_text(db_dup, caps_dup, 1L) { Ok(s) => s; Err(e) => panic(e) }
+  let exp_dup =
+  gc_monoid_link("s-a", "codex", "dup-1") + "\n" +
+  gc_monoid_link("s-a", "codex", "mid-2") + "\n"
+  debug_assert(got_dup == exp_dup, "dup links mismatch (must keep earliest at=10 after sort and dedup):\ngot=" + got_dup + "\nexp=" + exp_dup)
+  db_dup.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir_dup)
+}
+
+test "garden chat caps cache: 10 rounds run pragma_table_info once and DDL refreshes automatically" (w : World) {
+  let dir = gct_tmp(w, "caps-cache")
+  let wdb = gct_init_station_db(dir)
+  gcw_install_jobs_schema(wdb, false, false, false)
+  let rdb = match gc_open_station_db(dir, None) { Ok(d) => d; Err(e) => panic(e) }
+
+  let pragma_calls = [0]
+  rdb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if sql.contains("pragma_table_info") { pragma_calls[0] = pragma_calls[0] + 1 }
+  }))
+
+  let mut cache : Option[(Int, Int64, GcStationCaps)] = None
+  for _i in 0..<10 {
+    let (c, next) = match gc_probe_caps_cached(rdb, cache) { Ok(v) => v; Err(e) => panic(e) }
+    cache = next
+    debug_assert(!c.has_thread_sessions_left_at && !c.has_active_watch_jobs, "initial schema flags")
+  }
+  debug_assert(pragma_calls[0] == 2, "10 rounds must probe pragma_table_info in 1 round (2 queries), got " + pragma_calls[0].to_string())
+
+  gct_must_exec(wdb, "ALTER TABLE thread_sessions ADD COLUMN left_at INTEGER")
+  let (c2, next2) = match gc_probe_caps_cached(rdb, cache) { Ok(v) => v; Err(e) => panic(e) }
+  cache = next2
+  debug_assert(c2.has_thread_sessions_left_at, "ALTER TABLE must invalidate caps_cache via schema_version_i64")
+  debug_assert(pragma_calls[0] == 4, "ALTER TABLE triggers exactly 1 re-probe")
+
+  match station_store::install_active_watches(wdb) { Ok(_) => (); Err(e) => panic(e.message) }
+  let (c3, _) = match gc_probe_caps_cached(rdb, cache) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(c3.has_active_watch_jobs, "CREATE TABLE active_watch_jobs must invalidate caps_cache via schema_version_i64")
+  debug_assert(pragma_calls[0] == 6, "CREATE TABLE triggers exactly 1 re-probe")
+
+  rdb.set_query_observer(None)
+  rdb.close()
+  wdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

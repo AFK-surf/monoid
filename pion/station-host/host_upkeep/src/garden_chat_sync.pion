@@ -447,6 +447,7 @@ fn gc_sync_one_thread(
   is_retry : Bool,
   now_ms : Int64,
   backfill_tid : Option[Int64] = None,
+  watches_cache : Option[GcWatchesCache] = None,
 ) -> GcSyncStep {
   if host_runtime::cancelled(b.cancel) { return GcSyncStep::Deferred }
   let target_paused = gc_target_pause_left(self, b.target_key, b.garden.token, now_ms) > 0L
@@ -480,7 +481,7 @@ fn gc_sync_one_thread(
       }
       if is_evicted { return Ok(GcSnapPlan::Evicted(cur2)) }
       if !is_retry && cur2.next_retry_at > now_ms { return Ok(GcSnapPlan::RetryLater) }
-      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr)? {
+      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr, watches_cache=watches_cache)? {
         Some(p) => Ok(GcSnapPlan::Plan(cur2, p))
         None => Ok(GcSnapPlan::Empty(cur2))
       }
@@ -654,7 +655,7 @@ fn gc_sync_one_thread(
     }
 
     // 2. Plan and upload one delta segment (single consistent WAL read snapshot; settle if empty/up-to-date).
-    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address) {
+    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address, watches_cache=watches_cache) {
       Ok(Some(p)) => p
       Ok(None) => {
         if cur.retries > 0 || cur.next_retry_at > 0L {
