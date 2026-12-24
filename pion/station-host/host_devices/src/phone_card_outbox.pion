@@ -57,8 +57,45 @@ fn resolve_card_entry_n_in_tx(db : sqlite_ffi::Db, thread : Int64, card_ts : Str
   out
 }
 
+fn card_outbox_needs_widening_in_tx(db : sqlite_ffi::Db) -> Result[Bool, String] {
+  let stmt = match db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='card_outbox' LIMIT 1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let rc = stmt.step()
+  let ddl = if rc == sqlite_ffi::SQLITE_ROW && stmt.column_type(0) != 5 { stmt.column_text(0) } else { "" }
+  let _ = stmt.finalize()
+  if ddl == "" { return Ok(false) }
+  Ok(
+    !ddl.contains("'adb'") ||
+    !ddl.contains("'enroll'") ||
+    !ddl.contains("'folderOrganize'") ||
+    !ddl.contains("'password'") ||
+    !ddl.contains("'plugin'") ||
+    !ddl.contains("'rig'") ||
+    !ddl.contains("'signin'") ||
+    !ddl.contains("'vault'"),
+  )
+}
+
+fn widen_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
+  let sql =
+    "DROP TABLE IF EXISTS card_outbox_wider;" +
+    "CREATE TABLE card_outbox_wider(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+    "INSERT INTO card_outbox_wider(thread,ts,id,agent,field,close_card,outcome) SELECT thread,ts,id,agent,field,close_card,outcome FROM card_outbox;" +
+    "DROP TABLE card_outbox;" +
+    "ALTER TABLE card_outbox_wider RENAME TO card_outbox;"
+  match db.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
 pub fn ensure_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
   if table_exists_in_tx(db, "card_outbox_meta") && table_exists_in_tx(db, "card_outbox") && table_exists_in_tx(db, "card_outbox_head") {
+    if card_outbox_needs_widening_in_tx(db)? {
+      widen_card_outbox_in_tx(db)?
+    }
     return Ok(())
   }
   match db.exec(card_outbox_ddl()) {

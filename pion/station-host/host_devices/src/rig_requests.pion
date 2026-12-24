@@ -21,6 +21,8 @@ struct RigReqHostState {
   post_card : (station_rig::RigRequest) -> Result[Option[(Int64, Int64, String)], String]
   // The pending requests whose card could not be posted, with why.
   unposted : Map[String, String]
+  // The last persistence error from `told` for a request decision/revoke, so HTTP handlers do not return 200 on rollback.
+  persist_err : Map[String, String]
 }
 
 fn host_base_to_form(j : base_codec::Json) -> form::Json {
@@ -181,10 +183,10 @@ fn update_and_close_rig_card_host(
   viewer : String,
   now_ms : Int64,
   tell : Array[DeviceEventsQueue],
-) -> Unit {
+) -> Result[Unit, String] {
   let (thread, n, ts) = match card_opt {
     Some(c) => c
-    None => { let _ = persist_rig_req_host_sql(store, r, None); return }
+    None => return persist_rig_req_host_sql(store, r, None)
   }
   let outcome = base_codec::json_stringify(rig_req_outcome_json_host(r))
   let mut queued = false
@@ -205,8 +207,13 @@ fn update_and_close_rig_card_host(
     queued = true
     Ok(())
   })
-  if !saved.is_ok() || !queued { return }
-  store.flush_card_outbox(tell, now_ms)
+  match saved {
+    Ok(_) => {
+      if queued { store.flush_card_outbox(tell, now_ms) }
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }
 
 fn rig_req_host_json(
@@ -483,6 +490,7 @@ fn forward_rig_rpc_raw(
 fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_ref : Array[Int64], words : Option[() -> host_upkeep::Words] = None, tell : Array[DeviceEventsQueue] = []) -> RigReqHostState {
   let cards : Map[String, (Int64, Int64, String)] = Map::new()
   let unposted : Map[String, String] = Map::new()
+  let persist_err : Map[String, String] = Map::new()
   let outbox = RigOutboxState::new()
   let defer_release_flush : Array[Bool] = [false]
   let notice : Array[Option[(String, String)]] = [None]
@@ -607,7 +615,10 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
           // (asking no more: no card to post again)
           let _ = unposted.remove(r.id)
           let card_opt = cards.get(r.id)
-          update_and_close_rig_card_host(store, r, card_opt, r.owner, now_ms, tell)
+          match update_and_close_rig_card_host(store, r, card_opt, r.owner, now_ms, tell) {
+            Ok(_) => { let _ = persist_err.remove(r.id) }
+            Err(e) => persist_err.set(r.id, e)
+          }
         }
       }
     },
@@ -622,7 +633,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
     }
     Ok(posted)
   }
-  let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox, defer_release_flush: defer_release_flush, notice: notice, post_card: post_card, unposted: unposted }
+  let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox, defer_release_flush: defer_release_flush, notice: notice, post_card: post_card, unposted: unposted, persist_err: persist_err }
   let boot_ms = now_ms_fn()
   hydrate_rig_requests_from_sql(store, state, boot_ms)
   rig_outbox_hydrate_carry(store.db, state.outbox, boot_ms)
@@ -688,8 +699,17 @@ fn handle_revoke_station_use_remote(
     }
     None => None
   }
+  let _ = rig_reqs.persist_err.remove(req_id)
   match rig_reqs.reqs.revoke(sub, req_id, ws, signed_f, chain_f) {
     Some(why) => { let _ = reply.send(Err(why)); return }
+    None => ()
+  }
+  match rig_reqs.persist_err.get(req_id) {
+    Some(why) => {
+      let _ = rig_reqs.persist_err.remove(req_id)
+      let _ = reply.send(Err("could not persist rig revoke: " + why))
+      return
+    }
     None => ()
   }
   match rig_reqs.reqs.get(req_id) {
@@ -722,8 +742,22 @@ fn handle_decide_via_rig_reqs(
     }
     None => None
   }
+  let before = rig_reqs.reqs.get(dec.request_id)
+  let _ = rig_reqs.persist_err.remove(dec.request_id)
   match rig_reqs.reqs.decide(owner, dec.request_id, dec.workspace, signed_f, chain_f) {
     Some(why) => { let _ = reply.send(Err(why)); return }
+    None => ()
+  }
+  match rig_reqs.persist_err.get(dec.request_id) {
+    Some(why) => {
+      let _ = rig_reqs.persist_err.remove(dec.request_id)
+      match before {
+        Some(prev) if !dec.approve => rig_reqs.reqs.restore(prev)
+        _ => ()
+      }
+      let _ = reply.send(Err("could not persist rig decision: " + why))
+      return
+    }
     None => ()
   }
   // (decided: what the rig made of an approval, a refusal there included, is the request's to say, as requests.ts
