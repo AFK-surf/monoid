@@ -33,7 +33,7 @@ case "$1" in install|run) test "$RELEASE_DIR" != "$STORE/linux"; exit 0 ;; esac
 file="$STORE/$6"
 case "$5" in
   put) mkdir -p "$(dirname "$file")"; cp "$8" "$file"; echo "$6" >> "$STORE/uploads" ;;
-  get) cp "$file" "$8" ;;
+  get) [ -f "$file" ] || { echo "The specified key does not exist." >&2; exit 1; }; cp "$file" "$8" ;;
   *) exit 1 ;;
 esac`);
   writeFileSync(path("scripts/native.ts"), `

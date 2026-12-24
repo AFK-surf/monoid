@@ -792,6 +792,10 @@ if part ts; then
       step "release signing and pruning" node --test scripts/release-included.test.ts test/release-prune.test.ts test/tui-release.test.ts
     fi
   fi
+  # What the bucket refuses: a name written once put over, a station's feed going back (its tests, fake R2).
+  if [ $tests_ran = 0 ] && touches '^scripts/release-put\.sh$|^test/release-(station-feed|write-once|hand)\.test\.ts$'; then
+    step "release put" node --test test/release-station-feed.test.ts test/release-write-once.test.ts test/release-hand.test.ts
+  fi
   # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
   if [ $tests_ran = 0 ] && touches '^pion/app/(variants\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
     step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
