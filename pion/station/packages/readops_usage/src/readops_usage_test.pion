@@ -73,10 +73,10 @@ test "provider_sources table completeness and endpoints_of/first_runtime" {
   assert(srcs[0].id == "openai" && srcs[0].responses && !srcs[0].chat && !srcs[0].anthropic)
   assert(srcs[1].id == "anthropic" && srcs[1].anthropic)
   assert(srcs[38].id == "custom" && srcs[38].at_address && srcs[38].protocols.length() == 3)
-  assert(srcs[38].id == "portato" && srcs[38].anthropic && !srcs[38].at_address && !srcs[38].chat && !srcs[38].responses)
-  assert(srcs[39].id == "ollama-local" && srcs[40].id == "llama-cpp" && srcs[41].id == "lmstudio" && srcs[42].id == "splash")
-  assert(srcs[41].anthropic && !srcs[41].at_address && !srcs[41].chat && !srcs[41].responses)
-  assert(srcs[42].anthropic && srcs[42].responses && srcs[42].chat && !srcs[42].at_address)
+  assert(srcs[39].id == "portato" && srcs[39].anthropic && !srcs[39].at_address && !srcs[39].chat && !srcs[39].responses)
+  assert(srcs[40].id == "ollama-local" && srcs[41].id == "llama-cpp" && srcs[42].id == "lmstudio" && srcs[43].id == "splash")
+  assert(srcs[42].anthropic && !srcs[42].at_address && !srcs[42].chat && !srcs[42].responses)
+  assert(srcs[43].anthropic && srcs[43].responses && srcs[43].chat && !srcs[43].at_address)
 
   match clean_endpoint(js_json::JValue::Str(js_json::utf16_units("  https://api.example.com/v1///  "))) {
     Ok(Some(s)) => assert(s == "https://api.example.com/v1")
@@ -91,7 +91,7 @@ test "provider_sources table completeness and endpoints_of/first_runtime" {
     _ => assert(false)
   }
 
-  let custom = srcs[37]
+  let custom = srcs[38]
   match endpoints_of(custom, Some("https://x.test/v1"), None) {
     Ok(Some((c, r, a))) => assert(c && r && a)
     _ => assert(false)
