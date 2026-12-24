@@ -232,7 +232,7 @@ fn monoid_link_detail_node(v : view::View, core : settings::Core, on_back~ : () 
         }, loc="src/sfpages/plugins.pion@stillfail")
       }, loc="src/sfpages/plugins.pion@stillfail")
       "note" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
-      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
+      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.unavailable") }, loc="src/sfpages/plugins.pion@stillfail")
       _ => ()
     }
   })

@@ -196,7 +196,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
-        let active = place_of(sfbase::app.nav.top())
+        let active = bar_place_now()
         // (the width of the box it is laid out in, this node's: the window's less the system's bars beside it, as
         // the root's sides say it, told as either changes)
         let (left, right) = sides_room()

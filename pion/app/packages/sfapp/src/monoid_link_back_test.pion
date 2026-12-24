@@ -383,3 +383,65 @@ test "monoid.link on a phone: picked on the app's bar it opens over the place sh
   mlb_must(sfbase::app.nav.top() == under && sfbase::app.nav.depth() == 1 && made.asked.v == 0, "left for the place it was opened from")
   mlb_done()
 }
+
+///|
+/// The bar of a phone on place `from`, the plugin's page picked on it (in its menu), swiped off (once let go short of
+/// leaving): the slot selected, where the selection is and what the last slot stands for are at each frame what they
+/// were before.
+fn mlb_bar_kept(from : String) -> Unit {
+  let at = "from \{from}"
+  let (t, made) = mlb_open_list(1)
+  sfbase::go_place(from) |> ignore
+  t.run_for(ui::move_most_ms * 2.0)
+  let told = collections::opt_unwrap(bar.told)
+  let flat = told.flat
+  let i = collections::arr_search(sfbase::bar_menu_of(flat), "monoid-link").unwrap_or(-1)
+  mlb_must(told.shown && told.active == Some(from) && i >= 0, at + ": the bar shows, the plugin in its menu: \{flat.join(",")}")
+  let look = fn() {
+    let now = collections::opt_unwrap(bar.told)
+    let laid = bar_laid_told.untracked()
+    (laid.slot_of(now.active), bar_active_slot_told.untracked(), bar.ball_x.value_at(t.time()), now.more, bar.chosen.untracked())
+  }
+  let (slot, lit, x, more, _) = look()
+  let same = fn(step : String) {
+    let (slot_now, lit_now, x_now, more_now, chosen) = look()
+    mlb_must(slot_now == slot && lit_now == lit, "\{at}, \{step}: slot \{slot_now}, lit \{lit_now}, not \{slot}")
+    mlb_must((x_now - x).abs() < 0.01, "\{at}, \{step}: the selection at \{x_now}, not \{x}")
+    mlb_must(more_now == more && chosen != "monoid-link", "\{at}, \{step}: the last slot stands for \{more_now}, not \{more}")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    bar.open_menu(false, 0.0, t.time())
+    bar.pick_row(i, t.time())
+  })
+  let walk = fn(step : String) {
+    for _ in 0..<40 {
+      t.advance(ui::input_step_ms * 2.0)
+      same(step)
+    }
+    t.run_for(ui::move_most_ms)
+    same(step + ", at rest")
+  }
+  walk("opened")
+  mlb_must(sfbase::app.nav.depth() == 2, at + ": the page is over the place")
+  for far in [60.0, 250.0] {
+    t.touch(0, 5.0, 400.0)
+    t.advance(ui::input_step_ms)
+    for s in 1..=8 {
+      t.touch(1, 5.0 + far * s.to_double() / 8.0, 400.0)
+      t.advance(ui::input_step_ms)
+      same("dragged \{far}")
+    }
+    mlb_must(sfbase::app.nav.in_gesture(), at + ": the page follows the finger")
+    t.advance(ui::input_step_ms * 20.0)
+    t.touch(2, 5.0 + far, 400.0)
+    walk("let go at \{far}")
+  }
+  mlb_must(sfbase::app.nav.depth() == 1 && place_of(sfbase::app.nav.top()) == Some(from) && made.asked.v == 0, at + ": left for the place it was opened from")
+  mlb_done()
+}
+
+///|
+test "monoid.link on a phone: the bar's selection stays where it was as the page opens, is dragged and is left" {
+  mlb_bar_kept("chats")
+  mlb_bar_kept("profiles")
+}
