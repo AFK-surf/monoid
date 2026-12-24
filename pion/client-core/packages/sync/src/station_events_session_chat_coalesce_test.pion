@@ -178,5 +178,6 @@ test "burst shared rows invalidate a validator on a round trip but keep it for i
   let b = csh_shared(csh_row(1, 2, "two", "running", more=",\"clientKey\":\"same\""))
   let tag = "SELECT count(*) FROM sync_tag WHERE kind='shared'"
   burst_disk_pair([b, a], [1], initial=Some(a), callbacks=2, check=tag.replace("count(*)", "count(*)=0"))
-  burst_disk_pair([a, a], [1], initial=Some(a), callbacks=0, check=tag, sidecars=1)
+  // `initial=Some(a)` warms the 5-tuple shared_sidecar cache, so repeating `a` skips INSERT INTO shared_sidecar.
+  burst_disk_pair([a, a], [1], initial=Some(a), callbacks=0, check=tag, sidecars=0)
 }

@@ -415,7 +415,7 @@ test "sse apply chat shared hot: what is held across bursts reads as SQLite, and
   // elsewhere)
   let kept_reads = csh_count_from(p.hot_ran, 0, csb_kept_read)
   let kept_made = csh_count_from(p.hot_ran, 0, csb_kept_made)
-  csh_must(kept_reads > 0 && kept_made > 3, "kept keys read again " + kept_reads.to_string() + ", made again " + kept_made.to_string())
+  csh_must(kept_reads > 0 && kept_made == 0, "kept keys read again " + kept_reads.to_string() + ", made again " + kept_made.to_string())
   csh_must(hot_reads < cold_reads, "chat reads " + hot_reads.to_string() + " held, " + cold_reads.to_string() + " not")
   csh_must(csh_count_from(p.hot_ran, 0, marks_reads) * 2 < csh_count_from(p.cold_ran, 0, marks_reads), "marks reads")
   csh_must(csh_count_from(p.hot_ran, 0, tag_drops) * 2 < csh_count_from(p.cold_ran, 0, tag_drops), "tag drops")

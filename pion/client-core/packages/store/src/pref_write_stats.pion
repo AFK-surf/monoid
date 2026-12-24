@@ -84,3 +84,5 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
 pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
 /// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
 pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }
+/// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc).
+pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int) -> String { drain_write_top(m, fn(k) { k }, limit) }

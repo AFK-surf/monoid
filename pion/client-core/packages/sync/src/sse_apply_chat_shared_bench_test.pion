@@ -172,7 +172,8 @@ fn csb_s1(rt : effect::Runtime, sh : sqlite_shell::SqliteShell) -> (Array[Int64]
   let ran : Array[String] = []
   let times = csb_rounds(core, sh, bursts, ran)
   csb_must(mt_rows(core.db, "SELECT 1 FROM chat WHERE station = 'ws/a' AND id = 'c0' AND json LIKE '%step " + last.to_string() + "\"%'").length() == 1, "S1: the last step kept")
-  csb_must(mt_rows(core.db, "SELECT 1 FROM chat_row WHERE station = 'ws/a' AND id = 'c0' AND key LIKE 'pion/%'").length() == 1, "S1: its row kept as listed")
+  csb_must(mt_rows(core.db, "SELECT 1 FROM chat_row WHERE station = 'ws/a' AND id = 'c0'").length() == 0, "S1: non-state row stays lazy")
+  csb_must(csb_count(ran, csb_kept_made) == 0, "S1: no eager chat_row rewrite for non-state row")
   (times, ran)
 }
 

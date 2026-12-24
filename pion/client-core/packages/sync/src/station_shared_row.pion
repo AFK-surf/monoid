@@ -529,14 +529,18 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   let quoted_only = shared_field(last, "quotedOnly") is base_codec::Json::Bool(true)
   let local_admin = shared_field(last, "authorName") is base_codec::Json::Null && j_str(last, "authorKind") == "person" && j_str(last, "author") == "local"
   let digest = shared_payload_digest(payload, self.rd.hot_chats.texts)
-  match b.run_typed(
-    "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?) " +
-    "ON CONFLICT(station, id) DO UPDATE SET digest=excluded.digest, said=excluded.said, named=excluded.named, quoted_only=excluded.quoted_only, local_admin=excluded.local_admin " +
-    "WHERE digest IS NOT excluded.digest OR said IS NOT excluded.said OR named IS NOT excluded.named OR quoted_only IS NOT excluded.quoted_only OR local_admin IS NOT excluded.local_admin",
-    params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(cid), sql::SqlParam::Text(digest), sql::param_of_json(shared_object_column(said)), sql::param_of_json(shared_object_column(named)), sql::SqlParam::Int(if quoted_only { 1 } else { 0 }), sql::SqlParam::Int(if local_admin { 1 } else { 0 })],
-  ) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+  let (said_col, named_col) = (shared_object_column(said), shared_object_column(named))
+  let sidecar = HotSidecar::{ digest, said: match said_col { base_codec::Json::Str(s) => Some(s); _ => None }, named: match named_col { base_codec::Json::Str(s) => Some(s); _ => None }, quoted_only, local_admin }
+  if !(match hot { Some(h) => h.sidecar_same(b.db, cid, sidecar); None => false }) {
+    match b.run_typed(
+      "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(station, id) DO UPDATE SET digest=excluded.digest, said=excluded.said, named=excluded.named, quoted_only=excluded.quoted_only, local_admin=excluded.local_admin " +
+      "WHERE digest IS NOT excluded.digest OR said IS NOT excluded.said OR named IS NOT excluded.named OR quoted_only IS NOT excluded.quoted_only OR local_admin IS NOT excluded.local_admin",
+      params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(cid), sql::SqlParam::Text(digest), sql::param_of_json(said_col), sql::param_of_json(named_col), sql::SqlParam::Int(if quoted_only { 1 } else { 0 }), sql::SqlParam::Int(if local_admin { 1 } else { 0 })],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => match hot { Some(h) => h.sidecar_written(b.db, cid, sidecar); None => () }
+    }
   }
   // (a row worded in another language than every shared row is said to be lets go of that, in the same burst)
   if named is base_codec::Json::Obj(_) || quoted_only || local_admin {
