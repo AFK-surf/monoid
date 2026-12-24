@@ -45,14 +45,16 @@ struct HeldCall {
   done : host_http::Pending
   // The actor's clock as it began.
   since : Int64
-  // A message was given to the turn while it went on, where the agent does not say as it reads one.
+  // The turn's agent took a message while it went on, and does not say as it reads one.
   mut asked : Bool
 }
 
-// A message was given to the turn (or `on` false: refused by it), so its calls keep that message waiting.
-fn SteerQueue::calls_asked(self : SteerQueue, on : Bool) -> Unit {
-  if self.exact { return }
-  for c in self.calls { c.asked = on }
+// The turn's agent has a message. Claude Code, Codex, Vibe and the Monoid Agent Runtime say as they read it (`enabled`):
+// till then it is in `written`. Of any other, the calls it waits on now are the ones it reads it after. Told only once
+// the agent has it: a call answered before would have it go on without the message.
+fn SteerQueue::message_given(self : SteerQueue) -> Unit {
+  if self.enabled { return }
+  for c in self.calls { c.asked = true }
 }
 
 // A call in the background: `n`, the number its agent was told, and the turn that made it.
@@ -94,17 +96,20 @@ fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
     if q.calls.length() == 0 { continue }
     // (a turn told to end ends its calls with it)
     if owner.stopping.get(key) == Some(r.turn) { continue }
-    let on = message_first(w, owner.data, r.profile)
+    // (config.json is read only where a call is to be moved)
+    let mut on : Option[Bool] = None
     let left : Array[HeldCall] = []
     for c in q.calls {
       if c.done.answered() || c.done.is_gone() { continue }
-      if !on || (q.written.length() == 0 && !c.asked) { left.push(c); continue }
+      if q.written.length() == 0 && !c.asked { left.push(c); continue }
       let due = c.since + HOLDS_MESSAGE_MS - now
       if due > 0L {
         left.push(c)
         if next < 0L || due < next { next = due }
         continue
       }
+      if on.is_none() { on = Some(message_first(w, owner.data, r.profile)) }
+      if on != Some(true) { left.push(c); continue }
       let n = owner.notices.moves + 1
       let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
       let said = "Moved to the background as #" + n.to_string() + ", as a new message came. It goes on there, and its answer comes to you by itself in a message from the station: do not call it again or wait for it."
