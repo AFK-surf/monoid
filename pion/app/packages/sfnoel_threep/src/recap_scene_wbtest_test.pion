@@ -423,3 +423,73 @@ test "cover entry: GPU draw continuity at t=0 and mascot stays visible through g
     }
   }
 }
+
+test "async player poll drains Ready without queueing a redundant Render and cleans up on dispose" {
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let (player, poll_fn) = recap_threep_async_player_with_worker_and_poll(worker)
+  let step_fn = match player.step {
+    Some(f) => f
+    None => panic("expected step")
+  }
+  let f0 = sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  let h1 = (player.create)(true)
+  recap_check(h1 == 1, "expected gen 1")
+  recap_check(sfnoel::recap_has_3d_poll(h1), "create(h1) must register production poll slot")
+  // Cold frame 0: step dispatches Render #1; completing delivers Ready without queueing frame 1.
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "cold frame 0 pending")
+  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Ready(2, 2, _), "cold frame 0 Ready")
+  // Steady-state playing: step dispatches Render #2; returning Ready pipelines Render #3.
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.02, f0) is .Pending, "frame 1 pending")
+  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.04, f0) is .Ready(2, 2, _), "frame 1 Ready")
+  // Non-dispatching poll drains frame 2 Ready with ZERO additional Render commands.
+  ctx.emit(.Frame(h1, 2, 2, Bytes::new(16)))
+  match poll_fn(h1) {
+    .Ready(bw, bh, px) => recap_check(bw == 2 && bh == 2 && px.length() == 16, "poll delivered frame 2")
+    _ => panic("expected poll to return Ready for frame 2")
+  }
+  recap_check(poll_fn(h1) is .Pending, "second poll with no event returns Pending")
+  // Dispose h1 and open h2: stale h1 is rejected while h2 remains active.
+  (player.dispose)(h1)
+  recap_check(!sfnoel::recap_has_3d_poll(h1), "dispose(h1) must unregister production poll slot")
+  let h2 = (player.create)(false)
+  recap_check(h2 == 2, "expected gen 2")
+  recap_check(sfnoel::recap_has_3d_poll(h2), "create(h2) must register production poll slot")
+  recap_check(poll_fn(h1) is .Failed, "disposed handle must fail poll")
+  recap_check(poll_fn(h2) is .Pending, "new handle poll must stay Pending")
+  recap_check(step_fn(h2, 64, 40, 1.0, 0.0, f0) is .Pending, "gen 2 step works cleanly")
+  (player.dispose)(h2)
+  recap_check(!sfnoel::recap_has_3d_poll(h2), "dispose(h2) must unregister production poll slot")
+  worker.close()
+  let mut starts = 0
+  let mut gen1_renders = 0
+  let mut gen2_renders = 0
+  let mut disposes = 0
+  ctx.run_loop(fn(cmd, _) {
+    match cmd {
+      .Start(_, _) => starts = starts + 1
+      .Render(gen, _, _, _, _, _) =>
+      if gen == 1 {
+        gen1_renders = gen1_renders + 1
+      } else if gen == 2 {
+        gen2_renders = gen2_renders + 1
+      }
+      .Dispose(_) => disposes = disposes + 1
+    }
+  })
+  recap_check(
+    starts == 2 && gen1_renders == 3 && gen2_renders == 1 && disposes == 2,
+    "expected 2 starts, 3 gen1 renders (0 redundant from poll), 1 gen2 render, 2 disposes; got \{starts}/\{gen1_renders}/\{gen2_renders}/\{disposes}",
+  )
+}
