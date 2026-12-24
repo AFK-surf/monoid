@@ -101,6 +101,19 @@ fn team_held(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id :
   }
 }
 
+// The `NetRedeliver` runtime of the chats `team_holds_input` holds: no runtime's name, so none reached again wakes them.
+let TEAM_WAITS : String = "team-limit"
+
+/// Holds what chat `key` was told with no person's word in it (a job's end, an agent's letter) while a Team mark stands
+/// on the account it would run on: it stays pending, and is given again as the mark is over or the account well.
+fn team_holds_input(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, profile_id : String, runtime : String, model : String, now_ms : Int64) -> Bool {
+  let left = team_held(w, db, owner, profile_id, runtime, model, now_ms)
+  if left <= 0L { return false }
+  let due = owner.mono_ms() + left
+  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(carry_slot_key(owner.data, key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
+  true
+}
+
 // The profiles here of the account a Team mark is kept by.
 fn team_profiles(w : Option[World], db : sql_db::Db, owner : TurnOwner, account : String) -> Array[String] {
   let out : Array[String] = []
@@ -145,5 +158,6 @@ fn team_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, on_wake
     let ids = team_profiles(w, db, owner, account)
     if ids.length() > 0 { let _ = allowance_reset_wake_waiting(w, db, owner, ids[0], account_key=account, on_wake~) }
   }
+  if net_redeliver_soon(owner, TEAM_WAITS, "", owner.mono_ms()) { on_wake() }
   account_summary_due()
 }

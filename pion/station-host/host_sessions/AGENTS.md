@@ -37,9 +37,10 @@
   is believed, so a list would only keep a chat off one that is well again.
 - Only a real request tells whether a refused Gemini Team account is well again (`team_limits.pion`): with chats that
   need it, one turn tries it every host_upkeep `TEAM_TRY_MS` for all stations together, and none tries it with no chat
-  that does. A person's 立即重试 or a new sign-in tries it at once (`team_try.pion`), never one a person turned off, and
-  nothing here ever turns one on. Its coming through, or the person's next message, ends the chats' lists of what
-  refused them. Every step asks for such a mark first: no other account's limit, recovery or pick goes through it.
+  that does. Until then a turn no person asked for (a job's end, an agent's letter) waits, kept pending. A person's
+  立即重试 or a new sign-in tries it at once (`team_try.pion`), never one a person turned off, and nothing here ever turns
+  one on. Its coming through, or the person's next message, ends the chats' lists of what refused them. Every step
+  asks for such a mark first: no other account's limit, recovery or pick goes through it.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
   out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
   `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
