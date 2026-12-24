@@ -633,6 +633,192 @@ static void test_pion_panic(void) {
   check_eq("a hang says no panic", out, "hang_ms=5200");
 }
 
+static void test_app_version(void) {
+  // VS_FIXEDFILEINFO formatting (matches pion/app/scripts/win.sh FILEVERSION 0,1,$n,0 and setup.c HIWORD(dwFileVersionLS))
+  char ver[32], bld[16];
+  sf_win_format_fixed_file_version((0u << 16) | 1u, (17665u << 16) | 0u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed ver 0.1.17665", ver, "0.1.17665");
+  check_eq("fixed bld 17665", bld, "17665");
+
+  sf_win_format_fixed_file_version(0u, 0u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed zero ver empty", ver, "");
+  check_eq("fixed zero bld empty", bld, "");
+
+  sf_win_format_fixed_file_version(0u, 1u, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed rev-only ver 0.0.0", ver, "0.0.0");
+  check_eq("fixed rev-only bld 0", bld, "0");
+
+  sf_win_format_fixed_file_version(0xFFFFFFFFu, 0xFFFFFFFFu, ver, sizeof ver, bld, sizeof bld);
+  check_eq("fixed max ver", ver, "65535.65535.65535");
+  check_eq("fixed max bld", bld, "65535");
+
+  char sver[8], sbld[8];
+  memset(sver, 'z', sizeof sver);
+  memset(sbld, 'z', sizeof sbld);
+  sf_win_format_fixed_file_version((12u << 16) | 34u, (5678u << 16) | 9u, sver, 4, sbld, 3);
+  check_eq("fixed small ver truncated", sver, "12.");
+  check("fixed small ver sentinel", sver[4] == 'z');
+  check_eq("fixed small bld truncated", sbld, "56");
+  check("fixed small bld sentinel", sbld[3] == 'z');
+
+  sf_win_format_fixed_file_version((1u << 16) | 2u, (3u << 16), sver, 1, sbld, 0);
+  check_eq("fixed cap=1 ver empty", sver, "");
+  check("fixed cap=0 bld untouched", sbld[0] == '5');
+  sf_win_format_fixed_file_version((1u << 16) | 2u, (3u << 16), NULL, 0, NULL, 0);
+
+  // Token and app= formatting (aligned with stillfail_reports_apple.m sf_detail_token / sf_detail_app)
+  char tok[32], app[64];
+  size_t tn = sf_win_detail_token("0.1 beta\"\xe4\xb8\xad", tok, sizeof tok, 24);
+  check_eq("detail token sanitizes", tok, "0.1_beta____");
+  check("detail token length", tn == strlen(tok));
+  check("detail token truncates 24",
+        sf_win_detail_token("vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv", tok, sizeof tok, 24) == 24 && strlen(tok) == 24);
+  check("detail token truncates 16",
+        sf_win_detail_token("99999999999999999999", tok, sizeof tok, 16) == 16 && strlen(tok) == 16);
+  check("detail token empty", sf_win_detail_token("", tok, sizeof tok, 24) == 0 && tok[0] == '\0');
+  check("detail token null", sf_win_detail_token(NULL, tok, sizeof tok, 24) == 0 && tok[0] == '\0');
+
+  check("detail app both", sf_win_detail_app("0.1.17665", "17665", app, sizeof app) == strlen("app=0.1.17665(17665)"));
+  check_eq("detail app both text", app, "app=0.1.17665(17665)");
+  check("detail app ver only", sf_win_detail_app("0.1.17665", "", app, sizeof app) == strlen("app=0.1.17665"));
+  check_eq("detail app ver only text", app, "app=0.1.17665");
+  check("detail app bld only", sf_win_detail_app("", "17665", app, sizeof app) == strlen("app=(17665)"));
+  check_eq("detail app bld only text", app, "app=(17665)");
+  check("detail app neither", sf_win_detail_app("", "", app, sizeof app) == 0 && app[0] == '\0');
+  check("detail app null", sf_win_detail_app(NULL, NULL, app, sizeof app) == 0 && app[0] == '\0');
+  sf_win_detail_app("0.1 beta\"\xe4\xb8\xad", "17 6\"5\xc3\xa9", app, sizeof app);
+  check_eq("detail app sanitized", app, "app=0.1_beta____(17_6_5__)");
+  sf_win_detail_app("abcdefghijklmnopqrstuvwxyz0123", "01234567890123456789", app, sizeof app);
+  check_eq("detail app capped 24/16", app, "app=abcdefghijklmnopqrstuvwx(0123456789012345)");
+
+  // JSON roundtrip for crash and watchdog_hang with app_version / app_build, plus legacy compatibility
+  char json[8192], out[SF_WIN_DETAIL_MAX + 1];
+  sf_win_crash_rec r, back;
+
+  sf_test_crash(&r, 0xC0000005u, "stillfail.exe", 0x12ab0);
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_test_frame(&r, "stillfail.exe", 0x12ab0);
+  sf_test_frame(&r, "d3d11.dll", 0x45f0);
+  check("crash app json written",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "\"app_version\":\"0.1.17665\"") != NULL &&
+            strstr(json, "\"app_build\":\"17665\"") != NULL);
+  check("crash app json parsed", sf_win_parse_crash_json(json, &back) == 1);
+  check_eq("crash app_version back", back.app_version, "0.1.17665");
+  check_eq("crash app_build back", back.app_build, "17665");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("crash detail with app", out,
+           "exc=ACCESS_VIOLATION(0xc0000005) app=0.1.17665(17665) at=stillfail.exe+0x12ab0 "
+           "frames=stillfail.exe+0x12ab0,d3d11.dll+0x45f0");
+
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  snprintf(r.uuid, sizeof r.uuid, "cccccccc-dddd-4eee-8fff-000000000001");
+  snprintf(r.at, sizeof r.at, "2026-12-24T04:00:00.000Z");
+  r.hang_ms = 5200;
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_test_frame(&r, "stillfail.exe", 0x12ab0);
+  sf_test_frame(&r, "user32.dll", 0x1f00);
+  check("watchdog app json written",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "\"app_version\":\"0.1.17665\"") != NULL &&
+            strstr(json, "\"app_build\":\"17665\"") != NULL);
+  check("watchdog app json parsed", sf_win_parse_crash_json(json, &back) == 1);
+  check_eq("watchdog app_version back", back.app_version, "0.1.17665");
+  check_eq("watchdog app_build back", back.app_build, "17665");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("watchdog detail with app", out,
+           "hang_ms=5200 app=0.1.17665(17665) frames=stillfail.exe+0x12ab0,user32.dll+0x1f00");
+
+  // Absent version fields are omitted from JSON
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  snprintf(r.uuid, sizeof r.uuid, "cccccccc-dddd-4eee-8fff-000000000002");
+  snprintf(r.at, sizeof r.at, "2026-12-24T04:00:01.000Z");
+  r.hang_ms = 2600;
+  check("watchdog empty app omitted from json",
+        sf_win_write_crash_json_buf(&r, json, sizeof json) > 0 &&
+            strstr(json, "app_version") == NULL && strstr(json, "app_build") == NULL);
+
+  // Legacy JSON without app_version/app_build remains valid
+  const char *legacy_wd = "{\"kind\":\"watchdog_hang\",\"uuid\":\"legacy-wd\",\"at\":\"2026-12-20T00:00:00.000Z\",\"hang_ms\":3000}";
+  check("legacy watchdog parses", sf_win_parse_crash_json(legacy_wd, &back) == 1);
+  check_eq("legacy watchdog empty ver", back.app_version, "");
+  check_eq("legacy watchdog empty bld", back.app_build, "");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("legacy watchdog detail omits app", out, "hang_ms=3000");
+
+  const char *legacy_crash =
+      "{\"kind\":\"crash\",\"uuid\":\"legacy-cr\",\"at\":\"2026-12-20T00:00:00.000Z\","
+      "\"exception_code\":3221225477,\"exception_name\":\"EXCEPTION_ACCESS_VIOLATION\","
+      "\"frames\":[{\"module\":\"stillfail.exe\",\"offset\":16}]}";
+  check("legacy crash parses", sf_win_parse_crash_json(legacy_crash, &back) == 1);
+  check_eq("legacy crash empty ver", back.app_version, "");
+  check_eq("legacy crash empty bld", back.app_build, "");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("legacy crash detail omits app", out, "exc=ACCESS_VIOLATION(0xc0000005) frames=stillfail.exe+0x10");
+
+  const char *typed_mismatch =
+      "{\"kind\":\"watchdog_hang\",\"uuid\":\"bad-app\",\"at\":\"2026-12-20T00:00:00.000Z\","
+      "\"hang_ms\":3000,\"app_version\":123,\"app_build\":null}";
+  check("non-string app fields skipped", sf_win_parse_crash_json(typed_mismatch, &back) == 1);
+  check_eq("non-string app_version empty", back.app_version, "");
+  check_eq("non-string app_build empty", back.app_build, "");
+
+  // Trace detail variants: ver only, bld only, none, sanitized, panic+app+at order and frame truncation
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  r.hang_ms = 5200;
+  snprintf(r.app_version, sizeof r.app_version, "0.1.17665");
+  sf_win_format_trace_detail(&r, out, sizeof out);
+  check_eq("watchdog detail ver only", out, "hang_ms=5200 app=0.1.17665");
+
+  memset(&r, 0, sizeof r);
+  snprintf(r.kind, sizeof r.kind, "watchdog_hang");
+  r.hang_ms = 5200;
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  sf_win_format_trace_detail(&r, out, sizeof out);
+  check_eq("watchdog detail bld only", out, "hang_ms=5200 app=(17665)");
+
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, "stillfail.exe", 0x12ab0);
+  snprintf(r.panic, sizeof r.panic, "sfbase/src/chat_view.pion:120:unwrap_on_None");
+  snprintf(r.app_version, sizeof r.app_version, "0.1 17665\"\xe4\xb8\xad");
+  snprintf(r.app_build, sizeof r.app_build, "17665");
+  for (int i = 0; i < 20; i++) sf_test_frame(&r, "a-very-long-module-name-for-the-budget.dll", 0x123456789aULL + (uint64_t)i);
+  size_t dl = sf_win_format_trace_detail(&r, out, sizeof out);
+  check("crash panic+app+at within limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  const char *p_panic = strstr(out, "panic=sfbase/src/chat_view.pion:120:unwrap_on_None");
+  const char *p_app = strstr(out, "app=0.1_17665____(17665)");
+  const char *p_at = strstr(out, "at=stillfail.exe+0x12ab0");
+  const char *p_frames = strstr(out, " frames=");
+  check("crash order panic < app < at < frames",
+        p_panic != NULL && p_app != NULL && p_at != NULL && p_frames != NULL &&
+            p_panic < p_app && p_app < p_at && p_at < p_frames);
+
+  // Max-length panic + max-length version/build + long fault module + many frames: head stays intact, frames yield
+  char longest[SF_PANIC_MAX + 1], words[400], file[200], longmod[64];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  snprintf(file, sizeof file, "/a/b/%s/src/main.pion", "a-package-name-long-enough-to-fill-the-file-part-whole");
+  check("max panic built", sf_panic_format(words, file, 1234567, longest, sizeof longest) == SF_PANIC_MAX);
+  memset(longmod, 'm', 44);
+  memcpy(longmod + 44, ".dll", 5);
+  sf_test_crash(&r, 0xC0000005u, longmod, 0xffffffffffffffffULL);
+  snprintf(r.panic, sizeof r.panic, "%s", longest);
+  snprintf(r.app_version, sizeof r.app_version, "012345678901234567890123456");
+  snprintf(r.app_build, sizeof r.app_build, "987654321098765");
+  for (int i = 0; i < 12; i++) sf_test_frame(&r, longmod, 0xffffffffffffff00ULL + (uint64_t)i);
+  dl = sf_win_format_trace_detail(&r, out, sizeof out);
+  check("max head detail within limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  p_panic = strstr(out, longest);
+  p_app = strstr(out, "app=012345678901234567890123(987654321098765)");
+  p_at = strstr(out, "at=mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm.dll+0xffffffffffffffff");
+  check("max head keeps panic, app, and at whole",
+        p_panic != NULL && p_app != NULL && p_at != NULL && p_panic < p_app && p_app < p_at);
+}
+
 // What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
 int main(void) {
   test_utf8_slices();
@@ -642,6 +828,7 @@ int main(void) {
   test_watchdog_state();
   test_trace_detail();
   test_pion_panic();
+  test_app_version();
 #ifdef _WIN32
   test_watchdog_live_capture();
 #endif
