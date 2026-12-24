@@ -184,14 +184,19 @@ export class Passwords {
     deps.hub.store.subscribe((change) => {
       if (!change.key) return;
       const ended =
-        change.type === "archived" ||
-        change.type === "deleted" ||
+        change.type === "sessionRemoved" ||
         (change.type === "session" && (() => {
           const s = deps.hub.store.getSession(change.key!);
           return s === null || (s.archivedAt !== null && s.archivedAt !== undefined);
         })());
       if (!ended) return;
       this.#keeper.archive(change.key);
+      const nowSec = Math.floor(this.#d.now() / 1000);
+      this.#d.db
+        .prepare(
+          "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+        )
+        .run(nowSec, change.key);
       const rows = this.#d.db
         .prepare(
           "SELECT id, status, body FROM password_requests WHERE session = ? AND (status = 'pending' OR (status = 'withdrawn' AND json_extract(body, '$.archivePendingNotify') = 1))",
@@ -209,6 +214,22 @@ export class Passwords {
             delete parsed.archivePendingNotify;
             this.#closeCard(parsed, true);
             this.#emit(parsed);
+          } catch {
+            // ignore corrupt body
+          }
+        } else if (row.status === "pending") {
+          try {
+            const parsed = JSON.parse(row.body) as PasswordRequest;
+            parsed.status = "withdrawn";
+            parsed.decidedAt = nowSec;
+            let changed = false;
+            this.#closeCard(parsed, true, () => {
+              const upd = this.#d.db
+                .prepare("UPDATE password_requests SET status = 'withdrawn', body = ? WHERE id = ? AND status = 'pending'")
+                .run(JSON.stringify(parsed), row.id);
+              changed = Number(upd.changes) === 1;
+            });
+            if (changed) this.#emit(parsed);
           } catch {
             // ignore corrupt body
           }

@@ -78,7 +78,7 @@ function fakeHub(ws: string, starterEmail: string) {
     inserted,
     archive(session: string) {
       archived.add(session);
-      for (const s of subscribers) s({ type: "archived", key: session });
+      for (const s of subscribers) s({ type: "session", key: session });
     },
     hub: {
       store: {
@@ -745,9 +745,10 @@ test("R6 P1: Node Store.setArchived atomically withdraws pending & revokes grant
        VALUES (?, 'chat', 'chat', 'Archive Test', ?, ?, 'claude', 'default', 'tok-arch', ?, ?, ?)`,
     )
     .run(sessionKey, ws, dir, owner.email, nowMs, nowMs);
+  let postSeq = 0;
   const hub: any = {
     store,
-    chat: () => ({ post: async () => "t1" }),
+    chat: () => ({ post: async () => `t${++postSeq}` }),
     shared: () => {},
     notify: () => {},
   };
@@ -1332,6 +1333,146 @@ test("FB-246: dual devices sharing sign_key — B approved via direct device or 
     await pw.close();
     proxy.close();
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#15620: direct Store.deleteSession on unarchived session withdraws pending password requests, closes cards in card_outbox, emits events, and revokes grants", async () => {
+  const { Store } = await import("../src/store/store.ts");
+  const { cardEditPage, cardMessagePage, cardOutcomeHeads, installCardOutbox } = await import("../src/store/card-outbox.ts");
+  const { CardOutcomeWorker } = await import("../src/store/card-outbox-worker.ts");
+  const dir = mkdtempFs(join(tmpdir(), "pw-store-del-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  installCardOutbox(store.db);
+  const nowMs = 1_700_000_000_000;
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const ws = "ws_del";
+  const owner = fakeDevice("u_del", "del@example.com", "d_del");
+  const lock = lockWith([owner], ws);
+  const sessionDel = "chat:c-del";
+  const sessionKeep = "chat:c-keep";
+  store.db
+    .prepare(
+      `INSERT INTO sessions (key, connect, scope, title, ws, workspace, runtime, profile, token, created_by, created_at, last_active_at)
+       VALUES (?, 'chat', 'chat', 'Delete Test', ?, ?, 'claude', 'default', 'tok-del', ?, ?, ?),
+              (?, 'chat', 'chat', 'Keep Test', ?, ?, 'claude', 'default', 'tok-keep', ?, ?, ?)`,
+    )
+    .run(sessionDel, ws, dir, owner.email, nowMs, nowMs, sessionKeep, ws, dir, owner.email, nowMs, nowMs);
+
+  // Share one thread between sessionDel and sessionKeep so the card entry survives deleteSession(sessionDel).
+  const thread = store.openThread("chat", "CHAT", "del-shared", null, null).id;
+  store.db
+    .prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?), (?, ?, 'chat', ?)")
+    .run(thread, sessionDel, nowMs, thread, sessionKeep, nowMs);
+
+  const prior = Promise.withResolvers<void>();
+  const worker = new CardOutcomeWorker(
+    store,
+    prior.promise,
+    async (t, target, before) => cardEditPage(store.db, t, target, before),
+    async (t, target, before) => cardMessagePage(store.db, t, target, before),
+  );
+  let postSeq = 0;
+  const hub: any = {
+    store,
+    chat: () => ({ post: async () => `t${++postSeq}` }),
+    shared: () => {},
+    notify: () => {},
+  };
+  const pw = new Passwords({ db: store.db, data: dir, home: () => ws, now: () => nowMs, proxy, hub, cardOutcomes: worker });
+  const emitted: { id: string; status: string }[] = [];
+  pw.listen((r) => emitted.push({ id: r.id, status: r.status }));
+
+  try {
+    // 1. Grant an hour credential and leave a second request pending with a real card posted in the shared thread.
+    const a1 = JSON.parse(await pw.ask(sessionDel, { name: "Granted Key", reason: "test", mode: "env" }));
+    const req1 = pw.pending(ws, owner.email).find((r) => r.id === a1.request)!;
+    const at = Math.floor(nowMs / 1000);
+    const sec1: PasswordSecret = { kind: "token", name: "Granted Key", provider: "bitwarden", fields: { value: "tok_del_1" } };
+    const grant1 = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req1.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Granted Key",
+        secret: seal(req1.box, Buffer.from(JSON.stringify(sec1), "utf8"), passwordGrantContext(ws, req1.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant1), null);
+    const a2 = JSON.parse(await pw.ask(sessionDel, { name: "Pending Key", reason: "test", mode: "env" }));
+    assert.equal(pw.carried().held.length, 1);
+    assert.equal(pw.carried().boxes.length, 1);
+    const outboxBefore = cardOutcomeHeads(store.db, "0").length;
+    emitted.length = 0;
+
+    // 2. Delete the unarchived session directly via Store.deleteSession.
+    store.deleteSession(sessionDel);
+
+    const row1 = store.db
+      .prepare("SELECT status, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?")
+      .get(req1.id) as { status: string; revoked_at: unknown };
+    const row2 = store.db
+      .prepare("SELECT status, json_extract(body, '$.archivePendingNotify') AS notify_flag, json_extract(body, '$.cardTs') AS card_ts FROM password_requests WHERE id = ?")
+      .get(a2.request) as { status: string; notify_flag: unknown; card_ts: string };
+    assert.equal(row1.status, "granted");
+    assert.ok(row1.revoked_at !== null && row1.revoked_at !== undefined, "revokedAt set on deleteSession");
+    assert.equal(row2.status, "withdrawn", "pending request withdrawn on deleteSession");
+    assert.equal(row2.notify_flag, null, "archivePendingNotify cleared by sessionRemoved listener");
+    assert.equal(pw.carried().held.length, 0, "in-memory held grant dropped");
+    assert.equal(pw.carried().boxes.length, 0, "in-memory box dropped");
+    assert.ok(emitted.some((e) => e.id === a2.request && e.status === "withdrawn"), "password-request withdrawn event emitted");
+    await assert.rejects(
+      pw.run(sessionDel, { grant: req1.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+
+    // Card for req2 is closed in closed_cards and queued in card_outbox with withdrawn outcome.
+    const cardEntry = store.db
+      .prepare("SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind = 'message'")
+      .get(thread, row2.card_ts) as { n: number };
+    assert.equal(
+      (store.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread = ? AND n = ?").get(thread, cardEntry.n) as { n: number }).n,
+      1,
+      "pending password card closed in closed_cards",
+    );
+    const heads = cardOutcomeHeads(store.db, "0");
+    assert.ok(heads.length > outboxBefore, "withdrawn outcome queued in card_outbox");
+    const withdrawnHead = heads.find((h) => h.thread === thread && h.ts === row2.card_ts);
+    assert.ok(withdrawnHead, "found queued outcome for pending password card");
+    assert.equal(withdrawnHead.field, "password");
+    assert.equal(withdrawnHead.close, true);
+    assert.deepEqual(withdrawnHead.outcome, { status: "withdrawn" });
+
+    // Once handover finishes, CardOutcomeWorker drains outbox and restates the card.
+    const drained = Promise.withResolvers<void>();
+    const off = store.subscribe((c) => {
+      if (c.type === "thread" && c.id === thread && c.entries.length > 0 && cardOutcomeHeads(store.db, "0").length === 0) {
+        drained.resolve();
+      }
+    });
+    try {
+      prior.resolve();
+      await drained.promise;
+    } finally {
+      off();
+    }
+    const lastEdit = store.db
+      .prepare("SELECT card FROM entries WHERE thread = ? AND kind = 'edit' AND target = ? ORDER BY n DESC LIMIT 1")
+      .get(thread, cardEntry.n) as { card: string };
+    assert.deepEqual(JSON.parse(lastEdit.card).password.outcome, { status: "withdrawn" });
+  } finally {
+    prior.resolve();
+    await worker.close();
+    await pw.close();
+    proxy.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
