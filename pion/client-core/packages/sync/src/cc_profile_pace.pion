@@ -973,17 +973,16 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
     }
   }
   let finish = fn() -> Unit {
-    if current() {
-      self.profile_pace_reads.remove(st)
-      self.pace_slots.release(st)
-      if read.again {
-        self.read_profile_pace_if_shown(st, force=read.again_force)
-      }
+    if !current() {
       self.pace_pump()
-    } else {
-      self.pace_slots.release(st)
-      self.pace_pump()
+      return
     }
+    self.profile_pace_reads.remove(st)
+    self.pace_slots.release(st)
+    if read.again {
+      self.read_profile_pace_if_shown(st, force=read.again_force)
+    }
+    self.pace_pump()
   }
   let held = self.pace_held(st)
   // Mirror station_read_k's unsent path before hashing a request that cannot leave.
