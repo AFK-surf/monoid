@@ -1131,7 +1131,7 @@ fn fx_remote_phones(mode : String) -> Array[(String, codec::Json)] {
   if !mode.ends_with("-waiting") { return [] }
   let phone = fn(state : String, name : String, line : String) { obj([("state", str(state)), ("name", str(name)), ("line", str(line))]) }
   [("phones", codec::Json::Array([
-    phone("unauthorized", "安卓手机", "手机还没允许调试。解锁手机，点「允许」"),
+    phone("unauthorized", "安卓手机", "还没允许调试，解锁手机点「允许」"),
     phone("offline", "Pixel 8", "手机没有响应，重新插一下数据线"),
   ]))]
 }

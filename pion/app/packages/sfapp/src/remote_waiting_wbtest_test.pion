@@ -25,9 +25,12 @@ fn waiting_said(base : sfbase::Source, said : signals::Signal[Array[(String, Str
         Option::None => break
       }
     }
-    whole.set("phones", codec::Json::Array(collections::arr_map(now, fn(p) {
-      settings::obj([("state", settings::str("offline")), ("name", settings::str(p.0)), ("line", settings::str(p.1))])
-    })))
+    // (none: no `phones` at all, as the core says it)
+    if !now.is_empty() {
+      whole.set("phones", codec::Json::Array(collections::arr_map(now, fn(p) {
+        settings::obj([("state", settings::str("offline")), ("name", settings::str(p.0)), ("line", settings::str(p.1))])
+      })))
+    }
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(whole)), version: tp.version + 1 + now.length() }
   } }
 }
@@ -50,7 +53,7 @@ fn waiting_clean(t : ui::Tester, at : String) -> Unit {
 }
 
 ///|
-let waiting_unauthorized : (String, String) = ("安卓手机", "手机还没允许调试。解锁手机，点「允许」")
+let waiting_unauthorized : (String, String) = ("安卓手机", "还没允许调试，解锁手机点「允许」")
 
 ///|
 let waiting_offline : (String, String) = ("Pixel 8", "手机没有响应，重新插一下数据线")

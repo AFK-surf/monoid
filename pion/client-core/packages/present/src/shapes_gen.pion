@@ -499,7 +499,7 @@ let SH_TABLE : ImmArray[String] = [
   "ScreenItem S0 0:1 0:1 0:1 2:?1 0:7 0:7 1:*1 1:*1 1:2 1:*@ScreenPresence 2:?@ScreenAccess 1:*1 2:?@ScreenDrop 1:2 2:?2 2:?2 2:?2 2:?2 2:?1 1:2 1:2 2:?2 1:1 1:2 1:*@ScreenPanel 1:*@ScreenChrome 2:?@ScreenChat 2:?3 0:1 0:1", "id", "kind", "title", "model", "width", "height", "viewers", "controlledBy", "agent", "views", "access", "clipboard", "drop", "peek", "userTab", "opening", "farview", "sleeping", "site", "closable", "debug", "openUrl", "install", "poses", "panels", "chrome", "chat", "since", "line", "link",
   "ScreenPanel S0 0:3 0:3 0:*3", "width", "height", "corners",
   "ScreenPresence S0 0:1 0:1 0:1 1:1 0:3 0:1 0:2 1:2 1:2 1:2 2:?2", "id", "name", "device", "app", "at", "ago", "control", "here", "agent", "may", "mine",
-  "ScreensView S0 0:*@ScreenItem 1:*@WaitingPhone 2:?2 0:2 0:2 0:2 0:2 2:?2 2:?1", "screens", "phones", "browser", "outdated", "control", "known", "confirmed", "denied", "note",
+  "ScreensView S0 0:*@ScreenItem 2:?*@WaitingPhone 2:?2 0:2 0:2 0:2 0:2 2:?2 2:?1", "screens", "phones", "browser", "outdated", "control", "known", "confirmed", "denied", "note",
   "SearchGroup S0 0:1 0:1 0:*@SearchItem 0:2", "kind", "title", "items", "more",
   "SearchItem S0 0:1 0:1 0:1 0:1 2:?1 2:?1 0:1 0:1 0:*@TextMark 2:?1 2:?1 2:?4 2:?1 2:?7 2:?1 2:?1 2:?1 2:?2 2:?1 2:?3 2:?1 2:?1 2:?2 2:?4 2:?%@Stamp 2:?@SearchOpen", "kind", "key", "station", "stationName", "stationEmoji", "stationIcon", "title", "text", "marks", "chat", "chatTitle", "thread", "job", "port", "path", "root", "rel", "dir", "fileKind", "size", "sizeText", "email", "archived", "createdAt", "time", "open",
   "SearchOpen S0 0:1 0:1 2:?1 2:?1 2:?1 2:?1 2:?1", "to", "station", "chat", "job", "root", "path", "how",

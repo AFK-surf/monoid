@@ -318,7 +318,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
   ], { doc: "A phone plugged into a station that nothing can open yet (`ScreensView.phones`): said, never opened." }),
   ScreensView: struct([
     ["screens", vec("ScreenItem")],
-    ["phones", vec("WaitingPhone"), { default: true, doc: "Phones plugged into the station that nothing can open yet, and why." }],
+    ["phones", opt(vec("WaitingPhone")), { doc: "Phones plugged into the station that nothing can open yet, and why; left out when none." }],
     ["browser", opt("bool"), { doc: "The station can open and keep browser pages for people (`screen.openBrowser`)." }],
     ["outdated", "bool", { doc: "The station is from before screens: it has none to show until it is updated." }],
     ["control", "bool", { doc: "The viewer may drive them (a read-only member only sees)." }],
