@@ -567,7 +567,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
   })
   // A chrome lock engaging or releasing calls off a tap waiting for its second (its hide or show what the lock did
   // in between, lock_epoch); released, the controls go back to what the last tap left them (awake), the hand moving
-  // over the stage waking them never: only a tap or click shows or hides them (zuozijian, 2026-11-25).
+  // over the stage waking them never: only a tap or click shows or hides them (2026-11-25).
   n.reacts(at_start=false, fn() { pn.chrome_locked() }, fn(_) { pn.lock_epoch = pn.lock_epoch + 1 })
   let wait_end : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   n.reacts(fn() {

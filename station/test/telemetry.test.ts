@@ -14,8 +14,8 @@ test("paths under home directories lose the home; quoted text in messages is cut
 });
 
 test("Windows' home directories lose the home too, as written, as a URL and as JSON escapes them", () => {
-  const home = "C:\\Users\\pengx";
-  assert.equal(scrubPaths("at C:\\Users\\pengx\\still\\hub.ts:12:3", home), "at ~\\still\\hub.ts:12:3");
+  const home = "C:\\Users\\pennl";
+  assert.equal(scrubPaths("at C:\\Users\\pennl\\still\\hub.ts:12:3", home), "at ~\\still\\hub.ts:12:3");
   assert.equal(scrubPaths("ENOENT: open 'C:\\Users\\bob\\.ember\\x.json'", home), "ENOENT: open '~\\.ember\\x.json'");
   assert.equal(scrubPaths("file:///C:/Users/carol/a.ts", home), "file:///~/a.ts");
   assert.equal(scrubPaths('{"path":"D:\\\\Users\\\\dan\\\\x"}', home), '{"path":"~\\\\x"}');

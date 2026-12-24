@@ -405,7 +405,7 @@ const gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
 /// (`total`; one that does not say it, FLOOR_MIN). A station whose disk fills stops every chat on it, not only those
 /// that came (its database, transcripts and jobs' output are written there), and what its chats build and log is
 /// gigabytes a day. A tenth keeps a large disk's margin in proportion (macOS itself purges and slows below about that).
-/// It is a reminder, not a limit (左子健, 2026-12-02: 「这应该只是一个提醒，而不是限制」): a move below it goes,
+/// It is a reminder, not a limit (2026-12-02: 「这应该只是一个提醒，而不是限制」): a move below it goes,
 /// logged and said in station_move's plan; only one that would leave less than HEADROOM (retire.ts) there, a full
 /// disk, is refused.
 export const FLOOR_MIN = 20 * 1024 ** 3;

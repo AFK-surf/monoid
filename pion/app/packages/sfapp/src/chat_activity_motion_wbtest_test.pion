@@ -66,7 +66,7 @@ fn cam_agent_msg_json(seq : Int, body : String, ending : String) -> codec::Json 
 
 ///|
 fn cam_person_msg_json(seq : Int, body : String) -> codec::Json {
-  sffixture::msg(seq, "person", sffixture::by_person("左子健"), body, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  sffixture::msg(seq, "person", sffixture::by_person("周知远"), body, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -256,7 +256,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
 ///|
 fn cam_open_card_msg_json(seq : Int) -> codec::Json {
   let options : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("继续执行")), ("detail", codec::Json::String("按当前方案继续")), ("recommended", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("暂缓处理")), ("detail", codec::Json::String("先保持现状"))]))])
-  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", codec::Json::True), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", codec::Json::True), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zhouzy@example.com")), ("assigneeText", codec::Json::String("等 周知远 决定")), ("options", options)]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

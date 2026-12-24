@@ -101,7 +101,7 @@ pub fn keeps_frame(c : ui::Ctx) -> Unit {
 
 ///|
 /// Where a file named `name` is kept unless its caller says: on a phone a picture or a film its photo album takes goes
-/// there, where the person looks for it (2026-10-27 pengxiao：「保存视频或者图片的时候，应该保存到默认的 Photos 里面」),
+/// there, where the person looks for it (2026-10-27：「保存视频或者图片的时候，应该保存到默认的 Photos 里面」),
 /// anything else into the system's downloads. (An SVG, a WebM: the album takes none, so downloads.)
 pub fn keep_way_of(name : String) -> hostapi::KeepWay {
   let lower = sf::lower(name)

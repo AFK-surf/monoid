@@ -72,12 +72,12 @@ fn rk_m337_json(resolved : Bool) -> codec::Json {
   } else {
     codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
   }
-  sffixture::msg(337, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text_body, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426440.000000")), ("md", codec::Json::Array(paras)), ("attachments", codec::Json::Array(files)), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", (if (!resolved) { codec::Json::True } else { codec::Json::False })), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", decision)]; collections::ordered_map_from_array(pairs) }))
+  sffixture::msg(337, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text_body, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426440.000000")), ("md", codec::Json::Array(paras)), ("attachments", codec::Json::Array(files)), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", (if (!resolved) { codec::Json::True } else { codec::Json::False })), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zhouzy@example.com")), ("assigneeText", codec::Json::String("等 周知远 决定")), ("options", options)]))), ("decision", decision)]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 fn rk_m338_json() -> codec::Json {
-  sffixture::msg(338, "person", sffixture::by_person("左子健"), rk_reply, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426459.008000")), ("mine", codec::Json::True), ("said", codec::Json::True), ("outgoing", codec::Json::String("out-1"))]; collections::ordered_map_from_array(pairs) }))
+  sffixture::msg(338, "person", sffixture::by_person("周知远"), rk_reply, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426459.008000")), ("mine", codec::Json::True), ("said", codec::Json::True), ("outgoing", codec::Json::String("out-1"))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
