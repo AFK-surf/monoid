@@ -747,3 +747,54 @@ test "a newcomer sees nothing of Christmas: no recap by itself, no replay in the
   sfnoel::recap_reset()
   sfnoel::noel_reset()
 }
+
+///|
+test "christmasRecap: signing in to an account with no workspace never opens it, not while the workspaces are still read; the first workspace does" {
+  new_run()
+  sfnoel::recap_reset()
+  let base = sffixture::fixture("chat")
+  let none = sffixture::fixture("landing")
+  // 0 the workspaces not read yet, 1 answered with none, 2 one made
+  let step = signals::signal(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    match (name, tp.value) {
+      ("workspaces", _) => {
+        let at = step.get()
+        if at == 0 {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else if at == 1 {
+          sfbase::Topic::{ ..(none.topic_read)(name, params), version: 1 }
+        } else {
+          sfbase::Topic::{ ..tp, version: 2 }
+        }
+      }
+      ("prefs", Some(codec::Json::Object(m))) => {
+        let out = m.copy()
+        out.set("christmasRecapSeen", codec::Json::False)
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(out)) }
+      }
+      _ => tp
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(app_is(src) is .SignedIn) || landing_now(src) {
+    panic("setup: signed in, the workspaces not read yet")
+  }
+  let opened_reading = sfnoel::recap_asked()
+  step.set(1)
+  t.run_for(ui::move_most_ms)
+  if !landing_now(src) {
+    panic("setup: at the landing")
+  }
+  if opened_reading || sfnoel::recap_asked() {
+    panic("no recap on the way in to a first workspace: while read \{opened_reading}, at the landing \{sfnoel::recap_asked()}")
+  }
+  step.set(2)
+  t.run_for(ui::move_most_ms)
+  if landing_now(src) || !sfnoel::recap_open() {
+    panic("expected the recap over the first workspace")
+  }
+  sfnoel::recap_reset()
+}
