@@ -834,6 +834,14 @@ fn reader_found_node(parent : view::View, r : Reading, paper : () -> ReaderPaper
     .as_ground()
     |> ignore
   }, said_look=fn() { desk_found_words.then(ui::text_style(color=.Data(paper().ink))) }, ink=fn() { paper().ink }, prev_label=fn() { t("android-misc.drive.reader.prevHit") }, next_label=fn() { t("android-misc.drive.reader.nextHit") }, close_label=fn() { t("common.close") }, key_side=desk_found_key)
+  // (system Back follows the reader's Escape order: close any open panel first, then clear the active search hit)
+  .takes_back(fn() {
+    if r.panel.untracked() != NoPanel {
+      reader_close_panel(r)
+    } else {
+      r.hit.set(-1)
+    }
+  })
   |> ignore
 }
 
@@ -852,6 +860,7 @@ fn reader_found_node(parent : view::View, r : Reading, paper : () -> ReaderPaper
 
 fn reader_panel_docked(parent : view::View, r : Reading, paper : () -> ReaderPaper, tab : Option[() -> Double], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(row) {
+    row.takes_back(fn() { reader_close_panel(r) }) |> ignore
     style_node(row, fn() { desk_panel_row }, loc="src/controls/reader_node.pion@ui")
     row.box(fn(room) { style_node(room, fn() { desk_panel_room }, in_row=true, loc="src/controls/reader_node.pion@ui") }, loc="src/controls/reader_node.pion@ui") |> ignore
     row.box(fn(p) {
