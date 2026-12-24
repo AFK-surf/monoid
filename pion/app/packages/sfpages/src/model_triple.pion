@@ -1413,15 +1413,16 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // (a configuration that is how a starred model runs anyway is that model's row in the one list, said once, but one
   // starred itself; read as the panel opens, so moving how hard it thinks never takes a row out)
   let twice : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
-  // (said by its model's row only while that row is there)
+  // (said by its model's row only while that row is there and it is not starred itself since)
   let said_twice = fn() -> Array[String] {
     match twice.v {
       Some(ks) => {
         if !sheet || flat() || ks.is_empty() { return ks }
         let (used, starred) = first_ids()
+        let pinned = pinned_c.get()
         collections::arr_filter_map(combos(), fn(x) {
           let (k, id) = (triple_combo_key(Some(x)), settings::text(Some(x), "model"))
-          if ks.contains(k) && (used.contains(id) || starred.contains(id)) { Some(k) } else { None }
+          if ks.contains(k) && !pinned.contains(k) && (used.contains(id) || starred.contains(id)) { Some(k) } else { None }
         })
       }
       Option::None => {

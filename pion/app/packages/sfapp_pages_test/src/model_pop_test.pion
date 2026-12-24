@@ -2662,8 +2662,9 @@ test "automatic model panel updates the loading notice in place" {
 
 ///|
 /// A phone's panel of many models, two starred, and what it was asked; a row held, then what its menu offers pressed.
-fn model_pop_starred(calls : Array[(String, codec::Json)]) -> (ui::Tester, (String, String) -> Unit) {
+fn model_pop_starred(calls : Array[(String, codec::Json)], also? : String) -> (ui::Tester, (String, String) -> Unit) {
   let base = sfapp::fixture_app("newchat-providers-model-liked")
+  if also is Some(id) { sffixture::new_fix.liked.push(id) }
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
@@ -2729,4 +2730,25 @@ test "small, many models: the star a row shows is pressed to take it off, not it
   t.run_for(ui::move_most_ms)
   if t.query(.Button, label="取消收藏 GPT-6 Astra · High") is Some(_) { panic("a configuration's star stays") }
   if t.query(.Button, label="GPT-6 Astra · High") is None { panic("used most, it is still there") }
+}
+
+///|
+test "small, many models: a configuration starred while its model was not keeps its row as the model is starred again" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls, also="deepseek-v4-1-flash")
+  let combo = "DeepSeek V4.1 Flash · DSH  High"
+  t.click(.Button, label="Kimi For Coding")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=combo) is Some(_) { panic("said by its model's row, it has one of its own") }
+  t.click(.Button, label="取消收藏 DeepSeek V4.1 Flash")
+  t.run_for(ui::move_most_ms)
+  // (its model's row leaves, then its own comes)
+  t.run_for(ui::move_most_ms)
+  menu(combo, "收藏")
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 DeepSeek V4.1 Flash") is None { panic("its model is not starred again") }
+  if t.query(.Button, label="取消收藏 " + combo) is None { panic("starred itself, its row is gone") }
+  t.click(.Button, label="取消收藏 " + combo)
+  t.run_for(ui::move_most_ms)
 }

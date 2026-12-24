@@ -447,6 +447,21 @@ test "pick.like: a configuration starred under the name its model had is unstarr
   ch_must(present::cj_arr(ch_pick(core, 5, ch_st("st1"), "new"), "pins").length() == 2, "starred again")
 }
 
+test "pick.like: a configuration is unstarred by its row where an account not open to the workspace still lists its old name" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  // (the second account serves another workspace alone: a new chat's panel lists none of its models)
+  ch_overview(core, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"serves":true,"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"g2","name":"Old","runtimes":["agy"],"models":["gemini-4-neon-high"],"serves":false,"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon-high"]}}]}
+  )
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:liked", "{\"combo:gemini-4-neon-high|agy||||\":{\"on\":true,\"rev\":1,\"at\":1}}")
+  let pins = present::cj_arr(ch_pick(core, 1, ch_st("st1"), "new"), "pins")
+  ch_must(pins.length() == 1 && ch_s(pins[0], "effort") == "high", "shown as its model at that level: " + base_codec::json_stringify(base_codec::json_arr(pins)))
+  let _ = ch_ok(core, 2, "pick.like", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"" + ch_s(pins[0], "model") + "\",\"runtime\":\"agy\",\"effort\":\"high\",\"combo\":true,\"liked\":false}")
+  let left = present::cj_arr(ch_pick(core, 3, ch_st("st1"), "new"), "pins")
+  ch_must(left.length() == 0, "still starred: " + ch_pref(core, "choice:liked"))
+}
+
 test "newChat.migrate: what a client kept before the core is taken only where the core keeps nothing" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

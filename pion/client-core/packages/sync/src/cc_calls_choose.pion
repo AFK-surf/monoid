@@ -976,11 +976,11 @@ fn choose_combo_views(cs : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-/// The models the control `of_name` of `station` lists: every station's of the pool where it is left to automatic
-/// assignment, else its station's.
+/// The models the control `of_name` of `station` lists: its panel's own (`choose_now_of`), so what is let go of is found
+/// among the rows shown; its station's whole where the control is not known.
 fn ClientCore::choose_combo_options(self : ClientCore, station : String, of_name : String) -> Array[base_codec::Json] {
   if present::choose_of(of_name, self.lang) is Ok(o) {
-    if self.choose_auto_of(station, o) is Some(a) { return a.options }
+    if self.choose_now_of(station, o) is Ok(Some(now)) { return now.options }
   }
   match self.choose_model_overview(station) {
     Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
