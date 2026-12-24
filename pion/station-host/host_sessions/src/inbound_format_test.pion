@@ -101,7 +101,7 @@ fn inb_row(surface : String, connect : String, n : Int, ts : String, thread_ts :
 }
 
 fn inb_batch() -> InputBatch {
-  InputBatch::{ session: Map::new(), deliveries: [], messages: [], trigger: base_codec::json_null(), live_thread: base_codec::json_null(), trigger_ts: "", person: None, notices_upto: 0L, hinted: Map::new(), human_texts: [], commands: [], unresolved_remote_users: [] }
+  InputBatch::{ session: Map::new(), deliveries: [], messages: [], trigger: base_codec::json_null(), live_thread: base_codec::json_null(), trigger_ts: "", person: None, notices_upto: 0L, hinted: Map::new(), human_texts: [], human_at: 0L, commands: [], unresolved_remote_users: [] }
 }
 
 test "inbound: a thread new to the session with something said before is hinted once; one heard before is not" {

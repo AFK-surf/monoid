@@ -588,7 +588,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
+  circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w),model=text_column(row,"model"))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
@@ -1002,7 +1002,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
     if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
     let profile = text_column(srow, "profile")
-    if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws")) {
+    if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws"), model=text_column(srow, "model")) {
       keep_auto(owner, key, profile, intent)
       return Ok(ResumeTurnOutcome::Waiting)
     }

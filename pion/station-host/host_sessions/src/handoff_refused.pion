@@ -3,8 +3,11 @@
 // again under another profile (a copy lent there, that station's own login of it). Each handoff says what it was told
 // and what stands spent here (`refused_carry`); its target passes those over in every pick for the chat
 // (`select_profile_with_config`) and, with none left, refuses it, so the chat waits where it is.
-// The list is over with the chain: at a turn that completes, as a person changes how the chat runs, or an hour after
-// it was told (`REFUSED_MOST_MS`). A person's own move carries none.
+// The list is over with the chain: at a turn that completes, as a person writes in the chat or changes how it runs, or
+// an hour after it was told (`REFUSED_MOST_MS`). A person's own move carries none. An account proven well since it was
+// told is refused no more (`FailoverState::well`): a turn of any chat came through on it, its allowance was reset, or
+// its host says so.
+// A quota read with room proves nothing: an account can say it has room and refuse every turn.
 // An account is named by hashes the workspace's id is part of, never by its address: of the provider's account, and of
 // the station and profile it is lent from. Either one the same is the same account.
 import "base_codec"
@@ -20,6 +23,8 @@ struct RefusedAccount {
   // (the model group its limit is of, `spent_scope`; "": the whole account)
   group : String
   until : Int64
+  // (when it was told here)
+  told : Int64
 }
 
 // `account`: as `resolve_account_key` gives it, the profile's own id where the provider's is not known, which says
@@ -47,12 +52,27 @@ fn refused_has(refused : Array[RefusedAccount], ids : Array[String], group : Str
   false
 }
 
+// `key` (`spent_key`) proven well by what began at `at`; one no list could name any more is forgotten.
+fn FailoverState::well(self : FailoverState, key : String, at : Int64, now_ms : Int64) -> Unit {
+  for k in self.well_at.keys() { if now_ms - self.well_at[k] > REFUSED_MOST_MS { let _ = self.well_at.remove(k) } }
+  if self.well_at.get(key).unwrap_or(0L) < at { self.well_at.set(key, at) }
+}
+
+// Whether its account was proven well after `told`, for a turn in model group `group`.
+fn FailoverState::well_since(self : FailoverState, profile_id : String, account_key : String, group : String, told : Int64) -> Bool {
+  for k in circuit_keys(profile_id, account_key) { if self.well_at.get(spent_key(k, group)).unwrap_or(0L) > told { return true } }
+  false
+}
+
 /// Whether `prof`, profile `entry` run as `runtime`, is of an account in `refused` for `model` (its own where none).
-fn refused_here(refused : Array[RefusedAccount], snap : ProfileStatusSnapshot, ws : String, here : String, entry : base_codec::Json, prof : station_drivers::Profile, runtime : String, model : Option[String]) -> Bool {
+fn refused_here(failover : FailoverState, refused : Array[RefusedAccount], snap : ProfileStatusSnapshot, ws : String, here : String, entry : base_codec::Json, prof : station_drivers::Profile, runtime : String, model : Option[String]) -> Bool {
   if refused.length() == 0 { return false }
   let ran = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let group = spent_scope(entry_runs_agy(entry), snap.status(prof.id).quota, ran)
-  refused_has(refused, refused_ids(ws, here, entry, runtime, snap.resolve_account_key(prof)), group)
+  let account = snap.resolve_account_key(prof)
+  let standing : Array[RefusedAccount] = []
+  for r in refused { if !failover.well_since(prof.id, account, group, r.told) { standing.push(r) } }
+  refused_has(standing, refused_ids(ws, here, entry, runtime, account), group)
 }
 
 /// What chat `key` was told as it came here, while it holds.
@@ -83,7 +103,7 @@ fn refused_of_json(j : base_codec::Json, told_at : Int64) -> Array[RefusedAccoun
     let left = handoff_json_i64(r, "leftMs", 0L)
     let ids = string_items(prop(r, "ids"))
     if left <= 0L || ids.length() == 0 || ids.length() > 4 { continue }
-    out.push(RefusedAccount::{ ids, group: field(r, "group"), until: told_at + (if left > REFUSED_MOST_MS { REFUSED_MOST_MS } else { left }) })
+    out.push(RefusedAccount::{ ids, group: field(r, "group"), until: told_at + (if left > REFUSED_MOST_MS { REFUSED_MOST_MS } else { left }), told: told_at })
   }
   out
 }
@@ -113,7 +133,7 @@ fn refused_carry(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
       let account = snap.resolve_account_key(prof)
       if reason == "auth" {
         let ids = refused_signed_out(db, ws, here, entry, runtime, account)
-        if ids.length() > 0 { out.push(RefusedAccount::{ ids, group: "", until: now_ms + REFUSED_MOST_MS }); continue }
+        if ids.length() > 0 { out.push(RefusedAccount::{ ids, group: "", until: now_ms + REFUSED_MOST_MS, told: now_ms }); continue }
       }
       let quota = snap.status(id).quota
       let ran = if model != "" { Some(model) } else { prof.model }
@@ -122,7 +142,7 @@ fn refused_carry(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
       let whole = owner.failover.spent_until_for(id, now_ms, account_key=account)
       let until = match whole { Some(u) => Some(u); None => owner.failover.spent_until_for(id, now_ms, account_key=account, group~) }
       match until {
-        Some(u) => out.push(RefusedAccount::{ ids: refused_ids(ws, here, entry, runtime, account), group: if whole.is_some() { "" } else { group }, until: u })
+        Some(u) => out.push(RefusedAccount::{ ids: refused_ids(ws, here, entry, runtime, account), group: if whole.is_some() { "" } else { group }, until: u, told: now_ms })
         None => ()
       }
     }
@@ -154,6 +174,15 @@ fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount]
   for k in kept.keys() { if refused_for(owner, k, now_ms).length() == 0 { over.push(k) } }
   for k in over { let _ = kept.remove(k) }
   if refused.length() > 0 { kept.set(key, refused) } else { let _ = kept.remove(key) }
+}
+
+/// A person's message said at `at` is to start a turn of chat `key`: one said after its list was told is no retry of
+/// what was refused, so the accounts' marks alone say where it runs. One handed here with the list came before it.
+fn refused_asked_anew(owner : TurnOwner, key : String, at : Int64) -> Unit {
+  match owner.failover.handoff_refused.get(key) {
+    Some(xs) => { for r in xs { if at <= r.told { return } }; refused_over(owner, key) }
+    None => ()
+  }
 }
 
 /// The chain of chat `key` is over: the record of its handoff here says none any more either, so a restart reads none.

@@ -1,0 +1,135 @@
+// A shared subscription's limit is one state, its host's (shared_limits.pion).
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+let SL_TEAM : String = "Your usage limit has been reached. Contact your administrator to enable overages."
+
+fn sl_said(what : String, since : Int64, message~ : String = "", outside~ : Bool = false, trial~ : Bool = false) -> host_upkeep::SlotSaid {
+  host_upkeep::SlotSaid::{ profile: "team", what, group: "", message, since, outside, trial }
+}
+
+fn sl_marks(st : HrStation, at : Int64) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for m in st.owner.failover.limit_marks("team", "lin@example.com", at) { out.push(m.until) }
+  out
+}
+
+fn sl_spent(st : HrStation, id : String, at : Int64) -> Bool { candidate_health_at(st.store.db, id, Some(st.owner), at, account_key=circuit_account(None, st.store.db, st.owner, id, "claude")).spent }
+
+test "shared limits: a refusal another station met marks the host's account, one turn tries it, a late success clears nothing" (w : World) {
+  station_sys::set_world(w)
+  let host = hr_station("limits-host", [("team", "lin@example.com", 10, "", "")])
+  let (db, owner) = (host.store.db, host.owner)
+  let hear = fn(said : host_upkeep::SlotSaid, at : Int64) -> Unit { owner.hear_slot(None, db, said, at) }
+  hear(sl_said("refused", HR_NOW - 5000L, message=SL_TEAM), HR_NOW)
+  debug_assert(sl_spent(host, "team", HR_NOW + 1L), "out of use here too")
+  let until = sl_marks(host, HR_NOW + 1L)[0]
+  debug_assert(until == HR_NOW + 3600000L, "for an hour, got " + (until - HR_NOW).to_string())
+  // Turns begun before the limit, ended while it stands and after: neither says anything of it.
+  hear(sl_said("ok", HR_NOW - 9000L), HR_NOW + 1000L)
+  debug_assert(sl_marks(host, HR_NOW + 1000L) == [until], "a turn begun before it leaves it")
+  let over = until + 5L
+  debug_assert(!sl_spent(host, "team", over) && sl_marks(host, over) == [0L], "over: to be tried")
+  hear(sl_said("ok", HR_NOW - 9000L), over)
+  debug_assert(sl_marks(host, over) == [0L], "nor does one that ends after it is over")
+  // Another station's session tries it: this one's turns wait for that, though no turn of its own is under way.
+  hear(sl_said("trial", over, trial=true), over)
+  debug_assert(sl_spent(host, "team", over + 1L) && sl_marks(host, over + 1L) == [0L], "being tried elsewhere")
+  hear(sl_said("refused", over, message=SL_TEAM, trial=true), over + 10L)
+  debug_assert(sl_marks(host, over + 11L) == [over + 10L + 7200000L], "refused again: twice as long")
+  let again = over + 10L + 7200000L + 5L
+  debug_assert(!sl_spent(host, "team", again), "over again")
+  hear(sl_said("trial", again, trial=true), again)
+  hear(sl_said("ok", again, trial=true), again + 10L)
+  debug_assert(!sl_spent(host, "team", again + 11L) && sl_marks(host, again + 11L).length() == 0, "came through: no mark left")
+  // An account pool's target marks nothing for the others: the account is checked here.
+  let checked : Array[String] = []
+  owner.failover.on_recheck_profile = Some(fn(id : String, _force : Bool, _reason : String) -> String { checked.push(id); "checking" })
+  hear(sl_said("refused", again, message=SL_TEAM, outside=true), again + 20L)
+  debug_assert(!sl_spent(host, "team", again + 21L) && checked == ["team"], "checked, not marked")
+  host.end()
+}
+
+test "shared limits: a borrower keeps its host's marks as its own, over when the host says none, and its own until heard" (w : World) {
+  station_sys::set_world(w)
+  let st = hr_station("limits-borrower", [("copy", "lin@example.com", 10, "station-a", "team")])
+  let (db, owner) = (st.store.db, st.owner)
+  let hear = fn(marks : Array[host_upkeep::LimitMark], at : Int64) -> Unit { owner.hear_host_limits(None, db, "copy", marks, at) }
+  let until = HR_NOW + 1800000L
+  hear([host_upkeep::LimitMark::{ group: "", until }], HR_NOW)
+  debug_assert(sl_spent(st, "copy", HR_NOW + 1L) && fo_spent_row(db, "lin@example.com", "").is_some(), "marked, kept")
+  fo_set_status(db, "copy", "{\"state\":\"ok\",\"checkedAt\":100,\"account\":\"lin@example.com\"}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":" + (HR_NOW + 5L).to_string() + "}")
+  debug_assert(sl_spent(st, "copy", HR_NOW + 10L), "a quota read with room does not clear the host's word")
+  // Kept across a restart; a host that then says none ends it.
+  let next = wt_test_owner(st.dir)
+  next.failover.load_spent(db, HR_NOW + 100000L)
+  debug_assert(next.failover.is_spent("copy", None, HR_NOW + 100000L, account_key="lin@example.com"), "after a restart")
+  next.hear_host_limits(None, db, "copy", [], HR_NOW + 100000L)
+  debug_assert(!next.failover.is_spent("copy", None, HR_NOW + 100001L, account_key="lin@example.com"), "none said: over")
+  hear([], HR_NOW + 20L)
+  debug_assert(!sl_spent(st, "copy", HR_NOW + 21L) && owner.failover.breaker.circuits.length() == 0, "cleared at once")
+  // A mark of a turn here outlasts what the host said before it heard of it.
+  owner.failover.mark_spent_for_limit(db, "lin@example.com", false, false, SL_TEAM, HR_NOW + 30L)
+  hear([], HR_NOW + 40L)
+  debug_assert(sl_spent(st, "copy", HR_NOW + 41L), "its report is under way")
+  hear([host_upkeep::LimitMark::{ group: "", until: HR_NOW + 60000L }], HR_NOW + 50L)
+  debug_assert(!sl_spent(st, "copy", HR_NOW + 60001L), "the host's end, not its own")
+  st.end()
+}
+
+test "shared limits: a model group's mark over, one turn tries the group and the other group runs on" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner("")
+  let st = hr_station("limits-group", [])
+  let f = owner.failover
+  f.mark_spent_for_limit(st.store.db, "g@example.com", false, false, SL_TEAM, HR_NOW, group="gemini")
+  let word = fn(group : String, at : Int64) -> String { account_circuit(owner, "agy-1", "g@example.com", None, at, group=group).word }
+  debug_assert(word("gemini", HR_NOW + 1L) == "open" && word("3p", HR_NOW + 1L) == "closed", "its group alone")
+  let over = HR_NOW + 3600005L
+  debug_assert(word("gemini", over) == "half_open", "over: to be tried")
+  owner.active.set("s1", r2_make_run("agy-1", "t1", []))
+  for k in circuit_keys_in("agy-1", "g@example.com", "gemini") { let _ = f.breaker.claim_probe(k, "s1", over) }
+  debug_assert(word("gemini", over + 1L) == "open" && word("3p", over + 1L) == "closed", "one turn at a time")
+  let marks = f.limit_marks("agy-1", "g@example.com", over + 1L)
+  debug_assert(marks.length() == 1 && marks[0].group == "gemini" && marks[0].until == over + BREAKER_PROBE_MS, "told as held while it is tried")
+  st.end()
+}
+
+test "shared limits: an account well before its mark ends lets the chats that wait for it go on at once" (w : World) {
+  station_sys::set_world(w)
+  // On the station that lends it, and on one that borrows it.
+  for lent in [false, true] {
+    let st = hr_station("limits-wake", [("team", "lin@example.com", 10, if lent { "station-a" } else { "" }, "team")])
+    let (db, owner) = (st.store.db, st.owner)
+    let k = base_codec::json_str("s-wait")
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','team',0,?2,'/tmp/w','t-w',1,1,'ws-1')", [k, base_codec::json_str(HR_MODEL)]).is_ok(), "a chat")
+    debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail) VALUES('t-1',?1,1,'message',1,2,'failed','rate_limit:claude')", [k]).is_ok(), "stopped by the limit")
+    let waits = fn() -> Unit { owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 9000000000000000L, seconds: 3600L }) }
+    let due = fn() -> Bool { owner.waiting["s-wait"].due_mono_ms < 9000000000000000L }
+    let until = HR_NOW + 3600000L
+    let mark = fn(at : Int64) -> Unit {
+      if lent { owner.hear_host_limits(None, db, "team", [host_upkeep::LimitMark::{ group: "", until }], at) }
+      else { owner.failover.mark_spent_for_limit(db, "lin@example.com", false, false, SL_TEAM, at) }
+    }
+    mark(HR_NOW)
+    waits()
+    if lent {
+      owner.hear_host_limits(None, db, "team", [], HR_NOW + 300000L)
+    } else {
+      owner.hear_slot(None, db, sl_said("ok", HR_NOW - 1L), HR_NOW + 1000L)
+      debug_assert(!due(), "a turn begun before the limit wakes nobody")
+      owner.hear_slot(None, db, sl_said("ok", HR_NOW + 1L), HR_NOW + 300000L)
+    }
+    debug_assert(due(), "goes on after five minutes, not an hour: lent " + lent.to_string())
+    // Its time over with no word that it is well: the chat's own timer is due then, nothing wakes it besides.
+    if lent {
+      mark(HR_NOW + 300001L)
+      waits()
+      owner.hear_host_limits(None, db, "team", [], until + 1L)
+      debug_assert(!due(), "over by its time")
+    }
+    st.end()
+  }
+}

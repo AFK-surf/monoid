@@ -1,0 +1,204 @@
+// One state for a shared subscription out of use, its host's (host_upkeep share_limits.pion): this actor keeps the mark
+// of each account of this station's own (failover_state.pion) and says it to the share actor as it changes; what other
+// stations' turns met on it comes back here; and what the host of a borrowed one says is kept as this station's own
+// mark of it, which every pick reads already. A mark a turn here made of a borrowed account stands until its host's
+// word of it, or its own end where the host says none (a station from before, or one that cannot be reached).
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_drivers"
+
+// How long a mark this station made itself outlasts a host that says it has none: its report is under way.
+let HOST_UNHEARD_MS : Int64 = 60000L
+let SLOT_TURN_MESSAGE_MOST : Int = 512
+let MARK_GROUPS : Array[String] = ["", "gemini", "3p"]
+
+// The circuits a turn on model group `group` reads and moves: its account's, and its group's where it has one.
+fn circuit_keys_in(profile_id : String, account_key : String, group : String) -> Array[String] {
+  let keys = circuit_keys(profile_id, account_key)
+  if group == "" { return keys }
+  let out = keys.copy()
+  for k in keys { out.push(spent_key(k, group)) }
+  out
+}
+
+// The model group a turn on `profile_id` runs in ("" where its account's windows are not split by group).
+fn turn_group(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, model : String, now_ms : Int64) -> String {
+  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let entry = profile_entry_of(cfg, profile_id)
+  let ran = if model != "" { Some(model) } else { match entry { Some(e) => optional(field(e, "model")); None => None } }
+  let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
+  spent_scope(agy, ProfileStatusSnapshot::load_one(db, profile_id).health_at(profile_id, None, now_ms).quota, ran)
+}
+
+// `turn_group` where a model group's circuit is kept at all.
+fn FailoverState::splits_groups(self : FailoverState) -> Bool {
+  for k in self.breaker.circuits.keys() { if spent_parts(k).1 != "" { return true } }
+  false
+}
+
+// What the stations borrowing profile `profile_id` are told of its account at `now_ms`: each mark that stands, and
+// each that is over with no turn come through since (`until` 0, or its end while a turn here tries it).
+fn FailoverState::limit_marks(self : FailoverState, profile_id : String, account_key : String, now_ms : Int64) -> Array[host_upkeep::LimitMark] {
+  let out : Array[host_upkeep::LimitMark] = []
+  for group in MARK_GROUPS {
+    let mut until = -1L
+    for k in circuit_keys(profile_id, account_key) {
+      let key = spent_key(k, group)
+      if self.spent_api.get(key) == Some(true) { continue }
+      let end = match (self.spent_at.get(key), self.spent_until.get(key), self.spent_strikes.get(key)) {
+        (Some(_), Some(u), _) if u > now_ms => u
+        (_, _, Some((_, u))) if now_ms - u <= station_drivers::SPENT_STRIKE_DECAY_MS => match self.breaker.circuits.get(key) {
+          Some(c) if c.cooling(now_ms) > 0L => c.opened_at + c.cooldown_ms
+          Some(c) if c.probing(now_ms) > 0L && !probes_elsewhere(c.probe) => c.probe_at + BREAKER_PROBE_MS
+          _ => 0L
+        }
+        _ => -1L
+      }
+      if end > until { until = end }
+    }
+    if until >= 0L { out.push(host_upkeep::LimitMark::{ group, until }) }
+  }
+  out
+}
+
+// A probe another station's session makes (`SlotSaid` "trial"): no turn of this station's own.
+let ELSEWHERE : String = "\u{0}elsewhere:"
+
+fn probes_elsewhere(probe : String) -> Bool { probe.starts_with(ELSEWHERE) }
+
+// Says the marks of the subscriptions this station shares to the share actor, which tells the stations borrowing them.
+fn TurnOwner::say_limits(self : TurnOwner, w : Option[World], db : sql_db::Db, now_ms : Int64) -> Unit {
+  let share = match self.borrow.share { Some(sh) => sh; None => return }
+  let marks : Map[String, Array[host_upkeep::LimitMark]] = Map::new()
+  if self.failover.spent_strikes.length() > 0 {
+    let cfg = match failover_disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => return }
+    match prop(cfg, "profiles") {
+      Arr(entries) => {
+        for e in entries {
+          let id = field(e, "id")
+          if id == "" || is_borrowed(e) || field(prop(e, "access"), "kind") != "subscription" { continue }
+          let said = self.failover.limit_marks(id, circuit_account(w, db, self, id, ""), now_ms)
+          if said.length() > 0 { marks.set(id, said) }
+        }
+      }
+      _ => ()
+    }
+  }
+  share.set_account_limits(marks)
+}
+
+// What came of a turn session `key` ran on a slot borrowed for `profile_id`, said to its host as the slot is let go.
+fn Borrowing::say_turn(self : Borrowing, key : String, profile_id : String, said : String, group : String, message~ : String = "") -> Unit {
+  if self.slot_held.get(key) != Some(profile_id) { return }
+  self.say_slot_turn(key, profile_id, said, group, message=message)
+}
+
+fn Borrowing::say_slot_turn(self : Borrowing, slot : String, profile_id : String, said : String, group : String, message~ : String = "") -> Unit {
+  let share = match self.share { Some(sh) => sh; None => return }
+  let fields = [("said", base_codec::json_str(said)), ("group", base_codec::json_str(group))]
+  if message != "" { fields.push(("message", base_codec::json_str(station_common::truncate_utf8(message, SLOT_TURN_MESSAGE_MOST)))) }
+  let _ = share.send(host_upkeep::ShareMsg::SlotTurn(slot, profile_id, base_codec::json_stringify(base_codec::json_obj(fields))))
+}
+
+// What a turn of another station's met on an account of this one's own. The word of an account pool's target marks
+// nothing for the others: a limit it says has the account checked here.
+fn TurnOwner::hear_slot(self : TurnOwner, w : Option[World], db : sql_db::Db, said : host_upkeep::SlotSaid, now_ms : Int64) -> Unit {
+  let cfg = match failover_disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => return }
+  match profile_entry_of(cfg, said.profile) { Some(e) if !is_borrowed(e) => (); _ => return }
+  let account = circuit_account(w, db, self, said.profile, "")
+  let breaker = self.failover.breaker
+  let keys : Array[String] = []
+  for k in circuit_keys(said.profile, account) { keys.push(spent_key(k, said.group)) }
+  let probe = ELSEWHERE + said.since.to_string()
+  account_summary_due()
+  match said.what {
+    "trial" => { for k in keys { let _ = breaker.claim_probe(k, probe, now_ms) } }
+    "ok" => self.turn_came_through(w, db, said.profile, "", account, now_ms, said.since, said.group, credit=false)
+    "refused" if !said.outside => {
+      let ok = match profile_status_load_one(db, said.profile) {
+        Ok(Some((_, quota))) => match station_drivers::parse_stored_profile_quota(quota) { Some(q) => q.state == "ok"; None => false }
+        _ => false
+      }
+      for k in keys { breaker.let_go(k, probe) }
+      self.failover.mark_spent_for_limit(db, account, false, ok, said.message, now_ms, group=said.group)
+    }
+    _ => {
+      for k in keys { breaker.release_probe(k, probe, now_ms) }
+      if said.what == "refused" { match self.failover.on_recheck_profile { Some(recheck) => { let _ = recheck(said.profile, false, "pool_limit") }; None => () } }
+    }
+  }
+}
+
+// `FailoverState::note_turn_succeeded`; where that ends a mark before its time, the chats that wait for it go on now.
+fn TurnOwner::turn_came_through(self : TurnOwner, w : Option[World], db : sql_db::Db, profile_id : String, key : String, account : String, now_ms : Int64, began : Int64, group : String, credit~ : Bool = true) -> Unit {
+  let stood = self.failover.spent_until_for(profile_id, now_ms, account_key=account, group~).is_some()
+  self.failover.note_turn_succeeded(profile_id, key~, account_key=account, now_ms~, turn_started_at=began, group~, credit~)
+  if stood && self.failover.spent_until_for(profile_id, now_ms, account_key=account, group~).is_none() {
+    let _ = allowance_reset_wake_waiting(w, db, self, profile_id, account_key=account)
+  }
+}
+
+// A probe that ended, with what it said counted apart.
+fn CircuitBreaker::let_go(self : CircuitBreaker, account : String, session : String) -> Unit {
+  match self.circuits.get(account) { Some(c) if c.probe == session => c.probe = ""; _ => () }
+}
+
+// The marks a borrowed profile's host keeps of it, all of them, taken as this station's own: no quota read here clears
+// one, and one the host has no more is over here too.
+fn TurnOwner::hear_host_limits(self : TurnOwner, w : Option[World], db : sql_db::Db, profile_id : String, marks : Array[host_upkeep::LimitMark], now_ms : Int64) -> Unit {
+  let account = circuit_account(w, db, self, profile_id, "")
+  let mut changed = false
+  let mut well = false
+  for group in MARK_GROUPS {
+    let mut until = 0L
+    for m in marks { if m.group == group { until = m.until } }
+    if until > now_ms {
+      if self.failover.keep_host_mark(db, spent_key(account, group), until, now_ms) { changed = true }
+    } else {
+      for k in circuit_keys(profile_id, account) {
+        let stood = self.failover.spent_until.get(spent_key(k, group)).unwrap_or(0L) > now_ms
+        if self.failover.drop_host_mark(db, spent_key(k, group), now_ms) { changed = true; well = well || stood }
+      }
+    }
+  }
+  if changed { account_summary_due(); self.inbox_changed = true }
+  // (the chats that wait for its end here need not wait on)
+  if well { let _ = allowance_reset_wake_waiting(w, db, self, profile_id, account_key=account) }
+}
+
+fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : String, until : Int64, now_ms : Int64) -> Bool {
+  match (self.spent_hosted.contains(key), self.spent_at.contains(key), self.spent_until.get(key)) {
+    // (said again: the time it took to come aside)
+    (true, true, Some(had)) if until - had < 2000L && had - until < 2000L => return false
+    _ => ()
+  }
+  let at = self.spent_at.get(key).unwrap_or(now_ms)
+  let strikes = match self.spent_strikes.get(key) { Some((n, _)) => n; None => 1 }
+  self.spent_at.set(key, at)
+  self.spent_until.set(key, until)
+  self.spent_api.set(key, false)
+  self.spent_strikes.set(key, (strikes, until))
+  self.spent_last.set(key, at)
+  self.spent_admin.set(key, true)
+  self.spent_hosted.set(key, true)
+  let c = self.breaker.of(key)
+  if c.trips == 0 { c.trips = 1 }
+  c.opened_at = now_ms
+  c.cooldown_ms = until - now_ms + 1L
+  c.probe = ""
+  self.persist_spent_row(key, at, until, strikes, SPENT_KIND_ADMIN, db_opt=Some(db))
+  true
+}
+
+fn FailoverState::drop_host_mark(self : FailoverState, db : sql_db::Db, key : String, now_ms : Int64) -> Bool {
+  let last = match self.spent_last.get(key) { Some(at) => at; None => return false }
+  if !self.spent_hosted.contains(key) && now_ms - last < HOST_UNHEARD_MS { return false }
+  if self.spent_hosted.contains(key) { self.well(key, now_ms, now_ms) }
+  self.drop_spent(key)
+  self.breaker.close(key)
+  self.delete_spent_row(key, db_opt=Some(db))
+  true
+}

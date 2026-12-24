@@ -802,7 +802,7 @@ test "parity(profile-spent-persist): an Antigravity model group's mark Node kept
   debug_assert(health("claude-sonnet-4"), "a Claude model on it is spent")
   debug_assert(!health("gemini-4-hydrogen"), "a Gemini model on it runs on")
   debug_assert(!candidate_health_at(db, "agy-1", Some(owner), now, account_key="g@example.com").spent, "the account as a whole is not spent")
-  debug_assert(owner.failover.breaker.circuits.length() == 0, "a group's mark opens no circuit")
+  debug_assert(owner.failover.breaker.circuits.keys() == [spent_key("g@example.com", "3p")], "a group's mark opens its own circuit alone")
   // Its Gemini group runs into its allowance too; a turn of a Claude model begun after the 3p mark completes.
   owner.failover.mark_spent_for_limit(db, "g@example.com", false, true, "Individual quota reached", now, group="gemini")
   debug_assert(fo_spent_row(db, "g@example.com", "gemini").is_some(), "gemini kept by its scope")

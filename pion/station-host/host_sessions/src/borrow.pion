@@ -37,7 +37,7 @@ struct Borrowing {
   mut pending_status : Option[host_upkeep::PlacedStatus]
   mut profile_door : Option[ProfileDoor]
   mut publish_placed : Bool
-  // Async share events from Sharing actor (BorrowUnavailable, HostRecovered, HostStatusAsk), non-blocking.
+  // Async share events from Sharing actor (BorrowUnavailable, HostRecovered, HostStatusAsk, SlotSaid, HostLimits), non-blocking.
   share_events : host_upkeep::ShareEventQueue
   // Borrowed Copilot leases in flight, by lend_key(profile, ws).
   copilot_asking : Map[String,Channel[Result[host_upkeep::CopilotLease,String]]]
@@ -134,13 +134,14 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
-fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "", model~ : String = "") -> Bool {
   let entry = profile_entry_json(w,owner.data,profile)
   if !borrows_login(entry,for_slot=true) { return false }
-  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws)
+  let group = if entry_runs_agy(entry) { station_drivers::agy_scope_for_model(optional(if model != "" { model } else { field(entry, "model") })) } else { "" }
+  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws, group=group)
 }
 
-fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "", group~ : String = "") -> Bool {
   if self.slot_held.get(session) == Some(profile) { return false }
   if force {
     let _ = self.slot_capped.remove(session)
@@ -154,12 +155,14 @@ fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String
   if self.slot_asking.contains(session) { return true }
   match self.slot_ready.get(session) {
     Some((p, _)) if p == profile => return false
-    _ => { let _ = self.slot_ready.remove(session) }
+    // (granted on another account meanwhile left, as its host said it is out of use: that place is let go)
+    Some(_) => { let _ = self.slot_ready.remove(session); match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(session)) }; None => () } }
+    None => ()
   }
   let share = match self.share { Some(sh) => sh; None => return false }
   let ch : Channel[Result[String,String]] = Channel::new(1)
   self.slot_asking.set(session,(profile,ch))
-  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,ch)) {
+  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,group,ch)) {
     let _ = self.slot_asking.remove(session)
     return false
   }

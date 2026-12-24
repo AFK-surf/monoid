@@ -1,7 +1,8 @@
 // Each account's circuit on this station: whether it takes a new turn now, after its provider failed the turns before.
 // It is the account state machine pion/sched leaves to its host (`AccountResilience`, sched_core types.pion), kept by
 // the account as `spent_at` is (`resolve_account_key`, else the profile's id) and in memory alone: a station started
-// anew begins with every circuit closed.
+// anew begins with every circuit closed. A model group whose allowance is its own (`spent_key`) has its own circuit,
+// which a limit alone opens. A shared account's is tried by one turn among all stations (shared_limits.pion).
 //
 // - closed: `failures` upstream failures in a row (a 5xx or an overload, each within BREAKER_WINDOW_MS of the one
 //   before) open it; one turn that succeeds counts them anew. A limit that spent the account (`mark_spent`: a 429, or
@@ -139,10 +140,11 @@ fn CircuitBreaker::on_failure(self : CircuitBreaker, account : String, now_ms : 
   self.trip(account, now_ms, rule=rule)
 }
 
-// A turn of `session` succeeded. One that ends while the circuit cools down was asked before it opened: it says nothing.
-fn CircuitBreaker::on_success(self : CircuitBreaker, account : String, session : String, now_ms : Int64, rule~ : BreakerRule = BREAKER_RULE) -> Unit {
+// A turn of `session`, begun at `began` (0: not known), succeeded. One that ends while the circuit cools down, or began
+// before it opened, says nothing.
+fn CircuitBreaker::on_success(self : CircuitBreaker, account : String, session : String, now_ms : Int64, rule~ : BreakerRule = BREAKER_RULE, began~ : Int64 = 0L) -> Unit {
   let c = match self.circuits.get(account) { Some(c) => c; None => return }
-  if c.cooling(now_ms) > 0L { return }
+  if c.cooling(now_ms) > 0L || (c.trips > 0 && began > 0L && began <= c.opened_at) { return }
   c.successes += 1
   if c.trips == 0 || c.successes >= rule.successes { self.close(account) } else if c.probe == session { c.probe = "" }
 }
@@ -195,7 +197,7 @@ fn circuits_held(owner : TurnOwner, keys : Array[String], now_ms : Int64) -> Int
   let mut most = 0L
   for key in keys {
     match owner.failover.breaker.circuits.get(key) {
-      Some(c) if c.probe != "" && !owner.active.contains(c.probe) => c.probe = ""
+      Some(c) if c.probe != "" && !probes_elsewhere(c.probe) && !owner.active.contains(c.probe) => c.probe = ""
       _ => ()
     }
     let held = owner.failover.breaker.held_ms(key, now_ms)
@@ -206,10 +208,10 @@ fn circuits_held(owner : TurnOwner, keys : Array[String], now_ms : Int64) -> Int
 
 // The circuit of a profile's account now.
 // `scope`: the model group `model` runs in where the account's windows are split by group (`spent_scope`), whose mark
-// spends it for that model alone (its circuit, the account's, stays as it is).
+// spends it for that model alone, by a circuit of the group's own.
 fn account_circuit(owner : TurnOwner, profile_id : String, account_key : String, quota : Option[station_drivers::ProfileQuota], now_ms : Int64, group~ : String = "", model~ : Option[String] = None) -> AccountCircuit {
   let spent = owner.failover.is_spent(profile_id, quota, now_ms, account_key=account_key, group=group, model=model)
-  let keys = circuit_keys(profile_id, account_key)
+  let keys = circuit_keys_in(profile_id, account_key, group)
   if circuits_held(owner, keys, now_ms) > 0L || spent { return AccountCircuit::{ word: "open", spent } }
   for key in keys { if owner.failover.breaker.word(key, now_ms) != "closed" { return AccountCircuit::{ word: "half_open", spent } } }
   CIRCUIT_CLOSED
@@ -279,18 +281,20 @@ fn entry_runtime(cfg : base_codec::Json, id : String) -> String {
 }
 
 // A turn of `session` begins on a profile: the probe of its account's circuit where that is half open and has none.
-fn circuit_turn_started(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, runtime : String, now_ms : Int64) -> Unit {
+fn circuit_turn_started(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, runtime : String, now_ms : Int64, model~ : String = "") -> Unit {
   let breaker = owner.failover.breaker
   if breaker.circuits.length() == 0 { return }
-  for key in circuit_keys(profile_id, circuit_account(w, db, owner, profile_id, runtime)) { let _ = breaker.claim_probe(key, session, now_ms) }
+  let group = if owner.failover.splits_groups() { turn_group(w, db, owner, profile_id, runtime, model, now_ms) } else { "" }
+  for key in circuit_keys_in(profile_id, circuit_account(w, db, owner, profile_id, runtime), group) { let _ = breaker.claim_probe(key, session, now_ms) }
 }
 
 // How long a turn the station begins by itself, to go on after a limit or an overload, waits: others wait for the same
 // account, and all at once would fail together again. What a person says never waits here. `refilled`: its limit is
 // taken to be over (`resolve_due_refill`), so a circuit that limit opened is half open from now: one turn tries it.
-fn circuit_resume_wait(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, now_ms : Int64, refilled : Bool) -> Int64 {
+fn circuit_resume_wait(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, now_ms : Int64, refilled : Bool, model~ : String = "") -> Int64 {
   if owner.failover.breaker.circuits.length() == 0 { return 0L }
-  let keys = circuit_keys(profile_id, circuit_account(w, db, owner, profile_id, runtime))
+  let group = if owner.failover.splits_groups() { turn_group(w, db, owner, profile_id, runtime, model, now_ms) } else { "" }
+  let keys = circuit_keys_in(profile_id, circuit_account(w, db, owner, profile_id, runtime), group)
   for key in keys {
     match owner.failover.breaker.circuits.get(key) {
       Some(c) if refilled && c.cooling(now_ms) > 0L && owner.failover.spent_at.contains(key) => c.cooldown_ms = now_ms - c.opened_at
@@ -302,18 +306,26 @@ fn circuit_resume_wait(w : Option[World], db : sql_db::Db, owner : TurnOwner, pr
 
 // A turn ended, its failure said to nobody yet: what it says of its account's circuit. `stopped`: by a person. A limit is
 // read after (`mark_spent`).
-fn circuit_turn_ended(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, error : Option[String], kind : TurnFailKind, stopped : Bool, now_ms : Int64) -> Unit {
+fn circuit_turn_ended(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, error : Option[String], kind : TurnFailKind, stopped : Bool, now_ms : Int64, turn~ : String = "") -> Unit {
   let breaker = owner.failover.breaker
   let failed = !stopped && (match error { Some(e) => upstream_failed(kind, e); None => false })
   if !failed && breaker.circuits.length() == 0 { return }
-  let row = match db.first("SELECT runtime,ws FROM sessions WHERE key=?1", [base_codec::json_str(session)]) { Ok(Some(r)) => r; _ => Map::new() }
+  let row = match db.first("SELECT runtime,ws,model FROM sessions WHERE key=?1", [base_codec::json_str(session)]) { Ok(Some(r)) => r; _ => Map::new() }
   let rule = breaker_rule(db, optional(text_column(row, "ws")).unwrap_or(failover_home_ws(w, owner.data).unwrap_or("")))
-  let keys = circuit_keys(profile_id, circuit_account(w, db, owner, profile_id, text_column(row, "runtime")))
+  let group = if owner.failover.splits_groups() { turn_group(w, db, owner, profile_id, text_column(row, "runtime"), text_column(row, "model"), now_ms) } else { "" }
+  let keys = circuit_keys_in(profile_id, circuit_account(w, db, owner, profile_id, text_column(row, "runtime")), group)
+  let began = if failed || stopped || error.is_some() { 0L } else { turn_began(db, turn) }
   if failed { breaker.on_failure(keys[0], now_ms, rule=rule) }
   for key in keys {
-    if stopped || (error.is_some() && !failed) { breaker.release_probe(key, session, now_ms, rule=rule) } else if !failed { breaker.on_success(key, session, now_ms, rule=rule) }
+    if stopped || (error.is_some() && !failed) { breaker.release_probe(key, session, now_ms, rule=rule) } else if !failed { breaker.on_success(key, session, now_ms, rule=rule, began=began) }
   }
   account_summary_due()
+}
+
+// When turn `turn` began (0: not known).
+fn turn_began(db : sql_db::Db, turn : String) -> Int64 {
+  if turn == "" { return 0L }
+  match db.first("SELECT started_at FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "started_at"); _ => 0L }
 }
 
 // How long until any account's circuit lets a turn through by itself (-1: none is open), so the summary that says it
@@ -324,8 +336,6 @@ fn FailoverState::circuits_delay(self : FailoverState, now_ms : Int64) -> Int64 
   let take = fn(left : Int64) -> Unit { if left > 0L && (least < 0L || left < least) { least = left } }
   for key in self.breaker.circuits.keys() { take(self.breaker.held_ms(key, now_ms)) }
   for key in self.spent_at.keys() {
-    // (a model group's mark opens no circuit)
-    if spent_parts(key).1 != "" { continue }
     take(breaker_left(now_ms, self.spent_at[key], self.spent_cooldown_of(key, self.spent_api.get(key).unwrap_or(false)) + 1L))
   }
   least

@@ -522,6 +522,7 @@ fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner)
   if owner.failover.circuits_turned(owner.wall_ms(w)) || owner.borrow.slots_changed() { ACCOUNT_SUMMARY_DUE.store(1) }
   if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
   ACCOUNT_SUMMARY_DUE.store(0)
+  owner.say_limits(Some(w),self.db,owner.wall_ms(w))
   let plane = match self.plane { Some(p) => p; None => return }
   match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
 }

@@ -58,6 +58,10 @@ pub enum ShareEvent {
   HostStatusAsk(String, Bool, String, Bool, host_mesh::PeerRequest)
   // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
   PoolConfigured(Array[PoolConfigOp])
+  // What came of a borrower's turn on a hosted profile, or that one tries it (share_limits.pion).
+  SlotSaid(SlotSaid)
+  // The marks a borrowed profile's host keeps of it now, all of them.
+  HostLimits(String, Array[LimitMark])
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
@@ -79,6 +83,7 @@ fn Sharing::is_host_unreachable_now(self : Sharing, host : String) -> Bool {
 }
 
 let SHARE_STATUS_ASK_CAP : Int = 64
+let SLOT_SAID_CAP : Int = 256
 
 pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
@@ -91,6 +96,8 @@ pub struct ShareEventState {
   pool_ops : Array[PoolConfigOp]
   mut pool_said_entries : Array[(String, Int64)]
   pool_applied_ops : Array[String]
+  slot_said : Array[SlotSaid]
+  host_limits : Map[String, Array[LimitMark]]
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
@@ -111,6 +118,8 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       pool_ops: [],
       pool_said_entries: [],
       pool_applied_ops: [],
+      slot_said: [],
+      host_limits: Map::new(),
     }),
   }
 }
@@ -127,6 +136,18 @@ pub fn ShareEventQueue::push_host_recovered(self : ShareEventQueue, host : Strin
   self.inner.with_lock(fn(st) {
     st.host_recovered.set(host, true)
   })
+}
+
+// (the oldest is let go past SLOT_SAID_CAP: a mark missed is made by the next refusal)
+pub fn ShareEventQueue::push_slot_said(self : ShareEventQueue, said : SlotSaid) -> Unit {
+  self.inner.with_lock(fn(st) {
+    if st.slot_said.length() >= SLOT_SAID_CAP { let _ = st.slot_said.remove(0) }
+    st.slot_said.push(said)
+  })
+}
+
+pub fn ShareEventQueue::push_host_limits(self : ShareEventQueue, id : String, marks : Array[LimitMark]) -> Unit {
+  self.inner.with_lock(fn(st) { st.host_limits.set(id, marks) })
 }
 
 pub fn ShareEventQueue::try_push_status_ask(
@@ -159,6 +180,10 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
       out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req))
     }
     st.status_asks.clear()
+    for said in st.slot_said { out.push(ShareEvent::SlotSaid(said)) }
+    st.slot_said.clear()
+    for id in st.host_limits.keys() { out.push(ShareEvent::HostLimits(id, st.host_limits[id])) }
+    st.host_limits.clear()
     if st.pool_ops.length() > 0 {
       let ops : Array[PoolConfigOp] = []
       for o in st.pool_ops { ops.push(o) }

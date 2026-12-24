@@ -23,6 +23,10 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A borrowed subscription's `spent` mark is its host's (`shared_limits.pion`): a borrower reports what its turn met as it
+  lets its slot go, keeps the marks its host says, and clears none by itself. An account whose mark is over is tried by
+  one turn among all stations. A mark never refuses a slot, so a person's message still runs with no other account. An
+  account pool's target marks nothing for the others. Why: each station found one account's limit anew.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
   left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
@@ -32,7 +36,9 @@
 - A chat's automatic retry never goes back to a subscription that refused it, whatever profile or station has it: a
   handoff carries them by hash (`handoff_refused.pion`), each pick for a chat that was handed here passes them over
   (`select_profile_with_config`'s `exclude_key`, or `refused` where it gives none), and a station that does not heed
-  them is not asked. A person's move carries none. Why: one account's limit sent a chat through five stations in a row.
+  them is not asked. A person's move carries none, and a person's new message ends it. A turn that came through on it
+  since, a reset or its host's word ends that at once and wakes the chats that wait for it, a quota read here never
+  does. Why: one account's limit sent a chat through five stations in a row.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
   out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
   `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the

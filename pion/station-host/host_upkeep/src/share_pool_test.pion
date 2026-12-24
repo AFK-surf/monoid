@@ -879,7 +879,7 @@ test "a station lent to no longer is owed its gone and its slots let go" (w : Wo
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
   sharing.pool_zone_heard(None, SP_C, "cust-ws", sp_ask(sp_good(SP_C, "cust-ws"), true))
   base_codec::json_obj_set(pool_section(sharing.pool, "told"), share, base_codec::json_obj([("cust-ws/" + SP_C, base_codec::json_int(1))]))
-  sharing.slots.hosted.set(SP_C + "\x00s1", HostedSlot::{ peer: SP_C, session: "s1", as_ws: "cust-ws", share_id: share, profile_id: "claude-sub-1", account_key: "k", expires_at: sh_now(None) + 60000L })
+  sharing.slots.hosted.set(SP_C + "\x00s1", HostedSlot::{ peer: SP_C, session: "s1", as_ws: "cust-ws", share_id: share, profile_id: "claude-sub-1", account_key: "k", expires_at: sh_now(None) + 60000L, since: 0L })
   // Off its whitelist now (its word otherwise good): owed its gone.
   match base_codec::json_obj_get(obj_fields(jget(sharing.pool, "heard")), "cust-ws") {
     Some(Obj(f)) => base_codec::json_obj_set(f, SP_C, base_codec::json_obj([("auto", base_codec::json_bool(false)), ("exp", base_codec::json_num((host_shim::wall_ms() / 1000L + 600L).to_double()))]))

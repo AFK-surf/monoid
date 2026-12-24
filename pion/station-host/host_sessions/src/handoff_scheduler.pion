@@ -21,7 +21,7 @@ fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
   let snap = ProfileStatusSnapshot::load(db)
   for a in usable_accounts(db,owner,cfg,optional(home),ws,held,now) {
     // (one the chat was refused by is as one out of use: a rule spills over on it rather than keep the chat here)
-    let out = refused_here(refused,snap,ws,here,a.entry,a.prof,a.runtime,optional(model))
+    let out = refused_here(owner.failover,refused,snap,ws,here,a.entry,a.prof,a.runtime,optional(model))
     usable.push(if out { UsableAccount::{ ..a, circuit: AccountCircuit::{ word: "open", spent: true } } } else { a })
   }
   let input = sched_world_input([station],cfg,here,ws,optional(home),usable=Some(usable))

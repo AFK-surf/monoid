@@ -53,8 +53,11 @@ pub enum ShareMsg {
   Events(ShareEventQueue)
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
   CopilotLease(String,String,Channel[Result[CopilotLease,String]])
-  // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, force, reply (JSON text).
-  SlotClaim(String,String,String,Bool,Channel[Result[String,String]])
+  // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, workspace, force, the model group
+  // its turn runs in ("": none), reply (JSON text).
+  SlotClaim(String,String,String,Bool,String,Channel[Result[String,String]])
+  // What came of a turn on a borrowed slot (share_limits.pion): session key, profile id, `turn` of its release (JSON).
+  SlotTurn(String,String,String)
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
   // Adopted/reconnected running turn re-registers its borrowed slot (`adoptBorrowedSlot`): profile id, session key.
@@ -401,7 +404,8 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(Events(queue))) => { self.lending.events = Some(queue); self.pool_said_role() }
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
-      Ok(Some(SlotClaim(profile,session,ws,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws)
+      Ok(Some(SlotClaim(profile,session,ws,force,group,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply,ws=ws,group=group)
+      Ok(Some(SlotTurn(session,profile,turn))) => self.slot_turn_said(session,profile,turn)
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
       Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
@@ -932,6 +936,8 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
               for kv in entries {
                 if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) { any_opened = true }
                 self.sync_borrowed_view(kv.0)
+                if epoch != "" { base_codec::json_obj_set(obj_fields(kv.1),"slotEpoch",base_codec::json_str(epoch)) }
+                self.hear_limits(kv.0,kv.1,sh_now(w))
               }
             }
             _ => ()
@@ -1115,6 +1121,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   if epoch != "" { self.note_host_slot_epoch(host,epoch) }
   let opened = self.slots.apply_borrowed_snapshot(id,jget(got,"otherActive"),jget(got,"hostCap"))
   self.sync_borrowed_view(id)
+  self.hear_limits(id,got,sh_now(w))
   if opened { self.wake_slot_freed() }
   self.checked.set(id,true)
   self.wake_sessions()
@@ -1131,6 +1138,7 @@ fn Sharing::forget_copy(self : Sharing, w : Option[World], id : String) -> Resul
   self.borrowed_copilot.forget(id)
   let _ = self.slots.borrowed_other_active.remove(id)
   let _ = self.slots.borrowed_host_cap.remove(id)
+  let _ = self.slots.limits_heard.remove(id)
   let held_sessions : Array[String] = []
   for sess in self.slots.borrowed_held.keys() {
     if self.slots.borrowed_held[sess].share_id == id { held_sessions.push(sess) }

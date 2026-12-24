@@ -347,7 +347,7 @@ fn select_profile_with_config(
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
     if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
-    if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
+    if refused_here(owner.failover, refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
     Some(prof_raw)
   }
   let mut serving_strict = false
@@ -934,6 +934,7 @@ fn spend_profile_commit(
     }
     let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran)
     owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~)
+    if !is_api { owner.borrow.say_turn(key, failed_profile, "refused", group, message=error_msg) }
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
   // (a subscription's session goes to another station's subscription first; a session already on a billed-per-use

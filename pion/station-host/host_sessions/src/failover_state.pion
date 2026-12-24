@@ -50,6 +50,13 @@ struct FailoverState {
   // The keys of `spent_strikes` whose limit was an administrator-managed plan's (`is_admin_limit_message`): no quota read
   // clears their mark or strikes, only time, a turn that completes or an explicit reset
   spent_admin : Map[String, Bool]
+  // The keys of `spent_strikes` whose mark is the word of a borrowed account's host (shared_limits.pion)
+  spent_hosted : Map[String, Bool]
+  // When the limit of each key of `spent_strikes` was last met, kept past its cooldown: only a turn begun since says
+  // the account is well
+  spent_last : Map[String, Int64]
+  // By `spent_key`, when what last proved an account well began (handoff_refused.pion)
+  well_at : Map[String, Int64]
   // Store handle for persisting/clearing `profile_spent` rows across restarts and handovers
   mut spent_db : Option[sql_db::Db]
   // Whether `profile_spent` is known made on `spent_db` (a handover's lock may have kept open_schema from making it)
@@ -171,6 +178,9 @@ fn FailoverState::new() -> FailoverState {
     spent_strikes: Map::new(),
     spent_api: Map::new(),
     spent_admin: Map::new(),
+    spent_hosted: Map::new(),
+    spent_last: Map::new(),
+    well_at: Map::new(),
     spent_db: None,
     spent_table_ready: false,
     breaker: CircuitBreaker::new(),
@@ -359,10 +369,12 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
   let _ = self.spent_api.remove(key)
   let _ = self.spent_strikes.remove(key)
   let _ = self.spent_admin.remove(key)
+  let _ = self.spent_hosted.remove(key)
+  let _ = self.spent_last.remove(key)
 }
 
 // The marks kept by the process before (`accounts.ts` `ensureSpentLoaded` 1:1): those past strike decay deleted, the
-// rest read by their end, newest first, a thousand at most. A whole account's still cooling opens its circuit.
+// rest read by their end, newest first, a thousand at most. One still cooling opens its circuit.
 fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int64) -> Unit {
   let mut rows : Array[Map[String, base_codec::Json]] = []
   let cutoff = now_ms - station_drivers::SPENT_STRIKE_DECAY_MS
@@ -390,6 +402,7 @@ fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int
     let is_api = kind == 1L
     if !is_api {
       self.spent_strikes.set(key, (strikes, until_at))
+      self.spent_last.set(key, spent_at)
       if kind == SPENT_KIND_ADMIN { self.spent_admin.set(key, true) }
     }
     if now_ms <= until_at {
@@ -397,22 +410,23 @@ fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int
       self.spent_until.set(key, until_at)
       self.spent_api.set(key, is_api)
       let dur = if until_at > spent_at { until_at - spent_at } else { if is_api { CREDIT_COOLDOWN_MS } else { SUB_SPENT_COOLDOWN_MS } }
-      if group == "" { self.breaker.trip(key, spent_at, least=dur + 1L) }
+      self.breaker.trip(key, spent_at, least=dur + 1L)
     }
   }
 }
 
 // A turn of session `key` that began at `turn_started_at` completed on `profile_id` (its account `account_key`, the
-// model group it ran `scope`): its credit strikes are over, and each of its account's marks that is over, or that began
-// before the turn did (`accounts.ts` `noteTurnSucceeded` 1:1: one begun before a limit says nothing of it).
-fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String, key~ : String = "", account_key~ : String = "", now_ms~ : Int64 = 0L, turn_started_at~ : Int64 = 0L, group~ : String = "") -> Unit {
+// model group it ran `scope`): its credit strikes are over, and each of its account's marks whose limit was met before
+// the turn began. One begun before a limit says nothing of it, however late it ends: its strikes stand for the turn
+// that tries the account. `credit`: false of another station's turn, which says nothing of a key's credit.
+fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String, key~ : String = "", account_key~ : String = "", now_ms~ : Int64 = 0L, turn_started_at~ : Int64 = 0L, group~ : String = "", credit~ : Bool = true) -> Unit {
   match self.credit_strikes.get(profile_id) {
-    Some(st) => {
+    Some(st) if credit => {
       if turn_started_at <= 0L || turn_started_at > st.last_ms {
         let _ = self.credit_strikes.remove(profile_id)
       }
     }
-    None => ()
+    _ => ()
   }
   if key != "" {
     let _ = self.refill_failures.remove(key)
@@ -424,15 +438,11 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String,
     keys.push(k)
     if group != "" { keys.push(spent_key(k, group)) }
   }
+  // (its own group's key alone where its windows are split: the other group is not proven by it)
+  if turn_started_at > 0L { for k in circuit_keys(profile_id, account_key) { self.well(spent_key(k, group), turn_started_at, now_ms) } }
   for k in keys {
-    let active_clear = match self.spent_at.get(k) {
-      Some(at) => {
-        let is_api = self.spent_api.get(k).unwrap_or(false)
-        let until = self.spent_until.get(k).unwrap_or(at + self.spent_cooldown_of(k, is_api))
-        now_ms > until || (turn_started_at > 0L && turn_started_at > at)
-      }
-      None => true
-    }
+    let last = match self.spent_at.get(k) { Some(at) => Some(at); None => self.spent_last.get(k) }
+    let active_clear = match last { Some(at) => turn_started_at > at; None => true }
     if active_clear {
       let had = self.spent_at.contains(k) || self.spent_strikes.contains(k) || self.spent_until.contains(k)
       self.drop_spent(k)
@@ -456,7 +466,7 @@ fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api 
 // CREDIT_COOLDOWN_MS; else for `spent_cooldown_ms`, backed off by the strikes in a row where no quota is read
 // (`accounts.ts` `recordSpentEntry` 1:1), or where it is not to be believed (`is_admin_limit_message`, and any other
 // limit until such a mark's strikes decay: that one, maybe a short rate limit, waits the first cooldown and counts no
-// strike). Only a whole account's opens its circuit.
+// strike). It opens the circuit of what it spent, the account's or its group's.
 fn FailoverState::mark_spent_for_limit(
   self : FailoverState,
   db : sql_db::Db,
@@ -503,21 +513,25 @@ fn FailoverState::mark_spent_for_limit(
   self.spent_until.set(key, until_at)
   self.spent_api.set(key, false)
   self.spent_strikes.set(key, (strikes, until_at))
+  self.spent_last.set(key, now_ms)
+  let _ = self.spent_hosted.remove(key)
   if admin { self.spent_admin.set(key, true) } else { let _ = self.spent_admin.remove(key) }
-  if group == "" { self.breaker.trip(key, now_ms, least=eff_dur + 1L) }
+  self.breaker.trip(key, now_ms, least=eff_dur + 1L)
   self.persist_spent_row(key, now_ms, until_at, strikes, if admin { SPENT_KIND_ADMIN } else { 0L }, db_opt=Some(db))
 }
 
 // An explicit reset (a sign-in, a quota reset said, the account gone): every mark of the profile's and of its account's,
 // whole and of each model group, in memory and kept.
 fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "") -> Unit {
+  let now = host_shim::wall_ms()
+  for group in MARK_GROUPS { for k in circuit_keys(profile_id, account_key) { self.well(spent_key(k, group), now, now) } }
   for k in circuit_keys(profile_id, account_key) {
     self.drop_spent(k)
     for group in ["gemini", "3p"] { self.drop_spent(spent_key(k, group)) }
     self.delete_spent_account(k, db_opt=Some(db))
   }
   let _ = self.credit_strikes.remove(profile_id)
-  for key in circuit_keys(profile_id, account_key) { self.breaker.close(key) }
+  for group in MARK_GROUPS { for k in circuit_keys(profile_id, account_key) { self.breaker.close(spent_key(k, group)) } }
   let suf_id = "\u{0000}" + profile_id
   let suf_acc = if account_key != "" { "\u{0000}" + account_key } else { "" }
   let drop : Array[String] = []

@@ -2385,7 +2385,7 @@ fn actor_handle_ended_with(
   } else if user_or_suspend || !(error is Some(msg) && is_transient_borrow_not_lent_error(msg)) {
     borrow_turn_finished(owner, key)
   }
-  circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
+  circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms, turn=turn)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
   if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
@@ -2422,26 +2422,16 @@ fn actor_handle_ended_with(
   if error.is_none() {
     let _ = owner.failover.auth_reopens.remove(key)
     // (the account the turn ran on, as its limits were marked by, and the model group of its model: `spend_profile_commit`)
-    let (succeeded_acc, turn_started, group) = if owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 {
+    let borrowed_slot = owner.borrow.slot_held.get(key) == Some(run.profile)
+    let (succeeded_acc, turn_started, group) = if borrowed_slot || owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 || owner.failover.handoff_refused.length() > 0 {
       let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => Map::new() }
       let runtime = text_column(srow, "runtime")
-      let started = match db.first("SELECT started_at FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
-        Ok(Some(tr)) => int_column(tr, "started_at")
-        _ => 0L
-      }
-      let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-      let entry = profile_entry_of(cfg, run.profile)
-      let ran = match optional(text_column(srow, "model")) {
-        Some(m) => Some(m)
-        None => match entry { Some(e) => optional(field(e, "model")); None => None }
-      }
-      let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
-      let status = ProfileStatusSnapshot::load_one(db, run.profile)
-      (circuit_account(w_opt, db, owner, run.profile, runtime, snapshot=Some(status)), started, spent_scope(agy, status.health_at(run.profile, None, now_ms).quota, ran))
+      (circuit_account(w_opt, db, owner, run.profile, runtime), turn_began(db, turn), turn_group(w_opt, db, owner, run.profile, runtime, text_column(srow, "model"), now_ms))
     } else {
       ("", 0L, "")
     }
-    owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
+    if borrowed_slot { owner.borrow.say_turn(key, run.profile, "ok", group) }
+    owner.turn_came_through(w_opt, db, run.profile, key, succeeded_acc, now_ms, turn_started, group)
     refused_over(owner, key)
   } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {

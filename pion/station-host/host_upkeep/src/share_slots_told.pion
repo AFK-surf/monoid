@@ -31,7 +31,7 @@ fn Sharing::clear_hosted_slots_for_share(self : Sharing, now : Int64, id : Strin
   if affected.length() > 0 {
     let idx = self.build_slot_index()
     idx.count_remote(self.slots, now)
-    for ak in affected { self.broadcast_slots_for_account(idx, ak, "") }
+    for ak in affected { self.broadcast_slots_for_account(idx, ak, "", now) }
     self.wake_slot_freed()
   }
 }

@@ -1,0 +1,239 @@
+import "base_codec"
+
+// A shared subscription out of use for a while (its provider refused a turn on it) is one state, its host's: the
+// host's sessions actor keeps the mark (host_sessions shared_limits.pion), and the slot protocol carries it.
+//
+// - A borrower says what came of a turn as it lets its slot go (`share.slotRelease` `turn`). Its word is taken for a
+//   session that holds a slot of the account alone, so none is counted twice.
+// - The host says its marks in each answer and `share.slots` it sends (`limits`, `limitsRev`). None refuses a claim:
+//   the borrower keeps them as its own mark, which its account pick reads, so an account with no other to go to still
+//   runs what a person says.
+// - A mark whose time is over is tried by one session among all stations: the first claim after it. The others are
+//   told it stands until that turn ends, SLOT_TRIAL_MS at most.
+//
+// A station from before says and reads none of it, and keeps marks of its own as ever.
+
+let SLOT_TRIAL_MS : Int64 = 120000L
+
+// Under these the slots view keeps the marks the sessions actor says (by profile id) and how often they changed
+// (no share's id: `SLOTS_CHANGED`).
+let LIMITS_OF : String = "\u{0}limits:"
+let LIMITS_REV : String = "\u{0}limitsRev"
+
+/// A mark of an account: the model group it is of ("": the whole account) and when it ends (0: it is over, and no turn
+/// tried the account since).
+pub struct LimitMark {
+  pub group : String
+  pub until : Int64
+}
+
+/// What came of a borrower's turn, or that one now tries an account, as the host's sessions actor is told.
+pub struct SlotSaid {
+  pub profile : String
+  // "trial", "ok", "refused" or "none" (its trial ended with nothing said)
+  pub what : String
+  pub group : String
+  pub message : String
+  // When its turn was let through.
+  pub since : Int64
+  // An account pool's target, whose word marks nothing for the others.
+  pub outside : Bool
+  // Whether it was the one trying the account.
+  pub trial : Bool
+}
+
+// The session that tries an account; `said`: its turn ended, and what it said is not in the marks yet.
+struct SlotTrial {
+  slot : String
+  at : Int64
+  mut said : Bool
+}
+
+fn limit_marks_text(marks : Array[LimitMark]) -> String {
+  let out : Array[String] = []
+  for m in marks { out.push(m.group + "\t" + m.until.to_string()) }
+  out.join("\n")
+}
+
+fn limit_marks_of(text : String) -> Array[LimitMark] {
+  let out : Array[LimitMark] = []
+  if text == "" { return out }
+  for line in text.split("\n") {
+    let tab = line.index_of("\t")
+    if tab < 0 { continue }
+    match sql_db::parse_int64_strict(line.slice(tab + 1, line.length())) {
+      Some(until) => out.push(LimitMark::{ group: line.slice(0, tab), until })
+      None => ()
+    }
+  }
+  out
+}
+
+/// The marks of this station's shared subscriptions, by profile id, as its sessions actor keeps them now. A change is
+/// told to the stations borrowing them.
+pub fn ShareHandle::set_account_limits(self : ShareHandle, marks : Map[String, Array[LimitMark]]) -> Unit {
+  let changed = self.slots_view.with_lock(fn(view) {
+    let mut changed = false
+    for k in view.keys() {
+      if k.starts_with(LIMITS_OF) && !marks.contains(k.slice(LIMITS_OF.length(), k.length())) { let _ = view.remove(k); changed = true }
+    }
+    for id in marks.keys() {
+      let text = limit_marks_text(marks[id])
+      if view.get(LIMITS_OF + id) != Some(text) { view.set(LIMITS_OF + id, text); changed = true }
+    }
+    if changed {
+      let rev = match sql_db::parse_int64_strict(view.get(LIMITS_REV).unwrap_or("")) { Some(n) => n; None => 0L }
+      view.set(LIMITS_REV, (rev + 1L).to_string())
+    }
+    changed
+  })
+  if changed { self.local_active_latch.notify() }
+}
+
+fn Sharing::limits_read(self : Sharing, profile_id : String) -> (Array[LimitMark], Int64) {
+  let (text, rev) = self.slots_view.with_lock(fn(view) {
+    let pair = (view.get(LIMITS_OF + profile_id).unwrap_or(""), view.get(LIMITS_REV).unwrap_or(""))
+    pair
+  })
+  (limit_marks_of(text), match sql_db::parse_int64_strict(rev) { Some(n) => n; None => 0L })
+}
+
+fn trial_key(profile_id : String, group : String) -> String { profile_id + "\x00" + group }
+
+// The trial under way of a mark that is over (None: the next claim is one).
+fn SlotBook::trial_of(self : SlotBook, profile_id : String, group : String, now : Int64) -> Option[SlotTrial] {
+  match self.trials.get(trial_key(profile_id, group)) {
+    Some(t) if now >= t.at && now - t.at < SLOT_TRIAL_MS && (t.said || self.hosted.contains(t.slot)) => Some(t)
+    _ => None
+  }
+}
+
+// What `peer` is told of the marks of `p`: each that stands, and one being tried by another station's session.
+fn Sharing::limits_for(self : Sharing, p : base_codec::Json, peer : String, now : Int64) -> Array[LimitMark] {
+  let id = jstr(p, "id")
+  let out : Array[LimitMark] = []
+  for m in self.limits_read(id).0 {
+    if m.until > now { out.push(m); continue }
+    match self.slots.trial_of(id, m.group, now) {
+      Some(t) if !t.slot.starts_with(peer + "\x00") => out.push(LimitMark::{ group: m.group, until: t.at + SLOT_TRIAL_MS })
+      _ => ()
+    }
+  }
+  out
+}
+
+// What a station's slot counts are weighed against to tell it again: its counts, and the marks it is told.
+fn Sharing::told_sig(self : Sharing, p : base_codec::Json, peer : String, other_active : Int, cap : Option[Int], now : Int64) -> String {
+  let marks = limit_marks_text(self.limits_for(p, peer, now))
+  slot_sig(other_active, cap) + (if marks == "" { "" } else { "|" + marks })
+}
+
+// `answer` with the marks of `p` as `peer` is told them.
+fn Sharing::with_limits(self : Sharing, answer : base_codec::Json, p : base_codec::Json, peer : String, now : Int64) -> base_codec::Json {
+  let marks : Array[base_codec::Json] = []
+  for m in self.limits_for(p, peer, now) {
+    marks.push(base_codec::json_obj([("group", base_codec::json_str(m.group)), ("leftMs", sql_db::int64_to_json(m.until - now))]))
+  }
+  let fields = obj_fields(answer)
+  base_codec::json_obj_set(fields, "limits", base_codec::json_arr(marks))
+  base_codec::json_obj_set(fields, "limitsRev", sql_db::int64_to_json(self.limits_read(jstr(p, "id")).1))
+  base_codec::json_obj(fields)
+}
+
+// A slot given to `slot_key`: it tries each mark of `p` that is over, the whole account's and its model group's
+// (`group`), and that nobody tries.
+fn Sharing::trial_begun(self : Sharing, p : base_codec::Json, slot_key : String, group : String, outside : Bool, now : Int64) -> Unit {
+  let id = jstr(p, "id")
+  for m in self.limits_read(id).0 {
+    if m.until > now || (m.group != "" && m.group != group) || self.slots.trial_of(id, m.group, now) is Some(_) { continue }
+    self.slots.trials.set(trial_key(id, m.group), SlotTrial::{ slot: slot_key, at: now, said: false })
+    self.say_slot(SlotSaid::{ profile: id, what: "trial", group: m.group, message: "", since: now, outside, trial: true })
+  }
+}
+
+// `slot` is let go by its station, saying `turn` of it (None: nothing, or a station from before).
+fn Sharing::slot_turn_ended(self : Sharing, slot_key : String, slot : HostedSlot, turn : base_codec::Json) -> Unit {
+  let group = jstr(turn, "group")
+  let what = match jstr(turn, "said") { "ok" => "ok"; "refused" => "refused"; _ => "none" }
+  let outside = slot.as_ws != ""
+  let mut told = false
+  for m in self.limits_read(slot.profile_id).0 {
+    match self.slots.trials.get(trial_key(slot.profile_id, m.group)) {
+      Some(t) if t.slot == slot_key && !t.said => {
+        // (held until the marks say what came of it, else others would be let through in between)
+        t.said = true
+        // (a limit is of the one mark it names; a turn that succeeds, of its account's whole too)
+        let mine = m.group == group || (m.group == "" && what == "ok")
+        if mine { told = true }
+        self.say_slot(SlotSaid::{ profile: slot.profile_id, what: if mine { what } else { "none" }, group: m.group, message: jstr(turn, "message"), since: slot.since, outside, trial: true })
+      }
+      _ => if what == "ok" && !outside && (m.group == "" || m.group == group) {
+        self.say_slot(SlotSaid::{ profile: slot.profile_id, what, group: m.group, message: "", since: slot.since, outside, trial: false })
+      }
+    }
+  }
+  if what == "refused" && !told {
+    self.say_slot(SlotSaid::{ profile: slot.profile_id, what, group, message: jstr(turn, "message"), since: slot.since, outside, trial: false })
+  }
+}
+
+// The marks changed: a trial that was said is in them now.
+fn SlotBook::trials_settled(self : SlotBook, rev : Int64) -> Unit {
+  if rev == self.trials_rev { return }
+  self.trials_rev = rev
+  for k in self.trials.keys() { if self.trials[k].said { let _ = self.trials.remove(k) } }
+}
+
+fn Sharing::say_slot(self : Sharing, said : SlotSaid) -> Unit {
+  match self.lending.events { Some(q) => { q.push_slot_said(said); self.wake_sessions() }; None => () }
+}
+
+// What a borrowed share's host said of its marks, for the copy's profile: told to the sessions actor before the answer
+// it came with. One older than the last heard of the same run of the host is dropped; one with no `limits` is of a host
+// from before.
+fn Sharing::hear_limits(self : Sharing, share_id : String, got : base_codec::Json, now : Int64) -> Unit {
+  let limits = match jget(got, "limits") { Arr(xs) => xs; _ => return }
+  let rev = match jget(got, "limitsRev") { Num(n, _) => n.to_int64(); _ => return }
+  let epoch = jstr(got, "slotEpoch")
+  let marks : Array[LimitMark] = []
+  for x in limits {
+    match jget(x, "leftMs") { Num(n, _) if n > 0.0 => marks.push(LimitMark::{ group: jstr(x, "group"), until: now + n.to_int64() }); _ => () }
+  }
+  match self.slots.limits_heard.get(share_id) {
+    Some((e, r, none)) if e == epoch && (rev < r || (rev == r && none && marks.length() == 0)) => return
+    _ => ()
+  }
+  self.slots.limits_heard.set(share_id, (epoch, rev, marks.length() == 0))
+  let events = match self.lending.events { Some(q) => q; None => return }
+  let mut any = false
+  for p in config_profiles_disk(self.data) {
+    if borrowed_profile(p) && subscription(p) && jstr(jget(p, "share"), "id") == share_id { events.push_host_limits(jstr(p, "id"), marks); any = true }
+  }
+  if any { self.wake_sessions() }
+}
+
+// What came of the turn a session here ran on a borrowed slot, said to its host as the slot is let go.
+fn Sharing::slot_turn_said(self : Sharing, session : String, profile_id : String, turn : String) -> Unit {
+  match self.slots.borrowed_held.get(session) {
+    Some(h) if h.profile_id == profile_id => self.slots.turns_said.set(session, (profile_id, turn))
+    _ => ()
+  }
+}
+
+// `req`, a release of the slot `held` by `session`, with what came of its turn.
+fn SlotBook::release_with_turn(self : SlotBook, req : base_codec::Json, session : String, held : HeldSlot) -> base_codec::Json {
+  match self.turns_said.get(session) {
+    Some((profile, turn)) => {
+      let _ = self.turns_said.remove(session)
+      match base_codec::json_parse(turn) {
+        Ok(j) if profile == held.profile_id => {
+          let fields = obj_fields(req)
+          base_codec::json_obj_set(fields, "turn", j)
+          base_codec::json_obj(fields)
+        }
+        _ => req
+      }
+    }
+    None => req
+  }
+}

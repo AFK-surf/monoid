@@ -81,8 +81,8 @@ test "share parity: cross-station concurrency slots claim, cap, force, release, 
   debug_assert(profile_cap(book, p, None) == Some(2), "cap 2")
   debug_assert(resolve_account_protection(p, Some(2)), "protection on")
 
-  book.hosted.set("peer-a\x00s1", HostedSlot::{ peer: "peer-a", session: "s1", as_ws: "", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + SLOT_LEASE_MS })
-  book.hosted.set("peer-b\x00s2", HostedSlot::{ peer: "peer-b", session: "s2", as_ws: "", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + 1000L })
+  book.hosted.set("peer-a\x00s1", HostedSlot::{ peer: "peer-a", session: "s1", as_ws: "", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + SLOT_LEASE_MS, since: 0L })
+  book.hosted.set("peer-b\x00s2", HostedSlot::{ peer: "peer-b", session: "s2", as_ws: "", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + 1000L, since: 0L })
   let (host, _) = ss_make_sharing()
   let idx = host.build_slot_index()
   idx.count_remote(book, now)
