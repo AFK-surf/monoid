@@ -517,6 +517,9 @@ fn HubClientPool::rotate_link(
         }
         _ => {
           next_link.superseded = true
+          // (the Hub's word on the replacement is told of the link still serving: what it said to it, or the word kept
+          // from before; none where it let it in)
+          old_link.refusal = next_link.refusal
           if !next_link.closed {
             next_link.close(HUB_UNAVAILABLE)
           }
