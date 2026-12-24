@@ -4,7 +4,7 @@
 // after a compaction; nothing outside a repository.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -232,8 +232,16 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
     }).toString();
   // As agy runs it: `sh -c`, with the station's Node (no native program beside a checkout's hook).
   const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
-  const postInvocation = (conversationId: string) =>
-    JSON.parse(execFileSync("sh", ["-c", command], { input: payload(conversationId, { hookEventName: "PostInvocation" }), env }).toString());
+  // (its input a file: the shell answers without reading it, and a pipe still being written then is an EPIPE here)
+  const postInvocation = (conversationId: string) => {
+    writeFileSync(join(gate, "input.json"), payload(conversationId, { hookEventName: "PostInvocation" }));
+    const input = openSync(join(gate, "input.json"), "r");
+    try {
+      return JSON.parse(execFileSync("sh", ["-c", command], { stdio: [input, "pipe", "inherit"], env }).toString());
+    } finally {
+      closeSync(input);
+    }
+  };
 
   // Nothing queued anywhere: `{}` from the shell, the hook not started.
   assert.deepEqual(postInvocation("c-gate"), {});
