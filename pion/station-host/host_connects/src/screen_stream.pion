@@ -144,16 +144,16 @@ fn SocketStream::dispatch_queued_action(
         }
         return Ok(())
       }
-      match (screen_curtain_request(payload),screen_resolution_request(payload),pipe.volume,screen_volume_request(payload)) {
+      match (screen_curtain_request(payload),screen_display_ask(payload),pipe.volume,screen_volume_request(payload)) {
         (Some(on),_,_,_) => {
           if let Some(c) = curtain {
             let said = c.set(on)
             if said != "" { screen_write(writer,said,stall)? }
           }
         }
-        (None,Some((width,height,hz)),_,_) => {
+        (None,Some(ask),_,_) => {
           if let Some(r) = resolution {
-            let said = r.set(width,height,hz)
+            let said = r.take(ask)
             if said != "" && reader.control.load() == 1 { screen_write(writer,said,stall)? }
           }
         }
@@ -373,7 +373,7 @@ pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, v
   }
   if let (Some(v),Some(_)) = (view,curtain) { v.curtain_ready.store(1) }
   let resolution = match resolution {
-    Some(ask) => Some(ScreenResolution::{ask,views,screen:pipe.screen})
+    Some(ask) => Some(ScreenResolution::{ask,views,screen:pipe.screen,scale:None})
     None => None
   }
   let opts_doc = if fps > 0 { base_codec::json_obj([input_int("fps",fps)]) } else { base_codec::json_obj([]) }
@@ -745,7 +745,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     // answered, finds it to hand its curtain on to)
     let view = if preview { None } else { Some(views.join(pipe.screen,reader,allowed,taken,hc_wall_ms())) }
     let ms = if preview { 500 } else if options.fps > 0 { 1000/options.fps } else { 67 }
-    // (the Mac's curtain where its helper has one, and its resolution, to a view that may drive it)
+    // (the Mac's curtain where its helper has one, and the display's resolution and scale, to a view that may drive it)
     let mac = match helper {
       Some(h) if simulator == "" && allowed && !preview => Some(h)
       _ => None
@@ -757,9 +757,10 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     // (put back as the last view of it ends, whichever: one that only watched too)
     let sizing = match helper {
       Some(h) if simulator == "" && !preview => Some(helper_screen_resolution(w,link.stop,h,views,pipe.screen))
+      None if simulator == "" && !preview => win_screen_resolution(w,link.stop,assets,views,pipe.screen)
       _ => None
     }
-    let resolution = if mac is Some(_) { sizing } else { None }
+    let resolution = if allowed { sizing } else { None }
     if let (Some(v),Some(_)) = (view,curtain) { v.curtain_ready.store(1) }
     let run = match screen_reply(link,w,datagrams) {
       Ok(_) => { timing.begin(); run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths),curtain=curtain,resolution=resolution,drop_folder=Some(drop_folder),writer_failed=Some(timing.writer_failed),over=if entry.is_some() { Some(fn() -> Unit { timing.note_end() }) } else { None }) }

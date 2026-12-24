@@ -1,0 +1,146 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_sys"
+
+/// How long `stillfail-screen` has to say or set the display's scale or resolution, and to put them back once the
+/// station stops.
+let WIN_DISPLAY_MS : Int = 10000
+let WIN_DISPLAY_STOPPING_MS : Int = 3000
+
+/// What a scale is kept under beside its screen's mode (ScreenViews `keep_mode`).
+let SCALE_KEPT : String = "#scale"
+
+/// What a person who drives a screen asks of its display: a resolution (screen_resolution.pion), or a scale
+/// (`{t: "scale", percent}`, a whole 100..500, as Node's `parseScale` reads it).
+enum ScreenDisplayAsk {
+  Size(Int, Int, Option[Int])
+  Scale(Int)
+}
+
+fn screen_display_ask(raw : String) -> Option[ScreenDisplayAsk] {
+  if let Some((width,height,hz)) = screen_resolution_request(raw) { return Some(ScreenDisplayAsk::Size(width,height,hz)) }
+  let doc = match base_codec::json_parse(raw) {
+    Ok(doc) => doc
+    Err(_) => return None
+  }
+  if station_common::json_str_field(doc,"t") != Some("scale") { return None }
+  Some(ScreenDisplayAsk::Scale(scale_percent(doc,"percent")?))
+}
+
+fn scale_percent(doc : base_codec::Json, key : String) -> Option[Int] {
+  match station_common::json_strict_int64_field(doc,key) {
+    Some(n) if n >= 100L && n <= 500L => Some(n.to_int())
+    _ => None
+  }
+}
+
+/// A scale as stillfail-screen says it (`{percent, recommended, steps}`), checked as Node's `scaleOf` checks it, as the
+/// state that tells it; "" when it is not one.
+fn screen_scale_state(told : base_codec::Json) -> String {
+  let (percent,recommended) = match (scale_percent(told,"percent"),scale_percent(told,"recommended")) {
+    (Some(p),Some(r)) => (p,r)
+    _ => return ""
+  }
+  let rows = match base_codec::json_get(told,"steps") {
+    Some(Arr(rows)) => rows
+    _ => return ""
+  }
+  let steps : Array[base_codec::Json] = []
+  for row in rows {
+    match scale_percent(base_codec::json_obj([("step",row)]),"step") {
+      Some(step) => steps.push(base_codec::json_int(step))
+      None => return ""
+    }
+  }
+  let now = [("percent",base_codec::json_int(percent)),("recommended",base_codec::json_int(recommended)),("steps",base_codec::json_arr(steps))]
+  screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("scale",base_codec::json_obj(now))])))
+}
+
+fn ScreenResolution::read_scale(self : ScreenResolution) -> String {
+  match self.scale {
+    Some(ask) => match ask(None) { Some(told) => screen_scale_state(told); None => "" }
+    None => ""
+  }
+}
+
+/// Set as the driving view asks, the scale before kept the first time a view changes it; the state that tells it (""
+/// where it was not set).
+fn ScreenResolution::set_scale(self : ScreenResolution, percent : Int) -> String {
+  let ask = match self.scale {
+    Some(ask) => ask
+    None => return ""
+  }
+  if !self.views.mode_kept(self.screen+SCALE_KEPT) {
+    let before = match ask(None) {
+      Some(told) => scale_percent(told,"percent")
+      None => None
+    }
+    match before {
+      Some(before) => self.views.keep_mode(self.screen+SCALE_KEPT,base_codec::json_stringify(base_codec::json_obj([("percent",base_codec::json_int(before))])))
+      None => return ""
+    }
+  }
+  match ask(Some(percent)) {
+    Some(told) => screen_scale_state(told)
+    None => ""
+  }
+}
+
+/// The last view of the screen ended: the scale it had before a view changed it (not put back: kept for the next end).
+fn ScreenResolution::put_scale_back(self : ScreenResolution) -> Unit {
+  if let Some(ask) = self.scale {
+    if let Some(kept) = self.views.take_mode_if_last(self.screen,what=SCALE_KEPT) {
+      let before = match base_codec::json_parse(kept) { Ok(doc) => scale_percent(doc,"percent"); Err(_) => None }
+      let back = match before { Some(percent) => ask(Some(percent)); None => None }
+      if back is None { self.views.keep_mode(self.screen+SCALE_KEPT,kept) }
+    }
+  }
+}
+
+/// What the driving view asked of the display, done; the state that tells it ("" where it was not).
+fn ScreenResolution::take(self : ScreenResolution, ask : ScreenDisplayAsk) -> String {
+  match ask {
+    Size(width,height,hz) => self.set(width,height,hz)
+    Scale(percent) => self.set_scale(percent)
+  }
+}
+
+/// Windows' main display (station/src/screens/win-desktop.ts): its resolution and its scale, each said and set by a run
+/// of `stillfail-screen resolution [WxH]` or `scale [percent]`. None off Windows, or where the release has none.
+fn win_screen_resolution(w : World, stop : host_runtime::CancelToken, assets : String, views : ScreenViews, screen : String) -> Option[ScreenResolution] {
+  if station_sys::os_name() != "win32" { return None }
+  let binary = win_screen_binary(w,assets)
+  if binary == "" { return None }
+  Some(win_display_over(views,screen,fn(args : Array[String]) -> Option[base_codec::Json] {
+    // (what is asked after the stop is the putting back alone: done all the same, in a shorter time)
+    let (by,ms) = if host_runtime::cancelled(stop) { (host_runtime::CancelToken::new(),WIN_DISPLAY_STOPPING_MS) } else { (stop,WIN_DISPLAY_MS) }
+    let argv = [binary]
+    for arg in args { argv.push(arg) }
+    match host_upkeep::command(w,by,argv,ms) {
+      Ok(said) => match base_codec::json_parse(said) { Ok(told) => Some(told); Err(_) => None }
+      Err(_) => None
+    }
+  }))
+}
+
+/// Windows' display over `run`: stillfail-screen's answer to its arguments, None where there was none.
+fn win_display_over(views : ScreenViews, screen : String, run : (Array[String]) -> Option[base_codec::Json]) -> ScreenResolution {
+  let said = fn(args : Array[String]) -> Option[base_codec::Json] {
+    let told = run(args)?
+    if base_codec::json_get(told,"error") is None { Some(told) } else { None }
+  }
+  ScreenResolution::{views,screen,ask:fn(fields : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] {
+    let doc = base_codec::json_obj(fields)
+    match (station_common::json_strict_int64_field(doc,"width"),station_common::json_strict_int64_field(doc,"height")) {
+      (Some(width),Some(height)) => said(["resolution","\{width}x\{height}"])
+      _ => said(["resolution"])
+    }
+  },scale:Some(fn(percent : Option[Int]) -> Option[base_codec::Json] {
+    match percent {
+      Some(percent) => said(["scale","\{percent}"])
+      None => said(["scale"])
+    }
+  })}
+}
