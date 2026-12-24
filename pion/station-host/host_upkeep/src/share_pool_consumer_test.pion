@@ -389,6 +389,7 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   // A pool host started again hears of the workspace holding none too: a slot of it may have been let go of meanwhile.
   sharing.note_host_slot_epoch(SPC_HOST_A, "ep-1")
   sharing.note_host_slot_epoch(SPC_HOST_A, "ep-2")
+  sharing.slots_due(1006L)
   let said : Map[String, Int] = Map::new()
   for r in spc_drain_asks(sharing) { said.set(jstr(r.2, "as"), match jget(r.2, "active") { Arr(xs) => xs.length(); _ => -1 }) }
   debug_assert(said.get("cust-ws") == Some(0) && said.get("cust-ws-2") == Some(2), "each workspace says what it holds, none too")

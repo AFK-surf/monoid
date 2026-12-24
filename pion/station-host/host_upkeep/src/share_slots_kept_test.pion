@@ -65,6 +65,7 @@ test "a starting station names every slot it took up in one renewal, and one hol
   s.note_host_slot_epoch("st-host", "ep-1")
   debug_assert(s.asks.length() == 0, "nothing said on first hearing of it")
   s.note_host_slot_epoch("st-host", "ep-2")
+  s.slots_due(1000L)
   debug_assert(s.asks.length() == 1, "a slot let go of while the host was away is not left with it")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
@@ -103,28 +104,39 @@ test "a place kept for a turn not begun is renewed while its host has it, and ta
   let _ = wqu_run_sync("/bin/rm", ["-rf", host.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "a grant that says its host started again is named in the renewal it brings, as is a claim under way" (w : World) {
+test "a host started again is told what is held once no claim is under way, and a grant too late for a kept place is let go of" (w : World) {
   station_sys::set_world(w)
   let (root, _, s) = spc_setup("slot-grant-epoch")
   let config = "{\"profiles\":[{\"id\":\"sub-b\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-host\"}}]}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config written")
   let _ = spc_drain_asks(s)
   s.note_host_slot_epoch("st-host", "ep-1")
-  let claim = fn(session : String) -> Int64 {
+  let claim = fn(at : Int64, session : String) -> Int64 {
     let reply : Channel[Result[String, String]] = Channel::new(1)
-    s.claim_borrowed_slot(1000L, "sub-b", session, false, reply)
+    s.claim_borrowed_slot(at, "sub-b", session, false, reply)
     s.next
   }
-  let first = claim("s1")
-  let _ = claim("s2")
+  let granted = share_json("{\"ok\":true,\"slotEpoch\":\"ep-2\"}")
+  let first = claim(1000L, "s1")
+  let second = claim(1000L, "s2")
   let _ = spc_drain_asks(s)
-  s.slot_claim_answered_ok(1001L, first, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("slotEpoch", base_codec::json_str("ep-2"))]))
+  s.slot_claim_answered_ok(1001L, first, granted)
+  s.slots_due(1001L)
+  debug_assert(spc_drain_asks(s).length() == 0, "the other claim may have been granted too: nothing said that leaves it out")
+  s.slot_claim_answered_ok(1002L, second, granted)
+  s.slots_due(1002L)
   let said = spc_drain_asks(s)
   debug_assert(said.length() == 1 && jstr(said[0].2, "method") == "share.slotRenew", "one renewal")
-  let sessions = fn(field : String) -> String {
-    match jget(said[0].2, field) { Arr(xs) if xs.length() == 1 => jstr(xs[0], "session"); _ => "" }
-  }
-  debug_assert(sessions("active") == "s1", "the slot just granted is held")
-  debug_assert(sessions("kept") == "s2", "one asked for is kept if it was granted")
+  debug_assert((match jget(said[0].2, "active") { Arr(xs) => xs.length(); _ => 0 }) == 2, "both are held")
+
+  // A turn not begun whose claim was given up on (an account that starts none without its host's word).
+  s.adopt_borrowed_slots(2000L, [("sub-b", "s3", "", true)].to_imm())
+  let late = claim(2000L, "s3")
+  s.slots.pending_claims[late].replied = true
+  let _ = spc_drain_asks(s)
+  s.slot_claim_answered_ok(6000L, late, granted)
+  let after = spc_drain_asks(s)
+  debug_assert(after.length() == 1 && jstr(after[0].2, "method") == "share.slotRelease" && jstr(after[0].2, "session") == "s3", "its slot is given back")
+  debug_assert(!s.slots.borrowed_held.contains("s3") && s.slots.borrowed_held.length() == 2, "and named in no later renewal")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
