@@ -125,7 +125,9 @@ pub enum Request {
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
+  // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
+  PersonChangedOverview
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)

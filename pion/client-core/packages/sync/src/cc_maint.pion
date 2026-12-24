@@ -15,6 +15,7 @@ pub enum MaintJob {
   ChatIndex(String)
   LogIndex(String)
   ChatDerive
+  ChatFolders
   ChatCounts
   TagCounts
   RunCounts
@@ -222,6 +223,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_chat_derive_needed(db) {
     self.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  }
+  if store::maint_chat_folders_pending(db) {
+    self.maint_add(maint_task(store::CHAT_FOLDERS_TASK, MaintJob::ChatFolders))
   }
   if !db.verified_tables.contains("chat_counts") {
     self.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
@@ -839,6 +843,12 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
         store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
         _ => ()
       }
+      s
+    }
+    MaintJob::ChatFolders => {
+      let (s, changed) = store::maint_chat_folders(db, b, n)
+      // (a chat's folder moved: every list is read again, as after `chat.derive`)
+      if changed { self.jobs_kept.chat_remade = true }
       s
     }
     MaintJob::WorkspaceCounts => store::maint_workspace_counts(db, b, n)
