@@ -9,6 +9,7 @@ import "i18n"
 import "present"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 /// The two cores, stepped as one.
@@ -93,6 +94,47 @@ test "filed rows: the web's page is asked to load again for a runtime not known,
   gp_must(fs_trouble(v) == fs_unknown("nova", web=true) && told.contains(fs_unknown("nova", web=true)), "the web: " + fs_trouble(v))
   let (v, _, _) = fs_step(p, FcCmd::Fold(1), "the web, folded")
   gp_must(fs_trouble(v) == "", "the web, folded: " + fs_trouble(v))
+  p.0.shell.dispose()
+  p.1.shell.dispose()
+}
+
+test "filed rows: a chat put in order by hand that goes to another station keeps its place, told by its move alone" {
+  let p = fs_pair()
+  // (the chat is at both stations: the one it goes to told of it before the move is heard. Beside a pinned one the
+  // list shows two rows of its folder, by hand the chat itself and one of the oldest, so where it goes to is listed by
+  // its columns alone)
+  let there = fc_id(0, 18)
+  let row = present::cj_with(fc_row(0, 18, 1, 0, 1, 390), "clientKey", base_codec::json_str("ck-there"))
+  let _ = fs_step(p, FcCmd::Window(3), "three rows")
+  for s in [p.0, p.1] { s.told(1, "chat-shared", base_codec::json_stringify(row)) }
+  let _ = fs_step(p, FcCmd::Row(0, 18, 1, 0, 1, 390), "at both")
+  let _ = fs_step(p, FcCmd::Hand(1, [(0, 18, false), (2, 12, false)]), "by hand")
+  let shown = fn(v : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    for g in present::cj_arr(v, "groups") {
+      if present::cj_string(g, "key") != Some("folder:f1") { continue }
+      for d in present::cj_arr(g, "items") { out.push(present::cj_string(d, "station").unwrap_or("") + "/" + present::cj_string(d, "id").unwrap_or("")) }
+    }
+    out
+  }
+  let count = fn(v : base_codec::Json) -> Int {
+    for g in present::cj_arr(v, "groups") { if present::cj_string(g, "key") == Some("folder:f1") { return present::cj_num(g, "chatCount").unwrap_or(-1.0).to_int() } }
+    -1
+  }
+  let second = pa_station(2) + "/" + fc_id(2, 12)
+  let (before, _, path) = fs_step(p, FcCmd::Advance(400), "kept")
+  gp_must(path == "narrow" && shown(before) == [pa_station(0) + "/" + there, second], "before: " + path + " " + shown(before).join(" "))
+  let (again, _, _) = fs_step(p, FcCmd::Advance(50), "from memory")
+  gp_must(base_codec::json_stringify(again) == base_codec::json_stringify(before), "the list is kept")
+  for s in [p.0, p.1] { gp_must(s.core.keep_chat_move(pa_station(0), there, Some(store::MovedTo::{ station: pa_station(1), thread: Some(19), there: None, at: Some(1L), came: false })), "moved"); s.core.refresh_chat_moves(pa_station(0), destinations=[pa_station(1)]) }
+  let (after, told, path) = fs_step(p, FcCmd::Advance(400), "moved")
+  gp_must(path == "narrow" && shown(after) == [pa_station(1) + "/" + there, second], "after: " + path + " " + shown(after).join(" "))
+  gp_must(count(after) == count(before) - 1, "counted once: " + count(before).to_string() + " then " + count(after).to_string())
+  gp_must(told.contains(pa_station(1)), "its page is told: " + told)
+  for s in [p.0, p.1] { gp_must(s.core.keep_chat_move(pa_station(0), there, None), "back"); s.core.refresh_chat_moves(pa_station(0)) }
+  // (its row went with the move: the station it is back at tells it again)
+  let (back, _, _) = fs_step(p, FcCmd::Row(0, 18, 1, 0, 1, 390), "back")
+  gp_must(shown(back) == shown(before) && count(back) == count(before), "back: " + shown(back).join(" "))
   p.0.shell.dispose()
   p.1.shell.dispose()
 }
