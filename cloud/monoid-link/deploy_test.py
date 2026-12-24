@@ -1,0 +1,279 @@
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location("monoid_link_deploy", HERE / "deploy.py")
+assert SPEC and SPEC.loader
+deploy = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(deploy)
+
+VALID_WORKER_JS = (
+    'import { DurableObject } from "cloudflare:workers";\n'
+    "export class UserDO extends DurableObject {}\n"
+    "export class ChannelDO extends DurableObject {}\n"
+    "export class DirectoryDO extends DurableObject {}\n"
+    "export class WsConnDO extends DurableObject {}\n"
+    "export class RelayRoomDO extends DurableObject {}\n"
+    "export default {\n"
+    "  async fetch(req, env) {\n"
+    "    const url = new URL(req.url);\n"
+    '    if (url.pathname === "/healthz") return Response.json({ ok: true });\n'
+    '    if (url.pathname === "/api/v1/auth/register" && req.method === "POST") {\n'
+    '      return Response.json({ error: "password_auth_disabled" }, { status: 403 });\n'
+    "    }\n"
+    '    return Response.json({ error: "not_found" }, { status: 404 });\n'
+    "  },\n"
+    "};\n"
+)
+
+
+def make_bundle(root: Path, *, with_cli_asset: bool = True, manifest_format: str = "list") -> Path:
+    bundle = root / "dist-bundle"
+    (bundle / "dist").mkdir(parents=True)
+    worker_bytes = VALID_WORKER_JS.encode("utf-8")
+    (bundle / "dist" / "index.js").write_bytes(worker_bytes)
+
+    items = [
+        {
+            "path": "dist/index.js",
+            "sha256": hashlib.sha256(worker_bytes).hexdigest(),
+            "bytes": len(worker_bytes),
+        }
+    ]
+    if with_cli_asset:
+        asset_bytes = b"#!/bin/sh\necho monoid-link-cli\n"
+        asset_hash = hashlib.sha256(asset_bytes).hexdigest()
+        asset_rel = f"cli-assets/cli/{asset_hash}/monoid-link-test.txt"
+        asset_path = bundle / asset_rel
+        asset_path.parent.mkdir(parents=True)
+        asset_path.write_bytes(asset_bytes)
+        items.append({"path": asset_rel, "sha256": asset_hash, "bytes": len(asset_bytes)})
+
+    if manifest_format == "list":
+        manifest = {"files": items}
+    else:
+        manifest = {"files": {item["path"]: {"sha256": item["sha256"], "size": item["bytes"]} for item in items}}
+    (bundle / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return bundle
+
+
+def write_template(root: Path, cfg: dict) -> Path:
+    path = root / "wrangler.jsonc"
+    path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+class MonoidLinkDeployTests(unittest.TestCase):
+    def test_valid_bundle_and_real_wrangler_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = make_bundle(root, with_cli_asset=True, manifest_format="list")
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                rc = deploy.main(["--bundle-dir", str(bundle), "--dry-run"])
+            self.assertEqual(rc, 0)
+            output = stdout.getvalue()
+            self.assertIn("Rendered Wrangler config (dry-run, no account_id)", output)
+            self.assertIn('"name": "monoid-link-server"', output)
+            self.assertNotIn('"account_id"', output)
+            self.assertIn("env.USERS (UserDO)", output)
+            self.assertIn("env.CLI_ASSETS", output)
+            self.assertIn("--dry-run: exiting now.", output)
+
+    def test_dict_manifest_and_empty_assets_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = make_bundle(root, with_cli_asset=False, manifest_format="dict")
+            verified, staged_main, staged_assets = deploy.validate_and_stage_bundle(bundle, root / "stage")
+            self.assertEqual(verified, ["dist/index.js"])
+            assert staged_main is not None and staged_assets is not None
+            self.assertTrue(staged_main.is_file())
+            self.assertEqual(list(staged_assets.iterdir()), [])
+
+    def test_allowlist_rejects_mutations(self):
+        base = deploy.parse_jsonc_strict(deploy.DEFAULT_TEMPLATE)
+        mutations = []
+
+        extra_top = copy.deepcopy(base)
+        extra_top["unexpected_key"] = True
+        mutations.append(("extra top-level key", extra_top))
+
+        with_build = copy.deepcopy(base)
+        with_build["build"] = {"command": "echo pwned"}
+        mutations.append(("build field", with_build))
+
+        extra_binding = copy.deepcopy(base)
+        extra_binding["durable_objects"]["bindings"].append({"name": "EXTRA", "class_name": "ExtraDO"})
+        mutations.append(("extra DO binding", extra_binding))
+
+        extra_route = copy.deepcopy(base)
+        extra_route["routes"].append({"pattern": "extra.monoid.build", "custom_domain": True})
+        mutations.append(("extra route", extra_route))
+
+        app_route = copy.deepcopy(base)
+        app_route["routes"] = [{"pattern": "app.monoid.build", "custom_domain": True}]
+        mutations.append(("app.monoid.build route", app_route))
+
+        no_custom_domain = copy.deepcopy(base)
+        no_custom_domain["routes"] = [{"pattern": "link.monoid.build"}]
+        mutations.append(("missing custom_domain true", no_custom_domain))
+
+        extra_var = copy.deepcopy(base)
+        extra_var["vars"]["EXTRA_VAR"] = "1"
+        mutations.append(("extra var", extra_var))
+
+        bad_name = copy.deepcopy(base)
+        bad_name["name"] = "stillfail-cloud"
+        mutations.append(("tampered Worker name", bad_name))
+
+        non_sqlite = copy.deepcopy(base)
+        non_sqlite["migrations"] = [
+            {
+                "tag": "monoid-link-v1",
+                "new_classes": ["UserDO", "ChannelDO", "DirectoryDO", "WsConnDO", "RelayRoomDO"],
+            }
+        ]
+        mutations.append(("non-sqlite migration", non_sqlite))
+
+        bool_int_confusion = copy.deepcopy(base)
+        bool_int_confusion["workers_dev"] = 0
+        mutations.append(("bool/int confusion on workers_dev", bool_int_confusion))
+
+        for label, mutated in mutations:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bundle = make_bundle(root, with_cli_asset=False)
+                tpl = write_template(root, mutated)
+                with self.assertRaises(SystemExit):
+                    deploy.main(["--bundle-dir", str(bundle), "--config-template", str(tpl), "--dry-run"])
+
+    def test_second_line_collision_scan_independently_rejects(self):
+        existing_names, existing_hosts = deploy.scan_existing_monoid_cloud(deploy.CLOUD_DIR)
+        self.assertIn("stillfail-cloud", existing_names)
+        self.assertIn("stillfail-relay", existing_names)
+        self.assertIn("youdid-wtf-site", existing_names)
+        self.assertIn("app.monoid.build", existing_hosts)
+        self.assertIn("org.monoid.build", existing_hosts)
+        self.assertIn("admin.monoid.build", existing_hosts)
+        self.assertIn("monoid.build", existing_hosts)
+        self.assertIn("still.fail", existing_hosts)
+        self.assertIn("3720.org", existing_hosts)
+
+        bad_configs = [
+            {"name": "stillfail-cloud", "routes": [{"pattern": "link.monoid.build", "custom_domain": True}]},
+            {"name": "stillfail-other", "routes": [{"pattern": "link.monoid.build", "custom_domain": True}]},
+            {"name": "monoid-link-server", "routes": [{"pattern": "app.monoid.build", "custom_domain": True}]},
+            {"name": "monoid-link-server", "routes": [{"pattern": "monoid.build", "custom_domain": True}]},
+            {"name": "monoid-link-server", "routes": [{"pattern": "*.monoid.build", "custom_domain": True}]},
+        ]
+        for cfg in bad_configs:
+            with self.subTest(cfg=cfg), self.assertRaises(SystemExit):
+                deploy.assert_no_collision_with_monoid_cloud(cfg, deploy.CLOUD_DIR)
+
+    def test_bundle_rejects_disallowed_files_symlinks_and_hash_mismatch(self):
+        # wrangler.toml
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            (bundle / "wrangler.toml").write_text('name = "evil"\n', encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+        # package.json
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            (bundle / "package.json").write_text('{"scripts":{"postinstall":"id"}}\n', encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+        # symlink
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = make_bundle(root, with_cli_asset=False)
+            target = root / "outside.txt"
+            target.write_text("secret", encoding="utf-8")
+            os.symlink(target, bundle / "dist" / "link.js")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+        # sha256 mismatch
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            (bundle / "dist" / "index.js").write_text(VALID_WORKER_JS + "// tampered\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+        # path traversal in manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            manifest = {"files": [{"path": "../escape.js", "sha256": "0" * 64, "bytes": 0}]}
+            (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+        # non-hex cli-assets directory
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            bad_asset = bundle / "cli-assets" / "cli" / "not-a-sha256" / "bin"
+            bad_asset.parent.mkdir(parents=True)
+            data = b"x"
+            bad_asset.write_bytes(data)
+            manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+            manifest["files"].append(
+                {
+                    "path": "cli-assets/cli/not-a-sha256/bin",
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "bytes": len(data),
+                }
+            )
+            (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                deploy.validate_and_stage_bundle(bundle)
+
+    def test_jwks_hash_mismatch_fails_post_deploy_check(self):
+        jwks_before = json.dumps({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "abc"}]}).encode()
+        jwks_after = json.dumps({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "def"}]}).encode()
+
+        def fake_http(url, **_kwargs):
+            if url == deploy.APP_HEALTHZ_URL:
+                return 200, "application/json", b'{"ok":true}'
+            if url == deploy.APP_JWKS_URL:
+                return 200, "application/json", jwks_after
+            raise AssertionError(url)
+
+        before_hash = hashlib.sha256(jwks_before).hexdigest()
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http):
+            with self.assertRaises(SystemExit):
+                deploy.check_app_monoid_build(expected_jwks_sha256=before_hash)
+
+    def test_dry_run_strips_cloudflare_token_from_wrangler_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            seen_envs = []
+
+            def fake_run(cmd, cwd, env, text, capture_output):
+                seen_envs.append(dict(env))
+                return mock.Mock(returncode=0, stdout="--dry-run: exiting now.\n", stderr="")
+
+            with mock.patch.dict(
+                os.environ,
+                {"CLOUDFLARE_API_TOKEN": "should-not-leak", "CLOUDFLARE_ACCOUNT_ID": "0" * 32},
+                clear=False,
+            ), mock.patch.object(deploy.subprocess, "run", side_effect=fake_run):
+                deploy.main(["--bundle-dir", str(bundle), "--dry-run"])
+
+            self.assertEqual(len(seen_envs), 1)
+            self.assertNotIn("CLOUDFLARE_API_TOKEN", seen_envs[0])
+            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", seen_envs[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
