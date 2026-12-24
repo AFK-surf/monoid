@@ -1746,8 +1746,18 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
             Option::None => ()
           }
         }, loc="src/controls/menu_node.pion@ui")
+        // (one ticked with the menu open still, on its own among what it goes with: a box, seen to be ticked before it is;
+        // where the row is rounder than the column stands in, that much narrower, at the column's end: past the row's
+        // corner, not in it off centre)
+        let boxed = fn() { item().checkbox && item().stays_open && !check_end }
+        col.show(boxed, fn(slot) {
+          let past = signals::untracked(fn() { dmax(0.0, menu_item_corner() - text_in - reach) })
+          slot.padding(.Is((past, 0.0, 0.0, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
+          check_mark_node(slot, checked, small=menu_check_w - past, loc="src/controls/menu_node.pion@ui")
+        }, loc="src/controls/menu_node.pion@ui")
         let mark = fn() {
           let it = item()
+          if boxed() { return "" }
           match it.chosen {
             // (at its row's end where the menu says so: none here)
             // (at its row's end where the menu says so: none here)

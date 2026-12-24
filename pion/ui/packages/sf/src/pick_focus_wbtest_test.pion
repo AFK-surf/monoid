@@ -323,3 +323,32 @@ test "a pick's panel with a field the focus went into as it opened, a row clicke
   }
   if !(failed.is_empty()) { panic("assertion failed: " + failed.join("\n")) }
 }
+
+///|
+test "a pick's tick: pressed, it is ticked with the pick open still, on a sheet and beside its opener; the one picked closes it" {
+  for w in [390.0, 1000.0] {
+    presenters_reset()
+    let on : signals::Signal[Bool] = signals::signal(false)
+    let picked : signals::Ref[Array[String]] = signals::ref_new([])
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+      ui::set_tree_theme(ui_theme_now)
+      presented_nodes(root, loc="src/controls/pick_focus_wbtest.pion@ui")
+    }, w=w, h=700.0, platform=if w < 500.0 { 2 } else { 0 }, loc="src/controls/pick_focus_wbtest.pion@ui")
+    t.draw()
+    pick("迁到", [choice("a", "甲"), choice("b", "乙")], "", fn(k) { picked.v.push(k) }, from=at_point(200.0, 200.0), search=false, tick=pick_tick("一起带走", fn() { on.get() }, fn(v) { on.set(v) }, note="比较慢"))
+    t.run_for(ui::move_most_ms)
+    for want in [true, false, true] {
+      let (x, y) = collections::opt_unwrap(t.find("一起带走"))
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if on.untracked() != want { panic("ticked \{on.untracked()}, wants \{want}") }
+      if t.find("乙") is Option::None || t.find("比较慢") is Option::None { panic("the pick closed as it was ticked") }
+    }
+    if !picked.v.is_empty() { panic("a tick picks nothing") }
+    let (x, y) = collections::opt_unwrap(t.find("乙"))
+    t.tap(x, y)
+    t.run_for(ui::move_most_ms)
+    if picked.v.length() != 1 || picked.v[0] != "b" { panic("the one picked") }
+    if t.find("甲") is Some(_) { panic("the pick is open still") }
+  }
+}

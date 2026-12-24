@@ -101,6 +101,21 @@ pub struct Choice {
 }
 
 ///|
+/// How what is picked is taken (pick's `tick`): what it is called, what it does under it (`note`, "" none), whether it is
+/// ticked now, and told what it is to be as it is pressed.
+pub struct PickTick {
+  pub label : String
+  pub note : String
+  pub on : () -> Bool
+  pub turn : (Bool) -> Unit
+}
+
+///|
+pub fn pick_tick(label : String, on : () -> Bool, turn : (Bool) -> Unit, note~ : String = "") -> PickTick {
+  PickTick::{ label, note, on, turn }
+}
+
+///|
 /// What marks a choice (its `mark`), said as what it is, so that a sheet of the old frame and a panel of the window's
 /// tree each draw it their own way (choice_mark, choice_mark_node): a station's (`OfStation`: its emoji and its icon,
 /// station_icon's, this machine's or a station's where it has none (`here`), in `ink` as it is now), or a picture of
@@ -154,7 +169,7 @@ pub fn choice(key : String, label : String, note? : String, value? : String, ico
 /// What a presenter shows.
 enum Shows {
   Menu(Array[Option[MenuItem]], String, view::Along, view::Side)
-  Pick(String, Array[Choice], String, (String) -> Unit, view::Along, view::Side, Bool)
+  Pick(String, Array[Choice], String, (String) -> Unit, view::Along, view::Side, Bool, Option[PickTick])
   Panel(PanelOf)
   Confirm(String, String, String, String, Bool, () -> Unit, Array[(String, String)], Option[(view::View) -> Unit], Option[() -> Bool])
   Ask(String, String, String, String, String, Bool, Bool, (String) -> Unit)
@@ -609,13 +624,13 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     }
     // (a short pick, the same: a page of that sheet, as its menu's further levels are)
     // (a short pick, the same: a page of that sheet, as its menu's further levels are)
-    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices.length(), search) && menu_can_push_sheet(old) => {
+    (Some(old), Pick(title, choices, chosen, choose, _, _, search, tick)) if pick_menu_of(choices.length(), search) && menu_can_push_sheet(old) => {
       let serial = old.serial
       let page = sheet_nodes_panel(title, 0.0, fn(col, close) {
         sheet_pick_node(col, choices, chosen, ui::Field::new(text=""), false, false, fn(k) {
           close()
           chosen_in(serial, fn() { choose(k) })
-        }, loc="src/controls/presenters.pion@ui")
+        }, tick=tick, loc="src/controls/presenters.pion@ui")
       })
       panel_page(old, page, from, gone)
       return
@@ -650,8 +665,8 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
       menu_push(old, items, title, gone)
       return
     }
-    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices.length(), search) && menu_can_push_popover(old) => {
-      menu_push(old, pick_menu_items(choices, chosen, choose), title, gone, extras=pick_menu_extras(choices))
+    (Some(old), Pick(title, choices, chosen, choose, _, _, search, tick)) if pick_menu_of(choices.length(), search) && menu_can_push_popover(old) => {
+      menu_push(old, pick_menu_items(choices, chosen, choose, tick=tick), title, gone, extras=pick_menu_extras(choices, tick=tick))
       return
     }
     (Some(old), Confirm(title, words, warning, action, danger, run, facts, body, disabled)) if menu_can_push_popover(old) && !menu_cascades_now() && body is Option::None && disabled is Option::None => {
@@ -791,13 +806,14 @@ pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> 
 ///|
 /// A pick of one of `choices` (`chosen` the one now), titled `title` ("" none), opened by `from`: chosen, it closes and `choose`
 /// goes on with its key. Longer than pick_search_from, a line to search them by is over them, unless not `search`
-/// (a few steps of a number: nothing to look for, and no keyboard up for it).
-pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (String) -> Unit, from~ : Beside, along? : view::Along, side? : view::Side, search? : Bool) -> Unit {
+/// (a few steps of a number: nothing to look for, and no keyboard up for it). `tick`: how the one picked is taken, ticked
+/// or not under a line after the choices, the pick open still (not one with a search over it).
+pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (String) -> Unit, from~ : Beside, along? : view::Along, side? : view::Side, search? : Bool, tick? : PickTick) -> Unit {
   let along = match along { Some(v) => v, None => view::Along::Start }
   let side = match side { Some(v) => v, None => .Bottom }
   let search = match search { Some(v) => v, None => true }
 
-  present(.Pick(title, choices, chosen, choose, along, side, search), from.anchor())
+  present(.Pick(title, choices, chosen, choose, along, side, search, tick), from.anchor())
 }
 
 ///|
@@ -1881,7 +1897,7 @@ fn small_as_popover(shows : Shows, from : Anchor, held : Bool, win_h : Double) -
   match shows {
     Shows::Menu(items, _, _, _) =>
     small_menu_popover(from, win_h, collections::arr_iter(items).filter(fn(x) { x is Some(_) }).count())
-    .Pick(_, choices, _, _, _, _, search) =>
+    .Pick(_, choices, _, _, _, _, search, _) =>
     pick_menu_of(choices.length(), search) && small_menu_popover(from, win_h, choices.length())
     Shows::Panel(x) => x.popover && !x.stage && !x.form && !x.nodes.steps && !x.grows && small_popover_anchor(from, win_h)
     Shows::Confirm(_, _, _, _, _, _, _, _, _) | .Ask(_, _, _, _, _, _, _, _) => false
@@ -1960,7 +1976,7 @@ fn how_of(shows : Shows, from : Anchor, held : Bool, sheet : Bool, win_h : Doubl
     (_, Shows::Panel(x)) if x.stage => (.AsDialog)
     (true, _) => if small_as_popover(shows, from, held, win_h) { .AsPopover } else { .AsSheet }
     (false, Shows::Panel(x)) if from == .Unanchored || x.form => (.AsDialog)
-    (false, Shows::Menu(_, _, _, _)) | (false, Pick(_, _, _, _, _, _, _)) | (false, Shows::Panel(_)) => (.AsPopover)
+    (false, Shows::Menu(_, _, _, _)) | (false, Pick(_, _, _, _, _, _, _, _)) | (false, Shows::Panel(_)) => (.AsPopover)
     (false, Confirm(_, _, _, _, _, _, _, _, _)) | (false, Ask(_, _, _, _, _, _, _, _)) => .AsDialog
   }
 }

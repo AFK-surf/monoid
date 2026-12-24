@@ -560,8 +560,9 @@ test "a chat's menu: 迁移到另一台 station to the workspace's owners and ad
 }
 
 ///|
-test "a chat moved whole only where 全量迁移 is chosen first: the stations listed again, the one picked asked with its files and what it needs" {
-  for phone in [false, true] {
+test "a chat moved whole only where 全量迁移 is ticked first: the stations stay, the one picked asked with its files and what it needs; unticked again, light" {
+  for pair in [(false, false), (true, false), (false, true), (true, true)] {
+    let (phone, light) = pair
     let calls : Array[Made] = []
     let t = if phone {
       wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) { open_fixture_over("chat-agent-move", src) })
@@ -578,16 +579,20 @@ test "a chat moved whole only where 全量迁移 is chosen first: the stations l
       move_pick(t, "迁移到另一台 station")
     }
     move_audit(t, "light list")
-    if !move_said(t, "全量迁移…") { panic("no way to a full move: " + move_all_words(t)) }
-    move_press(t, "全量迁移…")
-    t.run_for(ui::move_most_ms)
-    move_audit(t, "full list")
-    if move_calls(calls, "move.start").length() != 0 { panic("choosing a full move starts nothing by itself") }
+    let tick = if move_said(t, "全量迁移") { "全量迁移" } else { sf::t("web-pages.stations.move.full") }
+    let times = if light { 2 } else { 1 }
+    for _ in 0..<times {
+      move_press(t, tick)
+      t.run_for(ui::move_most_ms)
+      move_audit(t, "ticked")
+      if !move_said(t, tick) || !move_said(t, "Cedar") { panic("the list closed as it was ticked: " + move_all_words(t)) }
+    }
+    if move_calls(calls, "move.start").length() != 0 { panic("ticking a full move starts nothing by itself") }
     move_press(t, "Cedar")
     let asked = move_calls(calls, "move.start")
     if asked.length() != 1 { panic("one ask: \{asked.length()} " + move_all_words(t)) }
     let p = Some(asked[0])
-    if (settings::text(p, "to"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("st3", "s-c1", "with", true) { panic("full: " + asked[0].stringify()) }
+    if (settings::text(p, "to"), settings::text(p, "item"), settings::text(p, "files"), settings::flag(p, "withNeeds")) != ("st3", "s-c1", if light { "without" } else { "with" }, !light) { panic("full: " + asked[0].stringify()) }
   }
 }
 

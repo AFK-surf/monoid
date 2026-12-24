@@ -51,13 +51,13 @@ fn sheet_shows_panel(p : Presented) -> PanelOf {
     // (what it holds as it is now, where it is kept: given anew there whole, then told, presented_changed)
     // (what it holds as it is now, where it is kept: given anew there whole, then told, presented_changed)
     Shows::Menu(items, title, _, _) => menu_sheet_panel(serial, title, fn() { presented_items_of(serial, items) })
-    .Pick(title, choices, chosen, choose, _, _, search) => {
+    .Pick(title, choices, chosen, choose, _, _, search, tick) => {
       let many = choices.length() >= pick_search_from
       sheet_nodes_panel(title, if many { sheet_long_pick } else { 0.0 }, fn(col, close) {
         sheet_pick_node(col, choices, chosen, p.line, many, search && many, fn(k) {
           close()
           choose(k)
-        }, loc="src/controls/sheet_shows_node.pion@ui")
+        }, tick=tick, loc="src/controls/sheet_shows_node.pion@ui")
       })
     }
     Shows::Panel(x) => x
@@ -386,9 +386,9 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
 ///|
 /// A pick's choices in `col` of its sheet (sheet_body's): each a row, the one `chosen` checked; `many` (a share of the
 /// window tall) its list scrolling in the room it leaves, `search` (its line, `line`) over it, what is typed finding
-/// by the words (pick_found), none found said so. `choose` with a choice's key, once.
+/// by the words (pick_found), none found said so. `choose` with a choice's key, once. Its `tick` under a line after them.
 
-fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, line : ui::Field, many : Bool, search : Bool, choose : (String) -> Unit, loc~ : String = "") -> Unit {
+fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, line : ui::Field, many : Bool, search : Bool, choose : (String) -> Unit, tick~ : Option[PickTick] = Option::None, loc~ : String = "") -> Unit {
   let index = if search { pick_index(choices) } else { [] }
   let found_c = signals::computed_by(fn(_) { if search { pick_found_indexed(choices, index, line.text()) } else { choices } }, same=fn(a, b) { physical_equal(a, b) }, loc="src/controls/sheet_shows_node.pion@ui")
   let found = fn() { found_c.get() }
@@ -472,6 +472,16 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
     } else {
       all.box(rows, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
     }
+    match tick {
+      Some(k) => {
+        all.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+        all.box(fn(cell) {
+          sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note=k.note, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
+        }, loc="src/controls/sheet_shows_node.pion@ui")
+        |> ignore
+      }
+      Option::None => ()
+    }
   }, loc="src/controls/sheet_shows_node.pion@ui")
   |> ignore
 }
@@ -502,13 +512,13 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 /// A row of a sheet (sheet_row's) in `parent`: its `choice_mark()` while it has one, else its icon (`icon()`, muted, red
 /// where `danger()`) or its `mark`, before its words (each followed as it changes), its words (`label()`, one line, cut
 /// short where it has not the room), its `value` at its end, a check in the
-/// accent while `on()`, a chevron at its end while it asks more first (`further()`), its `note` under them (what leads it
+/// accent while `on()` (none where `boxed`: its `mark` is a box that says so), a chevron at its end while it asks more first (`further()`), its `note` under them (what leads it
 /// by its first line); red where `danger()`, faint and taking
 /// no press where `disabled()`; lit under the hand, rippling under a finger's press; pressed, `press`. Across its
 /// column, flush with the sheet's sides (panel_row_in_node): its ground takes its shape from the sheet's, square (the
 /// corner rule's "one across its container").
 
-fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, loc~ : String = "") -> Unit {
+fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
@@ -582,7 +592,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
       if value != "" {
         words_node(at, fn() { value }, fn() { pick_value }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
       }
-      at.show(on, at_once=true, fn(k) {
+      at.show(fn() { on() && !boxed }, at_once=true, fn(k) {
         k.lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         icon_node(k, "check", sheet_row_check, .By(fn() { th().p.accent }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
       }, loc="src/controls/sheet_shows_node.pion@ui")
