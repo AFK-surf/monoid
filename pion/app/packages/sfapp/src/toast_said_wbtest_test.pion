@@ -355,3 +355,36 @@ test "W102 R3: narrow pushed page scrolled away from bottom does not jump when t
     panic("W102 R3: page scrolled away from bottom jumped on toast (before_y=\{before_anchor.1}, after_y=\{after_anchor.1})")
   }
 }
+
+///|
+test "a narrow chat's toast it would lie on stands over the card of its failed move, and one that clears it stays at the foot" {
+  let foot_of = fn(mode : String, words : String) -> (Double, Double, Option[(Double, Double)]) {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    sfbase::toast_later(words)
+    t.frame()
+    t.run_for(motion::presence_in_ms)
+    let r = collections::opt_unwrap(t.query(.Status, label=words)).rect
+    let card = match t.find(sf::t("web-main.chat.moveFailedTitle", args=[("station", "Cedar")])) {
+      Some((_, title)) => Some((title, collections::opt_unwrap(t.find(sf::t("web-main.chat.moveFull"))).1))
+      Option::None => Option::None
+    }
+    (r.1, r.1 + r.3, card)
+  }
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  let (_, plain, none) = foot_of("chat", long)
+  if none is Some(_) { panic("a card where none is") }
+  let (_, over, card) = foot_of("chat-move-failed", long)
+  match card {
+    Some((title, _)) => if over > title || over >= plain { panic("on the card: toast foot \{over}, title \{title}, plain \{plain}") }
+    Option::None => panic("no card to stand over")
+  }
+  let (_, short_plain, _) = foot_of("chat", "甲")
+  let (top, short, card) = foot_of("chat-move-failed", "甲")
+  match card {
+    Some((_, press)) => if (short - short_plain).abs() > 0.5 || top <= press { panic("one clear of it moved: \{short} against \{short_plain}, top \{top}, press \{press}") }
+    Option::None => panic("no card to clear")
+  }
+}

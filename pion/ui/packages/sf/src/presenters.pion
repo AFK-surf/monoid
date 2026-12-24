@@ -110,11 +110,13 @@ pub struct PickTick {
   pub sum : Option[() -> String]
   pub on : () -> Bool
   pub turn : (Bool) -> Unit
+  // As it is and not to be turned now: faint, taking no press.
+  pub fixed : () -> Bool
 }
 
 ///|
-pub fn pick_tick(label : String, on : () -> Bool, turn : (Bool) -> Unit, note~ : () -> String, sum? : () -> String) -> PickTick {
-  PickTick::{ label, note, sum, on, turn }
+pub fn pick_tick(label : String, on : () -> Bool, turn : (Bool) -> Unit, note~ : () -> String, sum? : () -> String, fixed~ : () -> Bool = fn() { false }) -> PickTick {
+  PickTick::{ label, note, sum, on, turn, fixed }
 }
 
 ///|

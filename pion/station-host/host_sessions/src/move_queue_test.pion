@@ -58,6 +58,19 @@ test "move queue: stopping a chat that waits takes it out and leaves the running
   debug_assert(mq_next(m) == "","nothing left")
 }
 
+test "move queue: a stop naming a chat never ends the turn of another workspace, nor of a chat that went before it" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  let lang = w18s_en_words()
+  if mq_move(m,"k1") != 202 || mq_next(m) != "k1" { panic("one runs") }
+  // (gone already, its show still owed; and one of another workspace waiting)
+  m.shown.asked_at("h-gone","show","ws","st2","Cedar",["gone"])
+  m.shown.asked_at("queued:far","queued","ws-2","st2","Cedar",["far"])
+  if m.stop_reply(lang,"ws","lin@example.com",item="gone").status != 409 || m.stopping() { panic("one that went stops nothing") }
+  if m.stop_reply(lang,"ws","lin@example.com",item="far").status != 409 || m.stopping() { panic("another workspace's stops nothing here") }
+  if m.stop_reply(lang,"ws","lin@example.com",item="k1").status != 200 || !m.stopping() { panic("the one that runs stops") }
+}
+
 test "move queue: it is bounded, and one that waited keeps its workspace" (w : World) {
   station_sys::set_world(w)
   let m = idle_mover()

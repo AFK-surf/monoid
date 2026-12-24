@@ -560,7 +560,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       ]
       if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
       if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
-      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") {
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") && cl_str(c, "stage") != Some("queued") {
         fs.push(("canPause", base_codec::json_bool(true)))
       }
       match detail {

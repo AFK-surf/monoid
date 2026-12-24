@@ -203,7 +203,9 @@ fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String)
   for target in sfbase::move_targets_of(targets.value) {
     let id = target.station
     if id != "" && ws + "/" + id == address {
-      return Some((item, id, target.why))
+      // (one press moves a chat light alone: from a station too old for that, why instead)
+      let why = if target.why == "" && chat_move_full_only(targets) { sf::t("web-pages.stations.move.fullOnly") } else { target.why }
+      return Some((item, id, why))
     }
   }
   None

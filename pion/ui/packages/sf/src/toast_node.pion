@@ -284,9 +284,10 @@ fn toast_foot_room(sc : view::View, scroll : view::Scroll, cover_sig : signals::
 ///|
 /// The toasts `toasts` gives, over all of `parent` (toaster's: `duration`, `acted`, `gone`, read out as a region named
 /// `label`, its times as `key`'s: toast_due, toast_rest), at the window's foot `bottom` over its system's
-/// bars, `w` wide at most, each in still.fail's look. The node.
+/// bars, `w` wide at most, each in still.fail's look. How tall they stand together is told in `tall` where one is given
+/// (kept as they go), for a `bottom` that keeps them off something. The node.
 
-pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration : (Toast) -> Double, bottom : () -> Double, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, w? : Double, label? : String, loc~ : String = "") -> view::View {
+pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration : (Toast) -> Double, bottom : () -> Double, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, w? : Double, label? : String, tall? : signals::Signal[Double], loc~ : String = "") -> view::View {
   let key = match key { Some(x) => x, None => "toast" }
   let w = match w { Some(x) => x, None => toast_max }
   let label = match label { Some(x) => x, None => signals::untracked(fn() { t("web-main.toasts.label") }) }
@@ -336,6 +337,10 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
         return
       }
       let stack_h = total_h + 8.0 * (count - 1).to_double()
+      match tall {
+        Some(s) => s.set(stack_h)
+        None => ()
+      }
       let stack_bottom = wh - foot - b
       let stack_top = stack_bottom - stack_h
       let avail_w = dmax(0.0, ww - left - right)

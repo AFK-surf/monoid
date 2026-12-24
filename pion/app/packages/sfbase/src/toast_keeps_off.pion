@@ -1,0 +1,64 @@
+import "signals"
+import "ui"
+import "view"
+
+// The cards with something to press that a window's toast stands over, never on: a chat's failed move, a move under way
+// at its foot, a turn to try again. Each says where it is laid out while it is there (toast_keeps_off); the toast's
+// place reads them (toast_over_cards).
+
+///|
+struct ToastCard {
+  tree : Int
+  // Its top and its foot in the window; None before it is laid out.
+  at : signals::Signal[Option[(Double, Double)]]
+}
+
+///|
+// monoid-process-global: each card names its window (its view tree); a reader takes its own tree's alone.
+let toast_cards : Array[ToastCard] = []
+
+///|
+// monoid-process-global: says a card came or went; each window reads its own cards again.
+let toast_cards_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+fn toast_keeps_off_reset() -> Unit {
+  if toast_cards.length() == 0 { return }
+  toast_cards.clear()
+  toast_cards_told.set(toast_cards_told.untracked() + 1)
+}
+
+///|
+/// Card `v` is one its window's toast keeps off, as long as it is there.
+pub fn toast_keeps_off(v : view::View) -> Unit {
+  let card = ToastCard::{ tree: v.tree_id(), at: signals::signal(Option::None, same=fn(a, b) { a == b }) }
+  toast_cards.push(card)
+  toast_cards_told.set(toast_cards_told.untracked() + 1)
+  v.owns_while(fn() {
+    let kept : Array[ToastCard] = []
+    for c in toast_cards { if !physical_equal(c, card) { kept.push(c) } }
+    if kept.length() == toast_cards.length() { return }
+    toast_cards.clear()
+    for c in kept { toast_cards.push(c) }
+    toast_cards_told.set(toast_cards_told.untracked() + 1)
+  }) |> ignore
+  v.on_layout(fn(_, y, _, h) { card.at.set(if h > 0.0 { Some((y, y + h)) } else { Option::None }) }) |> ignore
+}
+
+///|
+/// Where the foot of tree `tree`'s toast, `tall` high, stands in its window: at `line`, or over the cards it would lie on there,
+/// never higher than `least` (then where it was: a card as tall as the window leaves no room over it).
+pub fn toast_over_cards(tree : Int, line : Double, tall : Double, least : Double) -> Double {
+  toast_cards_told.get() |> ignore
+  let gap = ui::Space::px(.S2)
+  let mut at = line
+  for _ in toast_cards {
+    let from = at
+    for c in toast_cards {
+      guard c.tree == tree && c.at.get() is Some((top, foot)) && top < at && foot + gap > at - tall else { continue }
+      at = top - gap
+    }
+    if at == from { break }
+  }
+  if at < least { line } else { at }
+}

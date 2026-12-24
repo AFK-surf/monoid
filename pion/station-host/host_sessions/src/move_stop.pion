@@ -59,7 +59,7 @@ fn stop_item(body : String) -> String {
 // never another's move where its own is over.
 pub fn MoveHandle::stop_reply(self : MoveHandle, lang : host_upkeep::Words, ws : String, by : String, item~ : String = "") -> host_http::Reply {
   let stopped = if item == "" { self.stop_turn(ws,by) } else {
-    self.drop_queued(ws,item) || (self.shown.includes_session(item) && self.stop_turn(ws,by))
+    self.drop_queued(ws,item) || (self.shown.in_turn(ws,item) && self.stop_turn(ws,by))
   }
   if stopped { move_reply(200,base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
   else { move_error(409,move_words(lang,"station.move.notRunning",[])) }

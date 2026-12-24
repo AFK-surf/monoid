@@ -38,10 +38,23 @@ fn chat_move_watch_reset() -> Unit {
 }
 
 ///|
-/// Whether the chat a move of `session` (as its row says it: `row_session`) was asked of is the one on screen.
+// The chats on screen read up from their foot, where what a move came to stands (`station:session`).
+// monoid-process-global: keyed by station and chat; the watch it serves is one for the whole app.
+let chats_off_foot : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
+/// Whether chat `session` of `station` is on screen read up from its foot now (`away`).
+pub fn chat_off_foot(station : String, session : String, away : Bool) -> Unit {
+  let key = station + ":" + session
+  if away { chats_off_foot.set(key, true) } else { chats_off_foot.remove(key) }
+}
+
+///|
+/// Whether the chat a move of `session` (as its row says it: `row_session`) was asked of is the one on screen, at its
+/// foot, where its card says it failed.
 fn move_failed_on_screen(station : String, session : String, row_session : String) -> Bool {
   match signals::untracked(chat_in_view) {
-    Some(r) => r.station == station && r.session != "" && (r.session == session || r.session == row_session)
+    Some(r) => r.station == station && r.session != "" && (r.session == session || r.session == row_session) && !collections::ordered_map_contains_mapkey(chats_off_foot, station + ":" + r.session)
     Option::None => false
   }
 }

@@ -1144,7 +1144,9 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
       .gap(.Is(ui::Space::S4.px()), loc="src/sfpages/message_decision_node.pion@stillfail")
       .padding(.By(fn() { (sf::theme().items.mark + ui::Space::S2.px(), 0.0, 6.0, sf::dmax(0.0, (head(r) - meta_line(r)) / 2.0)) }), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      for full in [false, true] {
+      // (light not offered from a station too old for it: it would only be refused)
+      let light = fn() { !chat_move_full_only(src.topic("stationMove", chat_move_params(here.station)).get()) }
+      let link = fn(r : view::View, full : Bool) {
         sf::link_node(r, fn() { sf::t(if full { "web-main.chat.moveFull" } else { "web-main.chat.moveLight" }) }, fn() {
           guard signals::untracked(failed) is Some((to_id, to_name, _, at)) else { return }
           guard to_id != "" else { return }
@@ -1152,7 +1154,10 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
         }, style=fn() { feedback_open_words }, ink=fn() { sf::theme().p.text }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       }
+      r.show(light, at_once=true, fn(l) { link(l, false) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      link(r, true)
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sfbase::toast_keeps_off(card)
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }

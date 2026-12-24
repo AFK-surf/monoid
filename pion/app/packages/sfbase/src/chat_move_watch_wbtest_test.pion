@@ -75,10 +75,18 @@ test "chat_move_watch leaves a failure to the card of the chat on screen, and sa
   row.set(failed(200.0))
   if toast_words() != "" { panic("a toast over the card: " + toast_words()) }
   if released != ["chatRow"] { panic("still watched") }
-  let _ = app.nav.pop()
+  // (read up from its foot, its card is out of sight)
+  chat_off_foot("s1", "k1", true)
   chat_move_watch(src, "s1", "k1", "s2", "Cedar", 200.0)
   held_build()
   row.set(failed(300.0))
+  if toast_words() != "Failed to move to “Cedar”: disk full" { panic("not said away from its foot: " + toast_words()) }
+  chat_off_foot("s1", "k1", false)
+  app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
+  let _ = app.nav.pop()
+  chat_move_watch(src, "s1", "k1", "s2", "Cedar", 300.0)
+  held_build()
+  row.set(failed(400.0))
   if toast_words() != "Failed to move to “Cedar”: disk full" { panic("not said behind: " + toast_words()) }
   sf::set_language(Option::None)
   chat_move_watch_reset()

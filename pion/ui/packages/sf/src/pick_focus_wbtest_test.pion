@@ -353,3 +353,23 @@ test "a pick's tick: pressed, it is ticked with the pick open still, on a sheet 
     if t.find("甲") is Some(_) { panic("the pick is open still") }
   }
 }
+
+///|
+test "a pick's tick held as it is: said and ticked, and a press turns nothing, on a sheet and beside its opener" {
+  for w in [390.0, 1000.0] {
+    presenters_reset()
+    let turned : signals::Ref[Int] = signals::ref_new(0)
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+      ui::set_tree_theme(ui_theme_now)
+      presented_nodes(root, loc="src/controls/pick_focus_wbtest.pion@ui")
+    }, w=w, h=700.0, platform=if w < 500.0 { 2 } else { 0 }, loc="src/controls/pick_focus_wbtest.pion@ui")
+    t.draw()
+    pick("迁到", [choice("a", "甲")], "", fn(_) { }, from=at_point(200.0, 200.0), search=false, tick=pick_tick("一起带走", fn() { true }, fn(_) { turned.v = turned.v + 1 }, note=fn() { "只能这样" }, fixed=fn() { true }))
+    t.run_for(ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find("一起带走"))
+    t.tap(x, y)
+    t.run_for(ui::move_most_ms)
+    if turned.v != 0 { panic("turned at \{w}") }
+    if t.find("只能这样") is Option::None { panic("why it is held, at \{w}") }
+  }
+}
