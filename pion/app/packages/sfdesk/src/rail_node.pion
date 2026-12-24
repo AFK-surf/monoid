@@ -353,7 +353,8 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
       rail_key_node(recap, tips, at, fn() { sfnoel::recap_open() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
         // (never `sparks`: that is 一键整理's, in the sidebar beside it)
-        sfpages::pb_invar_icon_node(k.sq, "santa-hat", rail_icon_size, .By(k.ink)) |> ignore
+        // (it nods as the recap opens, and as it is back here)
+        sfpages::santa_hat_node(k.sq, rail_icon_size, .By(k.ink), sfnoel::recap_open) |> ignore
       })
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
