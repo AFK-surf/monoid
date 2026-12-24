@@ -213,6 +213,32 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
   ch_must(bare.contains("\"name\":\"Elm\"") && !bare.contains("\"measuring\":true") && st1.count("GET", "/move/size") == sizes, "no size asked: " + bare)
 }
 
+test "a station is held back from a chat only where it would surely refuse: a model in any spelling the station takes, an Antigravity account by its check alone" {
+  for pair in [
+    ("gemini-4-neon-medium", "gemini-4-neon-high"),
+    ("claude-opus-5-5-20260514", "claude-opus-5-5-high"),
+    ("claude-opus-5-5-20260514", "us.anthropic.claude-opus-5-5-v1:0"),
+    ("claude-opus-5-5@20260514", "claude-opus-5-5-20260601"),
+    ("claude-opus-5.5[1m]", "anthropic/claude-opus-5-5"),
+    ("fusion-opus-4-6-high-sidekick-sonnet-4-6", "fusion-opus-4-6-medium-sidekick-sonnet-4-6"),
+  ] {
+    let (a, b) = pair
+    ch_must(models_may_match(a, b) && models_may_match(b, a), "one model: " + a + " and " + b)
+  }
+  ch_must(!models_may_match("claude-opus-5-5", "gemini-4-neon") && !models_may_match("", "gemini-4-neon"), "two models")
+  let takes = fn(more : String) -> Bool {
+    profile_may_take(dk_parse("{\"id\":\"p\",\"runtimes\":[\"agy\"],\"model\":\"gemini-4-neon\"" + more + "}"), "agy", "claude-opus-5-5")
+  }
+  ch_must(takes(""), "never checked")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[]}"), "its check lists none")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-5-5-high\"]}"), "its check lists it")
+  ch_must(!takes(",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}"), "its check lists others alone")
+  ch_must(!takes(",\"modelPolicy\":\"allowlist\""), "kept to its own list")
+  let spent = dk_parse("{\"state\":\"ok\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":99999999999999},{\"scope\":\"gemini\",\"usedPercent\":5,\"resetsAt\":99999999999999}]}")
+  ch_must(!profile_quota_exhausted(spent, "google/gemini-4-neon", 1.0), "a provider's name before a Gemini model")
+  ch_must(profile_quota_exhausted(spent, "claude-opus-5-5", 1.0), "the others' group is used up")
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

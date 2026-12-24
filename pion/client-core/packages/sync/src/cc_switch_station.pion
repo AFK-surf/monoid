@@ -93,7 +93,9 @@ fn switch_window_applies(w : base_codec::Json, model : String, has_group_scope :
     if mkey == "" {
       return true
     }
-    let want = if mkey.starts_with("gemini") || mkey.starts_with("gemma") { "gemini" } else { "3p" }
+    // (without its provider or region, as the station reads it)
+    let key = base_codec::model_key(mkey)
+    let want = if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }
     return sc == want
   }
   if mkey == "" {

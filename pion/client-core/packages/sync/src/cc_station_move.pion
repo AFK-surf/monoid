@@ -255,14 +255,18 @@ fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, s
   out
 }
 
-/// Whether two spellings may name one model: what the station's own comparison drops (a provider, a region, a date, a
-/// tier, its letters' case) leaves one within the other. Looser than the station's, never stricter.
+/// Whether two spellings may name one model: `model_key`'s, which drops a provider, a region, a version stamp, a date
+/// and a Devin Fusion's effort, less its context and its effort, one within the other. Looser than the station's own
+/// comparison, never stricter.
 fn models_may_match(a : String, b : String) -> Bool {
   let bare = fn(model : String) -> String {
-    let m = ascii_lower(model).replace(".", "-")
-    let mut at = m.length()
-    while at > 0 && m[at - 1] != 47 { at -= 1 }
-    m.slice(at, m.length())
+    let key = base_codec::model_key(model)
+    let at = key.index_of("[")
+    let m = if at >= 0 { key.slice(0, at) } else { key }
+    for tail in ["-none", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] {
+      if m.ends_with(tail) && m.length() > tail.length() { return m.slice(0, m.length() - tail.length()) }
+    }
+    m
   }
   let (x, y) = (bare(a), bare(b))
   x != "" && y != "" && (x.contains(y) || y.contains(x))
@@ -270,8 +274,9 @@ fn models_may_match(a : String, b : String) -> Bool {
 
 /// Whether account `p` may take a chat of `model` on `runtime` handed to its station, its quota aside: false only where
 /// that station would surely refuse it (`handoff_admit_local`). An account of the chat's own runtime takes a model it
-/// does not list, unless it keeps to a list of its own or is Antigravity's; one of another runtime must list it. This
-/// keeps a station from being chosen, so in doubt it is true: `profile_runs_rank`, which only recommends, is stricter.
+/// does not list, unless it keeps to a list of its own, or is Antigravity's and its last check listed others alone; one
+/// of another runtime must list it. This keeps a station from being chosen, so in doubt it is true:
+/// `profile_runs_rank`, which only recommends, is stricter.
 fn profile_may_take(p : base_codec::Json, runtime : String, model : String) -> Bool {
   let off = fn(name : String) -> Bool { base_codec::json_get(p, name) is Some(base_codec::Json::Bool(false)) }
   if off("enabled") || off("serves") { return false }
@@ -284,14 +289,18 @@ fn profile_may_take(p : base_codec::Json, runtime : String, model : String) -> B
     match cj_string(p, "runtime") { Some(rt) if rt != "" => rts.push(rt); _ => return true }
   }
   let own = rts.contains(runtime)
-  if own && runtime != "agy" && cj_string(p, "modelPolicy") != Some("allowlist") { return true }
+  let checked = present::ch_strings(present::cj_arr(chk, "models"))
+  let loose = own && cj_string(p, "modelPolicy") != Some("allowlist")
+  if loose && (runtime != "agy" || state != "ok" || checked.length() == 0) { return true }
   let mut native = false
   for rt in rts { if rt != "acp" { native = true } }
   if !own && (runtime == "acp" || !native) { return false }
   if present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) { return false }
-  let listed = present::ch_strings(present::cj_arr(p, "models"))
-  for m in present::ch_strings(present::cj_arr(chk, "models")) { listed.push(m) }
-  match cj_string(p, "model") { Some(m) if m != "" => listed.push(m); _ => () }
+  let listed = checked
+  if !loose {
+    for m in present::ch_strings(present::cj_arr(p, "models")) { listed.push(m) }
+    match cj_string(p, "model") { Some(m) if m != "" => listed.push(m); _ => () }
+  }
   if listed.length() == 0 { return true }
   for m in listed { if models_may_match(m, model) { return true } }
   false
