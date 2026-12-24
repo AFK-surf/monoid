@@ -21,6 +21,8 @@ from ci_plan_pion_ui import (
     ALL_KEYS,
     ALL_TRIGGER_EXACT,
     GROUP_RUNS,
+    HOST_JAVA_SKIP_STEP,
+    HOST_JAVA_STEPS,
     MAIN_INPUTS,
     PLAN_STEP,
     checkouts,
@@ -1415,6 +1417,63 @@ class WebBuildGroupTest(unittest.TestCase):
                     lines = [x for x in f.read().split("\n") if x]
                 self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, so))
 
+    def test_a_plan_that_failed_open_never_says_java_was_left_out(self) -> None:
+        # (the plan step, then the py-java step, their own scripts under bash. The diff here holds no Java input: where
+        # the plan stands py_java is false, and where every job runs for want of a plan it is true)
+        plan = _job_blocks(self.text)["plan"]
+
+        def script(head: str) -> str:
+            body = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(head, 1)[1], re.M).group(1)
+            return "\n".join(line[10:] for line in body.split("\n"))
+
+        whole = "\n".join(f"{k}=false" for k in ALL_KEYS)
+        cases = [  # (event, what the planner prints, its exit code, git-history.sh's, base known, py_java)
+            (ev, *c) for ev in ("merge_group", "pull_request")
+            for c in ((whole, 0, 0, True, "false"), (whole, 3, 0, True, "true"), ("", 0, 0, True, "true"),
+                      (whole + "\nweb_build=true", 0, 0, True, "true"))
+        ] + [("merge_group", whole, 0, 0, False, "true"), ("pull_request", whole, 0, 1, True, "true"),
+             ("push", whole, 0, 0, True, "true")]
+        with tempfile.TemporaryDirectory(prefix="pion-ui-plan-java-") as tmp:
+            def write(path: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(tmp, path)), exist_ok=True)
+                with open(os.path.join(tmp, path), "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            def git(*a: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", *a], cwd=tmp).decode().strip()
+            git("init", "-q")
+            write("a.txt", "a\n")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("remote", "add", "origin", "file://" + tmp)
+            git("update-ref", "refs/remotes/origin/main", base)
+            write("README.md", "b\n")
+            git("add", "README.md")
+            git("commit", "-q", "-m", "head")
+            write("plan.sh", script(f"name: {PLAN_STEP}"))
+            write("java.sh", script("id: py-java"))
+            for i, (ev, said, rc, history, known, want) in enumerate(cases):
+                write("pion/app/scripts/ci_plan_pion_ui.py",
+                      f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
+                write("scripts/git-history.sh", f"exit {history}\n")
+                temp = os.path.join(tmp, f"t{i}")
+                os.mkdir(temp)
+                env = {**os.environ, "GITHUB_EVENT_NAME": ev, "GITHUB_REF": "refs/heads/x", "RUNNER_TEMP": temp,
+                       "MERGE_GROUP_BASE_SHA": base if known else ""}
+                out = {}
+                for step in ("plan", "java"):
+                    said_to = os.path.join(temp, step)
+                    subprocess.run(["bash", "-e", f"{step}.sh"], cwd=tmp, env={**env, "GITHUB_OUTPUT": said_to},
+                                   capture_output=True, text=True, check=True)
+                    with open(said_to, encoding="utf-8") as f:
+                        out[step] = f.read().split()
+                with self.subTest(event=ev, said=said, rc=rc, history=history, known=known):
+                    self.assertEqual(out["java"], [f"py_java={want}"])
+                    if want == "true" and ev != "push":
+                        self.assertEqual(out["plan"], [f"{k}=true" for k in ALL_KEYS])
+
     def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
         for p in (
             "pion/client-core/packages/sync/src/foo_test.pion",
@@ -2324,6 +2383,65 @@ class MainPlanTest(unittest.TestCase):
             next(a for a in api if a["name"] == "pion-ui-check")["steps"].append({"name": "Upload", "conclusion": c})
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
+    def test_hosts_java_steps_may_be_skipped_only_where_the_plan_says_so(self) -> None:
+        said = {"name": HOST_JAVA_SKIP_STEP, "conclusion": "success"}
+        planned = {"name": PLAN_STEP, "conclusion": "success"}
+
+        def host(java, plans, **others) -> str | None:
+            api = _api_jobs()
+            build = next(a for a in api if a["name"] == "pion-app-host-build")
+            for st in build["steps"]:
+                st["conclusion"] = {**dict.fromkeys(HOST_JAVA_STEPS, java), **others}.get(st["name"], st["conclusion"])
+            ev = group_evidence(api + plans)
+            # (a skip in host's steps is host's alone; a step that did not pass fails every group of its job)
+            if all(st["conclusion"] in ("success", "skipped") for st in build["steps"]):
+                self.assertEqual({k for k, v in ev.items() if v} - {"host"}, set())
+            return ev["host"]
+
+        def plan(*steps, **kw) -> dict:
+            return {"name": "plan", "status": "completed", "conclusion": "success", "steps": list(steps), **kw}
+
+        good = plan(planned, said)
+        self.assertIsNone(host("skipped", [good]))
+        # (said to be left out and yet run: they passed)
+        self.assertIsNone(host("success", [good]))
+        for one in HOST_JAVA_STEPS:
+            self.assertIsNone(host("success", [good], **{one: "skipped"}), one)
+            self.assertIsNotNone(host("success", [plan(planned)], **{one: "skipped"}), one)
+        bad = {
+            "no plan job": [],
+            "two plan jobs": [good, good],
+            "a run from before the step": [plan(planned)],
+            "said twice": [plan(planned, said, said)],
+            "not said": [plan(planned, dict(said, conclusion="skipped"))],
+            "said and failed": [plan(planned, dict(said, conclusion="failure"))],
+            "said and cancelled": [plan(planned, dict(said, conclusion="cancelled"))],
+            "said, not ended": [plan(planned, dict(said, conclusion=None))],
+            "another name": [plan(planned, dict(said, name=HOST_JAVA_SKIP_STEP + "."))],
+            "said by another job": [plan(planned), dict(good, name="pion-ui-gate")],
+            "no plan step": [plan(said)],
+            "the plan step skipped": [plan(dict(planned, conclusion="skipped"), said)],
+            "another step failed": [plan(planned, said, {"name": "x", "conclusion": "failure"})],
+            "plan running": [dict(good, status="in_progress", conclusion=None)],
+            **{f"plan {c}": [dict(good, conclusion=c)] for c in ("failure", "cancelled", "skipped", "timed_out")},
+        }
+        for why, plans in bad.items():
+            self.assertIsNotNone(host("skipped", plans), why)
+            self.assertIsNone(host("success", plans), why)
+        # (nothing else of host's may be skipped, and the two may not fail)
+        for name in GROUP_RUNS["host"]["pion-app-host-build"]:
+            if name not in HOST_JAVA_STEPS:
+                self.assertIsNotNone(host("skipped", [good], **{name: "skipped"}), name)
+        for name in HOST_JAVA_STEPS:
+            for c in ("failure", "cancelled", None):
+                self.assertIsNotNone(host("skipped", [good], **{name: c}), (name, c))
+            # (each still listed once)
+            for n in (0, 2):
+                api = _api_jobs()
+                build = next(a for a in api if a["name"] == "pion-app-host-build")
+                build["steps"] = [st for st in build["steps"] if st["name"] != name] + [{"name": name, "conclusion": "skipped"}] * n
+                self.assertIsNotNone(group_evidence(api + [good])["host"], (name, n))
+
     def test_realsize_and_fullstack_are_each_their_own_groups_evidence(self) -> None:
         # (pion-app-realsize runs for ui_suites alone; pion-app-host-build gates host, fullstack and rules_sched by step)
         for c in ("failure", "skipped", "cancelled"):
@@ -2382,7 +2500,7 @@ class MainPlanTest(unittest.TestCase):
         jobs = _history_jobs("rules_sched")
         host_build = next(j for j in jobs if j["name"] == "pion-app-host-build")
         for st in host_build["steps"]:
-            if st["name"] in ("Restore Android Java apk.lock deps cache", "Set up Node for host build"):
+            if st["name"] in HOST_JAVA_STEPS:
                 st["conclusion"] = "skipped"
         self.assertTrue(m._planned_skip("rules_sched", jobs))
         # (a job that did not pass, a step of its own that ran, or no other group's step that ran is no planned skip)
@@ -2928,6 +3046,22 @@ class WorkflowConditionsTest(unittest.TestCase):
             self.assertLessEqual(everything, self._host_build_steps_run(result, set(), ev, ref), (result, ev))
         for ev in ("merge_group", "pull_request"):
             self.assertIsNone(self._host_build_steps_run("failure", set(), ev))
+
+    def test_the_plan_says_when_hosts_java_steps_are_left_out(self) -> None:
+        self.assertEqual(HOST_JAVA_SKIP_STEP, "Record that host's Android Java steps are planned out")
+        plan = self.blocks["plan"]
+        steps = _steps(plan)
+        self.assertEqual([s["if"] for s in steps if s["name"] == HOST_JAVA_SKIP_STEP], ["steps.py-java.outputs.py_java == 'false'"])
+        # (the output the two steps' own conditions read, set before the step reads it)
+        self.assertIn("      py_java: ${{ steps.py-java.outputs.py_java }}\n", plan)
+        self.assertLess(plan.index("        id: py-java\n"), plan.index(f"- name: {HOST_JAVA_SKIP_STEP}\n"))
+        self.assertNotIn("continue-on-error", plan.split(f"- name: {HOST_JAVA_SKIP_STEP}\n", 1)[1].split("\n      - ", 1)[0])
+        # (py_java leaves out those two of host's steps and no other)
+        host = set(GROUP_RUNS["host"]["pion-app-host-build"])
+        self.assertLessEqual(set(HOST_JAVA_STEPS), host)
+        for ev in ("merge_group", "pull_request"):
+            self.assertEqual(host - self._host_build_steps_run("success", {"host"}, ev), set(HOST_JAVA_STEPS), ev)
+            self.assertLessEqual(host, self._host_build_steps_run("success", {"host", "py_java"}, ev), ev)
 
     def test_host_build_saves_only_the_caches_of_the_groups_it_ran(self) -> None:
         host = {"Check host-build cache save budget (main / workflow_dispatch / schedule)",
@@ -3633,6 +3767,25 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_sha: head_tree},
         )
         self.assertEqual(got, self.planned("pion/ui/packages/sf/src/b.pion"), logs)
+
+    def test_main_reuses_a_merge_group_that_left_hosts_java_steps_out(self) -> None:
+        mg_sha = "d" * 40
+        mg_run = self.base(mg_sha, id=90, run_number=90, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        for said, want in ((True, set()), (False, {"host"})):
+            jobs = _history_jobs()
+            if said:
+                jobs[0]["steps"].append({"name": HOST_JAVA_SKIP_STEP, "conclusion": "success"})
+            for st in next(j for j in jobs if j["name"] == "pion-app-host-build")["steps"]:
+                if st["name"] in HOST_JAVA_STEPS:
+                    st["conclusion"] = "skipped"
+            got, logs = self.run_main(
+                [self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")],
+                now_epoch=1800000000.0,
+                jobs={50: _history_jobs(), 90: jobs},
+                mg_runs=[mg_run],
+                mg_trees={mg_sha: self.git("rev-parse", "HEAD^{tree}")},
+            )
+            self.assertEqual(got, want, logs)
 
     def test_main_chained_merge_group_evidence_relay(self) -> None:
         # Commit 1 (base_sha) touched UI, its merge_group run 80 passed all groups, so its push: main run 50

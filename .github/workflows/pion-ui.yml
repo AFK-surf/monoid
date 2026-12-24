@@ -238,6 +238,8 @@ jobs:
             if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
               ! validate_plan "$plan_out"; then
               echo "::warning::merge_group plan failed or said other than its outputs once each; failing open to full pion-ui run"
+              # (a plan that failed narrows nothing: without this the lane gates below read the diff as verified)
+              rm -f "$RUNNER_TEMP/changed.z.ok"
               plan_out="$(emit_all)"
             fi
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
@@ -293,6 +295,7 @@ jobs:
           if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
             ! validate_plan "$plan_out"; then
             echo "::warning::branch plan failed or said other than its outputs once each; failing open to full pion-ui run"
+            rm -f "$RUNNER_TEMP/changed.z.ok"
             plan_out="$(emit_all)"
           fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
@@ -336,6 +339,12 @@ jobs:
           else
             echo "py_java=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # (a push to main reads a run's steps, not its outputs: this step tells it that host's two Android Java steps were
+      # planned out. ci_plan_pion_ui.py's HOST_JAVA_SKIP_STEP is its name)
+      - name: Record that host's Android Java steps are planned out
+        if: steps.py-java.outputs.py_java == 'false'
+        run: echo "py_java=false"
 
       - name: Classify whether test_ci_plan_pion_ui needs to run
         id: py-plan

@@ -806,6 +806,10 @@ MAIN_RUNS_LOOKED_AT = 5
 MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
+# The step a plan runs only where its py_java is false, and host's steps that py_java alone leaves out. The jobs API gives
+# no outputs, so only this step tells a planned skip of the two from any other.
+HOST_JAVA_SKIP_STEP = "Record that host's Android Java steps are planned out"
+HOST_JAVA_STEPS = ("Restore Android Java apk.lock deps cache", "Set up Node for host build")
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
 # passed, each with the steps of it the group alone gates (where a job runs for several groups, each group its own steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -1015,7 +1019,10 @@ def visible(path: str, sparse: list[str] | None) -> bool:
     return path in compiled[1] or d in compiled[2] or path.startswith(compiled[3])
 
 
-def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = ()) -> str | None:
+def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: tuple[str, ...] = (),
+                 either: tuple[str, ...] = ()) -> str | None:
+    """Why `run` does not show it passed: its `gated` steps must have run and its `skipped` ones not, those also in
+    `either` may have done either (each still listed once)."""
     if len(found) != 1:
         return f"{run}: {len(found)} jobs of that name"
     a = found[0]
@@ -1030,21 +1037,24 @@ def _job_problem(found: list[dict], run: str, gated: tuple[str, ...], skipped: t
         hits = [st for st in steps if st.get("name") == name]
         if len(hits) != 1:
             return f"{run}: step {name!r} not found once"
-        if hits[0]["conclusion"] != ("skipped" if name in skipped else "success"):
+        if name not in either and hits[0]["conclusion"] != ("skipped" if name in skipped else "success"):
             return f"{run}: step {name!r} {hits[0]['conclusion']}"
     return None
 
 
 def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
     """For each group: None where the run's every job of it (each matrix entry, each step of it the group gates)
-    shows it passed, else why not. Anything missing is not a pass."""
+    shows it passed, else why not. Anything missing is not a pass. Host's two Android Java steps may be skipped only
+    where the same run's passed plan says it left them out."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
+    java_out = _job_problem(by_name.get("plan", []), "plan", (PLAN_STEP, HOST_JAVA_SKIP_STEP)) is None
     out: dict[str, str | None] = {}
     for g in ALL_KEYS:
         for run, gated in GROUP_RUNS[g].items():
-            out[g] = _job_problem(by_name.get(run, []), run, gated)
+            either = HOST_JAVA_STEPS if g == "host" and java_out else ()
+            out[g] = _job_problem(by_name.get(run, []), run, gated, either=either)
             if out[g]:
                 break
     return out
