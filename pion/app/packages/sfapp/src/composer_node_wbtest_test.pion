@@ -1371,3 +1371,65 @@ test "made as nodes: side_pane composer collapses after resting and waking unfoc
     }
   }
 }
+
+///|
+/// How tall the composer's box is drawn in Comma's look (the shortest solid that holds the chat's field and send).
+fn cn_box_solid_tall(t : ui::Tester) -> Double {
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  let (x, y) = (send.0 + send.2 / 2.0, send.1 + send.3 / 2.0)
+  let mut tall = 1.0e9
+  for g in t.drawn_rects() {
+    if g.0 <= x && x <= g.0 + g.2 && g.1 <= y && y <= g.1 + g.3 && g.2 > 300.0 && g.3 >= 30.0 && g.3 < tall { tall = g.3 }
+  }
+  tall
+}
+
+///|
+test "made as nodes, keyboard and mouse: the cursor taken from a window of its own by what the first window does: its composer opened and let go after moves each time, at every display's rate" {
+  new_run()
+  let base = notice_window_on(sffixture::fixture("chat"))
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let t = wsw_tester(src, 60.0)
+  sfbase::open_chat(cw_chat)
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(settle)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_state(wid, true, true)
+  let tall = fn() {
+    let out = signals::ref_new(0.0)
+    t.in_window(wid, fn() { out.v = cn_box_solid_tall(t) })
+    out.v
+  }
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    t.set_frame_period(1000.0 / fps)
+    // (one change of the first window's, told with that window in place once it ends: the composer beside it reads its
+    // cursor anew then, and follows its own window's all the same)
+    signals::batch(fn() { ui::as_window(wid, fn() { t.ctx().blur() }) })
+    t.run_for(settle)
+    for opens in [true, false, true] {
+      let was = tall()
+      t.in_window(wid, fn() {
+        if opens {
+          let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+          t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
+        } else {
+          t.ctx().blur()
+        }
+      })
+      let talls : Array[Double] = []
+      let end = t.time() + settle
+      while t.time() < end {
+        t.frame()
+        talls.push(tall())
+      }
+      let last = talls[talls.length() - 1]
+      let mid = collections::arr_iter(talls).filter(fn(h) { (h - was).abs() > 0.05 && (h - last).abs() > 0.05 }).count()
+      if (if opens { last - was } else { was - last }) < 30.0 || mid < (if fps >= 60.0 { 8 } else if fps > 20.0 { 3 } else { 1 }) {
+        let said = collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ")
+        panic("\{fps.to_string()} fps, opens \{opens.to_string()}, from \{dmath::format_double_shortest(was)}: \{said}")
+      }
+    }
+  }
+}

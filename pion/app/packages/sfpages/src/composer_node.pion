@@ -108,6 +108,24 @@ fn ComposerShapeState::cancel_let_go(self : ComposerShapeState) -> Unit {
 }
 
 ///|
+/// Whether `field` has the cursor, as the window that what reads it is in has it. A change told in another window's
+/// frame reads it anew with that other window in place: asked as it is there, it reads no cursor and follows that
+/// window's from then on, deaf to its own (its shape changed with no motion each time after).
+fn composer_field_focused(field : ui::Field) -> Bool {
+  let on = signals::ref_new(false)
+  ui::in_reactive_window(fn() { on.v = field.focused() })
+  on.v
+}
+
+///|
+/// Whether `field` waits for the cursor back from a layer over it, asked as composer_field_focused is.
+fn composer_field_parked(field : ui::Field) -> Bool {
+  let on = signals::ref_new(false)
+  ui::in_reactive_window(fn() { on.v = field.parked() })
+  on.v
+}
+
+///|
 /// Run a programmatic focus request quietly so initial page arrival snaps instead of animating; keep
 /// `quiet_focus_pending` across batched flushes until focus lands or the flush finishes unfocused.
 fn ComposerShapeState::quiet_focus(self : ComposerShapeState, focused : () -> Bool, bump : Bool, f : () -> Unit) -> Unit {
@@ -426,7 +444,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   // without changing hand.focus_id, e.g. pre-mount focus blocked by an inert layer)
   let focused = fn() {
     shape_state.focus_wait_rev.get() |> ignore
-    w.field.focused()
+    composer_field_focused(w.field)
   }
   v.reacts(focused, fn(on) {
     if v.alive() {
@@ -746,7 +764,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
       match over_it {
         Some(f) => {
           // (hidden under the field's menu, and while its draft is heard: the recording grows over where it stands)
-          let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && w.field.focused()) || sfbase::speech_holds(w.key) }
+          let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && composer_field_focused(w.field)) || sfbase::speech_holds(w.key) }
           foot.box(fn(o) {
             watch_over(o)
             o.lends(composer_badge_layer, foot) |> ignore
@@ -1048,7 +1066,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   }
   let focused = fn() {
     shape_state.focus_wait_rev.get() |> ignore
-    w.field.focused()
+    composer_field_focused(w.field)
   }
   let held = fn() { shape_state.held.get() }
   // (opened, and whether what is written can go: composer_state.mbt's, the old view's as well; and while what waits to
@@ -1198,7 +1216,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }
   }
   let hint_away = fn() {
-    (!status_hint() && (focused() || w.field.parked())) || (own is Some(_) && sf::presenting())
+    (!status_hint() && (focused() || composer_field_parked(w.field))) || (own is Some(_) && sf::presenting())
   }
   // (and while anything is written in it; kept a box a moment after the cursor left it, while it holds no quote and no
   // file, to be let go to a capsule)
@@ -3994,7 +4012,7 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, composer_w : () -> Double, tips : sf::TipLayer, place_anchor? : () -> view::NodeId) -> Unit {
   let stacked = fn() { found_stacked(composer_w()) }
   let into_now = fn() { settings::workspace_of(station_at()) }
-  let at = fn() { if w.field.focused() { sfbase::refs_at(w.key) } else { None } }
+  let at = fn() { if composer_field_focused(w.field) { sfbase::refs_at(w.key) } else { None } }
   let matches = signals::computed_ref(fn(_) -> Option[(Int, String, sfbase::Topic, Array[RefOffer])] {
     guard at() is Some((start, query, station)) else { return Option::None }
     let into = into_now()
@@ -4274,7 +4292,7 @@ fn composer_skills_at(w : sfbase::Writing) -> Option[(Int, String)] {
 /// from on one baseline, what it says the whole of a line under them, its mark on the middle of the first.
 fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, runtime : () -> String, preset : () -> String, stacked : () -> Bool, place_anchor? : () -> view::NodeId) -> Unit {
   let at = fn() {
-    guard station_at() != "" && w.field.focused() && composer_skills_at(w) is Some((start, query)) else { return None }
+    guard station_at() != "" && composer_field_focused(w.field) && composer_skills_at(w) is Some((start, query)) else { return None }
     if sfbase::skills_closed(w.key, start) {
       None
     } else {
