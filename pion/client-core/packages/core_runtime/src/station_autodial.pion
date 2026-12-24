@@ -597,9 +597,13 @@ fn cached_view_drifts(
 fn read_recap_rosters(s : RuntimeSession, skip : String = "") -> Unit {
   if s.stopped || s.cloud.is_none() || s.core.db_account_sub.is_none() { return }
   let counts = listed_station_counts(s)
+  let revs = listed_workspace_revs(s)
   for ws in counts.keys() {
+    if ws == skip || !s.core.can_read_confirmed_key(ws, "workspace:" + ws) { continue }
     let expected = counts.get(ws).unwrap_or(0)
-    if ws != skip && expected > 0 && s.core.can_read_confirmed_key(ws, "workspace:" + ws) && cached_station_count(s, ws).unwrap_or(0) < expected {
+    let cached = cached_station_count(s, ws).unwrap_or(0)
+    // A replacement station can leave the count unchanged.
+    if cached != expected || (expected > 0 && revs.contains(ws) && revs.get(ws) != cached_ws_rev(s, ws)) {
       read_workspace_view(s, ws)
     }
   }
@@ -813,11 +817,13 @@ fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
   })
 }
 
-/// Whether a live `"stations"` or `"workspace"` subscription on `sess` (or its primary slot) is actively watching `ws`.
+/// Recap readers watch every confirmed workspace of their own slot. Other
+/// workspace subscriptions can also be held on the primary slot.
 fn workspace_watched_by_sub(sess : RuntimeSession, ws : String) -> Bool {
   if !sess.core.can_read_workspace(ws) {
     return false
   }
+  if sess.core.router.active_subs_named("usageRecap").length() > 0 && sess.core.can_read_confirmed_key(ws, "workspace:" + ws) { return true }
   let check = fn(s : RuntimeSession) -> Bool {
     if s.runtime_subs.any(fn(sub : RuntimeSub) -> Bool {
       if sub.topic.name != "stations" {

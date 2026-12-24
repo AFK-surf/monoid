@@ -520,3 +520,28 @@ test "multi-account recap: fetch a missing roster on demand with other workspace
   sl_must(sl_value(406).contains("$8.00"), "the second workspace was included")
   sl_must(!linked(sess, IT_WS2, IT_ST2) && !sess.core.other_workspaces_on(), "leave background sync off")
 }
+
+test "multi-account recap: refresh an unfocused workspace after a station swap" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 = 1797937333000L
+  let r1 = 1797937333001L
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+  send(h, sess, "{\"id\":408,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":409,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r1, 1, r0)
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "no read before the recap opens")
+  send(h, sess, "{\"id\":410,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + IT_WS2 + "\",\"year\":2026}}")
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "same count, new station list")
+  sls_answer_ws_rev(h, IT_WS1, [SL_STS], r1)
+  sl_must(cached_workspace_has_station(sess, IT_WS1, SL_STS), "use the replacement station")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 0, r1 + 1L, 1, r0)
+  sl_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "refresh when the last station goes away")
+  sls_answer_ws_rev(h, IT_WS1, [], r1 + 1L)
+  sl_must(!cached_workspace_has_station(sess, IT_WS1, SL_STS), "drop the removed station")
+}
