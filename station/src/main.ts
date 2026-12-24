@@ -23,6 +23,7 @@ import { Browser } from "./browser/service.ts";
 import { dataDir, flag, ownData, positionals, tellInRun } from "./ops/files.ts";
 import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
+import { createStationShutdown } from "./ops/shutdown.ts";
 import { HELD, heldBy } from "./ops/held.ts";
 import { watchDarkWake } from "./ops/power.ts";
 import { hearLines, log } from "./ops/log.ts";
@@ -623,29 +624,31 @@ function run() {
   const main = asRig ? running.pipe(Effect.scoped, Effect.provide(rigStation)) : running.pipe(Effect.scoped, Effect.provide(station));
   const fiber = Effect.runFork(main);
 
-  let stopping = false;
-  function stop(why: string, exitCode = 0) {
-    if (stopping) return;
-    stopping = true;
-    healthSaid = false;
-    // No more heartbeats or samples while it stops: the launcher may have closed the channel already.
-    timers.splice(0).forEach((stopTimer) => stopTimer());
-    // The window not yet full is said now, before the log shuts down.
-    telemetryFlusher.stop();
-    log.info("station", "stopping", { why });
-    process.exitCode = exitCode;
-    retire(false);
-    Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void stationLog.shutdown().finally(() => process.exit()));
-  }
-  control.on("stop", () => stop("asked to stop"));
-  control.on("handover", () => {
-    retire(true);
-    markHandover();
-    // (what the parts carry is given first: some is asked of the sessions' program, which answers at once)
-    void (stopping ? Promise.resolve() : carry().catch((error) => log.warn("station", "nothing carried over", { error: (error as Error).message }))).then(() => stop("handed over to the next station process"));
+  const shutdown = createStationShutdown({
+    retire: (handover) => retire(handover),
+    markHandover: () => markHandover(),
+    carry: () => carry(),
+    onCarryError: (error) => log.warn("station", "nothing carried over", { error: (error as Error).message }),
+    beforeRetire: (why, exitCode) => {
+      healthSaid = false;
+      // No more heartbeats or samples while it stops: the launcher may have closed the channel already.
+      timers.splice(0).forEach((stopTimer) => stopTimer());
+      // The window not yet full is said now, before the log shuts down.
+      telemetryFlusher.stop();
+      log.info("station", "stopping", { why });
+      process.exitCode = exitCode;
+    },
+    interruptAndExit: () => {
+      Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void stationLog.shutdown().finally(() => process.exit()));
+    },
   });
+  function stop(why: string, exitCode = 0) {
+    shutdown.stop(why, exitCode);
+  }
+  // (what the parts carry is given first: some is asked of the sessions' program, which answers at once)
+  shutdown.bind(control);
   fiber.addObserver((exit) => {
-    if (!stopping) {
+    if (!shutdown.stopping) {
       // (with the defect's stack: which fiber it was)
       const message = exitWords(exit);
       log.error("station", "the station stopped by itself", { exit: message });
