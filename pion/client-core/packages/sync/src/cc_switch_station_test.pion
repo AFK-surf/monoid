@@ -408,6 +408,26 @@ test "switch_station: refillsAt is when the chat's own quota is given again, or 
   sws_must(!page([own], sws_stuck("k-re", ",\"profile\":\"p1\"", detail="auth:expired")).contains("refillsAt"), "signed out: no wait")
 }
 
+test "switch_station: gone on, a chat is stuck no more though its last turn is still the failed one" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+  sws_put_accounts(core, "st1", "Willow", [sws_account("p1", [(100, SWS_LATER)])])
+  sws_put_accounts(core, "st2", "Maple", [sws_account("p2", [(16, SWS_LATER)])])
+  let page = fn(id : Int, extra : String) -> String {
+    sws_seed_chat(core, DL_ST, "k-on", sws_stuck("k-on", ",\"profile\":\"p1\"" + extra))
+    lt_page(core, id, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-on\"}")
+  }
+  let stuck = page(65, "")
+  sws_must(stuck.contains("\"switchStation\":{") && stuck.contains("\"refillsAt\":"), "stuck: " + stuck)
+  for on in [(66, ",\"process\":\"running\""), (67, ",\"pending\":1")] {
+    let shown = page(on.0, on.1)
+    sws_must(!shown.contains("\"switchStation\"") && !shown.contains("\"refillsAt\""), "gone on" + on.1 + ": " + shown)
+  }
+  sws_must(page(68, ",\"process\":\"idle\",\"pending\":0").contains("\"switchStation\":{"), "stuck again")
+}
+
 test "switch_station: a stuck chat's page is made again as a peer's accounts or link move; another chat's is not" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
