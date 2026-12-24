@@ -4,6 +4,7 @@ import "folio_text"
 import "hostapi"
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "ui"
@@ -304,4 +305,107 @@ test "safe area: a picture stepped to over a phone on its side keeps its ways be
   let t = safe_tester("step", 852.0, 393.0, safe_land_bars())
   let out = safe_buttons_out(t, 59.0, 793.0)
   if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+}
+
+///|
+test "safe area: sides_room on a rotated iPhone Duo with a left cutout keeps the left cutout and zeroes only the trailing native column" {
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat")
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":59,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  if !(sides_room() == (59.0, 0.0)) {
+    let (l, r) = sides_room()
+    panic("assertion failed: rotated Duo sides_room = (\{dmath::format_double_shortest(l)}, \{dmath::format_double_shortest(r)}), expected (59, 0)")
+  }
+}
+
+///|
+test "safe area: landscape taped_shell keeps top bar and composer Send inside horizontal cutouts with zero scroll_faults and corner_faults" {
+  let cases : Array[(String, Double, Double, Int, String, Double, Double)] = [
+    ("iPhone 812x375", 812.0, 375.0, 1, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}", 59.0, 753.0),
+    ("Android 780x360", 780.0, 360.0, 2, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":48,\"right\":0}}", 48.0, 780.0),
+  ]
+  for c in cases {
+    let (name, w, h, plat, bars, lo, hi) = c
+    new_run()
+    let src = fixture_app("chat")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=plat, loc="src/sfapp/safe_area_wbtest_test.pion:330")
+    t.post(hostapi::system_channel, bars)
+    sfdesk::wide.tape_at.set(sfdesk::TapePane::Page)
+    t.run_for(ui::move_most_ms)
+    let send = t.get(.Button, label="发送")
+    let (sx, _, sw, _) = send.rect
+    if !(sx >= lo - 0.5 && sx + sw <= hi + 0.5) {
+      panic("assertion failed: \{name}: composer Send [\{dmath::format_double_shortest(sx)}, \{dmath::format_double_shortest(sx + sw)}] outside [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]")
+    }
+    let out_page = collections::arr_filter(safe_buttons(t), fn(b) { b.0 != "展开侧边栏" && (b.1 < lo - 0.5 || b.2 > hi + 0.5) })
+    if !(out_page == []) {
+      let msg = collections::arr_map(out_page, fn(b) { "\{b.0} [\{dmath::format_double_shortest(b.1)}, \{dmath::format_double_shortest(b.2)}]" }).join("; ")
+      panic("assertion failed: \{name}: buttons past safe area [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]: " + msg)
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: \{name}: scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: \{name}: corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}
+
+///|
+test "safe area: rotated iPhone Duo with left notch and trailing native column clears each edge once without double-padding" {
+  for sz in [(951.0, 669.0), (678.0, 466.0)] {
+    let (w, h) = sz
+    let t = native_chat(w, h, true, side=84.0, mode="chat")
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":59,\"right\":84}}")
+    sfdesk::wide.tape_at.set(sfdesk::TapePane::Page)
+    t.run_for(ui::move_most_ms)
+    let hi = w - 84.0
+    let send = t.get(.Button, label="发送")
+    let (sx, _, sw, _) = send.rect
+    // Right edge of composer Send clears the 84pt native column once (must stay <= w - 84,
+    // and must NOT be double-padded past w - 168).
+    if !(sx >= 59.0 - 0.5 && sx + sw <= hi + 0.5) {
+      panic("assertion failed: Duo \{w.to_int()}x\{h.to_int()}: Send [\{dmath::format_double_shortest(sx)}, \{dmath::format_double_shortest(sx + sw)}] outside [59, \{dmath::format_double_shortest(hi)}]")
+    }
+    if !(sx + sw > w - 168.0) {
+      panic("assertion failed: Duo \{w.to_int()}x\{h.to_int()}: Send right edge \{dmath::format_double_shortest(sx + sw)} appears double-padded past \{dmath::format_double_shortest(w - 168.0)}")
+    }
+    let out_page = collections::arr_filter(safe_buttons(t), fn(b) { b.0 != "展开侧边栏" && (b.1 < 59.0 - 0.5 || b.2 > hi + 0.5) })
+    if !(out_page == []) {
+      let msg = collections::arr_map(out_page, fn(b) { "\{b.0} [\{dmath::format_double_shortest(b.1)}, \{dmath::format_double_shortest(b.2)}]" }).join("; ")
+      panic("assertion failed: Duo \{w.to_int()}x\{h.to_int()}: buttons past [59, \{dmath::format_double_shortest(hi)}]: " + msg)
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: Duo \{w.to_int()}x\{h.to_int()}: scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: Duo \{w.to_int()}x\{h.to_int()}: corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}
+
+///|
+test "safe area: landscape paned_shell (852x393) accounts for horizontal sides_room in crowded sidebar auto-fold" {
+  new_run()
+  let src = fixture_app("chat")
+  let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=852.0, h=393.0, platform=1, loc="src/sfapp/safe_area_wbtest_test.pion:390")
+  t.post(hostapi::system_channel, safe_land_bars())
+  t.run_for(ui::move_most_ms)
+  // After initial prefs side_take settles, widen the sidebar to 320pt.
+  // 852 - 59 - 59 = 734; 734 - rail_w(56) - 320 = 358 < page_beside_least(360) -> crowded auto-folds the sidebar.
+  sfdesk::wide.side_w.set(320.0)
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::wide.closed.get() {
+    panic("assertion failed: 852x393 with 59pt cutouts and 320pt sidebar should auto-fold as crowded")
+  }
+  let out = safe_buttons_out(t, 59.0, 793.0)
+  if !(out == "") {
+    panic("assertion failed: 852x393 paned_shell buttons past [59, 793]: " + out)
+  }
+  if !(t.scroll_faults() == []) {
+    panic("assertion failed: 852x393 paned_shell scroll_faults: " + t.scroll_faults().join("; "))
+  }
+  if !(t.corner_faults() == []) {
+    panic("assertion failed: 852x393 paned_shell corner_faults: " + t.corner_faults().join("; "))
+  }
 }

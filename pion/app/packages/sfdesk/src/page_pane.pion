@@ -200,9 +200,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               }
             }
             let width = fn() {
-              let ww = p.window_w()
+              let raw_w = p.window_w()
+              let ww = shell_w(raw_w)
               match sfbase::workspace_in_view(src).0 {
-                Some(w) => ww - fold_target(src, w, ww).1.col
+                Some(w) => sf::dmax(0.0, ww - fold_target(src, w, raw_w).1.col)
                 Option::None => ww
               }
             }
@@ -629,8 +630,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             // new_side_node's, laid out narrow or wide by where it comes to, not on its way)
             Some(w) =>
             sfpages::new_chat_node(n, s, w, new_frame_node(s, w, fn() {
-              let ww = n.window_w()
-              let pane = ww - fold_target(s, w, ww).1.col
+              let raw_w = n.window_w()
+              let pane = sf::dmax(0.0, shell_w(raw_w) - fold_target(s, w, raw_w).1.col)
               let beside = pane >= side_both_least &&
               new_files_open(s, w.id) &&
               new_drive_station(s, w) is Some(_)
@@ -780,7 +781,7 @@ fn pane_made_host(p : view::View, src : sfbase::Source, k : Int) -> Unit {
     let t = fold_drawn_at(p)
     guard fold_going(t) else { return Option::None }
     match fold_goes.to {
-      Some(b) => Some(sf::dmax(0.0, p.window_w() - b.col))
+      Some(b) => Some(sf::dmax(0.0, shell_w(p.window_w()) - b.col))
       Option::None => Option::None
     }
   }
@@ -888,10 +889,11 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
 /// going with the page; at rest, and while a new chat (laid out anew as the move goes, its words not a chat's rows), as
 /// wide as it is.
 fn pane_fold_held(src : sfbase::Source, n : view::View, serial : Int) -> sfbase::ColumnLaid {
-  let ww = n.window_w()
+  let raw_w = n.window_w()
+  let ww = shell_w(raw_w)
   guard sfbase::workspace_in_view(src).0 is Some(w) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: ww, toward: ww, toward_by: 0.0 } }
   let t = fold_drawn_at(n)
-  let pane = ww - fold_committed(t, src, w, ww).1.col
+  let pane = sf::dmax(0.0, ww - fold_committed(t, src, w, raw_w).1.col)
   guard sfbase::app.nav.page_of(serial) is Some((.Chat(_), _)) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: pane, toward: pane, toward_by: 0.0 } }
   // (what of the pane the chat's page does not have: its side panel's column beside it, as it is at that moment)
   let beside = pane - pane_page_w(src, n, serial, pane)
@@ -917,9 +919,10 @@ fn pane_page_w(src : sfbase::Source, n : view::View, serial : Int, pane : Double
 /// How wide the pane off the tape is as node `n` is drawn: the window's less the block's column, where the block's move
 /// has it then.
 fn pane_w_at(src : sfbase::Source, n : view::View) -> Double {
-  let ww = n.window_w()
+  let raw_w = n.window_w()
+  let ww = shell_w(raw_w)
   match sfbase::workspace_in_view(src).0 {
-    Some(w) => ww - fold_committed(fold_drawn_at(n), src, w, ww).1.col
+    Some(w) => sf::dmax(0.0, ww - fold_committed(fold_drawn_at(n), src, w, raw_w).1.col)
     Option::None => ww
   }
 }

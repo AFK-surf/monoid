@@ -256,14 +256,15 @@ fn place_side_w(src : sfbase::Source, ww : Double) -> Double {
 
 ///|
 fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
+  let inner_w = shell_w(ww)
   let gate = pane_gate_kind(src, w)
   let gated = gate != .None
   let bare = !gated && place_bare_now(lit_place())
   let own = !gated && !bare
-  let eff_w = place_side_w(src, ww)
+  let eff_w = place_side_w(src, inner_w)
   let crowded = own &&
   (sf::native_input() is .Finger) &&
-  ww - rail_left() - side_on_fold().unwrap_or(eff_w) < page_beside_least
+  inner_w - rail_left() - side_on_fold().unwrap_or(eff_w) < page_beside_least
   let folded = (side_folds() && !wide.tape.get()) || crowded
   let on_fold = if folded { None } else { side_on_fold() }
   let bar = (own && folded) || bare || gate == .NoStation
@@ -1074,7 +1075,8 @@ fn fold_peek_shift(src : sfbase::Source, at : Double, prev : FoldLook, mid_fligh
   match fold_goes.node {
     Some(v) => {
       let s = side_w
-      let w = v.window_w()
+      let (side_l, side_r) = shell_sides()
+      let w = sf::dmax(0.0, v.window_w() - side_l - side_r)
       match shown {
         Some((left, right)) => {
           let laid_col = if mid_flight {
@@ -1092,8 +1094,8 @@ fn fold_peek_shift(src : sfbase::Source, at : Double, prev : FoldLook, mid_fligh
           } else {
             prev.col
           }
-          let base_left = left - prev.aside
-          let base_right = right - prev.aside
+          let base_left = left - side_l - prev.aside
+          let base_right = right - side_l - prev.aside
           let moved = (rail_left() - prev.col) + (laid_col - rail_left()) / 2.0
           let reach = bar_in_now() + rail_closed_w + s + peek_gap
           let room = w - 2.0 * peek_gap - sf::dmin(base_right + moved, w)

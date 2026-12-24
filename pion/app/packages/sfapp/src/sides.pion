@@ -19,17 +19,17 @@ import "view"
 // is pressed in it between), whichever shell is under it.
 
 ///|
-/// The room kept at the window's left and right beside the system's bars there (none beside the system's tab bar, the
-/// frame from side to side under it: what is pressed at a page's top and foot keeps clear of it, @sf.native_clear; none
-/// on a phone turned on its side for a film).
+/// The room kept at the window's left and right beside the system's bars there (none beside the system's tab bar on the
+/// trailing edge, where the frame runs under it and what is pressed keeps clear via @sf.native_clear, while any leading
+/// cutout is still respected; none on a phone turned on its side for a film).
 fn sides_room() -> (Double, Double) {
-  let b = ui::system_bars()
-  let (left, right) = (sf::dmax(0.0, b.left), sf::dmax(0.0, b.right))
-  if (sf::native_on() && left == 0.0) || (left == 0.0 && right == 0.0) || hostapi::turned_sideways() {
-    (0.0, 0.0)
-  } else {
-    (left, right)
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
   }
+  let b = ui::system_bars()
+  let left = sf::dmax(0.0, b.left)
+  let right = if sf::native_on() { 0.0 } else { sf::dmax(0.0, b.right) }
+  (left, right)
 }
 
 ///|

@@ -1,5 +1,6 @@
 import "collections"
 import "dmath"
+import "hostapi"
 import "motion"
 import "paint"
 import "sf"
@@ -153,9 +154,30 @@ struct TapeRoom {
 }
 
 ///|
+/// The horizontal safe-area room applied by the root shell (`sfapp`'s `sides_room`): none when turned sideways, the
+/// leading side always, and the trailing side unless the system's trailing column (`sf::native_on`) handles it once
+/// via `sf::native_clear`.
+fn shell_sides() -> (Double, Double) {
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
+  }
+  let b = ui::system_bars()
+  let left = sf::dmax(0.0, b.left)
+  let right = if sf::native_on() { 0.0 } else { sf::dmax(0.0, b.right) }
+  (left, right)
+}
+
+///|
+/// Available shell width inside the root's horizontal safe-area padding.
+fn shell_w(ww : Double) -> Double {
+  let (left, right) = shell_sides()
+  sf::dmax(0.0, ww - left - right)
+}
+
+///|
 fn tape_room(ww : Double, wh : Double, ime : Double, open : Bool, shown : Bool) -> TapeRoom {
   let under = sf::native_clear()
-  let tw = ww - under
+  let tw = sf::dmax(0.0, shell_w(ww) - under)
   let s = tape_side_w(tw, wide.side_w.get())
   // (on the tape apart from the page: its panel 6 in from the window's edge, 8 from the page's: tape_apart; as much
   // wider as its rail shows more there, its places in the panel's corners concentric with it: rail_open_tape)
