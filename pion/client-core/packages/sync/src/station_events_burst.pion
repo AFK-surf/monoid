@@ -539,6 +539,8 @@ fn upsert_chat_change_in_burst(
   prior_row : Option[ChatExistingRow] = None,
   hot : Option[HotChatRows] = None,
   texts : Option[OpenedTexts] = None,
+  diffs : Option[HotChatRows] = None,
+  source : ChatWriteSource = ChatWriteSource::Unsaid,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -569,7 +571,7 @@ fn upsert_chat_change_in_burst(
   }
   let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
-  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot) {
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -590,6 +592,8 @@ fn finish_chat_change(
   need_counts : views::CountRead,
   count_active : Bool,
   hot : Option[HotChatRows],
+  diffs : Option[HotChatRows],
+  source : ChatWriteSource,
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -844,7 +848,7 @@ fn finish_chat_change(
     sql::SqlResult::Ok(writes) => {
       let mut kept_wrote = false
       if writes > 0 {
-        if json_only { match hot { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.to_bytes().length() + cid.to_bytes().length() + raw.to_bytes().length()).to_int64()); None => () } }
+        if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.to_bytes().length() + cid.to_bytes().length() + raw.to_bytes().length()).to_int64(), source); None => () } }
         match existing {
           Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_has_state && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

@@ -170,7 +170,7 @@ test "reword shared language: a burst rolled back leaves the mark as it was, rea
   core.events.shared_lang = "zh"
   let b = sql::Burst::new(core.db)
   match b.begin() { sql::SqlResult::Err(e) => panic(e.message); _ => () }
-  match core.events.upsert_chat_shared_in_burst(b, payload) {
+  match core.events.upsert_chat_shared_in_burst(b, payload, ChatWriteSource::Listed) {
     sql::SqlResult::Err(e) => panic("upsert: " + e.message)
     _ => ()
   }

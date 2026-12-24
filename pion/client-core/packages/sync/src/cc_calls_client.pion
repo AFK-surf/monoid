@@ -96,8 +96,12 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
     Ok(p) => p
     Err(e) => return client_params_err(id, e)
   }
-  self.client_reports.on = Some(param_bool(p, "on"))
-  if !param_bool(p, "on") {
+  if param_bool(p, "on") {
+    // (a writer that does not know of the switch may have counted while it was off)
+    if self.client_reports.on == Some(false) { self.drop_write_stats() }
+    self.client_reports.on = Some(true)
+    self.write_stats_on_db()
+  } else {
     self.stop_client_reporting()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
@@ -107,6 +111,8 @@ pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
+  self.write_stats_on_db()
+  self.drop_write_stats()
 }
 
 /// `client.error {source, message}`.

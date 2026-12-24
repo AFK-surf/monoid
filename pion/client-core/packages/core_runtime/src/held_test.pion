@@ -1437,7 +1437,7 @@ test "core.held aggregates overview, build, profile_diff, pref_write and summary
   store::note_pref_write(db1, "w1", "inboxState", "aa")
   store::note_pref_write(db2, "w2", "inboxState", "bbbb")
   store::note_pref_write(db1, "w1", "links", "cccccccc")
-  let merged_pw = merge_db_write_top([db1, db2], store::take_pref_writes)
+  let merged_pw = sync::merge_db_write_top([db1, db2], store::take_pref_writes)
   held_must(merged_pw == "inboxState=2/30,links=1/15", "merged pref writes: " + merged_pw)
   sqlite.dispose()
 }
