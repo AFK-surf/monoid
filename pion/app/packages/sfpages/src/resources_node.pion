@@ -716,7 +716,7 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::
         x.box(fn(w) {
           w
           .words_runs(.By(fn() { [text::span(settings::text(g(), "title"), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.pion@stillfail")
-          .words_look(.Is(ui::style_words(style)), loc="src/sfpages/resources_node.pion@stillfail")
+          .words_look(.By(fn() { ui::style_words(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .cuts(.Is(true), loc="src/sfpages/resources_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail")

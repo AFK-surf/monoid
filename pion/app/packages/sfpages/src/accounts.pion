@@ -1893,7 +1893,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
             sf::style_node(c, fn() { pf_device_code() }, loc="src/sfpages/accounts.pion@stillfail")
             c.box(fn(w) {
               w
-              .words_runs(.By(fn() { [text::span(code(), mono=true)] }), look=ui::style_words(pf_device_code_words), loc="src/sfpages/accounts.pion@stillfail")
+              .words_runs(.By(fn() { [text::span(code(), mono=true)] }), loc="src/sfpages/accounts.pion@stillfail").words_look(.By(fn() { ui::style_words(pf_device_code_words) }), loc="src/sfpages/accounts.pion@stillfail")
               .ink(.By(fn() { ui::style_ink(pf_device_code_words) }), loc="src/sfpages/accounts.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/accounts.pion@stillfail")

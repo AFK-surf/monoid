@@ -1430,7 +1430,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
                 }
               }
             }), loc="src/sfpages/usage_node.pion@stillfail")
-            .words_look(.Is(ui::style_words(ug_wl_stat_value)), loc="src/sfpages/usage_node.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
             .ink(.By(fn() { ui::style_ink(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
             .shorter(.By(fn() {
               match active_bucket() {
@@ -1601,7 +1601,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
               }), loc="src/sfpages/usage_node.pion@stillfail")
               |> ignore
               slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.pion@stillfail")
-              .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.pion@stillfail")
+              .words_look(.By(fn() { ui::style_words(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
               .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
               .shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
               |> ignore
@@ -1983,7 +1983,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
           |> ignore
           b.show(fn() { m.get().2 != "" }, fn(w) {
             // (none where its weeks have not the room for it: the year's last month, its first week only)
-            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(ui::style_words(ug_grid_label)), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
+            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.By(fn() { ui::style_words(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
         }, loc="src/sfpages/usage_node.pion@stillfail")
