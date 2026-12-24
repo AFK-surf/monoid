@@ -35,10 +35,10 @@ fn handle_command(
   let now_secs = now_ms / 1000L
   match cmd {
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {
-      handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
+      handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
     }
     DeviceCommand::SharePhoneReverse(conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply) => {
-      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
+      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
     }
     DeviceCommand::TriggerPhoneConnect(phone_key, workspace) => {
       handle_trigger_phone_connect(w, s, store, actor_mailbox, phones, event_subs, tcp_asked, product, phone_key, workspace, now_ms)
@@ -382,6 +382,7 @@ fn handle_share_phone(
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
   retired_phones : Map[Int64, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
   offer_id : Int64,
   conn_fd : Int,
   phone_key : String,
@@ -483,6 +484,7 @@ fn handle_share_phone(
     run_phone_share_connection(w, conn_fd, is_share, saw_fin, spawn_init_json, state_wake, state_queue, share_token, online_ch, alive, actor_mailbox, spawn_key, offer_id)
   })
   if online_ch.recv() == Some(true) {
+    tell_phones_changed(event_subs, workspace)
     let l_key = own_str(phone_key)
     let l_owner = own_str(owner_email)
     let l_ws = own_str(workspace)

@@ -71,37 +71,57 @@ fn AgentPostFixture::platform_post(self : AgentPostFixture, w : World, args : St
   }
 }
 
-// A Slack that answers every call but an upload's, for which the app has no scope; gives each request's line and body.
-fn app_slack(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String]) -> Unit {
+// A Slack that answers every call but an upload's, for which the app has no scope.
+fn app_slack(target : String) -> String {
+  if target.contains("files.") { "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"files:write\"}" } else { "{\"ok\":true,\"channel\":\"C777\",\"ts\":\"1700.9\"}" }
+}
+
+fn app_feishu(target : String) -> String {
+  if target.contains("/tenant_access_token/") {
+    "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
+  } else if target.contains("/im/v1/files") {
+    "{\"code\":0,\"data\":{\"file_key\":\"file_1\"}}"
+  } else {
+    "{\"code\":0,\"data\":{\"message_id\":\"om_new\",\"chat_id\":\"oc_one\"}}"
+  }
+}
+
+// The platform whose address `env` names: it answers each call by its path, and gives its line and body.
+fn app_serve(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String], env : String) -> Unit {
   while stop.load() == 0 {
     let fd = tcp_accept(w, lfd)
     if fd < 0 { break }
     if stop.load() != 0 { tcp_close(w, fd); break }
     let (_, target, body) = fbe_read_req(w, fd)
     let _ = seen.send(target + "\n" + body)
-    fbe_send_json(w, fd, if target.contains("files.") { "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"files:write\"}" } else { "{\"ok\":true,\"channel\":\"C777\",\"ts\":\"1700.9\"}" })
+    fbe_send_json(w, fd, if env == "STILLFAIL_FEISHU_API" { app_feishu(target) } else { app_slack(target) })
     tcp_close(w, fd)
   }
   tcp_close(w, lfd)
 }
 
 fn app_with_slack(w : World, seen : Channel[String], act : () -> Unit) -> Unit {
+  app_with_platform(w, "STILLFAIL_SLACK_API", seen, act)
+}
+
+// Runs `act` with the platform whose address `env` names answered here (`app_serve`).
+fn app_with_platform(w : World, env : String, seen : Channel[String], act : () -> Unit) -> Unit {
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(lfd >= 0, "listen")
   let port = tcp_local_port(w, lfd)
   let stop = AtomicInt::new(0)
-  let before = env_get(w, "STILLFAIL_SLACK_API")
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let before = env_get(w, env)
+  let _ = setenv(env.as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() { app_slack(w, lfd, stop, seen) })
+    spawn(s, fn() { app_serve(w, lfd, stop, seen, env) })
     act()
     stop.store(1)
     let wake = tcp_connect(w, "127.0.0.1", port)
     if wake >= 0 { tcp_close(w, wake) }
   })
   match before {
-    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
-    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
+    Some(v) => { let _ = setenv(env.as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv(env.as_cstr()) }
   }
 }
 
@@ -138,6 +158,56 @@ test "agent post: an app with no files:write posts the words with a link that op
       debug_assert(text_column(r, "attachments").contains("fig.html"), "and its file: " + text_column(r, "attachments"))
     }
     _ => panic("the message is not kept")
+  }
+  f.end()
+}
+
+test "agent post: a figure sent to a Feishu thread the agent is in is kept placed in the words, as Slack's is" (w : World) {
+  let f = app_fixture(w, "feishu")
+  let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"fs1\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws1\",\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\",\"domain\":\"feishu\"}}]}"
+  debug_assert(station_sys::write_file_atomic(f.dir + "/config.json", cfg.to_bytes(), 384), "config")
+  debug_assert(
+    f.db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(3,'feishu:fs1','oc_one','om_one','" + f.key + "',1000);INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'" + f.key + "','fs1',1000);").is_ok(),
+    "a Feishu thread",
+  )
+  debug_assert(station_sys::write_file_atomic(f.dir + "/ws/fig.html", "<p>chart</p>".to_bytes(), 384), "figure")
+  let seen : Channel[String] = Channel::new(32)
+  let mut said : Result[String, String] = Err("")
+  app_with_platform(w, "STILLFAIL_FEISHU_API", seen, fn() {
+    said = f.platform_post(w, "{\"to\":\"oc_one/om_one\",\"text\":\"Here is the chart\",\"files\":[\"" + f.dir + "/ws/fig.html\"]}")
+  })
+  match said {
+    Ok(body) => debug_assert(!body.contains("isError\":true"), body)
+    Err(e) => panic(e)
+  }
+  match f.db.first("SELECT text,attachments FROM entries WHERE thread=3 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Here is the chart\n\n[fig.html](fig.html)", "kept with its figure placed: " + text_column(r, "text"))
+      debug_assert(text_column(r, "attachments").contains("fig.html"), "and its file: " + text_column(r, "attachments"))
+    }
+    _ => panic("the message is not kept")
+  }
+  f.end()
+}
+
+test "agent post: a post the store could not keep leaves no copy of its files behind" (w : World) {
+  let f = app_fixture(w, "unkept")
+  debug_assert(station_sys::write_file_atomic(f.dir + "/ws/report.txt", "numbers".to_bytes(), 384), "file")
+  debug_assert(f.db.exec("CREATE TRIGGER no_room BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'no room'); END;").is_ok(), "a store that takes nothing")
+  let seen : Channel[String] = Channel::new(16)
+  let mut said : Result[String, String] = Err("")
+  app_with_slack(w, seen, fn() {
+    said = f.platform_post(w, "{\"to\":\"C777/1700.1\",\"text\":\"The numbers\",\"files\":[\"" + f.dir + "/ws/report.txt\"]}")
+  })
+  debug_assert(app_posted(seen).length() == 1, "it went")
+  match said {
+    Ok(body) => debug_assert(body.contains("no room"), "told it was not kept: " + body)
+    Err(e) => panic(e)
+  }
+  let uploads = match uploads_of_session(f.dir, f.key, f.dir + "/ws") { Some(p) => p; None => panic("uploads") }
+  match station_sys::read_dir(uploads) {
+    Some(names) => debug_assert(names.length() == 0, "left: " + names.join(","))
+    None => panic("the uploads were opened")
   }
   f.end()
 }

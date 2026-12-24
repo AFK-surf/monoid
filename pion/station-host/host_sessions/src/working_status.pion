@@ -47,8 +47,13 @@ fn tool_status_key(tool : String) -> String {
 }
 
 // Whether what an agent does may still be all of a turn that lets a message by (feishu/status.ts `idle`).
-fn working_status_idle(words : host_upkeep::Words, status : String) -> Bool {
-  status == words.tr(WORKING_THINKING, []) || status == words.tr("station.status.readingChat", [])
+// The station an agent runs on may say it in another language than the one whose connect shows it.
+fn working_status_idle(status : String) -> Bool {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let words = host_upkeep::words_for(lang)
+    if status == words.tr(WORKING_THINKING, []) || status == words.tr("station.status.readingChat", []) { return true }
+  }
+  false
 }
 
 fn ActiveProgress::status_now(self : ActiveProgress) -> String {

@@ -129,6 +129,10 @@ test "working status: a Feishu chat is given a card for a message that called th
   debug_assert(wks_cards(w, f.dir, "om_n", Some("om_letter"), "Running command…") == 0, "a turn for no message of the chat shows none")
   host_connects::feishu_note_heard("fs1", "om_talk", called=false)
   debug_assert(wks_cards(w, f.dir, "om_t", Some("om_talk"), "Thinking…") == 0, "people talking among themselves see none while it only thinks")
+  for other in ["zh", "zh-TW", "ja", "ko"] {
+    // (said by an agent on a station of another language)
+    debug_assert(wks_cards(w, f.dir, "om_t", Some("om_talk"), host_upkeep::words_for(other).tr("station.status.thinking", [])) == 0, "nor while it thinks in " + other)
+  }
   debug_assert(wks_cards(w, f.dir, "om_t", Some("om_talk"), "Running command…") == 1, "one as it takes the message up")
   host_connects::feishu_note_heard("fs1", "om_call", called=true)
   debug_assert(wks_cards(w, f.dir, "om_c", Some("om_call"), "Thinking…") == 1, "one at once where it was called")

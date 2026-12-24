@@ -2634,7 +2634,7 @@ fn feishu_working_dispatch(
   if cid == "" && mid == "" {
     feishu_work_cancel_pending(wkey)
     stands_set(stands, wkey, feishu_work_fmt("", "", 0, started, page_url, last_ms=now_ms))
-    let idle = working_status_idle(host_upkeep::config_lang(w, data), status_text)
+    let idle = working_status_idle(status_text)
     if host_connects::feishu_shows_status(local, mts, status_text, idle) && host_connects::feishu_check_binding(data, local, ch, tts).is_ok() {
       let (cid, mid) = host_connects::feishu_working_open(w, data, local, workspace, home_str, ch, tts, status_text)
       if cid != "" || mid != "" { stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, started, page_url, last_ms=now_ms)) }

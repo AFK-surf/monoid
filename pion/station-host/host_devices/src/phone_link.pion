@@ -618,6 +618,7 @@ fn handle_share_phone_reverse(
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
   retired_phones : Map[Int64, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
   tcp_asked : Mutex[Map[String, Bool]],
   product : station_ops::Product,
   offer_id : Int64,
@@ -757,6 +758,8 @@ fn handle_share_phone_reverse(
     run_phone_share_connection(w, conn_fd, is_share, saw_fin, spawn_init_json, state_wake, state_queue, share_token, online_ch, alive, actor_mailbox, spawn_key, offer_id)
   })
   if online_ch.recv() == Some(true) {
+    // (lent: the members' list shows it now, whatever becomes of its link, adb/module.ts `stated`)
+    tell_phones_changed(event_subs, workspace)
     if should_spawn_probe {
       spawn_phone_connect_probe(w, s, actor_mailbox, tcp_asked, product, entry)
     }

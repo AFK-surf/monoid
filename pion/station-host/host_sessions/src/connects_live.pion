@@ -1332,7 +1332,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                 Err(e) => Err(e)
                 Ok((staged_files, cleanup)) => {
                   staged_cleanup = cleanup
-                  match keep_connect_files(w, job) {
+                  match keep_connect_files(w, job, staged_files) {
                     Err(e) => Err(e)
                     Ok(kept_files) => {
                       let posted = post_to_connect_thread(w, job, staged_files)
@@ -1360,7 +1360,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                   let now = clock_now_ms(w)
                   // (its figures drawn in the words kept, as the agent would place them in a still.fail chat)
-                  let kept_job = if job.is_slack || job.existing_tid == 0L { ConnectPostJob::{ ..job, text: place_figures(job.text, attachment_names(posted_attachments)) } } else { job }
+                  let kept_job = ConnectPostJob::{ ..job, text: place_figures(job.text, attachment_names(posted_attachments)) }
                   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
                     Err(e) => Err(e.message)
                     Ok(wdb) => {
@@ -1381,7 +1381,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   }
                   match db_res {
                     Ok(committed) => (text_result(committed.text, false), Some(committed))
-                    Err(e) => (text_result(e, true), None)
+                    Err(e) => {
+                      // (no entry names the copies kept of its files)
+                      let_copies_go(posted_attachments.unwrap_or(""), data=job.data)
+                      (text_result(e, true), None)
+                    }
                   }
                 }
               }

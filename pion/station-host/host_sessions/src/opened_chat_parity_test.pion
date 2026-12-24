@@ -2,6 +2,7 @@
 // address and what to do next; to the people of the opener's chat, that it was opened.
 
 import "base_codec"
+import "host_http"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
@@ -58,6 +59,48 @@ test "opened chat: the agent is told its link, address and next step, and the op
   debug_assert(theirs.contains("It is your person's chat now"), "one for a person: " + theirs)
   let both = oct_said(db)
   debug_assert(both.length() == 2 && both[1].0.starts_with("Opened a chat for you: "), "and told them so")
+  db.close()
+}
+
+// (both ways a chat is opened here write on the sessions actor's connection, whose committed notices the actor says once
+// its request is handled: a `Request::StationSaid` beside would say it twice)
+test "opened chat: the opener's Slack thread is told once of each chat opened here, with files or without" (w : World) {
+  let (dir, db) = opn_seed_db(w, "slack")
+  debug_assert(open_station_said(db).is_ok(), "the actor's connection")
+  debug_assert(
+    db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(900,'slack:T1','C1','1700.1',1,'opn-parent');INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(900,'opn-parent','sl1',1);").is_ok(),
+    "the opener's thread",
+  )
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"language\":\"en\"}".to_bytes(), 384), "config")
+  let owner = wt_test_owner(dir)
+  let heard = fn(title : String) -> Unit {
+    let said = take_station_said(db)
+    debug_assert(said.length() == 1 && said[0].0 == 900L && said[0].2 == "opn-parent", title + ": said " + said.length().to_string() + " times")
+    match station_said_post_entry(db, ss_poster(), ss_sayer(), "ws1", said[0].0, said[0].1, said[0].2) {
+      Some((job, _)) => debug_assert(job.is_slack && job.channel == "C1" && job.reply_ts_opt == Some("1700.1") && job.text.contains("Opened a chat") && job.text.contains(title), "in its thread: " + job.text)
+      None => panic("no post for " + title)
+    }
+    while true {
+      match owner.box.try_recv() {
+        Ok(Some(Request::StationSaid(_, _, _))) => panic(title + ": said twice")
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+  }
+  let plain = "{\"for\":\"me\",\"key\":\"android\",\"title\":\"Android build\",\"text\":\"build it\"}"
+  match create_chat(w, db, dir, "opn-parent", mac_j(plain), owner=Some(owner)) { Ok(_) => (); Err(e) => panic(e.message) }
+  heard("Android build")
+  match create_chat(w, db, dir, "opn-parent", mac_j(plain), owner=Some(owner)) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(take_station_said(db).length() == 0, "the same key says nothing again")
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  let filed = ChatCreateFiled::{
+    data: dir, session: "opn-parent", child_id: "c-withfiles", owned: false,
+    args_json: "{\"for\":\"me\",\"key\":\"ios\",\"title\":\"iOS build\",\"text\":\"build that\"}",
+    made: "[]", why: "", rid: "1", done: host_http::Pending::waiting(done),
+  }
+  debug_assert(chat_create_filed(w, db, owner, filed), "opened with its files")
+  heard("iOS build")
   db.close()
 }
 
