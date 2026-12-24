@@ -37,6 +37,12 @@ struct SlackTokens {
 
 ///|
 fn slack_reset() -> Unit {
+  for tk in collections::ordered_map_values_iter(slack_token_forms).collect() {
+    tk.app.set("")
+    tk.bot.set("")
+    tk.app_sent = ""
+    tk.bot_sent = ""
+  }
   slack_token_forms.clear()
   slack_forms_made.v = 0
 }
