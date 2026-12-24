@@ -19,7 +19,8 @@ import "view"
 // filter over them when there are many); between them and it the runtime, the
 // effort and the speed, every name whole; at its foot who runs it (the accounts in a panel of their own, from it).
 // A click drafts the model and settings. Confirm or a desktop double-click saves the draft.
-// A model from another station must first be borrowed.
+// A model from another station must first be borrowed, or gone to: a chat moved there (asked first), a new chat begun
+// there (`borrow.route`: "move", "start"; none, an account shared).
 //
 // Laid out by use, not by our controls (the user, 2026-10-30: 「不要被我们现在的控件束缚住了」): what is used more
 // stands nearer the button (2026-11-01: 「那它就不应该跑到离按钮很远的最顶上去啊」).
@@ -443,11 +444,45 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
     } else if saved != "" && settings::flag(Some(result), "saved") {
       sfbase::toast_later(saved)
     }
-    contents.committed = true
-    if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
-    close()
-    (contents.on_commit)()
+    pick_committed(station, of, contents, close)
   })
+}
+
+/// The panel closed as what was picked in it is kept.
+fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
+  contents.committed = true
+  if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
+  close()
+  (contents.on_commit)()
+}
+
+/// The model of another station had by going there: a new chat begins there, a chat goes on there light, as its menu's
+/// 迁移 takes it (chat_move.pion). The panel said what stays, so nothing is asked first; the core says where it runs now.
+fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
+  let key = pick_save_key(station, of)
+  if contents.committed || sfbase::doing(key) { return }
+  sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
+    pick_gone_said(Some(result))
+    pick_committed(station, of, contents, close)
+  })
+}
+
+/// `pick.borrow`'s params with the way to the model `borrow` shows: the core refuses where it is another by the press, so
+/// nobody who agreed to borrow one account moves a chat or shares another.
+fn pick_way(station : String, of : String, borrow : Option[codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  let p = pick_params(station, of)
+  let way = settings::text(borrow, "way")
+  if way != "" { p.set("way", codec::Json::String(way)) }
+  p
+}
+
+/// What `pick.borrow` answered of a model gone to (`said`: where the chat runs now), told; false where it was borrowed.
+fn pick_gone_said(result : Option[codec::Json]) -> Bool {
+  let said = settings::text(result, "said")
+  guard said != "" else { return false }
+  sfbase::toast_later(said)
+  ui::haptic(.Confirm)
+  true
 }
 
 fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
@@ -2182,10 +2217,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let browsing_makers = fn() { all() && !searching() }
   let room_w = fn() { sf::dmax(0.0, sf::over_room(b).0 - 2.0 * sf::panel_pad - 16.0) }
   let beside_w = fn() { sf::dmin(room_w(), (if browsing_makers() { triple_panel_w_many } else { triple_panel_w }) - 2.0 * sf::panel_pad) }
-  // (the panel at least as wide as a row with the widest name and the widest of how it runs, and its star, where it
-  // has the room)
+  // (the widest of the stations named at the rows' ends)
+  let from_w_c = signals::computed(fn(_) {
+    if sheet { 0.0 } else { collections::arr_fold(options(), 0.0, fn(m, x) { sf::dmax(m, triple_from_w(b, Some(x))) }) }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+  // (the panel at least as wide as a row with the widest name and the widest of how it runs, its station and its star,
+  // where it has the room)
   let row_least = fn() {
-    names_w() + 14.0 + sf::icon_button_side + 4.0 * ui::Space::px(.S1_5) + 2.0 * ui::Space::px(.S2_5) + ui::Space::px(.S3_5)
+    names_w() + from_w_c.get() + 14.0 + sf::icon_button_side + 4.0 * ui::Space::px(.S1_5) + 2.0 * ui::Space::px(.S2_5) + ui::Space::px(.S3_5)
   }
   let h_effort = sf::t("web-main.model.effort")
   let h_speed = sf::t("web-main.model.speed")
@@ -2476,15 +2515,41 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }
       }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    // the model picked is another station's: said over the foot, which borrows it rather than confirming
+    // the model picked is another station's: said over the foot, which borrows it or goes there rather than
+    // confirming
     all_of.show(has_borrow, fn(n) {
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
+      let there = fn() { settings::field(settings::field(v(), "borrow"), "station") }
+      let named = fn() { settings::text(there(), "name") != "" }
+      let ways = fn() -> Array[sfbase::StationChoice] {
+        collections::arr_map(settings::items(settings::field(v(), "borrow"), "at"), fn(s) {
+          let s = Some(s)
+          sfbase::StationChoice::{ station: settings::text(s, "station"), name: settings::text(s, "name"), emoji: settings::text(s, "emoji"), icon: settings::text(s, "icon") }
+        })
+      }
+      n.show(named, fn(s) {
+        s.pick(at_once=true, fn() { ways().length() > 1 }, fn(line, several) {
+          sf::style_node(line, fn() { triple_station_line() }, loc="src/sfpages/model_triple.pion@stillfail")
+          if !several {
+            triple_station_node(line, there, triple_station_name)
+            return
+          }
+          // (several stations have it: the one to go to chosen here, its mark where the words under it start: the
+          // chooser's own room out to the left)
+          line.margin(.Is((-8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+          sfbase::station_choice_node(line, ways, fn() { settings::text(there(), "station") }, fn(at) {
+            pick_draft(src, station, of, contents, collections::ordered_map_from_array([("elsewhere", codec::Json::String(at))]))
+          }, title=sf::t("web-pages.stations.move.choose"), label=fn(name) { sf::t("web-pages.stations.move.choose") + ": " + name }, chooser=true, loc="src/sfpages/model_triple.pion@stillfail")
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::words_node(n, fn() {
         let borrow = settings::field(v(), "borrow")
-        if settings::flag(borrow, "allowed") {
-          settings::text(borrow, "note")
-        } else {
+        if !settings::flag(borrow, "allowed") {
           settings::text(borrow, "why")
+        } else if named() {
+          settings::text(borrow, "there")
+        } else {
+          settings::text(borrow, "note")
         }
       }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
@@ -3184,7 +3249,7 @@ fn triple_run_line() -> ui::Style {
 /// Its foot (the presenter's, where every panel's foot stands) in node `f`: what goes with the model, each a capsule
 /// (who runs it: the accounts in a panel of their own, from it, on 中屏/大屏 flush with the model's panel; what on where
 /// its model runs on more than one; which sidekick on Devin Fusion; how fast; how much context: on a second line where
-/// one is short), and where the model picked is another station's, borrowing it (asked first). Confirm saves the draft.
+/// one is short), and where the model picked is another station's, borrowing it (asked first) or going there. Confirm saves the draft.
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
@@ -3219,7 +3284,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       triple_run_chips(row, src, station, of, contents, close, saved, at, part="foot")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore }
-    // where the model picked is another station's, borrowing it, asked first
+    // where the model picked is another station's, borrowing it (asked first) or going there (not)
     let action = signals::computed(fn(_) {
       let pick = v()
       let borrow = settings::field(pick, "borrow")
@@ -3237,6 +3302,10 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         if !is_borrow() { confirm_pick(src, station, of, contents, saved, close); return }
         if pick_move_refused(src, station, of, contents.chat) { return }
         let borrow = settings::field(signals::untracked(v), "borrow")
+        if settings::text(borrow, "route") != "" {
+          go_there(src, station, of, contents, borrow, close)
+          return
+        }
         triple.open = ""
         // (the panel shut first: shutting it shuts what is over it, the ask put up after it is not; asked of the
         // control's build, said before it shuts, so what the panel held of the pick is held on for it)
@@ -3257,7 +3326,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
             }
           })
         }
-      }, tone=.Primary, across=sheet, busy=fn() { !is_borrow() && sfbase::doing(dkey) }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
       button.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet { button.min_height(.Is(Some(44.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
       button |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail") }
@@ -3599,7 +3668,10 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
             if is_current() || nw <= 0.0 {
               triple_name_column()
             } else {
-              triple_name_column().then(ui::style(w=.Fixed(nw + triple_mark_room)))
+              // (its station stands in the room the widest name leaves it, the columns no wider for it where it fits)
+              let from = triple_from_w(nc, o())
+              let own = if from > 0.0 { sf::dmax(nw - from, triple_names_w(nc, (match o() { Some(x) => [x], None => [] }), "", true, [], [])) } else { nw }
+              triple_name_column().then(ui::style(w=.Fixed(own + triple_mark_room)))
             }
           }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
           nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -3639,9 +3711,11 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
         |> ignore
       }, trail=fn(e) {
         e.show(fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }, fn(fs) {
-          let st = fn() { settings::field(o(), "fromStation") }
           fs.box(fn(m) {
-            sfbase::station_mark_at_node(m, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.pion@stillfail")
+            // (named as well as marked: most stations have the one mark; a long name gives way, whole in its tip)
+            m.max_width(.By(fn() { Some(triple_from_most * ui::font_scale()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            m.margin(.Is((ui::Space::px(.S2), 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            triple_station_node(m, fn() { settings::field(o(), "fromStation") }, triple_from_name)
             match tips {
               Some(layer) => sf::tip_node(layer, m, fn() { settings::text(o(), "fromText") }) |> ignore
               Option::None => ()
@@ -4153,7 +4227,34 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
 }
 
 ///|
-/// Borrowing a model of another station's asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
+/// How wide the station named at the end of model `o`'s row is, the room before it with it; none for one of this station.
+fn triple_from_w(v : view::View, o : Option[codec::Json]) -> Double {
+  let name = settings::text(settings::field(o, "fromStation"), "name")
+  if name == "" { return 0.0 }
+  v.words_redone() |> ignore
+  let w = 14.0 + ui::Space::px(.S1_5) + sf::node_words_w(name, sf::node_sp(v, sf::theme().t.meta))
+  sf::dmin(w.ceil(), triple_from_most * ui::font_scale()) + ui::Space::px(.S2) + ui::Space::px(.S1_5)
+}
+
+///|
+/// Station `st` (a ModelStation) in `line`: its mark, then its name in `look`, cut short where the line has no room.
+fn triple_station_node(line : view::View, st : () -> Option[codec::Json], look : ui::TextStyle) -> Unit {
+  sf::style_node(line, fn() { triple_station_line() }, loc="src/sfpages/model_triple.pion@stillfail")
+  line.box(fn(k) {
+    k.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    sfbase::station_mark_at_node(k, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.pion@stillfail")
+  }, loc="src/sfpages/model_triple.pion@stillfail")
+  |> ignore
+  sf::words_node(line, fn() { settings::text(st(), "name") }, fn() { look }, loc="src/sfpages/model_triple.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+  .cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+  .allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Borrowing a model of another station's, asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
 /// pressed (open_triple_panel's `asks`), what it holds nodes: its title, its lines, 取消 and its action at its foot (a
 /// ring before them while it borrows), closed once it has borrowed it.
 fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit, chat? : sfbase::ChatRef) -> Unit {
@@ -4193,7 +4294,11 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
       r.show(fn() { sfbase::doing(dkey) }, fn(s) { sf::spinner_node(s, size=14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::button_node(r, fn() { action }, fn() {
         if pick_move_refused(src, station, of, chat) { return }
-        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_params(station, of)), done=sf::t("web-main.model.borrowed"), ok=fn(_) {
+        sfbase::act(src, action, dkey, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
+          if !pick_gone_said(Some(result)) {
+            sfbase::toast_later(sf::t("web-main.model.borrowed"))
+            ui::haptic(.Confirm)
+          }
           borrowed.v = true
           shut()
           finish()

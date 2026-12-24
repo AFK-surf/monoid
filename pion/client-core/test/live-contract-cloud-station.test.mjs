@@ -145,6 +145,9 @@ const SAID = [
   ["pion/station-host/host_sessions/src/move_member.pion", read("pion/station-host/host_sessions/src/move_member.pion"), [
     'method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch")',
   ]],
+  ["pion/station-host/host_sessions/src/switch_station.pion", read("pion/station-host/host_sessions/src/switch_station.pion"), [
+    'parse_peer_change(prop(body, "settings"))',
+  ]],
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],

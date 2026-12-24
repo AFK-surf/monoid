@@ -55,6 +55,11 @@ pub struct NewFix {
   // (newchat-crowded-runtimes: the workspace runs several runtimes, so the core says each model's (`showRuntime`))
   pub mut runtimes_shown : Bool
   pub mut borrow : Bool
+  // how the model of another station is had (`borrow.route`): "" shared, "move", "start"
+  pub mut route : String
+  // whether Cedar has that model too, and whether it is the one chosen
+  pub mut ways : Bool
+  pub mut at_cedar : Bool
   pub mut station_models : Bool
   pub mut other_stations : Bool
   pub mut station_empty : Bool
@@ -595,7 +600,7 @@ fn fix_shown_models() -> Array[codec::Json] {
     } else {
       [sourced("claude-opus-5-5", "here"), sourced("claude-sonnet-5", "borrowed")]
     }
-    if n.other_stations { collections::arr_concat(here, [sourced("gpt-6", "borrowable")]) } else { here }
+    if n.other_stations { collections::arr_concat(here, [fix_from_maple(sourced("gpt-6", "borrowable"))]) } else { here }
   } else if n.ultrafast {
     collections::arr_concat(collections::arr_map(fix_crowded_models, fix_model), [fix_model("gpt-6.2-sol")])
   } else if n.tall {
@@ -609,6 +614,57 @@ fn fix_shown_models() -> Array[codec::Json] {
   } else {
     [fix_model("claude-opus-5-5"), fix_model("claude-sonnet-5"), fix_model("gpt-6")]
   }
+}
+
+///|
+/// What is picked in the panel is what runs now, as saving it or going to its station has it.
+fn fix_pick_kept() -> Unit {
+  let n = new_fix
+  n.model = n.d_model
+  n.runtime = n.d_runtime
+  n.effort = n.d_effort
+  n.speed = n.d_speed
+  n.context = n.d_context
+  n.tui = n.d_tui
+  n.profile = n.d_profile
+  n.profiles = n.d_profiles.copy()
+}
+
+///|
+/// Maple as a model of its names it (ModelStation); `o`, a model of its.
+fn fix_maple() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop"))]))
+}
+
+fn fix_cedar() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Cedar"))]))
+}
+
+/// The station the model of another station is had from now.
+fn fix_way() -> (String, codec::Json) {
+  if new_fix.at_cedar { ("Cedar", fix_cedar()) } else { ("Maple", fix_maple()) }
+}
+
+fn fix_from_maple(o : codec::Json) -> codec::Json {
+  if o is codec::Json::Object(m) {
+    let (name, st) = fix_way()
+    m.set("from", codec::Json::String(name))
+    m.set("fromText", codec::Json::String("在 " + name + " 上"))
+    m.set("fromStation", st)
+  }
+  o
+}
+
+///|
+/// The model of another station had by going there, as the core asks it (`core-logic.choose.move`, `.start`).
+fn fix_route_ask(route : String) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let (note, there, action) = if route == "move" {
+    ("此模型在 Maple 上，使用前需将对话迁移过去。", "对话会迁到这台 station 继续，文件和执行历史留在原 station。", "迁移并使用")
+  } else {
+    ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("way", s(route + " at")), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|
@@ -753,7 +809,9 @@ pub fn fix_pick() -> codec::Json {
       }
       codec::Json::Array(collections::arr_map(makers, fn(m) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(m.0)), ("title", codec::Json::String(m.1)), ("count", codec::Json::Number(m.2.to_double(), Option::None))])) }))
   }), ("runtimeFixed", codec::Json::False), (// (the model drafted another station's: borrowed first, asked, from the panel's foot)
-    "borrow", if n.borrow {
+    "borrow", if n.route != "" && n.d_model == "gpt-6" && n.model != "gpt-6" {
+      fix_route_ask(n.route)
+    } else if n.borrow {
       codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("将账号分享至此 station")), ("lines", codec::Json::Array([codec::Json::String("此 station 当前没有可用于 Fable 5.1 的账号。确认后，会将 Maple 的 Profile「Claude Max」分享至此 station，供此 station 上的对话使用。"), codec::Json::String("这是订阅账号：此 station 每次启动 agent 都需要连接 Maple 获取登录，Maple 离线时无法使用。"), codec::Json::String("不同 station 的环境可能不同（已安装的运行时和工具、网络、文件），分享前请确认此 station 能正常使用这个账号。")])), ("action", codec::Json::String("去分享")), ("confirmAction", codec::Json::String("确认分享")), ("allowed", codec::Json::True), ("note", codec::Json::String("此 Profile 位于 Maple，尚未分享给此 station。"))]))
     } else {
       codec::Json::Null
@@ -1347,8 +1405,10 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
         _ => ()
       }
+      take("elsewhere", fn(s) { n.at_cedar = s == "ws1/st3" })
       take("model", fn(s) {
         n.d_model = s
+        n.at_cedar = false
         n.d_runtime = fix_runtime_of(s)
         n.d_speed = ""
         n.d_effort = ""
@@ -1413,7 +1473,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
       }
       if name == "pick.set" && settings::flag(p, "canSave") {
-        let can_save = !n.borrow && fix_pick_unsaved(p)
+        let can_save = settings::field(Some(fix_pick()), "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p)
         f.changed()
         return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }
@@ -1421,14 +1481,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         let changed = fix_pick_unsaved(p)
         if changed {
           if settings::text(p, "of").starts_with("connect-new:preset") { preset_model_cleared.v = false }
-          n.model = n.d_model
-          n.runtime = n.d_runtime
-          n.effort = n.d_effort
-          n.speed = n.d_speed
-          n.context = n.d_context
-          n.tui = n.d_tui
-          n.profile = n.d_profile
-          n.profiles = n.d_profiles.copy()
+          fix_pick_kept()
         }
         f.changed()
         let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })])
@@ -1445,6 +1498,13 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }
+    // (a model of another station gone to: the chat runs it there now)
+    "pick.borrow" if n.route != "" => {
+      let said = if n.route == "move" { "已迁移到 " + fix_way().0 } else { "新对话将在 " + fix_way().0 + " 上运行" }
+      fix_pick_kept()
+      f.changed()
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("borrowed", codec::Json::False), ("route", codec::Json::String(n.route)), ("said", codec::Json::String(said))]))))
     }
     "pick.like" => {
       if settings::flag(p, "combo") {

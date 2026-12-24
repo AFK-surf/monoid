@@ -434,6 +434,13 @@ fn schedule_carried_of(db : sql_db::Db, session : String) -> Result[Array[base_c
   Ok(out)
 }
 
+/// How many jobs and schedules of chat `key` a move would have to take (`up_jobs_in_reply`'s of one chat).
+fn jobs_up_count(db : sql_db::Db, jobs : station_jobs::JobManager, key : String) -> Result[Int, String] {
+  let mut n = schedule_carried_of(db, key)?.length()
+  for j in jobs.list(Some(key)) { if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { n = n + 1 } }
+  Ok(n)
+}
+
 // Handles `Command::UpJobsIn(joined)`: lists running/paused jobs and schedules of each session, returning 500 on SQL error.
 fn up_jobs_in_reply(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, joined : String) -> host_http::Reply {
   let arr : Array[base_codec::Json] = []
