@@ -56,14 +56,18 @@ enum Qcc {
     let child = Child(pid)
     kill(pid, SIGCONT)
     channel.line(["ok": true, "pid": Int(pid)])
+    let told = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
       let status = child.waited()
       channel.line(["event": "exit", "status": Int(status)])
       // (the read below ends too)
       shutdown(channel.fd, SHUT_RDWR)
+      told.signal()
     }
     while channel.readLine() != nil {}
     child.end()
+    // (the connection is closed after this, and its number is then the next one's: the thread above is done with it)
+    told.wait()
   }
 
   /// One running program: signalled only while it is not reaped, so never another process with its pid.

@@ -4,8 +4,10 @@ import Foundation
 import Testing
 @testable import StillfailHelper
 
-/// Two ends of a connection, closed as the test is over.
+/// Two ends of a connection, closed as the test is over. Writing to one whose other end is gone fails, as in the app
+/// (main.swift), and never ends the process.
 private func pair() -> (Int32, Int32) {
+  signal(SIGPIPE, SIG_IGN)
   var ends: [Int32] = [0, 0]
   precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
   return (ends[0], ends[1])
@@ -143,6 +145,27 @@ func theProgramEndsAsTheAppLetsGo() {
   #expect(over.wait(timeout: .now() + 10) == .success)
   #expect(kill(pid, 0) != 0 && errno == ESRCH)
   close(pipes.input.write)
+}
+
+@Test
+func aConnectionIsDoneWithBeforeItIsClosed() {
+  // Closed sooner, its number may be another connection's by the time the end is said on it.
+  for _ in 0..<5 {
+    let pipes = Pipes()
+    let (app, over) = running("/bin/cat")
+    _ = answer(app)
+    send(app.fd, pipes.given)
+    pipes.given.forEach { close($0) }
+    #expect((answer(app)?["pid"] as? Int ?? 0) > 0)
+    // The app says no more and still listens: what is said last reaches it.
+    shutdown(app.fd, SHUT_WR)
+    close(pipes.input.write)
+    #expect(over.wait(timeout: .now() + 10) == .success)
+    #expect(answer(app)?["event"] as? String == "exit")
+    close(app.fd)
+    close(pipes.output.read)
+    close(pipes.error.read)
+  }
 }
 
 @Test
