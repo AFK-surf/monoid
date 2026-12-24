@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } from "../scripts/front-generation.ts";
 
 // A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: a test repository's `git init` then
@@ -12,7 +14,28 @@ import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } fr
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 
 const SCRIPT = resolve(import.meta.dirname, "..", "scripts", "front-generation.ts");
+const SCRIPT_URL = pathToFileURL(SCRIPT).href;
 const REPO = resolve(import.meta.dirname, "..");
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url === `${SCRIPT_URL}?inproc=1`) {
+      const loaded = nextLoad(url, context);
+      const raw = loaded.source;
+      const text = typeof raw === "string"
+        ? raw
+        : raw === undefined
+          ? ""
+          : ArrayBuffer.isView(raw)
+            ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8")
+            : Buffer.from(raw).toString("utf8");
+      assert.ok(text.includes("function main("), "front-generation.ts must define function main()");
+      return { ...loaded, source: `${text}\nexport { main as __testMain };\n`, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+const { __testMain: frontMain } = await import(`${SCRIPT_URL}?inproc=1`) as { __testMain: (argv: string[]) => number };
 
 const RENEW = "pion/launcher/launcher/src/renew.pion";
 const frontPion = (n: number) => `let front_generation : Int = ${n}\n`;
@@ -92,9 +115,22 @@ function fixture(): string {
   return root;
 }
 
-const run = (root: string, ...args: string[]) => {
+const runCli = (root: string, ...args: string[]) => {
   const r = spawnSync(process.execPath, [SCRIPT, "--root", root, ...args], { encoding: "utf8" });
   return { status: r.status, out: r.stdout + r.stderr };
+};
+
+const run = (root: string, ...args: string[]) => {
+  let out = "";
+  const origLog = console.log, origErr = console.error;
+  console.log = (...parts: unknown[]) => { out += parts.map(String).join(" ") + "\n"; };
+  console.error = (...parts: unknown[]) => { out += parts.map(String).join(" ") + "\n"; };
+  try {
+    return { status: frontMain(["--root", root, ...args]), out };
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
 };
 
 const edit = (root: string, p: string, f: (s: string) => string) => writeFileSync(join(root, p), f(readFileSync(join(root, p), "utf8")));
@@ -171,7 +207,7 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
   try {
     assert.match(run(root).out, /missing/);
     assert.equal(run(root, "--update").status, 0);
-    assert.equal(run(root, "--check").status, 0);
+    assert.equal(runCli(root, "--check").status, 0);
 
     // A fix inside the front, front_generation forgotten.
     edit(root, "pion/station/packages/builders_core/src/shell_mux.pion", (s) => s + "fn fix() {}\n");
@@ -231,6 +267,6 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
 });
 
 test("this checkout's record matches its front closure and front_generation", () => {
-  const r = run(REPO, "--check");
+  const r = runCli(REPO, "--check");
   assert.equal(r.status, 0, r.out);
 });
