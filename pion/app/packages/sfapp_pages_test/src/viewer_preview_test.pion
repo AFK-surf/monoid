@@ -699,19 +699,53 @@ fn md_images_head(words : String) -> codec::Json {
 }
 
 ///|
-fn md_images_open(doc : String, blocks : Array[codec::Json], pictures : Array[(String, Bytes)], held : Array[String], scale : Double, loc~ : String) -> MdImagesRig {
+fn md_images_open(doc : String, blocks : Array[codec::Json], pictures : Array[(String, Bytes)], held : Array[String], scale : Double, loc~ : String, drive? : Bool) -> MdImagesRig {
+  let drive = match drive { Some(v) => v, None => false }
   let base = sffixture::fixture("chat")
-  let md_path = "/w/docs/report.md"
+  let md_path = if drive { "docs/report.md" } else { "/w/docs/report.md" }
   let asked : Array[String] = []
   let release : Array[() -> Unit] = []
+  // (a drive's file read a part at a time, `drive.read` its offset and length: the Markdown file and its pictures)
+  let drive_read = fn(params : codec::Json, done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) {
+    let path = match settings::field(Some(params), "path") { Some(codec::Json::String(p)) => p, _ => "" }
+    let off = settings::number(Some(params), "offset").to_int()
+    let len = settings::number(Some(params), "length").to_int()
+    let mut found : Option[Bytes] = if path == md_path { Some(doc.to_bytes()) } else { Option::None }
+    for p in pictures {
+      if p.0 == path {
+        found = Some(p.1)
+      }
+    }
+    if path != md_path && off == 0 {
+      asked.push(path)
+    }
+    match found {
+      Some(b) => {
+        let end = if len <= 0 || off + len > b.length() { b.length() } else { off + len }
+        let part = collections::bytes_buf_new_with_capacity(if end > off { end - off } else { 0 })
+        for i in off..<end {
+          part.write_byte(b[i])
+        }
+        let bytes = part.to_bytes()
+        let answer = fn() { done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(b.length().to_double(), Option::None)), ("mtime", codec::Json::Number(10.0, Option::None))])), bytes))) }
+        if held.contains(path) { release.push(answer) } else { answer() }
+      }
+      Option::None => done(Err(codec::Json::String("not found")))
+    }
+  }
   let src = sfbase::Source::{
     ..base,
+    read_going: fn(name, params, on_value, done) {
+      if name == "drive.read" { drive_read(params, done) } else { (base.read_going)(name, params, on_value, done) }
+    },
     read_bytes: fn(name, params, done) {
       let path = match params {
         codec::Json::Object(o) => match o.get("path") { Some(codec::Json::String(p)) => p, _ => "" }
         _ => ""
       }
-      if name == "file.open" && path == md_path {
+      if name == "drive.read" {
+        drive_read(params, done)
+      } else if name == "file.open" && path == md_path {
         let b = doc.to_bytes()
         done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(b.length().to_double(), Option::None))])), b)))
       } else if name == "file.open" && path != "" {
@@ -751,7 +785,7 @@ fn md_images_open(doc : String, blocks : Array[codec::Json], pictures : Array[(S
   }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, scale=scale, loc=loc)
   t.draw()
-  sfbase::open_preview("ws1/st1", "s1", sfbase::Attachment::{
+  let att = sfbase::Attachment::{
     name: "report.md",
     path: md_path,
     size: doc.length().to_double(),
@@ -763,7 +797,12 @@ fn md_images_open(doc : String, blocks : Array[codec::Json], pictures : Array[(S
     duration: 0.0,
     frames: 0,
     held: false,
-  }, named=true)
+  }
+  if drive {
+    sfbase::open_preview("ws1/st1", "", att, drive=Some(sfbase::DriveFile::{ station: "ws1/st1", root: "~", path: md_path, name: "report.md", size: doc.length().to_double(), mtime: 10.0, kind: "file", mime: "text/markdown" }))
+  } else {
+    sfbase::open_preview("ws1/st1", "s1", att, named=true)
+  }
   t.draw()
   t.run_for(ui::move_most_ms)
   t.draw()
@@ -951,6 +990,69 @@ test "markdown preview keeps what is read where it is as a picture over it comes
     Some((_, y)) if (y - at).abs() <= 0.5 => ()
     Some((_, y)) => panic("expected " + seen + " to stay at " + at.to_string() + " as the picture over it came, got " + y.to_string())
     Option::None => panic("expected " + seen + " still to show as the picture over it came")
+  }
+  sfbase::close_now()
+  t.draw()
+}
+
+///|
+test "markdown preview drops a picture read that answers after it closed: nothing drawn, nothing broken" {
+  let doc = "# Report\n\n![chart](img/chart.png)\n"
+  let blocks = [md_images_head("Report"), md_images_img("img/chart.png", "chart")]
+  let rig = md_images_open(doc, blocks, [("/w/docs/img/chart.png", md_images_png(64, 64))], ["/w/docs/img/chart.png"], 2.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-late@stillfail")
+  let t = rig.t
+  if rig.release.length() != 1 {
+    panic("expected the chart asked once, got " + rig.release.length().to_string())
+  }
+  sfbase::close_now()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  if sfbase::viewer.get() is Some(_) {
+    panic("expected the preview closed before the chart came")
+  }
+  // (the read answers only now: taken by nothing, put up nowhere)
+  let before = md_images_shown(t).length()
+  rig.release[0]()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  let shown = md_images_shown(t)
+  if before != 0 || shown.length() != 0 {
+    panic("expected no picture once the preview closed, got " + shown.length().to_string())
+  }
+  if md_images_word(t, "Report") is Some(_) {
+    panic("expected the closed preview's words gone, got: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" "))
+  }
+}
+
+///|
+test "markdown preview of a drive's file reads its pictures from the drive, one past 8 MiB its words instead" {
+  let doc = "# Report\n\n![chart](img/chart.png)\n\n![huge](img/huge.png)\n"
+  let blocks = [md_images_head("Report"), md_images_img("img/chart.png", "chart"), md_images_img("img/huge.png", "huge")]
+  let most = 8 * 1024 * 1024
+  let big = collections::bytes_buf_new_with_capacity(most + 1)
+  for _i in 0..<(most + 1) {
+    big.write_byte(0.to_byte())
+  }
+  let rig = md_images_open(doc, blocks, [("docs/img/chart.png", md_images_png(64, 64)), ("docs/img/huge.png", big.to_bytes())], [], 2.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-image-drive@stillfail", drive=true)
+  let t = rig.t
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t.draw()
+  let asked = rig.asked.join(" ")
+  if !asked.contains("docs/img/chart.png") || !asked.contains("docs/img/huge.png") {
+    panic("expected both pictures read from the drive beside the file, got: " + asked)
+  }
+  let shown = md_images_shown(t)
+  if shown.length() != 1 {
+    panic("expected the chart alone drawn, got " + shown.length().to_string() + " pictures")
+  }
+  if md_images_word(t, "huge") is None {
+    panic("expected the picture past 8 MiB shown as its words, got: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" "))
+  }
+  if md_images_word(t, "chart") is Some(_) {
+    panic("expected the chart drawn, not its words")
   }
   sfbase::close_now()
   t.draw()
