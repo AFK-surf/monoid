@@ -378,6 +378,8 @@ exit 0
       put("scripts/features-check.ts", "process.exit(0);\n");
       put("scripts/front-generation.ts", "process.exit(0);\n");
       put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
+      put("scripts/pion-station-gaps.ts", "process.exit(0);\n");
+      put("test/pion-station-gaps.test.ts", "");
       put(cli, "pub fn ok() -> Int { 1 }\n");
       const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
       git("init", "-q");

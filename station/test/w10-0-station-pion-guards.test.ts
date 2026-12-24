@@ -374,6 +374,8 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   putIn(baseDir, "scripts/features-check.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/front-generation.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
+  putIn(baseDir, "scripts/pion-station-gaps.ts", "process.exit(0);\n");
+  putIn(baseDir, "test/pion-station-gaps.test.ts", "");
   putIn(baseDir, "pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
 
   const gitBase = (...args: string[]) => execFileSync("git", args, { cwd: baseDir, encoding: "utf8" });

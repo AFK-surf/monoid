@@ -497,6 +497,8 @@ test("plan and base together run each shared guard once", () => {
       "station shared table guard test",
       "station: Windows paths and environment reads",
       "station Windows POSIX guard test",
+      "station: what the Node station does and the Pion station does not",
+      "Pion station gaps test",
     ].sort();
     const calls = (output: string) => output.split("\n").filter(Boolean).sort();
     const delegated = run("ts", "true");
@@ -504,8 +506,8 @@ test("plan and base together run each shared guard once", () => {
     assert.equal(delegated, "");
     assert.deepEqual(calls(owner), expected);
     const combined = calls(delegated + owner);
-    assert.equal(combined.length, 7);
-    assert.equal(new Set(combined).size, 7);
+    assert.equal(combined.length, 9);
+    assert.equal(new Set(combined).size, 9);
     assert.deepEqual(calls(run("ts", "false")), expected);
   } finally {
     rmSync(dir, { recursive: true, force: true });
