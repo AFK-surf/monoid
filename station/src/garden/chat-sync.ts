@@ -3,6 +3,7 @@
 // 1:1 parity with `pion/station-host/host_upkeep/src/garden_chat_sync.pion`.
 import { join } from "node:path";
 import type { CloudGarden } from "../cloud/state.ts";
+import { typeOf } from "../drive/drive.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { StoreChange } from "../store/rows.ts";
@@ -880,7 +881,8 @@ export class GardenChatSync {
       res = await this.#fetchGarden(
         b,
         `/api/v1/buckets/${encodeURIComponent(file.object.bucket_id)}/objects?key=${encodeURIComponent(file.object.key)}`,
-        { method: "PUT", headers: { Authorization: `Bearer ${tokenUsed}`, "Content-Type": "application/octet-stream" }, body: bytes },
+        // (Drive previews an object by its type)
+        { method: "PUT", headers: { Authorization: `Bearer ${tokenUsed}`, "Content-Type": typeOf(file.object.key) }, body: bytes },
         uploadTimeoutMs(this.#requestTimeoutMs, bytes.byteLength),
       );
       await res.body?.cancel();

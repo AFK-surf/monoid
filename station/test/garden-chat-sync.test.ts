@@ -152,6 +152,7 @@ interface RecordedRequest {
   path: string;
   auth: string;
   idempotencyKey: string;
+  type: string;
   body: string;
 }
 
@@ -195,6 +196,7 @@ async function startMockGarden(expectedToken = "tok-good"): Promise<MockGarden> 
       path: req.url ?? "",
       auth: String(req.headers.authorization ?? ""),
       idempotencyKey: String(req.headers["idempotency-key"] ?? ""),
+      type: String(req.headers["content-type"] ?? ""),
       body,
     };
     requests.push(rec);
@@ -1794,6 +1796,7 @@ test("chats' files go to the granted bucket before the segment that names them",
     fake.advance(600_000);
     await sync.flushNow();
     assert.deepEqual(puts().map((r) => r.body), ["plan", "refused", "fetched", "fetched", "letter"]);
+    assert(puts().every((r) => r.type === "text/plain; charset=utf-8"), "Drive previews an object by its type");
     assert.equal(segments().length, 1);
     const object = (name: string, file: string) => chatFileObject(bucket, "ws-alpha/chat/CHAT/1.0", at(file), name);
     const said = (name: string, file: string) => ({ name, size: 4, uri: `file://${at(file)}` });

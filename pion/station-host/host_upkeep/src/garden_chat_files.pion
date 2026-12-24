@@ -15,8 +15,8 @@ let GARDEN_CHAT_FILES_PREFIX : String = "chats/"
 // An S3 key holds at most 1024 bytes; a file's name keeps its end, which has its extension.
 let GARDEN_FILE_NAME_BYTES : Int = 200
 
-// A file is sent from memory: the most one read here takes.
-let GARDEN_FILE_MAX_BYTES : Int64 = 1073741824L
+// What Comma is given of a chat's files too: a larger one would hold every chat's words back while it goes.
+let GARDEN_FILE_MAX_BYTES : Int64 = 52428800L
 
 pub struct GardenFileObject {
   pub bucket_id : String
@@ -85,7 +85,8 @@ fn gc_is_chat_upload(data : String, path : String) -> Bool {
   nodepath::basename(sep, parent) == "uploads" || nodepath::basename(sep, nodepath::dirname(sep, parent)) == "session-uploads"
 }
 
-/// An attachment's bytes, or `None` where this station has none of it (cleaned up, packed away with its workspace, a link).
+/// An attachment's bytes, or `None` where this station has none of it (cleaned up, packed away with its workspace, a link)
+/// or it is too large.
 fn gc_read_chat_file(data : String, path : String) -> Option[Bytes] {
   if !gc_is_chat_upload(data, path) { return None }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }

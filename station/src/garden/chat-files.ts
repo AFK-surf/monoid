@@ -11,6 +11,8 @@ import { sha256Hex } from "./chat-records.ts";
 const CHAT_FILES_PREFIX = "chats/";
 /** An S3 key holds at most 1024 bytes; a file's name keeps its end, which has its extension. */
 const NAME_BYTES = 200;
+/** What Comma is given of a chat's files too: a larger one would hold every chat's words back while it goes. */
+const FILE_MAX_BYTES = 50 * 1024 * 1024;
 
 export interface ChatFileObject {
   bucket_id: string;
@@ -40,13 +42,14 @@ export function isChatUpload(data: string, path: string): boolean {
   return parts.at(-2) === "uploads" || parts.at(-3) === "session-uploads";
 }
 
-/** An attachment's bytes, or null where this station has none of it (cleaned up, packed away with its workspace, a link). */
+/** An attachment's bytes, or null where this station has none of it (cleaned up, packed away with its workspace, a link) or it is too large. */
 export async function readChatFile(data: string, path: string): Promise<Uint8Array<ArrayBuffer> | null> {
   if (!isChatUpload(data, path) || anyBaseName(path) === "") return null;
   try {
     const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
-      if (!(await file.stat()).isFile()) return null;
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > FILE_MAX_BYTES) return null;
       return new Uint8Array(await file.readFile());
     } finally {
       await file.close();
@@ -56,7 +59,7 @@ export async function readChatFile(data: string, path: string): Promise<Uint8Arr
   }
 }
 
-/** How long `size` bytes may take: what any request has, and a slow line's 16 KB a second after it. */
+/** How long `size` bytes may take: what any request has, and a slow line's 64 KB a second after it. */
 export function uploadTimeoutMs(baseMs: number, size: number): number {
-  return baseMs + Math.ceil(size / 16);
+  return baseMs + Math.ceil(size / 64);
 }

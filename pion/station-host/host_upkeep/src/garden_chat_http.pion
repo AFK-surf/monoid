@@ -271,7 +271,7 @@ pub fn garden_post_segments(
   Ok(())
 }
 
-/// `PUT <origin>/api/v1/buckets/<id>/objects?key=<key>` with the file's bytes; a slow line has a second for every 16 KB.
+/// `PUT <origin>/api/v1/buckets/<id>/objects?key=<key>` with the file's bytes; a slow line has a second for every 64 KB.
 pub fn garden_put_object(
   w : World,
   origin : String,
@@ -282,8 +282,9 @@ pub fn garden_put_object(
 ) -> Result[Unit, GardenApiErr] {
   let url = origin + "/api/v1/buckets/" + station_common::encode_uri_component(object.bucket_id) +
   "/objects?key=" + station_common::encode_uri_component(object.key)
-  let timeout_ms = GARDEN_DEFAULT_HTTP_TIMEOUT_MS + (bytes.length() + 15) / 16
-  let resp = garden_http_do(w, url, "PUT", token, "application/octet-stream", "", bytes, stop, timeout_ms=timeout_ms)?
+  let timeout_ms = GARDEN_DEFAULT_HTTP_TIMEOUT_MS + (bytes.length() + 63) / 64
+  // (Drive previews an object by its type)
+  let resp = garden_http_do(w, url, "PUT", token, station_common::mime_for_name(object.key), "", bytes, stop, timeout_ms=timeout_ms)?
   if resp.status < 200 || resp.status >= 300 {
     return Err(garden_classify_err(resp))
   }

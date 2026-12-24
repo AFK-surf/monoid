@@ -134,8 +134,8 @@ pub fn valid_garden_token(raw : String) -> Bool {
 }
 
 fn valid_garden_line(raw : String, most : Int) -> Bool {
-  if raw.length() == 0 || raw.length() > most { return false }
   let b = raw.to_bytes()
+  if b.length() == 0 || b.length() > most { return false }
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     if c < 32 || c == 127 { return false }

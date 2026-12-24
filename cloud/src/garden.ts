@@ -183,7 +183,8 @@ export function grantedGardenBucket(granted: unknown): GardenBucket | null {
     if (!nonEmptyString(bucket_id, 256) || nonEmptyString(key, Infinity)) continue;
     if (!Array.isArray(perms) || !perms.some((perm) => samePermission(perm, { action: "drive.put" }))) continue;
     if (prefix === undefined || prefix === null || prefix === "") return { id: bucket_id };
-    if (nonEmptyString(prefix, 1024)) return { id: bucket_id, prefix };
+    // (an object's key, a file's name after the prefix, holds 1024 bytes at most)
+    if (nonEmptyString(prefix) && new TextEncoder().encode(prefix).byteLength <= 512) return { id: bucket_id, prefix };
   }
   return null;
 }
