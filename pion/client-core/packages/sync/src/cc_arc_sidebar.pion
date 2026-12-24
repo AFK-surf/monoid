@@ -125,6 +125,7 @@ fn ClientCore::chats_project_arc(
   // Arc owns activation. Home needs only the chat list, even on the first launch.
   self.activate_folders(a.ws)
   if self.folder_scopes.contains(a.ws) && paging is Some(pg) {
+    pg.folders = Some(shared_field(self.folder_doc(a.ws),"folders"))
     pg.arc = true
     let flat = views::ChatFilter::{..filter,group_by_project:false}
     // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
