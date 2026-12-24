@@ -1535,7 +1535,7 @@ test "finder search streaming hover does not hide new chats above messages" {
   finder_stream_selected(t, "Chat1")
 }
 
-test "finder search streaming switching tabs resets before files arrive" {
+test "finder search streaming switching tabs keeps the results as they stand till files arrive, then starts at their top" {
   let (t, wave, _) = finder_stream(delay_files=true)
   wave.set(2)
   t.run_for(sfpages::finder_local_batch_ms)
@@ -1545,10 +1545,29 @@ test "finder search streaming switching tabs resets before files arrive" {
   if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
   tap_word(t, "文件")
   t.draw()
-  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  if sfpages::finder_kind() != "file" { panic("Tab not switched at once") }
+  t.run_for(sfpages::finder_local_batch_ms * 2.0)
+  if finder_stream_offset(t) <= 100.0 { panic("The results moved before files arrived") }
   wave.set(1)
   t.draw()
+  if finder_stream_offset(t).abs() >= 0.5 { panic("Files did not start at their top") }
   finder_stream_selected(t, "File_Old1")
+}
+
+test "finder search streaming switching tabs says it is reading in the old results' place once that has taken a while" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  tap_word(t, "文件")
+  t.run_for(sf::later_ms - 50.0)
+  if board_words_at(t, "Chat1").is_none() { panic("The old results went before their time") }
+  t.run_for(100.0)
+  if board_words_at(t, "Chat1").is_some() { panic("The old results stayed past their time") }
+  if board_words_at(t, sf::t("common.reading")).is_none() { panic("Nothing says files are being read") }
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "File_Old1")
+  if board_words_at(t, sf::t("common.reading")).is_some() { panic("Still said to be reading") }
 }
 
 test "finder search streaming preserves the hovered message below the top" {
