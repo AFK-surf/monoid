@@ -9,13 +9,21 @@ import "station_sys"
 
 let CXT_ROUNDS : Int = 400
 
+fn cxt_thread(key : String, round : Int) -> String {
+  if key == "c" { return "thr-c" + round.to_string() }
+  if key == "s" { return if round == 0 { "" } else { "thr-s" + (round - 1).to_string() } }
+  "thr-" + key
+}
+
 // What the test and one app-server's thread tell each other: its chat `c` began its turn, that turn may end, and how many
-// threads it never had loaded it was made to let go of.
-struct CxtSigns { began : AtomicInt; may_end : AtomicInt; foreign : AtomicInt }
+// threads it never had loaded it was made to let go of, how many it began anew.
+struct CxtSigns { began : AtomicInt; may_end : AtomicInt; foreign : AtomicInt; anew : AtomicInt }
 
 // An app-server on the calling thread that answers at once, a turn's end two looks after it began (chat `c`'s once told).
 fn cxt_serve(account : AccountRunner, sessions : host_runtime::Mailbox[Request], round : Int, signs : CxtSigns) -> Unit {
-  let state = CodexState::{ profile: "p", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "p", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
+  // (a turn of before it left there, not heard to end: codex_patience.pion)
+  state.waits.strays.set("thr-s" + round.to_string(), "")
   let out : Array[String] = []
   let ends : Array[String] = []
   let mut last = ""
@@ -30,6 +38,7 @@ fn cxt_serve(account : AccountRunner, sessions : host_runtime::Mailbox[Request],
       let result = match field(f, "method") {
         "initialize" => "{\"userAgent\":\"codex_cli_rs/0." + round.to_string() + ".0 (test)\"}"
         "thread/unsubscribe" => { if !had.contains(thread) { signs.foreign.fetch_add(1) }; "{}" }
+        "thread/start" => { signs.anew.fetch_add(1); had.set("thr-n", true); "{\"thread\":{\"id\":\"thr-n\"}}" }
         "thread/resume" => { had.set(thread, true); "{\"thread\":{\"id\":\"" + thread + "\"}}" }
         "mcpServerStatus/list" => "{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}"
         "turn/start" => {
@@ -93,6 +102,7 @@ test "codex threads: app-servers of one profile replaced under their turns share
     if codex_ran_on(owner, "c", "c").0 != "" { versions += 1 }
   }
   let foreign = AtomicInt::new(0)
+  let anew = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let mut before : Option[CxtSigns] = None
     for round in 0..<CXT_ROUNDS {
@@ -104,17 +114,18 @@ test "codex threads: app-servers of one profile replaced under their turns share
       let account = if round % 2 == 0 { made } else { made.taken_up(dir, "left") }
       if round % 2 == 0 { account.follows_drained(owner.accounts, "p"); owner.account_put("p", account) } else { let _ = codex_taken_up_put(owner, "p", id, account, false) }
       owner.account_put("p", AccountRunner::{ ..owner.accounts["p"], assigned: [("c", "c", "")].to_imm() })
-      let signs = CxtSigns::{ began: AtomicInt::new(0), may_end: AtomicInt::new(0), foreign }
+      let signs = CxtSigns::{ began: AtomicInt::new(0), may_end: AtomicInt::new(0), foreign, anew }
       spawn(s, fn() -> Unit { cxt_serve(account, sessions, round, signs) })
-      // (chat `c` on a thread of its own each round, one the app-server before never had; the others on theirs again)
-      for key in ["c", "a", "b"] {
+      // (chat `c` on a thread of its own each round, one the app-server before never had; two on theirs again, and
+      // `s` on one the app-server before left a turn at work in, so it goes on in a new one)
+      for key in ["c", "a", "b", "s"] {
         let turn = key + round.to_string()
-        let t = cx_make_turn(dir, key, turn, if key == "c" { "thr-c" + round.to_string() } else { "thr-" + key }, "{}", rdl_prompt_json("hi"), false, sessions).0
+        let t = cx_make_turn(dir, key, turn, cxt_thread(key, round), "{}", rdl_prompt_json("hi"), false, sessions).0
         given.set(turn, t)
         debug_assert(account.box.send(t), "given")
       }
       // The app-server before still runs its chat `c`'s turn as this one takes up every chat, then ends.
-      while signs.began.load() == 0 || !ended.contains("a" + round.to_string()) || !ended.contains("b" + round.to_string()) { hear() }
+      while signs.began.load() == 0 || !ended.contains("a" + round.to_string()) || !ended.contains("b" + round.to_string()) || !ended.contains("s" + round.to_string()) { hear() }
       match before { Some(b) => { b.may_end.store(1); while !ended.contains("c" + (round - 1).to_string()) { hear() } }; None => () }
       before = Some(signs)
     }
@@ -123,10 +134,11 @@ test "codex threads: app-servers of one profile replaced under their turns share
     owner.drain_codex("p", owner.accounts["p"])
     while closed < CXT_ROUNDS { hear() }
   })
-  debug_assert(ended.length() == CXT_ROUNDS * 3, "every turn ended well, once: " + ended.length().to_string())
+  debug_assert(ended.length() == CXT_ROUNDS * 4, "every turn ended well, once: " + ended.length().to_string())
   debug_assert(owner.accounts.length() == 0 && versions > 0, "none left, and their versions read")
   // (one taken up may have any thread loaded: each was made to let go of the `c` of the one after it, but the last:
   // at least, as one slow to go may be asked by the one after that too)
   debug_assert(foreign.load() >= CXT_ROUNDS / 2 - 1, "let go of threads it never named: " + foreign.load().to_string())
+  debug_assert(anew.load() == CXT_ROUNDS, "each `s` in a new thread: " + anew.load().to_string())
   rl_rm_tree(dir)
 }

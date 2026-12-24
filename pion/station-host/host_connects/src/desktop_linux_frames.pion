@@ -78,11 +78,7 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : Stri
     }
   }
   if !wayland {
-    let x11_env : Map[String,String] = Map::new()
-    for key in ["PATH","HOME","LD_LIBRARY_PATH"] {
-      if env_get(w,key) is Some(v) { x11_env.set(key,v) }
-    }
-    for key in env.keys() { x11_env.set(key,env[key]) }
+    let x11_env = linux_x11_env(w,env)
     let tools = linux_screen_tools_for(data)
     let has_pair = (linux_executable("ffmpeg",x11_env).is_some() && linux_executable("xdotool",x11_env).is_some()) || tools.prepared(x11_env).is_some()
     let has_fallback = fs_exists(w,assets+"/linux-x11.py")
@@ -130,7 +126,7 @@ fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array
       Err("station stopping")
     }
     if kind is LinuxNative { write(base_codec::json_stringify(linux_native_ask(options, codec, agent_view)) + "\n")? }
-    let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write))
+    let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write,made=if kind is LinuxNative && env.get("WAYLAND_DISPLAY").unwrap_or("") != "" { Some(ScreenMade::new("Wayland (wlr-screencopy)")) } else { None }))
     frames.on_close = Some(fn() -> Unit {
       if kind is LinuxPortal { let _ = proc::child_write_stdin_str(w,child,"{\"op\":\"close\"}\n") }
       proc::child_close_stdin(w,child)

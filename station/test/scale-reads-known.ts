@@ -32,7 +32,8 @@ export const KNOWN_RUN: Record<string, number> = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN: Record<string, number> = {
-  "chatMarks | station | * | pages": 1191,
+  // (1191 before threads took project_rev: a byte more a row, five more pages; reads made narrower since gave two back)
+  "chatMarks | station | * | pages": 1194,
   "chatMarks | station | 6791bd09107822ac | steps": 11523,
   "chatMarks | station | 6791bd09107822ac | stepsMax": 11523,
   "chatMarks | station | 274c7af9a1db57ce | steps": 11012,
@@ -57,7 +58,8 @@ export const KNOWN_TEN: Record<string, number> = {
   "chats | station | 3151ed7eb1245907 | fullscan": 499,
   "internalCardMessagePage | station | a5616f5e4815ea8e | fullscan": 18,
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
-  "searchChatList | station | * | pages": 2339,
+  // (2339 before threads took project_rev: four more pages, two given back since)
+  "searchChatList | station | * | pages": 2341,
   "searchChatList | station | 5d0b4cd69c7aad66 | fullscan": 4999,
   "searchChatList | station | 0b50e3cfe3d60dc6 | fullscan": 4999,
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 4999,
@@ -70,6 +72,10 @@ export const KNOWN_TEN: Record<string, number> = {
   "sharedOf | station | ipc-ask-bytes | steps": 26326,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 4999,
   "threads | station | 425fea07371f64a0 | fullscan": 4999,
+  "threads active page | station | * | pages": 949,
+  "threads active page | station | 7bfd0435195d7658 | stepsPerG": 19176,
+  "threads active page mid | station | * | pages": 949,
+  "threads active page mid | station | 092b61593c2f5fb1 | stepsPerG": 19579,
   "usageWorkload | station | a1d1f7f5b81d9041 | steps": 9362,
   "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 9362,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 1513,
@@ -122,6 +128,10 @@ export const WHY: Record<string, string> = {
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "425fea07371f64a0":
     "Reads threads, reads whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "7bfd0435195d7658":
+    "A page of the live chats' threads: it goes over every live chat before it takes its 200, about 17 steps a live chat and 54 a thread it answers (50 live chats, 50 answered: 3525 steps; 500 live, 200 answered: 19176), so its steps follow the live chats, never the archive. Mender: the database performance line, seeking a page's threads by id.",
+  "092b61593c2f5fb1":
+    "The same page below an id: it too goes over every live chat before it takes its 200 (50 live chats, 50 answered: 3626 steps; 500 live, 200 answered: 19579). Mender: the database performance line, seeking a page's threads by id.",
   "7d84ac30a11bab4c":
     "Reads threads, reads whole (a full scan): threadList by design (a device keeps the list whole). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "948d8e0e2e76ca23":
@@ -182,7 +192,7 @@ export const ANSWER_GROWS: Record<string, string> = {
   "threads active":
     "A device's list of live chats' threads read whole, for cores from before its pages (GET /threads?archived=0 without page; current cores read it a page at a time, threads active page): the device keeps it whole and reads it again by what changed (changed/*); it follows the live chats, never the archive. 50 \u2192 150 items.",
   "threads active page":
-    "A page of the live chats' threads: at most 200 threads and 512 KiB, the next below its last id; the scale station's live chats fit in one page, so it follows them up to 200. 50 \u2192 150 items.",
+    "A page of the live chats' threads: at most 200 threads and 512 KiB, the next below its last id; at three times, the scale station's live chats fit in one page, so it follows them up to 200; at ten times it stops there (200 of 500), while each page still goes over every live chat (KNOWN_TEN). 50 \u2192 150 items.",
   "threads active page mid":
-    "A page of the live chats' threads below an id: at most 200 threads and 512 KiB; the scale station's live chats below it fit in one page, so it follows them up to 200. 50 \u2192 150 items.",
+    "A page of the live chats' threads below an id: at most 200 threads and 512 KiB; at three times, the scale station's live chats below it fit in one page, so it follows them up to 200; at ten times it stops there (200 of 500), while each page still goes over every live chat (KNOWN_TEN). 50 \u2192 150 items.",
 };

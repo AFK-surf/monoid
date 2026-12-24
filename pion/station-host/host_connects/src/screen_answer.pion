@@ -1,11 +1,12 @@
 // How a screen that cannot be opened is answered: its status, and a JSON body saying why and what is missing.
 import "base_codec"
+import "host_upkeep"
 
-fn screen_failure(link : SocketStream, w : World, status : Int, message : String, reason : Option[String] = None) -> Result[Unit,String] {
+fn screen_failure(link : SocketStream, w : World, status : Int, message : String, reason : Option[String] = None, lacks : String = "") -> Result[Unit,String] {
   let fields = [("error",base_codec::json_str(message))]
   if let Some(r) = reason {
     fields.push(("reason",base_codec::json_str(r)))
-    let access_fields = [("capture",base_codec::json_bool(false)),("control",base_codec::json_bool(false)),("reason",base_codec::json_str(r))]
+    let access_fields = [("capture",base_codec::json_bool(false)),("control",base_codec::json_bool(false)),("reason",base_codec::json_str(r)),("message",base_codec::json_str(if lacks != "" { lacks } else { message }))]
     if r == "linuxPortalConsent" { access_fields.push(("asking",base_codec::json_bool(true))) }
     if let Some(h) = linux_access_help(Some(r)) {
       fields.push(("help",base_codec::json_str(h)))
@@ -15,6 +16,21 @@ fn screen_failure(link : SocketStream, w : World, status : Int, message : String
   }
   screen_answer(link,w,status,base_codec::json_stringify(base_codec::json_obj(fields)))
 }
+
+// Why a tab's screen is not opened (chrome_screen_view.pion `browser_view`), in the viewer's words (mesh/screens.ts
+// `refuse`): what the browser itself said follows the station's.
+fn screen_refusal_words(words : host_upkeep::Words, said : String) -> String {
+  if said == SCREEN_GONE { return words.tr("station.screen.notFound",[]) }
+  if said == SCREEN_ASLEEP { return words.tr("station.screen.readOnlySleeping",[]) }
+  if said.starts_with(SCREEN_UNOPENED) { return words.tr("station.screen.failed",[("said",said.replace(SCREEN_UNOPENED,""))]) }
+  said
+}
+
+let SCREEN_GONE : String = "This screen is no longer on this station"
+
+let SCREEN_ASLEEP : String = "Read-only members can't wake a sleeping tab"
+
+let SCREEN_UNOPENED : String = "The screen could not be opened: "
 
 fn screen_answer(link : SocketStream, w : World, status : Int, body : String) -> Result[Unit,String] {
   link.write(w,"{\"status\":"+status.to_string()+",\"headers\":{\"content-type\":\"application/json\"}}\n"+body)

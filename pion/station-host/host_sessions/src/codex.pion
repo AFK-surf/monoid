@@ -95,6 +95,8 @@ struct ThreadTurn {
   mut overload_aborted : Bool
   mut overload_error : String
   live : parse_codex::Live
+  // How long it is waited on (codex_patience.pion).
+  wait : CodexWait
 }
 
 fn codex_is_overloaded_error(err : base_codec::Json) -> Bool {
@@ -196,10 +198,13 @@ enum Answer {
   Accepted(ThreadTurn, String, Int)
   // A thread let go of as its app-server is replaced (codex_accounts.pion).
   Let(String)
-  // How a followed turn's thread stands, when it was last heard as this was asked (codex_quiet.pion).
-  Standing(CodexQuiet, Int64)
   Renew
   RateLimits(Channel[Result[String, String]], Int64)
+  // (codex_patience.pion: a followed turn's thread asked after, with when it was last heard then, and answers nobody
+  // waits on any more, by thread)
+  StillThere(ThreadTurn, Int64)
+  LateOpen(String)
+  LateStart(String)
 }
 
 struct CodexState {
@@ -211,6 +216,7 @@ struct CodexState {
   refused : Map[String,Int]
   mut next_id : Int
   mut ready : Bool
+  waits : CodexWaits
 }
 
 fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, method : String, params : base_codec::Json, answer : Answer) -> Result[Unit,String] {
@@ -263,6 +269,7 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   turn.overload_notified = false
   turn.overload_aborted = false
   turn.overload_error = ""
+  turn.wait.prompted(state.waits.clock.at)
   if input.compact {
     let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))])
     return codex_send(write,state,"thread/compact/start",params,Answer::Started(turn))
@@ -287,10 +294,11 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) =>
-      if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }
-      Standing(q, _) => if q.turn.request.input.turn == input.turn { let _ = state.pending.remove(id) }
-      Let(_) | Renew | RateLimits(_, _) => ()
+      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) | StillThere(t, _) =>
+      if t.request.input.turn == input.turn {
+        match codex_late_answer(state.pending[id]) { Some(late) => state.pending.set(id,late); None => { let _ = state.pending.remove(id) } }
+      }
+      Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) => ()
     }
   }
   let _ = state.turns.remove(input.key)
@@ -318,12 +326,11 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
         on_log(codex_diag_format_ended(state.profile, turn, "aborted", now))
       }
       codex_finish(state,turn,Some("agent stopped"))
-    } else if turn.overload_aborted {
+    } else if codex_gave_up(turn) is Some((err,gave_kind)) {
       if codex_diag_should_log_end(turn, "failed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
       }
-      let err = if turn.overload_error != "" { turn.overload_error } else { "Codex server overloaded" }
-      codex_finish(state,turn,Some(err),fail_kind=TurnFailKind::Overloaded)
+      codex_finish(state,turn,Some(err),fail_kind=gave_kind)
     } else {
       if codex_diag_should_log_end(turn, "failed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
@@ -401,6 +408,7 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
   }
   let method = field(frame, "method")
   let params = prop(frame, "params")
+  codex_stray_told(state, method, params)
   if method == "error" {
     let tid = field(params, "threadId")
     let will_retry = match prop(params, "willRetry") { Bool(true) => true; _ => false }
@@ -420,7 +428,9 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
             turn.overload_error = summary
             let _ = codex_check_overload(turn, now)
           }
+          codex_retry_heard(state.waits.clock, turn, prop(params, "error"))
         } else {
+          codex_heard(state.waits.clock, turn, method, params, false)
           on_log(codex_diag_format_turn_error(state.profile, tid, turn.turn_id, summary))
         }
         break
@@ -440,6 +450,7 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
           if turn.turn_id == "" { turn.turn_id = turn_id }
           if turn.started_ms <= 0L { turn.started_ms = now }
           turn.last_event_ms = now
+          codex_heard(state.waits.clock, turn, method, params, false)
           if turn.turn_id == turn_id {
             codex_emit_live(turn, method, params)
           }
@@ -464,6 +475,7 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
       let t = state.turns[key]
       if t.thread_id == notif_tid {
         t.last_event_ms = now
+        codex_heard(state.waits.clock, t, method, params, is_out)
         if is_out {
           if t.first_output_ms < 0L { t.first_output_ms = now }
           t.overload_retries = 0
@@ -529,8 +541,10 @@ fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, tur
     let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
   }
   turn.thread_id = tid
+  let _ = state.waits.left.remove(tid)
   let was_loaded = state.loaded.get(input.key) == Some((tid,turn.request.options))
-  if turn.fresh && state.refused.get(input.key).unwrap_or(0) >= 2 { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshRefused")) }
+  if turn.wait.strayed { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshContinuing")) }
+  else if turn.fresh && state.refused.get(input.key).unwrap_or(0) >= 2 { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshRefused")) }
   codex_prompt(write,state,turn,now_ms~)?
   if was_loaded { return Ok(()) }
   if turn.fresh { let _ = state.refused.remove(input.key) }
@@ -552,7 +566,7 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
   let _ = state.pending.remove(id)
   match answer {
     Accepted(_, _, _) => state.pending.set(id, answer)
-    Let(_) | Standing(_, _) => ()
+    Let(_) => ()
     // As for an RPC error, leave the message for the next turn.
     Steer(_, _, _, _) => ()
     Renew => if state.sessions.send(Request::Renewed(state.profile,"oversized Codex reply")) { wake() }
@@ -564,6 +578,9 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     return codex_check_tools(write,state,turn,turn.thread_id,"",again=true)
     CheckTools(turn, tid, rollout_path) | CheckAgain(turn, tid, rollout_path) =>
     return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
+    StillThere(turn, heard) => codex_still_there(state,turn,heard,frame)
+    LateOpen(tid) => if tid != "" { return codex_write_untracked(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))])) }
+    LateStart(_) => ()
     Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
   }
   Ok(())
@@ -626,7 +643,6 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       Ok(())
     }
     Let(_) => Ok(())
-    Standing(q, heard) => { codex_quiet_answered(q, heard, frame, now_ms()); Ok(()) }
     Release(turn) => {
       if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let _ = state.loaded.remove(turn.request.input.key)
@@ -655,9 +671,13 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
         return codex_start_refused(write,state,turn,prop(frame,"error"))
       } else {
         on_log(codex_diag_format_started(state.profile, turn))
+        codex_heard(state.waits.clock, turn, "", base_codec::json_obj([]), false)
       }
       Ok(())
     }
+    StillThere(turn, heard) => { codex_still_there(state,turn,heard,frame); Ok(()) }
+    LateOpen(_) => codex_late_open(write,state,frame)
+    LateStart(tid) => { codex_late_start(state,tid,frame); Ok(()) }
   }
 }
 
@@ -694,7 +714,15 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
   let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let mut first_turn = first
   let held : Map[String,CodexHeldTurn] = Map::new()
+  let clock = state.waits.clock
+  clock.step(now_ms())
+  let began = clock.at
   while !host_runtime::cancelled(account.stop) {
+    clock.step(now_ms())
+    if !state.ready && clock.over(began, CODEX_START_MS) {
+      on_log(codex_waited_out(state.profile, "initialize", "", clock.at - began))
+      return Err(CODEX_LET_GO)
+    }
     // (one taken up as being replaced, or drained after profile settings changed: ended once its active turns are done)
     // (a turn given it before it was drained is still run here)
     let leaving = run.stale || account.draining.load() != 0
@@ -740,16 +768,20 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         }
         let _ = state.pending.remove(pid)
       }
+      // (the first one waited on `initialize` too)
+      let given = if first_turn.is_some() { began } else { clock.at }
       let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
       match req {
         Some(t) => {
           let input = t.input
           let key = input.key
           let strikes = state.refused.get(key).unwrap_or(0)
-          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()}
+          let strayed = input.resume != "" && state.waits.strays.contains(input.resume)
+          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new(),wait:CodexWait::new(given~)}
           state.turns.set(key,turn)
           run.from.set(key,codex_from_now(run))
           if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
+          else if strayed { codex_open_strayed(io.write,state,turn)? }
           else if strikes>0 && state.loaded.contains(key) { codex_send(io.write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))]),Answer::Release(turn))? }
           else {
             match state.loaded.get(key) {
@@ -764,8 +796,15 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         None => ()
       }
     }
+    codex_interrupt_strays(io.write,state)?
     for key in state.turns.keys() {
       let turn = state.turns[key]
+      if codex_end_missed(io.write,state,turn,on_log)? { continue }
+      if codex_wait_over(io.write,state,turn,on_log)? {
+        // (nobody else is on it: another app-server answers better than one this quiet)
+        if state.turns.length() == 0 { return Err(CODEX_LET_GO) }
+        continue
+      }
       // Only an inherited switch waits for turn/started before cancelling. A person's stop
       // (including one overriding that switch) already cancelled the token and keeps its deadline.
       if turn.turn_id != "" && !turn.interrupt_sent && run.interrupts.get(turn.request.input.turn) is Some(WaitingForId) {
@@ -774,7 +813,8 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       let now_turn = now_ms()
       let _ = codex_check_overload(turn, now_turn)
       let stopping = host_runtime::cancelled(turn.request.stop)
-      if !stopping && !turn.overload_aborted {
+      let gave_up = codex_gave_up(turn)
+      if !stopping && gave_up.is_none() {
         if turn.thread_id != "" && turn.turn_id != "" {
           match turn.request.input.inbox.receive() {
             Some(raw) => {
@@ -792,22 +832,13 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         }
         continue
       }
-      if turn.cancel_at < 0L { turn.cancel_at = now_turn }
       codex_interrupt(io.write, state, turn, on_log~, now_ms~)?
-      if now_turn - turn.cancel_at >= 5000L {
-        let _ = state.loaded.remove(key)
-        if turn.overload_aborted && !stopping {
-          let err = if turn.overload_error != "" { turn.overload_error } else { "Codex server overloaded" }
-          on_log(codex_diag_format_ended(state.profile, turn, "failed", now_turn))
-          codex_finish(state, turn, Some(err), fail_kind=TurnFailKind::Overloaded)
-        } else {
-          on_log(codex_diag_format_ended(state.profile, turn, "aborted", now_turn))
-          codex_finish(state, turn, Some("agent stopped"))
-        }
+      if codex_unconfirmed(clock, turn, stopping, now_turn) {
+        on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
+        codex_leave(state, turn, if stopping { None } else { gave_up })
         if state.turns.length() == 0 { return Err("Codex did not acknowledge cancellation") }
       }
     }
-    codex_quiet_look(io.write, state, run.quiet, now_ms())?
     match (io.read)() {
       Ok(Out(bytes)) => {
         let at = (run.at)()
@@ -882,6 +913,8 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
     ("station stopped", TurnFailKind::Other)
   } else {
     match result {
+      // (what waited there was never given its prompt: it starts again on another, codex_patience.pion)
+      Err(reason) if reason == CODEX_LET_GO => (CODEX_START_SLOW, TurnFailKind::OpenTimeout)
       Err(reason) if state.ready && reason != "" => {
         let fk = if reason.starts_with("exited:") { TurnFailKind::Exited } else { TurnFailKind::Other }
         (reason, fk)
@@ -1001,7 +1034,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   codex_renew_register(data,profile,slot,account.renew,account.renew_asked,account.draining)
   let sessions = request.input.sessions
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_app_server", fn() -> Unit {
-    let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
+    let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false,waits:CodexWaits::new()}
     let result = if codex_incomplete(w,data,account.stop,spec) {
       codex_actor_cleanup(account,state)
       Err(CODEX_NO_TOOLS_HOST)
@@ -1014,7 +1047,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     match result {
       // (what kept it from starting, as it said it: nothing of a station stopping)
       Err(why) if !state.ready => {
-        let (why, kind) = codex_not_started(why, host_runtime::cancelled(account.stop))
+        let (why, kind) = if why == CODEX_LET_GO { (CODEX_START_SLOW, TurnFailKind::OpenTimeout) } else { codex_not_started(why, host_runtime::cancelled(account.stop)) }
         let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some(why),kind))
         wake()
       }

@@ -422,3 +422,21 @@ test "message first: one refused moves nothing and takes nothing from one taken 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "message first: what speaks for the turn is left alone in the station's own lists, never in plugins' or a server's" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let none = base_codec::json_obj([])
+  for name in ["chat_post", "chat_state", "station_move"] {
+    for c in [("", false), ("core", false), ("plugins", true), ("x:other", true)] {
+      for args in [(name, none), ("station_tool", base_codec::json_obj([("name", base_codec::json_str(name))]))] {
+        let ch : Channel[host_http::Reply] = Channel::new(2)
+        hold_call(owner, "chat:a", c.0, args.0, args.1, base_codec::json_int(7), host_http::Pending::waiting(ch).followed(owner.notices.bell), 0L)
+        let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+        debug_assert(mf_said(ch).contains("background") == c.1, name + " in '" + c.0 + "' by " + args.0)
+      }
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

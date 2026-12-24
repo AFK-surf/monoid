@@ -307,7 +307,7 @@ fn handle_model_server_ready(
         Ok(_) => ()
       }
     },
-    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, key, tid, msg) },
+    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, owner.data, key, tid, msg) },
   )
 }
 

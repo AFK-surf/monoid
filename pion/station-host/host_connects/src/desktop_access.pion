@@ -1,0 +1,198 @@
+// What the station's desktop lacks to be shown and driven, said where screens are listed (`station/src/screens/hub.ts`
+// `accessShown`): a Mac's by the grants its Helper last said (mac_screen_access.pion), a Linux machine's by its login
+// session, its tools and its portal (`linux-desktop.ts`, `x11-desktop.ts`), any machine's whose screen part is not there.
+// The machine is looked at as the screens are asked for, off the sessions actor (`desktop_look`), never on a timer.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+/// A look's answer stands this long (Node's `FRESH_MS`): a list asked again at once starts no program.
+let DESKTOP_LOOK_FRESH_US : Int64 = 2000000L
+
+struct DesktopSeen {
+  assets : String
+  /// When it was looked at (monotonic); 0 before the first look.
+  looked : Int64
+  /// Why it cannot be shown (`station.screen.<reason>`); "" where it can.
+  reason : String
+  width : Int
+  height : Int
+}
+
+let DESKTOP_SEEN : Mutex[Map[String, DesktopSeen]] = Mutex::new(Map::new())
+
+/// `app`: the station's own directory, its screen programs beside it or in its `station`.
+fn desktop_seen_begin(data : String, app : String) -> Unit {
+  let assets = if station_sys::stat_raw(app + "/station").is_some() { app + "/station" } else { app }
+  DESKTOP_SEEN.with_lock(fn(reg) { reg.set(data, DesktopSeen::{ assets, looked: 0L, reason: "", width: 0, height: 0 }) })
+}
+
+fn desktop_seen_end(data : String) -> Unit {
+  DESKTOP_SEEN.with_lock(fn(reg) { let _ = reg.remove(data) })
+}
+
+fn desktop_seen(data : String) -> Option[DesktopSeen] {
+  let mut found : Option[DesktopSeen] = None
+  DESKTOP_SEEN.with_lock(fn(reg) { found = reg.get(data) })
+  found
+}
+
+/// What a look found: why the desktop cannot be shown ("" where it can) and its size (0 where not known).
+struct DesktopLook {
+  reason : String
+  width : Int
+  height : Int
+}
+
+fn DesktopLook::lacking(reason : String) -> DesktopLook { DesktopLook::{ reason, width: 0, height: 0 } }
+
+fn desktop_look_size(doc : base_codec::Json) -> DesktopLook {
+  let display = base_codec::json_get(doc, "display").unwrap_or(base_codec::json_null())
+  let side = fn(key : String) -> Int {
+    let n = station_common::json_int_field(display, key).unwrap_or(0)
+    if n > 0 && n <= 16384 { n } else { 0 }
+  }
+  DesktopLook::{ reason: "", width: side("width"), height: side("height") }
+}
+
+/// The environment X11's programs run with: the login session's display and the station's own paths.
+fn linux_x11_env(w : World, env : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for key in ["PATH", "HOME", "LD_LIBRARY_PATH"] {
+    if env_get(w, key) is Some(v) { out.set(key, v) }
+  }
+  for key in env.keys() { out.set(key, env[key]) }
+  out
+}
+
+/// A Linux machine's desktop as its login session has it now, `env` its display's.
+fn linux_desktop_look(w : World, stop : host_runtime::CancelToken, data : String, assets : String, env : Map[String, String]) -> DesktopLook {
+  let binary = env_get(w, "STILLFAIL_SCREEN_LINUX").unwrap_or(assets + "/stillfail-screen-linux")
+  if fs_exists(w, binary) {
+    if let Ok(doc) = base_codec::json_parse(host_upkeep::command(w, stop, linux_desktop_command(env, [binary, "status"]), 3000).unwrap_or("")) {
+      if (base_codec::json_get(doc, "ok") is Some(Bool(true))) && (base_codec::json_get(doc, "capture") is Some(Bool(true))) { return desktop_look_size(doc) }
+    }
+  }
+  // (a Wayland desktop is the portal's: what it lacks is known as it is asked, linux_portal_pending.pion)
+  if env.get("WAYLAND_DISPLAY").unwrap_or("") != "" || station_common::ascii_lower(env.get("XDG_SESSION_TYPE").unwrap_or("")) == "wayland" { return DesktopLook::lacking("") }
+  if let Some(reason) = linux_x11_access(env, true).reason { return DesktopLook::lacking(reason) }
+  let x11 = linux_x11_env(w, env)
+  let tools = linux_screen_tools_for(data)
+  let pair = match (linux_executable("ffmpeg", x11), linux_executable("xdotool", x11)) {
+    (Some(ffmpeg), Some(xdotool)) => Some(LinuxToolPair::{ ffmpeg, xdotool, env: x11 })
+    _ => tools.prepared(x11)
+  }
+  let pair = match pair {
+    Some(p) => p
+    None => {
+      if !tools.can_prepare(x11) { return DesktopLook::lacking(if fs_exists(w, assets + "/linux-x11.py") { "" } else { "linuxTools" }) }
+      let (preparing, failed) = tools.state.with_lock(fn(st) { (st.preparing, st.failed) })
+      return DesktopLook::lacking(if preparing { "linuxToolsPreparing" } else if failed { "linuxToolsFailed" } else { "linuxTools" })
+    }
+  }
+  let said = match linux_run_group_command(w, stop, [pair.xdotool, "getdisplaygeometry"], pair.env, 3000, 4096) { Ok(s) => linux_x11_parse_geometry(s); Err(_) => None }
+  match said {
+    Some((width, height)) => DesktopLook::{ reason: "", width, height }
+    None => DesktopLook::lacking("linuxUnavailable")
+  }
+}
+
+fn win_desktop_look(w : World, stop : host_runtime::CancelToken, assets : String) -> DesktopLook {
+  let binary = win_screen_binary(w, assets)
+  if binary == "" { return DesktopLook::lacking("noHelper") }
+  match base_codec::json_parse(host_upkeep::command(w, stop, [binary, "status"], 10000).unwrap_or("")) {
+    // (a Windows without the capture: before 10 1903)
+    Ok(doc) => if base_codec::json_get(doc, "capture") is Some(Bool(false)) { DesktopLook::lacking("unsupported") } else { desktop_look_size(doc) }
+    Err(_) => DesktopLook::lacking("")
+  }
+}
+
+/// Looks at the desktop again, a moment old at most; who follows the screens is told where it changed. Runs programs:
+/// a wait pool's or a route's thread calls it, never the sessions actor. `first`: only where it was never looked at, by who
+/// is about to tell every follower the list with it, so it is no change to tell them of again.
+pub fn ConnectsHandle::desktop_look(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, first~ : Bool = false) -> Unit {
+  if station_sys::os_name() == "darwin" {
+    // (its watch tells the grants as they change; none said yet is asked for, the Helper started for it)
+    if let Some(helper) = self.shared_helper() {
+      if !first || helper.cached_status().is_none() { let _ = helper.status(w, stop) }
+    }
+    return
+  }
+  let was = match desktop_seen(self.data_dir) { Some(seen) => seen; None => return }
+  if was.looked > 0L && (first || clock_monotonic_us() - was.looked < DESKTOP_LOOK_FRESH_US) { return }
+  let look = if station_sys::os_name() == "win32" { win_desktop_look(w, stop, was.assets) }
+  else { linux_desktop_look(w, stop, self.data_dir, was.assets, linux_display_environment(w, stop)) }
+  if host_runtime::cancelled(stop) { return }
+  self.desktop_looked(look, quiet=first)
+}
+
+fn ConnectsHandle::desktop_looked(self : ConnectsHandle, look : DesktopLook, quiet~ : Bool = false) -> Unit {
+  let mut moved = false
+  DESKTOP_SEEN.with_lock(fn(reg) {
+    if let Some(was) = reg.get(self.data_dir) {
+      moved = was.reason != look.reason || was.width != look.width || was.height != look.height
+      reg.set(self.data_dir, DesktopSeen::{ ..was, looked: clock_monotonic_us(), reason: look.reason, width: look.width, height: look.height })
+    }
+  })
+  if moved && !quiet { self.screen_views.changed() }
+}
+
+/// A desktop that cannot be shown for `reason`, as a person reads it: why, and where setting it up is told.
+fn desktop_lacking(words : host_upkeep::Words, reason : String) -> base_codec::Json {
+  let fields = [
+    ("capture", base_codec::json_bool(false)),
+    ("control", base_codec::json_bool(false)),
+    ("reason", base_codec::json_str(reason)),
+    ("message", base_codec::json_str(words.tr("station.screen." + reason, []))),
+  ]
+  if reason == "linuxPortalConsent" { fields.push(("asking", base_codec::json_bool(true))) }
+  if let Some(help) = linux_access_help(Some(reason)) { fields.push(("help", base_codec::json_str(help))) }
+  base_codec::json_obj(fields)
+}
+
+/// What the desktop lacks now, None where nothing or not known yet; and its size, 0 where not known.
+fn ConnectsHandle::desktop_access(self : ConnectsHandle, words : host_upkeep::Words) -> (Option[base_codec::Json], Int, Int) {
+  let os = station_sys::os_name()
+  if os == "darwin" {
+    let helper = match self.shared_helper() { Some(h) => h; None => return (Some(desktop_lacking(words, "noHelper")), 0, 0) }
+    return match helper.cached_status() {
+      Some(status) => {
+        let size = desktop_look_size(status)
+        (mac_access(status, words, helper.screen_unshown.load() == 1), size.width, size.height)
+      }
+      None => (None, 0, 0)
+    }
+  }
+  if os == "linux" {
+    let (asking, failed, width, height) = linux_portal_desktop_state(self.data_dir)
+    if asking { return (Some(desktop_lacking(words, "linuxPortalConsent")), width, height) }
+    if failed { return (Some(desktop_lacking(words, "linuxPortalUnavailable")), width, height) }
+    if width > 0 && height > 0 { return (None, width, height) }
+  }
+  match desktop_seen(self.data_dir) {
+    Some(seen) => (if seen.reason == "" { None } else { Some(desktop_lacking(words, seen.reason)) }, seen.width, seen.height)
+    None => (None, 0, 0)
+  }
+}
+
+/// The desktop's row: its size and what it lacks where known.
+fn ConnectsHandle::desktop_screen(self : ConnectsHandle, words : host_upkeep::Words, item : base_codec::Json) -> base_codec::Json {
+  let (access, width, height) = self.desktop_access(words)
+  let fields = match item { Obj(fields) => fields; _ => return item }
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in fields { out.push(pair) }
+  if width > 0 && height > 0 {
+    out.push(("width", base_codec::json_int(width)))
+    out.push(("height", base_codec::json_int(height)))
+  }
+  if let Some(lacked) = access { out.push(("access", lacked)) }
+  base_codec::json_obj(out)
+}
+
+/// The desktop's row for an agent, in English (`station/src/tools/screen.ts` `described`).
+pub fn ConnectsHandle::desktop_for_agent(self : ConnectsHandle, product : station_ops::Product) -> base_codec::Json {
+  self.desktop_screen(host_upkeep::Words::{ lang: station_ops::Lang::En, product }, self.screen_views.screen("desktop", "desktop", station_sys::hostname()))
+}

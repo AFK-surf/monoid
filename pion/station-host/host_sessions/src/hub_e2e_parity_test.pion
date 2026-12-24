@@ -55,10 +55,10 @@ test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route inter
       retry_count: 0,
       last_retry_error: "",
       overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
-      live: codex_live_new(),
+      live: codex_live_new(), wait: CodexWait::new(),
     })
   }
-  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
+  let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true, waits: CodexWaits::new() }
   let parts = pieces::Pieces::new()
   let deadline = host_shim::now_ms() + 5000L
   while host_shim::now_ms() < deadline {
@@ -189,9 +189,9 @@ test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live st
       retry_count: 0,
       last_retry_error: "",
       overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
-      live: codex_live_new(),
+      live: codex_live_new(), wait: CodexWait::new(),
     })
-    let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
+    let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true, waits: CodexWaits::new() }
     let p2 = pieces::Pieces::new()
     let q2 : Array[String] = []
     let out2 = pieces::Pieces::new()

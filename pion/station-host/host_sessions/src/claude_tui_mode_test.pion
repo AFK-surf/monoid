@@ -4,6 +4,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 import "station_hooks_tui"
+import "station_jobs"
 import "station_sys"
 
 // Claude Code in a terminal of its own (claude.ts `steer`, `compact`, `outlived`, `begin`): what reaches its process
@@ -144,4 +145,32 @@ test "claude tui: a runner taken up is known for a terminal by its command, and 
   let print = warm_signature(station_drivers::RuntimeKind::Claude, row)
   row.set("tui", base_codec::json_int(1))
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != print, "another process")
+}
+
+test "claude tui: a retry on a token about to run out says why as a failed turn does, once" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w)
+  let (dir, engine, db) = ctm_setup(w, "retry", now + 240000L)
+  let cfg = (station_jobs::sys_fs().read_file)(dir + "/config.json").unwrap_or("").replace("\"language\":\"en\"", "\"language\":\"zh\"")
+  debug_assert(cfg.contains("\"zh\"") && station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  let words = host_upkeep::config_lang(w, dir)
+  r2_seed_turn(db, "tui", "t1", "cc", "message", 1L)
+  match finish_turn_core(engine, db, "tui", "t1", Some("ECONNRESET"), 2L, fail_kind=TurnFailKind::Network, words=Some(words)) { Err(e) => panic(e); Ok(_) => () }
+  let about = ma_row(db, "SELECT about_thread,about_n FROM turns WHERE id='t1'")
+  let body = "{\"thread\":" + int_column(about, "about_thread").to_string() + ",\"seq\":" + int_column(about, "about_n").to_string() + "}"
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    for _ in 0..<2 { match retry_failed(w, s, engine, db, owner, "tui", body) { Err((_, e)) => panic(e); Ok(_) => () } }
+    debug_assert(bpr_launched(launched).length() == 0, "nothing started")
+    launches.close()
+  })
+  let said = bpr_said(db, 1L)
+  let (turn, _) = failed_turn_notice_payload(CLAUDE_RUNS_OUT, words=Some(words), kind=TurnFailKind::Auth)
+  debug_assert(said.length() == 2 && said[1] == turn && !turn.contains(CLAUDE_RUNS_OUT), said.join("|"))
+  let kept = ma_row(db, "SELECT notice FROM entries WHERE thread=1 AND author_kind='station' ORDER BY n DESC LIMIT 1")
+  debug_assert(text_column(kept, "notice").contains("station.claudeAuth.machineRunsOut"), "its code: " + text_column(kept, "notice"))
+  engine.close()
 }
