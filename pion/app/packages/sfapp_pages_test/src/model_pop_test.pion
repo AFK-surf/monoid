@@ -2101,13 +2101,13 @@ test "model picker rows and combo rows keep a unified full-row hover and keyboar
   }
 }
 
-test "a rejected model confirmation keeps the panel and the draft for retry" {
+test "a rejected model confirmation tells why and keeps the draft for the next opening" {
   let base = sfapp::fixture_app("newchat-model")
   let attempts = signals::ref_new(0)
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "pick.save" { attempts.v += 1 }
     if name == "pick.save" && attempts.v == 1 {
-      done(Err(codec::Json::String("offline")))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))]))))
     } else {
       (base.call)(name, params, done)
     }
@@ -2119,9 +2119,13 @@ test "a rejected model confirmation keeps the panel and the draft for retry" {
   t.draw()
   t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
-  if attempts.v != 1 || t.query(.Dialog).is_none() || sffixture::new_fix.model != original || sffixture::new_fix.d_model != "gpt-6" {
+  if attempts.v != 1 || t.query(.Dialog).is_some() || sffixture::new_fix.model != original || sffixture::new_fix.d_model != "gpt-6" {
     panic("a failed save must keep the draft and the committed model")
   }
+  cl_must(t.find("无法切换模型：offline").is_some(), "told why")
+  sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+  t.run_for(ui::move_most_ms)
+  cl_must(sffixture::new_fix.d_model == "gpt-6", "picked still as it opens again")
   t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   if attempts.v != 2 || t.query(.Dialog).is_some() || sffixture::new_fix.model != "gpt-6" {
@@ -2815,7 +2819,25 @@ test "a new chat takes another station's model at its press, told where it runs,
   }
 }
 
-test "a new chat's model of another station refused leaves the panel open to try again" {
+test "a confirmed model lets go of the panel at the press, its control saying it is on its way" {
+  let base = sfapp::fixture_app("newchat-model")
+  let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.save" { waits.push(done) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="GPT-6 · Medium")
+  t.draw()
+  t.click(.Button, label="确认")
+  t.run_for(ui::move_most_ms)
+  cl_must(waits.length() == 1 && t.query(.Dialog).is_none() && sfbase::doing("pick.save/ws1/st1/new"), "closed while it is on its way")
+  (waits[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", codec::Json::True)]))))
+  t.run_for(ui::move_most_ms)
+  cl_must(!sfbase::doing("pick.save/ws1/st1/new") && t.query(.Dialog).is_none(), "taken")
+}
+
+test "a new chat's model of another station refused is still picked as the panel opens again" {
   let base = sfapp::fixture_app("newchat-station-models")
   let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -2831,9 +2853,11 @@ test "a new chat's model of another station refused leaves the panel open to try
   t.click(.Button, label="使用")
   t.run_for(ui::move_most_ms)
   cl_must(waits.length() == 1 && sfbase::doing("pick.save/ws1/st1/new"), "under way")
-  (waits[0])(Err(codec::Json::String("offline")))
+  (waits[0])(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_400")), ("message", codec::Json::String("offline"))]))))
   t.run_for(ui::move_most_ms)
-  cl_must(t.query(.Button, label="使用").is_some(), "still open")
+  cl_must(t.query(.Button, label="使用").is_none() && t.find("无法使用：offline").is_some(), "closed, told why")
+  sfpages::open_triple_panel(src, "ws1/st1", "new", .At(500.0, 200.0, 80.0, 40.0))
+  t.run_for(ui::move_most_ms)
   t.click(.Button, label="使用")
   t.run_for(ui::move_most_ms)
   cl_must(waits.length() == 2, "tried again")

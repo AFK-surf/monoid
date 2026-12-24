@@ -1245,7 +1245,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
                 }
                 self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj(fs), None))
               }
-              Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+              Err(e) => self.reply_later(protocol::CoreEvent::Err(id, choose_refused_said(e, self.lang)))
             }
           })
           None

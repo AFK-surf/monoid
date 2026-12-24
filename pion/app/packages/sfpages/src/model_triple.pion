@@ -33,6 +33,8 @@ import "view"
 struct Triple {
   mut open : String
   open_gens : Map[String, Int]
+  // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
+  unsaved : Map[String, Bool]
   mut shown : Int
   mut accounts_asked : Bool
   mut borrow_asking : String
@@ -109,6 +111,7 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
 fn triple_reset() -> Unit {
   triple.open = ""
   triple.open_gens.clear()
+  triple.unsaved.clear()
   triple.shown = 0
   triple.accounts_asked = false
   triple.borrow_asking = ""
@@ -437,18 +440,20 @@ fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : 
   let key = pick_save_key(station, of)
   if (contents.instant_now)() || contents.committed || sfbase::doing(key) || pick_move_refused(src, station, of, contents.chat) { return }
   if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged) { return }
-  sfbase::act(src, sf::t("web-main.model.confirm"), key, "pick.save", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+  let me = triple_pick_key(station, of)
+  sfbase::act(src, sf::t("web-main.model.change"), key, "pick.save", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
     let notice = settings::text(Some(result), "notice")
     if notice != "" {
       sfbase::toast_later(notice)
     } else if saved != "" && settings::flag(Some(result), "saved") {
       sfbase::toast_later(saved)
     }
-    pick_committed(station, of, contents, close)
-  })
+  }, failed=fn() { triple.unsaved.set(me, true) })
+  pick_committed(station, of, contents, close)
 }
 
-/// The panel closed as what was picked in it is kept.
+/// The panel closed as what was picked in it is asked: its control says it is on its way, a station slow to answer
+/// holding nobody in the panel, and one refused is told in words, what was picked kept for the next time it opens.
 fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
   contents.committed = true
   if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
@@ -462,9 +467,9 @@ fn go_there(src : sfbase::Source, station : String, of : String, contents : Trip
   let key = pick_save_key(station, of)
   if contents.committed || sfbase::doing(key) { return }
   sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
-    pick_gone_said(Some(result))
-    pick_committed(station, of, contents, close)
-  })
+    pick_gone_said(Some(result)) |> ignore
+  }, failed=fn() { triple.unsaved.set(triple_pick_key(station, of), true) })
+  pick_committed(station, of, contents, close)
 }
 
 /// `pick.borrow`'s params with the way to the model `borrow` shows: the core refuses where it is another by the press, so
@@ -611,7 +616,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     pressed: signals::signal(("", "")),
     on_commit: on_commit,
   }
-  pick_view(src, station, of, contents, "open", true)
+  if triple.unsaved.contains(me) { triple.unsaved.remove(me) } else { pick_view(src, station, of, contents, "open", true) }
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
     if triple.open == me && triple_panel_current(station, of, contents) { triple.open = "" }
     if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {

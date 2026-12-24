@@ -1104,14 +1104,14 @@ pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : bas
   for i in 0..<options.length() {
     let o = options[i]
     let mut local = false
-    let mut lent : Option[String] = None
+    let mut lent : Option[base_codec::Json] = None
     let accts = cj_fields(cj_at(o, "accounts"))
     for a in 0..<accts.length() {
       let list = cj_arr_of(accts[a].1)
       for b in 0..<list.length() {
         let share = cj_at(by_id.get(cj_string(list[b], "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
         if cj_string(share, "role") != Some("user") { local = true; break }
-        if lent.is_none() { lent = Some(cj_string(share, "host").unwrap_or("")) }
+        if lent.is_none() { lent = Some(share) }
       }
       if local { break }
     }
@@ -1126,8 +1126,7 @@ pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : bas
       }
     }
     used_stations = true
-    let host = lent.unwrap_or("")
-    let mark = station_mark_of(map.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+    let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map)
     let name = cj_string(mark, "name").unwrap_or("")
     let fs = cj_fields(o).copy()
     let patch : Array[(String, base_codec::Json)] = [

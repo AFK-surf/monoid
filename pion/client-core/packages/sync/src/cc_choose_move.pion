@@ -54,7 +54,7 @@ fn ClientCore::choose_with_elsewhere(
   }
   let moved : Array[base_codec::Json] = []
   for x in self.choose_had_elsewhere(station, route, busy, have, stations, list~, asked~, prefer=self.choose.elsewhere.get(key).unwrap_or(""), runtime~) {
-    if !(ready && choose_spent_whole(x) && present::elsewhere_key(x) == asked) { moved.push(x) }
+    if !(ready && (choose_spent_whole(x) || present::cj_true(x, "away")) && present::elsewhere_key(x) == asked) { moved.push(x) }
   }
   if !list || moved.length() == 0 { return (options, moved.length() > 0) }
   let own : Array[base_codec::Json] = []
@@ -111,7 +111,11 @@ fn ClientCore::choose_had_elsewhere(
         if !present::profile_serves(p, ws, joined.get(st) == Some(true)) { continue }
         // (an ACP agent's names of its models are read of the profile whole)
         let acp = present::ch_has(present::ch_strings(present::cj_arr(p, "runtimes")), "acp")
-        let said_as = fn() -> base_codec::Json { if acp { p } else { project_borrow_profile(p) } }
+        let away = present::profile_away(p)
+        let said_as = fn() -> base_codec::Json {
+          let said = if acp { p } else { project_borrow_profile(p) }
+          if away { present::cj_with(said, "away", base_codec::json_bool(true)) } else { said }
+        }
         if !only { ps.push(said_as()); continue }
         let ms : Array[String] = []
         for m in present::ch_strings(present::cj_arr(p, "models")) { if present::pick_model_key(Some(m), acp, None) == asked { ms.push(m) } }
@@ -174,8 +178,38 @@ fn choose_spent_whole(opt : base_codec::Json) -> Bool {
   !present::cj_none(present::cj_at(opt, "spent"))
 }
 
+/// Whether what is left to run `opt` as it is set (the accounts `choose_is_spent` reads, those used up aside) is all lent
+/// by stations out of reach now.
+fn choose_is_away(overview : base_codec::Json, opt : base_codec::Json, asked : Array[String], runtime : Option[String]) -> Bool {
+  let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
+  let on = match runtime {
+    Some(r) if present::ch_has(rts, r) => r
+    _ => if rts.length() > 0 { rts[0] } else { "" }
+  }
+  let far : Map[String, Bool] = Map::new()
+  for p in present::cj_arr(overview, "profiles") { if present::profile_away(p) { far.set(cj_string(p, "id").unwrap_or(""), true) } }
+  if far.length() == 0 { return false }
+  let mut kept = false
+  let mut kept_near = false
+  let mut any = false
+  let mut near = false
+  for a in present::cj_arr(present::cj_at(opt, "accounts"), on) {
+    let id = cj_string(a, "id").unwrap_or("")
+    let is_asked = present::ch_has(asked, id)
+    if !present::cj_none(present::cj_at(a, "spent")) { continue }
+    any = true
+    if !far.contains(id) { near = true }
+    if is_asked {
+      kept = true
+      if !far.contains(id) { kept_near = true }
+    }
+  }
+  if kept { !kept_near } else { any && !near }
+}
+
 /// The model picked runs here with its allowance used up while other stations have some left (`here`: this station's own
-/// options, `picked` its key, `spent` whether one has none left as it is set): nobody is sent there unasked, so the
+/// options, `picked` its key, `spent` whether one has none left as it is set), or by accounts out of reach alone (`away`,
+/// said even where no other station has it): nobody is sent there unasked, so the
 /// stations are offered to choose among, this one first (but once gone from it, only where it runs here: `runs`). Gives
 /// `borrow` with them where another was chosen, else what the panel says of staying (`PickStay`).
 fn ClientCore::choose_spent_here(
@@ -188,10 +222,11 @@ fn ClientCore::choose_spent_here(
   borrow : base_codec::Json,
   spent~ : (base_codec::Json) -> Bool,
   runs~ : (base_codec::Json) -> Bool,
+  away~ : Bool,
 ) -> (base_codec::Json, base_codec::Json) {
   let none = (borrow, base_codec::Json::Null)
   let mut own : Option[base_codec::Json] = None
-  for x in here { if present::elsewhere_key(x) == picked && spent(x) { own = Some(x); break } }
+  for x in here { if present::elsewhere_key(x) == picked && (away || spent(x)) { own = Some(x); break } }
   guard own is Some(had) && self.choose_elsewhere_route(station, o) is Some((route, busy)) else { return none }
   if !present::cj_none(borrow) && !runs(had) { return none }
   let mut at : Array[base_codec::Json] = []
@@ -205,12 +240,14 @@ fn ClientCore::choose_spent_here(
     return (present::cj_with(borrow, "at", base_codec::json_arr(at)), base_codec::Json::Null)
   }
   for x in self.choose_had_elsewhere(station, route, busy, [], stations, list=true, asked=picked, only=true) {
-    if present::elsewhere_key(x) != picked || choose_spent_whole(x) { continue }
+    if present::elsewhere_key(x) != picked || choose_spent_whole(x) || present::cj_true(x, "away") { continue }
     let ready = present::cj_arr(present::cj_at(x, "borrow"), "at")
     if ready.length() > 0 { for s in ready { at.push(s) } } else { at.push(present::cj_at(x, "fromStation")) }
   }
-  if at.length() == 1 { return none }
-  let there = if choose_spent_whole(had) { i18n::tr(self.lang, "core-logic.choose.stay.there") } else { i18n::tr(self.lang, "core-logic.choose.stay.accounts") }
+  if at.length() == 1 && !away { return none }
+  let there = if away {
+    if at.length() == 1 { i18n::tr(self.lang, "core-logic.choose.stay.away_alone") } else { i18n::tr(self.lang, "core-logic.choose.stay.away") }
+  } else if choose_spent_whole(had) { i18n::tr(self.lang, "core-logic.choose.stay.there") } else { i18n::tr(self.lang, "core-logic.choose.stay.accounts") }
   (borrow, base_codec::json_obj([
     ("station", this),
     ("at", base_codec::json_arr(at)),
@@ -382,4 +419,11 @@ fn ClientCore::choose_go_ask(self : ClientCore, id : Int64, station : String, of
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
   })
+}
+
+/// A station's refusal of what was picked as the person is told it: one with no account to run it says so in its own
+/// words alone, with no code.
+fn choose_refused_said(e : protocol::CoreError, lang : String) -> protocol::CoreError {
+  if e.message != "no profile to run on" { return e }
+  protocol::CoreError::{ code: e.code, message: i18n::tr(lang, "core-logic.choose.no_account") }
 }
