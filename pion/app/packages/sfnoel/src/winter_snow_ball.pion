@@ -545,7 +545,10 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
         while balls.acc >= ws_ball_dt {
           balls.acc -= ws_ball_dt
           if away is None {
-            away = b.step(on, hold.x - self.ox, p.crest.h, self.rng, self.budget.emit_scale(), fn(x, y, dir) { self.emit_bit(x, y, dir, false) })
+            away = b.step(on, hold.x - self.ox, p.crest.h, self.rng, self.budget.emit_scale(), fn(x, y, dir) {
+              let (dx, dy) = self.drawn_at(on, b.x)
+              self.emit_bit(x + (dx - b.x), y + (dy - on.y), dir, false)
+            })
           }
         }
         p.crest.bump()

@@ -19,63 +19,86 @@ fn ws_world_stage(size : Double) -> Double {
 }
 
 ///|
-/// Where the app lies in the window as it was laid out (left, top, width, height) while the camera of `world` stands
-/// back as `c` says. Reads the untransformed parent (`world_view`) plus `app_view`'s laid-out size so `app_view`'s own
-/// camera `.offset`/`.scale` never feeds back into itself, while mid-roll window resizes still update immediately.
-fn ws_app_box(world : WsWorld, c : WsCam) -> Option[(Double, Double, Double, Double)] {
-  if c.s >= 1.0 {
-    world.app_steady = None
-    return None
+/// Physical pixels a point of the outer world is drawn with, scaled down with `WsBudget.tier` so phone/web and slower
+/// devices cut fragment cost without changing composition.
+fn ws_world_quality(w : Double, h : Double, tier : Int) -> Double {
+  let q = ws_quality(w, h)
+  match tier {
+    0 => q
+    1 => q.min(1.5)
+    _ => q.min(1.0)
   }
-  let base = match world.world_view {
-    Some(r) if r.alive() => Some(signals::untracked(fn() { r.placed_window_base_now() }))
-    _ => None
-  }
-  let laid = match world.app_view {
-    Some(v) if v.alive() => Some(signals::untracked(fn() { v.laid_size() }))
-    _ => None
-  }
-  match (base, laid) {
-    (Some((rx, ry, rw, rh)), Some((lw, lh))) => {
-      let aw = if lw > 0.0 { lw } else { rw }
-      let ah = if lh > 0.0 { lh } else { rh }
-      if aw > 0.0 && ah > 0.0 {
-        let b = (rx, ry, aw, ah)
+}
+
+///|
+/// Where `app_view` lies in the window as it was laid out (left, top, width, height), excluding the camera's own
+/// `.offset` (`world.cam_off`) so side safe-area insets (`root.sides`) are preserved with zero self-feedback and
+/// mid-roll resizes update immediately.
+fn ws_app_untransformed_box(world : WsWorld) -> Option[(Double, Double, Double, Double)] {
+  match world.app_view {
+    Some(v) if v.alive() => {
+      let (lx, ly, lw, lh) = signals::untracked(fn() { v.laid_window_now() })
+      let ax = lx - world.cam_off.0
+      let ay = ly - world.cam_off.1
+      if lw > 0.0 && lh > 0.0 {
+        let b = (ax, ay, lw, lh)
         world.app_steady = Some(b)
         Some(b)
       } else {
         world.app_steady
       }
     }
-    (Some((rx, ry, rw, rh)), None) if rw > 0.0 && rh > 0.0 => {
-      let b = (rx, ry, rw, rh)
-      world.app_steady = Some(b)
-      Some(b)
+    _ =>
+    match world.world_view {
+      Some(r) if r.alive() => {
+        let (rx, ry, rw, rh) = signals::untracked(fn() { r.placed_window_base_now() })
+        if rw > 0.0 && rh > 0.0 {
+          let b = (rx, ry, rw, rh)
+          world.app_steady = Some(b)
+          Some(b)
+        } else {
+          world.app_steady
+        }
+      }
+      _ => world.app_steady
     }
-    _ => world.app_steady
   }
+}
+
+///|
+/// Where the app lies in the window as it was laid out (left, top, width, height) while the camera of `world` stands
+/// back as `c` says.
+fn ws_app_box(world : WsWorld, c : WsCam) -> Option[(Double, Double, Double, Double)] {
+  if c.s >= 1.0 {
+    world.app_steady = None
+    return None
+  }
+  ws_app_untransformed_box(world)
 }
 
 ///|
 /// Draws the app in `o` (all of a window's content, under the layers over it) as the snowball's camera stands: whole, as
 /// it is; back, as much smaller as it says round where the ball touches the snow, a screen with its ground and corners.
-/// On the compositor alone: nothing laid out again, nothing made again.
+/// On the compositor alone: nothing laid out again, nothing made again. Tracks `ws_on_tracked()` so cold-start prefs
+/// arriving after tree build activate the camera without remounting.
 pub fn snowball_camera_node(o : view::View) -> Unit {
-  guard winter_snow_on() else { return }
   let world = ws_world.untracked()
   world.app_view = Some(o)
   world.app_steady = None
-  let cam = fn() { world.cam.get() }
+  world.cam_off = (0.0, 0.0)
+  let cam = fn() { if ws_on_tracked() { world.cam.get() } else { ws_cam_whole } }
   let back = fn() { cam().s < 1.0 }
   o
   .scale(.By(fn() { cam().s }), about=view::Pivot::At(0.0, 0.0), loc=ws_loc)
   .offset(.By(fn() {
     let c = cam()
-    match ws_app_box(world, c) {
+    let d = match ws_app_box(world, c) {
       // (grown about its top left and moved by as much as makes that about where the ball touches the snow)
       Some((x, y, _, _)) => (c.sx - c.px * c.s - x * (1.0 - c.s), c.sy - c.py * c.s - y * (1.0 - c.s))
       None => (0.0, 0.0)
     }
+    world.cam_off = d
+    d
   }), loc=ws_loc)
   .ground(.By(fn() { if back() { sf::theme().p.bg } else { 0L } }), loc=ws_loc)
   .radius(.By(fn() { if back() { ws_world_app_corner } else { 0.0 } }), loc=ws_loc)
@@ -89,11 +112,11 @@ let ws_world_app_corner : Double = 28.0
 ///|
 /// Mounts the world outside the app behind `o`'s content in `root` (put it in before that content, so it is drawn
 /// under it): made as the snowball's camera draws back, its shader and its pixels let go as it is whole again.
+/// Tracks `ws_on_tracked()` so cold-start prefs arriving after tree build mount the world without remounting.
 pub fn snowball_world_node(root : view::View) -> Unit {
-  guard winter_snow_on() else { return }
   let world = ws_world.untracked()
   world.world_view = Some(root)
-  root.show(at_once=true, fn() { world.cam.get().s < 1.0 }, fn(n) {
+  root.show(at_once=true, fn() { ws_on_tracked() && world.cam.get().s < 1.0 }, fn(n) {
     n.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc).presses(.Is(false)) |> ignore
     guard ws_compile(ws_world_shader_src()) is Some(sh) else { return }
     sh.bind(n)
@@ -103,11 +126,12 @@ pub fn snowball_world_node(root : view::View) -> Unit {
     tgt.bind(n)
     let size = signals::ref_new((1, 1))
     let u : Array[Double] = Array::make(12, 0.0)
-    n.reacts(fn() { (world.cam.get(), root.window()) }, fn(a) {
-      let (c, wh) = a
+    n.reacts(fn() { (world.cam.get(), root.window(), world.budget_tier.get()) }, fn(a) {
+      let (c, wh, bt) = a
       let (w, h) = wh
       guard c.s < 1.0 && w > 0.0 && h > 0.0 else { return }
-      let q = ws_quality(w, h)
+      let tier = bt.max(WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1").tier)
+      let q = ws_world_quality(w, h, tier)
       let px = ((w * q).ceil().to_int().max(1), (h * q).ceil().to_int().max(1))
       if px != size.v {
         size.v = px
