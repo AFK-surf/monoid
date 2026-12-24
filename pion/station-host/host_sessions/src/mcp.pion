@@ -133,10 +133,14 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
+// Whether a call in `place` (`mcp_scope_of`) is of the station's own tools where it names one: on `/mcp`'s merged list
+// and on `core`, never on `plugins` or another server's.
+fn station_scope(place : String) -> Bool { place == "" || place == "core" }
+
 // The tool a call names, for a log: one of the station's own (the one `station_tool` runs, where it is), else "other".
 fn mcp_call_kind(place : String, name : String, args : base_codec::Json) -> String {
   let name = if name == "station_tool" && field(args, "name").trim() != "" { field(args, "name").trim() } else { name }
-  let own = !place.starts_with("x:") && place != "plugins" && (name == "station_tool" || find_tool_decl(name).is_some())
+  let own = station_scope(place) && (name == "station_tool" || find_tool_decl(name).is_some())
   if own { name } else { "other" }
 }
 
