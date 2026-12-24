@@ -13,7 +13,9 @@ fn elsewhere_key(o : base_codec::Json) -> String {
 /// The models of `stations` that `have` has none of, one option a model: of the first station with it, or the first
 /// whose account is not used up. `profiles_of`: a station's profiles serving this workspace, as `borrowable` reads
 /// them; `runs`: whether a runtime can start a chat there (asked only of a station with a model to offer); `first`:
-/// only whether there is any, the first found alone given back.
+/// only whether there is any, the first found alone given back. `asked`: the model picked (its key), whose `borrow.at`
+/// names every station to go to for it where there are several (those used up only where all are), and which is
+/// `prefer`'s where that station is one of them.
 pub fn elsewhere_options(
   stations : Array[ChooseStation],
   have : Array[base_codec::Json],
@@ -24,12 +26,19 @@ pub fn elsewhere_options(
   lent : (String, base_codec::Json, Array[String]) -> Array[base_codec::Json],
   busy : Bool = false,
   first : Bool = false,
+  asked : String = "",
+  prefer : String = "",
 ) -> Array[base_codec::Json] {
   let taken : Map[String, Bool] = Map::new()
   for o in have { taken.set(elsewhere_key(o), true) }
   let at : Map[String, Int] = Map::new()
   let out : Array[base_codec::Json] = []
+  let ready : Array[base_codec::Json] = []
+  let spent : Array[base_codec::Json] = []
   for s in stations {
+    let mark = cj_with(station_mark_of(Some(s), s.name), "station", base_codec::json_str(s.station))
+    // (how this station has the model asked of: 0 not, 1 used up, 2 ready)
+    let mut here = 0
     for p in profiles_of(s.station) {
       if !profile_available(p) { continue }
       let rts = ch_strings(cj_arr(p, "runtimes"))
@@ -40,7 +49,7 @@ pub fn elsewhere_options(
         let k = model_key(m)
         if taken.contains(k) { continue }
         match at.get(k) {
-          Some(i) => if cj_none(cj_at(out[i], "spent")) { continue }
+          Some(i) => if (k != asked || here == 2) && cj_none(cj_at(out[i], "spent")) { continue }
           None => ()
         }
         fresh.push(m)
@@ -52,11 +61,18 @@ pub fn elsewhere_options(
       for o in lent(s.station, if up.length() == rts.length() { p } else { cj_with(p, "runtimes", ch_str_arr(up)) }, fresh) {
         let k = elsewhere_key(o)
         let held = at.get(k)
-        if taken.contains(k) || (held.is_some() && !cj_none(cj_at(o, "spent"))) { continue }
+        if taken.contains(k) { continue }
+        let used_up = !cj_none(cj_at(o, "spent"))
+        if k == asked { here = if used_up { if here == 0 { 1 } else { here } } else { 2 } }
+        let keeps = match held {
+          None => false
+          Some(i) => if k == asked && s.station == prefer { used_up } else { used_up || cj_none(cj_at(out[i], "spent")) }
+        }
+        if keeps { continue }
         let fields = cj_fields(o)
         fields.push(("availability", base_codec::json_str("borrowable")))
         fields.push(("from", base_codec::json_str(s.name)))
-        fields.push(("fromStation", cj_with(station_mark_of(Some(s), s.name), "station", base_codec::json_str(s.station))))
+        fields.push(("fromStation", mark))
         fields.push(("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))))
         fields.push(("borrow", base_codec::json_obj([
           ("route", base_codec::json_str(route)),
@@ -75,6 +91,12 @@ pub fn elsewhere_options(
         }
       }
     }
+    if here == 2 { ready.push(mark) } else if here == 1 { spent.push(mark) }
+  }
+  let all = if ready.length() > 0 { ready } else { spent }
+  match at.get(asked) {
+    Some(i) if all.length() > 1 => out[i] = cj_with(out[i], "borrow", cj_with(cj_at(out[i], "borrow"), "at", base_codec::json_arr(all)))
+    _ => ()
   }
   out
 }

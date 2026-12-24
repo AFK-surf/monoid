@@ -397,7 +397,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key, jobs_up=fn() -> Result[Int, String] { jobs_up_count(db, jobs, key) })
+    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key, jobs=Some(jobs))
     ("POST",3) if parts[1] == "sessions" && parts[2] == "unlock-auto" => handle_member_unlock_auto(db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "handoff-batch" => handle_member_handoff_batch(w, db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {

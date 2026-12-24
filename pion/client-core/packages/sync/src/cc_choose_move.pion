@@ -27,7 +27,8 @@ fn ClientCore::choose_elsewhere_route(self : ClientCore, station : String, o : p
 
 /// The models of the workspace's other stations up now that control `o` can go to and `options` has not got (one only
 /// a manager can borrow counts as not had by who is none), put among those to borrow; `list` false: `options` as they
-/// are, only whether there is any.
+/// are, only whether there is any. `asked`: the model picked (its key), had from the station chosen for it
+/// (`pick.set {elsewhere}`) in control `key` where that one still has it.
 fn ClientCore::choose_with_elsewhere(
   self : ClientCore,
   station : String,
@@ -36,6 +37,8 @@ fn ClientCore::choose_with_elsewhere(
   options : Array[base_codec::Json],
   stations : Array[present::ChooseStation],
   list~ : Bool,
+  asked~ : String,
+  key~ : String,
 ) -> (Array[base_codec::Json], Bool) {
   guard self.choose_elsewhere_route(station, o) is Some((route, busy)) else { return (options, false) }
   let ws = choose_scope_of(station)
@@ -85,6 +88,8 @@ fn ClientCore::choose_with_elsewhere(
     },
     busy~,
     first=!list,
+    asked~,
+    prefer=self.choose.elsewhere.get(key).unwrap_or(""),
   )
   if !list || moved.length() == 0 { return (options, moved.length() > 0) }
   let own : Array[base_codec::Json] = []
@@ -107,6 +112,7 @@ fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, m
     ("route", base_codec::json_str(present::elsewhere_route(option))),
     ("station", present::cj_at(option, "fromStation")),
     ("there", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.there") } else { i18n::tr(lang, "core-logic.choose.start.there") })),
+    ("at", present::cj_at(b, "at")),
     ("note", base_codec::json_str(note)),
     // (neither is asked first: a dialog's, which only borrowing has)
     ("title", base_codec::json_str(note)),
@@ -169,6 +175,7 @@ fn ClientCore::choose_gone(self : ClientCore, station : String, of_name : String
   let key = choose_pick_key(station, of_name)
   self.choose.drafts.remove(key)
   self.choose.other_stations.remove(key)
+  self.choose.elsewhere.remove(key)
   self.choose_changed()
 }
 

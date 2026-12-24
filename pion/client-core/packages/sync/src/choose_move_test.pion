@@ -121,6 +121,39 @@ test "choose move: a new chat begins on the station that has the model, told whe
   ch_must(core.choose_kept_station(CH_WS) == "st3" && ch_text(v, ["model", "model"]) == "kimi-k3", "on Oak: " + base_codec::json_stringify(ch_at(v, ["model"])))
 }
 
+test "choose move: a model several stations have goes to the one chosen, one not used up until then" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = cm_core(rt, st1)
+  cm_session(core, "")
+  ch_overview(core, "st3", "{\"features\":[\"scheduling\"],\"sharing\":false,\"profiles\":[{\"id\":\"g2\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\",\"kimi-k3\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let of = "session:s-1"
+  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true"))
+  let _ = ch_ok(core, 2, "pick.set", cm_of(of, ",\"otherStations\":true,\"model\":\"gemini-4-neon\",\"effort\":\"high\""))
+  let p = ch_pick(core, 3, ch_st("st1"), of)
+  let names = fn(p : base_codec::Json) -> String {
+    let xs : Array[String] = []
+    for s in present::cj_arr(present::cj_at(p, "borrow"), "at") { xs.push(ch_s(s, "name")) }
+    present::mn_join(xs, " ")
+  }
+  ch_must(ch_text(p, ["borrow", "station", "name"]) == "Elm" && names(p) == "Elm Oak", "either: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
+  ch_must(cm_models(p).contains("gemini-4-neon@Elm") && !cm_models(p).contains("gemini-4-neon@Oak"), "one row a model: " + cm_models(p))
+  let _ = ch_ok(core, 4, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st3") + "\""))
+  let q = ch_pick(core, 5, ch_st("st1"), of)
+  ch_must(ch_text(q, ["borrow", "station", "name"]) == "Oak" && names(q) == "Elm Oak" && cm_models(q).contains("gemini-4-neon@Oak"), "the one chosen: " + base_codec::json_stringify(ch_at(q, ["borrow"])))
+  ch_must(cj_string(core.choose.drafts.get(choose_pick_key(ch_st("st1"), of)).unwrap_or(base_codec::Json::Null), "effort") == Some("high"), "how hard it thinks kept")
+  let _ = ch_call(core, 6, "pick.borrow", cm_of(of, ""))
+  let _ = rt.run_ready()
+  let body = st1.body_of("POST", "/sessions/s-1/handoff")
+  ch_must(body.contains("\"to\":\"st3\"") && body.contains("gemini-4-neon"), "asked: " + body)
+  // another model picked: the choice was the first's alone; one only one station has offers none
+  let _ = ch_ok(core, 7, "pick.set", cm_of(of, ",\"model\":\"kimi-k3\""))
+  let _ = ch_ok(core, 8, "pick.set", cm_of(of, ",\"model\":\"gemini-4-neon\""))
+  ch_must(ch_text(ch_pick(core, 9, ch_st("st1"), of), ["borrow", "station", "name"]) == "Elm", "let go of")
+  let _ = ch_ok(core, 10, "pick.set", cm_of(of, ",\"model\":\"kimi-k3\""))
+  ch_must(names(ch_pick(core, 11, ch_st("st1"), of)) == "", "nothing to choose")
+}
+
 test "choose move: who may borrow borrows; who may not goes to the station that has it" {
   let core = cm_core(effect::Runtime::new(), ChStation::new())
   ch_overview(core, "st2", "{\"features\":[\"scheduling\"],\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")

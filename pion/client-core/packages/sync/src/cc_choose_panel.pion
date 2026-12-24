@@ -126,7 +126,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let gone_drafted = present::cj_in(draft, "model") && check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()
   let lists_elsewhere = (other_stations && full) || gone_drafted
   if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
-    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere)
+    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, asked=if gone_drafted { present::model_key(check_m.unwrap_or("")) } else { "" }, key~)
     options = all
     any_borrowable = any_borrowable || any
   }

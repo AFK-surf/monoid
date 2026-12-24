@@ -55,6 +55,9 @@ pub struct NewFix {
   pub mut borrow : Bool
   // how the model of another station is had (`borrow.route`): "" shared, "move", "start"
   pub mut route : String
+  // whether Cedar has that model too, and whether it is the one chosen
+  pub mut ways : Bool
+  pub mut at_cedar : Bool
   pub mut station_models : Bool
   pub mut other_stations : Bool
   pub mut station_empty : Bool
@@ -627,11 +630,21 @@ fn fix_maple() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop"))]))
 }
 
+fn fix_cedar() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st3")), ("name", codec::Json::String("Cedar"))]))
+}
+
+/// The station the model of another station is had from now.
+fn fix_way() -> (String, codec::Json) {
+  if new_fix.at_cedar { ("Cedar", fix_cedar()) } else { ("Maple", fix_maple()) }
+}
+
 fn fix_from_maple(o : codec::Json) -> codec::Json {
   if o is codec::Json::Object(m) {
-    m.set("from", codec::Json::String("Maple"))
-    m.set("fromText", codec::Json::String("在 Maple 上"))
-    m.set("fromStation", fix_maple())
+    let (name, st) = fix_way()
+    m.set("from", codec::Json::String(name))
+    m.set("fromText", codec::Json::String("在 " + name + " 上"))
+    m.set("fromStation", st)
   }
   o
 }
@@ -645,7 +658,7 @@ fn fix_route_ask(route : String) -> codec::Json {
   } else {
     ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
   }
-  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_maple()), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|
@@ -1383,8 +1396,10 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
         _ => ()
       }
+      take("elsewhere", fn(s) { n.at_cedar = s == "ws1/st3" })
       take("model", fn(s) {
         n.d_model = s
+        n.at_cedar = false
         n.d_runtime = fix_runtime_of(s)
         n.d_speed = ""
         n.d_effort = ""
@@ -1477,7 +1492,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
     }
     // (a model of another station gone to: the chat runs it there now)
     "pick.borrow" if n.route != "" => {
-      let said = if n.route == "move" { "已迁移到 Maple" } else { "新对话将在 Maple 上运行" }
+      let said = if n.route == "move" { "已迁移到 " + fix_way().0 } else { "新对话将在 " + fix_way().0 + " 上运行" }
       fix_pick_kept()
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("borrowed", codec::Json::False), ("route", codec::Json::String(n.route)), ("said", codec::Json::String(said))]))))

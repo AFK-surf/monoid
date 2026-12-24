@@ -102,7 +102,7 @@ fn switch_session_in_viewer_ws(row : Map[String, base_codec::Json], viewer : hos
 /// `POST /sessions/:key/handoff` — any workspace member switches a native chat to another station
 /// (optionally unlocking automatic cross-station handoff and resuming unanswered messages). With `settings` (a model
 /// this station does not run, as `/configure` takes them) it runs so there: the target takes the chat on that very
-/// model or refuses it, picking the account itself, so none is named. Its files stay, so a chat whose jobs (`jobs_up`) run in
+/// model or refuses it, picking the account itself, so none is named. Its files stay, so a chat whose `jobs` run in
 /// them, or linked with others, is refused, said why.
 fn handle_member_handoff(
   w : World,
@@ -110,7 +110,7 @@ fn handle_member_handoff(
   owner : TurnOwner,
   ask : host_mesh::MemberAsk,
   key : String,
-  jobs_up~ : () -> Result[Int, String] = fn() -> Result[Int, String] { Ok(0) },
+  jobs~ : Option[station_jobs::JobManager] = None,
 ) -> host_http::Reply {
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
     Ok(j) => j
@@ -154,7 +154,7 @@ fn handle_member_handoff(
       return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
     }
     // (a job stays with the files it runs in: left here, it would tell its end to nobody)
-    match jobs_up() {
+    match (match jobs { Some(js) => jobs_up_count(db, js, key); None => Ok(0) }) {
       Ok(0) => ()
       Ok(n) => return coded(409, "the chat has jobs up", "station.refused.chat.modelJobs", args=[("n", base_codec::json_str(n.to_string()))])
       Err(e) => return said(500, e)

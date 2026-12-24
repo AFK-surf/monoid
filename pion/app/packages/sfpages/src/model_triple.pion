@@ -2498,7 +2498,25 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
       let there = fn() { settings::field(settings::field(v(), "borrow"), "station") }
       let named = fn() { settings::text(there(), "name") != "" }
-      n.show(named, fn(s) { s.box(fn(line) { triple_station_node(line, there, triple_station_name) }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+      let ways = fn() -> Array[sfbase::StationChoice] {
+        collections::arr_map(settings::items(settings::field(v(), "borrow"), "at"), fn(s) {
+          let s = Some(s)
+          sfbase::StationChoice::{ station: settings::text(s, "station"), name: settings::text(s, "name"), emoji: settings::text(s, "emoji"), icon: settings::text(s, "icon") }
+        })
+      }
+      n.show(named, fn(s) {
+        s.pick(at_once=true, fn() { ways().length() > 1 }, fn(line, several) {
+          sf::style_node(line, fn() { triple_station_line() }, loc="src/sfpages/model_triple.pion@stillfail")
+          if !several {
+            triple_station_node(line, there, triple_station_name)
+            return
+          }
+          // (several stations have it: the one to go to chosen here)
+          sfbase::station_choice_node(line, ways, fn() { settings::text(there(), "station") }, fn(at) {
+            pick_draft(src, station, of, contents, collections::ordered_map_from_array([("elsewhere", codec::Json::String(at))]))
+          }, title=sf::t("web-pages.stations.move.choose"), label=fn(name) { sf::t("web-pages.stations.move.choose") + ": " + name }, chooser=true, loc="src/sfpages/model_triple.pion@stillfail")
+        }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::words_node(n, fn() {
         let borrow = settings::field(v(), "borrow")
         if !settings::flag(borrow, "allowed") {
