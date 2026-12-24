@@ -10,6 +10,8 @@ pub struct NodeCrash {
   pub version : String
   pub pid : Option[Int]
   pub at : Option[Int64]
+  // The threads a stop that ran out of time was waiting for (none: not such an end).
+  pub still_running : Array[String]
 }
 
 /// Writes `<data>/run/node-crash.json` (0600, error capped at 4000 chars) on fatal exit.
@@ -21,13 +23,14 @@ pub fn record_node_crash(data : String, crash : NodeCrash) -> Unit {
   } else {
     crash.error
   }
-  let payload = base_codec::json_obj([
+  let fields = [
     ("at", base_codec::json_int64(crash.at.unwrap_or(host_shim::wall_ms()))),
     ("pid", base_codec::json_int(crash.pid.unwrap_or(host_shim::pid()))),
     ("version", base_codec::json_str(crash.version)),
     ("origin", base_codec::json_str(crash.origin)),
     ("error", base_codec::json_str(err_text)),
-  ])
-  let body = base_codec::json_stringify(payload) + "\n"
+  ]
+  if crash.still_running.length() > 0 { fields.push(("stillRunning", names_json(crash.still_running))) }
+  let body = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
   let _ = station_sys::write_file_atomic(run + "/node-crash.json", body.to_bytes(), mode=384)
 }

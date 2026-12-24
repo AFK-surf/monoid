@@ -561,6 +561,8 @@ pub fn ClientCore::station_tally_refresh(
         let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
         if ev_ws.length() > 0 && t_ws.length() > 0 && t_ws != ev_ws { continue }
         if overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+        // (a panel opened lists what every station up runs, one sharing nothing too: `choose_with_elsewhere`)
+        if (of_name == "new" || session.is_some()) && self.choose.other_stations.contains(choose_pick_key(tst, of_name)) && overview_changes_model(ev.1, delta=ev.2) { return true }
         if pick_follows_auto_pool(of_name) && auto_overview_changes_pick(ev.1, ev.2) {
           if watch_auto.is_none() { watch_auto = Some(self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)) }
           if watch_auto == Some(true) { return true }

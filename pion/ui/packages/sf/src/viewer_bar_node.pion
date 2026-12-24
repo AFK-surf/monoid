@@ -602,10 +602,7 @@ fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, w
 ///|
 /// The chevron of the way back, viewer_back_icon across, in no colour of its own (the node's tint).
 fn back_shapes() -> Array[paint::Shape] {
-  match icon_numbers("chevron-left") {
-    Some(d) => icon_shapes(d, viewer_back_icon / 24.0, 0x000000FFL)
-    Option::None => []
-  }
+  icon_drawn("chevron-left", viewer_back_icon, 0x000000FFL)
 }
 
 ///|

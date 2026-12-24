@@ -254,3 +254,16 @@ test "report_starting_phase writes newline-delimited launcher frames and ignores
   tcp_close(w, read_fd)
   debug_assert(got == "{\"starting\":\"sessions_open\"}\n{\"starting\":\"sessions_recover\"}\n", "unexpected wire bytes: " + got)
 }
+
+test "actorWatch names the threads its workers' join waits for in the fields and the message, and on no other step" {
+  let still = joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, ["connect:slack", "waits:PeerRead=2"])
+  let fields = base_codec::json_obj(watch_fields(STEP_STOPPING, 0, 10999L, "", sub_step=SUB_STOP_SCOPE_JOIN, still=still))
+  debug_assert(base_codec::json_stringify(base_codec::json_get(fields, "stillRunning").unwrap_or(base_codec::json_null())) == "[\"connect:slack\",\"waits:PeerRead=2\"]", "field")
+  let label = joining_label(step_label(STEP_STOPPING, 0, sub_step=SUB_STOP_SCOPE_JOIN), still)
+  let msg = watch_failure_message("still stopping after 21 s", label, "the next station taking over", "")
+  debug_assert(msg == "sessions actor: still stopping after 21 s, on stopping (settling turns, writing the handover, joining workers) (scope_join), stillRunning=[connect:slack, waits:PeerRead=2]; the process ends without it, the next station taking over", msg)
+  debug_assert(joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, []) == ["unnamed_thread"], "one started with no name is said so")
+  debug_assert(joining(STEP_STOPPING, SUB_STOP_SETTLE, ["connect:slack"]).length() == 0, "not told to stop yet: none")
+  debug_assert(joining(STEP_REQUEST, 0, ["connect:slack"]).length() == 0, "at work: none")
+  debug_assert(joining_label("x", []) == "x", "none: nothing added")
+}

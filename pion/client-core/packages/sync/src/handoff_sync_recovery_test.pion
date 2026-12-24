@@ -1663,3 +1663,113 @@ test "vault settlement: a restored stream owns its snapshot across a fence chang
 test "vault settlement: a lone stale snapshot releases the read flag" {
   hsr_fence_retry("alone")
 }
+
+struct HsrCancelStream {
+  path : String
+  on_headers : (Array[(String, String)]) -> Unit
+  on_chunk : (Bytes) -> Unit
+  done : effect::Deferred[effect::Exit[Unit]]
+  mut cancelled : Bool
+}
+
+test "handoff sync recovery: interrupting adopted StreamProbe resolves done_sig and leaks zero fibers" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "hsr-adopted-interrupt", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let streams : Array[HsrCancelStream] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let body = if p.starts_with("/chats?marks=1") {
+        "{\"reads\":{},\"pins\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+      } else if p.starts_with("/lock?after=") {
+        "{\"head\":null,\"entries\":[],\"serves\":[\"person\",\"devices\",\"device-keys\",\"told\",\"forks\",\"bodies\",\"logs\",\"builds\",\"carried\",\"bind\",\"rootout\",\"heads\",\"person-retire\"]}"
+      } else if p == "/sessions" || p == "/chats?shared=1" || p.starts_with("/threads") {
+        "[]"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("unused")))
+    },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      let done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+      let entry = HsrCancelStream::{ path: p, on_headers, on_chunk, done, cancelled: false }
+      streams.push(entry)
+      done.wait_k(fn(wex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+        match wex {
+          effect::Exit::Interrupted => {
+            entry.cancelled = true
+            k(effect::Exit::Interrupted)
+          }
+          effect::Exit::Succeeded(ex) => k(ex)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        }
+      })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-res\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  let _ = rt.run_ready()
+  let (baseline_tasks, _, _, _, _, _) = rt.holding()
+
+  // 1. Open stream 1, establish it, then trigger quiet handover to stream 2 (adopted StreamProbe).
+  core.start()
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 1, "initial stream opened")
+  (streams[0].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (streams[0].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nid: bbbb2222.10\n\n".to_bytes())
+  let _ = rt.run_ready()
+
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 2, "handoff probe opened")
+  (streams[1].on_headers)([("stillfail-resumed", "1"), ("stillfail-build", "0.1.99999")])
+  (streams[1].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  hsr_must(streams[0].cancelled, "old stream 1 cancelled on handover")
+  hsr_must(!streams[1].cancelled, "adopted stream 2 is active")
+
+  // 2. Interrupt the adopted stream directly via cancel_active_stream():
+  //    probe_cancel cancels stream 2, done_sig resolves so stream_loop_k reconnects (stream 3),
+  //    and child fiber exits cleanly without leaking live_tasks.
+  core.events.cancel_active_stream()
+  let _ = rt.run_ready()
+  hsr_must(streams[1].cancelled, "adopted stream 2 cancelled by probe_cancel")
+  rt.advance(reconnect_ms() + 100)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 3, "done_sig resolved and stream loop reconnected to stream 3; got " + streams.length().to_string())
+
+  // 3. Also cover the edge case where p.ended is already Some(ex) before p.attach runs,
+  //    then stop and assert live_tasks returns to baseline (zero leaked fibers).
+  (streams[2].on_headers)([("content-type", "text/event-stream"), ("stillfail-build", "0.1.99999")])
+  (streams[2].on_chunk)("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\nid: bbbb2222.20\n\n".to_bytes())
+  let _ = rt.run_ready()
+  core.events.set_wants_logins(rt, ["login-1"])
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 4, "second handoff probe opened")
+  // Trigger probe_opened via on_headers, then end probe before stream_loop_k / p.attach runs.
+  (streams[3].on_headers)([("stillfail-resumed", "1"), ("stillfail-build", "0.1.99999")])
+  let _ = streams[3].done.succeed(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(retry_after_ms(4) + 100)
+  let _ = rt.run_ready()
+  hsr_must(streams.length() == 5, "already-ended adopted probe settled cleanly and reconnected; got " + streams.length().to_string())
+
+  core.stop()
+  let _ = rt.run_ready()
+  let (live_after, _, _, _, _, _) = rt.holding()
+  hsr_must(
+    live_after == baseline_tasks,
+    "zero leaked fibers after interrupting adopted stream: baseline=" + baseline_tasks.to_string() + " live_after=" + live_after.to_string(),
+  )
+}

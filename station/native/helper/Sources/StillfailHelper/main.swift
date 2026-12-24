@@ -79,6 +79,7 @@ _ = write(lock, pidBytes, pidBytes.count)
 let application = NSApplication.shared
 _ = application.setActivationPolicy(.accessory)
 let daemon = Daemon(socketPath: socketPath, token: token)
+daemon.lockHeld = lock
 do {
   try daemon.start()
 } catch {

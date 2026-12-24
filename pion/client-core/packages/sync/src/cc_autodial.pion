@@ -77,7 +77,7 @@ pub fn ClientCore::is_xshare_held(self : ClientCore, ws : String) -> Bool {
 }
 
 /// Temporarily hold workspace `ws` linked (even when `prefs.otherWorkspaces == "off"`) for an in-flight
-/// cross-workspace share, reconciling autodial/Hub routes immediately; returns an idempotent release function.
+/// cross-workspace share or QCC's token (`perform_asked`), reconciling autodial/Hub routes immediately; returns an idempotent release function.
 pub fn ClientCore::hold_workspace_for_xshare(self : ClientCore, ws : String) -> () -> Unit {
   if ws.length() == 0 {
     return fn() -> Unit {}
@@ -111,8 +111,18 @@ pub fn ClientCore::hold_workspace_for_xshare(self : ClientCore, ws : String) -> 
 
 /// Whether `ws`'s stations are linked (`station/sync.ts` `linksWorkspace`): every workspace's unless the device
 /// follows only those in view (`prefs.otherWorkspaces` `"off"`), then those the UIs show (`focus_workspaces`),
-/// falling back to the one last open (`prefs.workspace`, else the core's) while no UI says.
+/// falling back to the one last open (`prefs.workspace`, else the core's) while no UI says; and that of a station a
+/// page shown is about (`focus_stations`), for that station alone (`autodial_targets`).
 fn ClientCore::links_workspace(self : ClientCore, prefs : base_codec::Json, ws : String) -> Bool {
+  if self.links_workspace_whole(prefs, ws) { return true }
+  for st in self.focus_stations() {
+    if st.starts_with(ws + "/") { return true }
+  }
+  false
+}
+
+/// `links_workspace` for every station of `ws`.
+fn ClientCore::links_workspace_whole(self : ClientCore, prefs : base_codec::Json, ws : String) -> Bool {
   if self.is_xshare_held(ws) {
     return true
   }
@@ -197,7 +207,7 @@ fn me_relays(me : base_codec::Json) -> Array[String] {
 
 /// The stations this core keeps a link to now: each station the cached view (`/v1/workspaces/<ws>`, whose
 /// `stations` lists them; `/v1/me` only counts them) of each `linked_workspaces` lists, in its order, whose
-/// id is an endpoint id.
+/// id is an endpoint id; of a workspace linked for a station shown alone, that station.
 pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[String] = None) -> Array[AutodialTarget] {
   let out : Array[AutodialTarget] = []
   let ws_ids = self.linked_workspaces()
@@ -208,6 +218,11 @@ pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[S
     Some(me) => me_relays(me)
     None => []
   }
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => base_codec::json_obj([])
+  }
+  let shown = self.focus_stations()
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
     if only_workspace is Some(w) && w != ws { continue }
@@ -219,7 +234,9 @@ pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[S
     }
     match self.workspace_kept(ws) {
       sql::SqlResult::Ok(k) => {
+        let whole = self.links_workspace_whole(prefs, ws)
         for sid in k.endpoint_station_ids() {
+          if !whole && !shown.contains(ws + "/" + sid) { continue }
           out.push(AutodialTarget::{
             address: ws + "/" + sid,
             workspace: ws,

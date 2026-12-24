@@ -102,7 +102,7 @@ fn wrap_browser_h264_fallback(
   ScreenCapture::{ ..capture, next, rate: Some(rate) }
 }
 
-fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None) -> Result[Unit,String] {
+fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None, helper : Option[DesktopHelper] = None) -> Result[Unit,String] {
   let allow_jpeg = options.codecs.contains("jpeg")
   let mut capture_failed = false
   let report_capture_error = fn() -> Unit {
@@ -110,9 +110,10 @@ fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, asse
     if let Some(cb) = on_capture_error { cb() }
   }
   if station_sys::os_name() == "darwin" {
-    if let Some(helper) = DesktopHelper::new(w,data,assets) {
+    let resolved_helper = match helper { Some(h) => Some(h); None => DesktopHelper::new(w,data,assets) }
+    if let Some(h) = resolved_helper {
       let mut encoded = false
-      let native = browser_helper_encoder(w,stop,helper,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
+      let native = browser_helper_encoder(w,stop,h,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
         let first = wrapped.first_picture()?
         encoded = true
         let next = fn(first_frame : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {

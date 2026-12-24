@@ -534,45 +534,10 @@ fn catalog_cost_of(ms : base_codec::Json, n : String) -> Option[(Double, Double,
 
 /// The built-in list's price of a model's key (usage.ts `PRICES`: the key itself, or it with a context in brackets).
 fn builtin_price4(model : String) -> Option[(Double, Double, Double, Double)] {
-  // 2. Fallback to built-in default price table.
-  let built_in : Array[(String, Double, Double, Double, Option[Double])] = [
-    ("gpt-6-astra", 10.0, 50.0, 1.0, None),
-    ("gpt-6.1-sol", 2.0, 10.0, 0.1, None),
-    ("gpt-6.1-terra", 1.0, 5.0, 0.05, None),
-    ("gpt-6-sol", 2.0, 10.0, 0.2, None),
-    ("gpt-6-luna", 0.1, 0.5, 0.01, None),
-    ("gpt-5.6-sol", 4.0, 20.0, 0.4, None),
-    ("claude-fable-5-2", 8.0, 40.0, 0.2, None),
-    ("claude-fable-5-1", 10.0, 50.0, 0.25, None),
-    ("claude-mythos-5-1", 10.0, 50.0, 0.25, None),
-    ("claude-fable-5", 10.0, 50.0, 1.0, None),
-    ("claude-mythos-5", 10.0, 50.0, 1.0, None),
-    ("claude-opus-5-5", 4.0, 20.0, 0.2, None),
-    ("claude-opus-5", 5.0, 25.0, 0.5, None),
-    ("claude-opus-4-8", 5.0, 25.0, 0.5, None),
-    ("claude-opus-4-7", 5.0, 25.0, 0.5, None),
-    ("claude-opus-4-6", 5.0, 25.0, 0.5, None),
-    ("claude-opus-4-5", 5.0, 25.0, 0.5, None),
-    ("claude-sonnet-5-5", 2.0, 10.0, 0.1, None),
-    ("claude-sonnet-5", 2.0, 10.0, 0.2, None),
-    ("claude-sonnet-4-6", 3.0, 15.0, 0.3, None),
-    ("claude-sonnet-4-5", 3.0, 15.0, 0.3, None),
-    ("claude-haiku-4-5", 1.0, 5.0, 0.1, None),
-    ("kimi-for-coding-highspeed", 1.9, 8.0, 0.38, None),
-    ("kimi-for-coding", 1.0, 4.0, 0.25, None),
-    ("k3.1-pro-highspeed", 4.0, 20.0, 0.2, Some(4.0)),
-    ("k3.1-pro", 2.0, 10.0, 0.2, Some(2.0)),
-    ("k3.2-flash", 0.3, 1.2, 0.006, Some(0.3)),
-    ("k3-256k", 3.0, 15.0, 0.3, Some(3.0)),
-    ("k3", 3.0, 15.0, 0.3, Some(3.0)),
-  ]
-  for row in built_in {
-    if model == row.0 || model.starts_with(row.0 + "[") {
-      let p = readops_local::Price::{ input: row.1, output: row.2, cache_read: row.3, cache_write: row.4 }
-      return Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
-    }
+  match readops_local::default_price(model) {
+    Some(p) => Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
+    None => None
   }
-  None
 }
 
 fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {

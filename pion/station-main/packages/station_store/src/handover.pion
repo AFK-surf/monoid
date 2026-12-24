@@ -1922,6 +1922,15 @@ fn replace_row_tolerant(
           Ok(false) => ()
           Err(e) => return Err(e)
         }
+      } else if table == "jobs" {
+        match db.has_schema("table", "search_jobs_sidecar_epoch") {
+          Ok(true) => match db.run("UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
       }
       Ok(())
     }

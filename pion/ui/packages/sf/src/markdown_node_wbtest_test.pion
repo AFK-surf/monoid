@@ -1041,6 +1041,7 @@ test "Markdown cell conversion keeps one text run and follows changes to styles 
     station_mark: fn(_) { ("", "", false) },
     code: fn(_) { None },
     files: fn(_) { Some(PlacedNode::{ draw: fn(_) { }, image: Some((0.5, fn(_, _) { })) }) },
+    images: fn(_) { Option::None },
     places: true,
     screens: None,
     block_at: 0,

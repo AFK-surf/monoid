@@ -371,7 +371,7 @@ test "the keys at the deck's foot's two ends round as the deck at their outer co
     let g = r.ui().deck.geom
     let n = g.slots.length()
     let k = deck_key_radius
-    let o = deck_key_outer_radius
+    let o = deck_outer_radius()
     // (the foot's first key the 6th row's first: 14 + 14 + 14 + 13 + 12 keys before it)
     let first = 14 + 14 + 14 + 13 + 12
     { if !(g.corners(first) == (k, k, k, o) && g.corners(n - 1) == (k, k, o, k) && g.corners(first + 1) == (k, k, k, k) && g.corners(0) == (k, k, k, k)) { panic("corners at \{w}") } }
@@ -815,5 +815,51 @@ test "控制中心 with 全键盘 among four tiles: one row of four, every name 
     { let f = r.t.audit(); if f != [] { panic(lang + " audit: " + f.join("; ")) } }
     shut(r)
     sf::set_language(Option::None)
+  }
+}
+
+///|
+test "narrow phones in Comma and still.fail looks keep F10-F12 intact with zero words_over, scroll_faults, and corner_faults" {
+  for comma in [true, false] {
+    for scale in [1.0, 1.3] {
+      for size in [(320.0, 568.0), (360.0, 780.0), (390.0, 844.0), (844.0, 390.0)] {
+        let (w, h) = size
+        let at = "comma=\{comma} scale=\{scale} \{w}×\{h}"
+        let r = deck_rig(w=w, h=h, os="Windows 11 Pro")
+        sf::set_comma_look(comma)
+        sf::set_language(Some("en"))
+        r.t.set_font_scale(scale)
+        deck_up(r)
+        let o = deck_outer_radius()
+        let want_o = if comma { 16.0 } else { 18.0 }
+        { if (o - want_o).abs() > 0.01 { panic(at + " outer radius: \{o} vs \{want_o}") } }
+        let g = r.ui().deck.geom
+        let first = 14 + 14 + 14 + 13 + 12
+        let (_, _, kw0, kh0) = collections::opt_unwrap(g.rect(first))
+        let (_, _, kw1, kh1) = collections::opt_unwrap(g.rect(g.slots.length() - 1))
+        { if !(kw0 >= 2.0 * o && kh0 >= 2.0 * o && kw1 >= 2.0 * o && kh1 >= 2.0 * o) { panic(at + " end key too small: \{kw0}×\{kh0}, \{kw1}×\{kh1}") } }
+        for state in [0, 1] {
+          let state_at = at + (if state == 1 { " pad" } else { " keys" })
+          if state == 1 {
+            r.ui().deck_pad_lock.set(true)
+            deck_morph_to(r.ui(), true, r.t.time())
+            r.t.run_for(deck_morph_in_ms)
+          } else {
+            for k in ["Esc", "F1", "F9", "F10", "F11", "F12", "Del", "Ctrl", "Win", "Alt"] {
+              { if r.t.find(k) is Option::None { panic(state_at + " truncated key: " + k) } }
+            }
+          }
+          { let f = r.t.words_over_now(); if f != [] { panic(state_at + " words_over: " + f.join("; ")) } }
+          { let f = r.t.scroll_faults(); if f != [] { panic(state_at + " scroll_faults: " + f.join("; ")) } }
+          { let f = r.t.corner_faults(); if f != [] { panic(state_at + " corner_faults: " + f.join("; ")) } }
+          { let f = r.t.squeeze_faults(); if f != [] { panic(state_at + " squeeze_faults: " + f.join("; ")) } }
+          { let f = r.t.audit(); if f != [] { panic(state_at + " audit: " + f.join("; ")) } }
+        }
+        r.t.set_font_scale(1.0)
+        sf::set_language(Option::None)
+        sf::set_comma_look(false)
+        screen_done(r.t)
+      }
+    }
   }
 }

@@ -27,6 +27,9 @@ Images plus a service or `.mbui` widget often work together: quick visual review
   Use device scale 2 for sharpness.
 - Use distinct filenames per post. PNG for UI/text; JPEG for photos or size constraints. Limit: 10 files, 50 MB each.
 - Slack uploads below the text; omit Markdown image syntax and describe what the evidence shows.
+- In a Markdown file people open from the chat (a report, a doc), name each image by its path from the file's own
+  folder (`![](img/shot.png)` beside `report.md`) and keep the images there: the app's preview reads them from that
+  folder (png, jpg, gif, webp, svg; up to 8 MB each). Web addresses are not loaded there.
 
 ## Video
 

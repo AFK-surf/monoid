@@ -1,0 +1,48 @@
+import "base_codec"
+import "host_http"
+
+// A call of a Comma session's own tool that comes before the station heard that its turn's first messages were written
+// (`Request::Written`, on its own way from the agent's thread): the turn has taken none yet, so the call would say no
+// message (`_meta`) and a `task.create` be refused. It waits with the asks of a server still opening (`mcp_waiters`,
+// CMFT_MCP_WAKE_MS at most), until they are taken or the turn is over. They are never taken for written because a call
+// came: a process kept warm may still call for what it did before.
+
+/// Whether session `key`'s turn has messages given to its agent and not heard written yet.
+fn TurnOwner::cmft_input_unheard(self : TurnOwner, key : String) -> Bool {
+  match self.active.get(key) {
+    Some(run) if run.opening => match run.pending {
+      Some(p) => { for d in p.deliveries { if !d.letter { return true } }; false }
+      None => false
+    }
+    _ => false
+  }
+}
+
+/// Whether a request is a call of one of session `key`'s own servers' tools, on `/mcp/x/<server>` or the merged `/mcp`.
+/// Nothing else waits for the messages: an agent asks for its tools before it reads any.
+fn cmft_calls_own_tool(state : CmftState, key : String, rpc_method : String, params : base_codec::Json, mcp_scope : String) -> Bool {
+  if rpc_method != "tools/call" { return false }
+  let own = state.shadowed_servers(key)
+  if mcp_scope.starts_with("x:") { return cmft_session_server_of(own, mcp_scope.slice(2, mcp_scope.length())) is Some(_) }
+  let name = field(params, "name")
+  for server in own { if name.starts_with(server + "__") { return true } }
+  false
+}
+
+/// Parks a `tools/list` or `tools/call` of session `key` that has something to wait for: a server of its still opening,
+/// or its turn's first messages. Whether it did; it is asked again as that comes, or at CMFT_MCP_WAKE_MS.
+fn cmft_park_ask(owner : TurnOwner, key : String, rpc_method : String, params : base_codec::Json, mcp_scope : String, auth : String, raw : String, done : host_http::Pending, now_mono : Int64) -> Bool {
+  // (`/mcp/x/<server>` waits for that session server alone, and for none where it names no server of the session's)
+  let target = if mcp_scope.starts_with("x:") {
+    match cmft_session_server_of(owner.cmft.shadowed_servers(key), mcp_scope.slice(2, mcp_scope.length())) { Some(t) => t; None => return false }
+  } else { "" }
+  let own_call = cmft_calls_own_tool(owner.cmft, key, rpc_method, params, mcp_scope)
+  if !owner.cmft.is_settling_for(key, target) && !(own_call && owner.cmft_input_unheard(key)) { return false }
+  owner.cmft.mcp_waiters.push(CmftMcpWaiter::{ key, target, own_call, deadline_mono: now_mono + CMFT_MCP_WAKE_MS, auth, raw, mcp_scope, done })
+  true
+}
+
+/// The parked asks that have nothing left to wait for, or waited long enough.
+fn TurnOwner::take_due_cmft_asks(self : TurnOwner, now_mono : Int64) -> Array[CmftMcpWaiter] {
+  self.cmft.take_due_mcp_waiters(now_mono, unheard=fn(k : String) -> Bool { self.cmft_input_unheard(k) })
+}

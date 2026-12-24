@@ -1189,3 +1189,20 @@ test "pending toggle masks stale in-flight snapshots and clears on match, hard r
     panic("exhausted skip limit must clear pending toggle and return reported value")
   }
 }
+
+test "a press of the microphone before the subscription's token is here waits for it, and only then" {
+  if !mic_press_waits_for_lease(true, "profile", true, false, false) {
+    panic("a press with no token yet must ask for it and start")
+  }
+  for c in [
+    (false, "profile", true, false, false),
+    (true, "standalone", true, false, false),
+    (true, "profile", false, false, false),
+    (true, "profile", true, true, false),
+    (true, "profile", true, false, true),
+  ] {
+    if mic_press_waits_for_lease(c.0, c.1, c.2, c.3, c.4) {
+      panic("waits where nothing is to be waited for: on " + c.0.to_string() + ", " + c.1 + ", open " + c.2.to_string() + ", running " + c.3.to_string() + ", token " + c.4.to_string())
+    }
+  }
+}

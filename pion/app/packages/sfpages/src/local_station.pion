@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "crypto"
 import "hostapi"
 import "settings"
@@ -505,11 +506,14 @@ fn local_ready_at(s : Option[codec::Json]) -> String {
 fn local_ready_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], at : String) -> Unit {
   let here = settings::here_of(core, settings::workspace_of(at), "")
   let name = fn() { local_station_name(s(), settings::local_machine_pc()) }
-  let logins = fn() { settings::station_part(core, here, at, "machineLogins") }
+  let logins_now = signals::computed(fn(_) {
+    sfbase::station_part_machine_logins_of(settings::station_part(core, here, at, "machineLogins"))
+  }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/local_station.pion@stillfail")
+  let logins = fn() { logins_now.get() }
   let offered = fn() {
     match logins() {
-      Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
-      _ => false
+      Some(a) => collections::arr_any(a.to_array(), fn(l) { l.offered })
+      Option::None => false
     }
   }
   b.box(fn(f) {
@@ -569,7 +573,7 @@ pub fn local_stopped(address : String) -> Option[codec::Json] {
 /// The station here as `said` (the host's words for it) has it, where it is the station at `address` and is not running
 /// but can be started from here (local_stopped's).
 fn local_stopped_in(address : String, said : String) -> Option[codec::Json] {
-  if address == "" || address != sfbase::this_machine() {
+  if !sfbase::is_this_machine(address) {
     return Option::None
   }
   let s = match said {

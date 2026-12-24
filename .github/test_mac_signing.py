@@ -5,9 +5,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('mac_signing', Path(__file__).with_name('mac_signing.py'))
 mac_signing = importlib.util.module_from_spec(spec)
@@ -220,6 +223,64 @@ class RefusalLog(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             mac_signing.refusal_log('abc-12', ['--keychain-profile', 'p'], until=1000, run_cmd=notary, clock=Clock())
         self.assertEqual(notary.calls, [], 'no time left: not asked')
+
+
+class NotarizeDeferSpctl(unittest.TestCase):
+    def _run_notarize(self, target, env, stapler_rc=0, best_effort=False):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+            rc = stapler_rc if args[:2] == ['xcrun', 'stapler'] else 0
+            return subprocess.CompletedProcess(args, rc, stdout='', stderr='')
+
+        base_env = {'STILLFAIL_NOTARY_PROFILE': 'p', 'STILLFAIL_SIGNING_KEYCHAIN': '/tmp/k.keychain-db'}
+        base_env.update(env)
+        with mock.patch.dict(os.environ, base_env, clear=True), \
+             mock.patch.object(mac_signing, 'verdict_of', return_value={'id': 'sub-1', 'status': 'Accepted'}), \
+             mock.patch.object(mac_signing.subprocess, 'run', side_effect=fake_run), \
+             mock.patch.object(mac_signing.time, 'sleep'), \
+             contextlib.redirect_stdout(io.StringIO()):
+            mac_signing.notarize(target, staple=True, best_effort_staple=best_effort)
+        return calls
+
+    def test_dmg_runs_spctl_by_default(self):
+        calls = self._run_notarize('/tmp/app.dmg', {})
+        self.assertEqual([c[0] for c in calls], ['xcrun', 'spctl'])
+        self.assertIn('open', calls[1])
+
+    def test_dmg_defers_spctl_and_writes_stapled_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'staple-state'
+            calls = self._run_notarize(
+                '/tmp/app.dmg',
+                {'STILLFAIL_DEFER_DMG_SPCTL': '1', 'STILLFAIL_STAPLED_MARKER': str(marker)},
+            )
+            self.assertEqual([c[0] for c in calls], ['xcrun'])
+            self.assertEqual(marker.read_text(), 'stapled\n')
+
+    def test_dmg_best_effort_failure_writes_unstapled_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'staple-state'
+            calls = self._run_notarize(
+                '/tmp/app.dmg',
+                {'STILLFAIL_DEFER_DMG_SPCTL': '1', 'STILLFAIL_STAPLED_MARKER': str(marker)},
+                stapler_rc=1,
+                best_effort=True,
+            )
+            self.assertEqual([c[0] for c in calls], ['xcrun', 'xcrun', 'xcrun'])
+            self.assertEqual(marker.read_text(), 'unstapled\n')
+
+    def test_app_still_runs_spctl_when_dmg_spctl_deferred(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'staple-state'
+            calls = self._run_notarize(
+                '/tmp/youdid.wtf.app',
+                {'STILLFAIL_DEFER_DMG_SPCTL': '1', 'STILLFAIL_STAPLED_MARKER': str(marker)},
+            )
+            self.assertEqual([c[0] for c in calls], ['ditto', 'xcrun', 'spctl'])
+            self.assertIn('execute', calls[2])
+            self.assertFalse(marker.exists())
 
 
 if __name__ == '__main__':

@@ -24,6 +24,7 @@ c_sources = [
   "native/stillfail_host_apple.m",
   "native/stillfail_reports_apple.m",
   "native/stillfail_station_apple.m",
+  "native/stillfail_permissions_apple.m",
   "native/stillfail_move_applications_mac.m",
   "native/stillfail_browser_mac.m",
   "native/stillfail_speech_apple.m",
@@ -43,6 +44,8 @@ cc_flags = [
 frameworks = [
   "Foundation",
   "AppKit",
+  "ApplicationServices",
+  "CoreGraphics",
   "AuthenticationServices",
   "AVFoundation",
   "Speech",

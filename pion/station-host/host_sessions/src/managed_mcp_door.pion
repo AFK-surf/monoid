@@ -215,7 +215,7 @@ fn McpServers::start_writer(self : McpServers, s : Scope, box : host_runtime::Ma
   self.writer.worker_stopped = false
   let completed = self.writer.completed
   let has_completed = self.writer.has_completed
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("mcp_asks_writer", fn() -> Unit {
     while true {
       match ch.recv() {
         None => break
@@ -234,7 +234,7 @@ fn McpServers::start_writer(self : McpServers, s : Scope, box : host_runtime::Ma
         }
       }
     }
-  })
+  }) })
 }
 
 fn McpServers::poll_completed(self : McpServers, w : World, db : sql_db::Db, data : String) -> Unit {

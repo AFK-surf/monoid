@@ -864,7 +864,8 @@ const providers = laneB(async () => {
   // (its version said, its output closed a while before it exits, as coreutils' close_stdout does on the way out:
   // the code it ends with still counts)
   writeFileSync(join(clis, "claude"), `#!/bin/sh\nif [ "$1" = --version ] && [ -f ./version ]; then /bin/cat ./version; exec 1>&-; /bin/sleep 0.3; exit 0; fi\nexit 1\n`, { mode: 0o755 });
-  writeFileSync(join(clis, "grok"), `#!/bin/sh\n/bin/cat > /dev/null\necho '{"jsonrpc":"2.0","id":1,"result":{}}'\nprintf '{"jsonrpc":"2.0","id":2,"result":%s}\\n' "$(/bin/cat ${ctl}/grok.json)"\n`, { mode: 0o755 });
+  // (as Grok Build does, each request answered as it comes, and its input's end its own: it never waits for that end)
+  writeFileSync(join(clis, "grok"), `#!/bin/sh\nread -r a\necho '{"jsonrpc":"2.0","id":1,"result":{}}'\nread -r b\nprintf '{"jsonrpc":"2.0","id":2,"result":%s}\\n' "$(/bin/cat ${ctl}/grok.json)"\n/bin/cat > /dev/null\n`, { mode: 0o755 });
   writeFileSync(join(clis, "agy"), `#!/bin/sh\n[ "$4" = /usage ] || exit 9\n/bin/cat ${ctl}/agy.out\n`, { mode: 0o755 });
 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

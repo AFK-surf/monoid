@@ -851,6 +851,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           if store.chain(ws=Some(j.workspace)).is_some() { pinned = true; break }
         }
         st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
+        st.controlled_workspaces = if pinned { [] } else { parse_controlled_workspaces(base_codec::json_get(body, "controlled_workspaces")) }
+        st.inbound_controllers = if pinned { [] } else { parse_inbound_controllers(base_codec::json_get(body, "inbound_controllers")) }
         // Save existing local RigSelf per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
         if st.workspace != "" {

@@ -289,12 +289,24 @@ def notarize(app, staple=True, best_effort_staple=False):
                 print(f'mac_signing: stapler attempt {attempt}/{attempts} failed (rc={r.returncode}); retrying in 5s', flush=True)
                 time.sleep(5)
         if not stapled:
+            if is_dmg and os.environ.get('STILLFAIL_STAPLED_MARKER'):
+                marker = Path(os.environ['STILLFAIL_STAPLED_MARKER'])
+                tmp_marker = marker.with_name(f'.{marker.name}.{os.getpid()}.tmp')
+                tmp_marker.write_text('unstapled\n')
+                os.replace(tmp_marker, marker)
             if not best_effort_staple:
                 raise SystemExit(f'mac_signing: xcrun stapler staple {app} failed')
             print(f'mac_signing: warning: stapler failed for {app} after {attempts} attempts; continuing with online notarization ticket', flush=True)
         else:
             if is_dmg:
-                run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', app])
+                if os.environ.get('STILLFAIL_STAPLED_MARKER'):
+                    marker = Path(os.environ['STILLFAIL_STAPLED_MARKER'])
+                    tmp_marker = marker.with_name(f'.{marker.name}.{os.getpid()}.tmp')
+                    tmp_marker.write_text('stapled\n')
+                    os.replace(tmp_marker, marker)
+                # release.sh runs post-staple spctl in parallel with hdiutil verify when STILLFAIL_DEFER_DMG_SPCTL=1.
+                if os.environ.get('STILLFAIL_DEFER_DMG_SPCTL') != '1':
+                    run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', app])
             else:
                 run(['spctl', '--assess', '--type', 'execute', '-vv', app])
 

@@ -216,9 +216,10 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
           let sv = fn() { ss }
           let ov = fn() { so }
           let entry = fn() -> Option[codec::Json] { Option::None }
-          profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, open, stint, tips)
-          w.each(at_once=true, fn() { profile_keys(quiet, here, ov, ps, entry) }, fn(key) { key }, fn(slot, key) {
-            profile_block_node(slot, quiet, here, "sample", "sample", sv, ov, ps, entry, open, stint, tips, key.untracked())
+          let ov_ver = fn() { 0 }
+          profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, fn() { Option::None }, open, stint, tips, ov_ver)
+          w.each(at_once=true, fn() { profile_keys(quiet, here, "sample", ov, ps, entry) }, fn(key) { key }, fn(slot, key) {
+            profile_block_node(slot, quiet, here, "sample", "sample", sv, ov, ps, entry, open, stint, tips, ov_ver, key.untracked())
           }, loc="src/sfpages/accounts.pion@stillfail")
         }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("web-pages.profiles.loading"), failing: [] } }, loc="src/sfpages/accounts.pion@stillfail")
       })
@@ -285,7 +286,8 @@ fn profile_carried_node(v : view::View, core : settings::Core, here : () -> sett
   let s = fn() -> Option[codec::Json] { Option::None }
   let entry = fn() -> Option[codec::Json] { Option::None }
   let open = profile_open()
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core.quiet(), here, address, id, s, p, entry, open, stint, tips) }, fn() { [] }, fn(_b, _key) { })
+  let ov_ver = fn() { 0 }
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core.quiet(), here, address, id, s, p, entry, fn() { Option::None }, open, stint, tips, ov_ver) }, fn() { [] }, fn(_b, _key) { })
 }
 
 ///|
@@ -321,6 +323,7 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   let p = fn() -> Option[codec::Json] { p_now.get() }
   // the account it is, on whichever stations have it: its own topic (`profile`), never the workspace's list
   let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
+  let ov_ver = fn() { settings::profile_detail_read(core, here(), address, id).version }
   let entry_head = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), false) }
   let entry = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), true) }
   let open = profile_open()
@@ -335,10 +338,10 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   let credits_told = signals::computed(fn(was) {
     was == Some(true) || credits() is Some(codec::Json::Object(_))
   }, loc="src/sfpages/accounts.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, detail, open, stint, tips, ov_ver) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
-      let keys = ["sign-in", "trouble", "protection", "quota"]
+      let keys = ["enable-here", "sign-in", "trouble", "protection", "quota"]
       if machines_told.get() {
         keys.push("machines")
       }
@@ -351,9 +354,13 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
     }, fn(b, key) {
       if key == "credits" {
         b.show(fn() { credits() is Some(codec::Json::Object(_)) }, fn(r) { profile_credits_node(r, core, credits) }, loc="src/sfpages/accounts.pion@stillfail")
+      } else if key == "enable-here" {
+        b.show(fn() { profile_enable_here_state(core, here(), address, s(), detail(), p(), open.ws_sync, ov_ver) != .Hidden }, fn(r) {
+          profile_enable_here_node(r, core, here, address, id, s, detail, p, open, ov_ver)
+        }, loc="src/sfpages/accounts.pion@stillfail")
       } else {
-        b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
-          profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
+        b.show(fn() { profile_keys(core, here, address, o, p, entry).contains(key) }, fn(r) {
+          profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, ov_ver, key)
         }, loc="src/sfpages/accounts.pion@stillfail")
       }
   })
@@ -464,33 +471,168 @@ fn shows_quota(p : Option[codec::Json]) -> Bool {
   (q is Some(codec::Json::Object(_)) && settings::text(q, "state") != "unsupported")
 }
 
-///|
-/// The blocks of the page by what each is, as the profile is now: what to do first (signing it in, else its trouble's
-/// next step), its allowance and who uses it, its stations and sharing, and its settings (a copy of another station's:
-/// none of those it does not set). One come or gone opens or closes where it is.
-fn profile_keys(core : settings::Core, here : () -> settings::Here, o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json]) -> Array[String] {
-  ignore(core)
-  ignore(here)
-  ignore(entry)
-  let pv = p()
+/// Whether profile `p` is enabled globally yet not serving the viewer's current workspace (`serves == false`).
+fn profile_disabled_here(p : Option[codec::Json]) -> Bool {
+  !(settings::has(p, "enabled") && !settings::flag(p, "enabled")) && settings::field(p, "serves") is Some(codec::Json::False)
+}
+
+/// Whether the viewer's current workspace is explicitly listed in `p.withheld`.
+fn profile_withheld_here(here : settings::Here, p : Option[codec::Json]) -> Bool {
+  here.workspace != "" && settings::strings(p, "withheld").contains(here.workspace)
+}
+
+/// Whether `profileDetail.cut` reports that `withheld` was truncated and cannot safely be written back as a whole array.
+fn profile_withheld_cut(d : Option[codec::Json]) -> Bool {
+  settings::strings(d, "cut").contains("withheld")
+}
+
+/// Effective `disabled_here` badge state: reflects optimistic `withheld` removal while keeping non-`withheld` causes visible.
+fn profile_disabled_here_shown(here : settings::Here, p : Option[codec::Json], ws_sync : ProfileWsSync, ov_ver : () -> Int) -> Bool {
+  if !profile_disabled_here(p) {
+    return false
+  }
+  if profile_withheld_here(here, p) {
+    let eff = ws_sync.state(p, ov_ver)
+    return eff.enabled && eff.withheld.contains(here.workspace)
+  }
+  true
+}
+
+/// Shared eligibility state for both the `enable-here` recovery card, the `⋯` menu item, and submit-time re-checking.
+
+#derive(Eq)
+enum ProfileEnableHereState {
+  Hidden
+  Ready
+  Busy
+  Offline
+  Cut
+  Unconfirmed
+}
+
+/// Computes whether the viewer can re-enable `p` in `here.workspace` by removing it from `withheld`.
+/// Never offers a no-op write for `localOnly` / unknown `serves == false` profiles without an explicit `withheld` entry,
+/// and blocks whole-array writes when `profileDetail.cut` contains `"withheld"`.
+fn profile_enable_here_state(core : settings::Core, here : settings::Here, address : String, s : Option[codec::Json], d : Option[codec::Json], p : Option[codec::Json], ws_sync : ProfileWsSync, ov_ver : () -> Int) -> ProfileEnableHereState {
+  let o = settings::field(s, "overview")
+  let disabled_globally = settings::has(p, "enabled") && !settings::flag(p, "enabled")
+  if here.workspace == "" || disabled_globally || profile_copy(p) || settings::station_console_only(s) || !settings::flag(o, "profileWithheld") {
+    return .Hidden
+  }
+  let cut = profile_withheld_cut(d)
+  let srv_withheld_here = profile_withheld_here(here, p)
+  let eff = ws_sync.state(p, ov_ver)
+  let eff_withheld_here = eff.enabled && eff.withheld.contains(here.workspace)
+  let relevant = if cut {
+    srv_withheld_here || profile_disabled_here(p)
+  } else {
+    srv_withheld_here && eff_withheld_here
+  }
+  if !relevant {
+    return .Hidden
+  }
+  if !profile_manages(core, here, address) {
+    return .Hidden
+  }
+  let memberships = (core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(address))])).get()
+  if memberships.version < 0 || memberships.error is Some(_) || settings::flag(memberships.value, "loading") {
+    return .Unconfirmed
+  }
+  let ids = collections::arr_map(profile_full_workspaces(core, address, o, p), fn(w) { settings::text(Some(w), "workspace") })
+  if !ids.contains(here.workspace) {
+    if settings::field(memberships.value, "stationWorkspaces") is Some(codec::Json::Array(_)) {
+      return .Hidden
+    }
+    return .Unconfirmed
+  }
+  if cut {
+    return .Cut
+  }
+  let id = settings::text(p, "id")
+  let on = [("station", address), ("id", id)]
+  if !settings::flag(s, "online") {
+    return .Offline
+  }
+  if ws_sync.busy(p, ov_ver) || settings::is_doing(core, ["profile.put"], on) {
+    return .Busy
+  }
+  .Ready
+}
+
+/// Whether the sign-in recovery card takes the leading slot for profile `pv`.
+fn profile_sign_in_shown(o : Option[codec::Json], pv : Option[codec::Json]) -> Bool {
   let access = settings::field(pv, "access")
   let kind = settings::text(access, "kind")
   let copy = profile_copy(pv)
-  let console_only = settings::text(o(), "profileMode") == "console_only"
+  let console_only = settings::text(o, "profileMode") == "console_only"
   let machine = settings::flag(pv, "machine")
   let signs_in = kind == "subscription" || kind == "service" || settings::flag(access, "login")
   let asked = sign_asked(pv)
   let disabled = settings::has(pv, "enabled") && !settings::flag(pv, "enabled")
+  !copy && !console_only && signs_in && !machine && (if disabled { signing_in(pv) } else { asked })
+}
+
+/// Whether the trouble recovery card is shown for profile `pv`.
+fn profile_trouble_shown(o : Option[codec::Json], pv : Option[codec::Json]) -> Bool {
+  !profile_sign_in_shown(o, pv) &&
+  settings::field(pv, "trouble") is Some(codec::Json::Object(_)) &&
+  settings::text(settings::field(pv, "trouble"), "action") != "login"
+}
+
+/// Whether the trouble recovery card already reports this profile's quota failure (`action == "quota"`).
+fn profile_quota_trouble_shown(o : Option[codec::Json], pv : Option[codec::Json]) -> Bool {
+  profile_trouble_shown(o, pv) && settings::text(settings::field(pv, "trouble"), "action") == "quota"
+}
+
+/// Whether the quota section's inline error row would duplicate the trouble card shown above it.
+fn profile_quota_error_duped(o : Option[codec::Json], pv : Option[codec::Json]) -> Bool {
+  let st = settings::text(settings::field(pv, "quota"), "state")
+  profile_quota_trouble_shown(o, pv) && (st == "unavailable" || st == "blocked")
+}
+
+/// Whether the quota/used-by section has any non-duplicate content to display.
+fn profile_shows_quota_block(o : Option[codec::Json], pv : Option[codec::Json]) -> Bool {
+  has_quota(pv) || (shows_quota(pv) && !profile_quota_error_duped(o, pv)) || profile_users(o, pv).length() > 0
+}
+
+/// Maps a `profile.quota` RPC response JSON into `(ok, toast_message)` so failures never toast fake success.
+fn quota_check_feedback(v : codec::Json) -> (Bool, String) {
+  let q = Some(v)
+  let st = settings::text(q, "state")
+  if st == "ok" {
+    return (true, sf::t("android-settings.quota.updated"))
+  }
+  let fallback = if st == "blocked" {
+    "web-main.profile.blocked"
+  } else if st == "unsupported" {
+    "android-settings.quota.none"
+  } else {
+    "android-settings.quota.unavailable"
+  }
+  let raw_detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
+  let reason = if raw_detail != "" { raw_detail } else { sf::t(fallback) }
+  (false, sf::t("android-misc.act.failed", args=[("what", sf::t("android-settings.quota.checkWhat")), ("error", reason)]))
+}
+
+///|
+/// The blocks of the page by what each is, as the profile is now: what to do first (re-enabling here, signing it in,
+/// else its trouble's next step), its allowance and who uses it, its stations and sharing, and its settings (a copy of
+/// another station's: none of those it does not set). One come or gone opens or closes where it is.
+fn profile_keys(core : settings::Core, here : () -> settings::Here, address : String, o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json]) -> Array[String] {
+  ignore(entry)
+  let pv = p()
+  let ov = o()
+  let copy = profile_copy(pv)
   let out : Array[String] = []
-  if !copy && !console_only && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
+  if profile_sign_in_shown(ov, pv) {
     out.push("sign-in")
-  } else if settings::field(pv, "trouble") is Some(codec::Json::Object(_)) && settings::text(settings::field(pv, "trouble"), "action") != "login" {
+  } else if profile_trouble_shown(ov, pv) {
     out.push("trouble")
   }
   if profile_in_protection(pv) {
     out.push("protection")
   }
-  if shows_quota(pv) || profile_users(o(), pv).length() > 0 {
+  if profile_shows_quota_block(ov, pv) {
     out.push("quota")
   }
   // (a Colab account's machines running now, a section of their own under its allowance: none told, none drawn)
@@ -498,7 +640,7 @@ fn profile_keys(core : settings::Core, here : () -> settings::Here, o : () -> Op
     out.push("machines")
   }
   let pool_settings = profile_pool_settings(pv)
-  let has_sharing = settings::has(o(), "sharing") && !(settings::field(o(), "sharing") is Some(codec::Json::Null))
+  let has_sharing = settings::has(ov, "sharing") && !(settings::field(ov, "sharing") is Some(codec::Json::Null))
   if copy && !pool_settings && has_sharing {
     out.push("station")
   }
@@ -586,7 +728,7 @@ fn profile_users(o : Option[codec::Json], p : Option[codec::Json]) -> Array[code
 
 ///|
 /// The block `key` of a profile's page (profile_keys') in node `b`, as the profile is now.
-fn profile_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
+fn profile_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int, key : String) -> Unit {
   match key {
     "sign-in" => profile_sign_in_node(b, core, address, id, s, p, open)
     "trouble" => profile_trouble_node(b, core, address, id, s, p, open)
@@ -603,7 +745,7 @@ fn profile_block_node(b : view::View, core : settings::Core, here : () -> settin
 /// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for the machine's own
 /// and a copy) and the runtimes it serves, what it is (its station's name where it is on several), its last check and
 /// when, checking again (its allowance read again with it); its ⋯.
-fn profile_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn profile_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], detail : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int) -> Unit {
   let on = [("station", address), ("id", id)]
   // what it is, in a line: its kind, its plan, the address signed in (when not its name), where it is
   let facts = fn() {
@@ -631,7 +773,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     m.pick(at_once=true, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(l, k) {
       sf::provider_logo_node(l, k.0, k.1, glyph, k.2, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { settings::field(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, address, id, p, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, loc="src/sfpages/accounts.pion@stillfail")
+  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { settings::field(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|
@@ -673,11 +815,11 @@ fn runtime_tags_node(t : view::View, p : () -> Option[codec::Json]) -> Unit {
 /// The last check and its age share one line with the refresh action. While checking the account and its
 /// allowance, keep the progress in full beside the spinner. A status pill takes the place of the last result
 /// when present. Either can end in an ellipsis to leave room for progress.
-fn profile_state_node(st : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
+fn profile_state_node(st : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, p : () -> Option[codec::Json], ws_sync : ProfileWsSync, ov_ver : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   let on = [("station", address), ("id", id)]
   let acting = fn() { settings::is_doing(core, ["profile.check", "profile.quota"], on) }
   let checking = fn() { settings::is_doing(core, ["profile.check"], on) }
-  let disabled_here = fn() { !(settings::has(p(), "enabled") && !settings::flag(p(), "enabled")) && settings::field(p(), "serves") is Some(codec::Json::False) }
+  let disabled_here = fn() { profile_disabled_here_shown(here(), p(), ws_sync, ov_ver) }
   let has_pill = fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }
   let result = fn() {
     let pv = p()
@@ -762,7 +904,12 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
           }
         }, loc="src/sfpages/accounts.pion@stillfail")
       } else {
-        sf::words_node(summary, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        // (made again as the pill comes or goes: the words beside it start anew where it left them, not stepped along
+        // the row by what went at once)
+        summary.pick(at_once=true, has_pill, fn(line, _) {
+          line.row(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+          sf::words_node(line, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        }, loc="src/sfpages/accounts.pion@stillfail")
       }
     }, loc="src/sfpages/accounts.pion:summary")
     b.pick(at_once=true, acting, fn(x, busy) {
@@ -805,14 +952,29 @@ fn pill_tone(tone : String) -> sf::PillTone {
 ///|
 /// Its ⋯ in node `a` (a copy of another station's: only where its station says it pauses it, `share.pausable`; one from
 /// before refuses that): pressed, its menu beside it (profile_menu), lined up at its end.
-fn profile_more_node(a : view::View, core : settings::Core, here : () -> settings::Here, address : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int) -> Unit {
-  a.show(at_once=true, fn() { (!profile_copy(p()) && !settings::station_console_only(s())) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
+fn profile_more_node(a : view::View, core : settings::Core, here : () -> settings::Here, address : String, s : () -> Option[codec::Json], detail : () -> Option[codec::Json], p : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, ov_ver : () -> Int) -> Unit {
+  let shown = fn() {
+    let pv = p()
+    let copy = profile_copy(pv)
+    let console_only = settings::station_console_only(s())
+    if copy {
+      profile_pausable(pv) && profile_manages(core, here(), address)
+    } else if console_only {
+      false
+    } else if settings::flag(pv, "machine") && profile_disabled_here(pv) {
+      profile_enable_here_state(core, here(), address, s(), detail(), pv, open.ws_sync, ov_ver) != .Hidden
+    } else {
+      true
+    }
+  }
+  a.show(at_once=true, shown, fn(m) {
     // (beside itself, as it is pressed)
     sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
+      let sv = signals::untracked(s)
       let pv = signals::untracked(p)
-      let ov = settings::field(signals::untracked(s), "overview")
-      profile_menu(core, here(), address, ov, pv, token_signs_in(ov, pv), open, stint, .At(x, y, w, h))
+      let ov = settings::field(sv, "overview")
+      profile_menu(core, here(), address, ov, pv, s, detail, p, token_signs_in(ov, pv), open, stint, ov_ver, .At(x, y, w, h))
     }, loc="src/sfpages/accounts.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/accounts.pion@stillfail")
@@ -889,6 +1051,12 @@ fn ProfileWsSync::state(self : ProfileWsSync, p : Option[codec::Json], ov_ver : 
 ///|
 fn ProfileWsSync::current_untracked(self : ProfileWsSync, p : Option[codec::Json], ov_ver : () -> Int) -> ProfileWsState {
   self.resolve(p, fn() { signals::untracked(ov_ver) }, signals::untracked(fn() { self.desired.get() }))
+}
+
+///|
+fn ProfileWsSync::busy(self : ProfileWsSync, p : Option[codec::Json], ov_ver : () -> Int) -> Bool {
+  let _ = self.resolve(p, ov_ver, self.desired.get())
+  self.in_flight || self.awaiting is Some(_)
 }
 
 ///|
@@ -1103,9 +1271,11 @@ fn ProfileLegacyWsSync::submit(self : ProfileLegacyWsSync, core : settings::Core
 ///|
 /// Opens the unified modal for managing which workspaces can use an owned multi-workspace profile.
 fn open_profile_disable_modal(core : settings::Core, here : settings::Here, address : String, id : String, ws_sync : ProfileWsSync, stint : () -> Int) -> Unit {
+  let detail = fn() { settings::profile_detail_read(core, here, address, id).value }
   let ov_ver = fn() { settings::profile_detail_read(core, here, address, id).version }
   // (its station's head and the profile as its bounded page says them, never the station whole)
-  let ov = fn() { settings::field(pd_station(settings::profile_detail_read(core, here, address, id).value), "overview") }
+  let ov = fn() { settings::field(pd_station(detail()), "overview") }
+  let cut = fn() { profile_withheld_cut(detail()) }
   let now = fn() {
     let listed = settings::items(ov(), "profiles")
     match collections::arr_search_by(listed, fn(y) { settings::text(Some(y), "id") == id }) {
@@ -1124,6 +1294,9 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
     }
   }
   open_dialog_nodes(sf::t("web-pages.profiles.disableManage"), description=sf::t("web-pages.profiles.disableModalLead"), fn(v, _) {
+    v.show(at_once=true, cut, fn(warn) {
+      sf::words_node(warn, fn() { sf::t("web-pages.profiles.withheldCutNote") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
     sf::group_node(v, fn(g) {
       g.each(rows, fn(w) { settings::text(Some(w), "workspace") }, fn(r, w) {
         let wv = fn() { Some(w.get()) }
@@ -1138,6 +1311,9 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
         }
         r.pick(at_once=true, fn() { sf::has_station_mark(emoji(), icon()) }, fn(y, marked) {
           sf::switch_row_node(y, name, on_ws, fn(next) {
+            if signals::untracked(cut) {
+              return
+            }
             let pv = signals::untracked(now)
             let named = signals::untracked(name)
             let full_ids = collections::arr_map(signals::untracked(rows), fn(x) { settings::text(Some(x), "workspace") })
@@ -1145,7 +1321,7 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
             let machine = settings::flag(pv, "machine")
             let target = profile_ws_next_state(cur, machine, full_ids, ws, next)
             ws_sync.submit(core, address, id, now, ov_ver, pv, target, machine, sf::t("web-pages.profiles.disableManage"), sf::t(if next { "web-pages.profiles.workspaces.turnedOn" } else { "web-pages.profiles.workspaces.turnedOff" }, args=[("name", named)]))
-          }, note=fn() { if is_here { sf::t("web-pages.profiles.currentWorkspaceTag") } else { "" } }, lead?=if marked {
+          }, disabled=cut, note=fn() { if is_here { sf::t("web-pages.profiles.currentWorkspaceTag") } else { "" } }, lead?=if marked {
             Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/accounts.pion@stillfail") })
           } else {
             Option::None
@@ -1157,13 +1333,19 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
     let machine = fn() { settings::flag(now(), "machine") }
     v.show(at_once=true, fn() { !machine() }, fn(en_box) {
       sf::button_node(en_box, fn() { sf::t("web-pages.profiles.enableAllAction") }, fn() {
+        if signals::untracked(cut) {
+          return
+        }
         let pv = signals::untracked(now)
         ws_sync.submit(core, address, id, now, ov_ver, pv, ProfileWsState::{ enabled: true, withheld: [] }, false, sf::t("web-pages.profiles.enableAllAction"), sf::t("web-pages.connect.enabled"), bulk=true)
-      }, tone=.Ghost, disabled=fn() { active_rows().length() >= rows().length() }, loc="src/sfpages/accounts.pion@stillfail")
+      }, tone=.Ghost, disabled=fn() { cut() || active_rows().length() >= rows().length() }, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     v.show(at_once=true, fn() { !machine() }, fn(dis_box) {
       sf::button_node(dis_box, fn() { sf::t("web-pages.profiles.disableAllAction") }, fn() {
+        if signals::untracked(cut) {
+          return
+        }
         let pv = signals::untracked(now)
         let affected = signals::untracked(active_rows)
         let list = if affected.length() > 0 { affected } else { signals::untracked(rows) }
@@ -1173,13 +1355,34 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
         let words = sf::t(if keyed { "web-pages.profiles.disableAllWorkspacesKeyBody" } else { "web-pages.profiles.disableAllWorkspacesBody" }, args=[("workspaces", ws_names)])
         let act_label = sf::t("web-pages.profiles.disableAllAction")
         settings::confirm(sf::t("web-pages.profiles.disableConfirm"), words, act_label, danger=true, facts=[(sf::t("common.confirmFact.account"), settings::text(pv, "name")), (sf::t("common.confirmFact.workspace"), ws_names)], fn() {
+          if signals::untracked(cut) {
+            return
+          }
           ws_sync.submit(core, address, id, now, ov_ver, signals::untracked(now), ProfileWsState::{ enabled: false, withheld: [] }, false, act_label, sf::t("web-pages.profiles.disabled"), bulk=true)
         })
-      }, tone=.GhostDanger, disabled=fn() { !ws_state().enabled }, loc="src/sfpages/accounts.pion@stillfail")
+      }, tone=.GhostDanger, disabled=fn() { cut() || !ws_state().enabled }, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/accounts.pion@stillfail") |> ignore
   })
+}
+
+/// Removes `here.workspace` from `withheld` via `profile.put` (never sends `enabled` for machine logins),
+/// re-checking full eligibility against current station, detail truncation, membership, online, and sync state.
+fn profile_enable_here(core : settings::Core, here : settings::Here, address : String, id : String, s_now : () -> Option[codec::Json], d_now : () -> Option[codec::Json], p_now : () -> Option[codec::Json], ov_ver : () -> Int, ws_sync : ProfileWsSync) -> Unit {
+  let sv = signals::untracked(s_now)
+  let dv = signals::untracked(d_now)
+  let pv = signals::untracked(p_now)
+  if signals::untracked(fn() { profile_enable_here_state(core, here, address, sv, dv, pv, ws_sync, ov_ver) }) != .Ready {
+    return
+  }
+  let cur = ws_sync.current_untracked(pv, ov_ver)
+  let machine = settings::flag(pv, "machine")
+  let target = ProfileWsState::{
+    enabled: true,
+    withheld: collections::arr_filter(cur.withheld, fn(w) { w != here.workspace }),
+  }
+  ws_sync.submit(core, address, id, p_now, ov_ver, pv, target, machine, sf::t("web-pages.profiles.enableHere"), sf::t("web-pages.connect.enabled"))
 }
 
 ///|
@@ -1188,12 +1391,15 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
 /// it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
 /// station's is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its
 /// station as the copy is refreshed).
-fn profile_menu(core : settings::Core, here : settings::Here, address : String, ov : Option[codec::Json], p : Option[codec::Json], token : Bool, open : ProfileOpen, stint : () -> Int, from : sf::Beside) -> Unit {
+fn profile_menu(core : settings::Core, here : settings::Here, address : String, ov : Option[codec::Json], p : Option[codec::Json], s_now : () -> Option[codec::Json], d_now : () -> Option[codec::Json], p_now : () -> Option[codec::Json], token : Bool, open : ProfileOpen, stint : () -> Int, ov_ver : () -> Int, from : sf::Beside) -> Unit {
   let id = settings::text(p, "id")
   let on = [("station", address), ("id", id)]
+  let sv = signals::untracked(s_now)
+  let dv = signals::untracked(d_now)
   let machine = settings::flag(p, "machine")
   let copy = profile_copy(p)
-  let console_only = settings::text(ov, "profileMode") == "console_only"
+  let console_only = settings::station_console_only(sv)
+  let disabled_here = profile_disabled_here(p)
   let access = settings::field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(settings::text(access, "kind")) && !settings::flag(access, "login") && settings::text(p, "group") != "local"
   let manages = signals::untracked(fn() { profile_manages(core, here, address) })
@@ -1289,7 +1495,13 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
       })))
     }
   }
-  if !copy && !console_only {
+  let enable_state = signals::untracked(fn() { profile_enable_here_state(core, here, address, sv, dv, p, open.ws_sync, ov_ver) })
+  if enable_state != .Hidden {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.enableHere"), icon="power", disabled=enable_state != .Ready, fn() {
+      profile_enable_here(core, here, address, id, s_now, d_now, p_now, ov_ver, open.ws_sync)
+    })))
+  }
+  if !copy && !console_only && !(machine && disabled_here) {
     // (gone from its list at once as asked, never under way on `doing`: nothing to hold the item off for)
     items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, remove)))
   }
@@ -1743,6 +1955,33 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
   }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
+/// Direct recovery card shown when a profile is explicitly withheld from the viewer's current workspace
+/// (or when `withheld` is truncated and cannot safely be overwritten).
+fn profile_enable_here_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], detail : () -> Option[codec::Json], p : () -> Option[codec::Json], open : ProfileOpen, ov_ver : () -> Int) -> Unit {
+  let on = [("station", address), ("id", id)]
+  let state = fn() { profile_enable_here_state(core, here(), address, s(), detail(), p(), open.ws_sync, ov_ver) }
+  let busy = fn() { state() == .Busy }
+  let note = fn() {
+    let st = state()
+    if st == .Cut {
+      sf::t("web-pages.profiles.withheldCutNote")
+    } else {
+      settings::join([sf::t("web-pages.profiles.enableHereNote"), if st == .Offline { sf::t("android-settings.profile.offline", args=[("name", settings::text(s(), "name"))]) } else { "" }], "\n")
+    }
+  }
+  sf::page_card_node(b, footed=true, fn(k) {
+    k.gap(.Is(pf_card_gap), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    sf::card_lines_node(k, fn() { sf::t("web-pages.profiles.enableHereTitle") }, note=note, bad=fn() { settings::failed_of(core, ["profile.put"], on).unwrap_or("") }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      f.lies_along(.Is(.Between), loc="src/sfpages/accounts.pion@stillfail").wraps(.Is(Some(pf_foot_lines)), reverse=true, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      sf::button_node(f, fn() { sf::t("web-pages.profiles.enableHere") }, fn() {
+        profile_enable_here(core, signals::untracked(here), address, id, s, detail, p, ov_ver, open.ws_sync)
+      }, tone=.Primary, busy=busy, disabled=fn() { state() != .Ready }, loc="src/sfpages/accounts.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
 ///|
 /// What is wrong with it and its next step (ProfileRecovery), on a card in node `b` where it is in trouble (not signing
 /// in: that is its sign-in's): why, what to do, a command to run where that is it, the button that does it (a key asked
@@ -1779,7 +2018,14 @@ fn profile_trouble_node(b : view::View, core : settings::Core, address : String,
           "key" => ask_key(core, address, signals::untracked(p))
           "env" => open.env.set(true)
           "quota" =>
-          settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), done=sf::t("android-settings.quota.updated"))
+          settings::act(core, sf::t("android-settings.quota.checkWhat"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]), then=fn(v) {
+            if settings::pending_said(v) != "" {
+              return
+            }
+            let (ok, msg) = quota_check_feedback(v)
+            (core.say)(msg)
+            ui::haptic(if ok { ui::Haptic::Confirm } else { ui::Haptic::Reject })
+          })
           _ => check()
         }
       }, tone=.Primary, busy=fn() { checking() || refreshing() }, disabled=fn() { !online() }, card_words=true, loc="src/sfpages/accounts.pion@stillfail")
@@ -1848,6 +2094,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
     settings::is_doing(core, ["profile.quota"], on) ||
     (settings::is_doing(core, ["profile.check"], on) && settings::text(quota(), "state") != "unsupported")
   }
+  let suppress_error = fn() { profile_quota_error_duped(o(), p()) }
   let what = fn() -> Int {
     if !shows_quota(p()) {
       -1
@@ -1860,6 +2107,8 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
             2
           } else if st == "ok" && (credits() != "" || settings::items(Some(q), "resets").length() > 0) {
             3
+          } else if suppress_error() {
+            -1
           } else {
             1
           }
@@ -1868,7 +2117,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
     }
   }
   sf::section_node(b, fn() {
-    if shows_quota(p()) {
+    if has_quota(p()) || (shows_quota(p()) && !suppress_error()) {
       sf::t("web-pages.profiles.quota")
     } else {
       sf::t("web-pages.profiles.usedBy")
@@ -1978,6 +2227,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
           }, note=fn() { reset_note(rv()) }, value=fn() { settings::text(rv(), "leftText") }, value_lit=lit, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.resetQuota"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.resetQuota"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
+      profile_team_limit_node(g, core, on, params, p, tips)
       g.each(fn() { profile_users(o(), p()) }, fn(cn) { settings::text(Some(cn), "id") }, fn(r, cn) {
         let cv = fn() { Some(cn.get()) }
         let model = fn() {
@@ -2065,6 +2315,45 @@ fn profile_credits_node(b : view::View, core : settings::Core, credits : () -> O
 /// Under a kind of reset's name: what one gives back, and when they end or why none can be used now.
 fn reset_note(r : Option[codec::Json]) -> String {
   collections::arr_filter([settings::opt_text(r, "refills").unwrap_or(""), settings::text(r, "text")], fn(w) { w != "" }).join(" · ")
+}
+
+///|
+/// The row that tries a Gemini Team account Google refuses again at once (`teamLimit`: its dials say nothing of it), in
+/// its allowance's card: when a chat tries it next is under it, what came of the press said.
+fn profile_team_limit_node(g : view::View, core : settings::Core, on : Array[(String, String)], params : () -> codec::Json, p : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
+  let limit = fn() { settings::field(p(), "teamLimit") }
+  let calls = ["profile.retryLimit"]
+  let busy = fn() { settings::is_doing(core, calls, on) }
+  // (one turned off is never tried: turning it on is the person's own)
+  g.show(at_once=true, fn() { limit() is Some(codec::Json::Object(_)) && !(settings::field(p(), "enabled") is Some(codec::Json::False)) }, fn(x) {
+    x.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
+      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.retryNow") }, fn() {
+        settings::act(core, sf::t("web-pages.profiles.retryNow"), "profile.retryLimit", params(), then=fn(v) { (core.say)(team_limit_said(v)) })
+      }, note=fn() { team_limit_note(limit()) }, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, calls, on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, calls, on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+fn team_limit_note(limit : Option[codec::Json]) -> String {
+  let until = settings::stamp(limit, "nextTryAt", "until")
+  if until == "" || settings::flag(settings::field(settings::field(limit, "time"), "nextTryAt"), "past") {
+    sf::t("web-pages.profiles.retryDue")
+  } else {
+    sf::t("web-pages.profiles.retryNext", args=[("until", until)])
+  }
+}
+
+/// What a try came to, in words: well again, refused still, or why it could not be told.
+fn team_limit_said(v : codec::Json) -> String {
+  match settings::text(Some(v), "state") {
+    "ok" => sf::t("web-pages.profiles.retryOk")
+    "refused" => sf::t("web-pages.profiles.retryRefused")
+    _ =>
+    match settings::text(Some(v), "detail") {
+      "" => sf::t("web-pages.profiles.retryFailed")
+      detail => sf::t("web-pages.profiles.retryFailedSaying", args=[("detail", detail)])
+    }
+  }
 }
 
 // ── where it is and whom it is shared with ──────────────────────────────
@@ -2445,7 +2734,9 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               []
             }
           }
-          g.show(at_once=true, fn() { ws_rows().length() > 0 }, fn(ws_row) {
+          // (its way as it comes or goes: enabling this workspace from the page's own card empties `withheld` in the
+          // answer, and the rows under it move up with it, not in one frame)
+          g.show(fn() { ws_rows().length() > 0 }, fn(ws_row) {
             sf::link_row_node(ws_row, fn() { sf::t("web-pages.profiles.availableWorkspaces") }, fn() { open_profile_disable_modal(core, signals::untracked(here), address, id, open.ws_sync, stint) }, note=fn() { sf::t("web-pages.profiles.availableWorkspacesNote") }, value=fn() {
               let all_ws = ws_rows()
               let st = open.ws_sync.state(p(), ov_ver)

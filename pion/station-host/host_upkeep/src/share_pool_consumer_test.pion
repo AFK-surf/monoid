@@ -39,6 +39,7 @@ fn spc_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRe
     peer: peer,
     workspace: ws,
     outside: true,
+    inbound_controller: false,
     request: body,
     raw: None,
     spool: None,
@@ -195,8 +196,8 @@ test "pool consumer: heard_from_pool validates notices, parks until share.get pl
   match spc_take_ans(c_w2) { Some(Ok(a)) => debug_assert(jtrue(a.json(), "heard"), "widened"); _ => panic("expected widened heard") }
 
   // Hold two slots (one as cust-ws, one as cust-ws-2) and place lent auth.json.
-  sharing.slots.borrowed_held.set("sess-w1", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2" })
-  sharing.slots.borrowed_held.set("sess-w2", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws-2", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2" })
+  sharing.slots.borrowed_held.set("sess-w1", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2", kept_until: 0L })
+  sharing.slots.borrowed_held.set("sess-w2", HeldSlot::{ host: SPC_HOST_A, as_ws: "cust-ws-2", share_id: "sh-aaaaaaaaaaaa", profile_id: "pool-sh-aaaaaaaaaaaa-2", kept_until: 0L })
   let copy_home = root + "/homes/pool-sh-aaaaaaaaaaaa-2"
   debug_assert(station_sys::mkdir_p(copy_home) && station_sys::write_file_atomic(copy_home + "/auth.json", "{}".to_bytes()), "lent auth")
 
@@ -385,6 +386,14 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   debug_assert(renews[0].0 == Some("pool-ws-a") && jstr(renews[0].2, "method") == "share.slotRenew" && jstr(renews[0].2, "as") == "cust-ws-2", "renewal must target pool-ws-a as cust-ws-2")
   let active_items = match jget(renews[0].2, "active") { Arr(xs) => xs; _ => [] }
   debug_assert(active_items.length() == 2, "renewal must include both cust-ws-2 sessions and exclude cust-ws")
+
+  // A pool host started again hears of the workspace holding none too: a slot of it may have been let go of meanwhile.
+  sharing.note_host_slot_epoch(SPC_HOST_A, "ep-1")
+  sharing.note_host_slot_epoch(SPC_HOST_A, "ep-2")
+  sharing.slots_due(1006L)
+  let said : Map[String, Int] = Map::new()
+  for r in spc_drain_asks(sharing) { said.set(jstr(r.2, "as"), match jget(r.2, "active") { Arr(xs) => xs.length(); _ => -1 }) }
+  debug_assert(said.get("cust-ws") == Some(0) && said.get("cust-ws-2") == Some(2), "each workspace says what it holds, none too")
 
   // 6) Once cust-ws-2 is also gone, renew_borrowed_slots_for_host sends zero RPCs (never falls back to ungrouped ws=None).
   debug_assert(sharing.pool_gone(None, SPC_HOST_A, "sh-multi", "cust-ws-2").is_ok(), "pool_gone(cust-ws-2) ok")

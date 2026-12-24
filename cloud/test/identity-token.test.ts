@@ -16,7 +16,6 @@ interface IdentityResponse {
   expires_at: number;
   subject?: string;
   name?: string;
-  picture?: string;
 }
 
 async function verifyIdentityJwt(h: H, token: string, expectedNonce: string, expectedSub: string) {
@@ -47,7 +46,7 @@ async function verifyIdentityJwt(h: H, token: string, expectedNonce: string, exp
   assert.equal("sid" in p, false, "identity JWT must never include session ID");
   assert.deepEqual(
     Object.keys(p).sort(),
-    ["aud", "exp", "iat", "iss", "jti", "name", "nonce", "picture", "sub"],
+    ["aud", "exp", "iat", "iss", "jti", "name", "nonce", "sub"],
   );
   return p;
 }
@@ -57,11 +56,11 @@ function assertIdentityBodyOnly(body: Record<string, unknown>, includeProfile: b
   assert.equal(body.audience, "monoid.link");
   assert.equal(typeof body.identity_token, "string");
   assert.equal(typeof body.expires_at, "number");
-  for (const forbidden of ["access_token", "refresh_token", "email", "session_id", "session_expires_at", "refresh_expires_at"]) {
+  for (const forbidden of ["access_token", "refresh_token", "email", "session_id", "session_expires_at", "refresh_expires_at", "picture"]) {
     assert.equal(forbidden in body, false, `identity response must omit ${forbidden}`);
   }
   const expectedKeys = includeProfile
-    ? ["audience", "expires_at", "identity_token", "name", "picture", "subject", "token_type"]
+    ? ["audience", "expires_at", "identity_token", "name", "subject", "token_type"]
     : ["audience", "expires_at", "identity_token", "token_type"];
   assert.deepEqual(Object.keys(body).sort(), expectedKeys);
 }
@@ -161,10 +160,10 @@ test("standalone PKCE flow issues scoped monoid-identity+jwt without creating se
       assert.doesNotMatch(flow.chooseHtml, /A phone, a laptop and a station/);
       assert.doesNotMatch(flow.chooseHtml, /class="identity"/);
       if (lang === "zh") {
-        assert.match(flow.chooseHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。首次使用将自动创建 Monoid 账号。/);
+        assert.match(flow.chooseHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID 和显示名称，不含邮箱。首次使用将自动创建 Monoid 账号。/);
         assert.match(flow.chooseHtml, /class="divider">或使用邮箱<\/div>/);
       } else {
-        assert.match(flow.chooseHtml, /Shares only your account ID, display name, and avatar with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
+        assert.match(flow.chooseHtml, /Shares only your account ID and display name with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
         assert.match(flow.chooseHtml, /class="divider">or<\/div>/);
       }
 
@@ -188,10 +187,8 @@ test("standalone PKCE flow issues scoped monoid-identity+jwt without creating se
       assertIdentityBodyOnly(body, true);
       assert.equal(body.subject, "lin");
       assert.equal(body.name, "Name of lin");
-      assert.equal(body.picture, "https://example.test/p.png");
       const claims = await verifyIdentityJwt(h, body.identity_token as string, nonce, "lin");
       assert.equal(claims.name, "Name of lin");
-      assert.equal(claims.picture, "https://example.test/p.png");
     }
 
     assert.equal(await sessionCount(h, existingTokens), before, "standalone identity logins must leave session count unchanged");
@@ -236,7 +233,7 @@ test("email code page discloses monoid.link and keeps monoidlink: in CSP form-ac
     assert.doesNotMatch(codeHtml, /A phone, a laptop and a station/);
     assert.doesNotMatch(codeHtml, /首次使用将自动创建 Monoid 账号/);
     assert.match(codeHtml, /已向 <strong>lin@example\.com<\/strong> 发送 6 位验证码（10 分钟内有效）/);
-    assert.match(codeHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。/);
+    assert.match(codeHtml, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID 和显示名称，不含邮箱。/);
     const mail = h.mails.at(-1)!;
     assert.match(mail.text, /monoid\.link/);
     assert.match(mail.html, /monoid\.link/);
@@ -291,7 +288,7 @@ test("device code flow discloses monoid.link, preserves session count, supports 
     assert.match(authHtml, /class="device-row"/);
     assert.match(authHtml, /<h1>Authorize monoid\.link<\/h1>/);
     assert.match(authHtml, /Device: <strong>monoid\.link CLI<\/strong>/);
-    assert.match(authHtml, /Shares only your account ID, display name, and avatar with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
+    assert.match(authHtml, /Shares only your account ID and display name with <strong>monoid\.link<\/strong> — never your email\. New here\? A Monoid account is created automatically\./);
     assert.doesNotMatch(authHtml, /A phone, a laptop and a station/);
     assert.doesNotMatch(authHtml, /class="identity"/);
     assert.doesNotMatch(authHtml, /Signing in to .* for .*monoid\.link CLI/);
@@ -395,7 +392,7 @@ test("Google-only device authorize page also discloses monoid.link", async () =>
     assert.match(zh, /class="device-row"/);
     assert.match(zh, /<h1>授权 monoid\.link<\/h1>/);
     assert.match(zh, /设备：<strong>monoid\.link desktop<\/strong>/);
-    assert.match(zh, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID、显示名称和头像，不含邮箱。首次使用将自动创建 Monoid 账号。/);
+    assert.match(zh, /仅向 <strong>monoid\.link<\/strong> 共享账号 ID 和显示名称，不含邮箱。首次使用将自动创建 Monoid 账号。/);
     assert.doesNotMatch(zh, /A phone, a laptop and a station/);
     assert.doesNotMatch(zh, /class="identity"/);
     assert.doesNotMatch(zh, /访问你所在 workspace 里的 station/);
@@ -416,7 +413,6 @@ test("POST /v1/auth/identity-token mints scoped JWT for first-party sessions and
     assertIdentityBodyOnly(body, false);
     const claims = await verifyIdentityJwt(h, body.identity_token as string, nonce, "lin");
     assert.equal(claims.name, "Name of lin");
-    assert.equal(claims.picture, "https://example.test/p.png");
 
     // Non-allowlisted audience and invalid nonces rejected with 400.
     for (const bad of [

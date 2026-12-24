@@ -159,12 +159,19 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `usageRecap`, `usage`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `usageRecap`, `usage`, `connects`, `connect`, `station`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// `stationPart` for the six known parts (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`; unknown parts and `null` stay JSON),
 /// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for remote or station folders: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" || topic.name == "usageRecap" || topic.name == "usage" ||
+  topic.name == "connects" || topic.name == "connect" || topic.name == "station" ||
   topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
   topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
+  (topic.name == "stationPart" && (match topic.param("part") {
+    Some(base_codec::Json::Str("archiving")) | Some(base_codec::Json::Str("profiles")) | Some(base_codec::Json::Str("machineLogins")) |
+    Some(base_codec::Json::Str("logins")) | Some(base_codec::Json::Str("updates")) | Some(base_codec::Json::Str("copies")) => true
+    _ => false
+  })) ||
   (topic.name == "connectCandidates" && !(topic.param("station") is Some(base_codec::Json::Str("hub")))) ||
   (topic.name == "wsRecords" && (match topic.param("kinds") {
     Some(base_codec::Json::Str("station_folder,station_item")) => true
@@ -190,6 +197,32 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
     "usageWorkload" => core_bus::TypedView::UsageWorkload(core_bus::typed_workload_from_base(v))
     "usageRecap" => core_bus::TypedView::UsageRecap(core_bus::typed_usage_recap_from_base(v))
     "usage" => core_bus::TypedView::Usage(core_bus::typed_usage_from_base(v))
+    "connects" => core_bus::TypedView::Connects(core_bus::typed_connects_from_base(v))
+    "connect" => core_bus::TypedView::Connect(core_bus::typed_connect_from_base(v))
+    "station" =>
+    match v {
+      base_codec::Json::Obj(_) => core_bus::TypedView::Station(match prev { Some((core_bus::TypedView::Station(p), was)) => core_bus::typed_station_from_base(v, prev=p, was=was); _ => core_bus::typed_station_from_base(v) })
+      _ => {
+        // (what went typed is not what the app holds now: the same come back must be said)
+        state.forget(Some(id))
+        return false
+      }
+    }
+    "stationPart" =>
+    match topic.param("part") {
+      Some(base_codec::Json::Str(part)) =>
+      match (match prev { Some((core_bus::TypedView::StationPart(p), was)) => core_bus::typed_station_part_from_base(part, v, prev=p, was=was); _ => core_bus::typed_station_part_from_base(part, v) }) {
+        Some(sp) => core_bus::TypedView::StationPart(sp)
+        None => {
+          state.forget(Some(id))
+          return false
+        }
+      }
+      _ => {
+        state.forget(Some(id))
+        return false
+      }
+    }
     "wsRecords" if topic.param("kinds") is Some(base_codec::Json::Str("station_folder,station_item")) => core_bus::TypedView::StationRecords(core_bus::typed_station_records_from_base(v))
     "wsRecords" => core_bus::TypedView::WsRecords(core_bus::typed_ws_records_from_base(v))
     "drive" => core_bus::TypedView::Drive(core_bus::typed_drive_from_base(v))

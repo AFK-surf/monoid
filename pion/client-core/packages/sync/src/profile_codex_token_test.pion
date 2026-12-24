@@ -45,3 +45,40 @@ test "profile.codexToken maps to POST /profiles/:id/codex-token with optional fo
     _ => panic("expected OpResult::Ok for profile.codexToken forceRefresh")
   }
 }
+
+test "profile.codexToken links its account's workspace while its station is asked, and lets go of it after" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let lender = XsStation::new()
+  let core = xs_account(rt, st, OPS_WS + "/st1", "u-alice", "lin@example.com", [
+    (OPS_WS, "Core", "owner", "[{\"id\":\"st1\",\"name\":\"Maple\"}]"),
+    (XS_B, "Beta", "member", "[{\"id\":\"sb2\",\"name\":\"Elm\"}]"),
+  ])
+  let address = XS_B + "/sb2"
+  // Its station is not linked till the workspace is held.
+  core.set_on_xshare_hold_changed(fn() -> Unit {
+    if core.is_xshare_held(XS_B) {
+      core.attach_station_transport(address, lender.transport(), workspace=XS_B)
+    }
+  })
+  let _ = xs_call(core, 51, "profile.codexToken", "{\"station\":\"" + address + "\",\"id\":\"cx\"}")
+  let _ = rt.run_ready()
+  if !core.is_xshare_held(XS_B) || lender.count("POST", "/profiles/cx/codex-token") != 1 {
+    panic("the lending station must be linked and asked")
+  }
+  lender.answer("POST", "/profiles/cx/codex-token", 200, "{\"access_token\":\"made-up\"}")
+  let _ = rt.run_ready()
+  if ok_value(xs_answer_of(core, 51)).is_none() {
+    panic("the token must be answered")
+  }
+  if core.is_xshare_held(XS_B) {
+    panic("the workspace must be let go of once answered")
+  }
+  // Refused before anything is sent (no station by that name is linked): let go of as well.
+  let _ = xs_call(core, 52, "profile.codexToken", "{\"station\":\"" + XS_B + "/gone\",\"id\":\"cx\"}")
+  let _ = rt.run_ready()
+  if core.is_xshare_held(XS_B) {
+    panic("a refused ask must let go of the workspace")
+  }
+  core.stop()
+}

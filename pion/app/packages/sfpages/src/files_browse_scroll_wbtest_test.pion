@@ -1,0 +1,469 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+fn scroll_dv_json(name : String, size : Double) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String(name)),
+    ("dir", codec::Json::False),
+    ("size", codec::Json::Number(size, Option::None)),
+    ("mtime", codec::Json::Number(1.0, Option::None)),
+    ("type", codec::Json::String("text/plain")),
+    ("kind", codec::Json::String("text")),
+  ]))
+}
+
+fn scroll_row_name(i : Int) -> String {
+  if i < 10 { "f-0\{i}.txt" } else { "f-\{i}.txt" }
+}
+
+fn scroll_source(count : Int, chosen : signals::Signal[Array[String]], press_returns_show : Bool) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  let entries : Array[codec::Json] = []
+  let names : Array[codec::Json] = []
+  for i in 0..<count {
+    let n = scroll_row_name(i)
+    entries.push(scroll_dv_json(n, (i + 1).to_double()))
+    names.push(codec::Json::String(n))
+  }
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "drive" {
+        let path = settings::text(Some(codec::Json::Object(params)), "path")
+        if path == "" {
+          sfbase::Topic::{
+            value: Some(codec::Json::Object(collections::ordered_map_from_array([
+              ("entries", codec::Json::Array(entries)),
+            ]))),
+            error: Option::None,
+            version: 1,
+          }
+        } else {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 1 }
+        }
+      } else if name == "driveBrowse" {
+        let ch_names = collections::arr_map(chosen.get(), fn(n) { codec::Json::String(n) })
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("folders", codec::Json::Object(collections::ordered_map_from_array([
+              ("", codec::Json::Array(names)),
+            ]))),
+            ("chosen", codec::Json::Object(collections::ordered_map_from_array([
+              ("folder", codec::Json::String("")),
+              ("names", codec::Json::Array(ch_names)),
+            ]))),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "drive.browse" {
+        let act = settings::text(Some(params), "act")
+        let target = settings::text(Some(params), "name")
+        let folder = settings::text(Some(params), "folder")
+        if act == "press" || act == "choose" {
+          chosen.set([target])
+          let fields : Array[(String, codec::Json)] = [
+            ("acted", codec::Json::True),
+            ("chosen", codec::Json::Object(collections::ordered_map_from_array([
+              ("folder", codec::Json::String(folder)),
+              ("names", codec::Json::Array([codec::Json::String(target)])),
+              ("anchor", codec::Json::String(target)),
+              ("lead", codec::Json::String(target)),
+            ]))),
+          ]
+          if press_returns_show {
+            fields.push(("show", codec::Json::Object(collections::ordered_map_from_array([
+              ("folder", codec::Json::String(folder)),
+              ("name", codec::Json::String(target)),
+            ]))))
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array(fields))))
+        } else {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("acted", codec::Json::False)]))))
+        }
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+}
+
+fn scroll_shown(src : sfbase::Source, b : Browse) -> Shown {
+  Shown::{
+    src,
+    b,
+    row_of: fn(at, e) {
+      let first = signals::untracked(e)
+      RowOf::{
+        items: fn() { [] },
+        open: fn() { (b.does.open)(at, e()) },
+        press: fn() { b.press(src, at.path, e().name) },
+        menu: fn() { b.choose(src, at.path, e().name) },
+        chosen: fn() { b.is_chosen(src, at.path, e().name) },
+        renaming: fn() { b.renaming() == Some(row_key(at.path, first.name)) },
+        rename: fn(to) { b.rename(src, at.path, e(), to) },
+        drop: Option::None,
+      }
+    },
+    drop_on: fn(_) { Option::None },
+    clear: fn() { b.clear(src) },
+    write: fn() { true },
+    transfers: fn() { false },
+    stacked: fn() { false },
+    carries: fn(_, _, _) { },
+  }
+}
+
+fn scroll_word_box(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  let hits = collections::arr_filter(t.words(), fn(w) { w.0 == label })
+  if hits.length() == 1 {
+    Some((hits[0].1, hits[0].2, hits[0].3, hits[0].4))
+  } else {
+    Option::None
+  }
+}
+
+fn scroll_must_box(t : ui::Tester, label : String) -> (Double, Double, Double, Double) {
+  match scroll_word_box(t, label) {
+    Some(b) => b
+    Option::None => panic("expected 1 drawn occurrence of \{label}")
+  }
+}
+
+fn scroll_mount(key : String, view_mode : String, count : Int, press_returns_show : Bool, h : Double, foot? : () -> Double) -> (ui::Tester, Browse, signals::Signal[Array[String]], Array[String]) {
+  let foot = match foot { Some(f) => f, None => fn() { 0.0 } }
+  sfbase::reset()
+  files_reset()
+  let chosen : signals::Signal[Array[String]] = signals::signal([])
+  let opened : Array[String] = []
+  let src = scroll_source(count, chosen, press_returns_show)
+  let b = Browse::{
+    key,
+    owner: "page",
+    view: fn() { view_mode },
+    at: fn() { sfbase::DriveAt::{ station: "ws1/st1", root: Some("/r"), path: "" } },
+    write: fn() { true },
+    does: BrowseDoes::{
+      open: fn(_, e) { opened.push(e.name) },
+      preview: fn(_, _) { },
+      go: fn(_, _) { },
+      remove: fn(_) { },
+    },
+  }
+  let s = scroll_shown(src, b)
+  let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some("/r"), path: "" }
+  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=h, platform=0, loc="src/sfpages/files_browse_scroll_wbtest_test.pion:150@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(slot) {
+      slot.width(.Is(Some(800.0)), loc="src/sfpages/files_browse_scroll_wbtest_test.pion@stillfail").height(.Is(Some(h)), loc="src/sfpages/files_browse_scroll_wbtest_test.pion@stillfail") |> ignore
+      if view_mode == "columns" {
+        columns_view_node(slot, s, at, fn() { "" })
+      } else {
+        rows_view_node(slot, s, at, false, card=false, foot=foot)
+      }
+    }, loc="src/sfpages/files_browse_scroll_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  (t, b, chosen, opened)
+}
+
+fn scroll_pick_middle_row(t : ui::Tester, count : Int, h : Double) -> (String, String, (Double, Double, Double, Double), Double) {
+  let mut anchor_name = ""
+  let mut anchor_y = 0.0
+  let mut mid_name = ""
+  let mut mid_box = (0.0, 0.0, 0.0, 0.0)
+  for i in 0..<count {
+    let n = scroll_row_name(i)
+    match scroll_word_box(t, n) {
+      Some((x, y, w, bh)) if y >= 2.0 && y + bh <= h - 2.0 => {
+        if anchor_name == "" {
+          anchor_name = n
+          anchor_y = y
+        }
+        if mid_name == "" && y >= h * 0.35 && y + bh <= h * 0.75 {
+          mid_name = n
+          mid_box = (x, y, w, bh)
+        }
+      }
+      _ => ()
+    }
+  }
+  if anchor_name == "" || mid_name == "" {
+    panic("failed to locate visible anchor/middle rows in scrolled list")
+  }
+  (anchor_name, mid_name, mid_box, anchor_y)
+}
+
+test "rows_view_node: single click on middle row does not scroll and double click opens exact row" {
+  let count = 30
+  let h = 320.0
+  let (t, _b, chosen, opened) = scroll_mount("scroll-dbl-list", "list", count, false, h)
+  t.wheel(400.0, h / 2.0, 320.0)
+  t.run_for(ui::move_most_ms)
+  let (anchor_name, mid_name, mid_box, anchor_y0) = scroll_pick_middle_row(t, count, h)
+  let (mx, my, mw, mh) = mid_box
+  let cx = mx + mw / 2.0
+  let cy = my + mh / 2.0
+  // First click: selects row without scrolling (even after time for a glide to begin).
+  t.tap(cx, cy)
+  t.draw()
+  t.run_for(80.0)
+  if chosen.get() != [mid_name] {
+    panic("expected first click to choose \{mid_name}")
+  }
+  let (_, anchor_y1, _, _) = scroll_must_box(t, anchor_name)
+  let (_, mid_y1, _, _) = scroll_must_box(t, mid_name)
+  if (anchor_y1 - anchor_y0).abs() > 0.5 || (mid_y1 - my).abs() > 0.5 {
+    panic("first click scrolled list: anchor \{anchor_y0}->\{anchor_y1}, mid \{my}->\{mid_y1}")
+  }
+  // Second click at same coordinates: hits same row and opens it.
+  t.tap(cx, cy)
+  t.draw()
+  if opened != [mid_name] {
+    panic("expected double click to open \{mid_name}, got \{opened.length()} opens")
+  }
+  files_reset()
+  sfbase::reset()
+}
+
+test "rows_view_node: double click on middle row survives even if press response includes show" {
+  let count = 30
+  let h = 320.0
+  let (t, _b, chosen, opened) = scroll_mount("scroll-dbl-stale-show", "list", count, true, h)
+  t.wheel(400.0, h / 2.0, 320.0)
+  t.run_for(ui::move_most_ms)
+  let (anchor_name, mid_name, mid_box, anchor_y0) = scroll_pick_middle_row(t, count, h)
+  let (mx, my, mw, mh) = mid_box
+  let cx = mx + mw / 2.0
+  let cy = my + mh / 2.0
+  t.tap(cx, cy)
+  t.draw()
+  t.run_for(80.0)
+  if chosen.get() != [mid_name] {
+    panic("expected first click to choose \{mid_name}")
+  }
+  let (_, anchor_y1, _, _) = scroll_must_box(t, anchor_name)
+  if (anchor_y1 - anchor_y0).abs() > 0.5 {
+    panic("reveal_row scrolled an already-visible row: anchor \{anchor_y0}->\{anchor_y1}")
+  }
+  t.tap(cx, cy)
+  t.draw()
+  if opened != [mid_name] {
+    panic("expected double click to open \{mid_name} even with show, got \{opened.length()} opens")
+  }
+  files_reset()
+  sfbase::reset()
+}
+
+test "rows_view_node: to_show scrolls minimally for in-view, below-bottom, above-top, and last row" {
+  let count = 30
+  let h = 320.0
+  let (t, b, _chosen, _opened) = scroll_mount("scroll-reveal-list", "list", count, false, h)
+  t.wheel(400.0, h / 2.0, 260.0)
+  t.run_for(ui::move_most_ms)
+  let (anchor_name, mid_name, _mid_box, anchor_y0) = scroll_pick_middle_row(t, count, h)
+  // Find the first wholly-visible index, last wholly-visible index.
+  let mut first_whole = -1
+  let mut last_whole = -1
+  for i in 0..<count {
+    match scroll_word_box(t, scroll_row_name(i)) {
+      Some((_, y, _, bh)) if y >= -0.5 && y + bh <= h + 0.5 => {
+        if first_whole < 0 { first_whole = i }
+        last_whole = i
+      }
+      _ => ()
+    }
+  }
+  if first_whole < 2 || last_whole < first_whole || last_whole + 2 >= count {
+    panic("unexpected visible range: first_whole=\{first_whole}, last_whole=\{last_whole}")
+  }
+  // 1. In-view middle row: no scroll.
+  browse_place(b.key).show.set(Some(row_key("", mid_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, anchor_y1, _, _) = scroll_must_box(t, anchor_name)
+  if (anchor_y1 - anchor_y0).abs() > 0.5 {
+    panic("in-view to_show scrolled list: anchor \{anchor_y0}->\{anchor_y1}")
+  }
+  // 2. One row below bottom: revealed at bottom, NOT pulled to top edge.
+  let below_name = scroll_row_name(last_whole + 1)
+  browse_place(b.key).show.set(Some(row_key("", below_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, by, _, bh) = scroll_must_box(t, below_name)
+  if by < h * 0.5 || by + bh > h + 2.0 {
+    panic("below-bottom \{below_name} should align near bottom of \{h}, got y=\{by} h=\{bh}")
+  }
+  // 3. Row above viewport: aligned near top edge.
+  let above_name = scroll_row_name(first_whole - 2)
+  browse_place(b.key).show.set(Some(row_key("", above_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, ay, _, _) = scroll_must_box(t, above_name)
+  if ay < -2.0 || ay > 24.0 {
+    panic("above-top \{above_name} should align near top, got y=\{ay}")
+  }
+  // 4. Last row: wholly visible near bottom.
+  let last_name = scroll_row_name(count - 1)
+  browse_place(b.key).show.set(Some(row_key("", last_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, ly, _, lh) = scroll_must_box(t, last_name)
+  if ly < h * 0.5 || ly + lh > h + 2.0 {
+    panic("last row \{last_name} should be wholly visible near bottom of \{h}, got y=\{ly} h=\{lh}")
+  }
+  files_reset()
+  sfbase::reset()
+}
+
+test "columns_view_node: click stability and minimal to_show scrolling" {
+  let count = 30
+  let h = 320.0
+  let (t, b, chosen, opened) = scroll_mount("scroll-dbl-cols", "columns", count, false, h)
+  t.wheel(120.0, h / 2.0, 260.0)
+  t.run_for(ui::move_most_ms)
+  let (anchor_name, mid_name, mid_box, anchor_y0) = scroll_pick_middle_row(t, count, h)
+  let (mx, my, mw, mh) = mid_box
+  let cx = mx + mw / 2.0
+  let cy = my + mh / 2.0
+  t.tap(cx, cy)
+  t.draw()
+  t.run_for(80.0)
+  if chosen.get() != [mid_name] {
+    panic("columns click did not choose \{mid_name}")
+  }
+  let (_, anchor_y1, _, _) = scroll_must_box(t, anchor_name)
+  if (anchor_y1 - anchor_y0).abs() > 0.5 {
+    panic("columns click scrolled list: anchor \{anchor_y0}->\{anchor_y1}")
+  }
+  t.tap(cx, cy)
+  t.draw()
+  if opened != [mid_name] {
+    panic("columns double click did not open \{mid_name}")
+  }
+  let mut last_whole = -1
+  let mut first_whole = -1
+  for i in 0..<count {
+    match scroll_word_box(t, scroll_row_name(i)) {
+      Some((_, y, _, bh)) if y >= -0.5 && y + bh <= h + 0.5 => {
+        if first_whole < 0 { first_whole = i }
+        last_whole = i
+      }
+      _ => ()
+    }
+  }
+  let below_name = scroll_row_name(last_whole + 1)
+  browse_place(b.key).show.set(Some(row_key("", below_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, by, _, bh) = scroll_must_box(t, below_name)
+  if by < h * 0.5 || by + bh > h + 2.0 {
+    panic("columns below-bottom \{below_name} should align near bottom of \{h}, got y=\{by} h=\{bh}")
+  }
+  let above_name = scroll_row_name(first_whole - 2)
+  browse_place(b.key).show.set(Some(row_key("", above_name)))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, ay, _, _) = scroll_must_box(t, above_name)
+  if ay < -2.0 || ay > 24.0 {
+    panic("columns above-top \{above_name} should align near top, got y=\{ay}")
+  }
+  files_reset()
+  sfbase::reset()
+}
+
+test "rows_view_node: renaming still centers the row in the viewport" {
+  let count = 30
+  let h = 320.0
+  let (t, b, _chosen, _opened) = scroll_mount("scroll-rename-centre", "list", count, false, h)
+  let target = scroll_row_name(18)
+  browse_rename_start(b, "", target, false)
+  t.draw()
+  t.run_for(2.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (_, ry, _, rh) = scroll_must_box(t, target)
+  let mid = ry + rh / 2.0
+  if (mid - h / 2.0).abs() > 48.0 {
+    panic("renaming row \{target} should be centered near \{h / 2.0}, got y=\{ry} h=\{rh} mid=\{mid}")
+  }
+  files_reset()
+  sfbase::reset()
+}
+
+fn scroll_row_rect(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  collections::opt_map(t.query(.Button, label=label), fn(n) { n.rect })
+}
+
+test "rows_view_node: to_show clears default rows_foot and custom foot and stays idempotent" {
+  let count = 30
+  let h = 320.0
+  for extra_foot in [0.0, 60.0] {
+    let foot_clear = rows_foot + extra_foot
+    let limit = h - foot_clear
+    let key = if extra_foot == 0.0 { "scroll-foot-default" } else { "scroll-foot-60" }
+    let (t, b, _chosen, _opened) = scroll_mount(key, "list", count, false, h, foot=fn() { extra_foot })
+    let mut last_whole = -1
+    for i in 0..<count {
+      match scroll_row_rect(t, scroll_row_name(i)) {
+        Some((_, y, _, bh)) if y >= -0.5 && y + bh <= limit + 0.5 => {
+          last_whole = i
+        }
+        _ => ()
+      }
+    }
+    if last_whole < 1 || last_whole + 3 >= count {
+      panic("unexpected visible range for extra_foot=\{extra_foot}: last_whole=\{last_whole}")
+    }
+    let target_idx = last_whole + 1
+    let target_name = scroll_row_name(target_idx)
+    browse_place(b.key).show.set(Some(row_key("", target_name)))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let (_, ry1, _, rh1) = match scroll_row_rect(t, target_name) {
+      Some(r) => r
+      Option::None => panic("expected row button for \{target_name} (extra_foot=\{extra_foot})")
+    }
+    let bottom1 = ry1 + rh1
+    if bottom1 > limit + 0.5 || ry1 < h * 0.25 {
+      panic("row \{target_name} (extra_foot=\{extra_foot}) should clear foot at \{limit} without pulling to top, got y=\{ry1} h=\{rh1} bottom=\{bottom1}")
+    }
+    match scroll_row_rect(t, scroll_row_name(target_idx + 1)) {
+      Some((_, next_y1, _, _)) => {
+        if next_y1 > limit + 0.5 {
+          panic("outer block of \{target_name} (next top=\{next_y1}) crossed foot limit \{limit} (extra_foot=\{extra_foot})")
+        }
+      }
+      Option::None => ()
+    }
+    // Repeat show for the same row: scroll position must stay completely still (idempotent).
+    browse_place(b.key).show.set(Some(row_key("", target_name)))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let (_, ry2, _, rh2) = match scroll_row_rect(t, target_name) {
+      Some(r) => r
+      Option::None => panic("expected row button for \{target_name} on repeat show (extra_foot=\{extra_foot})")
+    }
+    if (ry2 - ry1).abs() > 0.5 || (rh2 - rh1).abs() > 0.5 {
+      panic("repeat show moved \{target_name} (extra_foot=\{extra_foot}): y \{ry1}->\{ry2}, h \{rh1}->\{rh2}")
+    }
+    files_reset()
+    sfbase::reset()
+  }
+}

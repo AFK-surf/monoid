@@ -288,7 +288,7 @@ fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> I
 
 ///|
 /// The lead's icon (lead_icon's) in `parent`, 14 in its 10 wide column (2 out of it each side), in `ink` as it is now:
-/// a bell, a check, the archive box; waiting's arc with its three dots breathing one after another; watching's dot
+/// a bell, a check, the archive box; waiting's hourglass with its sand breathing; watching's dot
 /// beating, its arcs lit after it, every lead_loop_ms (at rest with motion reduced). `centred` (or `centred_now`, as it is
 /// now: a folder's chat's, chat_row_node's folder_row_mark): in the middle of a
 /// column at least as wide as it instead (an option's disc's: need_card_node). Each part that breathes or is lit is a
@@ -315,7 +315,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     .offset(.By(fn() { (if centred || centred_now() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
     match lead {
-      // (its arc, and its dots breathing one after another; Comma's still hourglass under comma_look())
+      // (its glass, and the sand in it breathing; Comma's still one under comma_look())
       "wait" => {
         b.pick(at_once=true, fn() { sf::comma_look() }, fn(w, is_comma) {
           if is_comma {
@@ -323,9 +323,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
           } else {
             ui::icon_group(w)
             part(w, [0]) |> ignore
-            for k, d in wait_delays {
-              lead_look(part(w, [k + 1]), d, lead_breathe)
-            }
+            lead_look(part(w, [1]), 0.0, lead_breathe)
           }
         }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       }
@@ -339,7 +337,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
             ui::icon_group(w)
             part(w, [0]) |> ignore
             for k, d in watch_delays {
-              lead_look(part(w, [2 * k + 1, 2 * k + 2]), d, lead_lit)
+              lead_look(part(w, [k + 1]), d, lead_lit)
             }
             w.box(fn(o) {
               o.over(.Is(true), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore

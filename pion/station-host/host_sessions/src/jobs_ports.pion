@@ -399,6 +399,41 @@ fn start_end_left_behind_job(
   false
 }
 
+/// A stop's wait for the end of job `id`'s group, already asked to end (jobs.ts `grace`): `on_done` once the group is
+/// gone, or killed after `grace_ms`. A group another job runs in is let be.
+fn start_stop_grace(
+  pending : Array[PendingLeftBehind],
+  id : String,
+  pgid : Int,
+  running : Array[station_sessions_host::RunningJob],
+  now_ms : Int64,
+  grace_ms : Int64,
+  group_alive : (Int) -> Bool,
+  on_done : () -> Unit,
+) -> Unit {
+  for r in running {
+    if r.pgid == pgid && r.id != id { on_done(); return }
+  }
+  if !group_alive(pgid) { on_done(); return }
+  for p in pending {
+    if p.pgid == pgid { p.on_done.push(on_done); return }
+  }
+  // timer: looked at while a stopped job's group has its grace, then killed
+  pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace_ms, next_poll_ms: now_ms + 100L, on_done: [on_done] })
+}
+
+/// A job's leader ended and its end is taken in: whoever waits for its group is answered now where nothing of it is left.
+fn settle_ended_group(pending : Array[PendingLeftBehind], pgid : Int, group_alive : (Int) -> Bool) -> Unit {
+  for i in 0..<pending.length() {
+    if pending[i].pgid == pgid {
+      if group_alive(pgid) { return }
+      let p = pending.remove(i)
+      for cb in p.on_done { cb() }
+      return
+    }
+  }
+}
+
 fn left_behind_delay(pending : Array[PendingLeftBehind], now : Int64) -> Int64 {
   let mut best = -1L
   for p in pending {
@@ -513,11 +548,7 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
     },
     grace:fn(id : String, pgid : Option[Int], running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      match pgid {
-        Some(p) => { let mut held = false; for r in running { if r.pgid==p && r.id!=id { held = true } }; if !held { let _ = station_sys::proc_kill(p,station_sys::SIG_TERM,true) } }
-        None => ()
-      }
-      reply(Ok(base_codec::json_null()))
+      start_stop_grace(self.left_behind,id,pgid.unwrap_or(0),running,(self.now_fn)(),5000L,fn(g : Int) -> Bool { alive(g,true) },fn() { reply(Ok(base_codec::json_null())) })
     },
     input_idle:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
     is_dir:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {

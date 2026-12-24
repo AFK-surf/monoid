@@ -131,10 +131,7 @@ pub fn marks_actions_node(parent : view::View, said : () -> MarksActionsSaid, in
           i
           .width(.Is(Some(marks_put_icon)), loc="src/controls/marks_actions_node.pion@ui")
           .height(.Is(Some(marks_put_icon)), loc="src/controls/marks_actions_node.pion@ui")
-          .shapes(.Is(match icon_numbers("send") {
-            Some(d) => icon_shapes(d, marks_put_icon / 24.0, 0x000000FFL)
-            Option::None => []
-          }), loc="src/controls/marks_actions_node.pion@ui")
+          .shapes(.Is(icon_drawn("send", marks_put_icon, 0x000000FFL)), loc="src/controls/marks_actions_node.pion@ui")
           .drawn_as(.Is("/icon/send/"), loc="src/controls/marks_actions_node.pion@ui")
           .tint(.Is(0xFFFFFFFFL), loc="src/controls/marks_actions_node.pion@ui")
           |> ignore

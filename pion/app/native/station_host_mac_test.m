@@ -10,6 +10,8 @@ static void (*tell_)(const char *, size_t, const char *, size_t);
 void invar_host_app_calls_utf8(void *said, void *tell) { said_ = said; tell_ = tell; }
 void mb_post(const char *c, const char *j, size_t n, const uint8_t *b, size_t m) { (void)c, (void)j, (void)n, (void)b, (void)m; }
 int sf_speech_said_utf8(const char *n, size_t l, sink r, void *c) { (void)n, (void)l, (void)r, (void)c; return 0; }
+int sf_permissions_said_utf8(const char *n, size_t l, sink r, void *c) { (void)n, (void)l, (void)r, (void)c; return 0; }
+int sf_permissions_tell_utf8(const char *n, size_t l, const char *a, size_t m) { (void)n, (void)l, (void)a, (void)m; return 0; }
 int sf_speech_tell_utf8(const char *n, size_t l, const char *a, size_t m) { (void)n, (void)l, (void)a, (void)m; return 0; }
 void stillfail_host_station_apple_init(void);
 static void put(void *ctx, const char *s, size_t n) { [(__bridge NSMutableString *)ctx appendString:[[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding]]; }

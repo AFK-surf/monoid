@@ -35,6 +35,8 @@ import "view"
 fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
   settings::clear_opened_secrets(ws=ws, vault=vault)
   clear_vault_editors_for(ws, vault)
+  settings::vault_ask_reset()
+  signin_clear_for(ws, vault)
   if ws == "" && vault == "" {
     recovery_ids.clear()
     if !settings::recovery_words.is_empty() {
@@ -46,6 +48,12 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
     settings::recovery_words.remove(ws)
     settings::recovery_words_changed()
   }
+}
+
+///|
+fn clear_account_ui_secrets() -> Unit {
+  station_page_reset()
+  slack_reset()
 }
 
 ///|
@@ -1509,7 +1517,7 @@ fn vault_sample_items() -> Array[core_bus::TypedVaultItem] {
 ///|
 /// 全部密钥 (VaultItems) made once as nodes in node `v` (page_node, as vault_node is): what the library keeps
 /// (vault_all_node), 添加 at its head while it is there to be used; what has to come first, as on 密钥.
-pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   // (what comes before the library, worked out once for each change of the vaults and told on only as it changes: a
@@ -1527,7 +1535,7 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
       Option::None => vault_all_keys(all)
     }
   }, loc="src/sfpages/vault.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("web-pages.vault.all") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=fn(a) {
+  let make_actions = fn(a : view::View) {
     a.show(usable, fn(k) {
       let add = fn() {
         vault_add(core, signals::untracked(here), from=.Node(k))
@@ -1541,6 +1549,14 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
         k.at_moment(k.logic_at(), add, loc="src/sfpages/vault.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/vault.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::button_height() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.vault.all") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
   }, fn() {
     lock_live(core, ws())
     blocks.get()
@@ -1871,7 +1887,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
         let list = signals::untracked(words)
         if !list.is_empty() {
           let content = list.join(" ") + "\n"
-          sfbase::keep_bytes_now("stillfail-vault-recovery-words.txt", "text/plain; charset=utf-8", utf16::encode_utf8(content), way=.Downloads)
+          sfbase::keep_bytes_now(sf::branded("stillfail") + "-vault-recovery-words.txt", "text/plain; charset=utf-8", utf16::encode_utf8(content), way=.Downloads)
         }
       }, tone=.Plain, icon="download", loc="src/sfpages/vault.pion@stillfail")
       |> ignore
@@ -2066,7 +2082,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
 fn vault_find_node(b : view::View) -> Unit {
   b.box(fn(f) {
     sf::style_node(f, fn() { vt_find() }, loc="src/sfpages/vault.pion@stillfail")
-    sf::input_node(f, vault_find, placeholder=sf::t("web-pages.vault.find")) |> ignore
+    sf::input_node(f, vault_find, placeholder_by=fn() { sf::t("web-pages.vault.find") }) |> ignore
   }, loc="src/sfpages/vault.pion@stillfail")
   |> ignore
 }

@@ -612,23 +612,86 @@ fn typed_prune(most : Int) -> Unit {
   typed_heads.extend(rest)
 }
 
-/// Whether typed view `view` is of a sensitive topic (`vaultUses`, `vaultItems`): never kept past what holds it.
+/// Whether typed view `view` is of a sensitive topic (`vaultUses`, `vaultItems`, `stationPart` `machineLogins`/`logins`):
+/// never kept past what holds it.
 fn typed_view_sensitive(view : core_bus::TypedView) -> Bool {
   match view {
     core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
+    core_bus::TypedView::StationPart(sp) => core_bus::typed_station_part_is_sensitive(sp)
     _ => false
   }
 }
 
-/// Whether typed view entry `e` is sensitive and nothing holds its value: no subscription, nor the message left parsed
-/// for its frame (`parsed_left`).
+/// Whether typed view `view` holds unsanitized kept-stripped fields (`station` `machineLogins`/`profiles[].login`,
+/// `stationPart` `profiles[].login`): dropped as soon as no live subscription or `parsed_left` holds its head.
+fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
+  match view {
+    core_bus::TypedView::Station(sv) => core_bus::typed_station_needs_sanitize(sv)
+    core_bus::TypedView::StationPart(sp) => core_bus::typed_station_part_needs_sanitize(sp)
+    _ => false
+  }
+}
+
+/// Whether typed view entry `e` is sensitive or unsanitized and nothing holds its value: no subscription, nor the
+/// message left parsed for its frame (`parsed_left`).
 fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView, Option[ChatSizes])) -> Bool {
-  typed_view_sensitive(e.1) && !client.holds_value(e.0) &&
+  (typed_view_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
   !(parsed_left.v is Some((_, codec::Json::Object(m), _)) && collections::ordered_map_get_mapkey(m, "value") is Some(v) && physical_equal(v, e.0))
 }
 
-/// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns.
+/// Ensures kept/SWR copies of typed `station` and `stationPart("profiles")` never retain unsanitized
+/// `machineLogins` or `profiles[].login` fields by cloning a fresh stripped head paired with a sanitized view.
+/// Live subscriptions retain their original unsanitized head until dropped.
+fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
+  guard name == "station" || name == "stationPart" else { return value }
+  match typed_of(value) {
+    Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
+      let fresh = codec::Json::Object(collections::ordered_map_new())
+      typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)), Option::None)
+      fresh
+    }
+    Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
+      let fresh = codec::Json::Array([])
+      typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)), Option::None)
+      fresh
+    }
+    _ => value
+  }
+}
+
+/// `read` of the JSON value `v` as `kind`, once however often a page asks: what it read is found by the very value (a
+/// change makes another: apply_delta copies) for as long as a subscription holds that (typed_prune_sensitive). One
+/// no subscription holds (a made-up value, one shown as sfbase keeps it) is read each time, and nothing kept of it.
+pub fn json_read_once(v : codec::Json, kind : String, read : () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView] {
+  for e in json_reads {
+    if physical_equal(e.0, v) && e.1 == kind {
+      return Some(e.2)
+    }
+  }
+  let view = read()
+  match view {
+    Some(x) if client.holds_value(v) => json_reads.push((v, kind, x))
+    _ => ()
+  }
+  view
+}
+
+/// What was read of a value nothing holds now let go of, sensitive or not.
+fn json_reads_prune() -> Unit {
+  if json_reads.is_empty() {
+    return
+  }
+  let rest = collections::arr_filter(json_reads, fn(e) { client.holds_value(e.0) })
+  if rest.length() < json_reads.length() {
+    json_reads.clear()
+    json_reads.extend(rest)
+  }
+}
+
+/// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns, and what was
+/// read of a JSON value nothing holds.
 fn typed_prune_sensitive() -> Unit {
+  json_reads_prune()
   if !collections::arr_iter(typed_heads).any(typed_sensitive_loose) {
     return
   }
@@ -663,6 +726,7 @@ fn typed_forget() -> Unit {
     core_bus::release_view(e.1)
   }
   typed_heads.clear()
+  json_reads.clear()
 }
 
 ///|
@@ -746,6 +810,10 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::UsageWorkload(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::UsageRecap(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Usage(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::Connects(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::Connect(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::Station(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::StationPart(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::WsRecords(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::StationRecords(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Notices(snap) => (bus_json_sized(snap.head, n), None)

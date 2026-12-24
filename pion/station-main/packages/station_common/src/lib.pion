@@ -485,3 +485,38 @@ pub fn link_in_path(sep : String, parts : Array[String], at : Int) -> String {
   }
   "file path contains a symbolic link: " + join_strings(upto, sep) + ". Transfers never follow links: name the file by a path without one"
 }
+
+/// A file's media type by its name's extension.
+pub fn mime_for_name(name : String) -> String {
+  let mut dot = -1
+  for i in 0..<name.length() {
+    if name.code_unit_at(i) == 46 { dot = i }
+  }
+  if dot < 0 { return "application/octet-stream" }
+  let ext = ascii_lower(name.slice(dot + 1, name.length()))
+  match ext {
+    "md" | "markdown" => "text/markdown; charset=utf-8"
+    "txt" | "log" | "csv" => "text/plain; charset=utf-8"
+    "json" => "application/json; charset=utf-8"
+    "html" | "htm" => "text/html; charset=utf-8"
+    "css" => "text/css; charset=utf-8"
+    "js" | "mjs" => "text/javascript; charset=utf-8"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "svg" => "image/svg+xml"
+    "pdf" => "application/pdf"
+    "zip" => "application/zip"
+    "mp4" | "m4v" => "video/mp4"
+    "webm" => "video/webm"
+    "ogv" => "video/ogg"
+    "mov" => "video/quicktime"
+    "3gp" => "video/3gpp"
+    "3g2" => "video/3gpp2"
+    "mp3" => "audio/mpeg"
+    "wav" => "audio/wav"
+    "ogg" => "audio/ogg"
+    _ => "application/octet-stream"
+  }
+}

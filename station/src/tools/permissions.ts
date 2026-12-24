@@ -3,8 +3,9 @@
 // on the Mac for it, once in a while as the drive does, with how a person gives it: from wherever they are through the
 // screen when it can be seen and driven (its link, to post with need_human), else at the Mac itself.
 import { hostname } from "node:os";
+import { helperName } from "../helper/app.ts";
 import { askWords } from "../helper/files.ts";
-import { GRANTS, GrantRefused, type GrantId, type HelperGrants, isGrant } from "../helper/grants.ts";
+import { GRANTS, GrantRefused, type GrantId, type HelperGrants, grantRefusedWords, isGrant } from "../helper/grants.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { Tool } from "./mcp.ts";
 
@@ -38,12 +39,12 @@ const machine = () => hostname().replace(/\.local$/, "");
 /// The grants as macOS has them now, in a line each.
 function listed(grants: HelperGrants): string {
   const view = grants.view();
-  if (view === null) return "still.fail Helper did not answer, so the grants are not known now.";
+  if (view === null) return `${helperName()} did not answer, so the grants are not known now.`;
   const rows = view.grants.map(({ grant, state }) => `- ${grant} (${WHAT[grant]}): ${state === "granted" ? "granted" : state === "denied" ? (grant === "localNetwork" ? `refused: the LAN is not reached (switched on for ${view.localNetworkName ?? "the station"} in System Settings › Privacy & Security › Local Network, or a firewall)` : "refused before (its window's Allow opens System Settings)") : "not granted"}${view.asking.includes(grant) ? "; its window is up on the Mac now" : ""}`);
   const screen = view.screen
     ? "The screen can be seen and driven: a person can grant the rest from wherever they are, through the screen's link."
     : "The screen cannot be seen and driven: a person grants at the Mac itself.";
-  return `still.fail Helper's grants on ${machine()}:\n${rows.join("\n")}\n${screen}`;
+  return `${helperName()}'s grants on ${machine()}:\n${rows.join("\n")}\n${screen}`;
 }
 
 /// `base`: this station's place in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`) for `session`, none when it has
@@ -53,7 +54,7 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
     {
       ...PERMISSIONS,
       run: async (session, args) => {
-        if (grants === null) return "This station is not a Mac with still.fail Helper: there is nothing to grant here.";
+        if (grants === null) return "This station is not a Mac with the Helper app: there is nothing to grant here.";
         const asked = args.request;
         if (asked === undefined || asked === "") {
           await grants.refresh(true);
@@ -64,7 +65,7 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
         try {
           answer = await grants.request(asked, askWords(stationLang()));
         } catch (e) {
-          if (e instanceof GrantRefused) throw new Error(tr("en", e.key));
+          if (e instanceof GrantRefused) throw new Error(grantRefusedWords("en", e.key, asked));
           throw e;
         }
         const name = WHAT[asked].split(":")[0];
@@ -75,14 +76,14 @@ export function permissionTools(grants: HelperGrants | null, base: (session: str
           return `System Settings › Privacy & Security › Local Network is open on ${machine()}. A person switches ${app} on there ${where}; it takes once ${app} starts again. End your turn; call permissions again to see whether it was granted.`;
         }
         if (answer.window === "granted") return `${name} is granted already.\n\n${listed(grants)}`;
-        if (answer.window === "none") throw new Error("still.fail Helper's window could not be shown on this Mac.");
+        if (answer.window === "none") throw new Error(grantRefusedWords("en", "station.permissions.none", asked));
         if (answer.window === "closed") return `The window asking for ${name} was shown less than 3 minutes ago and closed without it; it is not shown again yet. Ask the person (chat_post kind=need_human) whether they want to grant it, and call this again in a few minutes.`;
         const link = base(session);
-        const folder = asked !== "capture" && asked !== "control" ? ", then Allow in the prompt macOS shows (a folder refused before opens System Settings › Files and Folders instead, to switch it on there)" : ", then drag still.fail Helper into the list System Settings shows";
+        const folder = asked !== "capture" && asked !== "control" ? ", then Allow in the prompt macOS shows (a folder refused before opens System Settings › Files and Folders instead, to switch it on there)" : `, then drag ${helperName()} into the list System Settings shows`;
         const how = answer.screen && link !== null
-          ? `The screen can be seen and driven, so a person can grant it from wherever they are: post ${link}/screen/desktop on a line of its own (it shows as the screen's card) with chat_post kind=need_human, asking them to open it and click Allow in the still.fail Helper window${folder}.`
-          : `The screen cannot be seen and driven${answer.screen ? " from a link here (this control plane has no pages)" : ""}, so a person has to do it at the Mac itself: post chat_post kind=need_human asking them to go to ${machine()} and click Allow in the still.fail Helper window there${folder}. Their app's station page shows the grants as they change.`;
-        return `still.fail Helper's window asking for ${name} is up on ${machine()}. ${how} End your turn; call permissions again to see whether it was granted.`;
+          ? `The screen can be seen and driven, so a person can grant it from wherever they are: post ${link}/screen/desktop on a line of its own (it shows as the screen's card) with chat_post kind=need_human, asking them to open it and click Allow in the ${helperName()} window${folder}.`
+          : `The screen cannot be seen and driven${answer.screen ? " from a link here (this control plane has no pages)" : ""}, so a person has to do it at the Mac itself: post chat_post kind=need_human asking them to go to ${machine()} and click Allow in the ${helperName()} window there${folder}. Their app's station page shows the grants as they change.`;
+        return `${helperName()}'s window asking for ${name} is up on ${machine()}. ${how} End your turn; call permissions again to see whether it was granted.`;
       },
     },
   ];

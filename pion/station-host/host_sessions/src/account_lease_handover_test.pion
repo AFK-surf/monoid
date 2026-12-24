@@ -221,7 +221,7 @@ test "account_lease handover: exports non-expired leases without secrets, adopts
     debug_assert(counts.get("cc-local") == Some(1), "cc-local active count == 1")
     debug_assert(counts.get("cc-borrowed") == Some(1), "cc-borrowed active count == 1")
 
-    // Borrowed lease triggered ShareMsg::SlotAdopt -> immediate share.slotRenew for lease:al_borrow_live_1.
+    // Borrowed lease triggered ShareMsg::SlotsAdopt -> immediate share.slotRenew for lease:al_borrow_live_1.
     let mut saw_adopt_renew = false
     for _ in 0..<8 {
       match new_events.recv_timeout(2000L) {
@@ -234,7 +234,7 @@ test "account_lease handover: exports non-expired leases without secrets, adopts
         _ => break
       }
     }
-    debug_assert(saw_adopt_renew, "borrowed lease restoration must send ShareMsg::SlotAdopt (triggers share.slotRenew)")
+    debug_assert(saw_adopt_renew, "borrowed lease restoration must send ShareMsg::SlotsAdopt (triggers share.slotRenew)")
 
     // Renewing restored local lease returns 200 OK (NOT 404 lease_not_found!).
     let r_ok = alh_run_lease_req(w, db, new_owner, "renew", "al_local_live_1", "{\"ttl_seconds\":120}")
@@ -300,7 +300,7 @@ test "account_lease handover: exports non-expired leases without secrets, adopts
       ("tokenExpiresAtMs", base_codec::json_int64(far_token_exp)),
       ("leaseExpiresAtMs", base_codec::json_int64(huge_exp)),
     ]),
-  ], now_ms, None)
+  ], now_ms, fn(_ : String, _ : String, _ : String) -> Unit { panic("a lease of this station's own takes no slot") })
   debug_assert(clamped_ok, "restore_handover restored clamped lease")
   let expected_max = now_ms + ACCOUNT_LEASE_TTL_MAX_SEC.to_int64() * 1000L
   match clamp_leases.leases.get("al_clamped_1") {

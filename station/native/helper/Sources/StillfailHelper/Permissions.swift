@@ -56,6 +56,7 @@ final class Permissions {
   func show(words: [String: Any], grants: [String], paths: [String: String] = [:], daemon: Daemon) {
     self.daemon = daemon
     let asked = grants.compactMap(Grant.init(rawValue:))
+    if windowController == nil { model.reset() }
     // Up already: what it shows, and what is asked now.
     model.asked = windowController == nil ? asked : model.asked + asked.filter { !model.asked.contains($0) }
     model.paths.merge(paths) { _, new in new }
@@ -63,8 +64,8 @@ final class Permissions {
     if let panel = words["panel"] as? [String: String] { PermissionFlowLocalizer.words = panel }
     let flow = self.flow ?? PermissionFlow.makeController(configuration: .init(promptForAccessibilityTrust: false))
     self.flow = flow
-    model.onRowsChanged = { [weak daemon] rows in
-      flow.guidanceSteps = rows.compactMap { row in row.grant.pane.map { (pane: $0, granted: row.granted) } }
+    Self.guide(flow, by: model)
+    model.onRowsChanged = { [weak daemon] _ in
       // The station hears of it (the drive's folders readable now).
       daemon?.notify(["event": "grants"])
     }
@@ -79,6 +80,13 @@ final class Permissions {
       // This app is what macOS grants: what is dragged in.
       flow.authorize(pane: pane, suggestedAppURLs: [Bundle.main.bundleURL])
     }
+    flow.requestAccess = { [weak model] _ in
+      guard let model, !model.isGranted(.screenRecording) else { return }
+      DispatchQueue.global().async { _ = CGRequestScreenCaptureAccess() }
+    }
+    // (the dialog comes a moment after the grant: the look that first finds the grant is too early to miss it)
+    model.isAnswering = { [weak flow] first in flow?.saysSteps == true && (first || Self.settingsHasDialogOpen()) }
+    model.isGuiding = { [weak flow] in flow?.isGuiding == true }
     model.onAllGranted = { [weak self] in self?.windowController?.window?.performClose(nil) }
 
     if let window = windowController?.window {
@@ -89,7 +97,7 @@ final class Permissions {
     }
     previous = NSWorkspace.shared.frontmostApplication
     let host = NSHostingController(rootView: PermissionsView(model: model, onClose: { [weak self] in self?.windowController?.window?.performClose(nil) }))
-    let window = Self.makeWindow(contentViewController: host, title: model.word("title", "still.fail"))
+    let window = Self.makeWindow(contentViewController: host, title: model.word("title", Product.name))
     delegate.closed = { [weak self] in self?.closed() }
     window.delegate = delegate
     let controller = NSWindowController(window: window)
@@ -99,6 +107,22 @@ final class Permissions {
     NSApp.activate(ignoringOtherApps: true)
     controller.showWindow(nil)
     model.startPolling()
+  }
+
+  /// The guide's steps are the rows the window shows, a window opened anew too: the flow outlives the window.
+  static func guide(_ flow: PermissionFlowController, by model: PermissionsModel) {
+    model.onRowsShown = { rows in
+      flow.guidanceSteps = rows.compactMap { row in row.grant.pane.map { (pane: $0, granted: row.granted) } }
+    }
+  }
+
+  /// Whether System Settings waits for an answer (its dialogs are windows of their own over its one window).
+  private static func settingsHasDialogOpen() -> Bool {
+    let settings = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map(\.processIdentifier))
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+    return windows.filter { window in
+      window[kCGWindowLayer] as? Int == 0 && (window[kCGWindowOwnerPID] as? pid_t).map(settings.contains) == true
+    }.count > 1
   }
 
   /// Normal window level: System Settings and macOS permission prompts are normal-level windows and sheets, so a
@@ -151,7 +175,9 @@ final class PermissionsModel: ObservableObject {
     var id: String { grant.rawValue }
   }
 
-  @Published var rows: [Row] = []
+  @Published var rows: [Row] = [] {
+    didSet { onRowsShown?(rows) }
+  }
   @Published var words: [String: String] = [:]
   /// The grants it shows, in order.
   var asked: [Grant] = [] {
@@ -162,18 +188,58 @@ final class PermissionsModel: ObservableObject {
   /// A folder's grant refused before: its Allow opens System Settings.
   @Published var denied: Set<Grant> = []
   var onAuthorize: (@MainActor (Grant) -> Void)?
+  /// The rows as they are now and each time they are set.
+  var onRowsShown: (([Row]) -> Void)? {
+    didSet { onRowsShown?(rows) }
+  }
+  /// A look found a grant given or taken back.
   var onRowsChanged: (([Row]) -> Void)?
   var onAllGranted: (() -> Void)?
+  /// The steps of the grant just had are still being followed: macOS says the app must quit to use the screen, and the
+  /// steps say to answer Later. They stay, and the window, until that is answered. (Told whether this look is the first to
+  /// find a grant.)
+  var isAnswering: (Bool) -> Bool = { _ in false }
+  /// The guide beside System Settings is up: closed by the person (or gone with System Settings), it is not opened again
+  /// for the next grant by itself.
+  var isGuiding: () -> Bool = { true }
   private var active: Grant?
   private var timer: Timer?
-  private var looking = false
+  /// Which look at the grants is under way; one from before the window closed answers nobody.
+  private var looking: Int?
+  private var looks = 0
   private var closing: Task<Void, Never>?
+  /// The granted rows were shown for their beat: the next look that finds them all closes the window.
+  private var beatOver = false
+  /// The grants as a new process has them (this one keeps what it started with), looked at off the main thread.
+  private let look: (@escaping @MainActor ([String: Any]?) -> Void) -> Void
+  private let beat: () async -> Void
+
+  init(
+    look: @escaping (@escaping @MainActor ([String: Any]?) -> Void) -> Void = { say in
+      DispatchQueue.global().async {
+        let fresh = Status.fresh()
+        DispatchQueue.main.async { say(fresh) }
+      }
+    },
+    beat: @escaping () async -> Void = { try? await Task.sleep(nanoseconds: 1_200_000_000) }
+  ) {
+    self.look = look
+    self.beat = beat
+  }
 
   func word(_ key: String, _ otherwise: String) -> String {
     words[key] ?? otherwise
   }
 
   var allGranted: Bool { !rows.isEmpty && rows.allSatisfy(\.granted) }
+
+  func isGranted(_ grant: Grant) -> Bool { rows.contains { $0.grant == grant && $0.granted } }
+
+  /// For a window opened anew: what an earlier one saw granted may have been taken back since.
+  func reset() {
+    asked = []
+    denied = []
+  }
 
   func authorize(_ grant: Grant) {
     active = grant
@@ -192,51 +258,65 @@ final class PermissionsModel: ObservableObject {
     active = nil
     timer?.invalidate()
     timer = nil
-    closing?.cancel()
-    closing = nil
+    looking = nil
+    stopClosing()
   }
 
-  /// The grants as a new process has them (this one keeps what it started with), off the main thread.
+  private func stopClosing() {
+    closing?.cancel()
+    closing = nil
+    beatOver = false
+  }
+
   func refresh() {
-    if looking { return }
-    looking = true
-    DispatchQueue.global().async {
-      let fresh = Status.fresh() ?? [:]
-      let files = fresh["files"] as? [String: String] ?? [:]
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        looking = false
-        let granted = { (grant: Grant) -> Bool in
-          grant.folder == nil ? (fresh[grant.rawValue] as? Bool) ?? false : files["all"] == "granted" || files[grant.rawValue] == "granted"
-        }
-        let next = asked.map { Row(grant: $0, granted: granted($0)) }
-        denied = Set(asked.filter { $0.folder != nil && files[$0.rawValue] == "denied" })
-        if next != rows {
-          rows = next
-          onRowsChanged?(next)
-        }
-        // The one being granted is: on to the next missing one dragged in (a folder's prompt is a person's own click).
-        if let active, next.contains(where: { $0.grant == active && $0.granted }) {
-          self.active = nil
-          if let missing = next.first(where: { !$0.granted && $0.grant.pane != nil }) { authorize(missing.grant) }
-        }
-        closeWhenAllGranted()
-      }
+    if looking != nil { return }
+    looks += 1
+    let round = looks
+    looking = round
+    look { [weak self] fresh in
+      guard let self, looking == round else { return }
+      looking = nil
+      // (no answer is no word of the grants: the rows stay, and close nothing)
+      guard let fresh else { return stopClosing() }
+      take(fresh)
     }
   }
 
+  private func take(_ fresh: [String: Any]) {
+    let files = fresh["files"] as? [String: String] ?? [:]
+    let granted = { (grant: Grant) -> Bool in
+      grant.folder == nil ? (fresh[grant.rawValue] as? Bool) ?? false : files["all"] == "granted" || files[grant.rawValue] == "granted"
+    }
+    let next = asked.map { Row(grant: $0, granted: granted($0)) }
+    denied = Set(asked.filter { $0.folder != nil && files[$0.rawValue] == "denied" })
+    let first = next.contains { $0.granted && !isGranted($0.grant) }
+    if next != rows {
+      rows = next
+      onRowsChanged?(next)
+    }
+    if isAnswering(first) { return stopClosing() }
+    // The one being granted is: on to the next missing one dragged in (a folder's prompt is a person's own click).
+    if let active, next.contains(where: { $0.grant == active && $0.granted }) {
+      self.active = nil
+      if isGuiding(), let missing = next.first(where: { !$0.granted && $0.grant.pane != nil }) { authorize(missing.grant) }
+    }
+    closeWhenAllGranted()
+  }
+
   private func closeWhenAllGranted() {
-    guard allGranted else {
-      closing?.cancel()
-      closing = nil
+    guard allGranted else { return stopClosing() }
+    if beatOver {
+      stopClosing()
+      onAllGranted?()
       return
     }
     guard closing == nil else { return }
     closing = Task { @MainActor [weak self] in
-      // The granted rows shown for a beat, then the window closes by itself.
-      try? await Task.sleep(nanoseconds: 1_200_000_000)
-      guard let self, !Task.isCancelled, allGranted else { return }
-      onAllGranted?()
+      // The granted rows shown for a beat, then the window closes by itself, if a look then still finds them all.
+      await self?.beat()
+      guard let self, !Task.isCancelled else { return }
+      beatOver = true
+      refresh()
     }
   }
 }
@@ -253,9 +333,9 @@ struct PermissionsView: View {
         .frame(width: 72, height: 72)
         .padding(.top, 10)
       VStack(spacing: 8) {
-        Text(model.word("title", "Let still.fail see and control this Mac"))
+        Text(model.word("title", "Let \(Product.name) see and control this Mac"))
           .font(.system(size: 20, weight: .bold, design: .rounded))
-        Text(model.word("subtitle", "Someone asked to see this Mac's screen from the still.fail app."))
+        Text(model.word("subtitle", "Someone asked to see this Mac's screen from the \(Product.name) app."))
           .font(.system(size: 13))
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)

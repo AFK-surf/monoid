@@ -1,0 +1,21 @@
+// How a screen that cannot be opened is answered: its status, and a JSON body saying why and what is missing.
+import "base_codec"
+
+fn screen_failure(link : SocketStream, w : World, status : Int, message : String, reason : Option[String] = None) -> Result[Unit,String] {
+  let fields = [("error",base_codec::json_str(message))]
+  if let Some(r) = reason {
+    fields.push(("reason",base_codec::json_str(r)))
+    let access_fields = [("capture",base_codec::json_bool(false)),("control",base_codec::json_bool(false)),("reason",base_codec::json_str(r))]
+    if r == "linuxPortalConsent" { access_fields.push(("asking",base_codec::json_bool(true))) }
+    if let Some(h) = linux_access_help(Some(r)) {
+      fields.push(("help",base_codec::json_str(h)))
+      access_fields.push(("help",base_codec::json_str(h)))
+    }
+    fields.push(("access",base_codec::json_obj(access_fields)))
+  }
+  screen_answer(link,w,status,base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+fn screen_answer(link : SocketStream, w : World, status : Int, body : String) -> Result[Unit,String] {
+  link.write(w,"{\"status\":"+status.to_string()+",\"headers\":{\"content-type\":\"application/json\"}}\n"+body)
+}

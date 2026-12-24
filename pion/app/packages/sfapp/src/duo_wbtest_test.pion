@@ -1695,7 +1695,7 @@ test "a screen alone in a chat's panel on an iPhone Duo: its × at the end of it
 
 ///|
 test "a new chat on an iPhone Duo: its 文件 among the page's actions in the system's bars, none of its own over the page" {
-  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
+  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0), (466.0, 678.0, 84.0)] {
     let (w, h, side) = size
     let at = "\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}"
     let t = native_chat(w, h, true, side=side, mode="newchat-lend")
@@ -2571,6 +2571,126 @@ test "Duo bell with inbox off keeps legacy non-prominent bell icon" {
   }
   if !(nav_icon_of(t, "act/attention") == Some(sf::icon_path("bell"))) {
     panic("expected legacy Duo bell to keep outline bell icon when inbox is off")
+  }
+  t.dispose()
+}
+
+///|
+test "tape layout keeps bar_actions for VaultItems, unprotected/rig Station, StationMove, and single AdbShare about mark" {
+  let open_duo = fn(mode : String) -> ui::Tester {
+    new_run()
+    let src = sffixture::fixture(mode)
+    open_fixture_over(mode, src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+    t.run_for(ui::move_most_ms)
+    // Bring the tape page over from beside the sidebar if covered
+    let close_side = sf::t("web-main.sidebar.close")
+    match said_at(t, close_side) {
+      Some((x, y, cw, ch)) if x > 0.0 && x < 951.0 => {
+        t.tap(x + sf::dmin(cw, 951.0 - x) / 2.0, y + ch / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      _ => ()
+    }
+    t
+  }
+  // 1. VaultItems: + Add action is present and clickable
+  let v = open_duo("settings-vault-items")
+  let add_label = sf::t("web-pages.vault.add")
+  if v.query(.Button, label=add_label) is Option::None {
+    panic("VaultItems on tape missing add button: " + add_label)
+  }
+  v.click(.Button, label=add_label)
+  v.run_for(ui::move_most_ms)
+  if v.find(sf::t("web-pages.vault.kind.token")) is Option::None {
+    panic("clicking VaultItems add button on tape did not open add picker")
+  }
+  v.dispose()
+  // 2. Unprotected blocked station: manager ... menu action is present
+  let u = open_duo("settings-station-unprotected-blocked")
+  let more_label = sf::t("common.more")
+  if u.query(.Button, label=more_label) is Option::None {
+    panic("station_unprotected_node on tape missing more button: " + more_label)
+  }
+  u.dispose()
+  // 3. Tasks-only rig station: rename pencil action is present
+  let r = open_duo("settings-station-tasks")
+  let rename_label = sf::t("web-pages.settings.stations.rename")
+  if r.query(.Button, label=rename_label) is Option::None {
+    panic("rig_station_node on tape missing rename button: " + rename_label)
+  }
+  r.dispose()
+  // 4. StationMove: ... menu action is present
+  let m = open_duo("settings-station-move")
+  if m.query(.Button, label=more_label) is Option::None {
+    panic("station_move_node on tape missing more button: " + more_label)
+  }
+  m.dispose()
+  // 5. AdbShare: PageSaid.about renders a single about mark in pane_bar_node without duplicate narrow_about_node
+  let a = open_duo("settings-adb")
+  let about_label = sf::t("web-main.about")
+  let about_btns = collections::arr_filter(a.semantics(), fn(s) { !s.hidden && s.role == view::Role::Button && s.label == about_label })
+  if about_btns.length() != 1 {
+    panic("expected exactly 1 about mark on settings-adb tape bar, got " + about_btns.length().to_string())
+  }
+  a.dispose()
+}
+
+///|
+test "tape layout Place(profiles) reactively updates and clears bar_actions across pick_kept sub-page switches" {
+  new_run()
+  let src = sffixture::fixture("place-profiles-sum-a")
+  open_fixture_over("place-profiles-sum-a", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=951.0, h=669.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  let close_side = sf::t("web-main.sidebar.close")
+  match said_at(t, close_side) {
+    Some((x, y, cw, ch)) if x > 0.0 && x < 951.0 => {
+      t.tap(x + sf::dmin(cw, 951.0 - x) / 2.0, y + ch / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    _ => ()
+  }
+  let has_share = fn() {
+    t.query(.Button, label=sf::t("web-main.chat.share")) is Some(_) ||
+    t.query(.Button, label=sf::t("web-main.share.pool")) is Some(_) ||
+    t.query(.Button, label=sf::t("web-main.share.accounts")) is Some(_)
+  }
+  if !has_share() {
+    panic("Place(profiles) Overview on tape missing share bar action")
+  }
+  // Switch to Manage: Overview's share action must clear
+  let pk = sfbase::place_key("ws1", "profiles")
+  sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
+  t.run_for(ui::move_most_ms)
+  if has_share() {
+    panic("Place(profiles) Manage on tape kept stale Overview share bar action")
+  }
+  // Switch back to kept Overview: share action must reappear
+  sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+  t.run_for(ui::move_most_ms)
+  if !has_share() {
+    panic("Place(profiles) returning to kept Overview on tape lost share bar action")
+  }
+  // Switch to an individual Account: Overview's share action must clear
+  let items = settings::items(src.topic("profiles", collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])).get().value, "items")
+  if items.length() > 0 {
+    let first = Some(items[0])
+    let st = settings::text(first, "station")
+    let pid = settings::text(settings::field(first, "profile"), "id")
+    sfbase::place_pick.put(pk, settings::Route::Profile(st, pid))
+    t.run_for(ui::move_most_ms)
+    if has_share() {
+      panic("Place(profiles) Account on tape kept stale Overview share bar action")
+    }
+    // Return to kept Overview again: share action must reappear
+    sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+    t.run_for(ui::move_most_ms)
+    if !has_share() {
+      panic("Place(profiles) returning from Account to kept Overview lost share bar action")
+    }
   }
   t.dispose()
 }

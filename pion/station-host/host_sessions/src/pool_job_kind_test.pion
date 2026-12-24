@@ -1,0 +1,33 @@
+import "station_sys"
+import "host_upkeep"
+
+// A pool's worker says which kind of job it runs, alone among the threads a stop waits for once the others ended
+// (pool_job_kind.pion, host_upkeep shutdown_tracker.pion).
+test "a stop waiting for a pool's job is told the pool and the job's kind, never the thread that ended" (w : World) {
+  station_sys::set_world(w)
+  let threads = host_upkeep::sessions_threads()
+  let pool = WaitPool::new(1, 4, name="waits")
+  let gate : Channel[Result[String, (Int, String)]] = Channel::new(1)
+  let answers : Channel[(Int, String)] = Channel::new(1)
+  let ended : Channel[Bool] = Channel::new(1)
+  // (its answer waits for room: the job is under way until the test takes one)
+  let _ = answers.send((200, "{}"))
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    spawn(s, fn() -> Unit {
+      host_upkeep::sessions_thread("ends", fn() -> Unit { () })
+      let _ = ended.send(true)
+    })
+    debug_assert(pool.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate, paths: ["/nonexistent/secret-chat"].to_imm(), to: ClearAnswer::Chan(answers) })), "taken")
+    let _ = ended.recv()
+    // (the second fits only once the job took the first)
+    let _ = gate.send(Ok("{}"))
+    let _ = gate.send(Ok("{}"))
+    let still = threads.still_running()
+    debug_assert(still == ["waits:ClearEndedUnlink"], "the pool and the kind alone: " + still.join(","))
+    debug_assert(joining(STEP_STOPPING, SUB_STOP_SCOPE_JOIN, still) == still, "said as what the join waits for")
+    let _ = answers.recv()
+    pool.stop()
+  })
+  debug_assert(threads.still_running().length() == 0, "none once the scope is joined")
+}

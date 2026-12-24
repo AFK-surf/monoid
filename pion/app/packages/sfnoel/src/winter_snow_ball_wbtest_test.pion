@@ -1,0 +1,544 @@
+// White-box tests of the snowball rolled off a crest: how it is rolled, grows, gets away and falls, what is said and
+// kept of it, and that nothing of it stays once it is gone.
+
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn ws_test_track() -> WsTrack {
+  WsTrack::{ x: 100.0, y: 500.0, w: 600.0, radius: 32.0, snow_from: 100.0, rest: 11.2 }
+}
+
+///|
+/// Rolls `b` for `secs` by a hand that leads it by `lead` of its slack, turning short of the ends, and says how it got
+/// away, if it did.
+fn ws_test_roll(b : WsBall, on : WsTrack, h : FixedArray[Double], secs : Double, lead : Double) -> Option[WsLet] {
+  let rng = WsRng::{ s: 7 }
+  let mut dir = 1.0
+  let (lo, hi) = on.ends()
+  for _k in 0..<(secs / ws_ball_dt).to_int() {
+    // (it turns back sooner the faster and heavier the ball)
+    let stop = b.v.abs() * (0.12 + 0.014 * b.r.min(60.0)) + 12.0
+    if dir > 0.0 && b.x + stop > hi {
+      dir = -1.0
+    } else if dir < 0.0 && b.x - stop < lo {
+      dir = 1.0
+    }
+    match b.step(on, b.x + dir * ws_ball_slack(b.r) * lead, h, rng, 1.0, fn(_, _, _) { }) {
+      Some(how) => return Some(how)
+      None => ()
+    }
+  }
+  None
+}
+
+test "winter_snow_ball_kept_rolling_grows_past_any_window" {
+  let on = ws_test_track()
+  let h = FixedArray::make(ws_cells, on.rest)
+  let b = WsBall::new("k", 400.0)
+  ws_check(ws_test_roll(b, on, h, 4.0, 0.7) is None, "kept in hand")
+  let early = b.r
+  ws_check(early > 10.0, "grows as it rolls: r=\{early}")
+  // (its track is 600 across: twice as wide as that, then wider yet, it is still led and still grows)
+  let mut last = early
+  while b.size() < 5000L {
+    ws_check(ws_test_roll(b, on, h, 5.0, 0.7) is None, "still kept in hand: r=\{b.r} v=\{b.v} x=\{b.x}")
+    ws_check(b.r > last, "bigger yet: r=\{b.r} after \{last}")
+    last = b.r
+  }
+  for v in h {
+    ws_check(v >= 0.0 && v <= on.rest + 1.0e-9, "the snow never stands over its rest")
+  }
+}
+
+test "winter_snow_ball_held_still_never_grows" {
+  let on = ws_test_track()
+  let h = FixedArray::make(ws_cells, on.rest)
+  let b = WsBall::new("k", 400.0)
+  let rng = WsRng::{ s: 7 }
+  for _k in 0..<960 {
+    ws_check(b.step(on, 400.0, h, rng, 1.0, fn(_, _, _) { panic("nothing shaken loose of a still ball") }) is None, "stays")
+  }
+  ws_check(b.r == 4.0 && b.x == 400.0, "as it was: r=\{b.r} x=\{b.x}")
+}
+
+test "winter_snow_ball_the_bigger_the_longer_it_takes_to_go_and_to_stop" {
+  let on = ws_test_track()
+  let wide = WsTrack::{ ..on, x: -100000.0, w: 200000.0, snow_from: 200000.0 }
+  let mut last_go = 0
+  let mut last_stop = 0
+  for r in [15.0, 60.0, 200.0, 400.0, 1600.0, 6400.0] {
+    let h = FixedArray::make(ws_cells, on.rest)
+    let b = WsBall::new("k", 0.0)
+    b.r = r
+    let rng = WsRng::{ s: 7 }
+    let mut go = 0
+    while b.v < 120.0 && go < 48000 {
+      b.step(wide, b.x + (ws_ball_slack(r) * 0.75).min(200.0), h, rng, 0.0, fn(_, _, _) { }) |> ignore
+      go += 1
+    }
+    let mut stop = 0
+    while b.v > 5.0 && stop < 48000 {
+      b.step(wide, b.x - (ws_ball_slack(r) * 0.75).min(200.0), h, rng, 0.0, fn(_, _, _) { }) |> ignore
+      stop += 1
+    }
+    ws_check(go > last_go && go < 48000, "longer to set going at r=\{r}: \{go} after \{last_go}")
+    ws_check(stop > last_stop && stop < 48000, "longer to stop at r=\{r}: \{stop} after \{last_stop}")
+    last_go = go
+    last_stop = stop
+  }
+}
+
+test "winter_snow_ball_slips_from_a_hand_too_far_and_rolls_off_an_end" {
+  let on = ws_test_track()
+  let h = FixedArray::make(ws_cells, on.rest)
+  let rng = WsRng::{ s: 7 }
+  let away = fn(b : WsBall, hand : Double) -> (Option[WsLet], Int) {
+    for k in 0..<2400 {
+      match b.step(on, hand, h, rng, 1.0, fn(_, _, _) { }) {
+        Some(how) => return (Some(how), k)
+        None => ()
+      }
+    }
+    (None, 2400)
+  }
+  let (how, steps) = away(WsBall::new("k", 200.0), 600.0)
+  ws_check(how == Some(.Slip) && steps < 80, "the hand gone too far: steps=\{steps}")
+  let b = WsBall::new("k", 640.0)
+  ws_check(away(b, 700.0).0 == Some(.Edge), "led past its end")
+  // (held anywhere it may begin, it never falls by itself)
+  let (lo, hi) = on.ends()
+  for x in [lo, lo + 1.0, 400.0, hi - 1.0, hi] {
+    ws_check(away(WsBall::new("k", x), x).0 is None, "held still at \{x} it stays")
+  }
+}
+
+///|
+struct WsBallRig {
+  t : ui::Tester
+  spy : WsGpuSpy
+  world : WsWorld
+  tapped : signals::Ref[Int]
+  // (where it is pressed: 2 under the control's top edge, unless a test says otherwise)
+  mut y : Double
+}
+
+///|
+/// A control 600 pt wide with snow on it, its top edge at `top`, its layer over a window of 800 x `h`; `over`: what
+/// stands right over it, 36 pt high.
+fn ws_ball_rig(key : String, top~ : Double = 400.0, h~ : Double = 500.0, over? : (view::View, () -> Unit) -> Unit, chat~ : signals::Signal[Int] = signals::signal(0), same_key~ : Bool = true) -> WsBallRig {
+  sfbase::christmas_recap_feature.set(true)
+  recap_reset()
+  let spy = WsGpuSpy::new()
+  let tapped = signals::ref_new(0)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      let tap = fn() { tapped.v += 1 }
+      let above = match over {
+        Some(f) => {
+          root.box(fn(o) {
+            o.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(36.0)), loc=ws_loc).margin(.Is((100.0, top - 36.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+            f(o, tap)
+          }, loc=ws_loc)
+          |> ignore
+          0.0
+        }
+        None => top
+      }
+      root.box(fn(b) {
+        b.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(64.0)), loc=ws_loc).margin(.Is((100.0, above, 0.0, 0.0)), loc=ws_loc) |> ignore
+        b.pick(fn() { chat.get() }, at_once=true, fn(c, n) {
+          c.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(64.0)), loc=ws_loc) |> ignore
+          snow_ledge(c, if same_key { key } else { key + n.to_string() }, radius=32.0, tapped=tap, under=fn() { over is Some(_) })
+        }, loc=ws_loc)
+      }, loc=ws_loc)
+      |> ignore
+      winter_snow_overlay_node(root)
+    },
+    w=800.0,
+    h=h,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.run_for(200.0)
+  let world = ws_world.untracked()
+  world.best.set(0L)
+  WsBallRig::{ t, spy, world, tapped, y: top + 2.0 }
+}
+
+///|
+/// Pressed on the snow at `x` and led across to `x1` in steps of `by` a frame, still held.
+fn WsBallRig::lead(self : WsBallRig, x : Double, x1 : Double, by : Double) -> Unit {
+  let y = self.y
+  self.t.move_to(x, y)
+  self.t.press_at(x, y)
+  self.t.frame()
+  self.on(x, x1, by)
+}
+
+///|
+fn WsBallRig::on(self : WsBallRig, x : Double, x1 : Double, by : Double) -> Unit {
+  let mut at = x
+  while (x1 - at).abs() > 0.01 {
+    at = if x1 > at { (at + by).min(x1) } else { (at - by).max(x1) }
+    self.t.move_to(at, self.y)
+    self.t.frame()
+  }
+}
+
+///|
+/// A ball rolled to and fro until it is `size` across at the least, still held over the middle.
+fn WsBallRig::roll_to(self : WsBallRig, size : Int64) -> Unit {
+  let mut at = 400.0
+  let mut to = 600.0
+  self.lead(at, to, 1.5)
+  while self.world.score.untracked().now < size {
+    at = to
+    to = if to > 400.0 { 200.0 } else { 600.0 }
+    self.on(at, to, 1.5)
+    ws_check(self.world.score.untracked().let_go is None, "still in hand at \{self.world.score.untracked().now}")
+  }
+  self.on(to, 400.0, 1.5)
+}
+
+///|
+/// Whether a ball has been drawn since it was last asked.
+fn WsBallRig::rolled(self : WsBallRig) -> Bool {
+  let any = !self.spy.ball_u.is_empty()
+  self.spy.ball_u = []
+  any
+}
+
+///|
+/// The picture offered put away, if one is.
+fn WsBallRig::put_away(self : WsBallRig) -> Unit {
+  sf::close_presented_of(sf::last_presented())
+  self.t.run_for(600.0)
+  ws_check(!sf::presenting(), "put away")
+}
+
+///|
+fn WsBallRig::done(self : WsBallRig, base_sh : Int, base_tgt : Int, label : String) -> Unit {
+  sfbase::christmas_recap_feature.set(false)
+  self.t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, label)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_ball_rolled_along_the_crest_is_said_kept_and_falls_out_of_the_window" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let rig = ws_ball_rig("ball-roll")
+  let kept : Array[Int64] = []
+  rig.world.keep_best = fn(n) { kept.push(n) }
+  rig.lead(180.0, 320.0, 3.0)
+  ws_check(rig.rolled() && !rig.world.score.untracked().shown, "a small one is rolled and nothing said of it")
+  rig.t.release(320.0, 402.0)
+  rig.t.run_for(3000.0)
+  ws_check(!rig.world.score.untracked().shown && kept.is_empty() && !sf::presenting(), "nor once it dropped, nor is it kept or offered")
+  rig.roll_to(ws_score_least)
+  let rolling = rig.world.score.untracked()
+  ws_check(rolling.shown && rolling.let_go is None && rolling.now >= ws_score_least, "how big it is, said as it rolls: \{rolling.now}")
+  ws_check(rolling.best == rolling.now, "the biggest is this one so far")
+  ws_check(kept.is_empty(), "kept only once let go of")
+  rig.t.release(400.0, 402.0)
+  rig.t.frame()
+  let after = rig.world.score.untracked()
+  ws_check(after.shown && after.let_go == Some(.Hand), "still said once let go of")
+  ws_check(kept.length() == 1 && kept[0] == after.now && after.now >= rolling.now, "the biggest kept once")
+  rig.t.run_for(200.0)
+  ws_check(rig.world.score.untracked().shown && !sf::presenting(), "still said while it falls, no picture over it")
+  rig.t.run_for(3000.0)
+  ws_check(!rig.world.score.untracked().shown && sf::presenting(), "then its picture, and no more said")
+  rig.put_away()
+  rig.t.run_for(6000.0)
+  ws_check(!sf::presenting(), "offered once")
+  rig.spy.reset_counts()
+  rig.t.run_for(300.0)
+  ws_check(rig.spy.meshes == 0 && rig.spy.runs == 0 && rig.t.at_rest(), "nothing drawn once all is gone: meshes=\{rig.spy.meshes} runs=\{rig.spy.runs}")
+  // (a smaller one after it leaves the biggest as it was)
+  rig.world.best.set(after.now + 1000L)
+  rig.roll_to(ws_score_least)
+  ws_check(rig.world.score.untracked().best == after.now + 1000L, "the biggest said beside it")
+  rig.t.release(400.0, 402.0)
+  rig.t.frame()
+  ws_check(kept.length() == 1 && rig.world.best.untracked() == after.now + 1000L, "a smaller one is not the biggest")
+  rig.t.run_for(3000.0)
+  rig.put_away()
+  rig.done(base_sh, base_tgt, "ball-roll")
+}
+
+test "winter_snow_ball_none_from_a_click_a_stroke_down_or_under_reduced_motion" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let rig = ws_ball_rig("ball-none")
+  let idle_compiles = rig.spy.compiles
+  rig.t.move_to(300.0, 402.0)
+  rig.t.press_at(300.0, 402.0)
+  rig.t.frame()
+  rig.t.release(300.0, 402.0)
+  rig.t.run_for(100.0)
+  ws_check(rig.spy.compiles == idle_compiles, "a click makes no ball")
+  ws_check(rig.tapped.v == 1, "it is the control's own press")
+  ws_drag_y(rig.t, 300.0, [384.0, 390.0, 396.0, 402.0, 420.0])
+  rig.t.run_for(100.0)
+  ws_check(rig.spy.compiles == idle_compiles, "a stroke down makes no ball")
+  ws_check(rig.tapped.v == 1, "nor a press of the control")
+  ws_check(ws_world.untracked().sites[0].crest.h[16] < 11.0, "it brushes the snow as ever")
+  rig.t.set_reduce_motion(true)
+  rig.t.draw()
+  rig.lead(180.0, 420.0, 3.0)
+  rig.t.release(420.0, 402.0)
+  rig.t.run_for(100.0)
+  ws_check(rig.spy.compiles == idle_compiles && !rig.world.score.untracked().shown, "none with motion reduced")
+  rig.t.set_reduce_motion(false)
+  rig.done(base_sh, base_tgt, "ball-none")
+}
+
+test "winter_snow_ball_the_snow_is_taken_hold_of_as_deep_as_it_lies" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let rig = ws_ball_rig("ball-deep")
+  for y in [389.0, 392.0, 394.0, 396.0, 399.0, 402.0, 407.0] {
+    rig.y = y
+    rig.lead(180.0, 420.0, 3.0)
+    ws_check(rig.rolled(), "pressed at \{y}, a ball is rolled")
+    rig.t.release(420.0, y)
+    rig.t.run_for(3000.0)
+    rig.rolled() |> ignore
+    rig.t.run_for(100.0)
+    ws_check(!rig.rolled(), "and gone")
+  }
+  // (nothing else there to press, a press a little off it reaches it, as any small control)
+  for y in [370.0, 430.0] {
+    rig.y = y
+    rig.lead(180.0, 420.0, 3.0)
+    ws_check(!rig.rolled(), "pressed off the snow at \{y}, none")
+    rig.t.release(420.0, y)
+    rig.t.run_for(100.0)
+  }
+  rig.done(base_sh, base_tgt, "ball-deep")
+}
+
+test "winter_snow_ball_what_stands_over_the_snow_keeps_its_presses" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let pressed = signals::ref_new(0)
+  // (a capsule over the left of it, 6 pt short of its edge, its foot over the top of the snow)
+  let rig = ws_ball_rig("ball-under", over=fn(o, tap) {
+    snow_ledge_under(o, "ball-under", 24.0, tapped=tap)
+    o.box(fn(c) {
+      c.width(.Is(Some(120.0)), loc=ws_loc).height(.Is(Some(30.0)), loc=ws_loc).margin(.Is((24.0, 0.0, 0.0, 0.0)), loc=ws_loc).on_press(fn() { pressed.v += 1 }) |> ignore
+    }, loc=ws_loc)
+    |> ignore
+  })
+  rig.t.move_to(180.0, 392.0)
+  rig.t.press_at(180.0, 392.0)
+  rig.t.frame()
+  rig.t.release(180.0, 392.0)
+  rig.t.run_for(100.0)
+  ws_check(pressed.v == 1 && rig.tapped.v == 0, "a press on the capsule's foot is the capsule's: \{pressed.v} \{rig.tapped.v}")
+  rig.y = 392.0
+  rig.lead(180.0, 420.0, 3.0)
+  ws_check(!rig.rolled(), "a stroke begun on it rolls none")
+  rig.t.release(420.0, 392.0)
+  rig.t.run_for(100.0)
+  for y in [390.0, 394.0, 398.0, 404.0] {
+    rig.y = y
+    rig.lead(300.0, 540.0, 3.0)
+    ws_check(rig.rolled(), "beside it, pressed at \{y}, a ball is rolled")
+    rig.t.release(540.0, y)
+    rig.t.run_for(3000.0)
+    rig.rolled() |> ignore
+  }
+  let taps = rig.tapped.v
+  rig.t.move_to(400.0, 392.0)
+  rig.t.press_at(400.0, 392.0)
+  rig.t.frame()
+  rig.t.release(400.0, 392.0)
+  rig.t.frame()
+  ws_check(rig.tapped.v == taps + 1, "a click there is the control's own press")
+  rig.done(base_sh, base_tgt, "ball-under")
+}
+
+test "winter_snow_ball_bigger_than_its_window_it_still_grows_and_says_how_it_got_away" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  sf::set_words(sfbase::fill)
+  let rig = ws_ball_rig("ball-over", top=80.0, h=150.0)
+  let said = fn(key : String) { collections::arr_iter(rig.t.words()).any(fn(w) { w.5 > 0.05 && w.0 == sf::t(key) }) }
+  rig.roll_to(400L)
+  let u = rig.spy.ball_u
+  ws_check(u[4] * 2.0 > 399.0 && u[1] <= 224.0, "of one bigger than the window what it shows is drawn: r=\{u[4]} high=\{u[1]}")
+  ws_check(rig.spy.ball_px <= 1280 * 1280 + 4000, "in no more pixels: \{rig.spy.ball_px}")
+  ws_check(!said("web-main.snowball.slipped") && !said("web-main.snowball.rolledOff"), "nothing of its getting away yet")
+  rig.on(400.0, 720.0, 60.0)
+  rig.t.run_for(300.0)
+  ws_check(rig.world.score.untracked().let_go == Some(.Slip) && said("web-main.snowball.slipped"), "slipped, and said so")
+  rig.t.run_for(3000.0)
+  ws_check(!sf::presenting(), "no picture while the hand is down")
+  rig.t.release(720.0, rig.y)
+  rig.t.run_for(600.0)
+  ws_check(sf::presenting(), "then its picture")
+  rig.put_away()
+  rig.roll_to(ws_score_least)
+  // (led on past the end, the hand never out of its reach)
+  let mut x = 400.0
+  while rig.world.score.untracked().let_go is None && x < 760.0 {
+    rig.on(x, x + 1.5, 1.5)
+    x += 1.5
+  }
+  rig.t.run_for(300.0)
+  ws_check(rig.world.score.untracked().let_go == Some(.Edge) && said("web-main.snowball.rolledOff"), "rolled off, and said so")
+  rig.t.release(x, rig.y)
+  rig.t.run_for(3000.0)
+  ws_check(sf::presenting(), "its picture too")
+  rig.put_away()
+  rig.done(base_sh, base_tgt, "ball-over")
+}
+
+test "winter_snow_ball_gone_with_its_chat_is_never_offered_over_the_next" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  for same_key in [false, true] {
+    for falling in [false, true] {
+      let chat = signals::signal(0)
+      let rig = ws_ball_rig("ball-chat", chat~, same_key~)
+      rig.roll_to(ws_score_least)
+      if falling {
+        rig.t.release(400.0, rig.y)
+        rig.t.run_for(100.0)
+      }
+      chat.set(1)
+      rig.t.run_for(200.0)
+      rig.t.release(400.0, rig.y)
+      rig.t.run_for(4000.0)
+      ws_check(!sf::presenting(), "another chat shown, no picture: same_key=\{same_key} falling=\{falling}")
+      rig.roll_to(ws_score_least)
+      rig.t.release(400.0, rig.y)
+      rig.t.run_for(3000.0)
+      ws_check(sf::presenting(), "one rolled there is offered there")
+      rig.put_away()
+      rig.done(base_sh, base_tgt, "ball-chat")
+    }
+  }
+}
+
+test "winter_snow_ball_another_begun_as_one_falls_offers_its_own_picture_alone" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let rig = ws_ball_rig("ball-again")
+  rig.roll_to(ws_score_least)
+  rig.t.release(400.0, rig.y)
+  rig.t.run_for(100.0)
+  ws_check(!sf::presenting(), "it falls yet")
+  rig.lead(300.0, 340.0, 1.5)
+  rig.t.release(340.0, rig.y)
+  rig.t.run_for(4000.0)
+  ws_check(!sf::presenting(), "a small one after it: no picture, not of the one before either")
+  rig.roll_to(ws_score_least)
+  rig.t.release(400.0, rig.y)
+  rig.t.run_for(3000.0)
+  ws_check(sf::presenting(), "the next big one's is offered")
+  rig.put_away()
+  rig.done(base_sh, base_tgt, "ball-again")
+}
+
+test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  sf::set_words(sfbase::fill)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      sf::presented_nodes(root)
+    },
+    w=800.0,
+    h=700.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  ws_share_open(WsShare::{ key: "k", size: 123456789012L, best: 9007199254740991L, r: 61728394506.0, turn: 40.0 })
+  t.run_for(600.0)
+  let words = t.words()
+  let said = fn(w : String) { collections::arr_iter(words).any(fn(x) { x.0 == w && x.5 > 0.9 }) }
+  ws_check(said("123456789012") && said(sf::t("web-main.snowball.best", args=[("size", "9007199254740991")])), "how big it was and the biggest")
+  ws_check(t.clipboard_image() is None && t.kept().is_empty(), "nothing goes anywhere by itself")
+  t.tap_text(sf::t("desktop.contextMenu.copyImage"))
+  t.run_for(600.0)
+  ws_check(t.clipboard_image() is Some(_), "copied, a picture to paste")
+  ws_check(collections::arr_iter(t.words()).any(fn(x) { x.0 == sf::t("common.copied") }), "and said so")
+  t.tap_text(sf::t("web-main.snowball.download"))
+  t.run_for(600.0)
+  let kept = t.kept()
+  ws_check(kept.length() == 1 && kept[0].0 == "snowball-123456789012.png" && kept[0].1 == "image/png", "downloaded")
+  t.tap_text(sf::t("common.close"))
+  t.run_for(600.0)
+  ws_check(!sf::presenting(), "closed")
+  ws_assert_gpu_baseline(base_sh, base_tgt, "ball-share")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_ball_its_picture_in_a_browser" {
+  sf::set_words(sfbase::fill)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      sf::presented_nodes(root)
+    },
+    w=800.0,
+    h=700.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let shown = fn(w : String) { collections::arr_iter(t.words()).any(fn(x) { x.0 == w && x.5 > 0.9 }) }
+  // (a browser's: no frame read back, a layer only)
+  let host = hostapi::host()
+  let ext = hostapi::host_ext()
+  let was = host.drawn_pixels_of
+  let was_render = ext.layer_render
+  host.drawn_pixels_of = fn(_, _, _, _, _, _, _, _, _) { false }
+  let sides : Array[Int] = []
+  let gone : signals::Ref[Bool] = signals::ref_new(false)
+  ext.layer_render = fn(_, w, h, _, _, _) {
+    sides.push(w)
+    sides.push(h)
+    !gone.v
+  }
+  hostapi::set_layer_read_hook(fn(_, _, most) { most })
+  ws_share_open(WsShare::{ key: "k", size: 345L, best: 345L, r: 172.5, turn: 3.0 })
+  t.run_for(600.0)
+  t.clipboard_refuses(true)
+  t.tap_text(sf::t("desktop.contextMenu.copyImage"))
+  t.run_for(600.0)
+  ws_check(t.clipboard_image() is None && !shown(sf::t("common.copied")) && sfbase::toast_words() == sf::t("web-main.recap.saveFailed"), "refused, never said to be copied")
+  t.clipboard_refuses(false)
+  t.tap_text(sf::t("desktop.contextMenu.copyImage"))
+  t.run_for(600.0)
+  ws_check(t.clipboard_image() is Some(_) && shown(sf::t("common.copied")), "copied from a layer")
+  ws_check(sides == [1080, 1320, 1080, 1320], "the picture's own size")
+  t.tap_text(sf::t("web-main.snowball.download"))
+  t.run_for(600.0)
+  ws_check(t.kept().length() == 1, "downloaded from a layer")
+  gone.v = true
+  t.tap_text(sf::t("web-main.snowball.download"))
+  t.run_for(600.0)
+  ws_check(t.kept().length() == 1 && shown(sf::t("web-main.snowball.download")), "none to be had: the button free again")
+  t.tap_text(sf::t("common.close"))
+  t.run_for(600.0)
+  host.drawn_pixels_of = was
+  ext.layer_render = was_render
+  hostapi::set_layer_read_hook(fn(_, _, _) { 0 })
+  ws_spy_cleanup()
+}

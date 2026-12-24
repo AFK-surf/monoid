@@ -83,11 +83,11 @@ test "secret_cancel withdraws pending vault_requests row for its session and ref
   debug_assert(base_codec::json_stringify(saved_t) == base_codec::json_stringify(timeout_json(q.timeout)), "persisted timeout must match card timeout")
   debug_assert(field(saved_t, "kind") == "fixed" && integer(saved_t, "seconds") == Some(7200L), "persisted timeout kind/seconds")
   // Another session cannot cancel s1's request; missing request returns Err
-  debug_assert(cancel_request_in_db(db, other_caller, "w1", req_id).is_err(), "other session cannot cancel request")
-  debug_assert(cancel_request_in_db(db, caller, "w1", "r_missing").is_err(), "missing request returns Err")
+  debug_assert(cancel_request_in_db(db, other_caller, "w1", req_id, 1000L).is_err(), "other session cannot cancel request")
+  debug_assert(cancel_request_in_db(db, caller, "w1", "r_missing", 1000L).is_err(), "missing request returns Err")
   // Owner session cancels once (Ok), second cancel fails (Err)
-  debug_assert(cancel_request_in_db(db, caller, "w1", req_id).is_ok(), "valid cancel succeeds")
-  debug_assert(cancel_request_in_db(db, caller, "w1", req_id).is_err(), "second cancel returns Err")
+  debug_assert(cancel_request_in_db(db, caller, "w1", req_id, 1000L).is_ok(), "valid cancel succeeds")
+  debug_assert(cancel_request_in_db(db, caller, "w1", req_id, 1000L).is_err(), "second cancel returns Err")
   db.close()
 }
 

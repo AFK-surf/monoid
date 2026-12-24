@@ -35,13 +35,10 @@ fn local_first_is(on : NewOn) -> Bool {
   sfbase::local_space_is(on.w.id) && on.frame.stays is Option::None
 }
 
-fn local_logins(on : NewOn) -> Option[Array[codec::Json]] {
+fn local_logins(on : NewOn) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
   let at = on.address()
   if at == "" { return Option::None }
-  match settings::station_part(on.frame.core, settings::here_of(on.frame.core, on.w.id, on.w.name), at, "machineLogins") {
-    Some(codec::Json::Array(xs)) => Some(xs)
-    _ => Option::None
-  }
+  sfbase::station_part_machine_logins_of(settings::station_part(on.frame.core, settings::here_of(on.frame.core, on.w.id, on.w.name), at, "machineLogins"))
 }
 
 fn local_first(on : NewOn) -> LocalFirst {
@@ -57,17 +54,17 @@ fn local_first(on : NewOn) -> LocalFirst {
 }
 
 /// Of the machine's agents as its station reads them (none read yet: none), with no agent to run on.
-fn local_first_of(logins : Option[Array[codec::Json]]) -> LocalFirst {
+fn local_first_of(logins : Option[ImmArray[core_bus::TypedMachineLogin]]) -> LocalFirst {
   let list = match logins { Some(l) if l.length() > 0 => l; _ => return LocalFirst::Starting }
   // (the station takes a login up once, as it reads it: one still on no profile was taken off by its person, and is
   // theirs to use again)
-  for l in list { if local_login_usable(Some(l)) { return LocalFirst::Offered(settings::text(Some(l), "runtime")) } }
-  for l in list { if settings::flag(Some(l), "installed") { return LocalFirst::SignedOut(settings::text(Some(l), "runtime")) } }
+  for l in list { if local_login_usable(l) { return LocalFirst::Offered(l.runtime) } }
+  for l in list { if l.installed.unwrap_or(false) { return LocalFirst::SignedOut(l.runtime) } }
   LocalFirst::NoAgent
 }
 
-fn local_login_usable(l : Option[codec::Json]) -> Bool {
-  settings::flag(l, "loggedIn") && settings::flag(l, "usable")
+fn local_login_usable(l : core_bus::TypedMachineLogin) -> Bool {
+  l.logged_in.unwrap_or(false) && l.usable
 }
 
 fn local_machine_word() -> String {
@@ -84,9 +81,15 @@ fn local_first_sub(on : NewOn) -> String {
     LocalFirst::Offered(rt) => sf::t("web-main.local.sub.offered", args=[machine, ("agent", settings::runtime_label(rt))])
     LocalFirst::Ready => {
       let rt = settings::text((on.view)(), "runtime")
-      let own = collections::arr_iter(local_logins(on).unwrap_or([])).filter(fn(l) { settings::text(Some(l), "runtime") == rt && settings::flag(Some(l), "loggedIn") }).to_array()
+      let logins = match local_logins(on) { Some(xs) => xs; Option::None => [].take_imm() }
+      let own : Array[core_bus::TypedMachineLogin] = []
+      for l in logins {
+        if l.runtime == rt && l.logged_in.unwrap_or(false) {
+          own.push(l)
+        }
+      }
       let args = [machine, ("agent", settings::runtime_label(rt))]
-      if own.length() == 0 { sf::t("web-main.local.sub.plain", args=[machine]) } else if settings::flag(Some(own[0]), "keyed") { sf::t("web-main.local.sub.key", args~) } else { sf::t("web-main.local.sub.login", args~) }
+      if own.length() == 0 { sf::t("web-main.local.sub.plain", args=[machine]) } else if own[0].keyed.unwrap_or(false) { sf::t("web-main.local.sub.key", args~) } else { sf::t("web-main.local.sub.login", args~) }
     }
   }
 }
@@ -172,11 +175,10 @@ fn local_lead(r : sf::RowScope, make : (view::View) -> Unit) -> Unit {
 
 /// The agents the ways are of: those the machine has, the one to go on with first (`first`, "" none). Claude Code and
 /// Codex only where it has none: one its person never put here is no way of theirs to start.
-fn local_agents_shown(logins : Array[codec::Json], first : String) -> Array[String] {
+fn local_agents_shown(logins : Array[core_bus::TypedMachineLogin], first : String) -> Array[String] {
   let out : Array[String] = if first == "" { [] } else { [first] }
   for l in logins {
-    let rt = settings::text(Some(l), "runtime")
-    if rt != "" && settings::flag(Some(l), "installed") && !out.contains(rt) { out.push(rt) }
+    if l.runtime != "" && l.installed == Some(true) && !out.contains(l.runtime) { out.push(l.runtime) }
   }
   if out.length() == 0 { ["claude", "codex"] } else { out }
 }
@@ -189,11 +191,13 @@ fn local_sign_in_name(rt : String) -> String {
 /// The ways to an agent: those `local_agents_shown` says (`signed_out` first, "" none), or a key.
 fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
   let l = "src/sfpages/local_first.pion@stillfail"
+  let logins_now = signals::computed(fn(_) { local_logins(on) }, same=sfbase::opt_machine_logins_same, loc=l)
+  let login_rows = fn() { match logins_now.get() { Some(xs) => xs.to_array(); Option::None => [] } }
   let installed = fn(rt : String) {
-    collections::arr_iter(local_logins(on).unwrap_or([])).any(fn(x) { settings::text(Some(x), "runtime") == rt && settings::flag(Some(x), "installed") })
+    collections::arr_iter(login_rows()).any(fn(x) { x.runtime == rt && x.installed == Some(true) })
   }
   let usable = fn(rt : String) {
-    collections::arr_iter(local_logins(on).unwrap_or([])).any(fn(x) { settings::text(Some(x), "runtime") == rt && local_login_usable(Some(x)) })
+    collections::arr_iter(login_rows()).any(fn(x) { x.runtime == rt && local_login_usable(x) })
   }
   let use_login = fn(rt : String) {
     let core = on.frame.core
@@ -219,7 +223,7 @@ fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
   p.box(fn(c) {
     c.width_share(.Is(1.0), loc=l).padding(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc=l) |> ignore
     sf::group_node(c, fn(g) {
-      g.each(fn() { local_agents_shown(local_logins(on).unwrap_or([]), signed_out) }, fn(rt) { rt }, fn(g, each) {
+      g.each(fn() { local_agents_shown(login_rows(), signed_out) }, fn(rt) { rt }, fn(g, each) {
         let rt = signals::untracked(fn() { each.get() })
         let name = settings::runtime_label(rt)
         sf::row_box_node(g, fn() { name }, fn(r) {

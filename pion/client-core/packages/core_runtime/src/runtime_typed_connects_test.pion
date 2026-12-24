@@ -1,0 +1,180 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtcn_connects_value(bot_name : String, hidden : String, no_profile : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("me", base_codec::json_obj([("id", base_codec::json_str("a@example.com")), ("email", base_codec::json_str("a@example.com"))])),
+    ("items", base_codec::json_arr([
+      base_codec::json_obj([
+        ("station", base_codec::json_str("ws1/st1")),
+        ("stationName", base_codec::json_str("Mac")),
+        ("connect", base_codec::json_obj([
+          ("id", base_codec::json_str("k1")),
+          ("name", base_codec::json_str(bot_name)),
+          ("enabled", base_codec::json_bool(true)),
+          ("kind", base_codec::json_str("slack")),
+          ("mode", base_codec::json_str("multi-session")),
+          ("requireMention", base_codec::json_bool(true)),
+          ("sessions", base_codec::json_int(0)),
+          ("hidden", base_codec::json_str(hidden)),
+        ])),
+      ]),
+    ])),
+    ("wait", base_codec::json_obj([
+      ("reading", base_codec::json_bool(false)),
+      ("failing", base_codec::json_arr([])),
+      ("empty", base_codec::json_bool(false)),
+    ])),
+    ("slackApps", base_codec::json_arr([])),
+    ("noProfile", base_codec::json_bool(no_profile)),
+  ])
+}
+
+fn rtcn_connects_head(no_profile : Bool) -> base_codec::Json {
+  base_codec::json_obj([("noProfile", base_codec::json_bool(no_profile))])
+}
+
+fn rtcn_connect_value(bot_name : String, hidden : String, running : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("stationName", base_codec::json_str("Mac")),
+    ("connect", base_codec::json_obj([
+      ("id", base_codec::json_str("k1")),
+      ("name", base_codec::json_str(bot_name)),
+      ("enabled", base_codec::json_bool(true)),
+      ("kind", base_codec::json_str("slack")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("requireMention", base_codec::json_bool(true)),
+      ("sessions", base_codec::json_int(0)),
+      ("hidden", base_codec::json_str(hidden)),
+    ])),
+    ("runtimeChanges", base_codec::json_bool(true)),
+    ("sessions", base_codec::json_arr([])),
+    ("running", base_codec::json_int(running)),
+    ("changes", base_codec::json_arr([])),
+  ])
+}
+
+fn rtcn_connect_head(running : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("stationName", base_codec::json_str("Mac")),
+    ("runtimeChanges", base_codec::json_bool(true)),
+    ("running", base_codec::json_int(running)),
+  ])
+}
+
+fn rtcn_connects_frames(whole : base_codec::Json, stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 46L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connects(v)) => {
+        guard v.items.length() == 1 && v.items[0].connect is Some(c) else { panic("connects item") }
+        let np = core_bus::bus_json_equal(v.head, core_bus::from_base(rtcn_connects_head(true)))
+        if !np && !core_bus::bus_json_equal(v.head, core_bus::from_base(rtcn_connects_head(false))) { panic("connects head") }
+        out.write_string(c.name + (if np { "!" } else { "" }))
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("connects fallback value") }
+        out.write_string("whole")
+      }
+      _ => panic(stage + ": unexpected connects frame")
+    }
+  }
+  out.to_string()
+}
+
+fn rtcn_connect_frames(whole : base_codec::Json, stage : String) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 47L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connect(v)) => {
+        guard v.connect is Some(c) else { panic("connect payload") }
+        let r = v.running.to_int()
+        if !core_bus::bus_json_equal(v.head, core_bus::from_base(rtcn_connect_head(r))) { panic("connect head") }
+        out.write_string(c.name + ":" + r.to_string())
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("connect fallback value") }
+        out.write_string("whole")
+      }
+      _ => panic(stage + ": unexpected connect frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: connects goes whole and typed, suppressing hidden-only changes and falling back when typed is off" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtcn_connects_value("BotA", "h1", false)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "connects" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "connects")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rtcn_connects_frames(v, "refresh connects")
+  }
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":46,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\",\"mine\":false},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  if rtcn_connects_frames(now[0], "first connects") != "BotA" || sess.router_typed.views.length() != 1 { panic("first connects") }
+  if refresh(rtcn_connects_value("BotA", "h1", false)) != "" { panic("unchanged connects") }
+  if refresh(rtcn_connects_value("BotA", "h2", false)) != "" { panic("hidden connects field") }
+  if refresh(rtcn_connects_value("BotB", "h2", false)) != "BotB" { panic("connect name changed") }
+  if refresh(rtcn_connects_value("BotB", "h2", true)) != "BotB!" { panic("connects head changed") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rtcn_connects_value("BotC", "h2", true)) != "whole" || sess.router_typed.views.length() != 0 { panic("connects typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rtcn_connects_value("BotA", "h2", false)) != "BotA" || sess.router_typed.views.length() != 1 { panic("connects typed on") }
+  send(h, sess, "{\"id\":46,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("connects unsubscribe") }
+  core_bus::disable()
+}
+
+test "runtime: connect goes whole and typed, suppressing hidden-only changes and falling back when typed is off" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtcn_connect_value("BotA", "h1", 0)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "connect" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "connect")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rtcn_connect_frames(v, "refresh connect")
+  }
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":47,\"subscribe\":{\"topic\":\"connect\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"id\":\"k1\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  if rtcn_connect_frames(now[0], "first connect") != "BotA:0" || sess.router_typed.views.length() != 1 { panic("first connect") }
+  if refresh(rtcn_connect_value("BotA", "h1", 0)) != "" { panic("unchanged connect") }
+  if refresh(rtcn_connect_value("BotA", "h2", 0)) != "" { panic("hidden connect field") }
+  if refresh(rtcn_connect_value("BotB", "h2", 0)) != "BotB:0" { panic("connect name changed") }
+  if refresh(rtcn_connect_value("BotB", "h2", 2)) != "BotB:2" { panic("connect head changed") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rtcn_connect_value("BotC", "h2", 2)) != "whole" || sess.router_typed.views.length() != 0 { panic("connect typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rtcn_connect_value("BotA", "h2", 0)) != "BotA:0" || sess.router_typed.views.length() != 1 { panic("connect typed on") }
+  send(h, sess, "{\"id\":47,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("connect unsubscribe") }
+  core_bus::disable()
+}

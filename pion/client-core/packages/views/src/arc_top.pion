@@ -337,10 +337,55 @@ fn arc_apart_sets(apart : (Array[String], Array[String])) -> (Map[String, Bool],
   (arc_key_set(apart.0), arc_key_set(apart.1))
 }
 
-/// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).
-fn arc_extra_in(threads : Map[String, Bool], sessions : Map[String, Bool], station : String, id : String, thread : Option[Int]) -> Bool {
-  if thread is Some(t) && threads.contains(station + "\u{1}" + t.to_string()) { return true }
-  sessions.contains(station + "\u{1}" + id)
+/// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's or,
+/// with no thread, its session's: a row's `id` may be another than its session).
+fn arc_extra_in(threads : Map[String, Bool], sessions : Map[String, Bool], station : String, id : String, row : base_codec::Json) -> Bool {
+  if sessions.contains(station + "\u{1}" + id) { return true }
+  match j_opt_int(row, "thread") {
+    Some(t) => threads.contains(station + "\u{1}" + t.to_string())
+    None => match j_opt_str(row, "session") { Some(s) => sessions.contains(station + "\u{1}" + s); None => false }
+  }
+}
+
+/// `rows` (in the list's order) cut to a window of `limit`, and whether any was past it. The window bounds the rows read
+/// by time alone. A row read beside it (one shown in one of the personal Arc list's folders, or a pinned one its top
+/// names, `arc`) takes no place in it and is never cut. Which a row is goes by what it shows now, so a chat filed or
+/// taken out here stands where it will once its station takes that. The chat open in the Arc list (`reader`) takes none
+/// either where it is past the window: its groups put it at the end of its own (`personal_arc_made`). Where pinned
+/// chats fill the window no group follows them, so it is cut as any other.
+fn window_cut(rows : Array[ProjectedItem], limit : Int, arc : (Map[String, Bool], Map[String, Bool]), reader : Option[GroupPaging]) -> Bool {
+  if rows.length() <= limit { return false }
+  let pg = match reader { Some(p) if p.arc => Some(p); _ => None }
+  let folders = match pg { Some(p) => p.folders; None => None }
+  // (made only as a first row is past the window)
+  let mut kept : Option[Array[ProjectedItem]] = None
+  let mut placed = 0
+  let mut loose = false
+  let mut open = false
+  for i in 0..<rows.length() {
+    let item = rows[i]
+    let filed = match folders { Some(fs) => j_opt_str(live_pin_row(item.row, fs), "pinFolder").is_some(); None => false }
+    let is_open = match pg { Some(p) => p.is_open(item.row); None => false }
+    if !filed && !(item.pinned_at.is_some() && arc_extra_in(arc.0, arc.1, item.station, item.id, item.row)) {
+      if placed < limit {
+        placed += 1
+        if item.pinned_at.is_none() { loose = true }
+      } else {
+        if kept.is_none() {
+          let first : Array[ProjectedItem] = []
+          for j in 0..<i { first.push(rows[j]) }
+          kept = Some(first)
+        }
+        if !is_open || open || !loose { continue }
+      }
+    }
+    if is_open { open = true }
+    match kept { Some(ks) => ks.push(item); None => () }
+  }
+  match kept {
+    Some(ks) => { rows.clear(); for item in ks { rows.push(item) }; true }
+    None => false
+  }
 }
 
 /// Whether a row read apart is one of the Arc list's pinned named past its window (its thread's key, else its id's).

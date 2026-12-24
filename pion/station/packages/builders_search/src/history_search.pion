@@ -1382,6 +1382,7 @@ pub fn ActiveQuery::new(
   until_ms : Option[Int64] = None,
   now_ms : () -> Int64 = host_shim::now_ms,
   sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
@@ -1445,7 +1446,7 @@ pub fn ActiveQuery::new(
     wants_history: wants_history,
     until_ms: deadline,
     now_ms: now_ms,
-    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, expected_main_file_id~),
+    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
     history_us: 0L,
     history_deadline_truncated: false,
@@ -1488,6 +1489,10 @@ pub fn ActiveQuery::hist_stats(self : ActiveQuery) -> Option[HistStats] {
 
 pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {
   self.reading.sidecar_telemetry()
+}
+
+pub fn ActiveQuery::jobs_sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Bool, Bool) {
+  self.reading.jobs_sidecar_telemetry()
 }
 
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {

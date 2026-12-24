@@ -30,6 +30,7 @@ fn agy_hooks_test_assert_stillfail(
 
   let expected_repo_cmd = station_drivers::agy_hook_command(expected_node, expected_repo_hook, os_name)
   let expected_stop_cmd = station_drivers::agy_hook_command(expected_node, expected_stop_hook, os_name)
+  let expected_invocation_cmd = station_drivers::agy_post_invocation_command(expected_node, expected_repo_hook, os_name)
 
   // PostToolUse: [{ matcher: AGY_REPO_RULES_TOOLS, hooks: [{ type: "command", command: repo_cmd, timeout: 10 }] }]
   match prop(sf, "PostToolUse") {
@@ -62,13 +63,13 @@ fn agy_hooks_test_assert_stillfail(
     _ => panic("stillfail.PostToolUse must be an array")
   }
 
-  // PostInvocation: [{ type: "command", command: repo_cmd, timeout: 10 }]
+  // PostInvocation: [{ type: "command", command: invocation_cmd, timeout: 10 }]
   match prop(sf, "PostInvocation") {
     Arr(items) => {
       debug_assert(items.length() == 1, "PostInvocation must have 1 entry")
       let h = items[0]
       debug_assert(field(h, "type") == "command", "PostInvocation hook type")
-      debug_assert(field(h, "command") == expected_repo_cmd, "PostInvocation command: " + field(h, "command"))
+      debug_assert(field(h, "command") == expected_invocation_cmd, "PostInvocation command: " + field(h, "command"))
       match prop(h, "timeout") {
         Num(n, _) => debug_assert(n == 10.0, "PostInvocation timeout == 10")
         _ => panic("PostInvocation timeout missing")

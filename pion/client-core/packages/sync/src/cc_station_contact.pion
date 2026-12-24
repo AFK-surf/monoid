@@ -366,7 +366,7 @@ pub fn timer_who_join(had : String, who : String) -> String {
     return had
   }
   if had.length() == 0 {
-    return if who.length() > TIMER_WHO_MAX { who.slice(0, TIMER_WHO_MAX) } else { who }
+    return cap_utf8_bytes(who, TIMER_WHO_MAX)
   }
   if ("+" + had + "+").contains("+" + who + "+") {
     return had

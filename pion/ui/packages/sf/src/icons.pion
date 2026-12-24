@@ -59,34 +59,60 @@ impl collections::MapKey for IconPartsKey {
 /// An icon's shapes as its data has them (icon_data: a 24 grid's strokes), for a host to draw it in its own controls
 /// (@hostapi.nav_bar's tabs and items); "" for none of that name.
 pub fn icon_path(name : String) -> String {
-  collections::ordered_map_get_mapkey(icon_data, name).unwrap_or("")
+  match collections::ordered_map_get_mapkey(icon_data, name) {
+    Some(text) => text
+    None => match collections::ordered_map_get_mapkey(icon_told, name) {
+      Some(text) => text
+      None => match icon_numbers(name) {
+        Some(d) => {
+          let text = numbers_text(d)
+          icon_told.set(name, text)
+          text
+        }
+        None => ""
+      }
+    }
+  }
 }
 
 ///|
-/// Icon `name`'s data (icon_data's, the 24 grid) moved so its weight sits in its box's middle, for where it stands alone
+/// Icon `name` drawn `size` across in `ink` (none where there is no such icon), its pen as its size asks. `weighed`: with
+/// its weight in its middle where it stands alone in a round key (icon_weight_off).
+pub fn icon_drawn(name : String, size : Double, ink : Int64, weighed~ : Bool = false) -> Array[paint::Shape] {
+  match invar_icon_drawn(name, size, ink) {
+    Some(shapes) => if weighed { shapes_moved(shapes, icon_weight_off(name), size / 24.0) } else { shapes }
+    None => match icon_numbers(name) {
+      Some(d) => icon_shapes(d, size / 24.0, ink)
+      None => []
+    }
+  }
+}
+
+///|
+/// Whether there is an icon called `name`.
+pub fn icon_known(name : String) -> Bool {
+  invar_icon_of(name) is Some(_) || collections::ordered_map_get_mapkey(icon_data, name) is Some(_)
+}
+
+///|
+/// How far in from its box's left and right the ink of icon `name` begins, drawn `size` across (none where there is no
+/// such icon).
+fn icon_ink_in(name : String, size : Double) -> (Double, Double) {
+  if icon_known(name) { ui::shapes_ink_in(icon_drawn(name, size, 0x000000FFL), size) } else { (0.0, 0.0) }
+}
+
+///|
+/// How far icon `name` is moved on the 24 grid so its weight sits in its box's middle, for where it stands alone
 /// in a round key (play_mark's triangle is so in its disc): a chevron's open side reads as a triangle's base, its weight
-/// a sixth of its width (1 of the 24 grid's 6) off toward that side, so it is moved as far toward its point. The open and closed
-/// folders span y=4..19, so their middle needs half a grid unit to reach 12.
-fn icon_weighed(name : String, data : Array[Double]) -> Array[Double] {
-  let (dx, dy) = match name {
+/// a sixth of its width (1 of the 24 grid's 6) off toward that side, so it is moved as far toward its point.
+fn icon_weight_off(name : String) -> (Double, Double) {
+  match name {
     "chevron-left" => (-1.0, 0.0)
     "chevron-right" => (1.0, 0.0)
     "chevron-up" => (0.0, -1.0)
     "chevron-down" => (0.0, 1.0)
-    "folder" | "folder-open" => (0.0, 0.5)
-    _ => return data
+    _ => (0.0, 0.0)
   }
-  let out = data.copy()
-  let mut i = 0
-  while i + 2 < out.length() {
-    let n = out[i + 2].to_int()
-    for p in 0..<n {
-      out[i + 3 + 2 * p] += dx
-      out[i + 4 + 2 * p] += dy
-    }
-    i = i + 3 + 2 * n
-  }
-  out
 }
 
 ///|
@@ -302,10 +328,7 @@ fn icon_parts_shapes(name : String, parts : Array[Int], size : Double, ink : Int
   match parts_made.get(key) {
     Some(s) => s
     Option::None => {
-      let s = match icon_numbers(name) {
-        Some(d) => icon_shapes(icon_data_parts(d, parts), size / 24.0, ink)
-        Option::None => []
-      }
+      let s = icon_parts_cut(name, parts, size, ink)
       if parts_made.length() >= 256 {
         parts_made.clear()
       }
@@ -316,37 +339,47 @@ fn icon_parts_shapes(name : String, parts : Array[Int], size : Double, ink : Int
 }
 
 ///|
-/// Icon `name`'s numbers with its lines as `trace` gives them (icon_traced's), for icon_shapes: a mark drawn on or back
-/// along its strokes, in an old view or a node (sync_key_node).
-pub fn icon_traced_data(name : String, trace : (Int, Array[Double]) -> Array[Array[Double]]) -> Array[Double] {
-  let data : Array[Double] = []
-  match icon_numbers(name) {
-    Some(d) => {
-      let mut i = 0
-      let mut line = 0
-      while i + 2 < d.length() {
-        let w = d[i + 1]
-        let n = d[i + 2].to_int()
-        let end = i + 3 + 2 * n
-        if d[i].to_int() != 2 {
-          for pts in trace(line, collections::array_slice_clamp(d, i + 3, end)) {
-            if pts.length() >= 4 {
-              data.push(0.0)
-              data.push(w)
-              data.push((pts.length() / 2).to_double())
-              for v in pts {
-                data.push(v)
-              }
-            }
-          }
-          line = line + 1
-        }
-        i = end
+/// Of icon `name`, its parts `parts` as they are drawn: Invar's are the parts it moves by.
+fn icon_parts_cut(name : String, parts : Array[Int], size : Double, ink : Int64) -> Array[paint::Shape] {
+  if invar_icon_of(name) is Some(_) {
+    let out : Array[paint::Shape] = []
+    for part in parts {
+      for sh in invar_icon_shapes(name, size, ink, part~).unwrap_or([]) {
+        out.push(sh)
       }
     }
-    Option::None => ()
+    return out
   }
-  data
+  match icon_numbers(name) {
+    Some(d) => icon_shapes(icon_data_parts(d, parts), size / 24.0, ink)
+    None => []
+  }
+}
+
+///|
+/// Icon `name` drawn `size` across in `ink`, its lines as `trace` gives them: each line by its number and its points, the
+/// lines to draw in its place. A mark drawn on or back along its strokes (sync_key_node).
+pub fn icon_traced(name : String, size : Double, ink : Int64, trace : (Int, Array[Double]) -> Array[Array[Double]]) -> Array[paint::Shape] {
+  let out : Array[paint::Shape] = []
+  let mut line = 0
+  for sh in icon_drawn(name, size, ink) {
+    if sh.stroke == 0L {
+      continue
+    }
+    let lines : Array[(Array[Double], Bool)] = []
+    for run in sh.outlines {
+      for pts in trace(line, run.0) {
+        if pts.length() >= 4 {
+          lines.push((pts, false))
+        }
+      }
+      line = line + 1
+    }
+    if !lines.is_empty() {
+      out.push({ ..sh, outlines: lines })
+    }
+  }
+  out
 }
 
 ///|
@@ -422,7 +455,13 @@ pub fn icon_numbers(name : String) -> Option[Array[Double]] {
         icon_read.set(name, d)
         Some(d)
       }
-      Option::None => Option::None
+      Option::None => match invar_icon_numbers(name) {
+        Some(d) => {
+          icon_read.set(name, d)
+          Some(d)
+        }
+        Option::None => Option::None
+      }
     }
   }
 }

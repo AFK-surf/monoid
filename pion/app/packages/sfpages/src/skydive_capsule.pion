@@ -65,10 +65,15 @@ fn cua_same_rects(
 fn cua_pill_words(s : settings::SkydiveUiState) -> String {
   if s.paused {
     sf::t("web-pages.skydive.capsule.paused")
+  } else if s.last_error != "" && !settings::skydive_capsule_is_running(s) {
+    // (a press refused says why, not that it still listens)
+    settings::skydive_error_words(s.last_error)
   } else if s.title != "" {
     s.title
   } else if s.phase == "error" {
     sf::t("web-pages.skydive.capsule.failed")
+  } else if s.phase == "connecting" {
+    sf::t("web-pages.skydive.capsule.connecting")
   } else {
     sf::t("web-pages.skydive.capsule.listening")
   }

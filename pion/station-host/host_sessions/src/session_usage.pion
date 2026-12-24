@@ -106,9 +106,18 @@ fn session_usage_text(db : sql_db::Db, state : readops_core::ReaderState, key : 
 }
 
 // session_usage on a wait pool thread: the reads are bounded, the price catalog may be read from disk.
-fn session_usage_tool(data : String, key : String) -> Result[String,String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let out = session_usage_text(db,readops_core::ReaderState::new(builders_core::ShellClient::new(),"/"),key)
+fn session_usage_tool(data : String, key : String, stop~ : Option[IndexStop] = None) -> Result[String,String] {
+  let db = stopped_store_open(data,5000,stop)?
+  let out = session_usage_on(db,data,key,stop)
   db.close()
+  out
+}
+
+// (`db` stopped on `stop`'s word: a read it cut short is answered as the station stopping, never as the calls there are)
+fn session_usage_on(db : sql_db::Db, data : String, key : String, stop : Option[IndexStop]) -> Result[String,String] {
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(),"/")
+  load_catalog_into_reader_state(state,data)
+  let out = session_usage_text(db,state,key)
+  if index_stop_said(stop) { return Err(READ_STOPPED) }
   match out { Ok(t) => Ok(t); Err(e) => Err(e.message) }
 }

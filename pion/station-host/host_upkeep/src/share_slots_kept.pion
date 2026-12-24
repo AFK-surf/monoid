@@ -1,0 +1,98 @@
+import "base_codec"
+
+// The slots this station granted on the accounts it shares, and the sessions it ran on them itself, kept for the next
+// process (`<data>/share/slots.json`, written as the share actor stops). Without them a station started again would count
+// every shared account as empty and let new chats in past its cap, until each borrower had renewed and its own turns
+// were taken up. Slots keep the lease they had, so one nobody renews still ends in SLOT_LEASE_MS. The file names no
+// account: a slot's account is read of its profile as config.json has it now.
+
+fn slots_kept_path(data : String) -> String { data + "/share/slots.json" }
+
+fn Sharing::save_slots(self : Sharing, w : Option[World], now : Int64) -> Result[Unit, String] {
+  if self.data == "" { return Ok(()) }
+  let slots : Array[base_codec::Json] = []
+  for key in self.slots.hosted.keys() {
+    let s = self.slots.hosted[key]
+    if s.expires_at <= now { continue }
+    slots.push(base_codec::json_obj([
+      ("peer", base_codec::json_str(s.peer)),
+      ("session", base_codec::json_str(s.session)),
+      ("as", base_codec::json_str(s.as_ws)),
+      ("share", base_codec::json_str(s.share_id)),
+      ("profile", base_codec::json_str(s.profile_id)),
+      ("expiresAt", base_codec::json_int64(s.expires_at)),
+    ]))
+  }
+  let local : Array[(String, base_codec::Json)] = []
+  self.local_active.with_lock(fn(counts) {
+    for id in counts.keys() { if counts[id] > 0 { local.push((id, base_codec::json_int(counts[id]))) } }
+  })
+  let path = slots_kept_path(self.data)
+  // (a station sharing nothing keeps no file, but never leaves one that says otherwise)
+  if slots.length() == 0 && local.length() == 0 && !sh_exists(w, path) { return Ok(()) }
+  if !sh_mkdir_p(w, self.data + "/share") { return Err("cannot create share directory") }
+  write_private(path, base_codec::json_stringify(base_codec::json_obj([
+    ("at", base_codec::json_int64(now)),
+    ("slots", base_codec::json_arr(slots)),
+    ("local", base_codec::json_obj(local)),
+  ])) + "\n")
+}
+
+fn kept_ms(j : base_codec::Json, name : String) -> Int64 {
+  match jget(j, name) { Num(n, _) => n.to_int64(); _ => 0L }
+}
+
+// Before the first claim is heard. The local counts stand until the sessions actor says its own.
+fn Sharing::load_slots(self : Sharing, now : Int64) -> Unit {
+  if self.data == "" { return }
+  let kept = match read_json_disk(slots_kept_path(self.data)) { Some(j) => j; None => return }
+  let at = kept_ms(kept, "at")
+  if at > now || now - at >= SLOT_LEASE_MS { return }
+  let accounts : Map[String, String] = Map::new()
+  for p in config_profiles_disk(self.data) { accounts.set(jstr(p, "id"), self.slots.account_key(self.data, p)) }
+  match jget(kept, "slots") {
+    Arr(items) => {
+      for item in items {
+        let peer = jstr(item, "peer")
+        let session = jstr(item, "session")
+        let profile = jstr(item, "profile")
+        let until = kept_ms(item, "expiresAt")
+        if peer == "" || session == "" || until <= now || until > now + SLOT_LEASE_MS { continue }
+        match accounts.get(profile) {
+          Some(account) => self.slots.hosted.set(peer + "\x00" + session, HostedSlot::{
+            peer: peer,
+            session: session,
+            as_ws: jstr(item, "as"),
+            share_id: jstr(item, "share"),
+            profile_id: profile,
+            account_key: account,
+            expires_at: until,
+          })
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  self.local_active.with_lock(fn(counts) {
+    for kv in obj_fields(jget(kept, "local")) {
+      match kv.1 { Num(n, _) if n.to_int() > 0 && accounts.contains(kv.0) => counts.set(kv.0, n.to_int()); _ => () }
+    }
+  })
+  // This station's own chats are let in by the same count, read of the view.
+  let idx = self.build_slot_index()
+  idx.count_remote(self.slots, now)
+  for account in idx.shares_by_ak.keys() {
+    let n = idx.remote.get(account).unwrap_or(0)
+    if n == 0 { continue }
+    for pair in idx.shares_by_ak[account] {
+      let cap = profile_cap(self.slots, pair.1, idx.account_cap.get(account).unwrap_or(None))
+      self.view_set(pair.0, Some(n.to_string() + ":" + cap.unwrap_or(0).to_string()))
+    }
+  }
+}
+
+/// Whether profile `id` is a subscription borrowed from another station, whose host counts its sessions.
+pub fn borrowed_subscription_on_disk(data : String, id : String) -> Bool {
+  match profile_by_id_disk(data, id) { Some(p) => borrowed_profile(p) && subscription(p); None => false }
+}

@@ -666,7 +666,7 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     } else {
       store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
     }
-    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { eligible_peer_http(store, ws, peer, secs).is_some() }
+    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { device_tunnel_allowed(store, ws, peer, secs, true) }
     let peer_gone = store.peers_current && !still
     if ws_gone || peer_gone {
       self.duplex_cut(token, d)
@@ -680,7 +680,7 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
         still_member = true
       } else {
         for m in store.memberships(secs.to_double()) {
-          if eligible_peer_http(store, m.workspace, peer, secs).is_some() || org_oneway_forward_peer(store, m.workspace, peer, secs) {
+          if device_tunnel_allowed(store, m.workspace, peer, secs, true) || org_oneway_forward_peer(store, m.workspace, peer, secs) {
             still_member = true
             break
           }

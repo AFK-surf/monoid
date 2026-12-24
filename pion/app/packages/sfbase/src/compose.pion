@@ -334,6 +334,9 @@ fn writing_cached(src : Source, key : String) -> Writing {
                     }
                     Option::None => ()
                   }
+                  if !composing {
+                    refs_flush_deferred_sync(key)
+                  }
                 })
               }, loc="src/sfbase/compose.pion@stillfail")
               |> ignore

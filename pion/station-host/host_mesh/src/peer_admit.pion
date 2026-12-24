@@ -76,8 +76,122 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
   None
 }
 
+/// Exact allowlist of methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
+/// Default-deny: no prefix wildcards. Hard-denies sync/lock/memory/share/ways/marks/replica/records/person/handoff/notice,
+/// connect cluster mutations (`connect.take`, `connect.moved`, `connect.holds`, etc.), rig lifecycle/delegation
+/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), vault RPCs (`vault.*`: a use there would hand A's
+/// secrets to B's machine, and a chat opened on B uses B's own),
+/// reverse callbacks (`task.changed`), and all unknown methods.
+pub fn inbound_controller_method(method : String) -> Bool {
+  match method {
+    // Describe, session reads/writes (non-led enforced in peer_sessions/peer_chat_writes), search, skills, projects
+    "describe"
+    | "session.list"
+    | "session.read"
+    | "session.file"
+    | "session.put"
+    | "session.open"
+    | "session.message"
+    | "session.create"
+    | "session.create.preset"
+    | "session.create.speed"
+    | "session.create.preset.speed"
+    | "session.create.preset.tui"
+    | "session.archive"
+    | "session.configure"
+    | "session.close"
+    | "session.size"
+    | "thread.classify"
+    | "search.query"
+    | "skill.read"
+    | "projects.names"
+    // Remote task execution & file transfer
+    | "task.prepare"
+    | "task.start"
+    | "task.get"
+    | "task.gets"
+    | "task.log"
+    | "task.stop"
+    | "task.files"
+    | "task.collected"
+    | "task.list"
+    | "task.mirrors"
+    | "task.clean"
+    | "file.get"
+    | "file.put"
+    // Directory sync for remote tasks
+    | "sync.begin"
+    | "sync.put"
+    | "sync.commit"
+    | "sync.abort"
+    | "sync.changes"
+    | "sync.base"
+    | "sync.have"
+    | "sync.manifest"
+    // The station's own devices (their tunnels go the way of its forwarded ports: `controller_forward`)
+    | "devices.list"
+    // Read-only rig/connect inspection
+    | "rig.describe"
+    | "connect.list" => true
+    _ => false
+  }
+}
+
+/// On a controlled station (B), returns the matching controller entry when `ws` is B's home workspace and `id`
+/// is an admitted org one-way inbound controller.
+fn inbound_controller_peer(store : station_cloud::CloudStore, ws : String, id : String, _secs : Int64) -> Option[station_cloud::InboundController] {
+  if !store.peers_current || store.removed() || id == "" || !store.is_home(Some(ws)) { return None }
+  for ic in store.inbound_controllers() {
+    if ic.id == id { return Some(ic) }
+  }
+  None
+}
+
+/// On a controller station (A), returns `(workspace, peer_json)` for a controlled target station.
+/// When `wanted_ws` is `Some(w)` (non-empty), matches strictly within `w`. When `None`, requires a unique match.
+fn controlled_target_peer(store : station_cloud::CloudStore, wanted_ws : Option[String], id : String, _secs : Int64) -> Option[(String, base_codec::Json)] {
+  if !store.peers_current || store.removed() || id == "" { return None }
+  match wanted_ws {
+    Some(w) if w != "" => {
+      for cw in store.controlled_workspaces() {
+        if cw.workspace != w { continue }
+        for peer in cw.peers {
+          if station_common::json_str_field(peer, "id") == Some(id) { return Some((cw.workspace, peer)) }
+        }
+      }
+      None
+    }
+    _ => {
+      let mut found : Option[(String, base_codec::Json)] = None
+      for cw in store.controlled_workspaces() {
+        for peer in cw.peers {
+          if station_common::json_str_field(peer, "id") == Some(id) {
+            if found.is_some() { return None }
+            found = Some((cw.workspace, peer))
+          }
+        }
+      }
+      found
+    }
+  }
+}
+
+/// On a controller station (A), permits only `task.changed` notifications pushed back from a controlled peer `(ws, id)`.
+fn accepts_controlled_notification(store : station_cloud::CloudStore, ws : String, id : String, method : String, secs : Int64) -> Bool {
+  method == "task.changed" && controlled_target_peer(store, Some(ws), id, secs).is_some()
+}
+
 /// Whether `q`'s station may still answer it: as it was admitted when asked, a rig only where it was let ask one.
 fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
+  if q.inbound_controller {
+    return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some() && (q.method == "" || inbound_controller_method(q.method))
+  }
+  if q.controlled_target {
+    return controlled_target_peer(store, Some(q.workspace), q.peer, secs).is_some()
+  }
+  if q.inbound_controller_notify {
+    return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some()
+  }
   peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() ||
   (q.allow_moved_offered && moved_offered_peer(store, self_id, q.workspace, q.peer, secs).is_some()) ||
   (q.bootstrap_peer && (q.method == "" || bootstrap_person_method(q.method) || (q.allow_rig && store.rig_in(q.workspace).is_some() && (q.method == "rig.added" || q.method == "rig.proof"))) && bootstrap_waiting_peer(store, self_id, q.workspace, q.peer, secs)) ||

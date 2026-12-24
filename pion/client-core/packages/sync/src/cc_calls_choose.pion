@@ -479,7 +479,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         }
         set("model", base_codec::json_str(mm))
       }
-      None => ()
+      // (an ACP agent's default model, which has no name: the one picked before is let go of)
+      None => if ch_given(params, "model") && cj_string(params, "runtime") == Some("acp") { set("model", base_codec::Json::Null) }
     }
     match present::cj_text(params, "runtime") {
       Some(rt) => {
@@ -976,9 +977,45 @@ fn choose_combo_views(cs : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+/// The models the control `of_name` of `station` lists: its panel's own (`choose_now_of`), so what is let go of is found
+/// among the rows shown; its station's whole where the control is not known.
+fn ClientCore::choose_combo_options(self : ClientCore, station : String, of_name : String) -> Array[base_codec::Json] {
+  if present::choose_of(of_name, self.lang) is Ok(o) {
+    if self.choose_now_of(station, o) is Ok(Some(now)) { return now.options }
+  }
+  match self.choose_model_overview(station) {
+    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
+    None => []
+  }
+}
+
+/// The configuration `v` as a panel of `opts` shows it (`frequent_combos`): its model by the name it is listed under now,
+/// a level that was part of its name apart.
+fn choose_combo_shown(opts : Array[base_codec::Json], v : base_codec::Json, lang : String) -> base_codec::Json {
+  let rt = cj_string(v, "runtime")
+  let vm = cj_string(v, "model")
+  if vm.is_none() { return v }
+  if rt == Some("agy") || rt == Some("devin") {
+    match present::match_tiered(opts, vm, lang) {
+      Some((entry, te, trt)) => if Some(trt) == rt {
+        let eff = match present::cj_text(v, "effort") {
+          Some(e) => base_codec::json_str(e)
+          None => if present::ch_has(present::ch_strings(present::cj_arr(present::cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
+        }
+        return present::cj_with(present::cj_with(v, "model", present::cj_at(entry, "model")), "effort", eff)
+      }
+      None => ()
+    }
+  }
+  match present::option_of(opts, vm, lang) {
+    Some(e) => present::cj_with(v, "model", present::cj_at(e, "model"))
+    None => v
+  }
+}
+
 /// `like` (`pick.like`): model `m` starred or not in the workspace of the control's station; with `combo`, that
 /// configuration of it alone, its model's own star as it was.
-fn ClientCore::choose_like(self : ClientCore, station : String, m : String, liked : Bool, combo : Option[base_codec::Json] = None) -> Result[Unit, protocol::CoreError] {
+fn ClientCore::choose_like(self : ClientCore, station : String, m : String, liked : Bool, combo : Option[base_codec::Json] = None, of_name : String = "") -> Result[Unit, protocol::CoreError] {
   if m.length() == 0 {
     return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "model")])))
   }
@@ -1012,11 +1049,19 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     }
     next.push(v)
   }
+  // (a configuration's star was kept under the name its model had then: every one shown as this row is this one's)
+  let opts = if combo.is_some() { self.choose_combo_options(station, of_name) } else { [] }
+  let same_row = fn(k : String) -> Bool {
+    match (combo, present::combo_of_star(k)) {
+      (Some(c), Some(kept)) => present::same_combo(choose_combo_shown(opts, kept, self.lang), choose_combo_shown(opts, c, self.lang))
+      _ => false
+    }
+  }
   // (it and its tiers from before unstarred, one change more each; then it starred, where it is)
   for i in 0..<was.length() {
     let (k, on, rev, kat) = was[i]
     let split = present::split_agy_tier(k)
-    let of_it = k == key || (combo.is_none() && !present::is_combo_star(k) && (present::model_key(k) == key || (match split { Some((b, _)) => present::model_key(b) == key; None => false })))
+    let of_it = k == key || (on && same_row(k)) || (combo.is_none() && !present::is_combo_star(k) && (present::model_key(k) == key || (match split { Some((b, _)) => present::model_key(b) == key; None => false })))
     if !of_it {
       continue
     }
@@ -1059,7 +1104,7 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
 
 /// `forget` (`pick.forget`): the combination `choice` no longer among those used most in the control's workspace; what
 /// was let go of answered, to be put back (`choose_unforget`).
-fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_codec::Json, of_name : String = "") -> Result[base_codec::Json, protocol::CoreError] {
   let lang = self.lang
   if present::cj_text(choice, "model").is_none() {
     return Err(invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "model")])))
@@ -1069,40 +1114,11 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
     Some(h) => present::cj_arr_of(h)
     None => []
   }
-  let opts = match self.choose_model_overview(station) {
-    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
-    None => []
-  }
-  let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {
-    let rt = cj_string(v, "runtime")
-    let vm = match cj_string(v, "model") {
-      Some(x) => x
-      None => return v
-    }
-    if rt != Some("agy") && rt != Some("devin") {
-      return match present::option_of(opts, Some(vm), lang) {
-        Some(e) => present::cj_with(v, "model", present::cj_at(e, "model"))
-        None => v
-      }
-    }
-    match present::match_tiered(opts, Some(vm), lang) {
-      Some((entry, te, trt)) => {
-        if Some(trt) != rt {
-          return v
-        }
-        let eff = match present::cj_text(v, "effort") {
-          Some(e) => base_codec::json_str(e)
-          None => if present::ch_has(present::ch_strings(present::cj_arr(present::cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
-        }
-        present::cj_with(present::cj_with(v, "model", present::cj_at(entry, "model")), "effort", eff)
-      }
-      None => v
-    }
-  }
+  let opts = self.choose_combo_options(station, of_name)
   let left : Array[base_codec::Json] = []
   let gone : Array[base_codec::Json] = []
   for i in 0..<history.length() {
-    if !present::same_combo(history[i], choice) && !present::same_combo(norm_entry(history[i]), choice) {
+    if !present::same_combo(history[i], choice) && !present::same_combo(choose_combo_shown(opts, history[i], lang), choice) {
       left.push(history[i])
     } else {
       gone.push(history[i])

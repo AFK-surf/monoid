@@ -30,6 +30,39 @@ test "model search reuses only unchanged options under the same makers" {
 }
 
 ///|
+test "model search indexes profile names and refreshes kept index when a profile is renamed" {
+  let maker = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("m")), ("title", codec::Json::String("Anthropic"))]))
+  let makers = [maker]
+  let make_opt = fn(name : String, profiles : Array[String]) {
+    let ps = collections::arr_map(profiles, fn(s) { codec::Json::String(s) })
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("maker", maker),
+      ("name", codec::Json::String(name)),
+      ("model", codec::Json::String("m-" + name)),
+      ("profiles", codec::Json::Array(ps)),
+    ]))
+  }
+  let a = make_opt("Alpha", ["Work Proxy", "Backup Key"])
+  let b = make_opt("Beta", ["Personal Relay"])
+  let index = triple_build_search_index([a, b], makers, None)
+  if !triple_search_matches(index.entries[0], ["work", "proxy"]) || !triple_search_matches(index.entries[1], ["relay"]) {
+    panic("search did not match indexed profile names")
+  }
+  if triple_search_matches(index.entries[0], ["relay"]) {
+    panic("search matched unrelated profile name")
+  }
+  // Renaming b's profile produces a new option object for b while a stays unchanged.
+  let b_renamed = make_opt("Beta", ["Team Gateway"])
+  let next = triple_build_search_index([a, b_renamed], makers, Some(index))
+  if !physical_equal(index.entries[0], next.entries[0]) {
+    panic("unchanged option was not reused in search index")
+  }
+  if triple_search_matches(next.entries[1], ["relay"]) || !triple_search_matches(next.entries[1], ["gateway"]) {
+    panic("renamed profile did not refresh kept search index")
+  }
+}
+
+///|
 test "model name width reserves the unselected hint when borrowing and follows font scale" {
   let o = codec::Json::Object(collections::ordered_map_from_array([
     ("model", codec::Json::String("a")), ("name", codec::Json::String("A")),

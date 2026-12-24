@@ -373,6 +373,59 @@ test("the Windows installer checks for Git Bash and warns before and after insta
   }
 });
 
+test("the monoid Windows installer goes on with the still.fail station already here", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}\\(.*?^}$`, "ms"))![0];
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-home-"));
+  try {
+    const at = (name: string, ...files: string[]) => {
+      const home = join(dir, name);
+      mkdirSync(home);
+      for (const file of files) mkdirSync(join(home, file), { recursive: true });
+      return home;
+    };
+    const homes: [string, string, string][] = [
+      [at("run-by-the-app", ".stillfail/bundled"), "", ".stillfail"],
+      [at("installed", ".stillfail/app"), "", ".stillfail"],
+      [at("both", ".stillfail/app", ".monoid/app"), "", ".monoid"],
+      [at("fresh"), "", ".monoid"],
+      [at("empty", ".stillfail"), "", ".monoid"],
+      [at("tasks", ".stillfail/app"), "9d2e6a41c07b", ".monoid"],
+      [at("only-tasks", ".stillfail/mesh"), "", ".monoid"],
+      [at("its-task", ".stillfail"), "", ".stillfail"],
+      [at("its-task-named", ".stillfail"), "", ".stillfail"],
+      [at("its-task-slashes", ".stillfail"), "", ".stillfail"],
+      [at("another-homes-task", ".stillfail"), "", ".monoid"],
+    ];
+    const cloud = { origin: "https://app.still.fail", workspace: "w1", joined: [{ workspace: "w2", rig: { owner: "u2" } }] };
+    writeFileSync(join(homes[1]![0], ".stillfail", "app", "x"), "");
+    mkdirSync(join(homes[1]![0], ".stillfail", "mesh"));
+    writeFileSync(join(homes[1]![0], ".stillfail", "mesh", "cloud.json"), JSON.stringify(cloud, null, 2));
+    writeFileSync(join(dir, "only-tasks", ".stillfail", "mesh", "cloud.json"), JSON.stringify({ ...cloud, rig: { owner: "u1" } }, null, 2));
+    writeFileSync(join(dir, "its-task-named", ".stillfail", "windows.json"), '{ "task": "mine" }');
+    // (the machine's tasks, by name, in place of Windows' own: what each runs)
+    const tasks = (home: string) => {
+      const of = (name: string, data: string) => `if ($TaskPath -eq '\\' -and $TaskName -eq '${name}') { return @{ Actions = @(@{ Execute = 'station-w.exe'; Arguments = 'run --data "${q(data)}"'; WorkingDirectory = $null }) } }`;
+      const said: Record<string, string> = {
+        [join(dir, "its-task")]: of("still.fail station", join(home, ".stillfail")),
+        [join(dir, "its-task-named")]: of("mine", join(home, ".stillfail")),
+        [join(dir, "its-task-slashes")]: of("still.fail station", `${home.replaceAll("\\", "/")}\\.stillfail`),
+        [join(dir, "another-homes-task")]: of("still.fail station", join(home, ".stillfail-test")),
+      };
+      return `function Get-ScheduledTask { param($TaskPath, $TaskName) ${said[home] ?? ""}; throw 'no such task' }`;
+    };
+    const file = join(dir, "home.ps1");
+    writeFileSync(file, "\ufeff" + ["$product = 'monoid'; $productName = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("OnlyTasks"), fn("StationHome"),
+      ...homes.map(([home, rig]) => `${tasks(home)}\n$Rig = '${rig}'; [Console]::Out.WriteLine((StationHome '${q(home)}'))`)].join("\n"));
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), homes.map(([home, , own]) => join(home, own)));
+    assert.ok(ran.stderr.includes(`STILLFAIL_DATA=${join(homes[0]![0], ".monoid")}`), ran.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the monoid Windows installer preserves still.fail task and command identity for ~/.stillfail", () => {
   const script = windowsInstallScript("https://app.monoid.build", "beta", "zh");
   assert.match(script, /\$leafData -eq '\.stillfail'.*\$product = 'stillfail'; \$productName = 'still\.fail'/);

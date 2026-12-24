@@ -392,7 +392,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
   offer(action_offered("chat.new", "compose", fn() { new_chat() }))
   // (the wide frame's alone; not in the settings, whose list never folds: side_stays)
   if wide_frame && !side_stays() {
-    offer(action_offered("sidebar.toggle", "panel-open", fn() { sidebar_toggle() }))
+    offer(action_offered("sidebar.toggle", "sidebar", fn() { sidebar_toggle() }))
   }
   offer(action_offered("settings", "settings", fn() { open_settings() }))
   offer(action_offered("shortcuts", "keyboard", fn() { wide.keys_open.set(true) }))

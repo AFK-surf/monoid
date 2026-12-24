@@ -805,6 +805,18 @@ test "memory.put: PUT /memory with path, text and baseHash, and the memory read 
   }
 }
 
+test "profile.retryLimit: POST /profiles/:id/retry-limit of the account's station, nothing in its body" {
+  let params = base_codec::json_obj([("station", base_codec::json_str(OPS_WS + "/st1")), ("id", base_codec::json_str("a/b"))])
+  match ops_request("profile.retryLimit", params) {
+    OpResult::Ok(r) => cc_calls_ops_must(r.method == "POST" && r.path == "/profiles/a%2Fb/retry-limit" && r.body is None, "its request: " + r.path)
+    _ => cc_calls_ops_must(false, "profile.retryLimit maps")
+  }
+  match ops_request("profile.retryLimit", base_codec::json_obj([("station", base_codec::json_str(OPS_WS + "/st1"))])) {
+    OpResult::Invalid(_) => ()
+    _ => cc_calls_ops_must(false, "no account, no request")
+  }
+}
+
 test "memory.create, memory.delete and memory.put's resolveConflict map as ops.ts does, the memory read again after each" {
   let st = base_codec::json_str(OPS_WS + "/st1")
   match ops_request("memory.create", base_codec::json_obj([("station", st), ("name", base_codec::json_str("release-notes")), ("text", base_codec::json_str("x\n")), ("ignored", base_codec::json_str("x"))])) {

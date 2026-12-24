@@ -220,6 +220,90 @@ for (const failure of ["context", "fallback", null] as const) {
   });
 }
 
+for (const outcome of ["resolve", "close-while-resuming", "reject"] as const) {
+  const title = outcome === "resolve"
+    ? "a suspended remote-screen audio context is resumed before capturing"
+    : outcome === "close-while-resuming"
+      ? "a remote-screen microphone closed while resuming stops cleanly"
+      : "a rejected audio context resume releases the remote-screen microphone";
+  test(title, async (t) => {
+    const resumeGate = Promise.withResolvers<void>();
+    let resumed = 0;
+    let stopped = 0;
+    let closed = 0;
+    let state = "suspended";
+    const globals = {
+      navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped++; } }] }) } },
+      AudioContext: class {
+        get state() { return state; }
+        sampleRate = 48_000;
+        destination = {};
+        createMediaStreamSource() {
+          return { connect: (node: { connect(): void }) => node };
+        }
+        createScriptProcessor() {
+          return { connect: () => undefined };
+        }
+        async resume() {
+          resumed++;
+          await resumeGate.promise;
+          state = "running";
+        }
+        async close() {
+          closed++;
+          state = "closed";
+        }
+      },
+    };
+    for (const [name, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, name, previous);
+        else Reflect.deleteProperty(globalThis, name);
+      });
+    }
+    const page = new ScreenPeripherals({ post: () => undefined, canvas: () => null });
+    opened(page.views);
+    page.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
+    page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true) } } });
+    await new Promise<void>((done) => setImmediate(done));
+    assert.equal(resumed, 1);
+    assert.equal(page.micView, "screen-view-1");
+
+    if (outcome === "close-while-resuming") {
+      page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(false) } } });
+      assert.equal(page.micView, null);
+      resumeGate.resolve();
+      await new Promise<void>((done) => setImmediate(done));
+      assert.equal(page.micView, null);
+      assert.equal(stopped, 1);
+      assert.equal(closed, 1);
+      return;
+    }
+
+    if (outcome === "reject") {
+      resumeGate.reject(new Error("resume blocked"));
+      await new Promise<void>((done) => setImmediate(done));
+      assert.equal(page.micView, null);
+      assert.equal(stopped, 1);
+      assert.equal(closed, 1);
+      return;
+    }
+
+    resumeGate.resolve();
+    await new Promise<void>((done) => setImmediate(done));
+    assert.equal(state, "running");
+    assert.equal(page.micView, "screen-view-1");
+    assert.equal(stopped, 0);
+    assert.equal(closed, 0);
+    page.stop();
+    assert.equal(page.micView, null);
+    assert.equal(stopped, 1);
+    assert.equal(closed, 1);
+  });
+}
+
 test("a controller's state: its buttons' bits, its sticks past the dead zone, its triggers; sent as it changes, or held off rest", () => {
   const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: i === 0 || i === 16, value: i === 7 ? 0.75 : i === 0 ? 1 : 0 }));
   const input = padInput({ index: 1, connected: true, mapping: "standard", buttons, axes: [DEAD_ZONE / 2, -0.5, 1.5, 0] });

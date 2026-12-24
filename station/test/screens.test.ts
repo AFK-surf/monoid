@@ -25,11 +25,12 @@ import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerSc
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/app.ts";
 import { HelperGrants } from "../src/helper/grants.ts";
-import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage } from "../src/screens/desktop.ts";
+import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage, windowWords } from "../src/screens/desktop.ts";
 import { dropFolder } from "../src/drive/drive.ts";
-import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
+import { accessShown, ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
 import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
@@ -2498,7 +2499,7 @@ test("what a view cannot be: answered with a status and why, in the asker's lang
   const said = await body(refused);
   assert.equal(
     said.error,
-    "This Mac hasn't let still.fail Helper record its screen or control it yet. A permission window is open on that Mac: click Allow there, drag still.fail Helper into the list in System Settings, then open the screen again.",
+    "This Mac hasn't let still.fail record or control its screen yet. Allow still.fail Helper in the window that opened there, then open the screen again.",
   );
   assert.deepEqual(said.access, { capture: false, control: false, message: said.error, app: "still.fail Helper", path: "/x/still.fail Helper.app", asking: true });
   source.refuse = new Error("tab crashed");
@@ -2870,7 +2871,11 @@ class FakeHelperApp {
   watches: number[] = [];
   reveals: string[] = [];
   copy: ((payload: Buffer) => void) | null = null;
+  /// Takes the ask for its window and shows none.
+  stuck = false;
   asking = false;
+  /// What its window is up for.
+  askedFor: string[] = ["capture", "control"];
   restartOnce = false;
   failing = false;
   viewError: { error: string; code: string } | null = null;
@@ -2985,10 +2990,13 @@ class FakeHelperApp {
           if (typeof ask.on === "boolean" && !(ask.on === false && ask.lock === true && this.unlocked)) this.curtain = ask.on;
           return line({ ok: true, on: this.curtain });
         case "status":
-          return line({ ...this.status, asking: this.asking });
+          return line({ ...this.status, asking: this.asking, asked: this.asking ? this.askedFor : [] });
         case "permissions.show":
           this.shown.push(ask.words);
-          this.asking = true;
+          if (!this.stuck) {
+            this.asking = true;
+            this.askedFor = ask.grants;
+          }
           return line({ ok: true });
         case "watch":
           this.watching++;
@@ -3115,6 +3123,18 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }));
   assert.equal(fake.shown.length, 2);
   assert.equal(fake.launches, 1);
+  // Asked for and not come up: never said to be coming, but why.
+  fake.asking = false;
+  fake.stuck = true;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  // So too while its window is up for a folder alone.
+  fake.asking = true;
+  fake.askedFor = ["documents"];
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  assert.match(accessShown({ capture: false, control: true, unshown: "byHand" }, "en")!.message, /allow still\.fail Helper in System Settings › Privacy & Security › Screen Recording$/);
+  assert.match(accessShown({ capture: false, control: true, unshown: "signedOut" }, "en")!.message, /Sign in to this Mac with the account that runs the station/);
+  fake.stuck = false;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === true && e.access.unshown === undefined);
   // Granted: seen at the next look.
   fake.status = { ...fake.status, capture: true, control: true };
   fake.asking = false;
@@ -3122,6 +3142,53 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   assert.deepEqual(desktop.access(), { capture: true, control: true, app: "still.fail Helper", path: join(dir, HELPER_APP) });
   await desktop.close();
   fake.close();
+});
+
+test("the helper's window says how macOS 27.3 adds an app, in each language", () => {
+  const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
+  for (const panel of said) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
+    for (const key of ["picker.screen_recording", "picker.screen_recording.title", "picker.accessibility", "picker.accessibility.title"]) {
+      // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
+      assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
+      assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
+    }
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
+      assert.ok(panel[`permission_flow.${key}`], key);
+    }
+  }
+  // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
+  for (const step of said.flatMap((panel) => [panel["permission_flow.picker.screen_recording"]!, panel["permission_flow.picker.accessibility"]!])) {
+    const parts = step.split("**");
+    assert.ok(parts.length > 1 && parts.length % 2 === 1, step);
+    for (let i = 1; i < parts.length; i += 2) {
+      assert.ok(!(/[\p{L}\p{N}]$/u.test(parts[i - 1]!) && /^\p{P}/u.test(parts[i]!)), step);
+      assert.ok(!(/\p{P}$/u.test(parts[i]!) && /^[\p{L}\p{N}]/u.test(parts[i + 1]!)), step);
+    }
+  }
+  // As System Settings itself says it.
+  assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
+    "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
+  ]);
+  // Its two buttons named alike are told apart: the + menu's (add this app) and the next window's (not to be pressed).
+  const menu = ["Choose App…”", "「选取App…」", "「選擇 App⋯」", "「アプリを選択…」", "‘앱 선택…’"];
+  const next = ["Choose Apps”", "「选取App」", "「選擇App」", "「アプリを選択」", "‘앱 선택’"];
+  const override = ["Override System Protections", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  for (const [at, panel] of said.entries()) {
+    const second = panel["permission_flow.picker.accessibility"]!.split("\n")[1]!;
+    assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
+    assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
+    assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+  }
+});
+
+test("the helper's window names the Helper of the station's product, in every word of it", (t) => {
+  t.after(() => setStationCloud(null));
+  setStationCloud("https://app.monoid.build");
+  for (const lang of ["en", "zh", "zh-TW", "ja", "ko"] as const) {
+    const said = JSON.stringify(windowWords(lang));
+    assert.ok(said.includes("monoid Helper") && !said.includes("still.fail"), said);
+  }
 });
 
 test("the helper app: found again by the station's next process, started anew when its code changed", { skip: WINDOWS }, async () => {

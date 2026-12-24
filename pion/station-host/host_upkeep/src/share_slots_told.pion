@@ -3,7 +3,9 @@
 
 // What `peer` was answered of share `id`'s slots, kept as the sig its next change is weighed against.
 fn SlotBook::answered(self : SlotBook, id : String, peer : String, sig : String) -> Unit {
-  self.last_told.set(id + "\x00" + peer, sig)
+  let tkey = id + "\x00" + peer
+  // (what it was told of a Team account's limits stands till it is told anew: share_team_limits.pion)
+  self.last_told.set(tkey, sig + team_sig_of(self.last_told.get(tkey).unwrap_or("")))
   match self.counted.get(id) {
     Some(m) => m.set(peer, true)
     None => { let m : Map[String, Bool] = Map::new(); m.set(peer, true); self.counted.set(id, m) }
@@ -31,7 +33,7 @@ fn Sharing::clear_hosted_slots_for_share(self : Sharing, now : Int64, id : Strin
   if affected.length() > 0 {
     let idx = self.build_slot_index()
     idx.count_remote(self.slots, now)
-    for ak in affected { self.broadcast_slots_for_account(idx, ak, "") }
+    for ak in affected { self.broadcast_slots_for_account(idx, ak, "", now~) }
     self.wake_slot_freed()
   }
 }

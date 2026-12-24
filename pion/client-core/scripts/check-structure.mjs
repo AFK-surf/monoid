@@ -193,6 +193,11 @@
 //    entry falls to what it holds (or goes). Add a top-level `WHERE … IS NOT excluded.…` guard or use
 //    `store::sql_guarded_upsert`.
 //
+// 25. The SQLite the apps run is the one `R25_ENGINE` says: the packages `sql_native` depends on and the C it links
+//    (tests' links aside), the bundled SQLite's version (`client/Cargo.lock` `libsqlite3-sys`) and every PRAGMA the
+//    driver sets. Row-for-row equal answers say nothing of speed, so a change of any is shown beside the engine
+//    before it (`packages/store/AGENTS.md`) before the list here is changed.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -352,8 +357,8 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 const R22_UNTYPED_TOPICS = new Set([
   "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
-  "chatRows", "chatSubchats", "chatWatch", "composer", "connect",
-  "connectFlow", "connection", "connects", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
+  "chatRows", "chatSubchats", "chatWatch", "composer",
+  "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
   "driveTransfers", "filePeek", "filesTabs", "fleet", "folder", "folders", "fonts", "host", "hub",
   "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
@@ -361,8 +366,8 @@ const R22_UNTYPED_TOPICS = new Set([
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "preset", "presets", "previewLoad", "profile",
   "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles", "profilesOverview",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp", "slackTokens", "station", "stationDiag", "stationNet",
-  "stationPart", "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
+  "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
+  "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
   "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
@@ -377,13 +382,13 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_marks.pion": 2,
   "packages/store/src/chat_named.pion": 10,
   "packages/store/src/chat_thread_id.pion": 3,
-  "packages/store/src/detail_jobs.pion": 7,
+  "packages/store/src/detail_jobs.pion": 4,
   "packages/store/src/elsewhere_reads.pion": 4,
   "packages/store/src/event_cursor.pion": 2,
   "packages/store/src/history_reads.pion": 5,
   "packages/store/src/md.pion": 4,
   "packages/store/src/moved.pion": 3,
-  "packages/store/src/open_reads.pion": 22,
+  "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
   "packages/store/src/profile_pace.pion": 2,
@@ -3074,6 +3079,48 @@ function checkTableGeneration(files, read, most = R23_TABLE_GEN_MOST) {
 /// table in lower case, `*` where a value names it or its `INSERT INTO` is outside this chain.
 const UNGUARDED_UPSERTS = new Map();
 
+const R25_DRIVER = "packages/sql_native/src/sql_native.pion";
+const R25_MANIFEST = "packages/sql_native/pion.toml";
+const R25_ENGINE = {
+  deps: ["base_codec", "shell", "shell_native", "sql", "sqlite_ffi", "wire"],
+  links: [
+    "-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native", "../../../station/packages/sqlite_ffi/native/station_sqlite.c",
+    "native/sql_native_os.c", "native/sql_native_wal_worker.c",
+  ],
+  sqlite: "0.37.0",
+  // (`…`: a value the driver works out)
+  pragmas: [
+    "auto_vacuum = INCREMENTAL", "busy_timeout = …", "cache_size = -16384", "journal_mode = WAL", "journal_size_limit = 33554432",
+    "locking_mode = EXCLUSIVE", "locking_mode = NORMAL", "recursive_triggers = OFF", "synchronous = NORMAL", "temp_store = MEMORY",
+    "wal_autocheckpoint = …",
+  ],
+};
+
+/// The engine as the sources say it, in `R25_ENGINE`'s shape.
+function engineOf(manifest, driver, lock) {
+  const deps = [], links = new Set();
+  let section = "";
+  for (const line of manifest.split("\n").map((l) => l.trim())) {
+    const head = /^\[(.+)\]$/.exec(line);
+    if (head) section = head[1];
+    else if (line === "" || line.startsWith("#")) continue;
+    else if (section === "dependencies") deps.push(line.split("=")[0].trim());
+    else if (/^link(\.|$)/.test(section) && !section.startsWith("link.test")) {
+      for (const m of line.replace(/^\w+\s*=/, "").matchAll(/"([^"]*)"/g)) links.add(m[1]);
+    }
+  }
+  const sqlite = /name = "libsqlite3-sys"\nversion = "([^"]+)"/.exec(lock)?.[1] ?? "none";
+  const pragmas = new Set();
+  for (const c of sqlChains(driver)) for (const m of c.sql.matchAll(/\bPRAGMA\s+(\w+\s*=[^;]*)/gi)) pragmas.add(m[1].replace(/\x01/g, "…").replace(/\s+/g, " ").trim());
+  return { deps: deps.sort(), links: [...links].sort(), sqlite, pragmas: [...pragmas].sort() };
+}
+
+function checkEngine(manifest, driver, lock, known = R25_ENGINE) {
+  const now = engineOf(manifest, driver, lock);
+  return Object.keys(known).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(known[k])).map((k) =>
+    `rule 25: the apps' SQLite is not the one R25_ENGINE says (\`${k}\`: ${JSON.stringify(now[k])}, not ${JSON.stringify(known[k])}): a change of engine, driver or pragma passes sql_native's real_size_test.pion with its bounds as they are, raises no step or page ceiling in the same pull request, and shows there client-db-real-shapes' table of the two engines (packages/store/AGENTS.md); then say the new one in R25_ENGINE (alone, where the SQLite and how it runs are the same as before)`);
+}
+
 function sqlWordAt(s, i, word) {
   const len = word.length;
   if (i > 0 && /[A-Za-z0-9_]/.test(s[i - 1])) return false;
@@ -4099,6 +4146,16 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, [firstR24Ge2]: R24_UNGUARDED_UPSERT_MOST[firstR24Ge2] - 1 }).length === 1, "rule 24: an entry below what its file holds fails");
     assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, "packages/store/src/nonexistent.pion#t": 1 }).some((e) => e.includes("delete its entry")), "rule 24: a bogus entry fails with delete its entry");
     assert(checkUnguardedUpserts(files, read, { ...R24_UNGUARDED_UPSERT_MOST, "packages/store/src/nonexistent.pion#t": 0 }).some((e) => e.includes("not a count above 0")), "rule 24: a zero entry fails as non-positive");
+    const lock = `[[package]]\nname = "libsqlite3-sys"\nversion = "${R25_ENGINE.sqlite}"\n`;
+    const [toml, driver] = [read(R25_MANIFEST), read(R25_DRIVER)];
+    const engine = (t, d, l) => checkEngine(t, d, l).map((e) => /\(`(\w+)`/.exec(e)[1]).join();
+    assert(engine(toml, driver, lock) === "", "rule 25: the engine as it stands passes");
+    assert(engine(toml.replace("sqlite_ffi =", "sqlite ="), driver, lock) === "deps", "rule 25: another SQLite package fails");
+    assert(engine(toml.replace("-DSTQ_USE_SF_SQLITE3", "-DOTHER").replaceAll("-DSTQ_USE_SF_SQLITE3", "-DOTHER"), driver, lock) === "links", "rule 25: other C linked fails");
+    assert(engine(toml.replace(/\[link\.test\.linux\][^[]*\[/, "["), driver, lock) === "", "rule 25: a test's link is not the apps'");
+    assert(engine(toml, driver.replace("cache_size = -16384", "cache_size = -2000"), lock) === "pragmas", "rule 25: another PRAGMA value fails");
+    assert(engine(toml, driver + "\n// PRAGMA mmap_size = 1;\n", lock) === "", "rule 25: a comment sets no PRAGMA");
+    assert(engine(toml, driver, lock.replace(/version = .*/, 'version = "9.9.9"')) === "sqlite", "rule 25: another SQLite version fails");
   }
   console.log("check-structure self-test: ok");
 }
@@ -4120,7 +4177,7 @@ if (process.argv.includes("--self-test")) {
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
   }));
   const repo = (rel) => path.resolve(root, "..", "..", rel);
-  // (rules 7, 8 and 11 read files beside this core's: one not here would leave names unclassed or lists unchecked, so stop)
+  // (rules 7, 8, 11 and 25 read files beside this core's: one not here would leave names unclassed or lists unchecked, so stop)
   const need = (rel, rule) => {
     if (!fs.existsSync(repo(rel))) {
       console.error(`check-structure: rule ${rule} reads ${rel} and it is not here (check it out)`);
@@ -4160,6 +4217,7 @@ if (process.argv.includes("--self-test")) {
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
+    ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -4167,5 +4225,5 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
 }

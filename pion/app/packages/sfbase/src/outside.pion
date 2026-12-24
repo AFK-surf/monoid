@@ -82,6 +82,7 @@ fn outside_abort(s : OutsideAsk) -> Unit {
     outside_ask.set(Option::None)
   }
   signals::end_batch()
+  refs_flush_deferred_sync(s.key)
 }
 
 ///|
@@ -322,6 +323,7 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
 /// The asking's no (取消, or closed): nothing goes, the words as they were.
 pub fn outside_no(s : OutsideAsk) -> Unit {
   s.open.set(false)
+  refs_flush_deferred_sync(s.key)
 }
 
 ///|

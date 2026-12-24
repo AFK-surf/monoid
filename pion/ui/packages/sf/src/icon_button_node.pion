@@ -21,9 +21,10 @@ import "view"
 /// buttons' at the window's corner: @sf.bar_keys_link; icon_button's `linked`), else round. `shortcut`: the action that
 /// does what it does, its keys said in its tip after its label (icon_button's). `ink`: its icon's ink under the hand
 /// (icon_button's `ink`), the words' where not said. `on`: what it says is so now (a folder starred, the preview shown:
-/// icon_button's `on`), its ground the ink's lit tint and its icon the ink's at rest too. The node.
+/// icon_button's `on`), its ground the ink's lit tint and its icon the ink's at rest too. `pane`: it opens and closes the pane at
+/// the right, its icon drawing that as far open as it is (pane_icon_node). The node.
 
-pub fn icon_button_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, tips? : TipLayer, size? : Double, icon_size? : Double, icon_now? : () -> String, disabled? : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, radius? : () -> Double, grounded? : Bool, on? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn icon_button_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, tips? : TipLayer, size? : Double, icon_size? : Double, icon_now? : () -> String, disabled? : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, radius? : () -> Double, grounded? : Bool, on? : () -> Bool, pane? : PaneOpen, loc~ : String = "") -> view::View {
   // (none said: the side its bar's group of keys says (bar_keys_lent), else an icon button's)
   let size = match size { Some(v) => v, None => parent.lent(bar_keys_lent).unwrap_or(icon_button_side) }
   let icon_size = match icon_size { Some(v) => v, None => 16.0 }
@@ -32,7 +33,7 @@ pub fn icon_button_node(parent : view::View, icon : String, label : () -> String
   let grounded = match grounded { Some(v) => v, None => true }
   let on = match on { Some(v) => v, None => fn() { false } }
 
-  icon_button_by(loc=loc, parent, icon, label, fn(_) { press() }, tips, size, icon_size, icon_now, disabled, linked?=linked, shortcut=shortcut, ink?=ink, radius?=radius, grounded=grounded, on=on)
+  icon_button_by(loc=loc, parent, icon, label, fn(_) { press() }, tips, size, icon_size, icon_now, disabled, linked?=linked, shortcut=shortcut, ink?=ink, radius?=radius, grounded=grounded, on=on, pane?=pane)
 }
 
 ///|
@@ -48,7 +49,7 @@ pub fn icon_button_opens_node(parent : view::View, icon : String, label : () -> 
 ///|
 /// icon_button_node's button, `press` given the button itself as it is pressed (what opens beside it: its menu).
 
-fn icon_button_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, tips : Option[TipLayer], size : Double, icon_size : Double, icon_now : Option[() -> String], disabled : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, hover_bg? : () -> Int64, radius? : () -> Double, grounded? : Bool, on? : () -> Bool, lit? : () -> Bool, dark_surface? : () -> Bool, loc~ : String = "") -> view::View {
+fn icon_button_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, tips : Option[TipLayer], size : Double, icon_size : Double, icon_now : Option[() -> String], disabled : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, hover_bg? : () -> Int64, radius? : () -> Double, grounded? : Bool, on? : () -> Bool, lit? : () -> Bool, dark_surface? : () -> Bool, pane? : PaneOpen, loc~ : String = "") -> view::View {
   let shortcut = match shortcut { Some(x) => x, None => "" }
   let grounded = match grounded { Some(x) => x, None => true }
   let on = match on { Some(x) => x, None => fn() { false } }
@@ -58,7 +59,7 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
   if in_back_bar && !glass::in_liquid_pill(parent) {
     let btn_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     bar_pill_group_node(loc=loc, parent, height=nav_pill_h(), pad=nav_pill_pad(), keys=nav_pill_key(), gap=0.0, adaptive=true, fn(pill) {
-      btn_v.v = Some(icon_button_by(loc=loc, pill, icon, label, press, tips, nav_pill_key(), nav_icon_size(touch_size=20.0), icon_now, disabled, linked?=linked, shortcut=shortcut, ink?=ink, hover_bg?=hover_bg, radius?=radius, grounded=grounded, on=on, lit=lit, dark_surface?=dark_surface),)
+      btn_v.v = Some(icon_button_by(loc=loc, pill, icon, label, press, tips, nav_pill_key(), nav_icon_size(touch_size=20.0), icon_now, disabled, linked?=linked, shortcut=shortcut, ink?=ink, hover_bg?=hover_bg, radius?=radius, grounded=grounded, on=on, lit=lit, dark_surface?=dark_surface, pane?=pane),)
     })
     |> ignore
     return collections::opt_unwrap(btn_v.v)
@@ -212,8 +213,11 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
     } else {
       fn() { if !theme().dark && surface_dark() { media_dark_muted } else { theme().p.muted } }
     }
-    icon_node(v, icon, icon_size, .By(fn() { if on() || hand.shown(v) > 0.5 { lit_ink() } else { rest_ink() } }), name_now?=icon_now, weighed=true, loc="src/controls/icon_button_node.pion@ui")
-    |> ignore
+    let icon_ink = fn() { if on() || hand.shown(v) > 0.5 { lit_ink() } else { rest_ink() } }
+    match pane {
+      Some(open) => pane_icon_node(v, icon_now.unwrap_or(fn() { icon }), icon_size, icon_ink, open, loc="src/controls/icon_button_node.pion@ui") |> ignore
+      Option::None => icon_node(v, icon, icon_size, .By(icon_ink), name_now?=icon_now, weighed=true, loc="src/controls/icon_button_node.pion@ui") |> ignore
+    }
     tip.v = match tips {
       Some(t) => Some(tip_node(t, v, label, side=.Bottom, shortcut=shortcut))
       Option::None => Option::None

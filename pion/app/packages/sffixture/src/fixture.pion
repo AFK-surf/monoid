@@ -63,6 +63,7 @@ pub struct Fixture {
   pub mut monoid_hint_dismissed : Bool
   pub mut monoid_mixed_dismissed : Bool
   pub mut christmas_recap_seen : Bool
+  pub mut snowball_best : Double
   pub hidden_workspaces : collections::OrderedMap[String, codec::Json]
   pub mut workspace_order : codec::Json
   pub mut workspace_pinned : codec::Json
@@ -1890,6 +1891,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       fix_browse_prefs_into(o)
       // whether what was opened and let go is brought, up to how big (downloads_fixture.mbt)
       fix_fill_prefs_into(o)
+      if f.snowball_best > 0.0 {
+        o.set("snowballBest", codec::Json::Number(f.snowball_best, Option::None))
+      }
       Some(codec::Json::Object(o))
     }
     "fonts" => Some(fixture_fonts_topic(f))
@@ -2868,6 +2872,7 @@ fn made_fixture(mode : String) -> Fixture {
     monoid_hint_dismissed: false,
     monoid_mixed_dismissed: false,
     // (seen but where a run asks for the recap: it opens over any other mode's page else)
+    snowball_best: 0.0,
     christmas_recap_seen: { let recap = ui::env("STILLFAIL_RECAP"); recap == "" || recap == "seen" },
     share_look: if mode.starts_with("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
@@ -3185,6 +3190,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))
+        return
+      }
+      // a sign-in's card whose vault auto-save failed (chat-signin-save-failed)
+      if name == "vault.approve" && f.mode == "chat-signin-save-failed" && settings::text(Some(params), "request") == "r-save" {
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("vault_locked")), ("message", codec::Json::String("Vault is locked"))]))))
         return
       }
       // a speech-to-text plugin's keys on this device (speech_fixture.pion)
@@ -3750,6 +3760,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
           // the drive's ways, the files' page's tabs, its favourites
           fix_browse_prefs_set(params) |> ignore
           fix_fill_prefs_set(params)
+          match settings::field(Some(params), "snowballBest") {
+            Some(codec::Json::Number(n, _)) => f.snowball_best = n
+            Some(codec::Json::Null) => f.snowball_best = 0.0
+            _ => ()
+          }
           // a place's face (null: back to the app's own)
           match settings::field(Some(params), "fonts") {
             Some(codec::Json::Object(m)) =>

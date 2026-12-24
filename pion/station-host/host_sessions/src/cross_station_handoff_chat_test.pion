@@ -109,7 +109,7 @@ fn csh_chat_make_job(
     origin_link: "https://still.fail/o/ws-1/station-a/" + key, origin_message_count: msg_count, agent_led: false,
     station_scope_json: "{\"autoStation\":true}",
     candidates: ImmArray::from_array(cands), now_ms, stop: host_runtime::CancelToken::new(),
-    plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", resume_unanswered: false,
+    plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", resume_unanswered: false, exact_model: false,
   }
 }
 
@@ -664,9 +664,10 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   db_b.close()
 }
 
-test "cross_station_handoff_chat: R1 P1-3 2MiB byte paging & oversize error, P1-4 SQL fail-closed, P2-4 bounce-back reads/restore" (w : World) {
+test "cross_station_handoff_chat: R1 P1-3 byte paging under a peer request head & oversize error, P1-4 SQL fail-closed, P2-4 bounce-back reads/restore" (w : World) {
   station_sys::set_world(w)
-  // 1. P1-3: 3 rows of 900 KiB each (~2.7 MiB total) must split into >= 2 pages; 1 row > 2 MiB must Err.
+  // 1. P1-3: 3 rows of 900 KiB each (~2.7 MiB total) must go one a page, 300 rows of 10 KiB each in
+  // several and a row of about 1021 KiB alone, every page fitting a peer request head (1 MiB); 1 row of 1 MiB must Err.
   let dir_sz = csh_chat_dir("r1-p1-3")
   let db_sz = csh_chat_db(dir_sz)
   let key_sz = "chat:c-bytes"
@@ -682,12 +683,35 @@ test "cross_station_handoff_chat: R1 P1-3 2MiB byte paging & oversize error, P1-
   let (pages_sz, _) = match handoff_chat_export_pages_ro(dir_sz, key_sz, tid_sz) { Ok(p) => p; Err(e) => panic(e) }
   let mut big_entry_pages = 0
   for p in pages_sz { if field(p, "table") == "entries" { big_entry_pages = big_entry_pages + 1 } }
-  debug_assert(big_entry_pages >= 2, "P1-3: 2.7 MiB of rows must split into >=2 pages, got " + big_entry_pages.to_string())
-  let over_2m = big_900k + big_900k + big_900k
-  let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,99,'message','b-over','person','lin@example.com',?2,1000)", [
-    sql_db::int64_to_json(tid_sz), base_codec::json_str(over_2m),
+  debug_assert(big_entry_pages == 3, "P1-3: 3 rows of 900 KiB must go one a page, got " + big_entry_pages.to_string())
+  let small_10k = big_900k.slice(0, 10 * 1024)
+  let row_1021k = big_900k + big_900k.slice(0, 121 * 1024 - 600)
+  let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,5,'message','b-1021k','person','lin@example.com',?2,1000)", [
+    sql_db::int64_to_json(tid_sz), base_codec::json_str(row_1021k),
   ])
-  debug_assert(handoff_chat_export_pages_ro(dir_sz, key_sz, tid_sz).is_err(), "P1-3: single row > 2 MiB must fail closed")
+  for i in 10..<310 {
+    let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,1000)", [
+      sql_db::int64_to_json(tid_sz), base_codec::json_int(i), base_codec::json_str("s-" + i.to_string()), base_codec::json_str(small_10k),
+    ])
+  }
+  let (pages_many, _) = match handoff_chat_export_pages_ro(dir_sz, key_sz, tid_sz) { Ok(p) => p; Err(e) => panic(e) }
+  let mut sent_rows = 0
+  for p in pages_many {
+    if field(p, "table") == "entries" { sent_rows = sent_rows + values(prop(p, "rows")).length() }
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)), ("workspace", base_codec::json_str("ws-1")),
+      ("handoffId", base_codec::json_str("hid")), ("session", base_codec::json_str(key_sz)),
+      ("page", base_codec::json_str("hid-0")), ("tables", base_codec::json_arr([p])),
+    ])
+    let bytes = base_codec::json_stringify(req).to_bytes().length()
+    debug_assert(bytes < 1048576 - 1024, "P1-3: a page must fit a peer request head, got " + bytes.to_string())
+  }
+  debug_assert(sent_rows == 304, "P1-3: every row goes, got " + sent_rows.to_string())
+  let over_head = big_900k + big_900k.slice(0, 124 * 1024)
+  let _ = db_sz.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,999,'message','b-over','person','lin@example.com',?2,1000)", [
+    sql_db::int64_to_json(tid_sz), base_codec::json_str(over_head),
+  ])
+  debug_assert(handoff_chat_export_pages_ro(dir_sz, key_sz, tid_sz).is_err(), "P1-3: single row over a peer request head must fail closed")
   db_sz.close()
 
   // 2. P1-4: missing core `entries` table must fail closed (never silently return empty).

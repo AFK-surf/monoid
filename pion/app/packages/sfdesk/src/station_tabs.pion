@@ -151,7 +151,9 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
     let sk = settings::text(card, "kind")
     return Some(if sk == "browser" || screen.starts_with("browser:") {
       sf::t("core-views.screen.kind.browser")
-    } else if sk == "simulator" || screen.starts_with("android:") {
+    } else if screen.starts_with("android:") {
+      sf::t("core-views.screen.kind.android")
+    } else if sk == "simulator" {
       sf::t("core-views.screen.kind.simulator")
     } else {
       sf::t("web-pages.screen.section")

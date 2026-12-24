@@ -893,7 +893,7 @@ fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, r
   }
   let ask = PeerRequest::{
     workspace: work.ws, peer: work.from, request: base_codec::json_stringify(request), raw: None, spool: None,
-    allow_rig: false, bootstrap_peer: false, outside: false,
+    allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false,
     hub_inbox_scope, hub_inbox_required,
     token, inbox: self.inbox, cancelled: AtomicInt::new(0),
   }

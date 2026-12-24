@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,6 +19,17 @@ fn hub_params(ws : String, id : String, fields : Array[(String, codec::Json)]) -
   settings::obj(args)
 }
 
+fn hub_revision_json(item : Option[core_bus::TypedConnectView]) -> codec::Json {
+  match item {
+    Some(v) =>
+    match v.revision {
+      Some(n) => codec::Json::Number(n.to_double(), Option::None)
+      Option::None => codec::Json::Null
+    }
+    Option::None => codec::Json::Null
+  }
+}
+
 fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bool) -> Array[(String, String)] {
   let all = match settings::stations_of(core, here).value {
     Some(codec::Json::Array(rows)) => rows
@@ -34,24 +46,24 @@ fn hub_choice_stations(core : settings::Core, here : settings::Here, online : Bo
   out
 }
 
-fn hub_connect_head(h : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], stint : () -> Int, on_back : () -> Unit) -> Unit {
-  let cv = fn() { settings::field(item(), "connect") }
-  sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") },
-    lines=fn() { [settings::join([settings::text(cv(), "placeText"), sf::t("web-pages.admin.hub")], " · ")] },
+fn hub_connect_head(h : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], stint : () -> Int, on_back : () -> Unit) -> Unit {
+  let cv = fn() { cd_cv_of(item()) }
+  sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { cd_cv_str(cv(), fn(c) { c.name }) },
+    lines=fn() { [settings::join([cd_cv_str(cv(), fn(c) { c.place_text }), sf::t("web-pages.admin.hub")], " · ")] },
     state=fn(st) {
-      sf::head_state_node(st, fn() { "" }, fn() { "" }, fn() { settings::text(cv(), "presence") }, fn() { settings::text(cv(), "statusText") }, fn(_) {})
+      sf::head_state_node(st, fn() { "" }, fn() { "" }, fn() { cd_cv_str(cv(), fn(c) { c.presence }) }, fn() { cd_cv_str(cv(), fn(c) { c.status_text }) }, fn(_) {})
     }, actions=fn(a) { hub_menu_node(a, src, core, here, item, on_back) })
 }
 
 /// Its ⋯ (cd_menu_node's), an administrator's alone: pressed, its menu by it at its end, as the connect is then.
-fn hub_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
+fn hub_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
   let _ = src
   let on = fn() { hub_on(here(), item()) }
   // (what its ⋯ asked, on its way: a ring by it till Monoid Hub answers, a red mark a moment where it failed)
   doing_mark_node(a, fn() { settings::is_doing(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], on()) }, fn() {
     settings::failed_of(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], on())
   })
-  a.show(fn() { settings::flag(item(), "hubCanManage") }, fn(m) {
+  a.show(fn() { cd_view_flag(item(), fn(v) { v.hub_can_manage == Some(true) }) }, fn(m) {
     sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(k) {
       sf::menu(hub_menu_items(core, signals::untracked(here), signals::untracked(item), on_back), from=.Node(k), along=.End)
     }, loc="src/sfpages/hub_connect.pion@stillfail")
@@ -63,14 +75,14 @@ fn hub_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, he
 }
 
 /// What the `doing` of a write of connect `item`'s is matched by (`hub_params`' locators).
-fn hub_on(here : settings::Here, item : Option[codec::Json]) -> Array[(String, String)] {
-  [("workspace", here.workspace), ("id", settings::text(settings::field(item, "connect"), "id"))]
+fn hub_on(here : settings::Here, item : Option[core_bus::TypedConnectView]) -> Array[(String, String)] {
+  [("workspace", here.workspace), ("id", cd_cv_str(cd_cv_of(item), fn(c) { c.id }))]
 }
 
 /// A write of the connect's own (`connect.hubUpsert` of `config`, at its revision), said by a toast as it is done.
-fn hub_put(core : settings::Core, here : settings::Here, item : Option[codec::Json], config : codec::Json, done : String) -> Unit {
-  let id = settings::text(settings::field(item, "connect"), "id")
-  let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
+fn hub_put(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView], config : codec::Json, done : String) -> Unit {
+  let id = cd_cv_str(cd_cv_of(item), fn(c) { c.id })
+  let revision = hub_revision_json(item)
   (core.call)("connect.hubUpsert", hub_params(here.workspace, id, [("revision", revision), ("config", config)]), fn(r) {
     match r {
       Ok(_) => if done != "" { (core.say)(done) }
@@ -80,10 +92,10 @@ fn hub_put(core : settings::Core, here : settings::Here, item : Option[codec::Js
 }
 
 /// Its menu's items, as it is now (hub_menu_node's).
-fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[codec::Json], on_back : () -> Unit) -> Array[Option[sf::MenuItem]] {
-  let cv = settings::field(item, "connect")
-  let id = settings::text(cv, "id")
-  let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
+fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Array[Option[sf::MenuItem]] {
+  let cv = cd_cv_of(item)
+  let id = cd_cv_str(cv, fn(c) { c.id })
+  let revision = hub_revision_json(item)
   // (not again while one is on its way: its ring by the ⋯, hub_menu_node's)
   let busy = settings::is_doing(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], hub_on(here, item))
   let act = fn(op : String, said : String) {
@@ -99,17 +111,17 @@ fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[co
           Err(e) => (core.say)(settings::error_text(e))
         }
       })
-    }, danger=true, facts=[(sf::t("web-pages.connect.hub.name"), settings::text(cv, "name"))])
+    }, danger=true, facts=[(sf::t("web-pages.connect.hub.name"), cd_cv_str(cv, fn(c) { c.name }))])
   }
   [
     Some(sf::menu_item_of(sf::t("web-pages.connect.hub.verify"), icon="shield-check", disabled=busy, fn() { act("connect.hubVerify", sf::t("web-pages.connect.hub.verified")) })),
     Some(sf::menu_item_of(sf::t("web-pages.connect.reconnect"), icon="refresh", disabled=busy, fn() { act("connect.hubReconnect", sf::t("web-pages.connect.reconnected")) })),
     Some(sf::menu_item_of(sf::t("web-pages.connect.hub.rename"), icon="edit", fn() { hub_rename_dialog(core, here, item) })),
-    Some(sf::menu_item_of(sf::t(if settings::text(cv, "kind") == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
+    Some(sf::menu_item_of(sf::t(if cd_cv_str(cv, fn(c) { c.kind }) == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       hub_credentials_dialog(core, here, item)
     })),
     None,
-    Some(if settings::flag(cv, "enabled") {
+    Some(if cd_cv_flag(cv, fn(c) { c.enabled }) {
       sf::menu_item_of(sf::t("web-pages.profiles.disable"), icon="power", disabled=busy, fn() {
         hub_put(core, here, item, settings::obj([("enabled", hub_bool(false))]), sf::t(cd_kind_key("web-pages.connect.disabled", cv)))
       })
@@ -135,11 +147,12 @@ fn hub_move_in_dialog(core : settings::Core, here : settings::Here, station : St
   })
 }
 
-fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
-  let current = fn() { settings::field(item(), "connect") }
-  let pending = fn() { settings::flag(current(), "hubTransferPending") }
+fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
+  let current = fn() { cd_cv_of(item()) }
+  let pending = fn() { cd_cv_flag(current(), fn(c) { c.hub_transfer_pending == Some(true) }) }
   b.pick(fn() {
-    pending() && !settings::flag(item(), "hubCanResume") && !settings::flag(item(), "hubCanManage")
+    let it = item()
+    pending() && !cd_view_flag(it, fn(v) { v.hub_can_resume == Some(true) }) && !cd_view_flag(it, fn(v) { v.hub_can_manage == Some(true) })
   }, fn(page, waiting_for_admin) {
     if waiting_for_admin {
       sf::page_note_node(page, fn() { sf::t("web-pages.connect.hub.pendingForAdmin") })
@@ -147,7 +160,7 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
       sf::group_node(page, fn(g) {
         g.pick(pending, fn(p, resume) {
           let ws = fn() { here().workspace }
-          let cid = fn() { settings::text(current(), "id") }
+          let cid = fn() { cd_cv_str(current(), fn(c) { c.id }) }
           let start = fn(title : String, lead : String, operation : String, extra : Array[(String, codec::Json)], navigate : Bool) {
             let params = [("station", settings::str(station))]
             params.extend(extra)
@@ -184,9 +197,18 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
 
 /// Where its new conversations start, in a few words (cd_starts_on_label's): the workspace's allowlist, a station, two
 /// joined, or the first two and how many.
-fn hub_routing_label(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> String {
-  if settings::flag(item, "autoStation") { return sf::t("web-pages.connect.startsOnAutoShort") }
-  let names = collections::arr_map(settings::strings(item, "allowlist"), fn(s) { cd_station_name(core, here, s) })
+fn hub_routing_label(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView]) -> String {
+  guard item is Some(v) else { return "" }
+  if v.auto_station == Some(true) { return sf::t("web-pages.connect.startsOnAutoShort") }
+  let names : Array[String] = []
+  match v.allowlist {
+    Some(list) => {
+      for s in list {
+        names.push(cd_station_name(core, here, s))
+      }
+    }
+    Option::None => ()
+  }
   if names.length() <= 1 {
     names.join("")
   } else if names.length() == 2 {
@@ -231,81 +253,89 @@ fn hub_model_row_for(p : view::View, src : sfbase::Source, core : settings::Core
   }, loc="src/sfpages/hub_connect.pion@stillfail")
 }
 
-fn hub_model_row_node(p : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, cv : () -> Option[codec::Json]) -> Unit {
-  hub_model_row_for(p, src, core, here, fn() { sf::t("web-pages.profiles.models") }, fn() { "connect:" + settings::text(cv(), "id") }, fn() { settings::text(cv(), "runText") })
+fn hub_model_row_node(p : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, cv : () -> Option[core_bus::TypedConnect]) -> Unit {
+  hub_model_row_for(p, src, core, here, fn() { sf::t("web-pages.profiles.models") }, fn() { "connect:" + cd_cv_str(cv(), fn(c) { c.id }) }, fn() { cd_cv_str(cv(), fn(c) { c.run_text }) })
 }
 
 /// A Hub connect's automatic run by complexity (ConnectView `auto`, 1:1 with connect.pion `cd_auto_switch_node`).
-fn hub_auto_switch_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json]) -> Unit {
-  let auto = fn() { settings::field(item(), "auto") }
-  let on = fn() { settings::field(auto(), "run") is Some(codec::Json::Object(_)) }
+fn hub_auto_switch_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
+  let on = fn() { cd_auto_run_of(item(), false) is Some(_) }
+  let no_models = fn() { cd_auto_models_count(item()) == 0 }
   sf::switch_row_node(b, fn() { sf::t("web-pages.connect.auto") }, on, fn(turn) {
-    let models = settings::items(signals::untracked(auto), "models")
-    let mut first : Option[String] = None
-    for m in models { if first.is_none() && settings::text(Some(m), "id") != "" { first = Some(settings::text(Some(m), "id")) } }
     let cur = signals::untracked(item)
+    let first = cd_first_auto_model(cur)
     let h = signals::untracked(here)
     match (turn, first) {
       (true, Some(model)) => hub_put(core, h, cur, settings::obj([("bind", settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), sf::t("web-pages.connect.autoOn"))
       (false, _) => hub_put(core, h, cur, settings::obj([("bind", settings::obj([("auto", codec::Json::Null)]))]), sf::t("web-pages.connect.autoOff"))
       _ => ()
     }
-  }, note=fn() { sf::t("web-pages.connect.autoNote") }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.hubUpsert"], hub_on(here(), item())) }, loc="src/sfpages/hub_connect.pion@stillfail")
+  }, note=fn() { sf::t("web-pages.connect.autoNote") }, disabled=fn() { !on() && no_models() }, busy=fn() { settings::is_doing(core, ["connect.hubUpsert"], hub_on(here(), item())) }, loc="src/sfpages/hub_connect.pion@stillfail")
 }
 
 /// A Hub connect's decision model and its three tiers' model controls (1:1 with connect.pion `cd_auto_tiers_node`).
-fn hub_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], cv : () -> Option[codec::Json]) -> Unit {
-  let auto = fn() { settings::field(item(), "auto") }
-  let run = fn() { settings::field(auto(), "run") }
-  let none = fn() { settings::items(auto(), "models").length() == 0 }
+fn hub_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], cv : () -> Option[core_bus::TypedConnect]) -> Unit {
+  let run = fn() { cd_auto_run_of(item(), false) }
+  let none = fn() { cd_auto_models_count(item()) == 0 }
+  let decision_name = fn() { match run() { Some(r) => r.decision_name; Option::None => "" } }
   b.show(none, fn(n) {
-    sf::link_row_node(n, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { }, value=fn() { settings::text(run(), "decisionName") }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
+    sf::link_row_node(n, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { }, value=decision_name, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
   }, loc="src/sfpages/hub_connect.pion@stillfail")
   b.show(fn() { !none() }, fn(s) {
     sf::link_row_opens_node(s, fn() { sf::t("web-pages.connect.autoDecision") }, fn(k) {
-      let now = settings::text(signals::untracked(run), "decisionModel")
+      let now = match signals::untracked(run) { Some(r) => r.decision_model; Option::None => "" }
       let cur = signals::untracked(item)
       let h = signals::untracked(here)
       let items : Array[Option[sf::MenuItem]] = []
-      for m in settings::items(signals::untracked(auto), "models") {
-        let model = settings::text(Some(m), "id")
-        items.push(Some(sf::menu_item_of(settings::text(Some(m), "name"), chosen=model == now, fn() {
-          if model != now {
-            hub_put(core, h, cur, settings::obj([("bind", settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), sf::t("web-pages.connect.autoDecisionSaved"))
+      match cur {
+        Some(v) =>
+        match v.auto {
+          Some(a) => {
+            for m in a.models {
+              let model = m.id
+              items.push(Some(sf::menu_item_of(m.name, chosen=model == now, fn() {
+                if model != now {
+                  hub_put(core, h, cur, settings::obj([("bind", settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), sf::t("web-pages.connect.autoDecisionSaved"))
+                }
+              })))
+            }
           }
-        })))
+          Option::None => ()
+        }
+        Option::None => ()
       }
       sf::menu(items, from=.Node(k), along=.End)
-    }, value=fn() { settings::text(run(), "decisionName") }, loc="src/sfpages/hub_connect.pion@stillfail")
+    }, value=decision_name, loc="src/sfpages/hub_connect.pion@stillfail")
   }, loc="src/sfpages/hub_connect.pion@stillfail")
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     let fallback = fn() {
-      let summary = settings::text(settings::field(run(), "tiers"), tier)
-      if summary != "" { summary } else if tier == "medium" { settings::text(cv(), "runText") } else { "" }
+      let summary = cd_tier_value(run(), tier)
+      if summary != "" { summary } else if tier == "medium" { cd_cv_str(cv(), fn(c) { c.run_text }) } else { "" }
     }
-    hub_model_row_for(b, src, core, here, fn() { sf::t(title) }, fn() { "connect-tier:" + settings::text(cv(), "id") + ":" + tier }, fallback)
+    hub_model_row_for(b, src, core, here, fn() { sf::t(title) }, fn() { "connect-tier:" + cd_cv_str(cv(), fn(c) { c.id }) + ":" + tier }, fallback)
   }
 }
 
 /// Read-only automatic tiering summary for non-admin viewers when `bind.auto` is enabled.
-fn hub_auto_readonly_node(b : view::View, item : () -> Option[codec::Json], cv : () -> Option[codec::Json]) -> Unit {
-  let run = fn() { settings::field(settings::field(item(), "auto"), "run") }
+fn hub_auto_readonly_node(b : view::View, item : () -> Option[core_bus::TypedConnectView], cv : () -> Option[core_bus::TypedConnect]) -> Unit {
+  let run = fn() { cd_auto_run_of(item(), false) }
   sf::link_row_node(b, fn() { sf::t("web-pages.connect.auto") }, fn() { () }, value=fn() { sf::t("web-pages.connect.enabled") }, note=fn() { sf::t("web-pages.connect.autoNote") }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
-  sf::link_row_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { () }, value=fn() { settings::text(run(), "decisionName") }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
+  sf::link_row_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { () }, value=fn() { match run() { Some(r) => r.decision_name; Option::None => "" } }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     let note = fn() {
-      let summary = settings::text(settings::field(run(), "tiers"), tier)
-      if summary != "" { summary } else if tier == "medium" { settings::text(cv(), "runText") } else { "" }
+      let summary = cd_tier_value(run(), tier)
+      if summary != "" { summary } else if tier == "medium" { cd_cv_str(cv(), fn(c) { c.run_text }) } else { "" }
     }
     sf::link_row_node(b, fn() { sf::t(title) }, fn() { () }, note=note, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
   }
 }
 
-fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
-  let cv = fn() { settings::field(item(), "connect") }
-  let admin = fn() { settings::flag(item(), "hubCanManage") }
+fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
+  let cv = fn() { cd_cv_of(item()) }
+  let admin = fn() { cd_view_flag(item(), fn(v) { v.hub_can_manage == Some(true) }) }
+  let has_rev = fn() { cd_view_flag(item(), fn(v) { v.revision.unwrap_or(0L) > 0L }) }
   // (why its link fails, in amber: a station's connect's)
   b.show(fn() { cd_trouble(cv()) != "" }, fn(v) {
     v.box(fn(k) {
@@ -316,34 +346,34 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
     |> ignore
   }, loc="src/sfpages/hub_connect.pion@stillfail")
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
-    let can_auto = fn() { admin() && settings::number(item(), "revision") > 0.0 && settings::field(item(), "auto") is Some(codec::Json::Object(_)) }
-    let auto_run_on = fn() { settings::field(settings::field(item(), "auto"), "run") is Some(codec::Json::Object(_)) }
+    let can_auto = fn() { admin() && has_rev() && cd_view_flag(item(), fn(v) { v.auto is Some(_) }) }
+    let auto_run_on = fn() { cd_auto_run_of(item(), false) is Some(_) }
     let auto_on = fn() { can_auto() && auto_run_on() }
-    let auto_readonly = fn() { !can_auto() && settings::text(cv(), "runText") != "" && auto_run_on() }
+    let auto_readonly = fn() { !can_auto() && cd_cv_str(cv(), fn(c) { c.run_text }) != "" && auto_run_on() }
     sf::group_node(sec, fn(g) {
       g.show(can_auto, fn(a) { hub_auto_switch_node(a, core, here, item) }, loc="src/sfpages/hub_connect.pion@stillfail")
       g.show(auto_on, fn(a) { hub_auto_tiers_node(a, src, core, here, item, cv) }, loc="src/sfpages/hub_connect.pion@stillfail")
       g.show(auto_readonly, fn(a) { hub_auto_readonly_node(a, item, cv) }, loc="src/sfpages/hub_connect.pion@stillfail")
       // its model and runtime, one control as a station's connect's (connect.pion `cd_run_node`): an administrator's,
       // of its route; else said (a redacted summary has none to say); hidden while automatic tiering is on
-      g.show(fn() { settings::text(cv(), "runText") != "" && !auto_on() && !auto_readonly() }, fn(row) {
-        row.pick(fn() { admin() && settings::number(item(), "revision") > 0.0 }, fn(p, editable) {
+      g.show(fn() { cd_cv_str(cv(), fn(c) { c.run_text }) != "" && !auto_on() && !auto_readonly() }, fn(row) {
+        row.pick(fn() { admin() && has_rev() }, fn(p, editable) {
           if editable {
             hub_model_row_node(p, src, core, here, cv)
           } else {
-            sf::link_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn() { () }, goes=false, chevron=false, note=fn() { settings::text(cv(), "runText") }, loc="src/sfpages/hub_connect.pion@stillfail")
+            sf::link_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn() { () }, goes=false, chevron=false, note=fn() { cd_cv_str(cv(), fn(c) { c.run_text }) }, loc="src/sfpages/hub_connect.pion@stillfail")
           }
         }, loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail")
       // how its conversations become sessions (a redacted summary says none)
-      g.show(fn() { settings::text(cv(), "modeLabel") != "" }, fn(row) { row.pick(admin, fn(p, editable) {
+      g.show(fn() { cd_cv_str(cv(), fn(c) { c.mode_label }) != "" }, fn(row) { row.pick(admin, fn(p, editable) {
         sf::link_row_node(p, fn() { sf::t("web-pages.connect.session") }, fn() {
           if editable { hub_mode_dialog(core, here(), signals::untracked(item)) }
-        }, value=fn() { settings::text(cv(), "modeLabel") }, note=fn() { settings::text(cv(), "modeSentence") }, goes=editable, chevron=editable, loc="src/sfpages/hub_connect.pion@stillfail")
+        }, value=fn() { cd_cv_str(cv(), fn(c) { c.mode_label }) }, note=fn() { cd_cv_str(cv(), fn(c) { c.mode_sentence }) }, goes=editable, chevron=editable, loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail") }, loc="src/sfpages/hub_connect.pion@stillfail")
       // a Feishu connect's direct chats in threads or not
-      g.show(fn() { settings::text(cv(), "kind") == "feishu" && admin() }, fn(d) {
-        sf::switch_row_node(d, fn() { sf::t("web-pages.connect.feishu.directThreads") }, fn() { settings::flag(settings::field(cv(), "feishu"), "directThreads") }, fn(on) {
+      g.show(fn() { cd_cv_str(cv(), fn(c) { c.kind }) == "feishu" && admin() }, fn(d) {
+        sf::switch_row_node(d, fn() { sf::t("web-pages.connect.feishu.directThreads") }, fn() { cd_cv_flag(cv(), fn(c) { match c.feishu { Some(fe) => fe.direct_threads == Some(true); Option::None => false } }) }, fn(on) {
           hub_put(core, here(), signals::untracked(item), settings::obj([("settings", settings::obj([("directThreads", hub_bool(on))]))]), sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
         }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail")
@@ -356,17 +386,17 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
       // where it is run: Monoid Hub; an administrator's, moved back to a station from it
       g.pick(admin, fn(p, editable) {
         sf::link_row_node(p, fn() { sf::t("web-pages.connect.hub.hosting") }, fn() {
-          if editable { hub_move_out_dialog(core, here(), settings::text(cv(), "id"), settings::field(item(), "revision").unwrap_or(codec::Json::Null), on_back) }
+          if editable { hub_move_out_dialog(core, here(), cd_cv_str(cv(), fn(c) { c.id }), hub_revision_json(item()), on_back) }
         }, value=fn() { sf::t("web-pages.admin.hub") }, note=fn() { sf::t("web-pages.connect.hub.hostingHub") }, goes=editable, chevron=editable, loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail")
     }, loc="src/sfpages/hub_connect.pion@stillfail")
     // (a redacted summary says no runtime: none to say of it)
-    sec.show(fn() { settings::text(cv(), "runText") != "" }, fn(n) {
+    sec.show(fn() { cd_cv_str(cv(), fn(c) { c.run_text }) != "" }, fn(n) {
       sf::page_note_node(n, fn() {
         if auto_on() || auto_readonly() {
           sf::t("web-pages.connect.autoRunNote.multi")
         } else {
-          sf::t("web-pages.connect.runtimeChanges.multi", args=[("runtime", settings::text(cv(), "runtimeText"))])
+          sf::t("web-pages.connect.runtimeChanges.multi", args=[("runtime", cd_cv_str(cv(), fn(c) { c.runtime_text }))])
         }
       }, loc="src/sfpages/hub_connect.pion@stillfail")
     }, loc="src/sfpages/hub_connect.pion@stillfail")
@@ -412,16 +442,17 @@ fn hub_action_dialog(
 }
 
 /// Its bot's name changed (`settings.botName`, the rest of its settings kept by the core: `mergeHubConnectSettings`).
-fn hub_rename_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
-  let cv = settings::field(item, "connect")
+fn hub_rename_dialog(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView]) -> Unit {
+  let cv = cd_cv_of(item)
+  let old_name = cd_cv_str(cv, fn(c) { c.name })
   let name = ui::Field::new()
-  name.set(settings::text(cv, "name"))
+  name.set(old_name)
   hub_action_dialog(core, sf::t("web-pages.connect.hub.rename"), "", "connect.hubUpsert", fn() {
-    hub_params(here.workspace, settings::text(cv, "id"), [
-      ("revision", settings::field(item, "revision").unwrap_or(codec::Json::Null)),
+    hub_params(here.workspace, cd_cv_str(cv, fn(c) { c.id }), [
+      ("revision", hub_revision_json(item)),
       ("config", settings::obj([("settings", settings::obj([("botName", settings::str(name.text()))]))])),
     ])
-  }, fn() { name.text() != "" && name.text() != settings::text(cv, "name") }, fn(v) {
+  }, fn() { name.text() != "" && name.text() != old_name }, fn(v) {
     sf::field_node(v, fn() { sf::t("web-pages.connect.hub.name") }, fn(f) {
       sf::input_node(f, name, placeholder=sf::product(), label=sf::t("web-pages.connect.hub.name")) |> ignore
     }, loc="src/sfpages/hub_connect.pion@stillfail")
@@ -430,15 +461,15 @@ fn hub_rename_dialog(core : settings::Core, here : settings::Here, item : Option
 
 /// Its credentials replaced: Slack's App-Level Token (with its Bot Token where it was made by hand; one installed
 /// through OAuth keeps its own), a Feishu app's ID and secret together.
-fn hub_credentials_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
-  let cv = settings::field(item, "connect")
-  let kind = settings::text(cv, "kind")
+fn hub_credentials_dialog(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView]) -> Unit {
+  let cv = cd_cv_of(item)
+  let kind = cd_cv_str(cv, fn(c) { c.kind })
   let app = ui::Field::new()
   let secret = ui::Field::new()
   let title = sf::t(if kind == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" })
   hub_action_dialog(core, title, "", "connect.hubUpsert", fn() {
-    hub_params(here.workspace, settings::text(cv, "id"), [
-      ("revision", settings::field(item, "revision").unwrap_or(codec::Json::Null)),
+    hub_params(here.workspace, cd_cv_str(cv, fn(c) { c.id }), [
+      ("revision", hub_revision_json(item)),
       ("config", settings::obj([("credentials", hub_make_credentials(kind, app.text(), secret.text()))])),
     ])
   }, fn() {
@@ -486,11 +517,24 @@ fn hub_routing_fields(auto : Bool, picked : Array[String]) -> Array[(String, cod
 
 /// Where its new conversations start, changed (cd_station_dialog's): the workspace's allowlist (its count said), or
 /// the stations checked (one offline said so).
-fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
-  let id = settings::text(settings::field(item, "connect"), "id")
-  let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
-  let auto = signals::signal(settings::flag(item, "autoStation"))
-  let picked = signals::signal(settings::strings(item, "allowlist"))
+fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView]) -> Unit {
+  let id = cd_cv_str(cd_cv_of(item), fn(c) { c.id })
+  let revision = hub_revision_json(item)
+  let auto = signals::signal(cd_view_flag(item, fn(v) { v.auto_station == Some(true) }))
+  let init_picked : Array[String] = []
+  match item {
+    Some(v) =>
+    match v.allowlist {
+      Some(list) => {
+        for s in list {
+          init_picked.push(s)
+        }
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  let picked = signals::signal(init_picked)
   hub_action_dialog(core, sf::t("web-pages.connect.startsOn"), sf::t("web-pages.connect.startsOnLead"), "connect.hubUpsert", fn() {
     let config = settings::obj(hub_routing_fields(auto.get(), picked.get()))
     hub_params(here.workspace, id, [("revision", revision), ("config", config)])
@@ -520,15 +564,15 @@ fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Optio
 
 /// How its conversations become sessions, switched (mode_change_dialog's): its mode, whether one waits for an @, a
 /// Feishu connect's by its thread (`settings.threads`).
-fn hub_mode_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
-  let cv = settings::field(item, "connect")
+fn hub_mode_dialog(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView]) -> Unit {
+  let cv = cd_cv_of(item)
   let busy = signals::signal(false)
   mode_change_dialog(item, fn(mode, mention, threads, shut) {
     let config = [("mode", settings::str(mode)), ("requireMention", hub_bool(mention))]
-    if settings::text(cv, "kind") == "feishu" { config.push(("settings", settings::obj([("threads", hub_bool(threads))]))) }
+    if cd_cv_str(cv, fn(c) { c.kind }) == "feishu" { config.push(("settings", settings::obj([("threads", hub_bool(threads))]))) }
     busy.set(true)
-    (core.call)("connect.hubUpsert", hub_params(here.workspace, settings::text(cv, "id"), [
-      ("revision", settings::field(item, "revision").unwrap_or(codec::Json::Null)), ("config", settings::obj(config)),
+    (core.call)("connect.hubUpsert", hub_params(here.workspace, cd_cv_str(cv, fn(c) { c.id }), [
+      ("revision", hub_revision_json(item)), ("config", settings::obj(config)),
     ]), fn(r) {
       busy.set(false)
       match r {

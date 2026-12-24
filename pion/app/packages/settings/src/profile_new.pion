@@ -99,7 +99,7 @@ pub fn new_profile_signing_in(station : String) -> Bool {
 ///|
 /// A sign-in under way on a station, by its id (its overview's `logins`, that part alone).
 pub fn pending_login(core : Core, station : String, id : String) -> Option[codec::Json] {
-  match station_part_in(core, workspace_of(station), station, "logins") {
+  match collections::opt_map(station_part_in(core, workspace_of(station), station, "logins"), typed_said.v) {
     Some(codec::Json::Array(a)) => {
       for l in a {
         if text(Some(l), "id") == id {

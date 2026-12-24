@@ -25,6 +25,9 @@ export const MONTHLY_LIMIT_SPENT_BASE_MS = 6 * 60 * 60 * 1000;
 export const SPENT_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
 /// How long past cooldown expiry consecutive rate-limit strikes stay remembered for backoff if the next probe fails.
 export const SPENT_STRIKE_DECAY_MS = 24 * 60 * 60 * 1000;
+/// How long a Gemini Team account's limit stands before a turn tries it again, however often it was refused: nothing says
+/// when it ends (host_upkeep `TEAM_TRY_MS` 1:1).
+export const TEAM_TRY_MS = 15 * 60 * 1000;
 
 /// `admin`: its limit was an administrator-managed plan's (`isAdminLimitMessage`): no quota read clears it or its
 /// strikes, only time, a turn that completes or an explicit reset.
@@ -57,8 +60,12 @@ export function isMonthlyLimitMessage(message: string): boolean {
 
 /// Whether a limit's words are an administrator-managed plan's: Antigravity on a Gemini Team account ("Your usage limit
 /// has been reached. Contact your administrator to enable overages."). Google goes on refusing such an account while its
-/// quota API says there is room, so that reading is no word of it (station_drivers `is_admin_limit_message` 1:1).
-export const isAdminLimitMessage = (message: string): boolean => message.toLowerCase().includes("administrator to enable overages");
+/// quota API says there is room, so that reading is no word of it. The two whole notices alone: other words are another
+/// limit's (station_drivers `is_admin_limit_message` 1:1).
+export const isAdminLimitMessage = (message: string): boolean => {
+  const lower = message.toLowerCase();
+  return ["your usage limit has been reached.", "quota pool exhausted."].some((why) => lower.includes(`${why} contact your administrator to enable overages.`));
+};
 
 /// Cooldown duration after a subscription rate limit: accounts with a working quota API keep `SPENT_FOR_MS` (cleared
 /// early by quota polls); accounts without a quota API back off exponentially on repeated hits, starting higher for
@@ -365,7 +372,9 @@ export class Accounts {
     const rows = this.deps.store.listProfileSpent?.(this.deps.clock.currentTimeMillisUnsafe() - SPENT_STRIKE_DECAY_MS);
     if (!rows) return;
     for (const row of rows) {
-      const entry: SpentEntry = { at: row.spentAt, untilAt: row.untilAt, strikes: row.strikes, admin: row.admin === true };
+      // (a Team plan's mark from before this rule may stand for hours)
+      const most = this.deps.clock.currentTimeMillisUnsafe() + TEAM_TRY_MS;
+      const entry: SpentEntry = { at: row.spentAt, untilAt: row.admin === true ? Math.min(row.untilAt, most) : row.untilAt, strikes: row.strikes, admin: row.admin === true };
       if (row.isApi) {
         this.creditSpent.set(row.account, entry);
       } else if (row.scope !== "") {
@@ -392,18 +401,17 @@ export class Accounts {
     this.ensureSpentLoaded();
     const mapKey = scope === "" ? account : `${account}\0${scope}`;
     const prev = map.get(mapKey);
-    // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words;
-    // that one, maybe a short rate limit, waits the first cooldown and counts no strike)
-    const saidAdmin = isAdminLimitMessage(message);
-    const admin = saidAdmin || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
+    // (any other limit until such a mark decays leaves it one: tried again, it may be refused in other words)
+    // (a Team plan is Antigravity's alone, whose limits are a model group's: no other account's words make it one)
+    const admin = (scope !== "" && isAdminLimitMessage(message)) || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
     const hasOkQuota = quotaRead && !admin;
     let strikes = 1;
-    if (!hasOkQuota && prev !== undefined) {
+    if (!hasOkQuota && !admin && prev !== undefined) {
       if (now <= prev.untilAt) strikes = prev.strikes;
-      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = admin && !saidAdmin ? prev.strikes : prev.strikes + 1;
+      else if (now - prev.untilAt <= SPENT_STRIKE_DECAY_MS) strikes = prev.strikes + 1;
     }
-    const duration = spentCooldownMs(hasOkQuota, message, admin && !saidAdmin ? 1 : strikes);
-    const untilAt = prev !== undefined && now <= prev.untilAt ? Math.max(prev.untilAt, now + duration) : now + duration;
+    const duration = admin ? TEAM_TRY_MS : spentCooldownMs(hasOkQuota, message, strikes);
+    const untilAt = !admin && prev !== undefined && now <= prev.untilAt ? Math.max(prev.untilAt, now + duration) : now + duration;
     const entry: SpentEntry = { at: now, untilAt, strikes, admin };
     map.set(mapKey, entry);
     this.persistSpent(account, scope, entry, false);

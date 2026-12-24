@@ -586,7 +586,7 @@ fn ClientCore::adopt_root_later_of(self : ClientCore, a : PairAsking, later : Op
     None => return false
   }
   match proto_str(l, "label") {
-    Some(s) => a.label = if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => a.label = cap_utf8_bytes(s, 120)
     None => ()
   }
   if self.adopt_root_asked(base_codec::json_obj([("adoptRoot", base_codec::json_obj([("ws", base_codec::json_str(ws)), ("genesis", base_codec::json_str(genesis))]))]), me).is_none() {

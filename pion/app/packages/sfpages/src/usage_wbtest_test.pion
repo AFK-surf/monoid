@@ -1443,3 +1443,79 @@ test "usage: real TypedView::Usage path renders stripped scalar head via chats_t
     panic("usage page must render typed tiles/lists from stripped scalar head; drawn=" + t.drawn_text())
   }
 }
+
+///|
+test "usage: 390x844 @ 1.3x and 1.0x keep non-overlapping date ticks, full peak label, and zero layout faults" {
+  let dates = ["11/10", "11/11", "11/12", "11/13", "11/14", "11/15", "今天"]
+  for comma in [true, false] {
+    for cfg in [(390.0, 844.0, 2, 1.3), (390.0, 844.0, 2, 1.0), (1280.0, 800.0, 0, 1.0)] {
+      let (w, h, platform, scale) = cfg
+      let tag = "comma=\{comma} \{w}x\{h}@\{scale}"
+      usage_reset()
+      let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = setting_tester(.Usage, w, platform=platform, mode="settings-usage-real", h=h, env=env, ready=fn() {
+        sf::set_comma_look(comma)
+      })
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.run_for(ui::move_most_ms)
+      let wo = t.words_over_now()
+      if wo.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected words_over: " + wo.join("; "))
+      }
+      let sf_list = t.scroll_faults()
+      if sf_list.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected scroll_faults: " + sf_list.join("; "))
+      }
+      let cf_list = t.corner_faults()
+      if cf_list.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected corner_faults: " + cf_list.join("; "))
+      }
+      // Peak cost label renders in full without ellipsis truncation.
+      let peak_lines = t.lines_of("$116")
+      if peak_lines.length() == 0 || !collections::arr_iter(peak_lines).any(fn(l) { l == "$116" }) {
+        sf::set_comma_look(false)
+        panic("\{tag}: expected full peak label $116, got lines=" + peak_lines.join(", "))
+      }
+      // Every date tick renders in full with strictly positive horizontal separation from its neighbor.
+      let mut prev_right = -1.0
+      for d in dates {
+        let lines = t.lines_of(d)
+        if lines.length() == 0 || !collections::arr_iter(lines).any(fn(l) { l == d }) {
+          sf::set_comma_look(false)
+          panic("\{tag}: date tick \{d} truncated or missing: " + lines.join(", "))
+        }
+        match t.rect_of(d) {
+          Some((dx, _, dw, _)) => {
+            if prev_right >= 0.0 && dx <= prev_right {
+              sf::set_comma_look(false)
+              panic("\{tag}: date tick \{d} overlaps previous tick (prev_right=\{prev_right}, dx=\{dx})")
+            }
+            prev_right = dx + dw
+          }
+          Option::None => {
+            sf::set_comma_look(false)
+            panic("\{tag}: missing rect for date tick \{d}")
+          }
+        }
+      }
+      // 30-day view at 390x844 @ 1.3x must also stay fault-free.
+      if scale == 1.3 {
+        t.tap_text("30 天")
+        t.run_for(ui::move_most_ms)
+        let wo30 = t.words_over_now()
+        let sf30 = t.scroll_faults()
+        let cf30 = t.corner_faults()
+        if wo30.length() > 0 || sf30.length() > 0 || cf30.length() > 0 {
+          sf::set_comma_look(false)
+          panic("\{tag} 30d faults: words_over=\{wo30.length()} scroll=\{sf30.length()} corner=\{cf30.length()}")
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}

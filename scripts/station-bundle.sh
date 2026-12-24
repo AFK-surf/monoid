@@ -14,7 +14,8 @@
 #                      stillfail-pion, stillfail-station-pion, stillfail-cli (pion/cli: each job's stillfail-job,
 #                      and what bin/stillfail and bin/stillfail.cmd run), stillfail-updater, mar,
 #                      package.json, pion-rules/rules.wasm}
-#                                                         (and on darwin-arm64 "still.fail Helper.app": the station's
+#                                                         (and on darwin-arm64 "still.fail Helper.app" and
+#                                                          "monoid Helper.app", one a product: the station's
 #                                                          macOS app for what macOS grants §4;
 #                                                          on win32-x64 and win32-arm64 stillfail-screen.exe: the desktop's screen,
 #                                                          and agent-desktop.exe: its apps'
@@ -101,7 +102,8 @@ cp "$cli" "$updater" "$mar" "$app/station/"
 # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
 # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
 [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
-[ -z "$helper" ] || cp -R "$helper" "$app/station/"
+# (the Helper under each product's name: scripts/native.ts HELPER_APPS)
+[ -z "$helper" ] || cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"
 [ -z "$screen" ] || cp "$screen" "$app/station/"
 [ -z "$screen" ] || [ ! -f "$(dirname "$screen")/stillfail-screen-svc.exe" ] || cp "$(dirname "$screen")/stillfail-screen-svc.exe" "$app/station/"
 [ -z "$screen_linux" ] || cp "$screen_linux" "$app/station/"
@@ -112,17 +114,20 @@ cp "$cli" "$updater" "$mar" "$app/station/"
 # a grant stays. Not signed is a warning, not a release missed: they are put again as they were (ad hoc), which works.
 if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
   # The Helper's agent-desktop before the Helper, which seals it.
-  hm="$app/station/still.fail Helper.app/Contents/MacOS"
+  set --
+  for bundle in "$app/station"/*" Helper.app"; do
+    set -- "$@" "$bundle/Contents/MacOS/agent-desktop" fail.still.agent-desktop \
+      "$bundle/Contents/MacOS/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper "$bundle" fail.still.helper
+  done
   sh "$root/.github/sign-station.sh" "$app/mesh/target/release/stillfail-station" fail.still.station \
     "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
     "$app/rescue/stillfail-rescue" fail.still.rescue \
     "$app/station/stillfail-station-pion" fail.still.station-pion "$app/station/stillfail-cli" fail.still.cli \
     "$app/station/stillfail-updater" fail.still.updater "$app/station/mar" fail.still.mar \
-    "$hm/agent-desktop" fail.still.agent-desktop "$hm/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper \
-    "$app/station/still.fail Helper.app" fail.still.helper >&2 ||
+    "$@" >&2 ||
     { echo "::warning::the station's native parts were not signed (.github/sign-station.sh): ad hoc" >&2
       cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$station_pion" "$cli" "$updater" "$mar" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
-      rm -rf "$app/station/still.fail Helper.app"; cp -R "$helper" "$app/station/"; }
+      for bundle in "$app/station"/*" Helper.app"; do rm -rf "$bundle"; done; cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"; }
 fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here
 # left workspace activity, chat export and sign-in recovery without their programs in released stations.

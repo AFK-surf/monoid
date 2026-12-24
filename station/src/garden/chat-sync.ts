@@ -3,9 +3,11 @@
 // 1:1 parity with `pion/station-host/host_upkeep/src/garden_chat_sync.pion`.
 import { join } from "node:path";
 import type { CloudGarden } from "../cloud/state.ts";
+import { typeOf } from "../drive/drive.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { StoreChange } from "../store/rows.ts";
+import { type ChatFileObject, type PlaceChatFile, chatFileObject, readChatFile, uploadTimeoutMs } from "./chat-files.ts";
 import {
   type AdoptAccumulator,
   type CursorWatermark,
@@ -91,6 +93,12 @@ interface AdoptSession {
   verifyMatchedSeq: number;
 }
 
+/** An attachment a segment names whose bytes go to Drive before the segment does. */
+interface WantedFile {
+  path: string;
+  object: ChatFileObject;
+}
+
 interface ActiveBinding {
   ws: string;
   garden: CloudGarden;
@@ -103,6 +111,8 @@ interface ActiveBinding {
   backfillBuf: number[];
   adoptSessions: Map<number, AdoptSession>;
   adoptLimits: Map<number, number>;
+  /** By thread, the objects its next segment names: `true` in Drive, `false` not to be had (the record says the file without one). */
+  files: Map<number, Map<string, boolean>>;
   abort: AbortController;
 }
 
@@ -114,6 +124,7 @@ interface TimedItem {
   turnSeq: number;
   turnId: string;
   lines: string[];
+  files: WantedFile[];
 }
 
 function retryAfterMs(res: Response): number {
@@ -154,6 +165,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 export class GardenChatSync {
+  readonly #data: string;
   readonly #store: GardenChatStore;
   readonly #clock: GardenChatSyncClock;
   readonly #schedule: GardenChatSyncSchedule;
@@ -187,6 +199,7 @@ export class GardenChatSync {
   #timerDueAt = 0;
 
   constructor(data: string, opts: GardenChatSyncOptions = {}) {
+    this.#data = data;
     this.#store = new GardenChatStore(data, opts.storePath ?? join(data, "stillfail.db"));
     this.#clock = opts.clock ?? wall;
     this.#schedule = opts.schedule ?? ((ms, fn) => wall.after(ms, fn));
@@ -221,6 +234,8 @@ export class GardenChatSync {
       const prev = this.#bindings.get(ws);
       if (prev !== undefined && prev.targetKey === targetKey) {
         const tokenChanged = prev.garden.token !== g.token;
+        // Another bucket: what the last one took or refused says nothing of it.
+        if (prev.garden.bucket?.id !== g.bucket?.id || prev.garden.bucket?.prefix !== g.bucket?.prefix) prev.files.clear();
         prev.garden = g;
         // Token rotation clears 401/403 pause immediately without resetting backfill_done.
         if (tokenChanged && prev.authPausedToken !== null) {
@@ -244,6 +259,7 @@ export class GardenChatSync {
           backfillBuf: [],
           adoptSessions: new Map(),
           adoptLimits: new Map(),
+          files: new Map(),
           abort: new AbortController(),
         });
         resumedOrAdded = true;
@@ -841,10 +857,42 @@ export class GardenChatSync {
     return false;
   }
 
-  async #fetchGarden(b: ActiveBinding, path: string, init: RequestInit): Promise<Response> {
+  async #fetchGarden(b: ActiveBinding, path: string, init: RequestInit, timeoutMs = this.#requestTimeoutMs): Promise<Response> {
     const url = `${b.garden.origin}${path}`;
-    const signal = AbortSignal.any([b.abort.signal, AbortSignal.timeout(this.#requestTimeoutMs)]);
+    const signal = AbortSignal.any([b.abort.signal, AbortSignal.timeout(timeoutMs)]);
     return this.#fetch(url, { ...init, signal });
+  }
+
+  /**
+   * Puts one file of the thread's next segment into Drive. A file this station no longer has, or one Garden refuses for
+   * good, is passed over: its record says it as before, and the chat goes on.
+   */
+  async #uploadFile(b: ActiveBinding, threadId: number, file: WantedFile, tokenUsed: string): Promise<{ status: number | null; retryAfter: number } | null> {
+    const settle = (kept: boolean): null => {
+      const files = b.files.get(threadId) ?? new Map<string, boolean>();
+      b.files.set(threadId, files.set(file.object.key, kept));
+      return null;
+    };
+    const bytes = await readChatFile(this.#data, file.path);
+    if (bytes === null) return settle(false);
+    if (!this.#isStillBound(b)) return { status: null, retryAfter: 0 };
+    let res: Response;
+    try {
+      res = await this.#fetchGarden(
+        b,
+        `/api/v1/buckets/${encodeURIComponent(file.object.bucket_id)}/objects?key=${encodeURIComponent(file.object.key)}`,
+        // (Drive previews an object by its type)
+        { method: "PUT", headers: { Authorization: `Bearer ${tokenUsed}`, "Content-Type": typeOf(file.object.key) }, body: bytes },
+        uploadTimeoutMs(this.#requestTimeoutMs, bytes.byteLength),
+      );
+      await res.body?.cancel();
+    } catch {
+      return { status: null, retryAfter: 0 };
+    }
+    if (res.ok) return settle(true);
+    if (res.status !== 403 && isTargetLevelStatus(res.status)) return { status: res.status, retryAfter: retryAfterMs(res) };
+    log.warn("garden-chat", "PUT chat file rejected; the chat goes on without it", { status: res.status, threadId });
+    return settle(false);
   }
 
   #deferOnTargetError(b: ActiveBinding, cursor: ThreadCursorRow, tokenUsed: string, status: number | null, retryAfter: number): void {
@@ -1254,6 +1302,18 @@ export class GardenChatSync {
         }
         return "settled";
       }
+      // One file a round, so another chat's words never wait behind this one's files.
+      const file = built.files[0];
+      if (file !== undefined) {
+        const failed = await this.#uploadFile(b, thread.id, file, tokenUsed);
+        if (!this.#isStillBound(b)) return "deferred";
+        if (failed !== null) {
+          this.#deferOnTargetError(b, cursor, tokenUsed, failed.status, failed.retryAfter);
+          return "deferred";
+        }
+        this.#clearTargetPause(b);
+        return "more";
+      }
       const payloadBytes = Buffer.byteLength(built.payload, "utf8");
       if (this.#store.outboxTotalBytes() + payloadBytes > this.#outboxMaxBytes) {
         this.#store.reclaimInactiveOutbox(this.#activeTargetKeys());
@@ -1277,6 +1337,7 @@ export class GardenChatSync {
       // Crash-safe pre-I/O outbox: persist next_retry_at >= 1 alongside pending_* so restarts recover it.
       cursor.next_retry_at = Math.max(1, this.#clock.now());
       this.#store.saveCursor(cursor);
+      b.files.delete(thread.id);
     } else {
       hasMore = true;
     }
@@ -1363,7 +1424,7 @@ export class GardenChatSync {
     b: ActiveBinding,
     threadId: number,
     cursor: ThreadCursorRow,
-  ): { key: string; payload: string; nextState: CursorWatermark; hasMore: boolean } | null {
+  ): { key: string; payload: string; nextState: CursorWatermark; hasMore: boolean; files: WantedFile[] } | null {
     return this.#store.readSnapshot(() => {
       const thread = this.#store.readThread(this.#homeWs, threadId);
       if (thread === null || thread.cloud_evicted_at !== null || isSkippedWorkspace(thread.ws) || thread.ws !== b.ws) {
@@ -1423,6 +1484,23 @@ export class GardenChatSync {
         return null;
       }
 
+      const bucket = b.garden.bucket;
+      const known = b.files.get(thread.id);
+      let named: WantedFile[] = [];
+      const place: PlaceChatFile = (path, name) => {
+        if (bucket === undefined) return null;
+        const object = chatFileObject(bucket, cursor.address, path, name);
+        const kept = known?.get(object.key);
+        if (kept === false) return null;
+        if (kept === undefined) named.push({ path, object });
+        return object;
+      };
+      /** `lines` with the files they name that are not in Drive yet. */
+      const naming = (encode: () => string[]): { lines: string[]; files: WantedFile[] } => {
+        named = [];
+        return { lines: encode(), files: named };
+      };
+
       const eItems: TimedItem[] = [];
       const lItems: TimedItem[] = [];
       const tItems: TimedItem[] = [];
@@ -1444,7 +1522,7 @@ export class GardenChatSync {
           n,
           turnSeq: 0,
           turnId: "",
-          lines: monoidEntry(row as unknown as EntryLike, session),
+          ...naming(() => monoidEntry(row as unknown as EntryLike, session, place)),
         });
       }
 
@@ -1461,15 +1539,17 @@ export class GardenChatSync {
         } catch {
           letterObj = null;
         }
-        let lines: string[] = [];
+        let said: { lines: string[]; files: WantedFile[] } = { lines: [], files: [] };
         if (letterObj !== null) {
           const whose = letterObj.way === "in" ? String(row.recipient ?? "") : String(row.author ?? "");
           const linkStr = typeof letterObj.link === "string" ? letterObj.link : "";
           const peer = linkStr !== "" ? this.#store.peerAddress(this.#homeWs, peerCache, linkStr) : "";
-          const line = monoidLetter(row as unknown as LetterLike, this.#store.runtimeAt(runtimeCache, whose, rawAt), peer);
-          if (line !== "") lines = [line];
+          said = naming(() => {
+            const line = monoidLetter(row as unknown as LetterLike, this.#store.runtimeAt(runtimeCache, whose, rawAt), peer, place);
+            return line !== "" ? [line] : [];
+          });
         }
-        lItems.push({ effAt, rawAt, kind: "letter", n, turnSeq: 0, turnId: "", lines });
+        lItems.push({ effAt, rawAt, kind: "letter", n, turnSeq: 0, turnId: "", ...said });
       }
 
       prevAt = 0;
@@ -1486,9 +1566,11 @@ export class GardenChatSync {
           turnSeq: Number(row.sync_seq ?? 0),
           turnId: String(row.id ?? ""),
           lines: line !== "" ? [line] : [],
+          files: [],
         });
       }
 
+      const chosenFiles: WantedFile[] = [];
       const chosenLines: string[] = [];
       let bytes = 0;
       const pushLines = (lines: readonly string[]): boolean => {
@@ -1542,6 +1624,7 @@ export class GardenChatSync {
           stoppedEarly = true;
           break;
         }
+        chosenFiles.push(...pick.files);
         if (pick.kind === "entry") {
           ei += 1;
           if (pick.n > newE) newE = pick.n;
@@ -1594,12 +1677,12 @@ export class GardenChatSync {
       };
 
       if (chosenLines.length === 0) {
-        return { key: "", payload: "", nextState, hasMore };
+        return { key: "", payload: "", nextState, hasMore, files: [] };
       }
 
       const payload = `${chosenLines.join("\n")}\n`;
       const key = idempotencyKeyOf(cursor.address, payload, cursor.entry_n, newE, cursor.letter_n, newL, newTurnAt, nextMetaSeq);
-      return { key, payload, nextState, hasMore };
+      return { key, payload, nextState, hasMore, files: chosenFiles };
     });
   }
 }

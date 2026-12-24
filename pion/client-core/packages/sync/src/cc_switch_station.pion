@@ -205,38 +205,75 @@ struct SwitchFit {
   left : Option[Double]
 }
 
-/// How well account `p` runs `model` on `runtime`, its quota aside: 0 as it is, 1 on another model, 2 on another runtime;
-/// none where it runs nothing now.
-fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String) -> Option[Int] {
+/// How account `p` of workspace `ws` ("": any) takes a chat of `model` on `runtime`, its quota aside, as the station it
+/// goes to admits it: 0 as it is, 1 on another runtime that runs the model; none where that station would refuse it.
+fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String, ws~ : String = "") -> Option[Int] {
   if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
     return None
   }
   if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
     return None
   }
-  let chk_state = cj_string(present::cj_get(p, "check").unwrap_or(base_codec::Json::Null), "state").unwrap_or("")
+  if ws != "" {
+    let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
+    let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
+    if wss.length() > 0 && !wss.contains(ws) {
+      return None
+    }
+  }
+  let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
+  let chk_state = cj_string(chk, "state").unwrap_or("")
   if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
     return None
   }
   if present::cj_is_obj(present::cj_at(p, "trouble")) {
     return None
   }
-  let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
-  if runtime != "" && rts.length() > 0 && !rts.contains(runtime) {
-    return Some(2)
+  if model != "" && present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) {
+    return None
   }
-  let models = present::ch_strings(present::cj_arr(p, "models"))
-  if model != "" && models.length() > 0 {
-    return Some(if models.contains(model) { 0 } else { 1 })
+  let rts0 = present::ch_strings(present::cj_arr(p, "runtimes"))
+  let rts = if rts0.length() > 0 {
+    rts0
+  } else {
+    match cj_string(p, "runtime") {
+      Some(rt) if rt != "" => [rt]
+      _ => []
+    }
   }
-  Some(if runtime == "" || rts.contains(runtime) { 0 } else { 1 })
+  let models0 = present::ch_strings(present::cj_arr(p, "models"))
+  let known_models = if models0.length() > 0 { models0 } else { present::ch_strings(present::cj_arr(chk, "models")) }
+  if runtime == "" {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  if rts.contains(runtime) {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  // Cross-runtime handoff (`select_profile_across_with_config`) only admits a non-acp
+  // profile that explicitly supports the session's model.
+  if runtime == "acp" || model == "" || !known_models.contains(model) {
+    return None
+  }
+  if rts.length() == 0 {
+    return Some(1)
+  }
+  for r in rts {
+    if r != "" && r != "acp" { return Some(1) }
+  }
+  None
 }
 
 /// The account of `profiles` that takes the chat best: the best rank, then the most quota left (known before unknown).
-fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> Option[SwitchFit] {
+fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[SwitchFit] {
   let mut best : Option[SwitchFit] = None
   for p in profiles {
-    let rank = match profile_runs_rank(p, runtime, model) {
+    let rank = match profile_runs_rank(p, runtime, model, ws~) {
       Some(r) => r
       None => continue
     }
@@ -250,7 +287,7 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
       None => true
     }
     if better {
-      best = Some(SwitchFit::{ rank, fit: if rank == 0 { "ready" } else if rank == 1 { "compatible" } else { "other" }, profile: cj_string(p, "id").unwrap_or(""), left })
+      best = Some(SwitchFit::{ rank, fit: if rank == 0 { "ready" } else { "compatible" }, profile: cj_string(p, "id").unwrap_or(""), left })
     }
   }
   best
@@ -359,7 +396,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let kept = present::ch_strings(present::cj_arr(sess, "profiles"))
   for p in profiles {
     let id = cj_string(p, "id").unwrap_or("")
-    if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model) != Some(0) {
+    if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
     match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
@@ -371,10 +408,10 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
 }
 
 /// When the first of `profiles`, all of them used up, is given its quota again: a station to go on at from then.
-fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> Option[Double] {
+fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[Double] {
   let mut at : Option[Double] = None
   for p in profiles {
-    if profile_runs_rank(p, runtime, model).is_none() {
+    if profile_runs_rank(p, runtime, model, ws~).is_none() {
       continue
     }
     match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
@@ -686,18 +723,18 @@ fn ClientCore::switch_station_view(
     }
     let name = cj_string(s, "name").unwrap_or(id)
     let fit = match self.choose_readable_profiles(addr) {
-      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms) {
+      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms, ws=ws) {
         Some(f) => f
         None => {
           // (offered as its quota is given again)
-          match profile_list_refill(profiles, runtime, model, now_ms) {
+          match profile_list_refill(profiles, runtime, model, now_ms, ws=ws) {
             Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
             None => ()
           }
           continue
         }
       }
-      None => SwitchFit::{ rank: 3, fit: "other", profile: "", left: None }
+      None => continue
     }
     ranked.push((name, id, fit))
   }

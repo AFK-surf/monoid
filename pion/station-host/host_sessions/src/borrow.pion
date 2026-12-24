@@ -46,6 +46,12 @@ struct Borrowing {
   slot_ready : Map[String,(String,Result[String,String])]
   slot_held : Map[String,String]
   slot_capped : Map[String,SlotDenial]
+  // Slots of turns taken up from the process before, told to the share actor together (`tell_adopted`).
+  // Each says whether it is a place kept for a turn not begun (`ShareMsg::SlotsAdopt`).
+  adopting : Array[(String,String,String,Bool)]
+  // Chats let in by the process before whose turn had not begun, by the profile of this station's own each has a place
+  // on (handover_unstarted.pion).
+  kept_places : Map[String,String]
   // Local Claude logins being read on the wait pool, by profile, under which login generation (claude_handed.pion).
   handing : Map[String,Int64]
   // What the wait pool last read of each local Claude login, by profile (claude_handed.pion).
@@ -64,7 +70,7 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -134,13 +140,18 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
-fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "", model~ : String = "") -> Bool {
   let entry = profile_entry_json(w,owner.data,profile)
   if !borrows_login(entry,for_slot=true) { return false }
-  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws)
+  // (said only of an account known here for a Team one with a limit: its lender then counts this turn as the one try)
+  let group = match owner.failover.spent_db {
+    Some(db) => match team_mark_of(Some(w), db, owner, profile, "", model) { Some(key) => spent_parts(key).1; None => "" }
+    None => ""
+  }
+  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws, group~)
 }
 
-fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "", group~ : String = "") -> Bool {
   if self.slot_held.get(session) == Some(profile) { return false }
   if force {
     let _ = self.slot_capped.remove(session)
@@ -159,7 +170,7 @@ fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String
   let share = match self.share { Some(sh) => sh; None => return false }
   let ch : Channel[Result[String,String]] = Channel::new(1)
   self.slot_asking.set(session,(profile,ch))
-  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,ch)) {
+  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,ch,group)) {
     let _ = self.slot_asking.remove(session)
     return false
   }
@@ -204,10 +215,20 @@ fn Borrowing::adopt_slot(self : Borrowing, w : World, data : String, session : S
   let entry = profile_entry_json(w,data,profile)
   if !borrows_login(entry) { return }
   self.slot_held.set(session,profile)
-  match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotAdopt(profile,session,ws)) }; None => () }
+  self.adopting.push((profile,session,ws,false))
+}
+
+// Every slot taken up as the station starts, told at once: its host drops what a renewal of this station leaves out,
+// so one naming the first alone would give the others' places away until they were named.
+fn Borrowing::tell_adopted(self : Borrowing) -> Unit {
+  if self.adopting.length() == 0 { return }
+  let all = self.adopting.to_imm()
+  self.adopting.clear()
+  match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotsAdopt(all)) }; None => () }
 }
 
 fn Borrowing::take_slot(self : Borrowing, session : String, profile : String) -> Result[Unit,String] {
+  let _ = self.kept_places.remove(session)
   if self.slot_held.get(session) == Some(profile) { return Ok(()) }
   match self.slot_ready.get(session) {
     Some((p, res)) if p == profile => {
@@ -226,6 +247,7 @@ fn Borrowing::release_slot(self : Borrowing, session : String) -> Unit {
   let _ = self.slot_asking.remove(session)
   let _ = self.slot_ready.remove(session)
   let _ = self.slot_capped.remove(session)
+  let _ = self.kept_places.remove(session)
   if claimed {
     let _ = self.slot_held.remove(session)
     match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(session)) }; None => () }
@@ -625,7 +647,7 @@ fn spawn_claude_lend_renewal(
   share : Option[host_upkeep::ShareHandle],
   out : Option[Channel[(String, String)]],
 ) -> Unit {
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("claude_lend_renewal", fn() -> Unit {
     let why = match claude_oauth_token_detailed(w, stop, claude_url, cred_dir, is_machine, rejected, "", data=data, margin=CLAUDE_LEND_RENEW_MARGIN_MS, profile_id=profile) {
       Ok(_) => ""
       Err(RenewRefused(_, msg)) => "the host's login has expired: " + msg
@@ -633,7 +655,7 @@ fn spawn_claude_lend_renewal(
     }
     match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile, why)) }; None => () }
     match out { Some(ch) => { let _ = ch.send((profile, why)) }; None => () }
-  })
+  }) })
 }
 
 fn split_renewal_item(raw : String) -> (String, String) {
@@ -664,10 +686,10 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
             if !serving {
               let stop = owner.stop
               let vibe_home = vibe_lend_profile_home(data, profile)
-              spawn(s,fn() -> Unit {
+              spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_lend_renewal", fn() -> Unit {
                 let why = match vibe_home { Some(vh) => vibe_oauth_renew(w,stop,data,vh,profile_id=profile); None => renew_unhosted_codex(w,stop,data,profile) }
                 let _ = share.send(host_upkeep::ShareMsg::Renewed(profile,why))
-              })
+              }) })
             }
           }
         }

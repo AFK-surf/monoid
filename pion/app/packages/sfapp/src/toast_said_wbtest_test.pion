@@ -146,3 +146,207 @@ test "a toast with its 撤销 coming in: its 撤销's ground faded as the toast'
   }
   if !(as_faded) { panic("assertion failed at toast_said_wbtest.mbt:138: \{match (toast) { Some(v) => repr_some((v).to_string()), None => "None" }} \{match (undo) { Some(v) => repr_some((v).to_string()), None => "None" }}") }
 }
+
+///|
+test "W102: narrow pushed page anchors toast at toast_bottom and scrolling to bottom clears the toast" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="settings-profile-quota-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  sfbase::open_setting("profile:ws1/st1#cc")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.depth() > 1) { panic("W102: expected pushed profile page, got depth=\{sfbase::app.nav.depth()}") }
+  sfbase::toast_later("已更新额度")
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let tr = collections::opt_unwrap(t.query(.Status, label="已更新额度")).rect
+  let expected_bottom = 844.0 - sf::toast_bottom
+  if !((tr.1 + tr.3 - expected_bottom).abs() <= 1.0) {
+    panic("W102: narrow pushed page toast floated at y+h=\{tr.1 + tr.3}, expected ~\{expected_bottom}")
+  }
+  let cover = sf::toast_cover()
+  if !(cover > 30.0) { panic("W102: expected toast_cover > pg_foot while toast visible, got \{cover}") }
+  for _ in [0, 1, 2, 3, 4, 5] {
+    t.wheel(195.0, 420.0, 900.0)
+    t.run_for(50.0)
+  }
+  if !(t.query(.Status, label="已更新额度") is Some(_)) {
+    panic("W102: expected toast still visible after scrolling")
+  }
+  if !(sf::toast_cover() > 30.0) {
+    panic("W102: expected toast_cover > pg_foot after scrolling, got \{sf::toast_cover()}")
+  }
+  let tr_after = collections::opt_unwrap(t.query(.Status, label="已更新额度")).rect
+  match t.find("个人") {
+    Some((_, row_y)) => {
+      if !(row_y + 18.0 <= tr_after.1) {
+        panic("W102: bottom row y=\{row_y} overlaps toast top y=\{tr_after.1}")
+      }
+    }
+    Option::None => panic("W102: expected bottom row 个人 on profile page after scrolling")
+  }
+  match t.query(.Switch, label="个人") {
+    Some(sw) => {
+      if !(sw.rect.1 + sw.rect.3 <= tr_after.1) {
+        panic("W102: bottom switch y+h=\{sw.rect.1 + sw.rect.3} overlaps toast top y=\{tr_after.1}")
+      }
+    }
+    Option::None => panic("W102: expected bottom switch 个人 on profile page")
+  }
+  let sw_kept = collections::opt_unwrap(t.query(.Switch, label="个人")).rect
+  t.run_for(sf::toast_ms + motion::presence_out_ms + 50.0)
+  if !(sf::toast_cover() == 0.0) { panic("W102: toast_cover did not reset to 0 after dismissal, got \{sf::toast_cover()}") }
+  // The page never scrolls by itself as the toast goes: the bottom row stands where it was, its room kept.
+  let sw_gone = collections::opt_unwrap(t.query(.Switch, label="个人")).rect
+  if !((sw_gone.1 - sw_kept.1).abs() <= 0.5) {
+    panic("W102: page moved by itself as the toast went: switch y=\{sw_gone.1} vs \{sw_kept.1}")
+  }
+  // Scrolled up out of that room and back down: end_room is pg_foot again, the bottom row rests near the page foot.
+  t.wheel(195.0, 420.0, -900.0)
+  t.run_for(300.0)
+  for _ in [0, 1, 2] {
+    t.wheel(195.0, 420.0, 900.0)
+    t.run_for(100.0)
+  }
+  t.run_for(300.0)
+  match t.query(.Switch, label="个人") {
+    Some(sw) => {
+      if !(sw.rect.1 + sw.rect.3 > tr_after.1) {
+        panic("W102: expected bottom switch to scroll back below toast line after dismissal, got y+h=\{sw.rect.1 + sw.rect.3} vs \{tr_after.1}")
+      }
+    }
+    Option::None => panic("W102: expected bottom switch 个人 after toast dismissal")
+  }
+}
+
+///|
+test "W102 R2: narrow root page anchors toast above bottom bar without double bar clearance" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="place-stations-folders-40", w=390.0, h=844.0, platform=2)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t.draw()
+  sfbase::go_place("stations") |> ignore
+  sfbase::station_folder_fold("team", "sf0", false)
+  t.run_for(ui::move_most_ms)
+  let s_safe = nav_foot()
+  let b_bar = bar_room_for(390.0)
+  if !(s_safe == 34.0 && b_bar > 40.0) {
+    panic("W102 R2: unexpected narrow metrics S=\{s_safe}, B=\{b_bar}")
+  }
+  sfbase::toast_later("甲\n乙\n丙\n丁")
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let tr = collections::opt_unwrap(t.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  let expected_bottom = 844.0 - s_safe - b_bar
+  if !((tr.1 + tr.3 - expected_bottom).abs() <= 1.0) {
+    panic("W102 R2: narrow root toast bottom=\{tr.1 + tr.3}, expected ~\{expected_bottom}")
+  }
+  if !(tr.3 > 2.5 * sf::toast_line) {
+    panic("W102 R2: narrow root 4-line toast height too small: \{tr.3}")
+  }
+  let cover = sf::toast_cover()
+  let want_cover = b_bar + tr.3 + 12.0
+  if !((cover - want_cover).abs() <= 0.5) {
+    panic("W102 R2: narrow root toast_cover=\{cover}, expected ~\{want_cover}")
+  }
+  // Scroll the 40-station narrow root page all the way down: bottom clearance must stay single-bar.
+  for _ in 0..<20 {
+    t.wheel(195.0, 420.0, 1200.0)
+    t.run_for(30.0)
+  }
+  let tr_now = collections::opt_unwrap(t.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  // Locate the actual bottom station row directly (no pre-filter against tr_now.1) and verify single-bar clearance.
+  let maple_before = collections::opt_unwrap(t.query(.Button, label="Maple")).rect
+  let maple_bottom = maple_before.1 + maple_before.3
+  let gap = tr_now.1 - maple_bottom
+  if !(gap >= 8.0 && gap <= 24.0) {
+    panic("W102 R3: narrow root bottom row Maple gap above toast=\{gap} (tr=\{tr_now.1}..h=\{tr_now.3}, maple_bottom=\{maple_bottom}, B=\{b_bar})")
+  }
+  t.run_for(sf::toast_ms + motion::presence_out_ms + 50.0)
+  if !(sf::toast_cover() == 0.0) {
+    panic("W102 R2: narrow root toast_cover did not reset: \{sf::toast_cover()}")
+  }
+  // Never scrolled by itself as the toast went; scrolled up out of the kept room and back down, it rests lower again.
+  let maple_gone = collections::opt_unwrap(t.query(.Button, label="Maple")).rect
+  if !((maple_gone.1 - maple_before.1).abs() <= 0.5) {
+    panic("W102 R3: narrow root page moved by itself as the toast went: Maple y=\{maple_gone.1} vs \{maple_before.1}")
+  }
+  t.wheel(195.0, 420.0, -1200.0)
+  t.run_for(300.0)
+  for _ in [0, 1, 2] {
+    t.wheel(195.0, 420.0, 1200.0)
+    t.run_for(100.0)
+  }
+  t.run_for(300.0)
+  let maple_after = collections::opt_unwrap(t.query(.Button, label="Maple")).rect
+  let maple_after_bottom = maple_after.1 + maple_after.3
+  if !(maple_after_bottom > tr_now.1) {
+    panic("W102 R3: narrow root bottom row Maple did not scroll back down after toast dismissed (after_bottom=\{maple_after_bottom}, tr_top=\{tr_now.1})")
+  }
+}
+
+///|
+test "W102 R2: narrow pushed page already scrolled to bottom clears newly shown multiline toast and keeps room while leaving" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="settings-profile-quota-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  sfbase::open_setting("profile:ws1/st1#cc")
+  t.run_for(ui::move_most_ms)
+  for _ in [0, 1, 2, 3, 4, 5, 6] {
+    t.wheel(195.0, 420.0, 900.0)
+    t.run_for(50.0)
+  }
+  let before_sw = collections::opt_unwrap(t.query(.Switch, label="个人")).rect
+  sfbase::toast_later("甲\n乙\n丙\n丁")
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let tr = collections::opt_unwrap(t.query(.Status, label="甲\n乙\n丙\n丁")).rect
+  if !(tr.3 > 2.5 * sf::toast_line) {
+    panic("W102 R2: expected 4-line toast height, got \{tr.3}")
+  }
+  let cover = sf::toast_cover()
+  let want = sf::toast_bottom + tr.3 + 12.0
+  if !((cover - want).abs() <= 0.5) {
+    panic("W102 R2: pushed toast_cover=\{cover}, expected ~\{want}")
+  }
+  // Prove the bottom switch would indeed be overlapped without auto-follow.
+  if !(before_sw.1 + before_sw.3 > tr.1) {
+    panic("W102 R4: expected before_sw bottom=\{before_sw.1 + before_sw.3} to overlap toast top=\{tr.1}")
+  }
+  // Without any extra scroll, the page that was settled at its bottom must follow the new toast clearance.
+  let after_sw = collections::opt_unwrap(t.query(.Switch, label="个人")).rect
+  if !(after_sw.1 + after_sw.3 <= tr.1) {
+    panic("W102 R3: bottom switch y+h=\{after_sw.1 + after_sw.3} overlapped 4-line toast top=\{tr.1} without extra scroll (was \{before_sw.1 + before_sw.3})")
+  }
+  // Mid-leave animation must keep clearance until unmount completes.
+  sfbase::app.toast.set(sfbase::toast_none)
+  t.frame()
+  t.advance(motion::presence_out_ms / 2.0)
+  t.frame()
+  if !((sf::toast_cover() - want).abs() <= 0.5) {
+    panic("W102 R2: clearance dropped mid-leave: \{sf::toast_cover()} vs \{want}")
+  }
+  t.run_for(motion::presence_out_ms + 50.0)
+  if !(sf::toast_cover() == 0.0) {
+    panic("W102 R2: clearance did not reset after leave: \{sf::toast_cover()}")
+  }
+}
+
+///|
+test "W102 R3: narrow pushed page scrolled away from bottom does not jump when toast appears" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="settings-profile-quota-failed", w=390.0, h=844.0, platform=2)
+  t.draw()
+  sfbase::open_setting("profile:ws1/st1#cc")
+  t.run_for(ui::move_most_ms)
+  // Scroll partway down so the page is clearly off the bottom while still scrollable.
+  t.wheel(195.0, 420.0, 220.0)
+  t.run_for(250.0)
+  let before_anchor = collections::opt_unwrap(t.query(.Switch, label="默认 Fast")).rect
+  sfbase::toast_later("甲\n乙\n丙\n丁")
+  t.frame()
+  t.run_for(motion::presence_in_ms)
+  let after_anchor = collections::opt_unwrap(t.query(.Switch, label="默认 Fast")).rect
+  if !((after_anchor.1 - before_anchor.1).abs() <= 0.5) {
+    panic("W102 R3: page scrolled away from bottom jumped on toast (before_y=\{before_anchor.1}, after_y=\{after_anchor.1})")
+  }
+}

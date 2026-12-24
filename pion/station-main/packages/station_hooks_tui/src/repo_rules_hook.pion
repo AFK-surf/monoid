@@ -472,6 +472,18 @@ fn scope_of(sep : String, file : String) -> String {
   }
 }
 
+/// An Antigravity CLI conversation with rules queued is marked by a file under its name in `agy-waiting`, gone once its
+/// line is told: Antigravity CLI runs PostInvocation after every step of its model, and its shell starts this hook then
+/// only while a mark is there (`station_drivers::agy_post_invocation_command`).
+fn mark_agy_waiting(env : RepoRulesEnv, state_dir : String, who : String, waiting : Bool) -> Unit {
+  let mark = nodepath::join(env.sep, [state_dir, "agy-waiting", who])
+  if !waiting {
+    (env.remove_file)(mark)
+  } else if !(env.exists)(mark) {
+    let _ = (env.write_file)(mark, "")
+  }
+}
+
 fn save_seen_state(
   env : RepoRulesEnv,
   state_file : String,
@@ -679,6 +691,7 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
 
   if agy && opt_str_eq(event, "PostToolUse") {
     save_seen_state(env, state_file, seen_fields, line, kept)
+    mark_agy_waiting(env, state_dir, who, line.length() > 0)
     return "{}"
   }
 
@@ -799,6 +812,9 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
   }
 
   save_seen_state(env, state_file, seen_fields, line, kept)
+  if agy {
+    mark_agy_waiting(env, state_dir, who, line.length() > 0)
+  }
 
   if told.length() == 0 {
     return if agy { "{}" } else { "" }

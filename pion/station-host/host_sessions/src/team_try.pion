@@ -1,0 +1,201 @@
+// A Gemini Team account's limit tried now, by one small real request on the station that has its login: as a person asks
+// for it (`POST /profiles/:id/retry-limit`, on whichever station), or as the account is signed in anew. Its quota says
+// nothing of such a limit, and a chat tries it only every host_upkeep TEAM_TRY_MS (team_limits.pion). One that comes
+// through ends the limit on every station and wakes the chats that wait; one refused puts it off again; one that says
+// neither (no network, no login) leaves it as it was and says why. An account turned off is never tried.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+
+// Under a station's wait for another's answer (host_mesh ANSWER_MS), both groups' together; the first of two leaves the
+// other the rest.
+let TEAM_TRY_DEADLINE_MS : Int64 = 24000L
+
+let TEAM_TRY_FIRST_MS : Int64 = 16000L
+
+// How long the next request may take, `spent` after the first began, with `more` to come after it.
+fn team_try_time(spent : Int64, more : Bool) -> Int64 {
+  let left = TEAM_TRY_DEADLINE_MS - spent
+  if more && left > TEAM_TRY_FIRST_MS { TEAM_TRY_FIRST_MS } else { left }
+}
+
+struct TeamTryWaits {
+  asks : Array[host_mesh::MemberAsk]
+  peers : Array[host_mesh::PeerRequest]
+}
+
+fn team_try_run(w : World, stop : host_runtime::CancelToken, data : String, id : String, home : String, groups : ImmArray[(String, String)]) -> (ImmArray[(String, String, String)], Int64) {
+  let began = clock_now_ms(w)
+  let out : Array[(String, String, String)] = []
+  for i in 0..<groups.length() {
+    let g = groups[i]
+    let time = team_try_time(clock_now_ms(w) - began, i + 1 < groups.length())
+    // (with no model of its group known, the account's own, a Gemini one, would say nothing of it)
+    let (kind, words) = if (g.0 != "gemini" && g.1 == "") || time <= 0L { ("failed", "") } else {
+      match agy_usage_run(w, stop, home, time, data=data, profile_id=id, prompt="ok", model=g.1) {
+        Some((code, stdout, stderr)) => team_try_said(code, stdout, stderr)
+        None => ("failed", "")
+      }
+    }
+    out.push((g.0, kind, words))
+  }
+  (out.take_imm(), began)
+}
+
+// What `agy -p` said of one request: "ok", "refused" (any limit: such an account's is not always told in the same
+// words), or "failed" with its words, which say nothing of the limit.
+fn team_try_said(code : Int, stdout : String, stderr : String) -> (String, String) {
+  let mut said = ""
+  for l in stdout.split("\n") {
+    let l = l.trim()
+    if !l.starts_with("{") { continue }
+    match base_codec::json_parse(l) {
+      Ok(j) => { if field(j, "status") == "SUCCESS" && code == 0 { return ("ok", "") }; said = field(j, "error").trim() }
+      Err(_) => ()
+    }
+  }
+  if said == "" { said = if stderr.trim() != "" { stderr.trim() } else { stdout.trim() } }
+  let words = clip_keeping_links(said, 300)
+  if station_drivers::is_admin_limit_message(said) || station_drivers::failure_of(said, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit { ("refused", words) } else { ("failed", words) }
+}
+
+// Asked of the station that lends profile `id`, on the wait pool.
+fn team_try_there(share : Option[host_upkeep::ShareHandle], id : String) -> Result[String, String] {
+  let sh = match share { Some(sh) => sh; None => return Err("this station borrows no profiles") }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !sh.send(host_upkeep::ShareMsg::TeamTry(id, reply)) { return Err("station is stopping") }
+  reply.recv().unwrap_or(Err("station is stopping"))
+}
+
+// The model groups of profile `p` with a Team mark, each with a model to try it by: of those its check named, one of that
+// group ("": none known).
+fn team_try_groups(w : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, check : Option[base_codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if owner.failover.spent_admin.length() == 0 { return out }
+  let models = match check { Some(c) => string_items(prop(c, "models")); None => [] }
+  let keys = circuit_keys(id, circuit_account(w, db, owner, id, ""))
+  for group in ["gemini", "3p"] {
+    let mut marked = false
+    for k in keys { if owner.failover.spent_admin.contains(spent_key(k, group)) { marked = true } }
+    if !marked { continue }
+    let mut by = ""
+    for m in models { if by == "" && station_drivers::agy_scope_for_model(Some(m)) == group { by = m } }
+    out.push((group, by))
+  }
+  out
+}
+
+fn team_try_json(state : String, detail : String) -> base_codec::Json {
+  base_codec::json_obj([("state", base_codec::json_str(state)), ("detail", base_codec::json_str(detail))])
+}
+
+fn TeamTryWaits::tell(self : TeamTryWaits, said : base_codec::Json) -> Unit {
+  for a in self.asks { answer_json(Some(a), said) }
+  for p in self.peers { answer_peer_status(p, said) }
+}
+
+// `POST /profiles/:id/retry-limit`: {state: "ok" | "refused" | "failed", detail}.
+fn ProfileDoor::team_try_asked(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, p : base_codec::Json, words : host_upkeep::Words, ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
+  if prop(p, "enabled") is Bool(false) {
+    let name = { let n = field(p, "name"); if n != "" { n } else { id } }
+    return Some(Some(said_json(409, words.tr("station.profile.disabled", [("profile", name)]))))
+  }
+  match self.tokens.team_tries.get(id) { Some(t) => { t.asks.push(ask); return Some(None) }; None => () }
+  let groups = team_try_groups(Some(w), db, owner, id, status_of(db, id).0)
+  if groups.length() == 0 { return Some(Some(said_json(409, words.tr("station.quota.retryNoLimit", [])))) }
+  let work = if is_borrowed(p) { TeamTryHost(id) } else { TeamTry(id, home_of_profile(self.data, p), groups.take_imm()) }
+  if !self.submit(work, None) { return Some(Some(said_json(503, "the station is busy; try again shortly"))) }
+  self.tokens.team_tries.set(id, TeamTryWaits::{ asks: [ask], peers: [] })
+  Some(None)
+}
+
+// The same as another station's person asked it there.
+fn ProfileDoor::team_try_for_peer(self : ProfileDoor, w : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, req : host_mesh::PeerRequest) -> Unit {
+  match self.tokens.team_tries.get(id) { Some(t) => { t.peers.push(req); return }; None => () }
+  // (no mark here any more: the account came through meanwhile, which that station is being told)
+  match self.team_try_begin(w, db, owner, id) {
+    Ok(true) => self.tokens.team_tries.set(id, TeamTryWaits::{ asks: [], peers: [req] })
+    Ok(false) => answer_peer_status(req, team_try_json("ok", ""))
+    Err(e) => req.answer(Err(e))
+  }
+}
+
+// Whether profile `id`, this station's own, has a limit that is now being tried.
+fn ProfileDoor::team_try_begin(self : ProfileDoor, w : Option[World], db : sql_db::Db, owner : TurnOwner, id : String) -> Result[Bool, String] {
+  let groups = team_try_groups(w, db, owner, id, status_of(db, id).0)
+  if groups.length() == 0 { return Ok(false) }
+  let p = match profile_from_config(w, self.data, id) { Some(p) if !is_borrowed(p) && !(prop(p, "enabled") is Bool(false)) => p; _ => return Err("this account is turned off") }
+  if self.submit(TeamTry(id, home_of_profile(self.data, p), groups.take_imm()), None) { Ok(true) } else { Err("the station is busy; try again shortly") }
+}
+
+// Profile `id` signed in anew.
+fn ProfileDoor::team_try_signed_in(self : ProfileDoor, w : Option[World], db : sql_db::Db, owner : TurnOwner, id : String) -> Unit {
+  if self.tokens.team_tries.contains(id) { return }
+  if self.team_try_begin(w, db, owner, id) is Ok(true) { self.tokens.team_tries.set(id, TeamTryWaits::{ asks: [], peers: [] }) }
+}
+
+fn ProfileDoor::team_tried(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, said : ImmArray[(String, String, String)], began : Int64) -> Bool {
+  let now = owner.wall_ms(w)
+  owner.failover.spent_db = Some(db)
+  let mut state = "ok"
+  let mut detail = ""
+  for s in said {
+    let (group, kind, words) = s
+    if kind == "refused" || (kind == "failed" && state == "ok") { state = kind; detail = words }
+    for k in circuit_keys(id, circuit_account(Some(w), db, owner, id, "")) {
+      let key = spent_key(k, group)
+      if !owner.failover.spent_admin.contains(key) { continue }
+      if kind == "ok" { owner.failover.team_succeeded(key, now, began) }
+      if kind == "refused" { owner.failover.team_mark(key, host_upkeep::TeamMark::{ at: now, until: now + host_upkeep::TEAM_TRY_MS, peer: "" }) }
+    }
+  }
+  team_recovered(Some(w), db, owner)
+  account_summary_due()
+  self.team_try_tell(id, team_try_json(state, detail))
+  true
+}
+
+fn ProfileDoor::team_tried_there(self : ProfileDoor, w : World, id : String, said : Result[String, String]) -> Bool {
+  let words = host_upkeep::config_lang(w, self.data)
+  let told = match said {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) if field(j, "state") != "" => j; _ => team_try_json("failed", "") }
+    // (a station from before knows no such request)
+    Err(e) if e.contains("share.teamTry") => team_try_json("failed", words.tr("station.quota.retryHostOld", []))
+    Err(e) => team_try_json("failed", e)
+  }
+  self.team_try_tell(id, told)
+  false
+}
+
+fn ProfileDoor::team_try_tell(self : ProfileDoor, id : String, said : base_codec::Json) -> Unit {
+  match self.tokens.team_tries.get(id) {
+    Some(t) => { let _ = self.tokens.team_tries.remove(id); t.tell(said) }
+    None => ()
+  }
+}
+
+// The Team marks kept, by account: until when each is not tried by a chat (the first of its model groups' to be over).
+fn team_limits_kept(db : sql_db::Db) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  match db.all("SELECT account, until_at FROM profile_spent WHERE is_api = 2 LIMIT 100", []) {
+    Ok(rows) => {
+      for r in rows {
+        let account = text_column(r, "account")
+        let until = int_column(r, "until_at")
+        match out.get(account) { Some(had) if had <= until => (); _ => out.set(account, until) }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+// `teamLimit: {nextTryAt}` on a profile whose account has such a limit, as its page offers to try it.
+fn with_team_limit(view : base_codec::Json, p : base_codec::Json, check : base_codec::Json, limits : Map[String, Int64]) -> base_codec::Json {
+  if limits.length() == 0 || !entry_runs_agy(p) { return view }
+  let until = match limits.get(field(check, "account").trim()) { Some(u) => u; None => match limits.get(field(p, "id")) { Some(u) => u; None => return view } }
+  with_key(view, "teamLimit", base_codec::json_obj([("nextTryAt", sql_db::int64_to_json(until))]))
+}

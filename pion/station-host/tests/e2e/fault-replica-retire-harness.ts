@@ -317,7 +317,8 @@ export type Launched = {
 };
 
 // Match `mesh listening ... sockets=[...]` including IPv6 literals like "[::]:41002" without stopping at the inner `]`.
-const MESH_LISTENING_RE = /\bmesh listening\b[^\n]*?\bsockets=\[((?:"(?:\\.|[^"\\])*"|\s|,)*)\]/g;
+// No word boundary before it: another thread's line may still lack its line's end when the mesh's own is written.
+const MESH_LISTENING_RE = /mesh listening\b[^\n]*?\bsockets=\[((?:"(?:\\.|[^"\\])*"|\s|,)*)\]/g;
 const MESH_SOCKET_PRIORITY = [
   /"127\.0\.0\.1:(\d+)"/,
   /"0\.0\.0\.0:(\d+)"/,
@@ -656,3 +657,19 @@ export async function attach(port: number, thread: number, name: string, bytes: 
 /// The move page of `port` toward `to`.
 export const movePage = async (port: number, to: string) => (await http(port, `/admin-api/move?to=${to}`)).json;
 export const itemOf = (page: any, module: string, id: string) => page?.modules?.find((m: any) => m.id === module)?.items?.find((x: any) => x.id === id);
+
+const RELAY = process.env.STILLFAIL_IROH_RELAY_DIR ? join(process.env.STILLFAIL_IROH_RELAY_DIR, "iroh-relay") : "";
+export const relaySkip: string | false = RELAY === "" || !existsSync(RELAY) ? "no iroh-relay (STILLFAIL_IROH_RELAY_DIR)" : false;
+
+/// A real iroh-relay of this run's own, ended with it: its URL.
+export async function relayUp(): Promise<string> {
+  const dir = fresh("relay");
+  writeFileSync(join(dir, "relay.toml"), `enable_relay = true\nhttp_bind_addr = "127.0.0.1:0"\nenable_metrics = false\nenable_quic_addr_discovery = false\n`);
+  const child = spawn(RELAY, ["--dev", "--config-path", join(dir, "relay.toml")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } });
+  children.push(child);
+  let log = "";
+  child.stdout!.on("data", (d) => (log += d));
+  child.stderr!.on("data", (d) => (log += d));
+  const address = await given("the relay serving", () => /relay: serving on (127\.0\.0\.1:[1-9]\d*)/.exec(log)?.[1], () => log.slice(-2000));
+  return `http://${address}`;
+}

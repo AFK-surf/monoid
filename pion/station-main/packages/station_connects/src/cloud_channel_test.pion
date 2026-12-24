@@ -211,6 +211,7 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
     at_ms: 1796183001000L,
     step_name: "",
     step_id: "",
+    source_message_ids: [],
   }
   let d_station = cc_t_json(encode_cmft_station_draft_frame(d))
   cc_t_assert(station_common::json_str_field(d_station, "type") == Some("cmft_draft"), "station draft type")
@@ -218,6 +219,9 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
   cc_t_assert(station_common::json_str_field(d_station, "status") == Some("working"), "draft status")
   cc_t_assert(station_common::json_str_field(d_station, "preview") == Some("Checking logs..."), "draft preview")
   cc_t_assert(base_codec::json_get(d_station, "step").is_none(), "draft without a step names none")
+  cc_t_assert(base_codec::json_get(d_station, "source_message_ids").is_none(), "draft without messages names none")
+  let d_ids = base_codec::json_stringify(base_codec::json_get(cc_t_json(encode_cmft_station_draft_frame(CmftDraftUpdate::{ ..d, status: "idle", source_message_ids: ["m-1", "m-2"] })), "source_message_ids").unwrap_or(base_codec::json_null()))
+  cc_t_assert(d_ids == "[\"m-1\",\"m-2\"]", "idle draft names the turn's messages")
   let d_step = cc_t_json(encode_cmft_station_draft_frame(CmftDraftUpdate::{
     thread_key: d.thread_key,
     chat_key: d.chat_key,
@@ -230,6 +234,7 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
     at_ms: d.at_ms,
     step_name: "Bash",
     step_id: "toolu_1",
+    source_message_ids: [],
   }))
   match base_codec::json_get(d_step, "step") {
     Some(step) => {

@@ -20,7 +20,7 @@ test("a station release includes every worker built, including workers in new di
       "natives/stillfail-station-w.exe", "natives/mesh.node", "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-rescue.exe",
       "natives/stillfail-screen.exe", "natives/stillfail-screen-linux", "natives/agent-desktop.exe", "natives/ghostty-vt.dll",
       "natives/stillfail-pion", "natives/stillfail-pion.exe", "natives/stillfail-station-pion", "natives/stillfail-station-pion.exe", "natives/stillfail-cli", "natives/stillfail-cli.exe",
-      "natives/stillfail-updater", "natives/mar", "natives/stillfail-updater.exe", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper"]) file(path);
+      "natives/stillfail-updater", "natives/mar", "natives/stillfail-updater.exe", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper", "natives/monoid Helper.app/Contents/MacOS/helper"]) file(path);
     // A release may run after a different build in the same checkout; its files must not leak into this one.
     file("station/dist/stale/old-worker.js");
     file("mock-bin/node", `#!/bin/sh
@@ -68,6 +68,7 @@ done
       assert.ok(existsSync(join(station, win ? "mar.exe" : "mar")), `${platform}: mar`);
       if (win) assert.ok(!existsSync(join(station, "mar")), `${platform}: unexpected mar without .exe`);
       assert.ok(existsSync(join(root, "out/stillfail/rescue", win ? "stillfail-rescue.exe" : "stillfail-rescue")), `${platform}: the rescue daemon seed`);
+      for (const product of ["still.fail", "monoid"]) assert.equal(existsSync(join(station, `${product} Helper.app`, "Contents/MacOS/helper")), platform === "darwin-arm64", `${platform}: ${product} Helper`);
       assert.equal(existsSync(join(station, "stillfail-screen.exe")), win, `${platform}: the Windows screen helper`);
       assert.equal(existsSync(join(station, "agent-desktop.exe")), win, `${platform}: agent-desktop`);
       // Windows on ARM64's runner links ghostty-vt.dll (scripts/native.ts withGhosttyVt): beside it

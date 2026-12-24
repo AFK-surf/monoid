@@ -119,6 +119,43 @@ test "B1b stationMove targetsOnly: answers local targets immediately without GET
   ch_must(bc_s(off).contains("\"offline\""), "offline source station errors: " + bc_s(off))
 }
 
+test "B1b stationMove targetsOnly with a chat: what moving it takes beside its targets, never waited for; read again as told, none where its station says none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st2", "{\"move\":{\"offered\":true}}")
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"chat:1 a\"")
+  let path = "/move/size?item=chat%3A1%20a"
+  let v = bc_s(ch_topic(core, 1, ask))
+  ch_must(v.contains("\"name\":\"Elm\"") && v.contains("\"measuring\":true"), "its targets at once: " + v)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/move?to=") == 0 && st1.count("GET", path) == 1, "its size asked alone")
+  st1.answer("GET", path, 200, "{\"measuring\":true,\"atLeast\":false}")
+  let _ = rt.run_ready()
+  core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path) == 2, "read again as told")
+  st1.answer("GET", path, 200, "{\"measuring\":false,\"atLeast\":true,\"light\":2048,\"full\":3221225472}")
+  let _ = rt.run_ready()
+  let told = bt_told(core, 1)
+  ch_must(told.contains("\"light\":\"2.0 KB\"") && told.contains("\"full\":\"至少 3.0 GB\"") && told.contains("\"measuring\":false"), "both sizes: " + told)
+  // (one measured, being measured again: what was measured shows meanwhile)
+  core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  st1.answer("GET", path, 200, "{\"measuring\":true,\"atLeast\":false,\"light\":2048,\"full\":4294967296}")
+  let _ = rt.run_ready()
+  let again = bt_told(core, 1)
+  ch_must(again.contains("\"full\":\"4.0 GB\"") && again.contains("\"measuring\":false"), "kept meanwhile: " + again)
+  // a station from before: its targets with no size, and no error
+  let old = bt_move("", ",\"targetsOnly\":true,\"item\":\"c2\"")
+  let _ = ch_topic(core, 2, old)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/move/size?item=c2", 404, "{\"error\":\"no such route\"}")
+  let _ = rt.run_ready()
+  let none = bt_told(core, 2)
+  ch_must(none.contains("\"name\":\"Elm\"") && !none.contains("\"measuring\"") && !none.contains("\"error\""), "no size: " + none)
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

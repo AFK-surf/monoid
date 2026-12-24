@@ -55,21 +55,10 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
       let mut allowed=false
       if is_peer_http {
         for m in self.client.store.memberships(secs.to_double()) {
-          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
+          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) || controller_forward(self.client.store,m.workspace,id,secs,true) { allowed=true; break }
         }
       } else {
-        if self.client.store.peers_current && !self.client.store.removed() {
-          for m in self.client.store.full_memberships(secs.to_double()) {
-            if (eligible_in_membership(m, id).is_some() && workspace_admitted(self.client.store, m, secs)) || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
-          }
-        }
-        if !allowed {
-          for m in self.client.store.memberships(secs.to_double()) {
-            if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
-          }
-        }
-        if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
-        if !allowed { allowed=bootstrap_peer_any(self.client.store,self.client.key.id,id,secs) }
+        allowed=self.peer_known(id,secs)
       }
       let outsider=!allowed && !is_peer_http && n.outsiders()<MAX_OUTSIDERS
       if (!allowed && !outsider) || (!is_peer_http && (!n.below_capacity(id,None) || !n.pool.below_inbound_conn_cap(id))) {
@@ -84,6 +73,32 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
       self.pool_accept_inbound(handle,id,outsider,now)
     }
   }
+}
+
+// Whether a station has any standing here as the rosters are now: what it may ask is checked at each request
+// (`request_head`).
+fn Plane::peer_known(self : Plane,id : String,secs : Int64) -> Bool {
+  let mut allowed=false
+  if self.client.store.peers_current && !self.client.store.removed() {
+    for m in self.client.store.full_memberships(secs.to_double()) {
+      if (eligible_in_membership(m, id).is_some() && workspace_admitted(self.client.store, m, secs)) || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+    }
+  }
+  if !allowed {
+    for m in self.client.store.memberships(secs.to_double()) {
+      if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+    }
+  }
+  if !allowed {
+    match self.client.store.home() {
+      Some(h) if inbound_controller_peer(self.client.store,h,id,secs).is_some() => allowed=true
+      _ => ()
+    }
+  }
+  if !allowed && controlled_target_peer(self.client.store,None,id,secs).is_some() { allowed=true }
+  if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
+  if !allowed { allowed=bootstrap_peer_any(self.client.store,self.client.key.id,id,secs) }
+  allowed
 }
 
 fn hex_of(s : String) -> String {
@@ -267,7 +282,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       self.pool_inbound_closed(q.connection, "served")
       return true
     }
-    self.pool_accept_stream(q, handle, now)
+    self.pool_accept_stream(q, handle, now, secs)
     return true
   }
   if q.stage is Open && d.error != "" && self.take_handoff_error(d.id) {
@@ -432,7 +447,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let revoked = if q.outside_reply_ok {
         !outside_still(self.client.store,self.inbox.reach,q,secs)
       } else if !q.outside && q.body.is_some() && q.workspace != "" && q.peer != "" {
-        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer,inbound_controller=q.inbound_controller,controlled_target=q.controlled_target,inbound_controller_notify=q.inbound_controller_notify).is_err()
       } else {
         false
       }
@@ -452,7 +467,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let revoked = if q.outside_reply_ok {
         !outside_still(self.client.store,self.inbox.reach,q,secs)
       } else if !q.outside && q.workspace != "" && q.peer != "" {
-        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer,inbound_controller=q.inbound_controller,controlled_target=q.controlled_target,inbound_controller_notify=q.inbound_controller_notify).is_err()
       } else {
         false
       }
@@ -520,6 +535,8 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get" || method.starts_with("lock.person.") || method.starts_with("lock.bodies.")
   let mut req_is_rig = false
   let mut req_bootstrap = false
+  let mut req_inbound_ctrl = false
+  let mut req_ctrl_notify = false
   if peer_exchange_eligible(self.client.store,self.client.key.id,env.workspace,q.peer,secs,allow_off).is_none() {
     if eligible_rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
@@ -543,6 +560,22 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
     } else if rig_delegate_method(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return
+    } else if inbound_controller_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+      if !inbound_controller_method(method) {
+        if method == "xshare.changed" || base_codec::string_in(OUTSIDE_SHARE_METHODS, method) {
+          self.outside_request(q, env, method, secs)
+          return
+        }
+        self.reply(q,station_mesh::encode_peer_answer_err("method not allowed for one-way controller: "+method,true),None)
+        return
+      }
+      q.inbound_controller=true
+      q.method=method
+      req_inbound_ctrl=true
+    } else if accepts_controlled_notification(self.client.store,env.workspace,q.peer,method,secs) {
+      q.controlled_target=true
+      q.method=method
+      req_ctrl_notify=true
     } else if accepts_rig_notification(self.client.store,env.workspace,q.peer,method,secs) {
       q.allow_rig=true
     } else { self.outside_request(q,env,method,secs); return }
@@ -553,7 +586,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(env.workspace),false,true),None)
     return
   }
-  if !env.has_bytes {
+  if !env.has_bytes && !req_inbound_ctrl && !req_ctrl_notify {
     match self.handle_peer_lock_rpc(env.workspace, env.request, now, secs) {
       Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
       Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
@@ -570,7 +603,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       None => ()
     }
   }
-  if !env.has_bytes {
+  if !env.has_bytes && !req_inbound_ctrl && !req_ctrl_notify {
     match self.hub_marks_peer(env.workspace,env.request,secs) {
       Some(Ok(res)) => { self.reply(q,station_mesh::encode_peer_answer_ok(res,false,true),None); return }
       Some(Err(why)) => { self.reply(q,station_mesh::encode_peer_answer_err(why,true),None); return }
@@ -592,7 +625,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
   let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_v2_only_fields(env.request) } else { env.request }
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,hub_inbox_scope:None,hub_inbox_required:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,inbound_controller:req_inbound_ctrl,hub_inbox_scope:None,hub_inbox_required:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Queued => {
       self.serial = token

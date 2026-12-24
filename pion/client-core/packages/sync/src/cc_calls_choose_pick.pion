@@ -32,7 +32,8 @@ fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
 
 /// `set` (`pick.set`): picks in a control's panel. `open` starts from what it runs on now again (`open: false`
 /// discards the unsaved draft); `clear` starts over too; `otherStations` lists the models still to borrow;
-/// `showUnrunnable` lists those none of whose runtimes the station has installed.
+/// `showUnrunnable` lists those none of whose runtimes the station has installed; `elsewhere`: the station to go to for
+/// the model picked, one of its `borrow.at` or `stay.at` (this one: it stays), how hard it thinks kept.
 fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let o = match present::choose_of(of_name, self.lang) {
     Ok(x) => x
@@ -41,6 +42,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   let key = choose_pick_key(station, of_name)
   let runtime_only = cj_string(params, "runtime").is_some() && !ch_given(params, "model")
   let clear = present::cj_true(params, "clear")
+  if ch_given(params, "model") || ch_given(params, "open") || clear || runtime_only { self.choose.elsewhere.remove(key) }
   if ch_given(params, "model") || clear {
     self.choose_borrow_let_go(station, of_name)
   } else if present::cj_false(params, "open") {
@@ -65,9 +67,11 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
     self.choose.drop_after_save.remove(key)
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
-    self.choose.other_stations.remove(key)
+    if clear { self.choose.other_stations.remove(key) } else { self.choose.other_stations.set(key, false) }
     self.choose.show_unrunnable.remove(key)
   } else if present::cj_false(params, "open") {
+    // (closed: what other stations have is not read for it any more)
+    self.choose.other_stations.remove(key)
     if self.choose.saving.get(key).unwrap_or(0) == 0 {
       self.choose.drafts.remove(key)
       self.choose.drop_after_save.remove(key)
@@ -112,12 +116,27 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   match present::cj_bool(params, "otherStations") {
     Some(true) => self.choose.other_stations.set(key, true)
-    Some(false) => self.choose.other_stations.remove(key)
+    Some(false) => self.choose.other_stations.set(key, false)
     None => ()
   }
   match present::cj_bool(params, "showUnrunnable") {
     Some(true) => self.choose.show_unrunnable.set(key, true)
     Some(false) => self.choose.show_unrunnable.remove(key)
+    None => ()
+  }
+  match cj_string(params, "elsewhere") {
+    Some(at) => {
+      // (chosen for the model shown as it runs, which is then the one picked, whatever led to it)
+      let mut d = self.choose.drafts.get(key).unwrap_or(base_codec::json_obj([]))
+      let shown = match self.choose_pick_now(station, of_name, full=false) { Ok(v) => present::cj_at(v, "draft"); Err(_) => base_codec::Json::Null }
+      for f in ["model", "runtime"] {
+        if present::cj_text(shown, f) is Some(x) { d = present::cj_with(d, f, base_codec::json_str(x)) }
+      }
+      // (what else it was set to run with is the other station's account's)
+      for f in ["fast", "speed", "tui", "context"] { d = present::cj_without(d, f) }
+      self.choose.drafts.set(key, d)
+      if at == station { self.choose.elsewhere.remove(key) } else { self.choose.elsewhere.set(key, at) }
+    }
     None => ()
   }
   let fields : Array[String] = []
@@ -332,7 +351,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     self.choose_unsaved(station, of_name)
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
   }
-  // Not run here till its account is borrowed (`pick.borrow`).
+  // Not run here till its account is borrowed or the chat goes to its station (`pick.borrow`).
+  if present::elsewhere_route(present::cj_at(v, "borrowOption")) != "" {
+    return Err(invalid_params(cj_string(present::cj_at(v, "borrow"), "note").unwrap_or("")))
+  }
   if !present::cj_none(present::cj_at(v, "borrow")) {
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.first")))
   }
@@ -1113,7 +1135,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       Err(e) => err(e)
     }
     "pick.like" =>
-    match self.choose_like(station, field("model"), present::cj_true(params, "liked"), combo=if present::cj_true(params, "combo") { Some(params) } else { None }) {
+    match self.choose_like(station, field("model"), present::cj_true(params, "liked"), combo=if present::cj_true(params, "combo") { Some(params) } else { None }, of_name=field("of")) {
       Ok(_) => ok(base_codec::Json::Null)
       Err(e) => err(e)
     }
@@ -1123,7 +1145,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         self.choose_unforget(station, gone)
         ok(base_codec::Json::Null)
       }
-      _ => match self.choose_forget(station, params) { Ok(said) => ok(said); Err(e) => err(e) }
+      _ => match self.choose_forget(station, params, of_name=field("of")) { Ok(said) => ok(said); Err(e) => err(e) }
     }
     "pick.repick" => {
       let (op_params, was, names) = match self.choose_repick(station, field("of")) {
@@ -1140,6 +1162,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     }
     "pick.borrow" => {
       let of_name = field("of")
+      match self.choose_go(station, of_name, params) {
+        Ok(None) => ()
+        Ok(Some(ChooseGone::Kept(said))) => return ok(said)
+        Ok(Some(ChooseGone::Asked(op_params, name, picks))) => {
+          self.choose_go_ask(id, station, of_name, op_params, name, picks)
+          return None
+        }
+        Err(e) => return err(e)
+      }
       let (op_params, picks) = match self.choose_borrow(station, of_name) {
         Ok(x) => x
         Err(e) => return err(e)

@@ -405,7 +405,7 @@ fn ClientCore::read_letters_k(self : ClientCore, st : String, th : Int, to : Int
 }
 
 /// Letters told or read (`LETTERS.items`: each by its own `n`) staged into their log inside an open burst.
-fn ClientCore::letters_put_in_burst(self : ClientCore, b : sql::Burst, st : String, th : Int, data : base_codec::Json) -> sql::SqlResult[Bool] {
+fn letters_put_in_burst(b : sql::Burst, st : String, th : Int, data : base_codec::Json) -> sql::SqlResult[Bool] {
   let items : Array[(Int, String)] = []
   match base_codec::json_get(data, "letters") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -421,6 +421,8 @@ fn ClientCore::letters_put_in_burst(self : ClientCore, b : sql::Burst, st : Stri
   if items.length() == 0 {
     return sql::SqlResult::Ok(false)
   }
+  // Open a lazy stream burst before the store chooses between staged and direct writes.
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match store::log_put_letters_soon(b, st, th, items) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
@@ -430,57 +432,76 @@ fn ClientCore::letters_put_in_burst(self : ClientCore, b : sql::Burst, st : Stri
 /// Letters told or read (`LETTERS.items`: each by its own `n`) put into their log.
 fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base_codec::Json) -> Unit {
   match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    self.letters_put_in_burst(b, st, th, data)
+    letters_put_in_burst(b, st, th, data)
   }) {
     sql::SqlResult::Ok(true) => self.page_thread_changed(st, th)
     _ => ()
   }
 }
 
-/// A station's `letters` event (`#event`'s `letters`): what it tells of a thread's letters put into their log.
-pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
-  let id = match base_codec::json_get(data, "id") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => return
+struct LetterChange {
+  id : Int
+  changed : Bool
+  dirty : Bool
+  revised : Bool
+}
+
+fn LetterChange::publish(self : LetterChange, ev : StationEvents) -> Unit {
+  if self.revised { ev.revisions.moved(self.id) }
+  if self.dirty {
+    ev.dirty_threads.set(self.id, true)
+    (ev.on_read_partial)(self.id)
   }
+}
+
+// A missing or unreadable summary cannot block the stream. A failed SQL read must roll back the cursor too.
+fn keep_letters_event(b : sql::Burst, st : String, data : base_codec::Json) -> sql::SqlResult[Option[LetterChange]] {
+  guard base_codec::json_get(data, "id") is Some(base_codec::Json::Num(num, _)) else { return sql::SqlResult::Ok(None) }
+  let id = num.to_int()
   let letters = present::cj_arr(data, "letters")
-  if letters.length() == 0 {
-    return
+  if letters.length() == 0 { return sql::SqlResult::Ok(None) }
+  let mut changed = match letters_put_in_burst(b, st, id, data) {
+    sql::SqlResult::Ok(c) => c
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    let mut changed = match self.letters_put_in_burst(b, st, id, data) {
-      sql::SqlResult::Ok(c) => c
+  let read = match store::read_thread(b.db, st, id) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  guard read.rec is Some(rec) else {
+    return sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: false, revised: false }))
+  }
+  let held = match base_codec::json_parse(rec.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_null()
+  }
+  let last = j_int(held, "lettersLast")
+  let seen_n : Map[Int, Bool] = Map::new()
+  let mut revised = false
+  for row in letters {
+    let n = j_int(row, "n")
+    if n > 0 && (n <= last || seen_n.contains(n)) { revised = true }
+    if n > 0 { seen_n.set(n, true) }
+  }
+  let next = thread_after_letters(held, letters)
+  if next is Some(summary) && !present::cj_eq(summary, held) {
+    match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(summary)) {
+      sql::SqlResult::Ok(_) => changed = true
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    // (how many it has and how far its log goes, in its summary; read again where that cannot be said)
-    let held = match self.page_summary(st, id) {
-      Some((s, _)) => s
-      None => return sql::SqlResult::Ok(changed)
-    }
-    if self.station_events(st) is Some(ev) {
-      let last = j_int(held, "lettersLast")
-      let seen_n : Map[Int, Bool] = Map::new()
-      for row in letters {
-        let n = j_int(row, "n")
-        if n > 0 && (n <= last || seen_n.contains(n)) { ev.revisions.moved(id) }
-        if n > 0 { seen_n.set(n, true) }
-      }
-    }
-    match thread_after_letters(held, letters) {
-      Some(next) => if !present::cj_eq(next, held) {
-        match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(next)) {
-          sql::SqlResult::Ok(_) => changed = true
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        }
-      }
-      None => match self.station_events(st) {
-        Some(ev) => ev.dirty_threads.set(id, true)
-        None => ()
-      }
-    }
-    sql::SqlResult::Ok(changed)
+  }
+  sql::SqlResult::Ok(Some(LetterChange::{ id, changed, dirty: next.is_none(), revised }))
+}
+
+/// For callers outside the stream. Streamed letters are saved with the cursor by keep_letters_event.
+pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
+  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[LetterChange]] {
+    keep_letters_event(b, st, data)
   }) {
-    sql::SqlResult::Ok(true) => self.page_thread_changed(st, id)
+    sql::SqlResult::Ok(Some(change)) => {
+      if self.station_events(st) is Some(ev) { change.publish(ev) }
+      if change.changed { self.page_thread_changed(st, change.id) }
+    }
     _ => ()
   }
 }

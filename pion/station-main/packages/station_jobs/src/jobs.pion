@@ -15,6 +15,9 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+// The process's event queue outlives a manager: each manager's events have a range of their own, below the station's
+// other ones (30 << 32), so a child one manager left is never another's end.
+let NEXT_JOB_EVENTS : Mutex[Int64] = Mutex::new(4294967296L)
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
@@ -343,6 +346,13 @@ pub struct OnceRun {
   pub mut code : Int
 }
 
+fn job_events_base() -> Int64 {
+  let base = NEXT_JOB_EVENTS.lock()
+  NEXT_JOB_EVENTS.set(base + 1048576L)
+  NEXT_JOB_EVENTS.unlock()
+  base
+}
+
 pub fn JobManager::new(
   data_dir : String,
   fs : FsPort,
@@ -388,7 +398,7 @@ pub fn JobManager::new(
     kill_failed_pgids: Map::new(),
     screen_claims: [],
     next_seq: 1.to_int64(),
-    next_event_id: 4294967296L,
+    next_event_id: job_events_base(),
     once_runs: Map::new(),
     once_ending: Map::new(),
     schedule_backoff: Map::new(),

@@ -5,7 +5,7 @@ test "peer_forward Forwards reverse indexes stay consistent across insert, dedup
     Forward::{
       session: session, workspace: "w1", station: "st2", name: "peer-b", port: port,
       job: job, local: local, listener: 1L, connections: 0, served: 0,
-      quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+      quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
     }
   }
 

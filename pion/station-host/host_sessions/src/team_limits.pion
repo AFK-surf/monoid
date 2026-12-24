@@ -1,0 +1,172 @@
+// A Gemini Team account's limit as this station's chats meet it (`spent_admin`: Google refuses the account while its quota
+// API says there is room). Its mark is over after host_upkeep's TEAM_TRY_MS, however often it was refused before, and one
+// turn then tries it: as that turn begins the mark is put off again (`team_try_begun`), so nothing else here takes the
+// account meanwhile. Only a turn begun since the refusal that came through ends it (`team_succeeded`). What is learnt here
+// is told to every other station that has the account and theirs taken over (`TeamLimits`), and an account well again
+// wakes the chats that wait and ends their lists of what refused them (`team_recovered`). None of it is any other
+// account's: with no such mark, nothing here does anything.
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sessions"
+
+// A mark's end as the store kept it: hours away, where a station from before wrote it.
+fn team_until(until : Int64, now_ms : Int64) -> Int64 {
+  let most = now_ms + host_upkeep::TEAM_TRY_MS
+  if until > most { most } else { until }
+}
+
+fn FailoverState::team_keep(self : FailoverState, key : String, mark : host_upkeep::TeamMark) -> Unit {
+  self.spent_admin.set(key, true)
+  self.spent_at.set(key, mark.at)
+  self.spent_until.set(key, mark.until)
+  self.spent_api.set(key, false)
+  self.spent_strikes.set(key, (1, mark.until))
+  self.persist_spent_row(key, mark.at, mark.until, 1, SPENT_KIND_ADMIN)
+  self.team_moved = true
+}
+
+fn FailoverState::team_mark(self : FailoverState, key : String, mark : host_upkeep::TeamMark) -> Unit {
+  self.team_keep(key, mark)
+  self.team.set(key, Some(mark))
+}
+
+// `key`'s account is well again: `team_recovered` goes on from there.
+fn FailoverState::team_well(self : FailoverState, key : String) -> Unit {
+  self.team_moved = true
+  let _ = self.spent_admin.remove(key)
+  self.drop_spent(key)
+  self.delete_spent_row(key)
+  if !has_name(self.team_wells, key) { self.team_wells.push(key) }
+}
+
+// Whether the profiles' pages are to be told again how their Team marks stand.
+fn FailoverState::team_moved_taken(self : FailoverState) -> Bool {
+  let moved = self.team_moved
+  self.team_moved = false
+  moved
+}
+
+// A turn that began at `began` (0: not known, so it says nothing) came through on the account of Team mark `key`.
+fn FailoverState::team_succeeded(self : FailoverState, key : String, now_ms : Int64, began : Int64) -> Unit {
+  if began <= 0L { return }
+  let (account, group) = spent_parts(key)
+  let at = match self.team.get(key) { Some(m) => m.at; None => 0L }
+  self.team.say(account, group, true, ran_ms=if now_ms > began { now_ms - began } else { 0L })
+  if began <= at { return }
+  self.team.set(key, None)
+  self.team_well(key)
+}
+
+// The model group whose limit a turn of `model` meets on profile `entry` ("": none of its own).
+fn team_group(entry : base_codec::Json, runtime : String, model : String) -> String {
+  spent_scope(runtime == "agy" || entry_runs_agy(entry), None, if model != "" { Some(model) } else { optional(field(entry, "model")) })
+}
+
+// The Team mark a turn of `model` on `profile_id` meets, standing or over: its key.
+fn team_mark_of(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, model : String) -> Option[String] {
+  if owner.failover.spent_admin.length() == 0 { return None }
+  let entry = match profile_from_config(w, owner.data, profile_id) { Some(e) => e; None => return None }
+  let group = team_group(entry, runtime, model)
+  if group == "" { return None }
+  for k in circuit_keys(profile_id, circuit_account(w, db, owner, profile_id, runtime)) {
+    let key = spent_key(k, group)
+    if owner.failover.spent_admin.contains(key) { return Some(key) }
+  }
+  None
+}
+
+/// A turn of chat `session` begins on `profile_id`: the one try, where its Team mark is over. Another chat's claim of
+/// the account, granted meanwhile, is let go of: it asks again, or runs elsewhere.
+fn team_try_begun(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, runtime : String, model : String, now_ms : Int64) -> Unit {
+  let key = match team_mark_of(w, db, owner, profile_id, runtime, model) { Some(k) => k; None => return }
+  match owner.failover.team.begins(key, now_ms) { Some(mark) => owner.failover.team_keep(key, mark); None => return }
+  owner.borrow.let_go_ready([profile_id], session)
+}
+
+fn Borrowing::let_go_ready(self : Borrowing, profiles : Array[String], except : String) -> Unit {
+  let over : Array[String] = []
+  for s in self.slot_ready.keys() {
+    match self.slot_ready.get(s) { Some((p, _)) if s != except && has_name(profiles, p) => over.push(s); _ => () }
+  }
+  for s in over { self.release_slot(s) }
+}
+
+/// How long a turn the station begins by itself waits for a Team mark that stands: another chat tries the account.
+fn team_held(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, model : String, now_ms : Int64) -> Int64 {
+  match team_mark_of(w, db, owner, profile_id, runtime, model) {
+    Some(key) => match owner.failover.team.get(key) { Some(m) if m.until > now_ms => m.until - now_ms; _ => 0L }
+    None => 0L
+  }
+}
+
+// The `NetRedeliver` runtime of the chats `team_holds_input` holds: no runtime's name, so none reached again wakes them.
+let TEAM_WAITS : String = "team-limit"
+
+/// Holds what chat `key` was told with no person's word in it (a job's end, an agent's letter) while a Team mark stands
+/// on the account it would run on: it stays pending, and is given again as the mark is over or the account well.
+fn team_holds_input(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, profile_id : String, runtime : String, model : String, now_ms : Int64) -> Bool {
+  let left = team_held(w, db, owner, profile_id, runtime, model, now_ms)
+  if left <= 0L { return false }
+  let due = owner.mono_ms() + left
+  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(carry_slot_key(owner.data, key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
+  true
+}
+
+/// Where chat `key` runs instead of a Team account whose mark stands: any account of its own here with something left,
+/// asked last. An ordinary move wants a share worth moving for (`room_to_move`), since the account left comes back at a
+/// known time; Google refuses this one for as long as it likes, so little is better than none.
+fn leave_team_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, row : Map[String, base_codec::Json], key : String, runtime : String, profile_id : String, pinned : Bool) -> (String, String) {
+  if pinned || team_held(w, db, owner, profile_id, runtime, text_column(row, "model"), now_ms) <= 0L { return (runtime, profile_id) }
+  // (never a billed-per-use key: that one is the ordinary pick's to give)
+  maybe_failover_before_turn_with_config(w, db, owner, cfg, home, now_ms, row, key, runtime, profile_id, pinned, only_paid=true, any_room=true)
+}
+
+// The profiles here of the account a Team mark is kept by.
+fn team_profiles(w : Option[World], db : sql_db::Db, owner : TurnOwner, account : String) -> Array[String] {
+  let out : Array[String] = []
+  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return out }
+  for p in values(prop(cfg, "profiles")) {
+    let id = field(p, "id")
+    if id == "" || !entry_runs_agy(p) { continue }
+    if id == account || circuit_account(w, db, owner, id, field(p, "runtime")) == account { out.push(id) }
+  }
+  out
+}
+
+/// Takes over what the other stations said of the Team accounts. True where anything changed.
+fn team_take(w : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, on_wake~ : () -> Unit = wake) -> Bool {
+  let heard = owner.failover.team.take_heard()
+  if heard.length() == 0 { return false }
+  owner.failover.spent_db = Some(db)
+  for h in heard {
+    let (key, mark) = h
+    match mark {
+      Some(m) => {
+        owner.failover.team_keep(key, m)
+        if m.until > now_ms { owner.borrow.let_go_ready(team_profiles(w, db, owner, spent_parts(key).0), "") }
+      }
+      None => if owner.failover.spent_admin.contains(key) { owner.failover.team_well(key) }
+    }
+  }
+  account_summary_due()
+  team_recovered(w, db, owner, on_wake~)
+  true
+}
+
+/// Goes on from each Team account that is well again: the chats that wait for it start, and no chat's list of what
+/// refused it names it any more.
+fn team_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, on_wake~ : () -> Unit = wake) -> Unit {
+  let wells = owner.failover.team_wells.copy()
+  if wells.length() == 0 { return }
+  owner.failover.team_wells.clear()
+  for key in wells {
+    let (account, group) = spent_parts(key)
+    refused_well(owner, group)
+    let ids = team_profiles(w, db, owner, account)
+    if ids.length() > 0 { let _ = allowance_reset_wake_waiting(w, db, owner, ids[0], account_key=account, on_wake~) }
+  }
+  if net_redeliver_soon(owner, TEAM_WAITS, "", owner.mono_ms()) { on_wake() }
+  account_summary_due()
+}

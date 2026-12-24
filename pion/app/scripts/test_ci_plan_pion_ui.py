@@ -310,6 +310,7 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/station-host/host_sessions/src/plugins_door.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
             "pion/station-host/host_sessions/src/member_reads.pion",
+            "pion/station-host/host_sessions/src/switch_station.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
         ):
@@ -346,6 +347,12 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["ui_check"], msg=p)
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
+
+    def test_bundled_sqlite_version_runs_ui_check(self) -> None:
+        """pion-ui-check's check-structure.mjs reads the bundled SQLite's version in client/Cargo.lock (rule 25)."""
+        p = "client/Cargo.lock"
+        self.assertTrue(workflow_triggers_for(p, load_workflow_paths()))
+        self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS})
 
     def test_operations_and_shapes_run_ui_check(self) -> None:
         """pion-ui-check's check-structure.mjs reads shared/ops.ts (rule 7) and shared/shapes (rule 8)."""
@@ -1411,6 +1418,63 @@ class WebBuildGroupTest(unittest.TestCase):
                 with open(os.path.join(tmp, f"out_{i}.txt"), encoding="utf-8") as f:
                     lines = [x for x in f.read().split("\n") if x]
                 self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, so))
+
+    def test_a_plan_that_failed_open_never_says_java_was_left_out(self) -> None:
+        # (the plan step, then the py-java step, their own scripts under bash. The diff here holds no Java input: where
+        # the plan stands py_java is false, and where every job runs for want of a plan it is true)
+        plan = _job_blocks(self.text)["plan"]
+
+        def script(head: str) -> str:
+            body = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(head, 1)[1], re.M).group(1)
+            return "\n".join(line[10:] for line in body.split("\n"))
+
+        whole = "\n".join(f"{k}=false" for k in ALL_KEYS)
+        cases = [  # (event, what the planner prints, its exit code, git-history.sh's, base known, py_java)
+            (ev, *c) for ev in ("merge_group", "pull_request")
+            for c in ((whole, 0, 0, True, "false"), (whole, 3, 0, True, "true"), ("", 0, 0, True, "true"),
+                      (whole + "\nweb_build=true", 0, 0, True, "true"))
+        ] + [("merge_group", whole, 0, 0, False, "true"), ("pull_request", whole, 0, 1, True, "true"),
+             ("push", whole, 0, 0, True, "true")]
+        with tempfile.TemporaryDirectory(prefix="pion-ui-plan-java-") as tmp:
+            def write(path: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(tmp, path)), exist_ok=True)
+                with open(os.path.join(tmp, path), "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            def git(*a: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", *a], cwd=tmp).decode().strip()
+            git("init", "-q")
+            write("a.txt", "a\n")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("remote", "add", "origin", "file://" + tmp)
+            git("update-ref", "refs/remotes/origin/main", base)
+            write("README.md", "b\n")
+            git("add", "README.md")
+            git("commit", "-q", "-m", "head")
+            write("plan.sh", script(f"name: {PLAN_STEP}"))
+            write("java.sh", script("id: py-java"))
+            for i, (ev, said, rc, history, known, want) in enumerate(cases):
+                write("pion/app/scripts/ci_plan_pion_ui.py",
+                      f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
+                write("scripts/git-history.sh", f"exit {history}\n")
+                temp = os.path.join(tmp, f"t{i}")
+                os.mkdir(temp)
+                env = {**os.environ, "GITHUB_EVENT_NAME": ev, "GITHUB_REF": "refs/heads/x", "RUNNER_TEMP": temp,
+                       "MERGE_GROUP_BASE_SHA": base if known else ""}
+                out = {}
+                for step in ("plan", "java"):
+                    said_to = os.path.join(temp, step)
+                    subprocess.run(["bash", "-e", f"{step}.sh"], cwd=tmp, env={**env, "GITHUB_OUTPUT": said_to},
+                                   capture_output=True, text=True, check=True)
+                    with open(said_to, encoding="utf-8") as f:
+                        out[step] = f.read().split()
+                with self.subTest(event=ev, said=said, rc=rc, history=history, known=known):
+                    self.assertEqual(out["java"], [f"py_java={want}"])
+                    if want == "true" and ev != "push":
+                        self.assertEqual(out["plan"], [f"{k}=true" for k in ALL_KEYS])
 
     def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
         for p in (
@@ -2566,6 +2630,7 @@ class MainPlanTest(unittest.TestCase):
             "pion/station-host/host_sessions/src/plugins_door.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
             "pion/station-host/host_sessions/src/member_reads.pion",
+            "pion/station-host/host_sessions/src/switch_station.pion",
             "pion/station-host/host_sessions/src/scheduling_door.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
@@ -5269,7 +5334,8 @@ class PlanLaneGatesTest(unittest.TestCase):
             reach_file = os.path.join(reach_dir, "reach.json")
             cases = [
                 ("pull_request", "refs/pull/1/merge", True, True, False, False),
-                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, False, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, True, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False, False, True, False),
                 ("push", "refs/heads/main", True, True, True, True),
                 ("push", "refs/heads/main", False, False, True, False),
                 ("workflow_dispatch", "refs/heads/main", True, False, True, False),
@@ -5294,6 +5360,37 @@ class PlanLaneGatesTest(unittest.TestCase):
                     self.assertEqual("--affected-from" in p.stdout, want_aff, p.stdout)
                     self.assertEqual("--write-reach" in p.stdout, want_write, p.stdout)
                     self.assertIn(f"MARKER={'1' if want_marker else '0'}", p.stdout, p.stdout)
+                    self.assertNotIn("--no-run", p.stdout)
+
+            # With the merge queue's snapshot of this commit, a main push builds every test, runs none, and saves that
+            # snapshot as its own. Any other event ignores the file.
+            for ev, ref, taken in [
+                ("push", "refs/heads/main", True),
+                ("workflow_dispatch", "refs/heads/main", False),
+                ("schedule", "refs/heads/main", False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False),
+                ("pull_request", "refs/pull/1/merge", False),
+            ]:
+                with self.subTest(event=ev, queue_snapshot=True):
+                    rtmp = os.path.join(tmp, f"queue-{ev}")
+                    os.makedirs(rtmp)
+                    with open(os.path.join(rtmp, "queue-reach.json"), "w", encoding="utf-8") as rf:
+                        rf.write("queue")
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "HOME": os.path.join(tmp, "home"),
+                        "RUNNER_TEMP": rtmp,
+                        "GITHUB_EVENT_NAME": ev,
+                        "GITHUB_REF": ref,
+                    }
+                    p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                    self.assertEqual("--no-run" in p.stdout, taken, p.stdout)
+                    out = os.path.join(rtmp, "client-core-reach.json")
+                    self.assertEqual(os.path.exists(out), taken)
+                    if taken:
+                        self.assertNotIn("--affected-from", p.stdout)
+                        self.assertNotIn("--write-reach", p.stdout)
+                        self.assertIn("MARKER=1", p.stdout)
 
         # pack-ci skips --used-since when an incremental main push ran.
         m_used = re.search(

@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_RPC, hasCap, requiresOneway } from "./station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_ORG_RPC, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (tracing.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -127,7 +127,7 @@ export class Station extends DurableObject<Env> {
       this.#gone();
       return Response.json({ error: "station_removed" }, { status: 404 });
     }
-    if (!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) {
+    if ((!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) || (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(said.frame))) {
       this.#lastConnectedAt = null;
       return Response.json({ error: "capabilities_changed" }, { status: 409 });
     }
@@ -159,7 +159,9 @@ export class Station extends DurableObject<Env> {
     const now = nowSeconds();
     if (this.#open().length > 0 && caps === this.#lastCaps && (version === null || version === this.#lastVersion) && this.#lastConnectedAt !== null && now >= this.#lastConnectedAt && now - this.#lastConnectedAt < STATION_SEEN_WINDOW_SEC) {
       const frame = await this.state(station);
-      const refresh = frame === null || (!hasCap(caps, CAP_ORG_ONEWAY) && (JSON.parse(frame).org?.managed || requiresOneway(frame)));
+      const refresh = frame === null ||
+        (!hasCap(caps, CAP_ORG_ONEWAY) && (JSON.parse(frame).org?.managed || requiresOneway(frame))) ||
+        (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(frame));
       // The socket it replaces may have gone while that was read (its close took it out of the Directory's `live`).
       const still = this.#open()[0];
       if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
@@ -203,9 +205,10 @@ export class Station extends DurableObject<Env> {
       this.#gone();
       return false;
     }
-    if (requiresOneway(frame)) {
+    if (requiresOneway(frame) || requiresOnewayCtrl(frame)) {
       for (const ws of this.#open()) {
-        if (!hasCap((ws.deserializeAttachment() as Attachment).caps, CAP_ORG_ONEWAY)) this.#drop(ws, CLOSE.replaced, "station capabilities changed");
+        const wsCaps = (ws.deserializeAttachment() as Attachment).caps;
+        if ((requiresOneway(frame) && !hasCap(wsCaps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(wsCaps, CAP_ORG_ONEWAY_CTRL))) this.#drop(ws, CLOSE.replaced, "station capabilities changed");
       }
     }
     this.#send(frame);

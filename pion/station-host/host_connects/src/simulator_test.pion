@@ -646,6 +646,7 @@ test "CoreSimulator shutdown ends view and preview with complete gone frame whil
         let local_jpg = Bytes::new(4)
         let mut sent = 0
         let cap = ScreenCapture::{
+          access: None,
           next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
             sent += 1
             if sent == 1 { host_runtime::cancel(if stop_station { station_stop } else { sim_stop }) }

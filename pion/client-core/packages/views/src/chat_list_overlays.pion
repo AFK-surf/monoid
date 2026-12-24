@@ -264,3 +264,23 @@ fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : A
     }
   }
 }
+
+/// What of `stations`' failures let go (`goneIn`, of each that let some go) a list's body is made with, said after its
+/// other inputs: nothing at all where none let any go, so a list's key is then as it was before any were.
+fn fails_gone_sig(stations : Array[StationBrief], by_station : Map[String, Array[String]]) -> String {
+  if by_station.length() == 0 { return "" }
+  let parts : Array[String] = []
+  for st in stations {
+    match by_station.get(st.address) {
+      Some(fg) if fg.length() > 0 => parts.push(st.address + "=" + fg.join("\u{03}"))
+      _ => ()
+    }
+  }
+  if parts.length() == 0 { "" } else { "|" + parts.join("\u{04}") }
+}
+
+/// `station`'s failures let go of `by_station`, `none` where it let none go.
+fn gone_at(by_station : Map[String, Array[String]], station : String, none : Array[String]) -> Array[String] {
+  if by_station.length() == 0 { return none }
+  match by_station.get(station) { Some(fg) => fg; None => none }
+}

@@ -34,10 +34,16 @@ fn Plane::pool_accept_inbound(
   self.pool_arm_inbound_accept(ic, now)
 }
 
-fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int64) -> Unit {
+fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int64, secs : Int64) -> Unit {
   match self.net.pool.inbound.get(q.connection) {
     Some(ic) => {
       ic.accept_call_id = 0L
+      // (one come before the roster named its peer is that peer's from its next stream on: its asker keeps the connection)
+      if ic.outsider && self.peer_known(ic.peer, secs) {
+        ic.outsider = false
+        q.outsider = false
+        self.peer_relays_arrived(ic.peer, secs)
+      }
       // Never pause `acceptBi`: keep accepting and immediately return a structured `busy` refusal
       // on excess streams so callers fail fast with `mayHaveRun = false` instead of stalling 30 s.
       self.pool_arm_inbound_accept(ic, now)

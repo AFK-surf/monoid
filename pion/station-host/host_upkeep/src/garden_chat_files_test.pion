@@ -1,0 +1,147 @@
+// Chats' files in Garden (`garden_chat_files.pion`): the objects they are named, and their bytes going before the segment
+// that names them. The names and the chat stand alike in `station/test/garden-chat-sync.test.ts`.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_sys"
+
+fn gcf_key(name : String, prefix : Option[String]) -> String {
+  garden_file_object(station_cloud::GardenBucket::{ id: "b1", prefix }, "ws/chat/CHAT/1.0", "/d/uploads/x", name).key
+}
+
+fn gcf_times(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+test "garden_chat_files: both engines name a chat file's object alike" {
+  let at = "fd621ebe195b0a21154cce0a66cf5fbe/59871717c36e-"
+  debug_assert(gcf_key("Q4 图表.png", None) == "chats/" + at + "Q4 图表.png", "whole bucket")
+  debug_assert(gcf_key("a/b\\c\n.txt", Some("monoid/")) == "monoid/" + at + "a_b_c_.txt", "granted prefix, one path segment")
+  debug_assert(gcf_key("", None) == "chats/" + at + "file", "no name")
+  debug_assert(gcf_key(gcf_times("图", 100) + ".pdf", None) == "chats/" + at + gcf_times("图", 65) + ".pdf", "whole characters at the end")
+}
+
+test "garden_chat_files: the granted Drive bucket is kept with the binding, and a malformed one is none" {
+  let parse = fn(bucket : String) -> String {
+    let raw = gct_must_json("{\"origin\":\"https://monoid.garden\",\"tenant_slug\":\"acme\",\"handle\":\"bot\",\"token\":\"t\"" + bucket + "}")
+    match station_cloud::parse_cloud_garden(Some(raw)) {
+      Some(g) => gc_jstr(base_codec::json_get(station_cloud::cloud_garden_to_json(g), "bucket"))
+      None => "unbound"
+    }
+  }
+  debug_assert(parse("") == "none", "no bucket")
+  debug_assert(parse(",\"bucket\":{\"id\":\"b1\"}") == "{\"id\":\"b1\"}", "whole bucket")
+  debug_assert(parse(",\"bucket\":{\"id\":\"b1\",\"prefix\":\"monoid/\",\"more\":1}") == "{\"id\":\"b1\",\"prefix\":\"monoid/\"}", "prefix")
+  debug_assert(parse(",\"bucket\":{\"id\":\"b1\",\"prefix\":\"a\\nb\"}") == "none", "bad prefix")
+  debug_assert(parse(",\"bucket\":{\"prefix\":\"monoid/\"}") == "none", "no id")
+}
+
+fn gc_jstr(v : Option[base_codec::Json]) -> String {
+  match v { Some(j) => base_codec::json_stringify(j); None => "none" }
+}
+
+test "garden_chat_files: chats' files go to the granted bucket before the segment that names them" (w : World) {
+  let data = gct_tmp(w, "files")
+  let uploads = data + "/sessions/s1/workspace/uploads"
+  let _ = station_sys::mkdir_p(uploads)
+  let write = fn(path : String, text : String) -> Unit { let _ = fs_write(w, path, text) }
+  let up = fn(name : String) -> String { uploads + "/" + name }
+  write(up("1-plan.txt"), "plan")
+  write(up("2-fetched.txt"), "fetched")
+  write(up("3-refused.txt"), "refused")
+  write(up("4-letter.txt"), "letter")
+  write(data + "/config.json", "secret")
+  let _ = station_sys::symlink_err(data + "/config.json", up("5-link.txt"))
+  let files = fn(given : Array[(String, String)]) -> base_codec::Json {
+    let list : Array[base_codec::Json] = []
+    for f in given { list.push(base_codec::json_obj([("name", base_codec::json_str(f.0)), ("path", base_codec::json_str(f.1)), ("size", base_codec::json_int(4))])) }
+    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+  }
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Files', 100, 's-a')", [])
+  let entry = fn(n : Int, kind : String, target : base_codec::Json, attachments : base_codec::Json) -> Unit {
+    gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(1, ?1, ?2, ?3, 'person', 'lin@example.com', 'said', ?4, ?5)", [
+      base_codec::json_int(n), base_codec::json_str(kind), target, attachments, base_codec::json_int(1000 + n),
+    ])
+  }
+  entry(1, "message", base_codec::json_null(), files([("plan.txt", up("1-plan.txt")), ("gone.txt", up("0-gone.txt"))]))
+  entry(2, "message", base_codec::json_null(), files([("refused.txt", up("3-refused.txt")), ("link.txt", up("5-link.txt")), ("config.json", data + "/config.json")]))
+  // A platform's file fetched later: an edit that says every file of the message.
+  entry(3, "edit", base_codec::json_int(1), files([("plan.txt", up("1-plan.txt")), ("fetched.txt", up("2-fetched.txt"))]))
+  entry(4, "edit", base_codec::json_int(1), base_codec::json_str("[]"))
+  gct_must_run(sdb, "INSERT INTO letters(thread, n, ts, author_kind, author, text, attachments, at, letter) VALUES(1, 1, 'l1', 'agent', 's-a', 'here', ?1, 1400, '{\"way\":\"out\"}')", [files([("letter.txt", up("4-letter.txt"))])])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) {
+    st.refused_puts.set("refused", 403)
+    st.refused_puts.set("fetched", 401)
+  })
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  let bucket = station_cloud::GardenBucket::{ id: "b1", prefix: Some("monoid/") }
+  let garden = fn(token : String) -> station_cloud::CloudGarden {
+    station_cloud::CloudGarden::{ origin: "http://127.0.0.1:" + port.to_string(), tenant_slug: "acme", handle: "bot", token, bucket: Some(bucket) }
+  }
+  let puts = fn() -> Array[String] {
+    mock.with_lock(fn(st) {
+      let out : Array[String] = []
+      for r in st.reqs { if r.method == "PUT" { out.push(r.body) } }
+      out
+    })
+  }
+  let object = fn(name : String, file : String) -> GardenFileObject { garden_file_object(bucket, "ws-a/chat/CHAT/1", up(file), name) }
+  let said = fn(name : String, path : String) -> String { "{\"name\":\"" + name + "\",\"size\":4,\"uri\":\"file://" + path + "\"}" }
+  let kept = fn(name : String, file : String) -> String {
+    let o = object(name, file)
+    "{\"name\":\"" + name + "\",\"size\":4,\"uri\":\"file://" + up(file) + "\",\"object\":{\"bucket_id\":\"b1\",\"key\":\"" + o.key + "\"}}"
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    sync.sync_bindings("ws-a", [("ws-a", garden("tok1"))])
+    let paused = gct_wait_until(w, 6000L, fn() -> Bool { puts().length() == 3 })
+    debug_assert(paused && puts().join(",") == "plan,refused,fetched", "one file after another until the target waits: " + puts().join(","))
+    debug_assert(mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/1").length() }) == 0, "a segment waits for the files it names")
+
+    mock.with_lock(fn(st) { let _ = st.refused_puts.remove("fetched") })
+    sync.sync_bindings("ws-a", [("ws-a", garden("tok2"))])
+    let done = gct_wait_until(w, 6000L, fn() -> Bool { mock.with_lock(fn(st) { gct_segs_of(st, "ws-a/chat/CHAT/1").length() == 1 }) })
+    debug_assert(done && puts().join(",") == "plan,refused,fetched,fetched,letter", "goes on where it waited: " + puts().join(","))
+    mock.with_lock(fn(st) {
+      let put_path = fn(o : GardenFileObject) -> String { "/api/v1/buckets/b1/objects?key=" + station_common::encode_uri_component(o.key) }
+      let mut at_path = false
+      for r in st.reqs { if r.method == "PUT" && r.body == "letter" { at_path = r.path == put_path(object("letter.txt", "4-letter.txt")) } }
+      debug_assert(at_path, "the object its record names")
+      let seen : Array[String] = []
+      for line in gct_segs_of(st, "ws-a/chat/CHAT/1")[0].split("\n") {
+        match gc_parse_json(line) { Some(j) if gc_str(j, "type") != "meta" => seen.push(gc_jstr(base_codec::json_get(j, "attachments"))); _ => () }
+      }
+      let plan = kept("plan.txt", "1-plan.txt")
+      debug_assert(seen.length() == 5, "five records")
+      debug_assert(seen[0] == "[" + plan + "," + said("gone.txt", up("0-gone.txt")) + "]", "gone: " + seen[0])
+      debug_assert(seen[1] == "[" + said("refused.txt", up("3-refused.txt")) + "," + said("link.txt", up("5-link.txt")) + "," + said("config.json", data + "/config.json") + "]", "refused: " + seen[1])
+      debug_assert(seen[2] == "[" + plan + "," + kept("fetched.txt", "2-fetched.txt") + "]", "fetched: " + seen[2])
+      debug_assert(seen[3] == "none", "an edit of the text says no files")
+      debug_assert(seen[4] == "[" + kept("letter.txt", "4-letter.txt") + "]", "letter: " + seen[4])
+    })
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}

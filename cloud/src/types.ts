@@ -127,6 +127,8 @@ export type AccountEvent =
   | { type: "classic"; classic: ClassicPrefs; rev: number }
   /** The account's Experimental switches changed (GET/PATCH /v1/me/experimental). */
   | { type: "experimental"; experimental: ExperimentalPrefs; rev: number }
+  /** The account's sign-ins changed, one signed in or ended (GET /v1/auth/sessions): its list read again. */
+  | { type: "login_sessions" }
   | { type: "release" }
   | { type: "relays" }
   /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read

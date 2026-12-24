@@ -96,7 +96,7 @@
                  Notices keeps the link for the app (@hostapi.link_opened), which asks the core what it opens (src/sfapp/links.mbt). -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.action.DEFAULT" />
+                <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${appHost}" android:pathPrefix="/o/" />
                 <data android:scheme="https" android:host="app.monoid.build" android:pathPrefix="/o/" />

@@ -519,7 +519,8 @@ fn arc_rule_node(line : view::View, at : sf::ListAt) -> Unit {
 /// of the workspace `ws` says, standing `at`: 连接远程 a band's row as 新建对话 is over the chats' lists (sf's
 /// band_row_node, its mark the theme's band's), pressed, the canvas the machines' page (remote_connect_show, then
 /// `on_pick`; ⌘T too), lit while it is (no tab shown, as 新建对话 is while a new chat is); the filter at its end where it
-/// is worth a choice, the chats' filter's key.
+/// is worth a choice, the chats' filter's key. Its mark is a machine's, never a ＋: it makes nothing, and pressed while its
+/// page shows it has nothing more to do.
 pub fn remote_band_new_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, on_pick? : () -> Unit) -> Unit {
   let (m, _) = remote_arc_machines(src, ws)
   line.box(fn(full) {
@@ -528,7 +529,7 @@ pub fn remote_band_new_node(line : view::View, src : sfbase::Source, ws : () -> 
       // (its size the theme's as the row is made: a size is not followed, its ink is)
       // (muted; in Comma's look the words' while the hand is on it or it is lit, as 新建对话's (sfdesk's band_icon_ink))
       let comma = signals::untracked(sf::comma_look_now)
-      sf::icon_node(b, "plus", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(fn() { if comma && (sf::lit_in_node(b) || sfbase::remote_space_active(ws()) == "") { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      sf::icon_node(b, "monitor", signals::untracked(fn() { sf::theme().chat_list.band_icon }), .By(fn() { if comma && (sf::lit_in_node(b) || sfbase::remote_space_active(ws()) == "") { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       sf::nav_words_node(b, fn() { sf::t("web-pages.remote.connect") }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     sf::tip_node(tips, full, fn() { sf::t("web-pages.remote.connect") + "  ⌘T" }) |> ignore

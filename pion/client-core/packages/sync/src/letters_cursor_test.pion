@@ -1,0 +1,241 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn lc_event(th : Int, n : Int) -> wire::Event {
+  wire::Event::{ id: Some("af." + n.to_string()), name: "letters", data: base_codec::json_stringify(cws_letters_payload(th, n, n)) }
+}
+
+fn lc_check(db : sql::Sql, n : Int, cursor : Option[String]) -> Unit {
+  cws_must(store::heard_read(db, "ws", OR_ST) == cursor, "cursor")
+  cws_must(batch_ok(store::log_span(db, "letter", OR_ST, 11)) == (n, n), "letter rows")
+  let summary = dk_parse(letters_raw(db))
+  cws_must(j_int(summary, "letters") == n && j_int(summary, "lettersLast") == n, "letter totals")
+}
+
+test "letters cursor: a failed summary read rolls back this savepoint and leaves the other station intact" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("lc-step")
+  let reads = [0]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.all" && j_str(args, "sql") == store::sql_thread_one() {
+      reads[0] += 1
+      if reads[0] == 2 {
+        return shell::AskResult::Err(shell::ShellError::{ message: "summary read failed" })
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = batch_ok(store::open_account_db(bridge, "lc-step")).db
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{\"id\":12,\"letters\":0,\"lettersLast\":0}')")
+  heard_event(core.events, 0, "workload")
+  batch_ok(db.flush_soon())
+  let other = StationEvents::new("ws", "ws/b", db, core.outbox, SimStation::new(rt).transport())
+  other.set_heard_commit_timer(heard_commit_timer(rt))
+  heard_event(other, 9, "workload")
+  let batch = db.soon_batch()
+  let commits = db.soon_commit_count()
+  let losses = db.soon_rollback_count()
+  cws_must(db.has_soon_open(), "other station opened shared batch")
+  let start = sh.ran.length()
+  let events = [lc_event(11, 1), wire::Event::{ id: Some("af.2"), name: "letters", data: base_codec::json_stringify(cws_letters_payload(12, 1, 1)) }]
+  let res = core.events.apply_sse_batch(events)
+  cws_must(reads[0] == 2, "failed the second read after staging the first summary")
+  guard res is sql::SqlResult::Err(e) else { panic("cursor advanced despite SQL failure") }
+  cws_must(e.message.contains("summary read failed"), e.message)
+  // Clearing the failed overview's sync tag can commit the surviving station immediately.
+  cws_must(cws_count_prefix(sh, start, "ROLLBACK TO SAVEPOINT ") == 1, "rolled back this step")
+  cws_must(db.soon_rollback_count() == losses && db.soon_batch() == batch, "shared batch survived")
+  cws_must(core.events.cursor.since() == Some("af.0"), "failed cursor restored")
+  lc_check(db, 0, Some("af.0"))
+  cws_must(batch_ok(store::log_span(db, "letter", OR_ST, 12)) == (0, 0), "second row rolled back")
+  batch_ok(db.flush_soon())
+  cws_must(db.soon_commit_count() == commits + 1L, "original batch committed")
+  let disk = prb_open(sh, "lc-step")
+  lc_check(disk, 0, Some("af.0"))
+  cws_must(batch_ok(store::log_span(disk, "letter", OR_ST, 12)) == (0, 0), "no second letter on disk")
+  cws_must(store::heard_read(disk, "ws", "ws/b") == Some("af.9"), "other station committed")
+  let _ = batch_ok(core.events.apply_sse_batch(events))
+  batch_ok(db.flush_soon())
+  for conn in [db, disk] {
+    lc_check(conn, 1, Some("af.2"))
+    cws_must(batch_ok(store::log_span(conn, "letter", OR_ST, 12)) == (1, 1), "second letter replayed")
+    guard batch_ok(store::get_thread(conn, OR_ST, 12)) is Some(row) else { panic("missing second thread") }
+    let j = dk_parse(row.json)
+    cws_must(j_int(j, "letters") == 1 && j_int(j, "lettersLast") == 1, "second summary replayed")
+  }
+  disk.close()
+  sh.dispose()
+}
+
+test "letters cursor: immediate commit includes letters even if the next batch is lost" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "lc-now")
+  letters_seed(core.db)
+  core.events.set_should_flush_soon(fn() { true })
+  let thread = wire::Event::{ id: Some("af.0"), name: "thread", data: "{\"id\":42,\"entries\":[{\"n\":1,\"thread\":42,\"kind\":\"message\",\"text\":\"out\"}]}" }
+  let _ = batch_ok(core.events.apply_sse_batch([thread, lc_event(11, 1)]))
+  cws_must(heard_reopen(sh, "lc-now") == Some("af.1"), "cursor already durable")
+  heard_elapsed(core, 60000)
+  heard_event(core.events, 2, "workload")
+  core.db.rollback_soon()
+  let disk = prb_open(sh, "lc-now")
+  lc_check(disk, 1, Some("af.1"))
+  disk.close()
+  sh.dispose()
+}
+
+test "letters cursor: malformed letter does not block a later event" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "lc-invalid")
+  letters_seed(core.db)
+  let bad = wire::Event::{ id: Some("af.1"), name: "letters", data: "{\"id\":11,\"letters\":[{}]}" }
+  let next = wire::Event::{ id: Some("af.2"), name: "workload", data: "{}" }
+  let _ = batch_ok(core.events.apply_sse_batch([bad, next]))
+  batch_ok(core.db.flush_soon())
+  lc_check(core.db, 0, Some("af.2"))
+  sh.dispose()
+}
+
+test "letters cursor: consecutive bursts read staged totals and commit one summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "lc-many")
+  letters_seed(core.db)
+  let start = sh.ran.length()
+  for n in 1..=200 {
+    let _ = batch_ok(core.events.apply_sse_batch([lc_event(11, n)]))
+    if n == 2 { lc_check(core.db, 2, Some("af.2")) }
+  }
+  lc_check(core.db, 200, Some("af.200"))
+  batch_ok(core.db.flush_soon())
+  cws_must(cws_count_prefix(sh, start, "UPDATE thread SET json = ?") == 1 && sbs_count(sh, start, "COMMIT") == 1, "one summary and commit")
+  let disk = prb_open(sh, "lc-many")
+  lc_check(disk, 200, Some("af.200"))
+  disk.close()
+  sh.dispose()
+}
+
+fn lc_b(db : sql::Sql, n : Int) -> Unit {
+  cws_must(batch_ok(store::log_span(db, "letter", "ws/b", 88)) == (n, n), "station B letters")
+  guard batch_ok(store::get_thread(db, "ws/b", 88)) is Some(row) else { panic("missing thread 88") }
+  let j = dk_parse(row.json)
+  cws_must(j_int(j, "letters") == n && j_int(j, "lettersLast") == n, "station B summary")
+}
+
+test "letters cursor: another station loses a letters-only batch before the next workload" {
+  let t = HeardCtrlTransport::new("lc-shared")
+  let db = t.core.db
+  let rt = t.core.rt
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/b',88,1,1,'{\"id\":88,\"letters\":0,\"lettersLast\":0}')")
+  batch_ok(db.flush_soon())
+  t.check_disk(Some("b.0"), [])
+  let old = t.st.streams[0]
+  let frame = ("id: b.1\nevent: letters\ndata: " + base_codec::json_stringify(cws_letters_payload(88, 1, 1)) + "\n\n").to_bytes()
+  (old.on_chunk)(frame)
+  let _ = rt.run_ready()
+  lc_b(db, 1)
+  cws_must(db.has_soon_open() && t.core.events.cursor.since() == Some("b.1"), "letters buffered")
+  t.rollback()
+  lc_b(db, 0)
+  let before = t.cancels[0]
+  (old.on_chunk)("id: b.2\nevent: workload\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  batch_ok(db.flush_soon())
+  let disk = batch_ok(sql::Sql::open(t.sh.sh, t.name))
+  lc_b(disk, 0)
+  let pos = store::heard_read(disk, "ws", "ws/b")
+  cws_must(pos == Some("b.0"), "lost letter 1, durable cursor " + pos.unwrap_or("none"))
+  cws_must(t.cancels[0] == before + 1, "old stream cancelled")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  let streams = t.st.streams
+  cws_must(streams.length() >= 2, "reopened")
+  let next = streams[streams.length() - 1]
+  cws_must(next.path.contains("since=b.0"), next.path)
+  (next.on_headers)([("stillfail-resumed", "1")])
+  (next.on_chunk)(frame)
+  let _ = rt.run_ready()
+  batch_ok(db.flush_soon())
+  for conn in [db, disk] {
+    lc_b(conn, 1)
+    cws_must(store::heard_read(conn, "ws", "ws/b") == Some("b.1"), "replayed position")
+  }
+  disk.close()
+  t.finish()
+}
+
+test "letters cursor: separate runs in one stream burst build on the staged summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "lc-runs")
+  letters_seed(core.db)
+  let between = wire::Event::{ id: None, name: "letters", data: base_codec::json_stringify(cws_letters_payload(12, 1, 1)) }
+  let _ = batch_ok(core.events.apply_sse_batch([lc_event(11, 1), between, lc_event(11, 2)]))
+  lc_check(core.db, 2, Some("af.2"))
+  batch_ok(core.db.flush_soon())
+  let disk = prb_open(sh, "lc-runs")
+  lc_check(disk, 2, Some("af.2"))
+  disk.close()
+  sh.dispose()
+}
+
+test "letters cursor: publish stream changes to chatLetters only after a successful burst" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("lc-publish")
+  let remaining = [0]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if remaining[0] > 0 && op == "sql.all" && j_str(args, "sql") == store::sql_thread_one() {
+      remaining[0] -= 1
+      if remaining[0] == 0 {
+        return shell::AskResult::Err(shell::ShellError::{ message: "publish read failed" })
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = batch_ok(store::open_account_db(bridge, "lc-publish")).db
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  letters_seed(db)
+  core.set_output_in_view(true)
+  page_test_sub(core, 77, "chatLetters", OR_ST, 11)
+  page_test_frame(core)
+  let deps = core.chat_page_reads.deps
+  let ev = core.events
+  cws_must(deps.subscribers.contains(77L) && !deps.dirty.contains(77L), "clean subscription")
+  let first = lc_event(11, 1)
+  let _ = batch_ok(ev.apply_sse_batch([first]))
+  cws_must(deps.dirty.contains(77L), "stream letter marks page dirty")
+  deps.dirty.remove(77L)
+  let duplicate = wire::Event::{ id: Some("af.2"), name: "letters", data: first.data }
+  let _ = batch_ok(ev.apply_sse_batch([duplicate]))
+  cws_must(deps.dirty.contains(77L), "identical letter still notifies")
+  deps.dirty.remove(77L)
+  let cut = ev.revisions.cut
+  let edit = wire::Event::{ id: Some("af.3"), name: "letters", data: "{\"id\":11,\"letters\":[{\"n\":1,\"text\":\"edited\"}]}" }
+  let _ = batch_ok(ev.apply_sse_batch([edit]))
+  cws_must(ev.revisions.cut > cut && ev.revisions.since(11, cut), "edit advances revision")
+  batch_ok(db.flush_soon())
+  deps.dirty.remove(77L)
+  let before = ev.revisions.cut
+  cws_must(!ev.dirty_threads.contains(11), "no gap yet")
+  let gap = wire::Event::{ id: Some("af.4"), name: "letters", data: "{\"id\":11,\"letters\":[{\"n\":1,\"text\":\"again\"},{\"n\":3}]}" }
+  let batch = [gap, wire::Event::{ id: Some("af.5"), name: "letters", data: base_codec::json_stringify(cws_letters_payload(12, 1, 1)) }]
+  remaining[0] = 2
+  guard ev.apply_sse_batch(batch) is sql::SqlResult::Err(e) else { panic("expected read failure") }
+  cws_must(e.message.contains("publish read failed"), e.message)
+  cws_must(!deps.dirty.contains(77L) && ev.revisions.cut == before && !ev.dirty_threads.contains(11), "failed burst published nothing")
+  let _ = batch_ok(ev.apply_sse_batch(batch))
+  cws_must(deps.dirty.contains(77L) && ev.revisions.since(11, before) && ev.dirty_threads.contains(11), "replay publishes page, edit and gap")
+  core.stop()
+  sh.dispose()
+}

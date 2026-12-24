@@ -515,7 +515,7 @@ fn files_home_body(v : view::View, src : sfbase::Source, ws : String, frame : ()
           let mut home : Option[sfbase::DvStation] = Option::None
           for let mut i = 0; i < stations.length(); i = i + 1 {
             let s = stations[i]
-            if mine is Option::None && s.station == here && s.anywhere && s.home != "" {
+            if mine is Option::None && sfbase::same_machine(s.station, here) && s.anywhere && s.home != "" {
               mine = Some(s)
             }
             if pinned is Option::None && s.roots.length() > 0 {

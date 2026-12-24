@@ -1,0 +1,157 @@
+// The wait pool's jobs that only read, each on a connection of its own, as the station stops (`WaitPool::say_stop`):
+// no statement of theirs begins after it, and what they read is answered as the station stopping, never as read nor
+// kept. Judged by the statements that ran and what is answered, never by a clock.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn prs_dir(tag : String) -> String {
+  let dir = uc_tmp_dir("pool-reads-" + tag)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  bc_exec(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','p','.','t1',1,1,'ws1');" +
+    "INSERT INTO usage(id,at,session,person,profile,runtime,model,fast,input,cache_read,cache_write,cache_write_long,output) VALUES('c1',100,'s1','lin@example.com','p','claude','claude-opus-5-5',0,100,0,0,0,10);",
+    "seed",
+  )
+  db.close()
+  dir
+}
+
+/// The store opened as a job opens it, `ran` told each statement that ran (one refused is not told); `stop` said as the
+/// `cut`-th ends (0: never).
+fn prs_open(dir : String, stop : IndexStop, ran : Array[String], cut : Int) -> Result[sql_db::Db, String] {
+  let db = stopped_store_open(dir, 2000, Some(stop))?
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    // (what closes a snapshot reads nothing)
+    if rows < 0 || sql.starts_with("ROLLBACK") || sql.starts_with("COMMIT") { return }
+    ran.push(sql)
+    if ran.length() == cut { stop.say() }
+  }))
+  Ok(db)
+}
+
+test "pool-reads-stop: session_usage cut short begins no other statement and is answered as stopping" (w : World) {
+  station_sys::set_world(w)
+  let dir = prs_dir("usage")
+  let whole : Array[String] = []
+  let free = IndexStop::new()
+  let db = match prs_open(dir, free, whole, 0) { Ok(d) => d; Err(e) => panic(e) }
+  let text = match session_usage_on(db, dir, "s1", Some(free)) { Ok(t) => t; Err(e) => panic(e) }
+  db.close()
+  debug_assert(whole.length() >= 3 && text.contains("lin@example.com"), "read whole: " + whole.length().to_string() + " " + text)
+  for cut in 1..=whole.length() {
+    let stop = IndexStop::new()
+    let ran : Array[String] = []
+    let cdb = match prs_open(dir, stop, ran, cut) { Ok(d) => d; Err(e) => panic(e) }
+    let out = session_usage_on(cdb, dir, "s1", Some(stop))
+    cdb.close()
+    debug_assert(ran.length() == cut, "statements after the stop at " + cut.to_string() + ": " + (ran.length() - cut).to_string())
+    debug_assert(out == Err(READ_STOPPED), "answered as read at " + cut.to_string())
+  }
+  uc_rm_rf(dir)
+}
+
+test "pool-reads-stop: GET /profiles/pace cut short is answered as stopping, read no second time and never kept" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("stop")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let v = ppcc_viewer("W1", true)
+  // (`fail_first`: the store's first opening fails, so the job reads it as before it was kept)
+  let job = fn(stop : IndexStop, ran : Array[String], cut : Int, fail_first : Bool) -> (Int, String, Int) {
+    let (cache_key, from_hour, dv, kept) = match pace_route_step(dir, db, v, None, now) {
+      Job(k, h, d, kept) => (k, h, d, kept)
+      NotModified(_) => panic("nothing was held")
+    }
+    debug_assert(kept.is_none(), "nothing kept of a read cut short")
+    let mut opened = 0
+    let (status, _headers, body) = pace_job_answer(dir, v, "compact=1", cache_key, from_hour, dv, None, kept, now, fn() -> Result[sql_db::Db, String] {
+      opened += 1
+      if fail_first && opened == 1 { return Err("the store is busy") }
+      prs_open(dir, stop, ran, cut)
+    }, fn(d : sql_db::Db) -> Unit { d.close() }, stop=Some(stop))
+    (status, body, opened)
+  }
+  // (how many statements each way of reading takes, on a store of its own: nothing kept here yet)
+  for fail_first in [false, true] {
+    let mut cut = 1
+    while true {
+      let stop = IndexStop::new()
+      let ran : Array[String] = []
+      let (status, body, opened) = job(stop, ran, cut, fail_first)
+      if !stop.said() {
+        // (past its last statement: read whole)
+        debug_assert(cut > 5 && status == 200, "read whole after " + cut.to_string() + ": " + status.to_string())
+        break
+      }
+      let at = "at " + cut.to_string() + (if fail_first { " (read again)" } else { "" })
+      debug_assert(ran.length() == cut, "statements after the stop " + at + ": " + (ran.length() - cut).to_string())
+      debug_assert(opened == (if fail_first { 2 } else { 1 }), "opened again after the stop " + at)
+      debug_assert(status == 503 && body == READ_STOPPED_BODY, "answered " + status.to_string() + " " + at)
+      debug_assert(pace_read_actor_version(dir, db, now).0.is_none(), "kept what a stop cut short " + at)
+      cut += 1
+    }
+    if !fail_first {
+      let _ = ppcc_same(dir, db, now, "read after the stops")
+      PACE_READ_CACHE.with_lock(fn(book) { let _ = book.states.remove(dir) })
+    }
+  }
+  db.close()
+  uc_rm_rf(dir)
+}
+
+test "pool-reads-stop: once told the pool answers its reads as stopping, before it is stopped itself, and goes on with the rest" (w : World) {
+  station_sys::set_world(w)
+  let dir = prs_dir("pool")
+  let pool = WaitPool::new(1, 8)
+  let stop = host_runtime::CancelToken::new()
+  let viewer = ppcc_viewer("ws1", true)
+  let inbox = host_mesh::PlaneInbox::new()
+  let usage = fn(ch : Channel[host_http::Reply]) -> Job {
+    Job::Tool(StationTool::{
+      name: "session_usage", stop: stop, data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: None, upkeep: None,
+      xshare: None, id: "1", args: "{}", done: host_http::Pending::waiting(ch), box: None,
+    })
+  }
+  let member = fn(status : Int, body : String) -> Unit {
+    match inbox.input.recv() {
+      Some(host_mesh::PlaneMessage::Told(_, s, _, b)) => debug_assert(s == status && b == body, "answered " + s.to_string() + " " + b)
+      _ => panic("no answer")
+    }
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    let before : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(usage(before)), "asked before")
+    debug_assert(match before.recv() { Some(r) => r.body.contains("lin@example.com"); None => false }, "read before the stop")
+    pool.say_stop()
+    let after : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(usage(after)), "asked after")
+    let said = match after.recv() { Some(r) => r.body; None => "" }
+    debug_assert(said.contains(READ_STOPPED) && !said.contains("lin@example.com"), "session_usage after the stop: " + said)
+    debug_assert(pool.submit(Job::MemberPace(MemberPaceJob::{
+      stop: stop, data: dir, viewer: viewer, query: "", cache_key: "k", from_hour: 0L, data_version: -1L, if_none_match: None, kept_logical: None,
+      ask: host_mesh::MemberAsk::new(viewer, "GET", "/profiles/pace", "{}", "", 1L, inbox),
+    })), "pace asked")
+    member(503, READ_STOPPED_BODY)
+    debug_assert(pool.submit(Job::NoticeReport(NoticeReportJob::{
+      stop: stop, data: dir, thread_id: 1L, channel: "CHAT", thread_ts: "1", entry_n: 1L, entry_at: 1L, entry_at_num: 1.0, entry_text: "⚠️ failed",
+      viewer: viewer, lang: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, updates: None,
+      ask: host_mesh::MemberAsk::new(viewer, "POST", "/threads/1/report", "{}", "{\"n\":1}", 2L, inbox),
+    })), "report asked")
+    member(503, READ_STOPPED_BODY)
+    let log : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::JobLogRead(dir + "/none", 10, "", host_http::Pending::waiting(log))), "log asked")
+    debug_assert(match log.recv() { Some(r) => !r.body.contains("stopping"); None => false }, "what is not such a read goes on")
+    pool.stop()
+  })
+  uc_rm_rf(dir)
+}

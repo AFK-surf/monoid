@@ -139,6 +139,7 @@ let fx : SettingsFixture = SettingsFixture::{
   marks: collections::ordered_map_new(),
   auto: false,
   congestion: "cubic",
+  dht: true,
   afresh: false,
   afresh_above: 1.0,
   afresh_after_compactions: 0,
@@ -188,6 +189,7 @@ let fx : SettingsFixture = SettingsFixture::{
   skills_shared: collections::ordered_map_new(),
   resets_used: 0,
   reset_expiry: false,
+  team_limit: "",
   reset_kinds: false,
   fable_used: false,
   models_added: [],
@@ -336,6 +338,9 @@ let fx_long_name : signals::Ref[Bool] = signals::ref_new(false)
 
 /// Accounts turned off in each way, beside those in use (settings-profiles-states).
 let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
+
+/// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
+let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:642:1:39:51
 let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
@@ -625,6 +630,10 @@ pub let keys_searching : String = " search"
 // origin: local_station.mbt:49:1:55:74
 let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 
+// device_grants.pion: what the host said of the system's grants, and what it parsed to
+let grants_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
+let grants_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
+
 // local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
 let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
@@ -757,7 +766,7 @@ pub let move_shown_most : Int = 200
 let move_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 // origin: move_fixture.mbt:28:1:29:29
-let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false }
+let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false, size: "" }
 
 // origin: fixture_profile_move.pion
 let fx_pm : ProfileMoveFixture = ProfileMoveFixture::{ held: false, staged: false, old: false, collide: false, fails: false, id: "", source: "", target: false, answer: Option::None }
@@ -800,7 +809,7 @@ let root_top : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: password_ask_node.mbt:16:1:34:34
 fn pw_receipt_row() -> ui::Style {
-  css_kept("row w=Full justify=JBetween align=ACenter gap=S12")
+  css_kept("row w=Full justify=JBetween align=AStart gap=S3")
 }
 
 // origin: password_ask_node.mbt:20:1:38:38
@@ -829,7 +838,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0 }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0, dht: true }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
@@ -2309,6 +2318,8 @@ let words_keys : String =
 "core-views.move.summary.to\u{1e}" +
 "core-views.move.why.offline\u{1e}" +
 "core-views.move.why.stable\u{1e}" +
+"core-views.permissions.capture.name\u{1e}" +
+"core-views.permissions.control.name\u{1e}" +
 "core-views.present.net.relay\u{1e}" +
 "core-views.station.running\u{1e}" +
 "desktop.local.busy\u{1e}" +
@@ -2423,6 +2434,9 @@ let words_keys : String =
 "web-mobile.settings.securityOff\u{1e}" +
 "web-mobile.settings.securityOn\u{1e}" +
 "web-mobile.settings.securityWaiting\u{1e}" +
+"web-pages.about.beta.download\u{1e}" +
+"web-pages.about.beta.note\u{1e}" +
+"web-pages.about.beta.noteIos\u{1e}" +
 "web-pages.about.dht.note\u{1e}" +
 "web-pages.about.dht.title\u{1e}" +
 "web-pages.about.diagnostics\u{1e}" +
@@ -2906,15 +2920,27 @@ let words_keys : String =
 "web-pages.passwords.ask.useOnePassword\u{1e}" +
 "web-pages.passwords.ask.usernamePlaceholder\u{1e}" +
 "web-pages.permissions.allow\u{1e}" +
+"web-pages.permissions.app.capture\u{1e}" +
+"web-pages.permissions.app.captureRestart\u{1e}" +
+"web-pages.permissions.app.control\u{1e}" +
+"web-pages.permissions.app.microphone\u{1e}" +
+"web-pages.permissions.app.microphoneQcc\u{1e}" +
+"web-pages.permissions.helper.capture\u{1e}" +
+"web-pages.permissions.helper.control\u{1e}" +
+"web-pages.permissions.helper.microphone\u{1e}" +
+"web-pages.permissions.lacking\u{1e}" +
 "web-pages.permissions.lead\u{1e}" +
+"web-pages.permissions.microphone.name\u{1e}" +
 "web-pages.permissions.notify.name\u{1e}" +
 "web-pages.permissions.notify.purpose\u{1e}" +
 "web-pages.permissions.notify.without\u{1e}" +
 "web-pages.permissions.open\u{1e}" +
+"web-pages.permissions.qcc\u{1e}" +
 "web-pages.permissions.state.default\u{1e}" +
 "web-pages.permissions.state.denied\u{1e}" +
 "web-pages.permissions.state.granted\u{1e}" +
 "web-pages.permissions.state.unknown\u{1e}" +
+"web-pages.permissions.view\u{1e}" +
 "web-pages.permissions.where.browser\u{1e}" +
 "web-pages.permissions.where.mac\u{1e}" +
 "web-pages.permissions.where.windows\u{1e}" +
@@ -3377,15 +3403,18 @@ let words_keys : String =
 "web-pages.skydive.account.importHint\u{1e}" +
 "web-pages.skydive.account.importPlaceholder\u{1e}" +
 "web-pages.skydive.account.importTitle\u{1e}" +
+"web-pages.skydive.account.rowValueAway\u{1e}" +
 "web-pages.skydive.account.rowValueOff\u{1e}" +
 "web-pages.skydive.account.rowValueOn\u{1e}" +
 "web-pages.skydive.account.signedInUnnamed\u{1e}" +
+"web-pages.skydive.account.stationAway\u{1e}" +
 "web-pages.skydive.account.useTitle\u{1e}" +
 "web-pages.skydive.account.workspaceSub\u{1e}" +
 "web-pages.skydive.capsule.confirmCancel\u{1e}" +
 "web-pages.skydive.capsule.confirmContinue\u{1e}" +
 "web-pages.skydive.capsule.confirmRemaining\u{1e}" +
 "web-pages.skydive.capsule.confirmTitle\u{1e}" +
+"web-pages.skydive.capsule.connecting\u{1e}" +
 "web-pages.skydive.capsule.copied\u{1e}" +
 "web-pages.skydive.capsule.failed\u{1e}" +
 "web-pages.skydive.capsule.label\u{1e}" +
@@ -3401,6 +3430,15 @@ let words_keys : String =
 "web-pages.skydive.dryRun.title\u{1e}" +
 "web-pages.skydive.enable.description\u{1e}" +
 "web-pages.skydive.enable.title\u{1e}" +
+"web-pages.skydive.error.accessibility\u{1e}" +
+"web-pages.skydive.error.credentials\u{1e}" +
+"web-pages.skydive.error.missing\u{1e}" +
+"web-pages.skydive.error.network\u{1e}" +
+"web-pages.skydive.error.screen\u{1e}" +
+"web-pages.skydive.error.stopped\u{1e}" +
+"web-pages.skydive.error.token\u{1e}" +
+"web-pages.skydive.error.waiting\u{1e}" +
+"web-pages.skydive.error.window\u{1e}" +
 "web-pages.skydive.launch.hide\u{1e}" +
 "web-pages.skydive.launch.needAccount\u{1e}" +
 "web-pages.skydive.launch.open\u{1e}" +
@@ -3498,6 +3536,7 @@ let words_keys : String =
 "web-pages.stations.settingsOffline\u{1e}" +
 "web-pages.stations.software\u{1e}" +
 "web-pages.stations.softwareOffline\u{1e}" +
+"web-pages.stations.softwareUnlinked\u{1e}" +
 "web-pages.stations.thisMachine\u{1e}" +
 "web-pages.thisDevice.securityCode\u{1e}" +
 "web-pages.vault.aboutEdit\u{1e}" +
@@ -4499,6 +4538,8 @@ let en_packed : String =
 "Moving to {name}\u{1e}" +
 "Offline: available once it is back\u{1e}" +
 "Stable release: turn on Beta under its Software\u{1e}" +
+"Screen Recording\u{1e}" +
+"Accessibility\u{1e}" +
 "Relay\u{1e}" +
 "{n} agents running\u{1f}1 agent running\u{1e}" +
 "The previous action is still in progress\u{1e}" +
@@ -4613,6 +4654,9 @@ let en_packed : String =
 "Off\u{1e}" +
 "On\u{1e}" +
 "{n} waiting\u{1f}{n} waiting\u{1e}" +
+"Download beta\u{1e}" +
+"The beta is a separate app you can use alongside this one. Sign in with the same account\u{1e}" +
+"Install the beta from TestFlight. It replaces the installed version and keeps your data\u{1e}" +
 "Looks up which relay a station is on in the Mainline DHT. Turn it off where a company network flags the DHT as risky; finding stations on the local network keeps working\u{1e}" +
 "Find stations through the DHT\u{1e}" +
 "Diagnostics\u{1e}" +
@@ -5096,15 +5140,27 @@ let en_packed : String =
 "Use 1Password\u{1e}" +
 "Username (optional)\u{1e}" +
 "Allow\u{1e}" +
+"Lets QCC see this screen\u{1e}" +
+"Lets QCC see this screen; reopen {name} after allowing\u{1e}" +
+"Lets QCC use the mouse and keyboard\u{1e}" +
+"Voice input and sharing the microphone with a remote screen\u{1e}" +
+"QCC, voice input, and sharing the microphone with a remote screen\u{1e}" +
+"QCC and viewing this screen remotely\u{1e}" +
+"QCC and controlling this screen remotely\u{1e}" +
+"Lets QCC hear you\u{1e}" +
+"Some not allowed\u{1e}" +
 "System permissions {name} uses on this device; changes in system settings appear here immediately\u{1e}" +
+"Microphone\u{1e}" +
 "Notifications\u{1e}" +
 "Show banners when something needs your decision, fails, or someone sends a message\u{1e}" +
 "Without it: no banners; the badge still works\u{1e}" +
 "Open System Settings\u{1e}" +
+"Screen Recording, Accessibility and Microphone\u{1e}" +
 "Not requested yet\u{1e}" +
 "Not allowed\u{1e}" +
 "Allowed\u{1e}" +
 "Unavailable on this device\u{1e}" +
+"View\u{1e}" +
 "Click the site information icon left of the address bar → Notifications → Allow, then reload the page\u{1e}" +
 "System Settings → Notifications → {name} → Allow notifications\u{1e}" +
 "Settings → System → Notifications → {name}\u{1e}" +
@@ -5359,7 +5415,7 @@ let en_packed : String =
 "Members\u{1e}" +
 "My devices\u{1e}" +
 "My trusted devices\u{1e}" +
-"Install the app first\u{1e}" +
+"An approved app is needed\u{1e}" +
 "New devices need approval\u{1e}" +
 "Approved by verifying a security code, from another of the person's trusted devices or by an admin\u{1e}" +
 "No stations yet\u{1e}" +
@@ -5532,7 +5588,7 @@ let en_packed : String =
 "Memory\u{1e}" +
 "About\u{1e}" +
 "Notifications\u{1e}" +
-"Permissions\u{1e}" +
+"App permissions\u{1e}" +
 "Version\u{1e}" +
 "No profiles yet\u{1e}" +
 "An iroh-relay https address. The web app requires a publicly issued certificate (such as Let's Encrypt); self-signed certificates aren't supported.\u{1e}" +
@@ -5567,15 +5623,18 @@ let en_packed : String =
 "Paste your ChatGPT auth.json contents. Stored securely in your OS keychain and never logged.\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "Import auth.json\u{1e}" +
+"Offline\u{1e}" +
 "Not set\u{1e}" +
 "Ready\u{1e}" +
 "Local ChatGPT account\u{1e}" +
+"{station} is offline. Choose another account, or wait for it to come back.\u{1e}" +
 "Account\u{1e}" +
 "Workspace subscription\u{1e}" +
 "Cancel\u{1e}" +
 "Continue\u{1e}" +
 "{seconds}s\u{1e}" +
 "Confirm action\u{1e}" +
+"Connecting…\u{1e}" +
 "Copied\u{1e}" +
 "Couldn’t finish.\u{1e}" +
 "Quick Control Computer\u{1e}" +
@@ -5591,6 +5650,15 @@ let en_packed : String =
 "Observe only (Dry Run)\u{1e}" +
 "Enable the global shortcut and floating control bar.\u{1e}" +
 "Enable Quick Control Computer\u{1e}" +
+"Allow Accessibility in System Settings, then try again.\u{1e}" +
+"Couldn’t sign out. Try again in QCC settings.\u{1e}" +
+"This version is missing a QCC component. Update the app.\u{1e}" +
+"Couldn’t reach the voice service. Check your network, then try again.\u{1e}" +
+"Allow Screen Recording in System Settings, then try again.\u{1e}" +
+"QCC stopped unexpectedly. Try again.\u{1e}" +
+"Couldn’t get access to this account. Try again or choose another account.\u{1e}" +
+"Connecting the account. Try again once it’s ready.\u{1e}" +
+"Couldn’t open the QCC window. Try again.\u{1e}" +
 "Hide QCC\u{1e}" +
 "Select or sign in to an account below to launch\u{1e}" +
 "Floating control bar is open\u{1e}" +
@@ -5688,6 +5756,7 @@ let en_packed : String =
 "Snapshot before offline · Editable once connected\u{1e}" +
 "Software\u{1e}" +
 "The station is offline. Updates appear once it connects.\u{1e}" +
+"The station is running. Updates appear once the app connects to it.\u{1e}" +
 "This machine\u{1e}" +
 "Security code: {code}\u{1e}" +
 "About\u{1e}" +
@@ -6677,6 +6746,8 @@ let ja_packed : String =
 "{name} へ移行中\u{1e}" +
 "オフライン：オンラインになると選択できます\u{1e}" +
 "安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます\u{1e}" +
+"画面収録\u{1e}" +
+"アクセシビリティ\u{1e}" +
 "リレー\u{1e}" +
 "{n} 個の agent が実行中\u{1e}" +
 "前の操作がまだ完了していません\u{1e}" +
@@ -6791,6 +6862,9 @@ let ja_packed : String =
 "オフ\u{1e}" +
 "オン\u{1e}" +
 "{n} 件の承認待ち\u{1f}{n} 件の承認待ち\u{1e}" +
+"ベータ版をダウンロード\u{1e}" +
+"ベータ版は別のアプリで、正式版と同時に使えます。同じアカウントでサインインしてください\u{1e}" +
+"TestFlight からベータ版をインストールします。現在のバージョンを置き換え、データは保持されます\u{1e}" +
 "Mainline DHT で Station の接続先リレーを検索します。社内ネットワークで DHT がリスクとして検知される場合はオフにしてください。ローカルネットワーク上の検索には影響しません\u{1e}" +
 "DHT で Station を検索\u{1e}" +
 "診断\u{1e}" +
@@ -7274,15 +7348,27 @@ let ja_packed : String =
 "1Password で取得\u{1e}" +
 "ユーザー名（任意）\u{1e}" +
 "許可\u{1e}" +
+"QCC がこの画面を見るために使用します\u{1e}" +
+"QCC がこの画面を見るために使用します。許可後に {name} を開き直してください\u{1e}" +
+"QCC がマウスとキーボードを操作します\u{1e}" +
+"音声入力と、リモート画面へのマイク共有\u{1e}" +
+"QCC、音声入力、リモート画面へのマイク共有\u{1e}" +
+"QCC と、この画面のリモート表示\u{1e}" +
+"QCC と、この画面のリモート操作\u{1e}" +
+"QCC があなたの声を聞き取ります\u{1e}" +
+"一部未許可\u{1e}" +
 "このデバイスで {name} が使用するシステム権限です。システム設定での変更はここにすぐ反映されます\u{1e}" +
+"マイク\u{1e}" +
 "通知\u{1e}" +
 "判断が必要なとき、エラー発生時、またはメッセージ受信時にバナーを表示します\u{1e}" +
 "未許可の場合：バナーは表示されません（バッジは引き続き機能します）\u{1e}" +
 "システム設定を開く\u{1e}" +
+"画面収録、アクセシビリティ、マイク\u{1e}" +
 "未リクエスト\u{1e}" +
 "不許可\u{1e}" +
 "許可済み\u{1e}" +
 "このデバイスでは取得不可\u{1e}" +
+"表示\u{1e}" +
 "アドレスバー左側のサイト情報アイコンをクリック → 通知 → 許可 を選び、ページを再読み込みしてください\u{1e}" +
 "システム設定 → 通知 → {name} → 通知を許可\u{1e}" +
 "設定 → システム → 通知 → {name}\u{1e}" +
@@ -7537,7 +7623,7 @@ let ja_packed : String =
 "メンバー\u{1e}" +
 "自分のデバイス\u{1e}" +
 "自分の信頼済みデバイス\u{1e}" +
-"先にアプリをインストールしてください\u{1e}" +
+"承認済みのアプリが必要です\u{1e}" +
 "新しいデバイスのサインインには承認が必要\u{1e}" +
 "本人の別の信頼済みデバイスまたは管理者がセキュリティコードを確認して承認します\u{1e}" +
 "station はまだありません\u{1e}" +
@@ -7710,7 +7796,7 @@ let ja_packed : String =
 "メモリ\u{1e}" +
 "情報\u{1e}" +
 "通知\u{1e}" +
-"権限\u{1e}" +
+"アプリの権限\u{1e}" +
 "バージョン\u{1e}" +
 "Profile はまだありません\u{1e}" +
 "iroh-relay の https アドレスを入力します。Web 版では認証局から発行された公開証明書（Let's Encrypt など）が必要であり、自己署名証明書はサポートされていません。\u{1e}" +
@@ -7745,15 +7831,18 @@ let ja_packed : String =
 "ChatGPT の auth.json の内容を貼り付けてください。OS のキーチェーンに安全に保存され、ログには残りません。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json をインポート\u{1e}" +
+"オフライン\u{1e}" +
 "未選択\u{1e}" +
 "準備完了\u{1e}" +
 "ローカル ChatGPT アカウント\u{1e}" +
+"{station} はオフラインです。別のアカウントを選ぶか、復帰をお待ちください\u{1e}" +
 "アカウント\u{1e}" +
 "ワークスペース契約\u{1e}" +
 "キャンセル\u{1e}" +
 "続行\u{1e}" +
 "{seconds}秒\u{1e}" +
 "操作を確認\u{1e}" +
+"接続中…\u{1e}" +
 "コピーしました\u{1e}" +
 "完了できませんでした。\u{1e}" +
 "クイック PC 操作\u{1e}" +
@@ -7769,6 +7858,15 @@ let ja_packed : String =
 "観察のみ（ドライラン）\u{1e}" +
 "グローバルショートカットとフローティング操作バーを有効にします。\u{1e}" +
 "クイック PC 操作（QCC）を有効化\u{1e}" +
+"システム設定で「アクセシビリティ」を許可してから、もう一度お試しください\u{1e}" +
+"ログアウトできませんでした。QCC の設定でもう一度お試しください\u{1e}" +
+"このバージョンには QCC のコンポーネントがありません。アプリを更新してください\u{1e}" +
+"音声サービスに接続できませんでした。ネットワークを確認して、もう一度お試しください\u{1e}" +
+"システム設定で「画面収録」を許可してから、もう一度お試しください\u{1e}" +
+"QCC が予期せず停止しました。もう一度お試しください\u{1e}" +
+"このアカウントの認可を取得できませんでした。もう一度試すか、別のアカウントを選んでください\u{1e}" +
+"アカウントに接続しています。接続後にもう一度お試しください\u{1e}" +
+"QCC のウインドウを開けませんでした。もう一度お試しください\u{1e}" +
 "QCC を隠す\u{1e}" +
 "下でアカウントを選択またはサインインすると起動できます\u{1e}" +
 "フローティングバーを開いています\u{1e}" +
@@ -7866,6 +7964,7 @@ let ja_packed : String =
 "オフライン前のスナップショット · 接続後に変更可能\u{1e}" +
 "ソフトウェアとアップデート\u{1e}" +
 "station はオフラインです。接続後にアップデートを確認できます。\u{1e}" +
+"station は実行中です。アプリが接続するとアップデートを確認できます。\u{1e}" +
 "このマシン\u{1e}" +
 "セキュリティコード：{code}\u{1e}" +
 "説明\u{1e}" +
@@ -8855,6 +8954,8 @@ let ko_packed : String =
 "{name}(으)로 이전 중\u{1e}" +
 "오프라인: 온라인 상태가 되면 선택할 수 있습니다\u{1e}" +
 "정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다\u{1e}" +
+"화면 기록\u{1e}" +
+"손쉬운 사용\u{1e}" +
 "릴레이\u{1e}" +
 "agent {n}개 실행 중\u{1e}" +
 "이전 작업이 아직 진행 중입니다\u{1e}" +
@@ -8969,6 +9070,9 @@ let ko_packed : String =
 "꺼짐\u{1e}" +
 "켜짐\u{1e}" +
 "{n}건 대기 중\u{1f}{n}건 대기 중\u{1e}" +
+"베타 다운로드\u{1e}" +
+"베타는 별도의 앱으로 정식 버전과 함께 사용할 수 있습니다. 같은 계정으로 로그인하세요\u{1e}" +
+"TestFlight에서 베타를 설치합니다. 현재 설치된 버전을 대체하며 데이터는 유지됩니다\u{1e}" +
 "Mainline DHT에서 Station이 연결된 릴레이를 찾습니다. 사내 네트워크에서 DHT를 위험 트래픽으로 분류할 경우 끌 수 있으며, 로컬 네트워크 탐색에는 영향이 없습니다\u{1e}" +
 "DHT로 Station 찾기\u{1e}" +
 "진단\u{1e}" +
@@ -9452,15 +9556,27 @@ let ko_packed : String =
 "1Password로 가져오기\u{1e}" +
 "사용자 이름(선택)\u{1e}" +
 "허용\u{1e}" +
+"QCC가 이 화면을 봅니다\u{1e}" +
+"QCC가 이 화면을 봅니다. 허용한 뒤 {name}을(를) 다시 여세요\u{1e}" +
+"QCC가 마우스와 키보드를 조작합니다\u{1e}" +
+"음성 입력과 원격 화면에 마이크 공유\u{1e}" +
+"QCC, 음성 입력, 원격 화면에 마이크 공유\u{1e}" +
+"QCC 및 이 화면 원격 보기\u{1e}" +
+"QCC 및 이 화면 원격 제어\u{1e}" +
+"QCC가 사용자의 말을 듣습니다\u{1e}" +
+"일부 허용 안 됨\u{1e}" +
 "이 기기에서 {name}에 필요한 시스템 권한입니다. 시스템 설정에서 변경하면 여기에 바로 반영됩니다\u{1e}" +
+"마이크\u{1e}" +
 "알림\u{1e}" +
 "결정이 필요하거나 오류가 발생하거나 메시지가 왔을 때 배너 표시\u{1e}" +
 "허용하지 않을 경우: 배너는 표시되지 않으며 배지는 정상 작동합니다\u{1e}" +
 "시스템 설정 열기\u{1e}" +
+"화면 기록, 손쉬운 사용, 마이크\u{1e}" +
 "아직 요청하지 않음\u{1e}" +
 "허용 안 됨\u{1e}" +
 "허용됨\u{1e}" +
 "이 기기에서 확인할 수 없음\u{1e}" +
+"보기\u{1e}" +
 "주소창 왼쪽의 사이트 정보 아이콘 클릭 → 알림 → 허용 선택 후 페이지 새로고침\u{1e}" +
 "시스템 설정 → 알림 → {name} → 알림 허용\u{1e}" +
 "설정 → 시스템 → 알림 → {name}\u{1e}" +
@@ -9715,7 +9831,7 @@ let ko_packed : String =
 "멤버\u{1e}" +
 "내 기기\u{1e}" +
 "내 신뢰 기기\u{1e}" +
-"먼저 앱을 설치하세요\u{1e}" +
+"승인된 앱이 필요합니다\u{1e}" +
 "새 기기는 로그인 후 승인 필요\u{1e}" +
 "본인의 다른 신뢰할 수 있는 기기나 관리자가 보안 코드를 확인하여 승인합니다\u{1e}" +
 "아직 station 없음\u{1e}" +
@@ -9888,7 +10004,7 @@ let ko_packed : String =
 "메모리\u{1e}" +
 "정보\u{1e}" +
 "알림\u{1e}" +
-"권한\u{1e}" +
+"앱 권한\u{1e}" +
 "버전\u{1e}" +
 "아직 Profile이 없습니다\u{1e}" +
 "iroh-relay의 https 주소입니다. 웹 앱에서는 공인 인증서(예: Let's Encrypt)가 필요하며 자체 서명 인증서는 지원되지 않습니다.\u{1e}" +
@@ -9923,15 +10039,18 @@ let ko_packed : String =
 "ChatGPT auth.json 내용을 붙여 넣으세요. OS 키체인에 안전하게 저장되며 로그에 기록되지 않습니다.\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json 가져오기\u{1e}" +
+"오프라인\u{1e}" +
 "선택 안 됨\u{1e}" +
 "준비됨\u{1e}" +
 "로컬 ChatGPT 계정\u{1e}" +
+"{station}이(가) 오프라인입니다. 다른 계정을 선택하거나 다시 연결될 때까지 기다리세요\u{1e}" +
 "계정\u{1e}" +
 "워크스페이스 구독\u{1e}" +
 "취소\u{1e}" +
 "계속\u{1e}" +
 "{seconds}초\u{1e}" +
 "작업 확인\u{1e}" +
+"연결 중…\u{1e}" +
 "복사됨\u{1e}" +
 "완료할 수 없습니다.\u{1e}" +
 "빠른 컴퓨터 제어\u{1e}" +
@@ -9947,6 +10066,15 @@ let ko_packed : String =
 "관찰 전용(연습 모드)\u{1e}" +
 "전역 단축키와 플로팅 제어 바를 활성화합니다.\u{1e}" +
 "빠른 컴퓨터 제어(QCC) 활성화\u{1e}" +
+"시스템 설정에서 ‘손쉬운 사용’을 허용한 뒤 다시 시도하세요\u{1e}" +
+"로그아웃하지 못했습니다. QCC 설정에서 다시 시도하세요\u{1e}" +
+"이 버전에는 QCC 구성 요소가 없습니다. 앱을 업데이트하세요\u{1e}" +
+"음성 서비스에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요\u{1e}" +
+"시스템 설정에서 ‘화면 기록’을 허용한 뒤 다시 시도하세요\u{1e}" +
+"QCC가 예기치 않게 중지되었습니다. 다시 시도하세요\u{1e}" +
+"이 계정의 승인을 받지 못했습니다. 다시 시도하거나 다른 계정을 선택하세요\u{1e}" +
+"계정을 연결하는 중입니다. 연결된 뒤 다시 시도하세요\u{1e}" +
+"QCC 창을 열지 못했습니다. 다시 시도하세요\u{1e}" +
 "QCC 숨기기\u{1e}" +
 "아래에서 계정을 선택하거나 로그인하면 실행할 수 있습니다\u{1e}" +
 "플로팅 제어 바가 열려 있습니다\u{1e}" +
@@ -10044,6 +10172,7 @@ let ko_packed : String =
 "오프라인 전환 전 스냅샷 · 연결 후 수정 가능\u{1e}" +
 "소프트웨어 및 업데이트\u{1e}" +
 "station이 오프라인 상태입니다. 연결되면 업데이트를 확인할 수 있습니다.\u{1e}" +
+"station이 실행 중입니다. 앱이 연결되면 업데이트를 확인할 수 있습니다.\u{1e}" +
 "이 기기\u{1e}" +
 "보안 코드: {code}\u{1e}" +
 "설명\u{1e}" +
@@ -11033,6 +11162,8 @@ let zh_packed : String =
 "迁移到 {name}\u{1e}" +
 "离线：它上线后可选\u{1e}" +
 "正式版：在它的「软件与更新」里打开「测试版」后可选\u{1e}" +
+"屏幕录制\u{1e}" +
+"辅助功能\u{1e}" +
 "中继\u{1e}" +
 "{n} 个 agent 正在运行\u{1e}" +
 "上一个操作尚未完成\u{1e}" +
@@ -11147,6 +11278,9 @@ let zh_packed : String =
 "未开启\u{1e}" +
 "已开启\u{1e}" +
 "{n} 件待处理\u{1f}{n} 件待处理\u{1e}" +
+"下载测试版\u{1e}" +
+"测试版是单独的应用，可与正式版并存，用同一账号登录\u{1e}" +
+"在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留\u{1e}" +
 "在 Mainline DHT 中查找 Station 所在的中继。公司网络把 DHT 标为高危时可以关闭，局域网查找不受影响\u{1e}" +
 "通过 DHT 查找 Station\u{1e}" +
 "诊断\u{1e}" +
@@ -11630,15 +11764,27 @@ let zh_packed : String =
 "用 1Password 取用\u{1e}" +
 "账号（可不填）\u{1e}" +
 "允许\u{1e}" +
+"QCC 查看此屏幕\u{1e}" +
+"QCC 查看此屏幕；允许后需重新打开 {name}\u{1e}" +
+"QCC 操作鼠标和键盘\u{1e}" +
+"输入框语音输入、向远程屏幕共享麦克风\u{1e}" +
+"QCC、输入框语音输入、向远程屏幕共享麦克风\u{1e}" +
+"QCC 和远程查看此屏幕\u{1e}" +
+"QCC 和远程控制此屏幕\u{1e}" +
+"QCC 听你说话\u{1e}" +
+"未全部允许\u{1e}" +
 "{name} 在此设备上所需的系统权限；在系统设置中更改后，此处会立即更新\u{1e}" +
+"麦克风\u{1e}" +
 "通知\u{1e}" +
 "需要你决定、出错或有人发消息时显示横幅\u{1e}" +
 "未授权时：无法显示横幅，红点不受影响\u{1e}" +
 "打开系统设置\u{1e}" +
+"屏幕录制、辅助功能和麦克风\u{1e}" +
 "尚未请求\u{1e}" +
 "未允许\u{1e}" +
 "已允许\u{1e}" +
 "此设备无法获取\u{1e}" +
+"查看\u{1e}" +
 "点地址栏左侧的网站信息图标 → 通知 → 允许，然后刷新页面\u{1e}" +
 "系统设置 → 通知 → {name} → 允许通知\u{1e}" +
 "设置 → 系统 → 通知 → {name}\u{1e}" +
@@ -11893,7 +12039,7 @@ let zh_packed : String =
 "成员\u{1e}" +
 "我的设备\u{1e}" +
 "我的受信任设备\u{1e}" +
-"请先安装客户端\u{1e}" +
+"需要一台已批准的客户端\u{1e}" +
 "新设备登录后需经批准\u{1e}" +
 "由本人的其他受信任设备或管理员验证安全码后批准\u{1e}" +
 "暂无 station\u{1e}" +
@@ -12066,7 +12212,7 @@ let zh_packed : String =
 "记忆\u{1e}" +
 "关于\u{1e}" +
 "通知\u{1e}" +
-"权限\u{1e}" +
+"客户端权限\u{1e}" +
 "版本\u{1e}" +
 "暂无 Profile\u{1e}" +
 "iroh-relay 的 https 地址。网页版要求使用公开签发的证书（如 Let's Encrypt），不支持自签证书。\u{1e}" +
@@ -12101,15 +12247,18 @@ let zh_packed : String =
 "粘贴 ChatGPT auth.json 内容。仅安全保存在系统钥匙串中，绝不会写入日志。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "导入 auth.json\u{1e}" +
+"离线\u{1e}" +
 "未选择\u{1e}" +
 "已就绪\u{1e}" +
 "本地 ChatGPT 账号\u{1e}" +
+"{station} 离线，请换一个账号，或等它重新上线\u{1e}" +
 "使用账号\u{1e}" +
 "工作区订阅\u{1e}" +
 "取消\u{1e}" +
 "继续\u{1e}" +
 "{seconds} 秒\u{1e}" +
 "确认操作\u{1e}" +
+"正在连接…\u{1e}" +
 "已复制\u{1e}" +
 "没能完成。\u{1e}" +
 "快捷控电脑\u{1e}" +
@@ -12125,6 +12274,15 @@ let zh_packed : String =
 "仅观察（演练模式）\u{1e}" +
 "开启全局快捷键与悬浮控制栏入口。\u{1e}" +
 "启用快捷控电脑（QCC）\u{1e}" +
+"请在系统设置里允许「辅助功能」，然后重试\u{1e}" +
+"没能退出账号，请到 QCC 设置里重试\u{1e}" +
+"此版本缺少 QCC 组件，请更新应用\u{1e}" +
+"连不上语音服务，请检查网络后重试\u{1e}" +
+"请在系统设置里允许「屏幕录制」，然后重试\u{1e}" +
+"QCC 意外停止了，请重试\u{1e}" +
+"没能拿到这个账号的授权，请重试或换一个账号\u{1e}" +
+"正在连接账号，连上后请再试一次\u{1e}" +
+"没能打开 QCC 浮窗，请重试\u{1e}" +
 "收起 QCC\u{1e}" +
 "在下方选择或登录可用账号后即可唤起\u{1e}" +
 "悬浮控制栏已打开\u{1e}" +
@@ -12222,6 +12380,7 @@ let zh_packed : String =
 "离线前快照，连接后可修改\u{1e}" +
 "软件与更新\u{1e}" +
 "station 离线，连接后可查看更新\u{1e}" +
+"正在运行，app 连上后可查看更新\u{1e}" +
 "本机\u{1e}" +
 "安全码：{code}\u{1e}" +
 "说明\u{1e}" +
@@ -13211,6 +13370,8 @@ let zh_tw_packed : String =
 "遷移到 {name}\u{1e}" +
 "離線：它上線後可選\u{1e}" +
 "正式版：在它的「軟體與更新」裡開啟「測試版」後可選\u{1e}" +
+"螢幕錄製\u{1e}" +
+"輔助使用\u{1e}" +
 "中繼\u{1e}" +
 "{n} 個 agent 正在執行\u{1e}" +
 "上一個操作尚未完成\u{1e}" +
@@ -13325,6 +13486,9 @@ let zh_tw_packed : String =
 "未開啟\u{1e}" +
 "已開啟\u{1e}" +
 "{n} 件待處理\u{1f}{n} 件待處理\u{1e}" +
+"下載測試版\u{1e}" +
+"測試版是獨立的應用，可與正式版並存，用同一帳號登入\u{1e}" +
+"在 TestFlight 中安裝測試版，會取代目前安裝的版本，資料會保留\u{1e}" +
 "在 Mainline DHT 中尋找 Station 所在的中繼。公司網路把 DHT 標為高風險時可以關閉，區域網路尋找不受影響\u{1e}" +
 "透過 DHT 尋找 Station\u{1e}" +
 "診斷\u{1e}" +
@@ -13808,15 +13972,27 @@ let zh_tw_packed : String =
 "用 1Password 取用\u{1e}" +
 "帳號（可不填）\u{1e}" +
 "允許\u{1e}" +
+"QCC 檢視此螢幕\u{1e}" +
+"QCC 檢視此螢幕；允許後需重新開啟 {name}\u{1e}" +
+"QCC 操作滑鼠和鍵盤\u{1e}" +
+"輸入框語音輸入、向遠端螢幕共享麥克風\u{1e}" +
+"QCC、輸入框語音輸入、向遠端螢幕共享麥克風\u{1e}" +
+"QCC 和遠端檢視此螢幕\u{1e}" +
+"QCC 和遠端控制此螢幕\u{1e}" +
+"QCC 聆聽你說話\u{1e}" +
+"未全部允許\u{1e}" +
 "{name} 在此裝置上所需的系統權限；在系統設定中變更後，此處會立即更新\u{1e}" +
+"麥克風\u{1e}" +
 "通知\u{1e}" +
 "需要你決定、發生錯誤或有人傳送訊息時顯示橫幅\u{1e}" +
 "未授權時：無法顯示橫幅，紅點不受影響\u{1e}" +
 "開啟系統設定\u{1e}" +
+"螢幕錄製、輔助使用和麥克風\u{1e}" +
 "尚未請求\u{1e}" +
 "未允許\u{1e}" +
 "已允許\u{1e}" +
 "此裝置無法取得\u{1e}" +
+"檢視\u{1e}" +
 "點選網址列左側的網站資訊圖示 → 通知 → 允許，然後重新整理頁面\u{1e}" +
 "系統設定 → 通知 → {name} → 允許通知\u{1e}" +
 "設定 → 系統 → 通知 → {name}\u{1e}" +
@@ -14071,7 +14247,7 @@ let zh_tw_packed : String =
 "成員\u{1e}" +
 "我的裝置\u{1e}" +
 "我的受信任裝置\u{1e}" +
-"請先安裝用戶端\u{1e}" +
+"需要一台已核准的用戶端\u{1e}" +
 "新裝置登入後需經核准\u{1e}" +
 "由本人的其他受信任裝置或管理員驗證安全碼後核准\u{1e}" +
 "尚無 station\u{1e}" +
@@ -14244,7 +14420,7 @@ let zh_tw_packed : String =
 "記憶\u{1e}" +
 "關於\u{1e}" +
 "通知\u{1e}" +
-"權限\u{1e}" +
+"用戶端權限\u{1e}" +
 "版本\u{1e}" +
 "暫無 Profile\u{1e}" +
 "iroh-relay 的 https 位址。網頁版要求使用公開簽發的憑證（如 Let's Encrypt），不支援自簽憑證。\u{1e}" +
@@ -14279,15 +14455,18 @@ let zh_tw_packed : String =
 "貼上 ChatGPT auth.json 內容。僅安全儲存於系統鑰匙圈中，絕不會寫入日誌。\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "匯入 auth.json\u{1e}" +
+"離線\u{1e}" +
 "未選擇\u{1e}" +
 "已就緒\u{1e}" +
 "本機 ChatGPT 帳號\u{1e}" +
+"{station} 離線，請換一個帳號，或等它重新上線\u{1e}" +
 "使用帳號\u{1e}" +
 "工作區訂閱\u{1e}" +
 "取消\u{1e}" +
 "繼續\u{1e}" +
 "{seconds} 秒\u{1e}" +
 "確認操作\u{1e}" +
+"正在連接…\u{1e}" +
 "已複製\u{1e}" +
 "沒能完成。\u{1e}" +
 "快捷控電腦\u{1e}" +
@@ -14303,6 +14482,15 @@ let zh_tw_packed : String =
 "僅觀察（演練模式）\u{1e}" +
 "開啟全域快捷鍵與懸浮控制列入口。\u{1e}" +
 "啟用快捷控電腦（QCC）\u{1e}" +
+"請在系統設定中允許「輔助使用」，然後重試\u{1e}" +
+"沒能登出帳號，請到 QCC 設定裡重試\u{1e}" +
+"此版本缺少 QCC 元件，請更新應用程式\u{1e}" +
+"連不上語音服務，請檢查網路後重試\u{1e}" +
+"請在系統設定中允許「螢幕錄製」，然後重試\u{1e}" +
+"QCC 意外停止了，請重試\u{1e}" +
+"沒能取得這個帳號的授權，請重試或換一個帳號\u{1e}" +
+"正在連接帳號，連上後請再試一次\u{1e}" +
+"沒能開啟 QCC 浮窗，請重試\u{1e}" +
 "收合 QCC\u{1e}" +
 "在下方選擇或登入可用帳號後即可喚起\u{1e}" +
 "懸浮控制列已開啟\u{1e}" +
@@ -14400,6 +14588,7 @@ let zh_tw_packed : String =
 "離線前快照，連線後可修改\u{1e}" +
 "軟體與更新\u{1e}" +
 "station 離線，連線後可查看更新\u{1e}" +
+"執行中，app 連上後可查看更新\u{1e}" +
 "本機\u{1e}" +
 "安全碼：{code}\u{1e}" +
 "說明\u{1e}" +
@@ -14913,3 +15102,7 @@ let key_ask_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark
 
 // origin: vault_prompts.mbt:301:1:37:37
 let key_ask_where : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
+
+/// A `station` or `stationPart` value as the JSON this package reads: itself where it came so, else what it reads of the
+/// typed view it came with (its own fields stripped), put here by sfbase (its station_json.pion).
+pub let typed_said : signals::Ref[(codec::Json) -> codec::Json] = signals::ref_new(fn(v) { v })

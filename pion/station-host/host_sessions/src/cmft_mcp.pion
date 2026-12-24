@@ -349,7 +349,7 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
       let state = self.state
       let dead = self.dead
       let conn_stop = self.stop
-      spawn(workers, fn() -> Unit {
+      spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("cmft_mcp_stream", fn() -> Unit {
         s.pump_stream(
           w,
           stream_id,
@@ -362,7 +362,7 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
             wake()
           },
         )
-      })
+      }) })
       return match s.finish_connect(w, endpoint_tx) {
         Ok((ts, _)) => if self.is_dead() { Err("SSE stream closed by server") } else { Ok(cmft_tools_json_of(ts)) }
         Err(e) => { self.dead.store(1); Err(e) }

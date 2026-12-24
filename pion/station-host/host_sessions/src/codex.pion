@@ -1030,7 +1030,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   codex_rate_limits_register(data,profile,slot,account.rate_limits,account.draining)
   codex_renew_register(data,profile,slot,account.renew,account.renew_asked,account.draining)
   let sessions = request.input.sessions
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_app_server", fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
     let result = match hosted {
       Some(b) => codex_spawned(w,data,account,move spec,state,request,b,runners,account.id)
@@ -1041,7 +1041,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     codex_rate_limits_unregister(data,profile,slot)
     codex_serving_told(data,profile,false)
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
-  })
+  }) })
   Ok(())
 }
 

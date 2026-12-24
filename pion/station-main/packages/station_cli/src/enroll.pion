@@ -221,6 +221,8 @@ pub fn enroll_station(
     full_pending: Map::new(),
     home_gen: 0L,
     home_move: prior_home_move,
+    controlled_workspaces: [],
+    inbound_controllers: [],
   }
 
   // (before the state, which the running station acts on as it is written)

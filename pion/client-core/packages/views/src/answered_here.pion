@@ -209,11 +209,11 @@ fn MarksMemo::marked_answered(self : MarksMemo, db : sql::Sql, station : String,
   }
 }
 
-/// The rows of a list taken as kept that ask (`kept_asking`: each row, its thread and the seq it asks at), read together:
-/// one whose ask was answered since is let go of as kept; warm rows holding `raw_json` reuse it in `payloads`
+/// The rows of a list taken as kept that ask (`kept_asking`: each row, its thread, the seq it asks at and
+/// whether it came from disk), read together: one whose ask was answered since is let go of as kept; warm rows holding `raw_json` reuse it in `payloads`
 /// without re-reading SQLite, while cold rows are queued in `need`.
 fn kept_answered_since(
-  kept_asking : Array[(store::ChatWindowRow, Int, Int)],
+  kept_asking : Array[(store::ChatWindowRow, Int, Int, Bool)],
   kept : Map[String, MemoEntry],
   need : Array[store::ChatWindowRow],
   answered : Option[(String, Int, Int) -> Bool],
@@ -235,7 +235,7 @@ fn kept_answered_since(
       match kept.get(dk) {
         Some(e) => {
           kept.remove(dk)
-          if memo.rows_reused > 0 { memo.rows_reused -= 1 }
+          memo.not_reused(k.3)
           if e.raw_json.length() > 0 {
             payloads.set(dk, (e.raw_json, e.db_unread))
             if memo_fresh(e, db, trusted, row_gen) { fresh_rows.set(dk, true) }

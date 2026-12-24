@@ -264,7 +264,7 @@ test("Updates: override holds auto-update, triggers on PR+fix match, skips delta
     // 5. Simulate returning to official release (remove OVERRIDE) and running check: autoUpdateWhen cleared & restoreAuto restored!
     rmSync(join(app, "OVERRIDE"));
     writeFileSync(join(app, "BUILD"), "11125\n");
-    writeFileSync(join(data, "run", "update.exit"), "0\n");
+    writeFileSync(join(data, "run", `update.exit.${startedEnvs[0]!.STILLFAIL_UPDATE_RUN}`), "0\n");
     await updates.check();
     assert.equal(cfg.raw()?.autoUpdateWhen, undefined);
     assert.equal(cfg.raw()?.autoUpdate, true);

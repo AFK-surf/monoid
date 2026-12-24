@@ -40,15 +40,20 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "fonts-advanced" => sfpages::fx_advanced_up.v = true
     "connect-mode" =>
     // (the first connect listed, as its page has it: the ways it could change are its page's)
-    match settings::items((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str("ws1")), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value, "items") {
-      xs if xs.length() >= 1 && (match xs[0] { row => true, _ => false }) => match xs[0] { row => {
-        let station = settings::text(Some(row), "station")
+    match sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str("ws1")), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value) {
+      Some(cv) if cv.items.length() >= 1 => {
+        let row = cv.items[0]
+        let station = row.station
+        let cid = match row.connect {
+          Some(c) => c.id
+          Option::None => ""
+        }
         let here = settings::here_of(core, "ws1", "星火工作室")
-        { let subject = (settings::connect_of(core, here, station, settings::text(settings::field(Some(row), "connect"), "id"))); match subject {
-          Option::Some(_) => { let item = subject; sfpages::cd_mode_dialog(core, station, item) }
+        match sfbase::connect_view_of(settings::connect_of(core, here, station, cid)) {
+          Some(item) => sfpages::cd_mode_dialog(core, station, Some(item))
           Option::None => ()
-        } }
-      }, _ => panic("unreachable") }
+        }
+      }
       _ => ()
     }
     "new-connect" => sfpages::new_connect_dialog(src, core, settings::here_of(core, "ws1", "星火工作室"), "ws1/st1")

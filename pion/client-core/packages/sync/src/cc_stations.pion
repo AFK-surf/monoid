@@ -1124,6 +1124,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
     }
   }
   let _ = self.db.flush_soon()
+  self.sync_soon_losses_all()
   self.status.cancel_look()
 }
 

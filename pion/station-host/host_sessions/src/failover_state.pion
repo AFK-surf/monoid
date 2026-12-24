@@ -52,6 +52,12 @@ struct FailoverState {
   spent_admin : Map[String, Bool]
   // Store handle for persisting/clearing `profile_spent` rows across restarts and handovers
   mut spent_db : Option[sql_db::Db]
+  // The Team accounts' marks (`spent_admin`) as this station's share actor and the other stations know them.
+  mut team : host_upkeep::TeamLimits
+  // Those well again whose waiting chats are not woken yet (`team_recovered`)
+  team_wells : Array[String]
+  // Whether a Team mark was made, put off or ended since its profiles' pages were told (`team_moved_taken`)
+  mut team_moved : Bool
   // Whether `profile_spent` is known made on `spent_db` (a handover's lock may have kept open_schema from making it)
   mut spent_table_ready : Bool
   // account_key (or profile_id fallback) -> its circuit
@@ -122,6 +128,8 @@ struct FailoverState {
   handoff_failed_at : Map[String, Int64]
   // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
   handoff_refused : Map[String, Array[RefusedAccount]]
+  // session_key -> the Team accounts that refused it here, for its next handoff to say
+  team_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the rate-limited turn held while another station is asked for a subscription
   // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
@@ -172,6 +180,9 @@ fn FailoverState::new() -> FailoverState {
     spent_api: Map::new(),
     spent_admin: Map::new(),
     spent_db: None,
+    team: host_upkeep::TeamLimits::new(),
+    team_wells: [],
+    team_moved: false,
     spent_table_ready: false,
     breaker: CircuitBreaker::new(),
     circuits_at: 0L,
@@ -217,6 +228,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
     handoff_refused: Map::new(),
+    team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
     handoff_stopped_tokens: Map::new(),
     handoff_batch_queue: [],
@@ -358,7 +370,7 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
   let _ = self.spent_until.remove(key)
   let _ = self.spent_api.remove(key)
   let _ = self.spent_strikes.remove(key)
-  let _ = self.spent_admin.remove(key)
+  if self.spent_admin.contains(key) { let _ = self.spent_admin.remove(key); self.team.set(key, None) }
 }
 
 // The marks kept by the process before (`accounts.ts` `ensureSpentLoaded` 1:1): those past strike decay deleted, the
@@ -383,14 +395,17 @@ fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int
     let group = text_column(r, "scope")
     let key = spent_key(account, group)
     let spent_at = int_column(r, "spent_at")
-    let until_at = int_column(r, "until_at")
+    let kind = int_column(r, "is_api")
+    let until_at = if kind == SPENT_KIND_ADMIN { team_until(int_column(r, "until_at"), now_ms) } else { int_column(r, "until_at") }
     let raw_strikes = int_column(r, "strikes").to_int()
     let strikes = if raw_strikes < 1 { 1 } else { raw_strikes }
-    let kind = int_column(r, "is_api")
     let is_api = kind == 1L
     if !is_api {
       self.spent_strikes.set(key, (strikes, until_at))
-      if kind == SPENT_KIND_ADMIN { self.spent_admin.set(key, true) }
+      if kind == SPENT_KIND_ADMIN {
+        self.spent_admin.set(key, true)
+        self.team.set(key, Some(host_upkeep::TeamMark::{ at: spent_at, until: until_at, peer: "" }))
+      }
     }
     if now_ms <= until_at {
       self.spent_at.set(key, spent_at)
@@ -425,6 +440,7 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String,
     if group != "" { keys.push(spent_key(k, group)) }
   }
   for k in keys {
+    if self.spent_admin.contains(k) { self.team_succeeded(k, now_ms, turn_started_at); continue }
     let active_clear = match self.spent_at.get(k) {
       Some(at) => {
         let is_api = self.spent_api.get(k).unwrap_or(false)
@@ -454,9 +470,9 @@ fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api 
 
 // A limit spent `account_key`, or its model group `scope` alone: an API key out of credits (`is_api`) for
 // CREDIT_COOLDOWN_MS; else for `spent_cooldown_ms`, backed off by the strikes in a row where no quota is read
-// (`accounts.ts` `recordSpentEntry` 1:1), or where it is not to be believed (`is_admin_limit_message`, and any other
-// limit until such a mark's strikes decay: that one, maybe a short rate limit, waits the first cooldown and counts no
-// strike). Only a whole account's opens its circuit.
+// (`accounts.ts` `recordSpentEntry` 1:1). A Team account's (`is_admin_limit_message`, and any other limit of an account
+// that has such a mark: tried again, it may be refused in other words) is team_limits.pion's. Only a whole account's
+// opens its circuit.
 fn FailoverState::mark_spent_for_limit(
   self : FailoverState,
   db : sql_db::Db,
@@ -479,9 +495,16 @@ fn FailoverState::mark_spent_for_limit(
     return
   }
   let kept = match self.spent_strikes.get(key) { Some((_, until)) => now_ms - until <= station_drivers::SPENT_STRIKE_DECAY_MS; None => false }
-  let said_admin = station_drivers::is_admin_limit_message(message)
+  // (a Team plan is Antigravity's alone, whose limits are a model group's: no other account's words make it one)
+  let said_admin = group != "" && station_drivers::is_admin_limit_message(message)
   let admin = said_admin || (kept && self.spent_admin.contains(key))
-  let has_ok_quota = has_ok_quota && !admin
+  if admin {
+    self.team_mark(key, host_upkeep::TeamMark::{ at: now_ms, until: now_ms + host_upkeep::TEAM_TRY_MS, peer: "" })
+    self.team.say(account_key, group, false)
+    return
+  }
+  // (a Team mark of long ago, over and decayed: this limit is as any other's)
+  if self.spent_admin.contains(key) { self.drop_spent(key) }
   let mut strikes = 1
   let mut prev_active_until = 0L
   match self.spent_strikes.get(key) {
@@ -490,12 +513,12 @@ fn FailoverState::mark_spent_for_limit(
         if !has_ok_quota { strikes = prev_strikes }
         prev_active_until = prev_until
       } else if !has_ok_quota && now_ms - prev_until <= station_drivers::SPENT_STRIKE_DECAY_MS {
-        strikes = if admin && !said_admin { prev_strikes } else { prev_strikes + 1 }
+        strikes = prev_strikes + 1
       }
     }
     None => ()
   }
-  let dur = station_drivers::spent_cooldown_ms(has_ok_quota, SUB_SPENT_COOLDOWN_MS, message, if admin && !said_admin { 1 } else { strikes })
+  let dur = station_drivers::spent_cooldown_ms(has_ok_quota, SUB_SPENT_COOLDOWN_MS, message, strikes)
   let cand_until = now_ms + dur
   let until_at = if prev_active_until > cand_until { prev_active_until } else { cand_until }
   let eff_dur = if until_at > now_ms { until_at - now_ms } else { dur }
@@ -503,16 +526,22 @@ fn FailoverState::mark_spent_for_limit(
   self.spent_until.set(key, until_at)
   self.spent_api.set(key, false)
   self.spent_strikes.set(key, (strikes, until_at))
-  if admin { self.spent_admin.set(key, true) } else { let _ = self.spent_admin.remove(key) }
   if group == "" { self.breaker.trip(key, now_ms, least=eff_dur + 1L) }
-  self.persist_spent_row(key, now_ms, until_at, strikes, if admin { SPENT_KIND_ADMIN } else { 0L }, db_opt=Some(db))
+  self.persist_spent_row(key, now_ms, until_at, strikes, 0L, db_opt=Some(db))
 }
 
 // An explicit reset (a sign-in, a quota reset said, the account gone): every mark of the profile's and of its account's,
-// whole and of each model group, in memory and kept.
-fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "") -> Unit {
+// whole and of each model group, in memory and kept. `keep_team`: but a Team account's, which a sign-in says nothing of.
+fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "", keep_team~ : Bool = false) -> Unit {
   for k in circuit_keys(profile_id, account_key) {
     self.drop_spent(k)
+    let mut kept = false
+    for group in ["gemini", "3p"] { if keep_team && self.spent_admin.contains(spent_key(k, group)) { kept = true } }
+    if kept {
+      self.delete_spent_row(k, db_opt=Some(db))
+      for group in ["gemini", "3p"] { let key = spent_key(k, group); if !self.spent_admin.contains(key) { self.drop_spent(key); self.delete_spent_row(key, db_opt=Some(db)) } }
+      continue
+    }
     for group in ["gemini", "3p"] { self.drop_spent(spent_key(k, group)) }
     self.delete_spent_account(k, db_opt=Some(db))
   }
