@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 // The station's feeds (station.json, station-beta.json) only go forward: a superseded main run made again would put its
 // older station over the newer one, its packages first (their names are the same each release). scripts/release-put.sh
-// reads the feed in the bucket before it puts anything.
+// reads the feed in the bucket before it puts anything. So do the apps' (…/latest.json, desktop/*.yml) and the TUI's.
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = "beta/stillfail-station-linux-x64.tar.gz";
@@ -100,7 +100,7 @@ test("the same build of another commit is refused", (t) => {
   assert.deepEqual(b.puts(), []);
 });
 
-test("the feed in the bucket not read: never put blind", (t) => {
+test("the station's feed in the bucket not read: never put blind", (t) => {
   const b = fakeBucket(t);
   // (a put job installs no packages: pnpm's own "not found" is no answer about the key)
   for (const words of ["fetch failed", 'ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL Command "wrangler" not found', "The specified bucket does not exist."]) {
@@ -134,4 +134,92 @@ test("a feed with no valid build is refused, the new one and the one in the buck
     assert.match(r.stderr, /station\.json not put: the feed in the bucket (is not JSON|says no build)/);
   }
   assert.deepEqual(b.puts(), []);
+});
+
+// The other feeds, each as its generator writes it (scripts/mac-feeds.sh, win-feeds.sh, release.sh, tui-release.ts,
+// pion/app/scripts/beta.sh): its build, what it is of, and what a rerun of one release may write anew.
+type Made = (build: unknown, of?: unknown, again?: string) => string;
+const app: Made = (build, of = `sha-${build}`, again) =>
+  JSON.stringify({ versionCode: build, versionName: `0.1.${build}`, file: `package-${build}`, sha256: of, size: 1, deltas: again });
+const tui: Made = (build, of = `commit-${build}`, again) => JSON.stringify({ version: `0.1.${build}`, build, commit: of, signature: again });
+const yml: Made = (build, of = `sha-${build}`, again = "1") =>
+  `version: 0.1.${build}\nfiles:\n  - url: package-${build}\n    sha512: ${of}\n    size: 1\npath: package-${build}\n${of === undefined || of === null ? "" : `sha512: ${of}\n`}releaseDate: '${again}'\n`;
+const platforms = ["mac", "win", "win-arm64", "android"].flatMap((p) => [`${p}/latest.json`, `${p}/beta/latest.json`]);
+const previews = ["win", "win-arm64", "linux", "linux-arm64"].map((p) => `${p}/mbui/latest.json`);
+const FEEDS: [string, Made][] = [
+  ...[...platforms, ...previews].map((name): [string, Made] => [name, app]),
+  ...["tui/latest.json", "tui/beta/latest.json"].map((name): [string, Made] => [name, tui]),
+  ...["stillfail", "stillfail-beta", "stillfail-mac", "stillfail-beta-mac"].map((n): [string, Made] => [`desktop/${n}.yml`, yml]),
+];
+
+const all = (build: number, again?: string) => Object.fromEntries(FEEDS.map(([name, made]) => [name, made(build, undefined, again)]));
+
+test("the apps' and the TUI's feeds: the first, a newer build and the same release again are put", (t) => {
+  const b = fakeBucket(t);
+  // (99 to 100: by number, never as text; again: the same package or commit, the feed written anew)
+  for (const files of [all(99), all(100), all(100, "2")]) {
+    const r = b.put(files);
+    assert.equal(r.status, 0, r.stderr);
+    for (const [name] of FEEDS) assert.equal(b.object(name), files[name]);
+  }
+});
+
+for (const [name, made] of FEEDS) {
+  test(`${name}: an older build is refused, and the same build of another commit or package`, (t) => {
+    const b = fakeBucket(t);
+    b.has({ [name]: made(100) });
+    const older = b.put({ "desktop/package.sig": "older", [name]: made(99) });
+    assert.equal(older.status, 2, older.stderr);
+    assert.ok(older.stderr.includes(`${name} not put: build 99 is older than build 100`), older.stderr);
+    assert.deepEqual(b.puts(), [], "nothing put, nor beside it");
+    const other = b.put({ [name]: made(100, "other") }, {}, "--feeds");
+    // (the Linux app's archive is put over by a rerun: its feed follows it)
+    if (name.startsWith("linux")) return assert.equal(other.status, 0, other.stderr);
+    assert.equal(other.status, 2, other.stderr);
+    assert.match(other.stderr, /build 100 is out from (commit|sha256|sha512) \S+, and this one is from other/);
+    assert.equal(b.object(name), made(100));
+  });
+}
+
+for (const [name, made] of [["mac/latest.json", app], ["tui/latest.json", tui], ["desktop/stillfail.yml", yml]] as const) {
+  test(`${name}: one not read, or saying no build or not what it is of, is refused, the new one and the one in the bucket`, (t) => {
+    const b = fakeBucket(t);
+    const down = b.put({ [name]: made(100) }, { FAKE_API: "down" });
+    assert.equal(down.status, 2, down.stderr);
+    assert.ok(down.stderr.includes(`could not read ${name} in the bucket (try 3)`), down.stderr);
+    const bad = ["", "{}", made(0), made("x"), made(100, null)];
+    for (const body of bad) {
+      const r = b.put({ [name]: body });
+      assert.equal(r.status, 2, `new ${body}: ${r.stderr}`);
+      assert.match(r.stderr, /not put: the new feed (is not JSON|says no (build|commit|sha256|sha512))/);
+    }
+    // (one there not saying what it is of: refused for the same build, as any other's; a newer build replaces it)
+    for (const body of bad) {
+      b.has({ [name]: body });
+      const r = b.put({ [name]: made(100) });
+      assert.equal(r.status, 2, `there ${body}: ${r.stderr}`);
+      assert.match(r.stderr, /not put: (the feed in the bucket (is not JSON|says no build)|build 100 is out from (commit|sha256|sha512) (null|undefined),)/);
+    }
+    assert.deepEqual(b.puts(), []);
+    b.has({ [name]: made(100, null) });
+    assert.equal(b.put({ [name]: made(101) }).status, 0);
+  });
+}
+
+test("one feed of a release refused: none of its feeds or files is put", (t) => {
+  const b = fakeBucket(t);
+  b.has({ "win/latest.json": app(100), "desktop/stillfail.yml": yml(101) });
+  const r = b.put({ "desktop/package.sig": "sig", "win/latest.json": app(100), "desktop/stillfail.yml": yml(100) });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /desktop\/stillfail\.yml not put: build 100 is older than build 101/);
+  assert.deepEqual(b.puts(), []);
+});
+
+test("--files looks at no feed: a build's files, named by it, are put before its feed is", (t) => {
+  const b = fakeBucket(t);
+  b.has({ "win/latest.json": app(101) });
+  const r = b.put({ "desktop/package.sig": "sig", "win/latest.json": app(100) }, {}, "--files");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(b.puts(), ["desktop/package.sig"]);
+  assert.equal(b.object("win/latest.json"), app(101));
 });

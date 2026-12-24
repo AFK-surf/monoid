@@ -639,12 +639,12 @@ test("put-*: a `--failed` rerun after monoid-api failed finds every handover its
   attempt({}); // monoid-api rerun green; every put needs it, so each runs again with the builds' old keys
 });
 
-test("put-*: a feed never goes backward between rounds while no superseded main run is run again: every put-* is inside main's one serialized concurrency group", () => {
+test("put-*: a feed never goes backward between rounds: put through the look that refuses an older build, every put-* is inside main's one serialized concurrency group", () => {
   assert.match(pipeline, /^concurrency:\n  group: \$\{\{ github\.event_name == 'pull_request' && format\('pipeline-pr-\{0\}', github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'merge_group' && format\('pipeline-mq-\{0\}', github\.ref\) \|\| format\('pipeline-\{0\}', github\.ref\)\) \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
     "main's runs wait for the one going on, never cancel it");
   for (const name of Object.keys(PUTS)) assert.doesNotMatch(jobBlock(pipeline, name), /^    concurrency:/m, `${name} takes no group of its own`);
   assert.doesNotMatch(after, /release-put\.sh|^  put/m, "no put after the run, outside its group");
-  assert.match(pipeline, /provided no superseded main run is ever run again/, "the precondition is said where the puts are");
+  assert.match(jobBlock(pipeline, "put-android"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "put-steps' feed through the put that refuses an older build");
 });
 
 test("done: deployed/beta moves only once every part the plan said to release is out", () => {

@@ -792,7 +792,7 @@ if part ts; then
       step "release signing and pruning" node --test scripts/release-included.test.ts test/release-prune.test.ts test/tui-release.test.ts
     fi
   fi
-  # What the bucket refuses: a name written once put over, a station's feed going back (its tests, fake R2).
+  # What the bucket refuses: a name written once put over, a feed going back (its tests, fake R2).
   if [ $tests_ran = 0 ] && touches '^scripts/release(-put)?\.sh$|^test/release-(station-feed|by-hand|write-once|hand)\.test\.ts$'; then
     step "release put" node --test test/release-station-feed.test.ts test/release-by-hand.test.ts test/release-write-once.test.ts test/release-hand.test.ts
   fi
