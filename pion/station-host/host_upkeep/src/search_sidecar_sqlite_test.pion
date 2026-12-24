@@ -1331,3 +1331,325 @@ test "search_sidecar_epoch v2: safe tail-only DELETE trigger, v1 upgrade, anchor
   main_db.close()
   let _ = remove_tree_under_root(root, dir)
 }
+
+fn sc_dump_all_tables(db : sql_db::Db) -> (Array[String], Array[String], Array[String], String) {
+  let blocks : Array[String] = []
+  let _ = sc_ok_db(
+    db.each_row_args(
+      "SELECT thread, block, bid, unindexed, gram_count FROM blocks ORDER BY thread, block",
+      [],
+      fn(c : sql_db::RowCursor) -> Unit {
+        blocks.push(
+          c.raw_i64(0).to_string() + ":" + c.raw_i64(1).to_string() + ":" +
+          c.raw_i64(2).to_string() + ":" + c.raw_i64(3).to_string() + ":" +
+          c.raw_i64(4).to_string(),
+        )
+      },
+    ),
+    "dump blocks",
+  )
+  let unidx : Array[String] = []
+  let _ = sc_ok_db(
+    db.each_row_args("SELECT thread FROM unindexed_threads ORDER BY thread", [], fn(c : sql_db::RowCursor) -> Unit {
+      unidx.push(c.raw_i64(0).to_string())
+    }),
+    "dump unidx",
+  )
+  let posts : Array[String] = []
+  let _ = sc_ok_db(
+    db.each_row_args("SELECT gram, chunk, data FROM postings ORDER BY gram, chunk", [], fn(c : sql_db::RowCursor) -> Unit {
+      let b = c.blob(2)
+      let hex = StringBuilder::new()
+      for i in 0..<b.length() {
+        let v = b[i].to_int() & 0xFF
+        let hi = v >> 4
+        let lo = v & 0xF
+        hex.write_byte((if hi < 10 { 48 + hi } else { 87 + hi }) as Byte)
+        hex.write_byte((if lo < 10 { 48 + lo } else { 87 + lo }) as Byte)
+      }
+      posts.push(c.raw_i64(0).to_string() + ":" + c.raw_i64(1).to_string() + ":" + hex.to_string())
+    }),
+    "dump postings",
+  )
+  let keys = [
+    "blocks_count",
+    "blocks_xor",
+    "unidx_threads_count",
+    "unidx_threads_xor",
+    "postings_count",
+    "postings_xor",
+    "meta_crc",
+  ]
+  let meta_parts : Array[String] = []
+  for k in keys {
+    let mut meta_val = ""
+    let _ = sc_ok_db(
+      db.each_row_args("SELECT value FROM meta WHERE key = ?1", [sql_db::SqlArg::Str(k)], fn(c : sql_db::RowCursor) -> Unit {
+        meta_val = c.str(0)
+      }),
+      "dump meta " + k,
+    )
+    meta_parts.push(k + "=" + meta_val)
+  }
+  (blocks, unidx, posts, meta_parts.join(","))
+}
+
+test "search_sidecar_sqlite p4f: T1 parity across chunks/bitmap/overflow/empty, T2 EXPLAIN QUERY PLAN, T3 sentinel and boundary sizes" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-p4f-" + host_shim::pid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  fw_assert(station_sys::mkdir_p(dir), "mkdir dir")
+
+  // T1: Build main_db covering chunk 0 + chunk 1 (>4096 blocks), 0x01->0x02 bitmap promotion (>256 blocks),
+  // duplicate/merge updates, empty-posting messages, and unindexed overflow block.
+  let main_path = dir + "/t1_main.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "create t1 main")
+  sc_init_schema(main_db, true)
+  let _ = sc_ok_db(main_db.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "t1 letter")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "t1 epoch")
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Seed 4,150 distinct blocks in thread 1 (bid 1..4150 spans chunk 0 and chunk 1).
+      // First 265 blocks share "p4fbmp" -> promotes 0x01 list to 0x02 517B bitmap across incremental flush.
+      for blk in 0..<4150 {
+        let n = blk.to_int64() * 64L
+        let txt = if blk < 265 {
+          "p4fbmp shared_tok_a shared_tok_b blk_" + blk.to_string()
+        } else if blk == 300 || blk == 301 {
+          "   "
+        } else if blk >= 4090 {
+          "p4fcross shared_tok_a tail_" + blk.to_string()
+        } else {
+          "blk_" + blk.to_string()
+        }
+        sc_insert(tx, 1L, n, "message", sql_db::SqlArg::Null, txt, "[]", 100L + blk.to_int64())
+      }
+      Ok(())
+    }),
+    "seed t1",
+  )
+
+  // Cold single-flush reference (empty_postings == true -> 0 SELECT prefetch).
+  let ref_path = dir + "/t1_ref.db"
+  let ref_w = sc_ok_str(builders_search::open_sidecar_writer(ref_path, main_path), "ref w")
+  let ref_b = builders_search::SidecarIndexBuilder::new()
+  match ref_b.step(main_db, ref_w, 10000, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(4150, 0) => ()
+    _ => panic("ref cold build expected Done(4150, 0)")
+  }
+  fw_assert(ref_b.postings_select_count == 0, "ref cold flush must do 0 posting SELECTs")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(ref_w), "ref verify"), "ref integrity")
+
+  // Incremental build (forces !empty_postings batched SELECT + batched INSERT + batched UPSERT across chunk 0 and 1).
+  let inc_path = dir + "/t1_inc.db"
+  let inc_w = sc_ok_str(builders_search::open_sidecar_writer(inc_path, main_path), "inc w")
+  let inc_b = builders_search::SidecarIndexBuilder::new()
+  match inc_b.step(main_db, inc_w, 200, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(200, 0) => ()
+    _ => panic("inc cold seed expected Progress")
+  }
+  // Force flush so ready=0 sidecar already holds postings on disk for the remaining incremental steps.
+  match inc_b.flush_staged(inc_w) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("inc flush_staged expected Progress")
+  }
+  let mut inc_done = false
+  for _ in 0..<32 {
+    match inc_b.step(main_db, inc_w, 200, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => { inc_done = true; break }
+      _ => panic("inc step unexpected")
+    }
+  }
+  fw_assert(inc_done, "inc build completed")
+  fw_assert(inc_b.flush_count >= 2, "inc performed multiple flushes")
+  fw_assert(inc_b.postings_select_count > 0 && inc_b.postings_select_count < 64, "inc multi-flush batched SELECT count=" + inc_b.postings_select_count.to_string())
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(inc_w), "inc verify"), "inc integrity")
+
+  // Append a ready-state incremental batch hitting BOTH chunk 0 and chunk 1 + bitmap merge + empty msg.
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for k in 0..<12 {
+        let n = (4150 + k).to_int64() * 64L
+        sc_insert(tx, 1L, n, "message", sql_db::SqlArg::Null, "p4fbmp p4fcross shared_tok_a incnew_" + k.to_string(), "[]", 5000L + k.to_int64())
+      }
+      sc_insert(tx, 1L, 0L * 64L + 1L, "message", sql_db::SqlArg::Null, "   ", "[]", 5100L)
+      Ok(())
+    }),
+    "append t1 delta",
+  )
+  inc_b.reset_metrics()
+  match ref_b.step(main_db, ref_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(13, 0) => ()
+    _ => panic("ref delta expected Done(13, 0)")
+  }
+  match inc_b.step(main_db, inc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(13, 0) => ()
+    _ => panic("inc delta expected Done(13, 0)")
+  }
+  fw_assert(inc_b.postings_select_count == 2, "delta batch spanning chunk 0 ('   ') and chunk 1 should prefetch in 2 batched SELECTs, got " + inc_b.postings_select_count.to_string())
+
+  let (rb, ru, rp, rm) = sc_dump_all_tables(ref_w)
+  let (ib, iu, ip, im) = sc_dump_all_tables(inc_w)
+  fw_assert(rm == im, "meta bit-for-bit mismatch: " + rm + " vs " + im)
+  fw_assert(rb.length() == ib.length(), "blocks length mismatch")
+  for i in 0..<rb.length() { fw_assert(rb[i] == ib[i], "block mismatch at " + i.to_string()) }
+  fw_assert(ru.length() == iu.length(), "unidx length mismatch")
+  for i in 0..<ru.length() { fw_assert(ru[i] == iu[i], "unidx mismatch at " + i.to_string()) }
+  fw_assert(rp.length() == ip.length(), "postings length mismatch")
+  for i in 0..<rp.length() { fw_assert(rp[i] == ip[i], "posting mismatch at " + i.to_string()) }
+
+  // Verify bitmap row exists for "p4fbmp" (tag 0x02, 517 bytes).
+  let mut saw_bitmap = false
+  sc_ok_db(
+    inc_w.each_row_args("SELECT length(data) FROM postings WHERE chunk = 0 AND length(data) = 517 LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+      if c.raw_i64(0) == 517L { saw_bitmap = true }
+    }),
+    "check bitmap row",
+  )
+  fw_assert(saw_bitmap, "expected promoted 517-byte bitmap posting row")
+
+  // Verify overflow block (> SIDECAR_MAX_GRAMS_PER_BLOCK) still marks unindexed=1 and verifies cleanly.
+  let ov_txt = sc_martin_seq(33, 64, 16500)
+  sc_insert(main_db, 2L, 0L, "message", sql_db::SqlArg::Null, ov_txt, "[]", 6000L)
+  match inc_b.step(main_db, inc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("overflow step expected Done(1, 0)")
+  }
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(inc_w), "inc post-overflow verify"), "inc integrity after overflow")
+  let mut ov_unidx = 0L
+  sc_ok_db(
+    inc_w.each_row_args("SELECT unindexed FROM blocks WHERE thread = 2 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      ov_unidx = c.raw_i64(0)
+    }),
+    "read ov unidx",
+  )
+  fw_assert(ov_unidx == 1L, "overflow block marked unindexed=1")
+
+  // T2: EXPLAIN QUERY PLAN gate for K = 8, 16, 32, 64, 128.
+  for k in [8, 16, 32, 64, 128] {
+    let qs : Array[String] = []
+    let args : Array[sql_db::SqlArg] = [sql_db::SqlArg::I64(0L)]
+    for i in 0..<k {
+      qs.push("?" + (i + 2).to_string())
+      args.push(sql_db::SqlArg::I64(i.to_int64()))
+    }
+    let eqp_sql = "EXPLAIN QUERY PLAN SELECT gram, data FROM postings WHERE chunk = ?1 AND gram IN (" + qs.join(",") + ")"
+    let plans : Array[String] = []
+    sc_ok_db(
+      inc_w.each_row_args(eqp_sql, args, fn(c : sql_db::RowCursor) -> Unit {
+        plans.push(c.str(3))
+      }),
+      "eqp K=" + k.to_string(),
+    )
+    let joined = plans.join(" ; ")
+    fw_assert(joined.contains("SEARCH postings USING PRIMARY KEY"), "K=" + k.to_string() + " must use PRIMARY KEY: " + joined)
+    fw_assert(!joined.contains("SCAN"), "K=" + k.to_string() + " must not SCAN: " + joined)
+    fw_assert(!joined.contains("TEMP B-TREE"), "K=" + k.to_string() + " must not use TEMP B-TREE: " + joined)
+  }
+
+  inc_w.close()
+  ref_w.close()
+  main_db.close()
+
+  // T3: Padding sentinel `-1L` and exact boundary sizes 1, 7, 8, 9, 64, 128, 129, 300.
+  let sizes : Array[(Int, Int, Int, Int)] = [
+    // (unique_grams, expected_selects, expected_inserts, expected_updates)
+    (1, 1, 1, 1),
+    (7, 1, 3, 3),
+    (8, 1, 1, 1),
+    (9, 1, 2, 2),
+    (64, 1, 1, 1),
+    (128, 1, 2, 2),
+    (129, 2, 3, 3),
+    (300, 3, 7, 7),
+  ]
+  for si in 0..<sizes.length() {
+    let (n_grams, want_sel, want_ins, want_upd) = sizes[si]
+    // Use a fresh sidecar DB per size so every case tests exact `n_grams` inserts then updates.
+    let s_dir = dir + "/t3_s" + n_grams.to_string()
+    fw_assert(station_sys::mkdir_p(s_dir), "mkdir t3 sub")
+    let sm_path = s_dir + "/m.db"
+    let ss_path = s_dir + "/s.db"
+    let sm = sc_ok_db(sql_db::Db::create(sm_path, 250), "t3 sm")
+    sc_init_schema(sm, true)
+    let _ = sc_ok_db(sm.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "t3 sm letter")
+    sc_ok_str(builders_search::ensure_sidecar_epoch_installed(sm), "t3 sm epoch")
+    sc_insert(sm, 1L, 0L, "message", sql_db::SqlArg::Null, "~~~", "[]", 1L)
+    let sw = sc_ok_str(builders_search::open_sidecar_writer(ss_path, sm_path), "t3 sw")
+    let sb = builders_search::SidecarIndexBuilder::new()
+    match sb.step(sm, sw, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Done(1, 0) => ()
+      _ => panic("t3 sm seed")
+    }
+    // Insert exact `n_grams` distinct 3-byte grams (disjoint from "~~~" since ASCII 65..90 < 126).
+    let gtxt = sc_martin_seq(65, 26, n_grams)
+    sb.reset_metrics()
+    sc_insert(sm, 1L, 64L, "message", sql_db::SqlArg::Null, gtxt, "[]", 2L)
+    match sb.step(sm, sw, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Done(1, 0) => ()
+      _ => panic("t3 insert n=" + n_grams.to_string())
+    }
+    let mut p_cnt = 0L
+    sc_ok_db(sw.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { p_cnt = c.raw_i64(0) }), "t3 cnt")
+    fw_assert(p_cnt == (1 + n_grams).to_int64(), "n=" + n_grams.to_string() + " postings count mismatch: " + p_cnt.to_string())
+    fw_assert(sb.postings_select_count == want_sel, "n=" + n_grams.to_string() + " selects=" + sb.postings_select_count.to_string() + " want=" + want_sel.to_string())
+    fw_assert(sb.postings_insert_count == want_ins, "n=" + n_grams.to_string() + " inserts=" + sb.postings_insert_count.to_string() + " want=" + want_ins.to_string())
+    fw_assert(sb.postings_update_count == 0, "n=" + n_grams.to_string() + " updates should be 0")
+    // Update phase: second block with identical `n_grams` updates every row via batched UPSERT.
+    sb.reset_metrics()
+    sc_insert(sm, 1L, 128L, "message", sql_db::SqlArg::Null, gtxt, "[]", 3L)
+    match sb.step(sm, sw, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Done(1, 0) => ()
+      _ => panic("t3 update n=" + n_grams.to_string())
+    }
+    let mut p_cnt2 = 0L
+    sc_ok_db(sw.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { p_cnt2 = c.raw_i64(0) }), "t3 cnt2")
+    fw_assert(p_cnt2 == (1 + n_grams).to_int64(), "n=" + n_grams.to_string() + " postings count changed on update")
+    fw_assert(sb.postings_select_count == want_sel, "n=" + n_grams.to_string() + " upd selects=" + sb.postings_select_count.to_string() + " want=" + want_sel.to_string())
+    fw_assert(sb.postings_insert_count == 0, "n=" + n_grams.to_string() + " upd inserts should be 0")
+    fw_assert(sb.postings_update_count == want_upd, "n=" + n_grams.to_string() + " updates=" + sb.postings_update_count.to_string() + " want=" + want_upd.to_string())
+    fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(sw), "t3 verify"), "t3 integrity n=" + n_grams.to_string())
+    sw.close()
+    sm.close()
+  }
+
+  // Also test sentinel `-1L` directly against min(0) and max(0xFFFFFF) grams in a scratch table.
+  let sent_db = sc_ok_db(sql_db::Db::create(dir + "/t3_sent.db", 250), "t3 sent db")
+  sc_ok_db(
+    sent_db.exec("CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID"),
+    "t3 sent ddl",
+  )
+  let _ = sc_ok_db(
+    sent_db.run_args(
+      "INSERT INTO postings(gram, chunk, data) VALUES(0, 0, X'01'),(1, 0, X'02'),(16777215, 0, X'03')",
+      [],
+    ),
+    "t3 sent rows",
+  )
+  let got_grams : Array[Int64] = []
+  sc_ok_db(
+    sent_db.each_row_args(
+      "SELECT gram, data FROM postings WHERE chunk = ?1 AND gram IN (?2,?3,?4,?5,?6,?7,?8,?9)",
+      [
+        sql_db::SqlArg::I64(0L),
+        sql_db::SqlArg::I64(0L),
+        sql_db::SqlArg::I64(1L),
+        sql_db::SqlArg::I64(16777215L),
+        sql_db::SqlArg::I64(-1L),
+        sql_db::SqlArg::I64(-1L),
+        sql_db::SqlArg::I64(-1L),
+        sql_db::SqlArg::I64(-1L),
+        sql_db::SqlArg::I64(-1L),
+      ],
+      fn(c : sql_db::RowCursor) -> Unit {
+        got_grams.push(c.raw_i64(0))
+      },
+    ),
+    "t3 sent select",
+  )
+  fw_assert(got_grams.length() == 3 && got_grams[0] == 0L && got_grams[1] == 1L && got_grams[2] == 16777215L, "sentinel -1L padding matched exact boundary grams")
+  sent_db.close()
+
+  let _ = remove_tree_under_root(root, dir)
+}

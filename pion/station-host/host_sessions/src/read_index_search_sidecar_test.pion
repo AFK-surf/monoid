@@ -1282,3 +1282,233 @@ test "sidecar builder p1e: v1 sidecar without main_schema_sig upgrades cleanly v
   db.close()
   rss_cleanup(dir)
 }
+
+test "sidecar builder p4f: T4 Layer B zero-change fast path and 5 invalidation triggers" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-layer-b")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 16)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "v1-1.db published")
+  debug_assert(state.synced_gen == 1L, "synced_gen set to 1")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Second zero-change wake hits Layer B: 0 opens, 0 checkpoints, 0 fsyncs, seal intact.
+  let open0 = state.open_writer_count
+  let ckpt0 = state.ckpt_count
+  let fsync0 = state.fsync_count
+  let fp0 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "layer B hit")
+  debug_assert(state.fast_path_hit_count == fp0 + 1, "fast_path_hit_count incremented")
+  debug_assert(state.open_writer_count == open0, "no writer open on Layer B hit")
+  debug_assert(state.ckpt_count == ckpt0, "no checkpoint on Layer B hit")
+  debug_assert(state.fsync_count == fsync0, "no fsync on Layer B hit")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "seal preserved on Layer B hit")
+
+  // ① New entries insert breaks Layer B and updates sidecar.
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,17,'message','person','lin@example.com','p4f_t4_insert_needle','[]',2000)",
+      [],
+    ).is_ok(),
+    "insert entry 17",
+  )
+  let open1 = state.open_writer_count
+  let fp1 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on entry insert")
+  debug_assert(state.fast_path_hit_count == fp1, "Layer B bypassed on entry insert")
+  debug_assert(state.open_writer_count == open1 + 1, "writer opened on entry insert")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after entry insert")
+  debug_assert(state.fast_path_hit_count == fp1 + 1, "Layer B re-armed after entry insert")
+
+  // ② attachment_changes insert breaks Layer B and updates sidecar.
+  debug_assert(
+    db.run(
+      "UPDATE entries SET attachments = '[{\"name\":\"p4f_att_needle.pdf\"}]' WHERE thread = 1 AND n = 5",
+      [],
+    ).is_ok(),
+    "update attachment",
+  )
+  let open2 = state.open_writer_count
+  let fp2 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on attachment_changes")
+  debug_assert(state.fast_path_hit_count == fp2, "Layer B bypassed on attachment_changes")
+  debug_assert(state.open_writer_count == open2 + 1, "writer opened on attachment_changes")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after attachment_changes")
+  debug_assert(state.fast_path_hit_count == fp2 + 1, "Layer B re-armed after attachment_changes")
+
+  // ③ non_append_epoch increment breaks Layer B and rebuilds to v1-2.db.
+  debug_assert(db.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1").is_ok(), "bump epoch")
+  let fp3 = state.fast_path_hit_count
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp3, "Layer B bypassed on epoch bump")
+  debug_assert(rss_read_current(dir) == Some("v1-2.db") && state.synced_gen == 2L, "rebuilt to v1-2.db")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B on v1-2.db")
+  debug_assert(state.fast_path_hit_count == fp3 + 1, "Layer B re-armed on v1-2.db")
+
+  // ④a Sidecar marked suspect breaks Layer B and runs full verify.
+  let v2_path = sc_dir + "/v1-2.db"
+  let fid2 = sql_db::file_id_of(v2_path).unwrap_or("")
+  builders_search::mark_sidecar_suspect(v2_path, fid2)
+  let open4a = state.open_writer_count
+  let fp4a = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on suspect")
+  debug_assert(state.fast_path_hit_count == fp4a, "Layer B bypassed on suspect")
+  debug_assert(state.open_writer_count == open4a + 1, "writer opened on suspect")
+  debug_assert(state.build_verify_count >= 1, "full verify ran on suspect")
+
+  // ④b Sidecar file replaced externally breaks Layer B and rebuilds to v1-3.db.
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after suspect repair")
+  let fp4b = state.fast_path_hit_count
+  debug_assert(station_sys::unlink(v2_path), "unlink v1-2.db")
+  debug_assert(station_sys::write_file_mode(v2_path, "replaced-corrupt-file".to_bytes(), 384, false), "replace v1-2.db")
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp4b, "Layer B bypassed on replaced sidecar")
+  debug_assert(rss_read_current(dir) == Some("v1-3.db") && state.synced_gen == 3L, "rebuilt to v1-3.db")
+
+  // ⑤a Unrelated DDL on main_db breaks Layer B, refreshes schema_version without rebuild.
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B on v1-3.db")
+  let open5a = state.open_writer_count
+  let fp5a = state.fast_path_hit_count
+  debug_assert(db.exec("CREATE TABLE p4f_unrelated(id INTEGER PRIMARY KEY)").is_ok(), "unrelated DDL")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on unrelated DDL")
+  debug_assert(state.fast_path_hit_count == fp5a, "Layer B bypassed on unrelated DDL")
+  debug_assert(state.open_writer_count == open5a + 1, "writer opened on unrelated DDL")
+  debug_assert(rss_read_current(dir) == Some("v1-3.db") && state.synced_gen == 3L, "kept v1-3.db on unrelated DDL")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after schema_version refresh")
+  debug_assert(state.fast_path_hit_count == fp5a + 1, "Layer B re-armed after schema_version refresh")
+
+  // ⑤b Related DDL on main_db breaks Layer B and rebuilds to v1-4.db.
+  let fp5b = state.fast_path_hit_count
+  debug_assert(db.exec("ALTER TABLE entries ADD COLUMN p4f_extra TEXT").is_ok(), "related DDL")
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp5b, "Layer B bypassed on related DDL")
+  debug_assert(rss_read_current(dir) == Some("v1-4.db") && state.synced_gen == 4L, "rebuilt to v1-4.db")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p4f: T5 Layer A post-open zero-write skips checkpoint and fsync while preserving seal" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-layer-a")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'event','person','lin@example.com','non-msg synced','[]',2000)").is_ok(),
+    "seed synced non-message row",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st0 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st0)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Fresh worker instance wakes on caught-up DB (opens sc_db, flush_count == 0, total_changes == 0):
+  // Layer A must skip checkpoint and DB fsync while restoring a valid seal.
+  let st_zero = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_zero) is Ok(true), "zero-write fresh wake")
+  debug_assert(st_zero.open_writer_count == 1, "opened writer once")
+  debug_assert(st_zero.builder.flush_count == 0, "0 flushes on caught-up wake")
+  debug_assert(st_zero.ckpt_count == 0, "Layer A skipped checkpoint on 0 writes")
+  debug_assert(st_zero.fsync_count == 0, "Layer A skipped DB fsync on 0 writes")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "seal restored after Layer A")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "seal valid on restart after Layer A")
+  let r1 = match builders_search::open_sidecar_reader(v1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::verify_sidecar_integrity(r1) is Ok(true), "integrity valid after Layer A")
+  r1.close()
+
+  // Unsynced non-message row advances meta.last_rowid (total_changes > 0) -> must checkpoint & fsync.
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,12,'event','person','lin@example.com','non-msg unsynced','[]',2001)").is_ok(),
+    "seed unsynced non-message row",
+  )
+  let st_meta = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_meta) is Ok(true), "meta-advance fresh wake")
+  debug_assert(st_meta.open_writer_count == 1, "opened writer once for meta advance")
+  debug_assert(st_meta.ckpt_count == 1, "checkpoint ran when meta.last_rowid changed")
+  debug_assert(st_meta.fsync_count == 1, "fsync ran when meta.last_rowid changed")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "seal valid after meta advance")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p4f: T5b blocked checkpoint leaves dirty WAL, zero-write retry checkpoints, re-seals, and re-arms Layer B" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-dirty-wal-retry")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && builders_search::is_sidecar_verified(v1_path, fid1), "v1-1.db verified")
+  debug_assert(state.synced_gen == 1L && sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Hold an active WAL read transaction so Tick 1's wal_checkpoint_truncate() cannot complete.
+  let reader = match builders_search::open_sidecar_reader(v1_path, verify=false) {
+    Ok(d) => d
+    Err(e) => panic("open_sidecar_reader failed: " + e)
+  }
+  debug_assert(reader.exec("BEGIN").is_ok(), "reader BEGIN")
+  debug_assert(reader.first("SELECT value FROM meta WHERE key='ready'", []).is_ok(), "reader pin read mark")
+
+  // Tick 1: write a new row while reader pins WAL -> checkpoint fails, dirty -wal remains, seal missing, synced_gen cleared.
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'message','person','lin@example.com','p4f_t5b_blocked_ckpt','[]',2000)").is_ok(),
+    "insert entry 11",
+  )
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 1 with blocked checkpoint")
+  debug_assert(!sidecar_wal_clean(v1_path), "v1-1.db-wal must remain non-empty after blocked checkpoint")
+  debug_assert(sql_db::file_stat_of(seal1).is_none(), "v1-1.seal must be absent after blocked checkpoint")
+  debug_assert(state.synced_gen == 0L, "synced_gen cleared after blocked checkpoint")
+  debug_assert(builders_search::is_sidecar_verified(v1_path, fid1), "v1-1.db stays marked verified")
+
+  // Release concurrent read transaction while keeping the connection open (matching SearchReadConn):
+  // closing an attach_isolated reader as the last connection auto-checkpoints -wal on close.
+  debug_assert(reader.exec("ROLLBACK").is_ok(), "reader ROLLBACK")
+  debug_assert(!sidecar_wal_clean(v1_path), "v1-1.db-wal still dirty after reader releases tx")
+
+  // Tick 2: zero new rows -> must NOT skip checkpoint/fsync because -wal is dirty.
+  let ckpt1 = state.ckpt_count
+  let fsync1 = state.fsync_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 2 zero-write retry")
+  debug_assert(state.ckpt_count == ckpt1 + 1, "tick 2 must checkpoint dirty -wal")
+  debug_assert(state.fsync_count == fsync1 + 1, "tick 2 must fsync after checkpoint")
+  debug_assert(sidecar_wal_clean(v1_path), "v1-1.db-wal clean after tick 2")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "v1-1.seal restored after tick 2")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "try_verify_sidecar_seal succeeds after tick 2")
+  debug_assert(state.synced_gen == 1L, "synced_gen restored to 1 after tick 2")
+
+  // Tick 3: zero new rows -> hits Layer B without opening writer.
+  let open2 = state.open_writer_count
+  let fp2 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 3 layer B re-hit")
+  debug_assert(state.fast_path_hit_count == fp2 + 1, "tick 3 hits Layer B")
+  debug_assert(state.open_writer_count == open2, "tick 3 does not open writer")
+
+  reader.close()
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
