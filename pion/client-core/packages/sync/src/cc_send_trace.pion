@@ -89,7 +89,7 @@ struct ChatSendTrace {
 
 fn ClientCore::start_send_trace(self : ClientCore, st : String, key : String, thread : Option[Int], session : Option[String]) -> Unit {
   let reports = self.client_reports
-  if reports.on == Some(false) {
+  if reports.consent() == Some(false) {
     return
   }
   let rt = self.rt
@@ -264,7 +264,7 @@ fn LocalOutbox::send_post_headers(
 ) -> Array[(String, String)] {
   let r = match self.send_reports { Some(reports) => reports; None => return headers }
   let id = match send { Some(i) => i; None => return headers }
-  if !traced || !r.enabled || r.on == Some(false) || r.send_at(st, Some(thread), None, key) != Some(id) {
+  if !traced || !r.enabled || r.consent() == Some(false) || r.send_at(st, Some(thread), None, key) != Some(id) {
     return headers
   }
   match r.sends.get(id) {
