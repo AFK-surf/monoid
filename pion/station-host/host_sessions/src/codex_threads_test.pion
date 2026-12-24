@@ -1,0 +1,144 @@
+// One profile's Codex app-servers replaced under their turns, each on its own thread as in the station, the sessions
+// actor's part on the test's: what they share (codex_accounts.pion `CodexHolds`, `AccountRunner.before` and `version`)
+// is written on one thread, read on another and let go on a third. An object one thread owns touched by another ends
+// the process ("rc on non-owning thread"), so this passes only where everything shared may be.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+let CXT_ROUNDS : Int = 400
+
+fn cxt_thread(key : String, round : Int) -> String {
+  if key == "c" { return "thr-c" + round.to_string() }
+  if key == "s" { return if round == 0 { "" } else { "thr-s" + (round - 1).to_string() } }
+  "thr-" + key
+}
+
+// What the test and one app-server's thread tell each other: its chat `c` began its turn, that turn may end, and how many
+// threads it never had loaded it was made to let go of, how many it began anew.
+struct CxtSigns { began : AtomicInt; may_end : AtomicInt; foreign : AtomicInt; anew : AtomicInt }
+
+// An app-server on the calling thread that answers at once, a turn's end two looks after it began (chat `c`'s once told).
+fn cxt_serve(account : AccountRunner, sessions : host_runtime::Mailbox[Request], round : Int, signs : CxtSigns) -> Unit {
+  let state = CodexState::{ profile: "p", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
+  // (a turn of before it left there, not heard to end: codex_patience.pion)
+  state.waits.strays.set("thr-s" + round.to_string(), "")
+  let out : Array[String] = []
+  let ends : Array[String] = []
+  let mut last = ""
+  let had : Map[String, Bool] = Map::new()
+  let mut looks = 0
+  let mut started = 0
+  let io = AgentIo::{
+    write: fn(line) {
+      let f = match base_codec::json_parse(line) { Ok(f) => f; Err(e) => panic(e) }
+      if prop(f, "id") is Null { return Ok(()) }
+      let thread = field(prop(f, "params"), "threadId")
+      let result = match field(f, "method") {
+        "initialize" => "{\"userAgent\":\"codex_cli_rs/0." + round.to_string() + ".0 (test)\"}"
+        "thread/unsubscribe" => { if !had.contains(thread) { signs.foreign.fetch_add(1) }; "{}" }
+        "thread/start" => { signs.anew.fetch_add(1); had.set("thr-n", true); "{\"thread\":{\"id\":\"thr-n\"}}" }
+        "thread/resume" => { had.set(thread, true); "{\"thread\":{\"id\":\"" + thread + "\"}}" }
+        "mcpServerStatus/list" => "{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}"
+        "turn/start" => {
+          started += 1
+          let id = "srv-" + started.to_string()
+          if thread.starts_with("thr-c") { last = fake_completed(thread, id, ""); signs.began.store(1) } else { ends.push(fake_completed(thread, id, "")) }
+          "{\"turn\":{\"id\":\"" + id + "\"}}"
+        }
+        _ => "{}"
+      }
+      out.push("{\"id\":" + base_codec::json_stringify(prop(f, "id")) + ",\"result\":" + result + "}")
+      Ok(())
+    },
+    read: fn() {
+      if out.length() > 0 { looks = 0; return Ok(Out((out.remove(0) + "\n").to_bytes())) }
+      looks += 1
+      if last != "" && signs.may_end.load() == 1 { ends.push(last); last = "" }
+      if looks >= 2 && ends.length() > 0 { looks = 0; return Ok(Out((ends.remove(0) + "\n").to_bytes())) }
+      Ok(Idle)
+    },
+    consumed: fn(_) { () },
+    pid: 0,
+  }
+  // (every other one as one taken up from the process before, ready from the start)
+  let run = if round % 2 == 0 { CodexRun::none() } else { CodexRun::{ ..CodexRun::none(), taken: true } }
+  let result = codex_actor_loop_on(io, account, state, None, run)
+  codex_actor_cleanup(account, state, result=result)
+  let _ = sessions.send(Request::AccountClosed("p", account.slot))
+}
+
+test "codex threads: app-servers of one profile replaced under their turns share only what any thread may let go" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-threads")
+  let owner = wt_test_owner(dir)
+  let sessions = cxa_sessions()
+  // (the output of one taken up says its version)
+  debug_assert(station_sys::write_file_atomic(dir + "/left.out", "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.91.0 (test)\"}}\n".to_bytes()), "its output")
+  let ended : Map[String, Bool] = Map::new()
+  let given : Map[String, CodexTurn] = Map::new()
+  let mut closed = 0
+  let mut versions = 0
+  let hear = fn() -> Unit {
+    match sessions.receive() {
+      Some(Ended(_, turn, None, _)) => {
+        debug_assert(given.contains(turn), turn + " ended twice, or never given")
+        given[turn].input.inbox.release(w)
+        given[turn].input.events.release(w)
+        let _ = given.remove(turn)
+        ended.set(turn, true)
+      }
+      Some(Ended(_, turn, Some(why), _)) => panic(turn + ": " + why)
+      Some(AccountClosed(_, slot)) => {
+        closed += 1
+        for key in owner.accounts.keys() {
+          if owner.accounts[key].slot == slot { owner.accounts[key].box.release(w); owner.account_drop(key) }
+        }
+      }
+      _ => ()
+    }
+    // (read here as a turn refused by an old Codex has it read, while its app-server's thread may write it)
+    if codex_ran_on(owner, "c", "c").0 != "" { versions += 1 }
+  }
+  let foreign = AtomicInt::new(0)
+  let anew = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let mut before : Option[CxtSigns] = None
+    for round in 0..<CXT_ROUNDS {
+      match owner.accounts.get("p") { Some(a) => owner.drain_codex("p", a); None => () }
+      let opened : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(16)
+      let box = match opened { Ok(m) => m; Err(e) => panic(e) }
+      let id = "r" + round.to_string()
+      let made = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4), id=id, slot=next_codex_account_slot(), program="/opt/codex")
+      let account = if round % 2 == 0 { made } else { made.taken_up(dir, "left") }
+      if round % 2 == 0 { account.follows_drained(owner.accounts, "p"); owner.account_put("p", account) } else { let _ = codex_taken_up_put(owner, "p", id, account, false) }
+      owner.account_put("p", AccountRunner::{ ..owner.accounts["p"], assigned: [("c", "c", "")].to_imm() })
+      let signs = CxtSigns::{ began: AtomicInt::new(0), may_end: AtomicInt::new(0), foreign, anew }
+      spawn(s, fn() -> Unit { cxt_serve(account, sessions, round, signs) })
+      // (chat `c` on a thread of its own each round, one the app-server before never had; two on theirs again, and
+      // `s` on one the app-server before left a turn at work in, so it goes on in a new one)
+      for key in ["c", "a", "b", "s"] {
+        let turn = key + round.to_string()
+        let t = cx_make_turn(dir, key, turn, cxt_thread(key, round), "{}", rdl_prompt_json("hi"), false, sessions).0
+        given.set(turn, t)
+        debug_assert(account.box.send(t), "given")
+      }
+      // The app-server before still runs its chat `c`'s turn as this one takes up every chat, then ends.
+      while signs.began.load() == 0 || !ended.contains("a" + round.to_string()) || !ended.contains("b" + round.to_string()) || !ended.contains("s" + round.to_string()) { hear() }
+      match before { Some(b) => { b.may_end.store(1); while !ended.contains("c" + (round - 1).to_string()) { hear() } }; None => () }
+      before = Some(signs)
+    }
+    match before { Some(b) => b.may_end.store(1); None => () }
+    while given.length() > 0 { hear() }
+    owner.drain_codex("p", owner.accounts["p"])
+    while closed < CXT_ROUNDS { hear() }
+  })
+  debug_assert(ended.length() == CXT_ROUNDS * 4, "every turn ended well, once: " + ended.length().to_string())
+  debug_assert(owner.accounts.length() == 0 && versions > 0, "none left, and their versions read")
+  // (one taken up may have any thread loaded: each was made to let go of the `c` of the one after it, but the last:
+  // at least, as one slow to go may be asked by the one after that too)
+  debug_assert(foreign.load() >= CXT_ROUNDS / 2 - 1, "let go of threads it never named: " + foreign.load().to_string())
+  debug_assert(anew.load() == CXT_ROUNDS, "each `s` in a new thread: " + anew.load().to_string())
+  rl_rm_tree(dir)
+}

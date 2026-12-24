@@ -200,8 +200,9 @@ enum Answer {
   Let(String)
   Renew
   RateLimits(Channel[Result[String, String]], Int64)
-  // (codex_patience.pion: a followed turn's thread asked after, and answers nobody waits on any more, by thread)
-  StillThere(ThreadTurn)
+  // (codex_patience.pion: a followed turn's thread asked after, with when it was last heard then, and answers nobody
+  // waits on any more, by thread)
+  StillThere(ThreadTurn, Int64)
   LateOpen(String)
   LateStart(String)
 }
@@ -293,7 +294,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) | StillThere(t) =>
+      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) | StillThere(t, _) =>
       if t.request.input.turn == input.turn {
         match codex_late_answer(state.pending[id]) { Some(late) => state.pending.set(id,late); None => { let _ = state.pending.remove(id) } }
       }
@@ -577,7 +578,7 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     return codex_check_tools(write,state,turn,turn.thread_id,"",again=true)
     CheckTools(turn, tid, rollout_path) | CheckAgain(turn, tid, rollout_path) =>
     return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
-    StillThere(turn) => codex_still_there(state,turn,frame)
+    StillThere(turn, heard) => codex_still_there(state,turn,heard,frame)
     LateOpen(tid) => if tid != "" { return codex_write_untracked(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))])) }
     LateStart(_) => ()
     Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
@@ -674,7 +675,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       }
       Ok(())
     }
-    StillThere(turn) => { codex_still_there(state,turn,frame); Ok(()) }
+    StillThere(turn, heard) => { codex_still_there(state,turn,heard,frame); Ok(()) }
     LateOpen(_) => codex_late_open(write,state,frame)
     LateStart(tid) => { codex_late_start(state,tid,frame); Ok(()) }
   }
@@ -798,6 +799,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     codex_interrupt_strays(io.write,state)?
     for key in state.turns.keys() {
       let turn = state.turns[key]
+      if codex_end_missed(io.write,state,turn,on_log)? { continue }
       if codex_wait_over(io.write,state,turn,on_log)? {
         // (nobody else is on it: another app-server answers better than one this quiet)
         if state.turns.length() == 0 { return Err(CODEX_LET_GO) }
