@@ -340,7 +340,7 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
 }
 
 /// Summary-mode entry from `session_jobs_summary_many`: either native covering-index columns
-/// (`jid`, `is_service`, `tone`, `ended_at`) with zero `json` read/parse, or a raw `Legacy` JSON job.
+/// (`jid`, `is_service`, `tone`, `ended_at`) without reading `json` for backfilled rows, or a raw `Legacy` JSON job.
 pub enum SessionJobSummaryItem {
   Native(String, Bool, String, Double)
   Legacy(base_codec::Json)
@@ -348,12 +348,13 @@ pub enum SessionJobSummaryItem {
 
 pub fn sql_session_jobs_summary(one : Bool) -> String {
   let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT s2.json FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
+  let first_id = " AND NOT EXISTS (SELECT 1 FROM session_job p INDEXED BY session_job_jid WHERE p.station = m.station AND p.key = m.key AND p.jid = m.jid AND p.ord < m.ord)"
   if one {
     "SELECT m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
-    " FROM session_job_meta m INDEXED BY session_job_meta_current WHERE m.station = ?1 AND m.key = ?2 AND (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live'))) ORDER BY m.ord"
+    " FROM session_job_meta m INDEXED BY session_job_meta_current WHERE m.station = ?1 AND m.key = ?2 AND (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.ord"
   } else {
     "SELECT m.key, m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
-    " FROM json_each(?1) AS k CROSS JOIN session_job_meta AS m INDEXED BY session_job_meta_current ON m.station = ?2 AND m.key = k.value WHERE m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')) ORDER BY m.key, m.ord"
+    " FROM json_each(?1) AS k CROSS JOIN session_job_meta AS m INDEXED BY session_job_meta_current ON m.station = ?2 AND m.key = k.value WHERE (m.is_service < 0 OR (m.tone <> 'off' AND (m.is_service = 1 OR m.tone = 'live')))" + first_id + " ORDER BY m.key, m.ord"
   }
 }
 
@@ -432,10 +433,10 @@ fn wrap_legacy_jobs(jobs : Option[Array[base_codec::Json]]) -> Option[Array[Sess
 }
 
 /// Summary-mode jobs reader using narrow `session_job_meta` (`session_job_meta_current` covering index)
-/// for normalized `jobs='s'` rows (zero `group_concat`, zero `json` overflow reads, zero `json_parse`
-/// when `is_service >= 0`). Legacy/downgrade/non-derivable rows (`is_service < 0`), pending backfill,
-/// read-only/partial-failure handles without verified side table, and non-split overlays fall back transparently.
-/// Keys served from the partial `session_job_meta_current` index are appended to `split_out`.
+/// for normalized `jobs='s'` rows (zero `group_concat`, and no `json` overflow read or `json_parse`
+/// for backfilled rows where `is_service >= 0`). Legacy/downgrade/non-derivable rows (`is_service < 0`),
+/// pending backfill, read-only/partial-failure handles without verified side table, and non-split overlays
+/// fall back transparently. Keys served from the partial `session_job_meta_current` index are appended to `split_out`.
 pub fn session_jobs_summary_many(
   db : sql::Sql,
   st : String,
@@ -467,18 +468,26 @@ pub fn session_jobs_summary_many(
         Some(_) => continue
         None => ()
       }
-      match cached_jobs(db, sg, jg, entry) {
-        Some(Some(raw)) => { out.set(key, wrap_legacy_jobs(parse_session_jobs_raw(raw))); continue }
-        Some(None) => continue
-        None => ()
-      }
     }
     missed.push(key)
   }
   if missed.is_empty() { return out }
   if !has_session_detail_jobs(db) || !has_session_job(db) || !has_session_job_meta_ready(db) {
-    let fallback = session_jobs_many(db, st, missed)
-    for key in missed { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+    let fallback_keys : Array[String] = []
+    for key in missed {
+      if trusted {
+        match cached_jobs(db, sg, jg, open_reads_key(st, key)) {
+          Some(Some(raw)) => { out.set(key, wrap_legacy_jobs(parse_session_jobs_raw(raw))); continue }
+          Some(None) => continue
+          None => ()
+        }
+      }
+      fallback_keys.push(key)
+    }
+    if !fallback_keys.is_empty() {
+      let fallback = session_jobs_many(db, st, fallback_keys)
+      for key in fallback_keys { out.set(key, wrap_legacy_jobs(fallback.get(key).unwrap_or(None))) }
+    }
     return out
   }
   let mut at = 0
@@ -529,6 +538,7 @@ pub fn session_jobs_summary_many(
         let is_svc = r.col_int(off + 1)
         let bucket = match collected.get(key) { Some(xs) => xs; None => return true }
         if is_svc < 0 {
+          if is_svc == -1 { session_job_meta_note_pending(db, st, key) }
           match r.col_opt_text(off + 4) {
             Some(raw_json) => match base_codec::json_parse(raw_json) {
               base_codec::JsonParseResult::Ok(v) => bucket.push(SessionJobSummaryItem::Legacy(v))
@@ -566,7 +576,7 @@ pub fn session_jobs_summary_many(
       for key in legacy_keys {
         let wrapped = wrap_legacy_jobs(fallback.get(key).unwrap_or(None))
         out.set(key, wrapped)
-        if trusted { keep_jobs_summary(db, sg, jg, open_reads_key(st, key), wrapped) }
+        if trusted && wrapped.is_some() { keep_jobs_summary(db, sg, jg, open_reads_key(st, key), wrapped) }
       }
     }
   }

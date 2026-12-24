@@ -1207,6 +1207,9 @@ fn ClientCore::answer_collected_chat_jobs(
     let split_agents : Array[String] = []
     return match views::collect_chat_jobs_summary(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, preloaded_target~, agents_out=agents, split_agents_out=split_agents) {
       sql::SqlResult::Ok(items) => {
+        if !self.db.is_read_only() && !self.membership.is_unauthenticated() && store::session_job_meta_repair_pending(self.db) {
+          self.maint_add(maint_task(store::SESSION_JOB_COLS_TASK, MaintJob::SessionJobCols))
+        }
         let clock = self.station_clock()
         if !authoritative && !agents.is_empty() && self.has_remote_jobs_for_chat(station, agents) {
           let ws = choose_scope_of(station)
