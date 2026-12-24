@@ -76,8 +76,99 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
   None
 }
 
+/// Methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
+/// Hard-denies sync, lock, memory, share, ways, marks, replica, records, person, handoff, notice, and unknown methods.
+pub fn inbound_controller_method(method : String) -> Bool {
+  if method == "describe" ||
+  method == "session.list" ||
+  method == "session.read" ||
+  method == "session.file" ||
+  method == "session.put" ||
+  method == "session.open" ||
+  method == "session.message" ||
+  method == "session.create" ||
+  method == "session.create.preset" ||
+  method == "session.create.speed" ||
+  method == "session.create.preset.speed" ||
+  method == "session.create.preset.tui" ||
+  method == "session.archive" ||
+  method == "session.configure" ||
+  method == "session.close" ||
+  method == "session.size" ||
+  method == "thread.classify" ||
+  method == "search.query" ||
+  method == "skill.read" ||
+  method == "projects.names" {
+    return true
+  }
+  if method.starts_with("task.") ||
+  method.starts_with("file.") ||
+  method.starts_with("sync.") ||
+  method.starts_with("device.") ||
+  method.starts_with("rig.") ||
+  method.starts_with("vault.") ||
+  method.starts_with("connect.") ||
+  method.starts_with("job.") {
+    return true
+  }
+  false
+}
+
+/// On a controlled station (B), returns the matching controller entry when `ws` is B's home workspace and `id`
+/// is an admitted org one-way inbound controller.
+fn inbound_controller_peer(store : station_cloud::CloudStore, ws : String, id : String, _secs : Int64) -> Option[station_cloud::InboundController] {
+  if !store.peers_current || store.removed() || id == "" || !store.is_home(Some(ws)) { return None }
+  for ic in store.inbound_controllers() {
+    if ic.id == id { return Some(ic) }
+  }
+  None
+}
+
+/// On a controller station (A), returns `(workspace, peer_json)` for a controlled target station.
+/// When `wanted_ws` is `Some(w)` (non-empty), matches strictly within `w`. When `None`, requires a unique match.
+fn controlled_target_peer(store : station_cloud::CloudStore, wanted_ws : Option[String], id : String, _secs : Int64) -> Option[(String, base_codec::Json)] {
+  if !store.peers_current || store.removed() || id == "" { return None }
+  match wanted_ws {
+    Some(w) if w != "" => {
+      for cw in store.controlled_workspaces() {
+        if cw.workspace != w { continue }
+        for peer in cw.peers {
+          if station_common::json_str_field(peer, "id") == Some(id) { return Some((cw.workspace, peer)) }
+        }
+      }
+      None
+    }
+    _ => {
+      let mut found : Option[(String, base_codec::Json)] = None
+      for cw in store.controlled_workspaces() {
+        for peer in cw.peers {
+          if station_common::json_str_field(peer, "id") == Some(id) {
+            if found.is_some() { return None }
+            found = Some((cw.workspace, peer))
+          }
+        }
+      }
+      found
+    }
+  }
+}
+
+/// On a controller station (A), permits only `task.changed` notifications pushed back from a controlled peer `(ws, id)`.
+fn accepts_controlled_notification(store : station_cloud::CloudStore, ws : String, id : String, method : String, secs : Int64) -> Bool {
+  method == "task.changed" && controlled_target_peer(store, Some(ws), id, secs).is_some()
+}
+
 /// Whether `q`'s station may still answer it: as it was admitted when asked, a rig only where it was let ask one.
 fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
+  if q.inbound_controller {
+    return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some() && (q.method == "" || inbound_controller_method(q.method))
+  }
+  if q.controlled_target {
+    return controlled_target_peer(store, Some(q.workspace), q.peer, secs).is_some()
+  }
+  if q.inbound_controller_notify {
+    return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some()
+  }
   peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() ||
   (q.allow_moved_offered && moved_offered_peer(store, self_id, q.workspace, q.peer, secs).is_some()) ||
   (q.bootstrap_peer && (q.method == "" || bootstrap_person_method(q.method) || (q.allow_rig && store.rig_in(q.workspace).is_some() && (q.method == "rig.added" || q.method == "rig.proof"))) && bootstrap_waiting_peer(store, self_id, q.workspace, q.peer, secs)) ||

@@ -30,12 +30,13 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
 
 // (`external`: an external user's chat through a plugin's connect, plugin_external.pion)
 fn mcp_tool_hidden_for_session(isolated : Bool, name : String, external : Bool = false) -> Bool {
-  (isolated && station_tools::host_chat_tools().contains(name)) || (external && plugin_external_refused(name))
+  (isolated && (name == "org_control" || station_tools::host_chat_tools().contains(name))) || (external && plugin_external_refused(name))
 }
 
-fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false) -> Result[station_tools::ToolDecl, String] {
+fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false, org_control : Bool = false) -> Result[station_tools::ToolDecl, String] {
   if mcp_tool_hidden_for_session(isolated, target, external=external) { return Err("unknown tool " + target) }
   if !feedback && (target == "feedback_send" || target == "feedback_reply") { return Err("unknown tool: " + target) }
+  if !org_control && target == "org_control" { return Err("unknown tool: " + target) }
   match find_tool_decl(target) {
     Some(d) => Ok(d)
     None => Err("unknown tool: " + target)
@@ -95,9 +96,13 @@ fn parse_skill_read_mcp_params(params : base_codec::Json) -> Result[base_codec::
   Ok(base_codec::json_obj(fields))
 }
 
-fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false) -> Array[station_tools::ToolDecl] {
+fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false, org_control : Bool = false) -> Array[station_tools::ToolDecl] {
   let decls : Array[station_tools::ToolDecl] = []
   for decl in station_tools::station_tools() {
+    if decl.name == "org_control" {
+      if org_control && plane.is_some() { decls.push(decl) }
+      continue
+    }
     if station_tools::is_hidden(decl.name) { continue }
     if decl.name == "feedback_send" || decl.name == "feedback_reply" {
       if feedback { decls.push(decl) }
@@ -469,7 +474,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               }
               _ => ()
             }
-            let decl = match mcp_indirect_decl(isolated, target, feedback=remoting.feedback, external=external) {
+            let has_org_control = plane.is_some() && org_control_enabled_on_disk(owner.data)
+            let decl = match mcp_indirect_decl(isolated, target, feedback=remoting.feedback, external=external, org_control=has_org_control) {
               Ok(d) => d
               Err(why) => return Some(failure(id, -32602, why))
             }
@@ -526,7 +532,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
 // `merged` (`/mcp/core`'s).
 fn mcp_merged_decls(owner : TurnOwner, session : String, isolated : Bool, external : Bool, upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService], remoting : Remoting, merged : Bool) -> Array[station_tools::ToolDecl] {
   let visible : Array[station_tools::ToolDecl] = []
-  for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some()) {
+  let has_org_control = plane.is_some() && org_control_enabled_on_disk(owner.data)
+  for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some(), org_control=has_org_control) {
     if !mcp_tool_hidden_for_session(isolated, d.name, external=external) { visible.push(d) }
   }
   if !merged { return visible }
@@ -783,6 +790,11 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           if waits.submit(Tool(call)) { return None }
           text_result("the station is busy; ask again shortly",true)
         }
+      }
+      "org_control" => {
+        let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done,box:Some(owner.box)}
+        if waits.submit(Tool(call)) { return None }
+        text_result("the station is busy; ask again shortly",true)
       }
       "station_rescue" => {
         match parse_rescue_params(coerced) {

@@ -22,6 +22,10 @@ pub enum PlaneMessage {
   AskMetered(Option[String],String,String,Option[String],Reply,AskMeter)
   // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): handle, size, allow_rig, keep_on_no_bytes.
   AskFile(Option[String],String,String,Int64,Int64,Bool,Bool,Reply)
+  // Explicit asymmetric org one-way control channel (physically separate from normal workspace `Ask`).
+  ListControlled(Reply)
+  AskControlled(String,String,String,Option[String],Reply)
+  AskControlledFile(String,String,String,Int64,Int64,Reply)
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
@@ -346,6 +350,73 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
     Ok(Some(r)) => r
     Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
     Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  }
+}
+
+/// Lists this station's admitted org one-way controlled workspaces and peers (never mixed into `directory` / `rosters`).
+pub fn PlaneInbox::list_controlled(self : PlaneInbox, timeout_ms : Int64 = 10000L) -> Result[Array[station_cloud::ControlledWorkspace], String] {
+  let queue = ReplyQueue::new(1)
+  let msg = PlaneMessage::ListControlled(Reply::{ queue: queue, token: 0L, wake: 0L })
+  if !self.input.send(move msg) { return Err("station mesh stopped") }
+  match queue.recv_timeout(timeout_ms) {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => match station_cloud::parse_cloud_state("{\"workspace\":\"_\",\"controlled_workspaces\":" + base_codec::json_stringify(a.json()) + "}") {
+        Ok(st) => Ok(st.controlled_workspaces)
+        Err(e) => Err(e)
+      }
+      Err(e) => Err(e)
+    }
+    Ok(None) => Err("station mesh stopped")
+    Err(_) => Err("controlled roster lookup timed out")
+  }
+}
+
+/// Explicit asymmetric one-way ask targeting `(ws, peer)` in `controlled_workspaces` only.
+pub fn PlaneInbox::ask_controlled_to(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply) -> Bool {
+  let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
+  let msg = PlaneMessage::AskControlled(ws, peer, base_codec::json_stringify(request), raw, to)
+  if self.input.send(move msg) { return true }
+  to.tell(Err("station mesh stopped"))
+  false
+}
+
+pub fn PlaneInbox::ask_controlled_reply(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L) -> PeerReply {
+  let queue = ReplyQueue::new(1)
+  let _ = self.ask_controlled_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L })
+  match queue.recv_timeout(timeout_ms) {
+    Ok(Some(r)) => r
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  }
+}
+
+pub fn PlaneInbox::ask_controlled(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], timeout_ms : Int64 = 75000L) -> Result[PeerAnswer, String] {
+  self.ask_controlled_reply(ws, peer, request, bytes, timeout_ms=timeout_ms).result
+}
+
+pub fn PlaneInbox::ask_controlled_file_to(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, reply : Reply) -> Bool {
+  let msg = PlaneMessage::AskControlledFile(ws, peer, base_codec::json_stringify(request), file.handle, file.size, reply)
+  if !self.input.send(move msg) {
+    let _ = file.close()
+    reply.tell(Err("station mesh stopped"))
+    return false
+  }
+  true
+}
+
+pub fn PlaneInbox::ask_controlled_file(self : PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, timeout_ms : Int64 = 120000L) -> PeerReply {
+  let queue = ReplyQueue::new(1)
+  let _ = self.ask_controlled_file_to(ws, peer, request, file, Reply::{ queue: queue, token: 0L, wake: 0L })
+  match queue.recv_timeout(timeout_ms) {
+    Ok(Some(r)) => r
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  }
+}
+
+pub fn PlaneInbox::ask_controlled_batch(self : PlaneInbox, ws : String, peers : Array[String], request : base_codec::Json, replies : ReplyQueue) -> Unit {
+  for i in 0..<peers.length() {
+    let _ = self.ask_controlled_to(ws, peers[i], request, None, Reply::{ queue: replies, token: i.to_int64(), wake: 0L })
   }
 }
 

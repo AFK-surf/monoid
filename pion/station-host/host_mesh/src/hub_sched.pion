@@ -189,7 +189,7 @@ fn Plane::hub_sched_hand(self : Plane, now : Int64) -> Unit {
     self.serial -= 1L
     let ask = PeerRequest::{
       workspace:ws,peer:from,request:base_codec::json_stringify(request),raw:None,spool:None,
-      allow_rig:false,bootstrap_peer:false,outside:false,hub_inbox_scope:None,hub_inbox_required:false,token:self.serial,inbox:self.inbox,cancelled:AtomicInt::new(0),
+      allow_rig:false,bootstrap_peer:false,outside:false,inbound_controller:false,hub_inbox_scope:None,hub_inbox_required:false,token:self.serial,inbox:self.inbox,cancelled:AtomicInt::new(0),
     }
     match dispatch_peer_request(self.net.sinks,"sched.policy",move ask) {
       Queued | Closed => { let _ = s.heard.remove(key) }

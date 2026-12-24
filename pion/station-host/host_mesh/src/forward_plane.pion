@@ -964,7 +964,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       let tcp=station_common::json_bool_field(head,"tcp").unwrap_or(false)
       match station_common::json_str_field(head,"device") {
         Some(dev) if dev!="" && tcp => {
-          if eligible_peer_http(self.client.store,ws,s.peer,secs).is_none() {
+          if eligible_peer_http(self.client.store,ws,s.peer,secs).is_none() && inbound_controller_peer(self.client.store,ws,s.peer,secs).is_none() {
             self.refuse_served(s,403,"that station is not admitted to this workspace here")
             return
           }
@@ -973,7 +973,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
         }
         _ => ()
       }
-      if !forward_allowed(self.client.store,ws,s.peer,secs,true) || (!tcp && !peer_http_allowed(self.client.store,ws,s.peer,secs)) { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
+      if !forward_allowed(self.client.store,ws,s.peer,secs,true) || (!tcp && !peer_http_allowed(self.client.store,ws,s.peer,secs) && inbound_controller_peer(self.client.store,ws,s.peer,secs).is_none()) { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
       let port=match base_codec::json_get(head,"port") { Some(p) => station_mesh::parse_strict_port(p).unwrap_or(0); None => 0 }
       if port<1 { self.refuse_served(s,400,"port: 1 to 65535"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
@@ -1060,7 +1060,7 @@ fn is_non_oneway_rig_ws(store : station_cloud::CloudStore, ws : String, secs : I
 
 fn forward_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
   if peer_http_allowed(store, ws, peer, secs) { return true }
-  if served { org_oneway_forward_peer(store, ws, peer, secs) } else { org_forward_rig_peer(store, ws, peer, secs) }
+  if served { org_oneway_forward_peer(store, ws, peer, secs) || inbound_controller_peer(store, ws, peer, secs).is_some() } else { org_forward_rig_peer(store, ws, peer, secs) }
 }
 
 // Each stream has its own workspace, even on a shared control connection.

@@ -66,6 +66,24 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     AskMetered(ws,peer,request,bytes,reply,meter) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,meter=Some(meter))
     AskBackground(ws,peer,request,bytes,allow_rig,reply) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig,background=true)
     AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
+    ListControlled(reply) => reply.tell(Ok(PeerAnswer::of(p.controlled_list_json(), None)))
+    AskControlled(ws,peer,request,bytes,reply) => {
+      let body = match bytes { Some(b) => Some(b.to_bytes()); None => None }
+      match p.ask_controlled_start(ws,peer,decoded(request),body,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L) {
+        Ok(_) => ()
+        Err((e, unreached)) => if unreached { reply.tell_unreached(e) } else { reply.tell_refused(e) }
+      }
+    }
+    AskControlledFile(ws,peer,request,handle,size,reply) => {
+      let file = station_sys::ReadOnlyFile::{handle:handle,size:size}
+      match p.ask_controlled_start(ws,peer,decoded(request),None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(file)) {
+        Ok(_) => ()
+        Err((e, unreached)) => {
+          let _ = file.close()
+          if unreached { reply.tell_unreached(e) } else { reply.tell_refused(e) }
+        }
+      }
+    }
     Serve(methods,describe,queue,wake,spooled,dir,gate) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
     Answered(token,result,chat) => p.answered(token,result,chat)
     OutsideChat(token,chat) => p.outside_chat(token,chat)

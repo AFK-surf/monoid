@@ -37,6 +37,32 @@ let PEER_CHAT_WRITES : ImmArray[String] = [
   "session.handoff.chat.prepare","session.handoff.chat.rows","session.handoff.chat.activate","session.handoff.chat.status",
 ]
 
+fn inbound_ctrl_write_guard(method : String, request : base_codec::Json) -> Option[String] {
+  match method {
+    "session.open"
+    | "session.create"
+    | "session.create.preset"
+    | "session.create.speed"
+    | "session.create.preset.speed"
+    | "session.create.preset.tui" => {
+      match prop(request, "led") {
+        Null | Bool(false) => None
+        _ => Some("inbound controller cannot create led chats")
+      }
+    }
+    "session.configure" => {
+      if base_codec::json_get(request, "lead").is_some() ||
+      base_codec::json_get(request, "leadMirror").is_some() ||
+      base_codec::json_get(request, "parentUnbind").is_some() {
+        Some("inbound controller cannot modify chat leadership")
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
 fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, waits : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Bool {
   search_peer_heard(req.peer)
   let method = field(request,"method")
@@ -71,7 +97,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       Err(e) => Err(e)
     }
     "session.handoff" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         let here = field(cloud, "station")
@@ -83,7 +109,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.activate" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         match handoff_handle_activate(self.db, owner, self.data, req.peer, ws, request, owner.wall_ms(w)) {
@@ -101,7 +127,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.abort" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         match handoff_handle_abort(self.db, owner, self.data, req.peer, ws, request) {
@@ -111,7 +137,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.chat.prepare" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         let here = field(cloud, "station")
@@ -123,7 +149,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.chat.rows" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         match handoff_handle_chat_rows(self.db, owner, self.data, req.peer, ws, request, owner.wall_ms(w)) {
@@ -133,7 +159,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.chat.status" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         match handoff_handle_chat_status(self.db, self.data, field(cloud, "workspace"), req.peer, ws, request, owner.wall_ms(w)) {
@@ -143,7 +169,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.handoff.chat.activate" => {
-      if req.outside || req.allow_rig {
+      if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
         match handoff_handle_chat_activate(Some(w), self.db, owner, self.data, req.peer, ws, request) {
@@ -180,17 +206,41 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       }
     }
     "session.configure" => {
+      if req.inbound_controller {
+        match inbound_ctrl_write_guard("session.configure", request) {
+          Some(why) => {
+            reply_peer(req, Err(why))
+            return true
+          }
+          None => ()
+        }
+      }
       if try_peer_model_change(w,s,engine,self.db,owner,cloud,ws,req,request) { return true }
       peer_configure(w,s,engine,self,owner,cloud,ws,req.peer,request)
     }
-    "session.notice" => peer_notice(self,cloud,ws,req.peer,request)
+    "session.notice" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_notice(self,cloud,ws,req.peer,request)
+      }
+    }
     "thread.classify" => classify_peer(w,self,cloud,ws,request)
     "session.open"
     | "session.create"
     | "session.create.preset"
     | "session.create.speed"
     | "session.create.preset.speed"
-    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
+    | "session.create.preset.tui" => {
+      if req.inbound_controller {
+        match inbound_ctrl_write_guard(method, request) {
+          Some(why) => Err(reject(why))
+          None => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
+        }
+      } else {
+        peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
+      }
+    }
     other => Err(reject("unknown peer write method " + other))
   }
   reply_peer(req,match result { Ok(v) => Ok(v); Err(e) => Err(e.message) })
@@ -309,7 +359,7 @@ fn PeerRead::run(
     }
     "session.handoff.file" => {
       let _ = db.set_query_only(true)
-      let ans = if self.ask.outside || self.ask.allow_rig {
+      let ans = if self.ask.outside || self.ask.allow_rig || self.ask.inbound_controller {
         Err("not a full station of this workspace")
       } else {
         handoff_handle_file_read(w, db, self.data, field(cloud, "workspace"), self.stop, self.poster_flight, ws, request)

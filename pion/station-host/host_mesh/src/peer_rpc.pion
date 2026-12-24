@@ -188,6 +188,8 @@ pub struct PeerRequest {
   pub bootstrap_peer : Bool
   // Of a station of another workspace (outside.pion): heard for what is shared with its workspace alone.
   pub outside : Bool
+  // True when admitted via org one-way inbound controller roster (`inbound_controllers`).
+  pub inbound_controller : Bool
   // Immutable Hub mailbox dedup scope carried with the request for its full execution lifetime,
   // surviving timeouts, disconnects, and `h.inbound` clears.
   pub hub_inbox_scope : Option[station_store::HubInboxScope]
@@ -220,7 +222,7 @@ pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
 }
 
 pub fn PeerRequest::local(workspace : String, peer : String, request : String, inbox : PlaneInbox, spool : Option[Spooled] = None) -> PeerRequest {
-  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
+  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
 }
 
 // Removes any spooled file owned by an expired or dropped request.
@@ -491,6 +493,10 @@ struct Exchange {
   mut outside_owed : Bool
   // True when replying with an `Ok(...)` payload for an outside request (cut in Reply/ReplyBody on revoke; errors still finish).
   mut outside_reply_ok : Bool
+  // Asymmetric org one-way control flags: B serving A, A calling B, and B pushing `task.changed` to A.
+  mut inbound_controller : Bool
+  mut controlled_target : Bool
+  mut inbound_controller_notify : Bool
   mut req_cancelled : Option[AtomicInt]
   mut pooled : Bool
   // Opened on a pooled connection kept from before (not one dialed for it), and dialed anew once already after that
@@ -564,7 +570,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,wanted_workspace:None,method:method,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(if method.starts_with("replica.") { REPLICA_MOST } else { MAX_BODY }),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,pooled:false,reused:false,redialed:false,sent_at:0L,probed:false,meter:None,c_writing:0,w_writing:0,path_until:0L,path_again_at:0L,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(if method.starts_with("replica.") { REPLICA_MOST } else { MAX_BODY }),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,inbound_controller:false,controlled_target:false,inbound_controller_notify:false,req_cancelled:None,pooled:false,reused:false,redialed:false,sent_at:0L,probed:false,meter:None,c_writing:0,w_writing:0,path_until:0L,path_again_at:0L,
   }
 }
 
@@ -792,9 +798,29 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   // `owed` only permits outbound `xshare.changed { gone: true }` removal notices, never other queued asks)
   let outside_owed=method=="xshare.changed" && base_codec::json_get(request,"gone") is Some(Bool(true))
   let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed)
+  let mut used_ctrl_notify = false
   let (ws,peer,used_rig,used_moved_offered)=match outside {
     Some(ws) => (ws,outside_peer(store,id,secs),false,false)
-    None => match resolve_ask_target(store,self.client.key.id,wanted,id,method,secs,allow_lock_off,allow_rig,allow_moved_offered=allow_moved_offered,has_bytes=has_bytes) { Ok(v) => v; Err(e) => return Err((e,false)) }
+    None => match resolve_ask_target(store,self.client.key.id,wanted,id,method,secs,allow_lock_off,allow_rig,allow_moved_offered=allow_moved_offered,has_bytes=has_bytes) {
+      Ok(v) => v
+      Err(e) => {
+        // Controlled station (B) may push `task.changed` back to its admitted inbound controller (A).
+        // Normal workspace `Plane::ask` from A to B NEVER routes to `controlled_workspaces`.
+        let home = store.home().unwrap_or("")
+        let match_ws = match wanted { Some(w) if w != "" => w == home; _ => home != "" }
+        if method == "task.changed" && match_ws {
+          match inbound_controller_peer(store, home, id, secs) {
+            Some(ic) => {
+              used_ctrl_notify = true
+              (home, base_codec::json_obj([("id", base_codec::json_str(ic.id))]), false, false)
+            }
+            None => return Err((e, false))
+          }
+        } else {
+          return Err((e, false))
+        }
+      }
+    }
   }
   if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
   let priority = Some(priority_peer_method(method))
@@ -807,7 +833,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   q.meter=meter
   q.priority=priority
   q.background=background
-  q.source=source; q.keep_on_no_bytes=keep_on_no_bytes; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
+  q.source=source; q.keep_on_no_bytes=keep_on_no_bytes; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed; q.inbound_controller_notify=used_ctrl_notify
   if q.close_ask() {
     if outside.is_some() { return Err(("peer is not a station of this workspace",false)) }
     return self.pool_ask_closing(q,now)
@@ -815,8 +841,55 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   let mut ips = collect_peer_ips(store, wanted, id, secs)
   if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
   let addr=self.dial_addr(ws,id,secs)
+  let _ = peer
   self.pool_ask(q,addr.relays,ips,now,secs)
   Ok(())
+}
+
+/// Explicit asymmetric one-way outbound ask (`PlaneInbox::ask_controlled*`): never falls back from normal `Plane::ask`.
+fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request : base_codec::Json, body : Option[Bytes], answer : Reply, now : Int64, secs : Int64, source : Option[station_sys::ReadOnlyFile] = None) -> Result[Unit, (String, Bool)] {
+  let store = self.client.store
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
+  if ws == "" || store.is_home(Some(ws)) {
+    return Err(("controlled target workspace must be a separate controlled workspace", false))
+  }
+  if controlled_target_peer(store, Some(ws), id, secs).is_none() {
+    return Err(("that station is not in an admitted controlled workspace", false))
+  }
+  if !inbound_controller_method(method) {
+    return Err(("method not allowed for one-way controller: " + method, false))
+  }
+  if self.net.endpoint < 0L {
+    return Err(("peer transport unavailable: the station is not on the mesh yet", true))
+  }
+  let priority = Some(priority_peer_method(method))
+  if !self.net.below_capacity(id, priority, background=false) {
+    return Err((PEER_TRANSPORT_BUSY, true))
+  }
+  let has_bytes = body.is_some() || source.is_some()
+  let env = station_mesh::PeerRequestEnvelope::{ workspace: ws, request: request, has_bytes: has_bytes }
+  let head = match station_mesh::encode_peer_request(env, true) { Ok(b) => b; Err(e) => return Err((e, false)) }
+  let q = exchange_for(id, ws, head, body, None, Some(answer), -1L, Connect, now + CONNECT_MS, method=method)
+  q.wanted_workspace = Some(ws)
+  q.priority = priority
+  q.source = source
+  q.controlled_target = true
+  let ips = collect_peer_ips(store, Some(ws), id, secs)
+  let addr = self.dial_addr(ws, id, secs)
+  self.pool_ask(q, addr.relays, ips, now, secs)
+  Ok(())
+}
+
+fn Plane::controlled_list_json(self : Plane) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for cw in self.client.store.controlled_workspaces() {
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(cw.workspace)),
+      ("workspace_name", base_codec::json_str(cw.workspace_name)),
+      ("peers", base_codec::json_arr(cw.peers)),
+    ]))
+  }
+  base_codec::json_arr(out)
 }
 
 fn Plane::lookup(self : Plane,wanted : Option[String],name : String,answer : Reply,now : Int64,secs : Int64) -> Unit {
@@ -922,13 +995,22 @@ fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]
   if q.outside && outside_chat != "" { q.outside_chat = outside_chat }
   let secs=host_shim::wall_ms()/1000L
   let checked=if q.outside { match result { Ok(_) if !outside_still(self.client.store,self.inbox.reach,q,secs) => Err("peer membership changed"); _ => result } }
-  else { still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }
+  else { still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer,inbound_controller=q.inbound_controller,controlled_target=q.controlled_target,inbound_controller_notify=q.inbound_controller_notify) }
   self.answered_reply(q, checked)
 }
 
 // An answer a part gave, as it goes out: one for a station no longer admitted in the request's workspace as the store
 // says now (removed meanwhile, its lock pending) goes out as a refusal, whatever the part had found.
-fn still_admitted(store : station_cloud::CloudStore,self_id : String,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String],allow_rig : Bool=false,bootstrap_peer : Bool=false) -> Result[PeerAnswer,String] {
+fn still_admitted(store : station_cloud::CloudStore,self_id : String,ws : String,peer : String,secs : Int64,result : Result[PeerAnswer,String],allow_rig : Bool=false,bootstrap_peer : Bool=false,inbound_controller : Bool=false,controlled_target : Bool=false,inbound_controller_notify : Bool=false) -> Result[PeerAnswer,String] {
+  if inbound_controller {
+    return match result { Ok(_) if inbound_controller_peer(store, ws, peer, secs).is_none() => Err("peer membership changed"); _ => result }
+  }
+  if controlled_target {
+    return match result { Ok(_) if controlled_target_peer(store, Some(ws), peer, secs).is_none() => Err("peer membership changed"); _ => result }
+  }
+  if inbound_controller_notify {
+    return match result { Ok(_) if inbound_controller_peer(store, ws, peer, secs).is_none() => Err("peer membership changed"); _ => result }
+  }
   match result {
     Ok(_) if eligible(store,ws,peer,secs).is_none() && !(bootstrap_peer && bootstrap_waiting_peer(store,self_id,ws,peer,secs)) && !(allow_rig && (eligible_rig_peer(store,ws,peer,secs).is_some() || rig_peer(store,ws,peer,secs).is_some() || (bootstrap_peer && bootstrap_rig_pinning_peer(store,self_id,ws,peer,secs)))) => Err("peer membership changed")
     _ => result

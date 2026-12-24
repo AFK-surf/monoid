@@ -682,7 +682,7 @@ test "the stations heard are kept within their most, the oldest let go" {
 }
 
 fn sp_outside(sharing : Sharing, peer : String, body : String) -> Unit {
-  sharing.serve(None, host_mesh::PeerRequest::{ token: 1L, peer: peer, workspace: "pool-ws", request: body, raw: None, spool: None, outside: true, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbox: sharing.plane, cancelled: AtomicInt::new(0) })
+  sharing.serve(None, host_mesh::PeerRequest::{ token: 1L, peer: peer, workspace: "pool-ws", request: body, raw: None, spool: None, outside: true, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbound_controller: false, inbox: sharing.plane, cancelled: AtomicInt::new(0) })
 }
 
 fn sp_heard(sharing : Sharing, station : String) -> Bool {

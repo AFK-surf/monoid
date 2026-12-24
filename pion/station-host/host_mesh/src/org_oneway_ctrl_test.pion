@@ -1,0 +1,101 @@
+import "base_codec"
+import "station_cloud"
+
+fn oc_test_store(ws : String, self_id : String, mode : String, managed : Bool, cw_json : String, ic_json : String) -> station_cloud::CloudStore {
+  let raw =
+  "{\"workspace\":\"" + ws + "\",\"workspace_name\":\"WS " + ws + "\",\"station\":\"" + self_id + "\",\"name\":\"st-" + self_id + "\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
+  "\"org\":{\"id\":\"org_acme\",\"name\":\"Acme\",\"managed\":" + (if managed { "true" } else { "false" }) + ",\"mode\":\"" + mode + "\",\"allow_external_xshare\":false,\"workspaces\":[\"" + ws + "\"]}," +
+  "\"controlled_workspaces\":" + cw_json + "," +
+  "\"inbound_controllers\":" + ic_json + "}"
+  let st = match station_cloud::parse_cloud_state(raw) { Ok(s) => s; Err(e) => panic("parse failed: " + e) }
+  let fs = station_cloud::CloudFs::{
+    read_text: fn(_ : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_ : String) -> Bool { false },
+    with_lock: None,
+  }
+  let store = station_cloud::CloudStore::open("/oc_mesh_test", fs)
+  store.state = Some(st)
+  store.peers_current = true
+  store.reached = true
+  store
+}
+
+test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, directory isolation, and revocation" {
+  // 1. Method allowlist & hard deny list
+  for ok_m in [
+    "describe", "session.list", "session.read", "session.file", "session.put", "session.open", "session.message",
+    "session.create", "session.create.preset", "session.create.speed", "session.create.preset.speed", "session.create.preset.tui",
+    "session.archive", "session.configure", "session.close", "session.size", "thread.classify", "search.query", "skill.read", "projects.names",
+    "task.run", "task.list", "file.get", "file.put", "sync.put", "device.list", "rig.describe", "vault.capabilities", "connect.list", "job.list",
+  ] {
+    debug_assert(inbound_controller_method(ok_m), "expected allowed: " + ok_m)
+  }
+  for bad_m in [
+    "lock.get", "lock.put", "memory.get", "memory.put", "share.add", "ways.get", "marks.get", "replica.put",
+    "ws.records.get", "person.get", "session.handoff", "session.handoff.activate", "session.handoff.file", "session.notice",
+    "move.open", "handover.put", "retire.now", "unknown.method",
+  ] {
+    debug_assert(!inbound_controller_method(bad_m), "expected denied: " + bad_m)
+  }
+
+  let cw_b = "[{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"st_b\",\"name\":\"beta-1\",\"version\":\"1.0.0\"}]}]"
+  let ic_a = "[{\"id\":\"st_a\",\"name\":\"alpha-1\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\"}]"
+  let store_a = oc_test_store("ws_a", "st_a", "agent", true, cw_b, "[]")
+  let store_b = oc_test_store("ws_b", "st_b", "agent", true, "[]", ic_a)
+  let secs = 1700000000L
+
+  // 2. Normal directory & resolve_ask_target on A MUST NOT expose or silently route to B!
+  let dir_a = match directory(store_a, "st_a", None, "", secs) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(!dir_a.contains("ws_b") && !dir_a.contains("st_b"), "directory on A must not leak controlled workspace B: " + dir_a)
+  debug_assert(directory(store_a, "st_a", None, "st_b", secs).is_err(), "directory lookup by name must not resolve controlled station B")
+  debug_assert(resolve_ask_target(store_a, "st_a", Some("ws_b"), "st_b", "session.list", secs, false, false).is_err(), "normal resolve_ask_target must never route to B")
+  debug_assert(resolve_ask_target(store_a, "st_a", None, "st_b", "session.list", secs, false, false).is_err(), "normal resolve_ask_target without ws must never route to B")
+
+  // 3. Explicit controlled_target_peer on A and inbound_controller_peer on B
+  debug_assert(controlled_target_peer(store_a, Some("ws_b"), "st_b", secs).is_some(), "A sees B via explicit controlled_target_peer")
+  debug_assert(controlled_target_peer(store_a, Some("ws_a"), "st_b", secs).is_none(), "A refuses wrong workspace for B")
+  debug_assert(inbound_controller_peer(store_b, "ws_b", "st_a", secs).is_some(), "B admits A as inbound controller for home ws_b")
+  debug_assert(inbound_controller_peer(store_b, "ws_other", "st_a", secs).is_none(), "B refuses inbound controller for non-home ws")
+
+  // 4. Reverse hard isolation: A accepts ONLY task.changed from B!
+  debug_assert(accepts_controlled_notification(store_a, "ws_b", "st_b", "task.changed", secs), "A accepts task.changed from B")
+  for rev_m in ["session.list", "session.read", "search.query", "file.get", "task.start", "session.notice", "memory.put"] {
+    debug_assert(!accepts_controlled_notification(store_a, "ws_b", "st_b", rev_m, secs), "A must reject reverse method from B: " + rev_m)
+  }
+  debug_assert(inbound_controller_peer(store_a, "ws_a", "st_b", secs).is_none(), "A never treats B as inbound controller")
+  debug_assert(controlled_target_peer(store_b, Some("ws_a"), "st_a", secs).is_none(), "B never sees A as controlled target")
+
+  // 5. Mode != agent / unmanaged / removed fail closed
+  let store_compute = oc_test_store("ws_b", "st_b", "compute", true, "[]", ic_a)
+  debug_assert(inbound_controller_peer(store_compute, "ws_b", "st_a", secs).is_none(), "compute station rejects inbound controller")
+  let store_unmanaged = oc_test_store("ws_b", "st_b", "agent", false, "[]", ic_a)
+  debug_assert(inbound_controller_peer(store_unmanaged, "ws_b", "st_a", secs).is_none(), "unmanaged station rejects inbound controller")
+
+  // 6. Exchange admission, still_admitted, forward_allowed, and immediate revocation
+  let q_in = exchange_for("st_a", "ws_b", Bytes::new(0), None, None, None, -1L, Handle, 1000L, method="session.list")
+  q_in.inbound_controller = true
+  debug_assert(exchange_admitted(store_b, "st_b", q_in, secs), "q_in admitted while A in inbound_controllers")
+  let q_in_bad = exchange_for("st_a", "ws_b", Bytes::new(0), None, None, None, -1L, Handle, 1000L, method="memory.put")
+  q_in_bad.inbound_controller = true
+  debug_assert(!exchange_admitted(store_b, "st_b", q_in_bad, secs), "q_in with disallowed method rejected")
+  debug_assert(forward_allowed(store_b, "ws_b", "st_a", secs, true), "B serves port forwards to A while admitted")
+  debug_assert(still_admitted(store_b, "st_b", "ws_b", "st_a", secs, Ok(PeerAnswer::of(base_codec::json_null(), None)), inbound_controller=true).is_ok(), "still_admitted ok before revoke")
+
+  let q_out = exchange_for("st_b", "ws_b", Bytes::new(0), None, None, None, -1L, Read, 1000L, method="session.list")
+  q_out.controlled_target = true
+  debug_assert(exchange_admitted(store_a, "st_a", q_out, secs), "q_out admitted while B in controlled_workspaces")
+
+  // Revoke A on B and B on A -> immediately rejected!
+  match store_b.state { Some(s) => s.inbound_controllers = []; None => panic("missing state b") }
+  debug_assert(!exchange_admitted(store_b, "st_b", q_in, secs), "q_in rejected after revoke")
+  debug_assert(!forward_allowed(store_b, "ws_b", "st_a", secs, true), "port forward rejected after revoke")
+  debug_assert(still_admitted(store_b, "st_b", "ws_b", "st_a", secs, Ok(PeerAnswer::of(base_codec::json_null(), None)), inbound_controller=true).is_err(), "still_admitted fails after revoke")
+
+  match store_a.state { Some(s) => s.controlled_workspaces = []; None => panic("missing state a") }
+  debug_assert(!exchange_admitted(store_a, "st_a", q_out, secs), "q_out rejected after revoke")
+  debug_assert(!accepts_controlled_notification(store_a, "ws_b", "st_b", "task.changed", secs), "task.changed rejected after revoke")
+}
