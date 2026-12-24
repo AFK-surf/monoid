@@ -230,9 +230,9 @@ fn ClientCore::refresh_chat_moves(self : ClientCore, st : String, destinations :
   })
 }
 
-/// Aim any call's params where its moved chat now lives (`views/moved.ts` `aimed`):
-/// by `(station, thread)` -> `(dest.station, dest.thread)`; otherwise by `"session"`, `"chat"`, or
-/// (only when recorded in `moved`) `"key"` -> `dest.station`.
+/// Aim any call's params where its moved chat now lives (`views/moved.ts` `aimed`): by the session it names, `"key"`
+/// (only when recorded in `moved`) among them, before its thread. A page opened at the station a chat came from shows it
+/// under its thread's number where it is now, which the station it came from says nothing of.
 fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> base_codec::Json {
   let st = match cj_string(params, "station") {
     Some(s) if s.length() > 0 => s
@@ -243,13 +243,27 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
   }
   match moved_thread(params, "thread") {
     Some(th) => {
-      let (where_now, there, _) = self.resolve_moved_chat_target(st, Some(th), cj_string(params, "session"))
-      if where_now == st || !self.can_read_station(where_now) {
+      let session = cj_string(params, "session")
+      let key = if session.is_none() { self.moved_key_of(st, params) } else { None }
+      let named = if key.is_some() { key } else { session }
+      let (where_now, there, _) = self.resolve_moved_chat_target(st, Some(th), named)
+      if where_now == st {
+        return match named {
+          Some(s) if !s.starts_with("new:") => params
+          _ => match self.shown_moved_station(st, th) {
+            Some(shown) => j_set_field(params, "station", base_codec::json_str(shown))
+            None => params
+          }
+        }
+      }
+      if !self.can_read_station(where_now) {
         return params
       }
+      let aimed = j_set_field(params, "station", base_codec::json_str(where_now))
       match there {
-        Some(n) => j_set_field(j_set_field(params, "station", base_codec::json_str(where_now)), "thread", base_codec::json_int(n))
-        None => params
+        Some(n) => j_set_field(aimed, "thread", base_codec::json_int(n))
+        // (asked by its key: the thread it says is not what finds it there)
+        None => if key.is_some() { aimed } else { params }
       }
     }
     None => {
@@ -258,11 +272,8 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
           Some(s) if s.length() > 0 => s
           _ => continue
         }
-        if field == "key" {
-          match store::get_moved(self.db, st, session) {
-            sql::SqlResult::Ok(Some(_)) => ()
-            _ => continue
-          }
+        if field == "key" && self.moved_key_of(st, params).is_none() {
+          continue
         }
         let (where_now, _, _) = self.resolve_moved_chat_target(st, None, Some(session))
         if where_now != st && self.can_read_station(where_now) {
@@ -272,6 +283,55 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
       params
     }
   }
+}
+
+/// The `"key"` of a call where it is a session `st` moved: other calls' keys name other things.
+fn ClientCore::moved_key_of(self : ClientCore, st : String, params : base_codec::Json) -> Option[String] {
+  match cj_string(params, "key") {
+    Some(key) if key.length() > 0 => match store::get_moved(self.db, st, key) {
+      sql::SqlResult::Ok(Some(_)) => Some(key)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// The station an open page addressed at `st` shows a moved chat at, of a call naming that chat by its thread's number
+/// there alone. None where `st` knows a chat of that number itself: which of the two is meant is never guessed.
+fn ClientCore::shown_moved_station(self : ClientCore, st : String, th : Int) -> Option[String] {
+  let mut shown : Option[String] = None
+  for sub in self.router.active_subs_named("chat") {
+    if topic_text(sub.1, "station") != st { continue }
+    match self.chat_sub_resolved_target(sub.0) {
+      Some((at, Some(n))) if n == th && at != st => {
+        if shown.is_some() && shown != Some(at) { return None }
+        shown = Some(at)
+      }
+      _ => ()
+    }
+  }
+  match shown {
+    Some(at) if self.can_read_station(at) => match store::get_chat_by_thread_any(self.db, st, th) {
+      sql::SqlResult::Ok(None) => shown
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// A call `st` refused because its chat was handed on (`409 moved`), before this device heard of the move: the move kept
+/// as it says, and `params` aimed where the chat is. None where that names no other station.
+fn ClientCore::aim_refused_call(self : ClientCore, st : String, reply : HttpReply, params : base_codec::Json) -> Option[base_codec::Json] {
+  let (session, dest) = match moved_reply_of(st, reply) {
+    Some(route) => route
+    None => return None
+  }
+  note_chat_move_read(self.chat_move_reads, st, session)
+  if self.keep_chat_move(st, session, Some(dest)) {
+    self.refresh_chat_moves(st, destinations=[dest.station])
+  }
+  let aimed = self.aim_moved_call(params)
+  if cj_string(aimed, "station") == cj_string(params, "station") { None } else { Some(aimed) }
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
