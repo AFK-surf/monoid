@@ -250,6 +250,8 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
       Some(e) => if e == "no usable account on target station" || e == "no usable subscription account on target station" {
         // (a station from before this refusal had a code)
         i18n::tr(lang, "station.refused.chat.noAccountThere")
+      } else if away_said(e, lang, status) is Some(words) {
+        words
       } else if is_station_error_key(e) {
         let as_key = base_codec::json_obj([("key", base_codec::json_str(e))])
         if i18n::code_valid(as_key) { i18n::code_said(as_key, lang, origin) } else { i18n::tr(lang, e) }
@@ -265,6 +267,18 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// What a station that cannot take a request just now says with no code, whole and as every version of it says it
+/// (its door, its queues and its stop), in the reader's words; None for any other refusal.
+fn away_said(said : String, lang : String, status : Int) -> Option[String] {
+  match said {
+    "station is stopping" | "the station is stopping" | "station stopping" | "station_stopping" | "station is closing; retry on the new process" => Some(i18n::tr(lang, "station.refused.station.stopping"))
+    "station starting" | "the station is starting; try again shortly" | "the station is starting; ask again" => Some(i18n::tr(lang, "station.refused.station.starting"))
+    "the station is busy; try again shortly" | "station is busy" | "station busy" | "the station is stopping or busy: ask again" | "member duplex dispatcher is busy" | "too many pending overview requests" => Some(i18n::tr(lang, "station.refused.busy", [("status", status.to_string())]))
+    "the station did not answer in time; try again" => Some(i18n::tr(lang, "station.refused.rig.noAnswer"))
+    _ => None
+  }
 }
 
 /// Whether a station's refusal says one of `keys`, as the TypeScript core's `e.coded.key` checks do: `e` came from

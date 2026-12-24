@@ -1208,3 +1208,27 @@ test "station_no_route says each shared body as the TypeScript core's noRoute do
     }
   }
 }
+
+test "a station that cannot take a request just now is said in the reader's words, though it gave no code" {
+  let away = [
+    ("station is stopping", 503, "station.refused.station.stopping"),
+    ("the station is stopping", 503, "station.refused.station.stopping"),
+    ("station is closing; retry on the new process", 503, "station.refused.station.stopping"),
+    ("the station is starting; ask again", 503, "station.refused.station.starting"),
+    ("the station is busy; try again shortly", 503, "station.refused.busy"),
+    ("station is busy", 503, "station.refused.busy"),
+    ("the station did not answer in time; try again", 504, "station.refused.rig.noAnswer"),
+  ]
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for a in away {
+      let e = station_http_error(lang, a.1, ("{\"error\":\"" + a.0 + "\"}").to_bytes())
+      let want = i18n::tr(lang, a.2, [("status", a.1.to_string())])
+      if e.message != want || e.message == a.2 { panic(lang + " " + a.0 + ": " + e.message) }
+      if e.code != "http_" + a.1.to_string() { panic(a.0 + ": code " + e.code) }
+    }
+  }
+  // (words that only begin so are another refusal's own: said as they came)
+  let own = "the station is busy with a move of this chat"
+  let e = station_http_error("zh", 409, ("{\"error\":\"" + own + "\"}").to_bytes())
+  if e.message != own { panic(e.message) }
+}
