@@ -9,6 +9,7 @@ import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from 
 import { retryBoot } from "./boot-fetch.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
 import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
+import { ASKED, onMonoid } from "../login/newcomers.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
@@ -113,6 +114,27 @@ function opened(page: HandoffPage, desktopUrl: string, where: Where, routeKey: s
   });
 }
 
+/** Whether this page asked someone new whether they go to monoid: the sign-in page does not ask again. */
+let asked = false;
+
+/** Nobody signed in, a link the desktop app could open: offered there. */
+function offer(page: HandoffPage, action: Extract<BootAction, { kind: "offer-signed-out" }>): void {
+  page.showHandoff({ kind: "offer", target: handoffTarget(action.where.pathname, action.where.search) }, {
+    open: () => {
+      // (the offer taken, as the app's own is: later links go to the desktop app at once)
+      try {
+        localStorage.setItem(LINK_OPENS_KEY, LINK_OPENS_APP);
+      } catch {
+        // Storage refused: opened this once, not remembered.
+      }
+      opened(page, action.offerUrl, action.where, action.routeKey, true);
+      location.assign(action.offerUrl);
+    },
+    web: () => onInBrowser(page, action.where, action.routeKey, false),
+    stay: () => undefined,
+  });
+}
+
 function act(action: BootAction): void {
   switch (action.kind) {
     case "boot-app":
@@ -123,7 +145,7 @@ function act(action: BootAction): void {
       return guide("gpu");
     case "login":
       bootShow();
-      location.replace(action.loginUrl);
+      location.replace(action.loginUrl + (asked ? ASKED : ""));
       return;
     case "handoff":
       // (the page drawn before the desktop app is asked: nothing blank behind the browser's prompt, and the page's
@@ -137,18 +159,15 @@ function act(action: BootAction): void {
       );
     case "offer-signed-out":
       return handoff((page) => {
-        page.showHandoff({ kind: "offer", target: handoffTarget(action.where.pathname, action.where.search) }, {
-          open: () => {
-            // (the offer taken, as the app's own is: later links go to the desktop app at once)
-            try {
-              localStorage.setItem(LINK_OPENS_KEY, LINK_OPENS_APP);
-            } catch {
-              // Storage refused: opened this once, not remembered.
-            }
-            opened(page, action.offerUrl, action.where, action.routeKey, true);
-            location.assign(action.offerUrl);
+        const { where } = action;
+        const monoid = onMonoid(location.origin, where.pathname + where.search + where.hash, stored(() => localStorage), Date.now());
+        if (monoid === null) return offer(page, action);
+        page.showHandoff({ kind: "newcomer" }, {
+          open: () => location.assign(monoid),
+          web: () => {
+            asked = true;
+            offer(page, action);
           },
-          web: () => onInBrowser(page, action.where, action.routeKey, false),
           stay: () => undefined,
         });
       }, fallback);

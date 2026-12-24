@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PENDING } from "../web/src/app/referral.ts";
+import { ASKED, asked, onMonoid } from "../web/src/login/newcomers.ts";
+import { signInFrom } from "../web/src/login/return-to.ts";
 import { newcomersGoTo } from "../client/i18n/newcomers.ts";
 import { markSelectAccount, willSelectAccount } from "../web/src/login/select-account.ts";
 import { complete, SignInError } from "../web/src/login/signin.ts";
@@ -92,4 +95,17 @@ test("still.fail's sign-in page asks someone new whether they go to monoid, once
   } finally {
     g.sessionStorage = prev;
   }
+});
+
+test("on to monoid goes the same page, with the referral code this browser came with", () => {
+  const still = "https://app.still.fail";
+  const local = new MemoryStorage();
+  assert.equal(onMonoid(still, "/invite#token", local, 1000), "https://app.monoid.build/invite#token");
+  assert.equal(onMonoid(still, "/", null, 1000), "https://app.monoid.build/", "storage refused");
+  local.setItem(PENDING, JSON.stringify({ code: "ABCDEFGH", at: 1000 }));
+  assert.equal(onMonoid(still, "/invite?a=1#token", local, 2000), "https://app.monoid.build/invite?a=1&ref=ABCDEFGH#token");
+  assert.equal(onMonoid("https://app.monoid.build", "/", local, 2000), null);
+  const at = { pathname: "/invite", search: "?stay=1", hash: "#t" };
+  assert.equal(asked(new URL(signInFrom(at), still).search), false, "the page's own query is not the sign-in page's");
+  assert.equal(asked(new URL(signInFrom(at) + ASKED, still).search), true);
 });

@@ -13,6 +13,11 @@ import { devicePage, escape } from "./page";
 /** The links on the site and its codes to the apps monoid has too (index.ts /releases/latest): the rest are testers'. */
 const APPS = /^(?:mac|win|win-arm64|android)(?:-beta)?$/;
 
+/** Whether a sign-in coming back to `redirect` is one of our web pages' (auth.ts validRedirect; an app's is never https),
+ *  on whichever origin: the test channel's web signs in on the other (index.ts toPublic), and a console's person is
+ *  not new. */
+const ofWeb = (redirect: string | null) => redirect !== null && /^https:\/\/[^/?#]+\/auth\/callback$/.test(redirect);
+
 /** Whether `url` says its person goes on with still.fail. */
 const stays = (url: URL) => url.searchParams.get("stay") === "1";
 
@@ -41,6 +46,6 @@ export function beforeSignIn(request: Request): Response | null {
   const url = new URL(request.url);
   const next = newcomersGoTo(url.origin);
   if (!next || request.method !== "GET" || stays(url) || url.searchParams.has("client_id") || url.searchParams.get("prompt") === "select_account") return null;
-  if (url.searchParams.get("redirect_uri") === `${url.origin}/auth/callback`) return null;
+  if (ofWeb(url.searchParams.get("redirect_uri"))) return null;
   return page(request, `${next.replace("://app.", "://")}/`, "cloud.newcomer.open", "cloud.newcomer.staySignIn");
 }

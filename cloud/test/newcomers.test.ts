@@ -49,6 +49,9 @@ test("a sign-in on still.fail is asked first; one that asks which account, or th
     assert.equal(new URL(on.headers.get("location")!).searchParams.get("redirect_uri"), `${STILL}/v1/auth/google/callback`, "the sign-in as before");
     assert.equal((await ways(await get(signIn(app), BETA)))[0], "https://monoid.zone/", "the test channel's: monoid's");
     assert.equal((await get(signIn(`${STILL}/auth/callback`))).status, 302, "the web's page asks by itself");
+    const begun = await get(signIn(`${BETA}/auth/callback`), BETA);
+    assert.equal(new URL(begun.headers.get("location")!).origin, STILL, "the test channel's web signs in on the other");
+    assert.equal((await get(signIn(`${BETA}/auth/callback`))).status, 302, "which asks nothing either");
     assert.equal((await get(signIn(app, { prompt: "select_account" }))).status, 302, "here already");
 
     const id = "d".repeat(43);

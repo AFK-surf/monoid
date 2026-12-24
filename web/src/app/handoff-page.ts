@@ -1,9 +1,10 @@
 // The page shown in place of the app while a link goes to the desktop app, or may (boot-gate.ts): drawn by the page
-// itself, nothing of the app fetched. Two ways it stands:
+// itself, nothing of the app fetched. Three ways it stands:
 // - `opened`: the link was handed to the desktop app (the person chose so before, or just now): open it there again,
 //   go on in the browser (signing in there, where nobody is), or let go of the desktop app for later links.
 // - `offer`: nobody is signed in and the link could open in the desktop app: open it there (remembered, as the app's
 //   own offer is: link-handoff.ts), or sign in on the web.
+// - `newcomer`: on still.fail, before the offer: on to monoid, or go on with still.fail (login/newcomers.ts).
 // Its look is still.fail's stand-alone pages' (web/ui/src/standPage.tsx, cloud/src/page.ts: the illustration on the
 // bare paper ground, centred title and lead, compact pill buttons in a row, quiet link under them), its colours from
 // web/ui/src/palette.ts, light or dark and motion as app.html's first scripts set the root, the safe area by its vars,
@@ -108,7 +109,7 @@ function lang(): Lang {
 }
 
 /** The page put up, or put to `state` where it is up already; `acts` what its buttons do. In the `offer` state, its
- *  second button is `acts.web` (signing in) and its first `acts.open`. */
+ *  second button is `acts.web` (signing in) and its first `acts.open`; in `newcomer`, monoid is `acts.open`. */
 export function showHandoff(state: HandoffState, acts: HandoffActs): void {
   const l = lang();
   // (the product this host is, by its channel's name: the test channel's desktop app is the one its scheme opens,

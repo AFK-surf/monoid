@@ -366,6 +366,10 @@ test("the handoff page's words, in every language and for every link target: the
     }
     assert.equal(offerTitles.size, targets.length, `${lang} distinct offer titles`);
     assert.equal(openedTitles.size, targets.length, `${lang} distinct opened titles`);
+    const asked = handoffWords({ kind: "newcomer" }, lang, "still.fail");
+    assert.ok(asked.title.includes("monoid") && asked.primary.includes("monoid") && asked.secondary.includes("still.fail"), lang);
+    for (const said of [asked.title, asked.lead, asked.primary, asked.secondary]) assert.doesNotMatch(said, /web-boot\./, lang);
+    assert.equal(asked.quiet, null);
     assert.notEqual(handoffWords({ kind: "opened", signedOut: true }, lang, "x").secondary, handoffWords({ kind: "opened", signedOut: false }, lang, "x").secondary);
   }
 });

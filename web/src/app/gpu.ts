@@ -293,12 +293,17 @@ export function jspiGuideFor(b: Browser, lang: Lang | boolean, product: string =
 export type HandoffState =
   /** `signedOut`: nobody is signed in here, known already (going on in the browser is signing in). */
   | { readonly kind: "opened"; readonly signedOut: boolean; readonly target?: HandoffTarget }
-  | { readonly kind: "offer"; readonly target?: HandoffTarget };
+  | { readonly kind: "offer"; readonly target?: HandoffTarget }
+  /** Before the offer on still.fail: someone new is asked whether they go to monoid (login/newcomers.ts). */
+  | { readonly kind: "newcomer" };
 
 /** The words of a state, in `lang`, naming `product`: what the page and its buttons say (test/web-boot-gate.test.ts
  *  holds every language to them). */
 export function handoffWords(state: HandoffState, lang: Lang, product: string) {
   const say = (key: string) => bootText(lang, `web-boot.handoff.${key}`, { product });
+  if (state.kind === "newcomer") {
+    return { title: say("newcomer.title"), lead: say("newcomer.lead"), primary: say("newcomer.open"), secondary: say("newcomer.stay"), quiet: null };
+  }
   const target = state.target ?? "link";
   const suffix = target === "link" ? "" : `.${target}`;
   if (state.kind === "offer") {
