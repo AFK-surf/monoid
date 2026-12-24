@@ -190,26 +190,21 @@ test "recap: re-opening while open remounts a new session, disposes old session,
   recap_reset()
 }
 
-test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
-  recap_reset()
-  sf::set_words(sfbase::fill)
-  let calls : Array[(String, codec::Json)] = []
-  let src = recap_test_source(calls)
-  let summary = recap_data_of(src)
+fn recap_assert_png_3x(summary : RecapSummary, name : String, line : Int) -> Unit {
   let got : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
-      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail") |> ignore
+      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail") |> ignore
     },
     w=1280.0,
     h=800.0,
     platform=0,
-    loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail",
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail",
   )
   t.draw()
   ui::take_picture(
-    "christmas-recap/poster-3x-test",
+    name,
     536.0,
     fn(paper) { recap_poster_canvas_node(paper, summary, true) },
     fn(png) { got.v = png },
@@ -218,20 +213,26 @@ test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
   t.run_for(ui::move_most_ms)
   let bytes = match got.v {
     Some(b) => b
-    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture")
+    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture (\{name})")
   }
   if bytes.length() < 24 {
     panic("3x poster PNG too small: \{bytes.length()}")
   }
-  // Verify PNG signature: 89 50 4E 47 0D 0A 1A 0A
   if bytes[0].to_int() != 0x89 || bytes[1].to_int() != 0x50 || bytes[2].to_int() != 0x4E || bytes[3].to_int() != 0x47 {
     panic("invalid PNG magic bytes")
   }
-  // Parse IHDR width (big-endian uint32 at bytes 16..19)
   let png_w = (bytes[16].to_int() << 24) | (bytes[17].to_int() << 16) | (bytes[18].to_int() << 8) | bytes[19].to_int()
   if png_w < 1400 {
     panic("expected 3x poster PNG width >= 1400px, got \{png_w}")
   }
+}
+
+test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  recap_assert_png_3x(recap_data_of(src), "christmas-recap/poster-3x-test", 180)
   recap_reset()
 }
 
@@ -1638,6 +1639,8 @@ fn recap_test_view_json(
   streak_days~ : Int = 2,
   busiest_label~ : String = "10/30",
   busiest_value~ : String = "$30",
+  earliest_prompt~ : String = "",
+  latest_prompt~ : String = "",
   daily_bars~ : Array[Double] = [0.4, 1.0],
   monthly_bars~ : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
   reading~ : Bool = false,
@@ -1652,7 +1655,7 @@ fn recap_test_view_json(
   for v in monthly_bars {
     mb_json.push(codec::Json::Number(v, Option::None))
   }
-  codec::Json::Object(collections::ordered_map_from_array([
+  let entries : Array[(String, codec::Json)] = [
     ("year", codec::Json::Number(2026.0, Option::None)),
     ("startDay", codec::Json::String("2026-01-01")),
     ("endDay", codec::Json::String("2026-12-22")),
@@ -1687,7 +1690,14 @@ fn recap_test_view_json(
     ("reading", if reading { codec::Json::True } else { codec::Json::False }),
     ("partial", if partial { codec::Json::True } else { codec::Json::False }),
     ("empty", if empty { codec::Json::True } else { codec::Json::False }),
-  ]))
+  ]
+  if earliest_prompt != "" {
+    entries.push(("earliestPrompt", codec::Json::String(earliest_prompt)))
+  }
+  if latest_prompt != "" {
+    entries.push(("latestPrompt", codec::Json::String(latest_prompt)))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(entries))
 }
 
 test "recap: personal isolation subscribes only to usageRecap, never usage/chats/workload/archive/stations, and hides emails" {
@@ -2879,6 +2889,8 @@ test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthl
     streak_days=42,
     busiest_label="11/24",
     busiest_value="$248",
+    earliest_prompt="06:05",
+    latest_prompt="03:12",
     daily_bars=[],
     monthly_bars=[],
   )
@@ -2920,10 +2932,10 @@ test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthl
   }
   let summary = recap_data_of(src)
   sfbase::chats_typed_lookup.v = was
-  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 {
+  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 || summary.earliest_prompt != "06:05" || summary.latest_prompt != "03:12" {
     sf::set_language(Option::None)
     recap_reset()
-    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()}")
+    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()} times=\{summary.earliest_prompt}/\{summary.latest_prompt}")
   }
   sf::set_language(Option::None)
   recap_reset()
@@ -4351,5 +4363,216 @@ test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead 
 
   sfbase::chats_typed_lookup.v = was
   sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit wide/mobile/narrow zh+en, and export 3x PNG" {
+  let base = recap_test_source([])
+  let earliest_sig = signals::signal(" 06:18 ", same=fn(a, b) { a == b })
+  let latest_sig = signals::signal("02:45", same=fn(a, b) { a == b })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        let v = recap_test_view_json(
+          cost_text="$14,820",
+          calls_text="11.2 万 次",
+          tokens_text="168 亿",
+          active_days=268,
+          streak_days=42,
+          busiest_label="11/24",
+          busiest_value="$248",
+          earliest_prompt=earliest_sig.get(),
+          latest_prompt=latest_sig.get(),
+        )
+        sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+
+  // 1. Valid HH:MM parsing, json, time-only render_sig refresh on fallback and native year views
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let s1 = recap_data_of(src)
+  if s1.earliest_prompt != "06:18" || s1.latest_prompt != "02:45" || !s1.json.contains("\"earliestPrompt\":\"06:18\"") || !s1.json.contains("\"latestPrompt\":\"02:45\"") {
+    recap_reset()
+    panic("expected trimmed 06:18/02:45 in summary and json, got \{s1.earliest_prompt}/\{s1.latest_prompt} \{s1.json}")
+  }
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    earliest_sig.set("06:18")
+    latest_sig.set("02:45")
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player([]))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    if is_native {
+      match recap_session.untracked() {
+        Some(sess) =>
+        match sess.native {
+          Some(nat) => {
+            nat.open_year()
+            t.run_for(ui::move_most_ms)
+          }
+          Option::None => {
+            recap_cleanup(prev_host)
+            panic("expected native playback")
+          }
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected recap open")
+        }
+      }
+    }
+    earliest_sig.set("05:40")
+    t.run_for(ui::move_most_ms)
+    let s2 = signals::untracked(fn() { recap_data_of(src) })
+    let txt2 = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if s2.render_sig == s1.render_sig || !txt2.contains("05:40") || txt2.contains("06:18") {
+      recap_cleanup(prev_host)
+      panic("time-only refresh failed (native=\{is_native}): \{txt2}")
+    }
+    recap_cleanup(prev_host)
+  }
+
+  // 2. Invalid HH:MM (including non-BMP) rejected & omitted; single-side renders only present side
+  for bad in [("6:15", "24:00"), ("12:60", "--:--"), ("2026-12-24", "06:15:00"), ("😀1:2", "09:5😀")] {
+    earliest_sig.set(bad.0)
+    latest_sig.set(bad.1)
+    let sb = signals::untracked(fn() { recap_data_of(src) })
+    if sb.earliest_prompt != "" || sb.latest_prompt != "" || sb.json.contains("\"earliestPrompt\"") || sb.json.contains("\"latestPrompt\"") {
+      recap_reset()
+      panic("invalid prompt times (\{bad.0}, \{bad.1}) must be ignored, got \{sb.earliest_prompt}/\{sb.latest_prompt}")
+    }
+  }
+  earliest_sig.set("07:05")
+  latest_sig.set("")
+  let s_one = signals::untracked(fn() { recap_data_of(src) })
+  let t_one = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, s_one, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2985@stillfail",
+  )
+  t_one.draw()
+  let txt_one = collections::arr_map(t_one.words(), fn(w) { w.0 }).join("|")
+  if !txt_one.contains("07:05") || !txt_one.contains(sf::t("web-main.recap.earliestPrompt")) || txt_one.contains(sf::t("web-main.recap.latestPrompt")) {
+    recap_reset()
+    panic("single-side prompt time failed: \{txt_one}")
+  }
+
+  // 3. Layout across wide/mobile/narrow 320x568@1.3x (zh & en) + ordering + 3x PNG export
+  earliest_sig.set("06:18")
+  latest_sig.set("02:45")
+  for lang in [Option::None, Some("en")] {
+    let lang_tag = match lang { Some(l) => l, Option::None => "zh" }
+    for vp in [(1280.0, 800.0, 0, 1.0), (390.0, 844.0, 2, 1.0), (320.0, 568.0, 2, 1.3)] {
+      let (w, h, platform, fs) = vp
+      let tag = "prompt-times-\{lang_tag}-\{w.to_int()}x\{h.to_int()}@\{fs}"
+      recap_reset()
+      sfbase::christmas_recap_feature.set(true)
+      sf::set_language(lang)
+      sf::set_words(sfbase::fill)
+      let t = ui::Tester::new(
+        fn(_) { },
+        tree=fn(root) {
+          sf::set_language(lang)
+          sf::set_words(sfbase::fill)
+          recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        },
+        w=w,
+        h=h,
+        platform=platform,
+        loc="src/sfnoel/recap_overlay_wbtest_test.pion:3015@stillfail",
+      )
+      t.set_font_scale(fs)
+      t.draw()
+      recap_open_manual(src=Some(src))
+      t.frames(2)
+      if !t.words_over_now().is_empty() || !t.corner_faults().is_empty() {
+        let msg = t.words_over_now().join("; ") + " | " + t.corner_faults().join("; ")
+        sf::set_language(Option::None)
+        recap_reset()
+        panic("\{tag}: faults: \{msg}")
+      }
+      let words = t.words()
+      let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+      for want in [sf::t("web-main.recap.earliestPrompt"), sf::t("web-main.recap.latestPrompt"), "06:18", "02:45"] {
+        if !txt.contains(want) {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: missing \"\{want}\", got: \{txt}")
+        }
+      }
+      for it in words {
+        let (lbl, rx, ry, rw, rh, alpha) = it
+        if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5 || ry < -0.5 || ry + rh > h + 0.5) {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: overflow on \{lbl}: (\{rx}, \{ry}, \{rw}, \{rh}) in \{w}x\{h}")
+        }
+      }
+      match recap_find_word(t, sf::t("web-main.recap.title")) {
+        Some(rt) if rt.1 >= 4.0 => ()
+        Some(rt) => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: title top edge clipped: y=\{rt.1}")
+        }
+        Option::None => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: missing title")
+        }
+      }
+      for btn_key in ["web-main.recap.savePoster3x", "web-main.recap.replayShort", "web-main.recap.close"] {
+        let blbl = sf::t(btn_key)
+        match recap_find_button(t, blbl) {
+          Some(rb) if rb.1 >= 0.0 && rb.1 + rb.3 <= h - 0.5 => ()
+          Some(rb) => {
+            sf::set_language(Option::None)
+            recap_reset()
+            panic("\{tag}: action button \{btn_key} clipped in \{w}x\{h}: y=\{rb.1} h=\{rb.3}")
+          }
+          Option::None => {
+            sf::set_language(Option::None)
+            recap_reset()
+            panic("\{tag}: missing action button \{btn_key}")
+          }
+        }
+      }
+      match (recap_find_word(t, sf::t("web-main.recap.bentoBusiest")), recap_find_word(t, sf::t("web-main.recap.earliestPrompt")), recap_find_word(t, sf::t("web-main.recap.bentoModelDist"))) {
+        (Some(r_b), Some(r_e), Some(r_m)) if r_e.1 > r_b.1 && r_e.1 < r_m.1 => ()
+        _ => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: prompt times must sit between bentoBusiest and bentoModelDist")
+        }
+      }
+      sf::set_language(Option::None)
+      recap_reset()
+    }
+  }
+  sf::set_words(sfbase::fill)
+  recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
 }
