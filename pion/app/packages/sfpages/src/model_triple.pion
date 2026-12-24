@@ -1459,11 +1459,30 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // (no outer body scroll), so Flex shrinks the inner scroller to the exact room left after search, 全部模型, 思考深度,
   // any wrapping footer rows, and system bars.
   let row_h = fn() { sf::theme().rows.pick + sf::lit_apart }
+  let has_borrow = fn() { settings::field(v(), "borrow") is Some(codec::Json::Object(_)) }
+  let has_force = fn() { !has_borrow() && settings::text(v(), "force") != "" }
+  let has_safe_block = fn() { of != "new" && settings::field(v(), "safeModeBlock") is Some(codec::Json::Object(_)) }
+  let pending = fn() { settings::number(v(), "pendingStations").to_int() }
+  let has_under = fn() { pending() > 0 || has_borrow() || has_force() || has_safe_block() }
+  // Bound popover-mode inner scrollers to available viewport height so landscape phones never mount an
+  // unbounded vertical scroller inside panel_node's outer body scroller or clip the search/footer rows.
+  let popover_body_most = fn() {
+    let bars = ui::system_bars()
+    let avail = sf::dmax(0.0, b.window_h() - bars.top - bars.bottom - 16.0)
+    let foot_h = if triple_foot_visible(src, station, of, contents) {
+      if sf::theme().touch { 68.0 } else { 56.0 }
+    } else {
+      0.0
+    }
+    let under_h = if has_under() { 52.0 } else { 0.0 }
+    sf::dmax(120.0, avail - 2.0 * sf::panel_pad - foot_h - under_h)
+  }
   let list_most = fn() {
     if sheet {
       triple_sheet_rows * row_h()
     } else {
-      triple_list_h
+      let head_h = row_h() + ui::Space::px(.S2)
+      sf::dmin(triple_list_h, sf::dmax(88.0, popover_body_most() - head_h))
     }
   }
   // beside what opened it, where the models go by level, their room is its most at every level, whichever maker's are
@@ -1867,7 +1886,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         room.show(at_once=true, fn() { !flat() && !first_keys().is_empty() }, fn(h) { first_head(h) }, loc="src/sfpages/model_triple.pion@stillfail")
       }
       // (a sheet's cut in the middle of a row, so more of them over it is seen)
-      scroll(room, fn() { if sheet { (triple_first_sheet_rows + (if flat() { 2.0 } else { 0.0 })) * row_h() } else if flat() { list_most() } else { list_most() - to_all_h() } }, up, fn(scrolled) {
+      scroll(room, fn() { if sheet { (triple_first_sheet_rows + (if flat() { 2.0 } else { 0.0 })) * row_h() } else if flat() { list_most() } else { sf::dmax(44.0, list_most() - to_all_h()) } }, up, fn(scrolled) {
         // (the room between them each row's own: triple_first_gap)
         // (the room past the row at the panel's far end from what opened it taken back: none there, whichever row is
         // there as rows come and go, nothing of any row's said again at once)
@@ -2410,7 +2429,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
               let head_grow = sf::dmax(0.0, scale - 1.0) * line
               let gap_extra = sf::dmax(0.0, sf::lit_apart - 1.0) * (rows + sections).to_double()
-              triple_list_h + 44.0 + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
+              let natural = triple_list_h + 44.0 + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
+              sf::dmin(natural, popover_body_most())
             }
             sf::capped_node(col, param_cap, bleed=false, fn(sc) {
               sc.show(at_once=true, fn() { !all_efforts().is_empty() }, fn(sec) {
@@ -2441,11 +2461,6 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         |> ignore
       }
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    let has_borrow = fn() { settings::field(v(), "borrow") is Some(codec::Json::Object(_)) }
-    let has_force = fn() { !has_borrow() && settings::text(v(), "force") != "" }
-    let has_safe_block = fn() { of != "new" && settings::field(v(), "safeModeBlock") is Some(codec::Json::Object(_)) }
-    let pending = fn() { settings::number(v(), "pendingStations").to_int() }
-    let has_under = fn() { pending() > 0 || has_borrow() || has_force() || has_safe_block() }
     if !sheet {
       all_of.show(has_under, fn(d) {
         sf::style_node(d, fn() { triple_under_rule() }, loc="src/sfpages/model_triple.pion@stillfail")
