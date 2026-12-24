@@ -20,6 +20,7 @@ let BODY_TABLES : Array[String] = ["chat", "chat_tag", "chat_counts", "moved", "
 struct ListMade {
   db : sql::Sql
   gens : Array[Int64]
+  losses : Int64
   /// The viewer's marks of every row the list read (`marks_fingerprint`) and its own ids.
   marks : String
   /// The rows read, each `(station, id, thread, db_unread)`.
@@ -101,7 +102,7 @@ fn ListReads::body_again(
   out_unknown_runtimes : Array[String],
 ) -> Option[base_codec::Json] {
   let made = match self.made { Some(m) => m; None => return None }
-  if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) || !physical_equal(made.db, db) {
+  if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) || !physical_equal(made.db, db) || made.losses != db.soon_rollback_count() {
     return None
   }
   for st in stations { if !self.counts.contains(st) { return None } }
@@ -117,6 +118,189 @@ fn ListReads::body_again(
   let (body, unknown) = match prepare_body { Some(prepare) => prepare(made.raw); None => (made.raw, []) }
   self.body = Some(body)
   self.unknown_runtimes = unknown
+  self.clear_told()
+  self.adv_gen_from = -1L
   for runtime in unknown { out_unknown_runtimes.push(runtime) }
   Some(body)
+}
+
+/// Clear the cached row window, its generation stamp, and any grouped prefix together.
+fn ListReads::clear_window(self : ListReads) -> Unit {
+  self.window = None
+  self.window_gen = -1L
+  self.group_window = None
+}
+
+/// Advance matching cached generations across a committed `chat` span `[start, end)`.
+/// Complete commits advance all three; incomplete commits only advance lists outside
+/// `touched_station`, and skip `made.gens[0]` while the list holds cross-workspace openers.
+fn ListReads::advance_committed_span(
+  self : ListReads,
+  d : sql::Sql,
+  start : Int64,
+  end : Int64,
+  rows_complete : Bool,
+  touched_station : Option[String],
+) -> Unit {
+  if self.db_id != d.id { return }
+  let advance_made = if rows_complete {
+    true
+  } else {
+    match (touched_station, self.query) {
+      (Some(st), Some(q)) if !q.stations.contains(st) => self.opener_keys.length() == 0
+      _ => return
+    }
+  }
+  let mut moved = false
+  if self.window_gen == start { self.window_gen = end; moved = true }
+  if self.group_window is Some(gw) && gw.gen == start {
+    self.group_window = Some(GroupWindow::{ ..gw, gen: end })
+    moved = true
+  }
+  if advance_made && self.made is Some(m) && physical_equal(m.db, d) && m.gens.length() > 0 && m.gens[0] == start {
+    m.gens[0] = end
+    moved = true
+  }
+  if moved && self.adv_gen_from < 0L { self.adv_gen_from = start }
+}
+
+/// Revert cached generations that were speculatively advanced across commits
+/// on a single list, without clearing untouched caches, counts, or group sums.
+fn ListReads::revert_advanced_span(self : ListReads) -> Unit {
+  if self.adv_gen_from < 0L { return }
+  let base = self.adv_gen_from
+  self.adv_gen_from = -1L
+  if self.window_gen > base { self.window_gen = base }
+  if self.group_window is Some(gw) && gw.gen > base {
+    self.group_window = Some(GroupWindow::{ ..gw, gen: base })
+  }
+  if self.made is Some(m) && m.gens.length() > 0 && m.gens[0] > base {
+    m.gens[0] = base
+  }
+}
+
+/// Revert speculatively advanced list generations across all lists when `row_span` breaks.
+/// Lists that were never advanced across a commit remain completely untouched.
+fn RowsMemo::revert_advanced_spans(self : RowsMemo) -> Unit {
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) {
+      list.revert_advanced_span()
+    }
+  }
+}
+
+/// Record a touched row in the bounded `row_touched` map; overflow breaks the span and reverts advanced list gens.
+fn RowsMemo::record_touch(self : RowsMemo, station : String, id : String) -> Unit {
+  if self.row_gen_to < 0L { return }
+  let key = memo_key(station, id)
+  if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) {
+    self.break_row_span()
+    self.revert_advanced_spans()
+  } else {
+    self.row_touched.set(key, self.row_gen_to)
+  }
+}
+
+fn memo_dk_of(scoped_key : String) -> String {
+  let p = scoped_key.index_of("\u{1}")
+  if p < 0 { "" } else { scoped_key.slice(p + 1, scoped_key.length()) }
+}
+
+fn RowsMemo::note_memo_key(self : RowsMemo, scoped_key : String) -> Unit {
+  let dk = memo_dk_of(scoped_key)
+  if dk != "" { self.memo_dks.set(dk, self.memo_dks.get(dk).unwrap_or(0) + 1) }
+}
+
+fn RowsMemo::drop_memo_key(self : RowsMemo, scoped_key : String) -> Unit {
+  let dk = memo_dk_of(scoped_key)
+  if dk == "" { return }
+  let n = self.memo_dks.get(dk).unwrap_or(0)
+  if n <= 1 { self.memo_dks.remove(dk) } else { self.memo_dks.set(dk, n - 1) }
+}
+
+/// Handle direct `touch_row` calls without `row_told`:
+/// Contract: direct `touch_row` (without `row_told`) is ONLY for archived keys
+/// (e.g. `sync/src/cc_station_hooks.pion`); active row writes must go through `row_told`
+/// so 1024-entry LRU eviction in `memo.rows` can never bypass list invalidation.
+/// - Opener hits drop `body` only (keeping `window`, `counts`, and `group_sums`).
+/// - Archived-only rows never present in `memo.rows` leave active lists completely intact.
+/// - Keys currently tracked in `memo.rows` revert only speculatively advanced gens (never wiping `counts`/`group_sums`).
+fn RowsMemo::touch_lists_for_key(self : RowsMemo, station : String, id : String) -> Unit {
+  let dk = memo_key(station, id)
+  let in_memo = self.memo_dks.get(dk).unwrap_or(0) > 0
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) {
+      if list.opener_keys.contains(dk) { list.body = None }
+      if in_memo {
+        match list.query {
+          Some(q) if q.stations.contains(station) => list.revert_advanced_span()
+          None => list.revert_advanced_span()
+          _ => ()
+        }
+      }
+    }
+  }
+}
+
+/// True when `m.gens[3]` (`BODY_TABLES[3] == "moved"`) still matches the DB's current `moved` generation.
+fn moved_gen_matches(m : ListMade, db : sql::Sql) -> Bool {
+  let mg = overlay_table_gen(db, "moved")
+  mg >= 0L && m.gens.length() > 3 && m.gens[3] == mg
+}
+
+/// Reconcile `self.moved` against the freshly read `next` set. When `moved`'s generation moved
+/// (or isn't trusted) and either the key set changed or `row_told` may have consulted a stale
+/// `self.moved` while `moved` was non-empty, drop the cached window and counts before replacing `self.moved`.
+fn ListReads::reconcile_moved(
+  self : ListReads,
+  db : sql::Sql,
+  stations : Array[String],
+  next : Map[String, Bool],
+  moved_gen : Int64,
+) -> Unit {
+  let gen_unchanged = match (self.query, self.made) {
+    (Some(q), Some(m)) =>
+    same_list_args(q.stations, stations) &&
+    physical_equal(m.db, db) &&
+    m.losses == db.soon_rollback_count() &&
+    moved_gen >= 0L &&
+    m.gens.length() > 3 &&
+    m.gens[3] == moved_gen
+    _ => false
+  }
+  if !gen_unchanged {
+    let mut changed = false
+    let mut bad_key = false
+    let dirty_stations : Map[String, Bool] = Map::new()
+    for k in self.moved.keys() {
+      if !next.contains(k) {
+        changed = true
+        let p = k.index_of("\u{1}")
+        if p >= 0 { dirty_stations.set(k.slice(0, p), true) } else { bad_key = true }
+      }
+    }
+    for k in next.keys() {
+      if !self.moved.contains(k) {
+        changed = true
+        let p = k.index_of("\u{1}")
+        if p >= 0 { dirty_stations.set(k.slice(0, p), true) } else { bad_key = true }
+      }
+    }
+    let stale_told = !changed && self.told_seen.length() > 0 && self.moved.length() > 0 && match self.made {
+      Some(m) => moved_gen < 0L || m.gens.length() <= 3 || m.gens[3] != moved_gen
+      None => false
+    }
+    if changed || stale_told {
+      self.drop_window()
+      if stale_told || bad_key {
+        self.drop_counts()
+      } else {
+        for st in dirty_stations.keys() {
+          self.counts.remove(st)
+          self.drop_groups(st)
+        }
+      }
+    }
+  }
+  self.moved = next
 }

@@ -83,7 +83,7 @@ fn ListReads::row_told_personal_collapsed(list : ListReads, station : String, id
   let open_touched = match old { Some(r) => matches_open(r); None => false } ||
   (match next { Some(r) => matches_open(r); None => false })
   if pinned_touched {
-    list.window = None
+    list.clear_window()
     list.body = None
   } else if open_touched || list.has_pending || list.has_changing {
     list.body = None
