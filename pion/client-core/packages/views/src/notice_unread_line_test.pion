@@ -98,19 +98,19 @@ test "project_chat skips queued and foldable notices for unreadLine while advanc
 
 test "AttendState::chat skips queued notices for unreadLine while still reading past them" {
   let a = AttendState::new()
-  let val = nul_parse(
+  let page = nul_parse(
     "{\"thread\":{\"id\":7,\"read\":1},\"more\":false,\"messages\":[" +
     "{\"seq\":1,\"createdAt\":100,\"mine\":true}," +
     "{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\"}}" +
     "]}",
   )
-  let (dues, out) = a.chat("st1", Some("s1"), val, 1000L)
+  let (dues, out) = a.chat("st1", Some("s1"), page, 1000L)
   nul_must(j_opt_int(out, "unreadLine") == None, "queued-only chat has no unreadLine")
   nul_must(dues.length() == 0, "hidden chat emits no read receipt yet")
 
   let b = AttendState::new()
   b.focus(parse_attend_focus(nul_parse("{\"station\":\"st1\",\"thread\":7,\"session\":\"s1\",\"visible\":true,\"focused\":true}")), 1000L, "w1")
-  let (dues2, out2) = b.chat("st1", Some("s1"), val, 1000L)
+  let (dues2, out2) = b.chat("st1", Some("s1"), page, 1000L)
   nul_must(j_opt_int(out2, "unreadLine") == None, "visible queued-only chat has no unreadLine")
   nul_must(dues2.length() == 1 && dues2[0].thread == 7 && dues2[0].up_to == 2, "still advances read watermark past queued notice")
 }
