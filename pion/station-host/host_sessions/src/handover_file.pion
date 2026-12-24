@@ -317,6 +317,16 @@ fn pending_notices(n : InboxNotices) -> Map[String, Array[String]] {
     for x in n.pending[key] { texts.push(job_runs::notice_with_run(redact_password_notice_for_handover(x.text), x.run)) }
     if texts.length() > 0 { out.set(key, texts) }
   }
+  // (a call in the background answers this process alone: one that has not is told so, never left waited for)
+  for c in n.moved {
+    let texts = out.get(c.key).unwrap_or([])
+    let (text, error) = match c.done.take_behind() {
+      Some(body) => moved_answer(body, "", "")
+      None => ("The station restarted before it answered. What it did is not known: look before you do it again.", true)
+    }
+    texts.push(moved_call_said(c, text, error))
+    out.set(c.key, texts)
+  }
   out
 }
 

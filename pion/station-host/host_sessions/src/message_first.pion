@@ -1,10 +1,14 @@
 import "base_codec"
 import "host_http"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_sys"
 
 // A message that comes while an agent waits on something is read at once (a profile's `backgroundOnMessage`, on unless
 // turned off): Claude Code is asked to move its own commands and subagents to the background (runner.pion), and the
-// station answers early the calls of its own tools it can. Why the second: Claude Code moves no MCP call, so a message
-// waited out a minute of `station_task log` to a slow station.
+// station moves the calls of its tools and of the servers it connects itself. Why the second: Claude Code moves no MCP
+// call, so a message waited out a minute of `station_task log` to a slow station.
 
 // Whether a new message goes before what the agent of `id` waits on (hub.ts `backgroundOnMessage`). Read as each message
 // comes, so a switch turned meanwhile holds for the turn under way. A copy of a pool's subscription has a choice of its
@@ -35,46 +39,45 @@ fn claude_holds_turn(frame : base_codec::Json) -> Bool {
 
 struct HeldCall {
   id : String
-  // It goes on without its caller, under the key it was given; else a read, nothing of it is lost by asking again.
-  keyed : Bool
+  name : String
   done : host_http::Pending
   // The actor's clock as it began.
   since : Int64
 }
 
-// How long a call may keep a new message waiting: most end well within it, and are left to give their own answer.
-let HOLDS_MESSAGE_MS : Int64 = 5000L
-
-// The tools whose wait a message may end: those that only read, and station_task's steps, each kept by its task's key.
-// None else: an agent told nothing of how a post, a file or a secret's command went would do it twice, and one told
-// nothing of the station a task was placed on ("auto", or none named) could not ask after it.
-fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
-  match name {
-    "station_task" => match field(args, "action").trim() {
-      "get" | "log" | "list" | "mirrors" => Some(false)
-      "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "" && !sched_task_auto(args) => Some(true)
-      _ => None
-    }
-    // (one that asks for files brings them here: more than a read)
-    "chat_read" | "chat_history" if !(prop(args, "fetch") is Null) => None
-    "station_list" | "chat_read" | "chat_history" | "chat_list" | "session_history" | "session_usage" | "search" => Some(false)
-    _ => None
-  }
+// A call in the background: `n`, the number its agent was told, and the turn that made it.
+struct MovedCall {
+  n : Int
+  key : String
+  turn : String
+  name : String
+  done : host_http::Pending
 }
 
-// Claude Code's alone: the setting is its own.
+// How long a call may keep a new message waiting: one that ends at once gives its own answer.
+let HOLDS_MESSAGE_MS : Int64 = 1000L
+
+// The most of an answer told in words; the rest is in a file.
+let MOVED_SAYS_MOST : Int = 50000
+
+// Every tool call of a turn, the station's own tool or another server's, as it begins; one answered at once is dropped
+// at the next look. Only Claude Code's: the setting is its own. Not what speaks for the turn: its answer says whether
+// the turn may end.
 fn hold_call(owner : TurnOwner, session : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
   let q = match owner.active.get(session) { Some(r) if r.queue.exact => r.queue; _ => return }
-  let keyed = match yields_to_message(name, args) { Some(k) => k; None => return }
+  let name = if name == "station_tool" { field(args, "name").trim() } else { name }
+  if name == "chat_post" || name == "chat_state" { return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }
-  left.push(HeldCall::{ id: base_codec::json_stringify(id), keyed, done, since })
+  left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since })
   q.calls = left
 }
 
-// Answers the calls that keep a message from being read: one given to the turn's agent and not read yet, whichever
-// came first. The work itself goes on. Says how long until the next is due, -1 for none.
-fn answer_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
+// Moves to the background the calls that keep a message from being read: one given to the turn's agent and not read
+// yet, whichever came first. Each goes on, and its answer is told the agent as a station notice (`tell_moved_calls`).
+// Says how long until the next is due, -1 for none.
+fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
+  forget_stopped_calls(owner)
   let mut next = -1L
   for key in owner.active.keys() {
     let r = owner.active[key]
@@ -90,15 +93,112 @@ fn answer_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
         if next < 0L || due < next { next = due }
         continue
       }
-      let said = if c.keyed {
-        "Not finished: a new message came while you waited, and you are answered early to read it. This goes on by itself: ask station_task get with the same key how it went before starting anything again."
-      } else {
-        "Not finished: a new message came while you waited, and you are answered early to read it. Nothing was changed: call again if you still need this."
-      }
+      let n = owner.notices.moves + 1
       let id = match base_codec::json_parse(c.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let _ = c.done.send(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json()))
+      let said = "Moved to the background as #" + n.to_string() + ", as a new message came. It goes on there, and its answer comes to you by itself in a message from the station: do not call it again or wait for it."
+      if c.done.move_on(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json())) {
+        owner.notices.moves = n
+        owner.notices.moved.push(MovedCall::{ n, key, turn: r.turn, name: c.name, done: c.done })
+      }
     }
     q.calls = left
   }
   next
+}
+
+// A turn a person stopped is not begun again by what it had in the background.
+fn forget_stopped_calls(owner : TurnOwner) -> Unit {
+  if owner.notices.moved.length() == 0 { return }
+  let left : Array[MovedCall] = []
+  for c in owner.notices.moved {
+    if owner.stopping.get(c.key) == Some(c.turn) && owner.switching.get(c.key) != Some(c.turn) { continue }
+    left.push(c)
+  }
+  owner.notices.moved = left
+}
+
+fn moved_call_said(c : MovedCall, text : String, error : Bool) -> String {
+  "#" + c.n.to_string() + " (" + c.name + "), moved to the background before, " + (if error { "failed" } else { "ended" }) + ":\n" + text
+}
+
+// The answers come since of calls in the background, each told its session's agent. Says whether any was.
+fn tell_moved_calls(w : World, db : sql_db::Db, owner : TurnOwner) -> Bool {
+  forget_stopped_calls(owner)
+  let left : Array[MovedCall] = []
+  let mut told = false
+  for c in owner.notices.moved {
+    let body = match c.done.take_behind() { Some(b) => b; None => { left.push(c); continue } }
+    let (text, error) = moved_answer(body, session_workspace_dir(db, c.key), clock_now_ms(w).to_string() + "-" + c.n.to_string())
+    match owner.notices.push(db, c.key, moved_call_said(c, text, error), clock_now_ms(w)) {
+      Ok(pushed) => told = told || pushed
+      Err(e) => { io_eprintln(w, "could not tell a call's answer: " + e.message); left.push(c) }
+    }
+  }
+  owner.notices.moved = left
+  told
+}
+
+// A tool's answer in words, and whether it failed. What words cannot carry (a picture, a long text) is kept in a file
+// of the session's workspace, named in its place.
+fn moved_answer(body : String, workspace : String, name : String) -> (String, Bool) {
+  let answer = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return (body, true) }
+  let result = prop(answer, "result")
+  if result is Null {
+    let why = field(prop(answer, "error"), "message")
+    return (if why != "" { why } else { body }, true)
+  }
+  let said : Array[String] = []
+  let mut files = 0
+  let keep = fn(bytes : Bytes, ext : String) -> Option[String] {
+    files += 1
+    keep_moved_answer(workspace, name + "-" + files.to_string() + ext, bytes)
+  }
+  match prop(result, "content") {
+    Arr(items) => {
+      for item in items {
+        let kind = field(item, "type")
+        if kind == "text" { said.push(field(item, "text")); continue }
+        let data = field(item, "data")
+        match (if data == "" { None } else { base_codec::base64_decode(data) }) {
+          Some(bytes) => said.push(match keep(bytes, moved_ext(field(item, "mimeType"))) {
+            Some(path) => "[" + kind + ": " + path + "]"
+            None => "[" + kind + ", which could not be kept: call again if you need it]"
+          })
+          None => said.push(base_codec::json_stringify(item))
+        }
+      }
+    }
+    _ => ()
+  }
+  if said.length() == 0 {
+    match prop(result, "structuredContent") { Null => (); v => said.push(base_codec::json_stringify(v)) }
+  }
+  let text = said.join("\n")
+  let error = prop(result, "isError") is Bool(true)
+  if text.length() <= MOVED_SAYS_MOST { return (text, error) }
+  let start = station_common::truncate_utf8(text, MOVED_SAYS_MOST / 10)
+  match keep(text.to_bytes(), ".txt") {
+    Some(path) => (start + "\n[cut here: the whole answer is in " + path + "]", error)
+    None => (start + "\n[cut here: the rest could not be kept, call again if you need it]", error)
+  }
+}
+
+fn moved_ext(mime : String) -> String {
+  match mime {
+    "image/png" => ".png"
+    "image/jpeg" => ".jpg"
+    "image/gif" => ".gif"
+    "image/webp" => ".webp"
+    _ => ".bin"
+  }
+}
+
+// (its own directory, kept out of a repository the workspace is)
+fn keep_moved_answer(workspace : String, name : String, bytes : Bytes) -> Option[String] {
+  if workspace == "" { return None }
+  let dir = workspace + "/.stillfail-answers"
+  if !(station_jobs::sys_fs().mkdir_p)(dir) { return None }
+  let _ = station_sys::write_file_atomic(dir + "/.gitignore", "*\n".to_bytes())
+  let path = dir + "/" + name
+  if station_sys::write_file_atomic(path, bytes, mode=384) { Some(path) } else { None }
 }
