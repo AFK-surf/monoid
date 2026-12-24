@@ -5497,35 +5497,55 @@ class PlanLaneGatesTest(unittest.TestCase):
                     self.assertIn(f"MARKER={'1' if want_marker else '0'}", p.stdout, p.stdout)
                     self.assertNotIn("--no-run", p.stdout)
 
-            # With the merge queue's snapshot of this commit, a main push builds every test, runs none, and saves that
-            # snapshot as its own. Any other event ignores the file.
-            for ev, ref, taken in [
-                ("push", "refs/heads/main", True),
-                ("workflow_dispatch", "refs/heads/main", False),
-                ("schedule", "refs/heads/main", False),
-                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False),
-                ("pull_request", "refs/pull/1/merge", False),
-            ]:
-                with self.subTest(event=ev, queue_snapshot=True):
-                    rtmp = os.path.join(tmp, f"queue-{ev}")
+            # The queue's snapshot is the baseline wherever main's own is not of a nearer commit. On a main push, one of
+            # the commit the plan names builds every test, runs none, and is saved as main's own.
+            head, mid, old = "a" * 40, "b" * 40, "c" * 40
+            pr, main = ("pull_request", "refs/pull/1/merge"), ("push", "refs/heads/main")
+            mg = ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1")
+            for n, ((ev, ref), commits, main_at, queue_sha, want) in enumerate([
+                (pr, [head, mid], None, head, "queue"),
+                (mg, [head, mid], old, head, "queue"),
+                (mg, [head, mid], mid, head, "queue"),
+                (mg, [head, mid, old], mid, head, "main"),
+                (mg, [head], head, head, "queue"),
+                (main, [head], old, head, "build"),
+                (main, [head, mid], old, mid, "build"),
+                (main, [head, mid], old, head, "queue"),
+                (main, [head, mid, old], mid, head, "main"),
+                (("workflow_dispatch", "refs/heads/main"), [head], old, head, "all"),
+                (("schedule", "refs/heads/main"), [head], old, head, "all"),
+            ]):
+                with self.subTest(event=ev, commits=len(commits), main_at=main_at, queue_sha=queue_sha):
+                    rtmp, home = os.path.join(tmp, f"queue-{n}"), os.path.join(tmp, f"home-{n}")
+                    cached = os.path.join(home, ".cache", "pion-reach", "client-core-linux-x64")
                     os.makedirs(rtmp)
-                    with open(os.path.join(rtmp, "queue-reach.json"), "w", encoding="utf-8") as rf:
-                        rf.write("queue")
+                    os.makedirs(cached)
+                    files = {os.path.join(rtmp, "queue-reach.json"): "queue", os.path.join(cached, "reach.json"): "main",
+                             os.path.join(rtmp, "queue-reach.commits"): "".join(f"{c}\n" for c in commits)}
+                    if main_at:
+                        files[os.path.join(cached, "commit")] = main_at + "\n"
+                    for name, said in files.items():
+                        with open(name, "w", encoding="utf-8") as rf:
+                            rf.write(said)
                     env = {
                         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                        "HOME": os.path.join(tmp, "home"),
+                        "HOME": home,
                         "RUNNER_TEMP": rtmp,
                         "GITHUB_EVENT_NAME": ev,
                         "GITHUB_REF": ref,
+                        "QUEUE_SHA": queue_sha,
                     }
                     p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
-                    self.assertEqual("--no-run" in p.stdout, taken, p.stdout)
+                    self.assertEqual("--no-run" in p.stdout, want == "build", p.stdout)
                     out = os.path.join(rtmp, "client-core-reach.json")
-                    self.assertEqual(os.path.exists(out), taken)
-                    if taken:
+                    self.assertEqual(os.path.exists(out), want == "build")
+                    if want == "build":
                         self.assertNotIn("--affected-from", p.stdout)
                         self.assertNotIn("--write-reach", p.stdout)
                         self.assertIn("MARKER=1", p.stdout)
+                    else:
+                        base = {"queue": os.path.join(rtmp, "queue-reach.json"), "main": os.path.join(cached, "reach.json")}
+                        self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [])
 
         # pack-ci skips --used-since when an incremental main push ran.
         m_used = re.search(
