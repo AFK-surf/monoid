@@ -1,0 +1,102 @@
+import "codec"
+import "collections"
+import "signals"
+
+// The app started anew over the same prefs: `kept` is what the core keeps, each prefs.set of `qcc` merged into it.
+struct KeptRig {
+  mut kept : collections::OrderedMap[String, codec::Json]
+  mut writes : Int
+}
+
+fn kept_step(rig : KeptRig) -> Unit {
+  skydive_keep(Some(codec::Json::Object(rig.kept)), fn(name, params, _done) {
+    if name != "prefs.set" {
+      panic("QCC's settings are kept by prefs.set, not " + name)
+    }
+    rig.writes += 1
+    match field(Some(params), "qcc") {
+      Some(codec::Json::Object(m)) => {
+        let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        for k in ["on", "keys", "dryRun", "reasoning", "source", "station", "profile", "label", "direct", "email"] {
+          match m.get(k) {
+            Some(codec::Json::Null) => ()
+            Some(v) => next.set(k, v)
+            Option::None => match rig.kept.get(k) {
+              Some(v) => next.set(k, v)
+              Option::None => ()
+            }
+          }
+        }
+        rig.kept = next
+      }
+      _ => panic("prefs.set says no qcc: " + params.stringify())
+    }
+  })
+}
+
+test "QCC's account, switch and shortcut come back as the app is started again" {
+  reset()
+  let rig = KeptRig::{ kept: collections::ordered_map_new(), writes: 0 }
+  kept_step(rig)
+  if rig.writes != 0 { panic("nothing chosen, nothing written") }
+  skydive_set_hotkey_accel("Ctrl+Shift+K")
+  skydive_set_hotkey_mode(true)
+  skydive_set_reasoning_mode("high")
+  skydive_set_dry_run_mode(true)
+  skydive_request_unrestricted(true, fn(approve) { approve() })
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  kept_step(rig)
+  if rig.writes != 1 { panic("one write of what changed, got " + rig.writes.to_string()) }
+
+  reset()
+  let hotkeys : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    set_hotkey_enabled: fn(on) { hotkeys.v.push(on.to_string() + " " + skydive_state_untracked().hotkey_accel) },
+  })
+  kept_step(rig)
+  let s = skydive_state_untracked()
+  if !s.hotkey_enabled || hotkeys.v != ["true Ctrl+Shift+K"] {
+    panic("the shortcut kept is registered as the app starts: " + hotkeys.v.join(","))
+  }
+  if !skydive_has_ready_account(s) || s.auth_source != "profile" || s.auth_profile_station != "ws1/mac1" || s.auth_profile_id != "cx-a" || s.auth_profile_label != "lin@example.com (Pro)" {
+    panic("the account chosen must be chosen still")
+  }
+  if s.reasoning != "high" || !s.dry_run { panic("how it works must be kept") }
+  if s.unrestricted_control { panic("unrestricted control must start off") }
+  kept_step(rig)
+  if rig.writes != 1 { panic("putting back what is kept writes nothing") }
+
+  // Turned off and the account let go of: off and none at the next start.
+  skydive_set_hotkey_mode(false)
+  skydive_update_state(fn(x) { skydive_apply_logout_result(x, true, "") })
+  kept_step(rig)
+  reset()
+  kept_step(rig)
+  let off = skydive_state_untracked()
+  if off.hotkey_enabled || skydive_has_ready_account(off) { panic("what was turned off must stay off") }
+  reset()
+}
+
+test "QCC's direct sign-in is kept through one on its way, and let go of as it is signed out" {
+  reset()
+  let rig = KeptRig::{ kept: collections::ordered_map_new(), writes: 0 }
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, auth_source: "standalone", auth_status: "signed_in", auth_email: "kai@example.com", standalone_status: "signed_in", standalone_email: "kai@example.com" }
+  })
+  kept_step(rig)
+  for status in ["signing_in", "error"] {
+    skydive_update_state(fn(s) { SkydiveUiState::{ ..s, auth_status: status, standalone_status: status } })
+    kept_step(rig)
+  }
+  reset()
+  kept_step(rig)
+  let s = skydive_state_untracked()
+  if !skydive_has_ready_account(s) || s.auth_status != "signed_in" || s.standalone_email != "kai@example.com" {
+    panic("the direct sign-in must be there still")
+  }
+  skydive_update_state(fn(x) { skydive_apply_logout_result(x, false, "") })
+  kept_step(rig)
+  if rig.kept.length() != 0 { panic("signed out: nothing of it kept: " + codec::Json::Object(rig.kept).stringify()) }
+  reset()
+}
