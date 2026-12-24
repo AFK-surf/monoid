@@ -1,6 +1,6 @@
-// Why the Hub refused a connection before its welcome (an `error` frame in the handshake), kept for the Hub's own row
-// (`HubClientPool::hub_status`). What the link carried ends `HUB_UNAVAILABLE` as with any lost socket, so the P2P
-// fallback and the backoff follow that code alone, never this one.
+// Why the Hub refused a connection before its welcome (an `error` frame in the handshake) or ended one (`kicked`), kept
+// for the Hub's own row (`HubClientPool::hub_status`) until it lets one in. What the link carried ends `HUB_UNAVAILABLE`
+// as with any lost socket, so the P2P fallback and the backoff follow that code alone, never this one.
 import "base_codec"
 import "effect"
 import "present"
@@ -9,8 +9,8 @@ import "present"
 let HUB_REFUSAL_WORDS : Int = 200
 let HUB_REFUSAL_CODE : Int = 64
 
-/// `code`: the Hub's word for it (`unauthorized`), `unknown` where it gave none that is one; `why`: its words, with no
-/// secret in them ("" none).
+/// `code`: the Hub's word for it (`unauthorized`; a `kicked`'s reason, `replaced`), `unknown` where it gave none that is
+/// one; `why`: its words, with no secret in them ("" none).
 struct HubRefusal {
   code : String
   why : String
@@ -22,8 +22,13 @@ fn hub_refusal(token : String, frame : base_codec::Json) -> HubRefusal {
   let said = j_str(frame, "error")
   let bare = if token != "" { said.replace(token, "[hidden]") } else { said }
   let (why, _) = present::redact(bare, "[hidden]")
-  let code = j_str(frame, "code")
-  HubRefusal::{ code: if hub_code_word(code) { code } else { "unknown" }, why: pw_cap_utf8_bytes(why, HUB_REFUSAL_WORDS) }
+  HubRefusal::{ code: hub_code_said(frame, "code"), why: pw_cap_utf8_bytes(why, HUB_REFUSAL_WORDS) }
+}
+
+/// The word `frame` says at `key`, `unknown` where it says none that is one.
+fn hub_code_said(frame : base_codec::Json, key : String) -> String {
+  let code = j_str(frame, key)
+  if hub_code_word(code) { code } else { "unknown" }
 }
 
 fn hub_code_word(code : String) -> Bool {
@@ -47,14 +52,27 @@ fn SharedHubLink::refused_k(
   k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
 }
 
-/// What `HubView`'s `refused` says of `link`: the last refusal until a welcome; none once welcomed.
+/// The Hub ended this link (`kicked`): its reason is kept, and the link ends as one lost.
+fn SharedHubLink::kicked_k(self : SharedHubLink, frame : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.refusal = Some(HubRefusal::{ code: hub_code_said(frame, "reason"), why: "" })
+  k(effect::Exit::Failed(hub_error("hub_kicked")))
+}
+
+/// The Hub let this link in: what it refused before is over.
+fn SharedHubLink::admitted(self : SharedHubLink) -> Unit {
+  self.welcomed = true
+  self.refusal = None
+}
+
+/// What `HubView`'s `refused` says of `link`: the Hub's last refusal or kick, of it, of one before it or of one that was
+/// to replace it (`rotate_link`), until a welcome.
 fn SharedHubLink::refused_json(self : SharedHubLink) -> Option[base_codec::Json] {
   match self.refusal {
-    Some(r) if !self.welcomed => {
+    Some(r) => {
       let fields = [("code", base_codec::json_str(r.code))]
       if r.why != "" { fields.push(("why", base_codec::json_str(r.why))) }
       Some(base_codec::json_obj(fields))
     }
-    _ => None
+    None => None
   }
 }

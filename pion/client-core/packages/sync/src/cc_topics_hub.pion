@@ -279,7 +279,7 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     Some(snapshot) => (true, snapshot.rows.length())
     None => (false, 0)
   }
-  let value = base_codec::json_obj([
+  let fields = [
     ("host", present::cj_at(raw, "host")),
     ("online", base_codec::json_bool(hub_flag(raw, "online"))),
     ("reconnecting", base_codec::json_bool(hub_flag(raw, "reconnecting"))),
@@ -291,6 +291,8 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     }),
     ("connectorsAvailable", base_codec::json_bool(available)),
     ("connectsCount", base_codec::json_num(count.to_double())),
-  ])
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("HubView", value), None))
+  ]
+  let refused = present::cj_at(raw, "refused")
+  if present::cj_is_obj(refused) { fields.push(("refused", refused)) }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("HubView", base_codec::json_obj(fields)), None))
 }

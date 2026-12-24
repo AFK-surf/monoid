@@ -658,7 +658,7 @@ fn SharedHubLink::control_k(
         k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
         return
       }
-      self.welcomed = true
+      self.admitted()
       let caps = json_strs(frame, "caps")
       self.connectors = caps.contains("connectors")
       self.client_wake = caps.contains("client-wake")
@@ -721,7 +721,7 @@ fn SharedHubLink::control_k(
       }
       k(effect::Exit::Succeeded(()))
     }
-    "kicked" => k(effect::Exit::Failed(hub_error("hub_kicked")))
+    "kicked" => self.kicked_k(frame, k)
     "error" => {
       if !self.welcomed {
         self.refused_k(grant, frame, k)
@@ -1453,7 +1453,7 @@ fn HubClientPool::make_link(
     closed: false,
     superseded: false,
     token_refused: false,
-    refusal: match self.links.get(url) { Some(was) if !was.welcomed => was.refusal; _ => None },
+    refusal: match self.links.get(url) { Some(was) => was.refusal; None => None },
     hello_sent: false,
     welcomed: false,
     connectors: false,
