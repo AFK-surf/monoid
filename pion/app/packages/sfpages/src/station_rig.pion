@@ -33,50 +33,58 @@ fn rigs_reset() -> Unit {
 ///|
 /// The page of the station at `address` that only runs tasks (`rig`: as the core says it now), made once in node `v`
 /// as wide as `width` gives it, in the frame it is given.
-fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, rig : () -> Option[codec::Json], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer) -> Unit {
+fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, rig : () -> Option[codec::Json], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let id = match utf16::find(address, "/") {
     Some(i) => utf16::exact_view(address, start=i + 1)
     None => address
   }
-  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions=fn(a) { rig_rename_node(a, core, here, rig, id, tips) }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
-    // (who may use it only once it has a row: its person's own waiting for its code has none yet)
-    fn() {
-      if settings::text(rig(), "managed") == "org" { return ["org"] }
-      let keys = ["mode"]
-      let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", settings::str(here().workspace))])).get().value
-      if settings::flag(rig(), "mine") && settings::suggest_second_device(here().sub, settings::number(rigs, "ownDeviceCount").to_int()) {
-        keys.push("second-device")
-      }
-      if rig_use_shown(rig()) {
-        keys.push("use")
-      }
-      if collections::arr_iter(settings::devices_listed(core, here())).any(fn(d) { settings::text(Some(d), "station") == id && settings::text(Some(d), "via") == "rig" }) {
-        keys.push("devices")
-      }
-      if rig_manager(core, here()) && (core.workspaces_on)() {
-        keys.push("workspaces")
-      }
-      if settings::flag(rig(), "vouched") && (settings::field(rig(), "software") is Some(codec::Json::Object(_)) || settings::flag(rig(), "reached")) {
-        keys.push("software")
-      }
-      keys.push("more")
-      keys
-    }, fn(b, key) {
-      match key {
-        "second-device" => settings::second_device_node(b, core, fn() { here().sub })
-        // An organization's compute node: one way, its pool named beside it where the cloud says one.
-        "org" => sf::group_node(b, fn(g) {
-          sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() {}, value=fn() { settings::text(rig(), "poolName") }, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
-        }, loc="src/sfpages/station_rig.pion@stillfail")
-        "mode" => rig_mode_node(b, core, here, rig, id)
-        "use" => rig_use_node(b, core, here, rig, id, tips)
-        // its devices: attached by its person, as they sign it
-        // its devices: attached by its person, as they sign it
-        "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
-        "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { settings::text(rig(), "name") })
-        "software" => rig_software_node(b, core, here, rig, id, tips)
-        _ => rig_more_node(b, core, here, rig, id)
-      }
+  let make_actions = fn(a : view::View) { rig_rename_node(a, core, here, rig, id, tips) }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::icon_action_side() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
+  }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
+  // (who may use it only once it has a row: its person's own waiting for its code has none yet)
+  fn() {
+    if settings::text(rig(), "managed") == "org" { return ["org"] }
+    let keys = ["mode"]
+    let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", settings::str(here().workspace))])).get().value
+    if settings::flag(rig(), "mine") && settings::suggest_second_device(here().sub, settings::number(rigs, "ownDeviceCount").to_int()) {
+      keys.push("second-device")
+    }
+    if rig_use_shown(rig()) {
+      keys.push("use")
+    }
+    if collections::arr_iter(settings::devices_listed(core, here())).any(fn(d) { settings::text(Some(d), "station") == id && settings::text(Some(d), "via") == "rig" }) {
+      keys.push("devices")
+    }
+    if rig_manager(core, here()) && (core.workspaces_on)() {
+      keys.push("workspaces")
+    }
+    if settings::flag(rig(), "vouched") && (settings::field(rig(), "software") is Some(codec::Json::Object(_)) || settings::flag(rig(), "reached")) {
+      keys.push("software")
+    }
+    keys.push("more")
+    keys
+  }, fn(b, key) {
+    match key {
+      "second-device" => settings::second_device_node(b, core, fn() { here().sub })
+      // An organization's compute node: one way, its pool named beside it where the cloud says one.
+      "org" => sf::group_node(b, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() {}, value=fn() { settings::text(rig(), "poolName") }, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+      "mode" => rig_mode_node(b, core, here, rig, id)
+      "use" => rig_use_node(b, core, here, rig, id, tips)
+      // its devices: attached by its person, as they sign it
+      // its devices: attached by its person, as they sign it
+      "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
+      "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { settings::text(rig(), "name") })
+      "software" => rig_software_node(b, core, here, rig, id, tips)
+      _ => rig_more_node(b, core, here, rig, id)
+    }
   })
 }
 
