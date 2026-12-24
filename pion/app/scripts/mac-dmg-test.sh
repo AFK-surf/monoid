@@ -15,6 +15,7 @@ trap '[ -z "$HOLDER" ] || kill -9 "$HOLDER" 2>/dev/null; rm -rf "$T"' EXIT
 fail() { echo "mac-dmg-test: $*" >&2; exit 1; }
 
 mkdir -p "$T/scripts" "$T/bin" "$T/app/Test.app/Contents/Resources"
+BIN="$T/bin"
 cp "$SUBJECT" "$T/scripts/mac-dmg.sh"
 printf '// background\n' > "$T/scripts/mac-dmg-bg.swift"
 cat > "$T/scripts/mac-dmg-layout.py" <<'EOF'
@@ -56,6 +57,56 @@ if (mode == "held") != mine:
     sys.exit(1)
 EOF
 
+FLOCK_BIN=$(command -v flock || true)
+HAS_FLOCK=
+if [ -n "$FLOCK_BIN" ] && [ -r /proc/self/stat ]; then
+  HAS_FLOCK=1
+fi
+cat > "$T/bin/lockcheck.sh" <<'EOF'
+lockcheck() {
+  _mode=$1 _path=$2
+  if [ -n "${HAS_FLOCK:-}" ] && [ -r /proc/self/stat ]; then
+    _owner=""
+    if [ -f "$_path" ]; then
+      IFS=' 	' read -r _owner _ < "$_path" 2>/dev/null || _owner=""
+      case $_owner in ''|*[!0-9]*) _owner="" ;; esac
+    fi
+    _rc=0
+    "$FLOCK_BIN" -n -E 75 "$_path" true 2>/dev/null || _rc=$?
+    if [ "$_rc" = 0 ]; then
+      _locked=0
+    elif [ "$_rc" = 75 ]; then
+      _locked=1
+    else
+      python3 "$BIN/lockcheck.py" "$_mode" "$_path"
+      return $?
+    fi
+    _mine=0
+    if [ "$_locked" = 1 ] && [ -n "$_owner" ]; then
+      _p=$$
+      _first=1
+      while [ "$_p" -gt 1 ] 2>/dev/null; do
+        if [ "$_first" = 0 ] && [ "$_p" = "$_owner" ]; then _mine=1; break; fi
+        _first=0
+        IFS= read -r _stat < "/proc/$_p/stat" 2>/dev/null || break
+        _rest=${_stat##*) }
+        _rest=${_rest#* }
+        _p=${_rest%% *}
+        case $_p in ''|*[!0-9]*) break ;; esac
+      done
+    fi
+    if { [ "$_mode" = held ] && [ "$_mine" = 1 ]; } || { [ "$_mode" = free ] && [ "$_mine" = 0 ]; }; then
+      return 0
+    fi
+    _lstr=False; [ "$_locked" = 1 ] && _lstr=True
+    printf 'lock %s? locked=%s owner=%s\n' "$_mode" "$_lstr" "${_owner:-None}"
+    return 1
+  fi
+  python3 "$BIN/lockcheck.py" "$_mode" "$_path"
+}
+EOF
+. "$T/bin/lockcheck.sh"
+
 # hdiutil: images attached are files in $STATE/images (path, device, mount point), devices taken by mkdir.
 cat > "$T/bin/hdiutil" <<'EOF'
 #!/bin/sh
@@ -63,8 +114,11 @@ cmd=$1; shift
 echo "${ROLE:-x} $cmd $*" >> "$STATE/events"
 case "$cmd" in create|attach|detach|convert|verify)
   case "$cmd" in convert|verify) mode=free ;; *) mode=held ;; esac
-  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" "$mode" "$LOCKFILE"); then
-    echo "${ROLE:-x} hdiutil $cmd expected lock $mode: $why" >> "$STATE/violations"
+  if [ "${CHECK_LOCK:-0}" = 1 ]; then
+    . "$BIN/lockcheck.sh"
+    if ! why=$(lockcheck "$mode" "$LOCKFILE"); then
+      echo "${ROLE:-x} hdiutil $cmd expected lock $mode: $why" >> "$STATE/violations"
+    fi
   fi ;;
 esac
 last() { for a do :; done; printf '%s' "$a"; }
@@ -136,8 +190,11 @@ cat > "$T/bin/codesign" <<'EOF'
 #!/bin/sh
 echo "${ROLE:-x} codesign $*" >> "$STATE/events"
 case "$1" in --force)
-  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" free "$LOCKFILE"); then
-    echo "${ROLE:-x} codesign inside the lock: $why" >> "$STATE/violations"
+  if [ "${CHECK_LOCK:-0}" = 1 ]; then
+    . "$BIN/lockcheck.sh"
+    if ! why=$(lockcheck free "$LOCKFILE"); then
+      echo "${ROLE:-x} codesign inside the lock: $why" >> "$STATE/violations"
+    fi
   fi
   [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-verified" ;;
 esac
@@ -176,20 +233,23 @@ start() {
   local name=$1; shift
   local at="$T/$name"
   mkdir -p "$at/state/images" "$at/Volumes" "$at/out"
-  env PATH="$T/bin:$PATH" BIN="$T/bin" REAL_DU="$REAL_DU" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
+  env PATH="$T/bin:$PATH" BIN="$T/bin" FLOCK_BIN="$FLOCK_BIN" HAS_FLOCK="$HAS_FLOCK" REAL_DU="$REAL_DU" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
     SYNC="$T/sync" LOCKFILE="${LOCKFILE:-$at/hdiutil.lock}" SF_MAC_DMG_LOCK="${LOCKFILE:-$at/hdiutil.lock}" \
     TMPDIR="$at" MAC_SIGN_IDENTITY= SF_MAC_DMG_RETRY_SLEEPS="0 0 0 0 0" "$@" \
     bash "$T/scripts/mac-dmg.sh" "$T/app/Test.app" "$at/out/Test.dmg" "Test $name" > "$at/out.log" 2> "${ERR:-$at/err}" &
   PID=$!
 }
 finish() {
-  local status=0 dog
-  # (a watchdog alone: every case ends by its own FIFOs long before it)
-  ( sleep "${WATCHDOG_S:-60}"; kill -9 "$2" ) 2>/dev/null &
+  local status=0 dog_fifo="$T/$1/watchdog.fifo" dog
+  # (a watchdog alone: every case ends by its own FIFOs long before it; woken via FIFO, zero sleep/pkill)
+  rm -f "$dog_fifo"
+  mkfifo "$dog_fifo"
+  exec 7<>"$dog_fifo"
+  ( if ! read -r -t "${WATCHDOG_S:-60}" _ <&7; then kill -9 "$2" 2>/dev/null || true; fi ) &
   dog=$!
   wait "$2" || status=$?
-  pkill -P "$dog" 2>/dev/null || true
-  kill "$dog" 2>/dev/null || true
+  printf 'done\n' >&7 || true
+  exec 7>&-
   wait "$dog" 2>/dev/null || true
   echo "$status" > "$T/$1/status"
 }
@@ -259,7 +319,7 @@ grep -q 'attach failed (attempt 1/3)' "$T/partial/err" || fail "partial: no seco
 run broken LAYOUT_FAIL=1
 [ "$(status broken)" != 0 ] || fail "broken: a failed layout succeeded"
 [ "$(attached broken)" = 0 ] || fail "broken: its image left attached"
-python3 "$T/bin/lockcheck.py" free "$T/broken/hdiutil.lock" > /dev/null || fail "broken: the lock still held"
+lockcheck free "$T/broken/hdiutil.lock" > /dev/null || fail "broken: the lock still held"
 
 # Two at once on one lock and one hdiutil: a holds it from create to detach while b waits on it; a signs only once b
 # has verified (so a let it go before signing).
@@ -351,7 +411,7 @@ if grep -q '^gb create' "$SHARED_STATE/events"; then
   finish gb "$pid_gb" || true
   fail "gate1: b entered create before a finished codesign: $(cat "$SHARED_STATE/events")"
 fi
-python3 "$T/bin/lockcheck.py" free "$LOCKFILE" > /dev/null || {
+lockcheck free "$LOCKFILE" > /dev/null || {
   printf 'release\n' 1<>"$T/gate1/a_convert_go"
   exec 8>&-
   finish ga "$pid_ga" || true
@@ -392,7 +452,7 @@ cp -R "$SHARED_STATE" "$T/ga2/state"; cp -R "$SHARED_STATE" "$T/gb2/state"
 unset SHARED_STATE SHARED_VOLUMES LOCKFILE SF_MAC_DMG_BG_CACHE_DIR
 [ "$(status ga2)" != 0 ] || fail "gate2: failing create succeeded"
 [ "$(attached ga2)" = 0 ] || fail "gate2: an image left attached"
-python3 "$T/bin/lockcheck.py" free "$T/gate2/hdiutil.lock" > /dev/null || fail "gate2: lock still held after create failure"
+lockcheck free "$T/gate2/hdiutil.lock" > /dev/null || fail "gate2: lock still held after create failure"
 ok gb2
 ! grep -q 'not signaled after' "$T/gb2/err" || fail "gate2: b timed out instead of being woken by cleanup: $(cat "$T/gb2/err")"
 echo "mac-dmg-test: ok"

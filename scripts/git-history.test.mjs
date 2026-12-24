@@ -99,13 +99,15 @@ exit 42`, { shallow: false });
   assert.match(r.stderr, /git-history\.sh: git fetch failed \(exit 42\) after 3 attempts/);
 });
 
+const hookFreeEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+
 // A real shallow clone: the server must know the checked-out commit even when main does not.
 function history(t) {
   const dir = mkdtempSync(join(tmpdir(), "history-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, "origin");
   const cwd = join(dir, "checkout");
-  const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "file", GIT_HISTORY_RETRY_DELAYS: "0 0" };
+  const env = { ...hookFreeEnv(), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "file", GIT_HISTORY_RETRY_DELAYS: "0 0" };
   delete env.PLAN_RANGE;
   const git = (where, ...args) => {
     const r = spawnSync("git", ["-c", "user.name=Lin", "-c", "user.email=lin@example.com", ...args],
@@ -118,9 +120,31 @@ function history(t) {
   const tree = git(repo, "mktree");
   let n = 0;
   const commit = (...parents) => git(repo, "commit-tree", tree, "-m", String(++n), ...parents.flatMap(p => ["-p", p]));
+  const commitChain = (from, count) => {
+    const tmpRef = "refs/tmp/chain";
+    const lines = [];
+    for (let i = 0; i < count; i++) {
+      const msg = String(++n);
+      lines.push(`commit ${tmpRef}`);
+      lines.push(`mark :${i + 1}`);
+      lines.push(`author Lin <lin@example.com> 1700000000 +0000`);
+      lines.push(`committer Lin <lin@example.com> 1700000000 +0000`);
+      lines.push(`data ${Buffer.byteLength(msg)}\n${msg}`);
+      if (i === 0) {
+        if (from) lines.push(`from ${from}`);
+      } else {
+        lines.push(`from :${i}`);
+      }
+      lines.push("");
+    }
+    const r = spawnSync("git", ["fast-import", "--quiet"], { cwd: repo, env, input: lines.join("\n"), encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const tip = git(repo, "rev-parse", tmpRef);
+    git(repo, "update-ref", "-d", tmpRef);
+    return tip;
+  };
   const root = commit();
-  let main = root;
-  for (let i = 0; i < 66; i++) main = commit(main);
+  const main = commitChain(root, 66);
   git(repo, "update-ref", "refs/heads/main", main);
   const clone = (head, shallow = true) => {
     git(repo, "update-ref", "refs/heads/topic", head);
@@ -131,7 +155,7 @@ function history(t) {
     { cwd, encoding: "utf8", env: { ...env, ...extra } });
   const fetchUndone = (extra = {}) => spawnSync("bash", [script, "--undone", "main"],
     { cwd, encoding: "utf8", env: { ...env, ...extra } });
-  return { clone, commit, local, fetch, fetchUndone, root, main, repo, git };
+  return { clone, commit, commitChain, local, fetch, fetchUndone, root, main, repo, git };
 }
 
 test("a recent branch fetches the checked-out SHA and main, and keeps the shallow boundary", t => {
@@ -157,8 +181,7 @@ test("a branch older than the window needs full history", t => {
 
 test("a visible common ancestor cannot hide a better one behind a shallow second parent", t => {
   const h = history(t);
-  let side = h.main;
-  for (let i = 0; i < 66; i++) side = h.commit(side);
+  const side = h.commitChain(h.main, 66);
   const visible = h.git(h.repo, "rev-parse", "main^");
   const head = h.commit(visible, side);
   h.clone(head);
@@ -210,7 +233,7 @@ function datedHistory(t) {
   const repo = join(dir, "origin");
   const cwd = join(dir, "checkout");
   const env = {
-    ...process.env,
+    ...hookFreeEnv(),
     GIT_NO_LAZY_FETCH: "1",
     GIT_ALLOW_PROTOCOL: "file",
     GIT_HISTORY_RETRY_DELAYS: "0 0",
