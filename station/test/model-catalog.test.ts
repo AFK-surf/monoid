@@ -167,9 +167,9 @@ test("reader workers see the main thread's model catalog and its updates when co
       id, at: 60_000, model, subagent: false, fast: false,
       input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
     });
-    store.recordUsage("/s1", { session: "s1", offset: 1, model: "gemini-4-hydrogen" }, "agy", [
-      [call("c1", "gemini-4-hydrogen"), owner],
-      [call("c2", "gemini-4-hydrogen-high"), owner],
+    store.recordUsage("/s1", { session: "s1", offset: 1, model: "unpriced-agy-model" }, "agy", [
+      [call("c1", "unpriced-agy-model"), owner],
+      [call("c2", "unpriced-agy-model-high"), owner],
       [call("c3", "claude-opus-5-5-medium"), owner],
     ]);
     store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -178,22 +178,22 @@ test("reader workers see the main thread's model catalog and its updates when co
     const readUsage = async () => JSON.parse(await readers!.read("usage", { from: "0", to: "120000", tz: "0", lang: "en", reading: false }, "en"));
 
     const before = await readUsage();
-    assert.equal(before.rows.find((r: any) => r.model === "gemini-4-hydrogen").cost, null);
-    assert.equal(before.rows.find((r: any) => r.model === "gemini-4-hydrogen-high").cost, null);
+    assert.equal(before.rows.find((r: any) => r.model === "unpriced-agy-model").cost, null);
+    assert.equal(before.rows.find((r: any) => r.model === "unpriced-agy-model-high").cost, null);
     assert.equal(before.rows.find((r: any) => r.model === "claude-opus-5-5-medium").cost, 4);
 
     // Populate the catalog on the main thread while the worker is already alive.
-    learn({ "gemini-4-hydrogen": { cost: { input: 1.5, output: 7.5, cacheRead: 0.075 } } });
+    learn({ "unpriced-agy-model": { cost: { input: 1.5, output: 7.5, cacheRead: 0.075 } } });
     const after = await readUsage();
-    assert.equal(after.rows.find((r: any) => r.model === "gemini-4-hydrogen").cost, 1.5);
-    assert.equal(after.rows.find((r: any) => r.model === "gemini-4-hydrogen-high").cost, 1.5);
-    assert.ok(after.prices.rows.some((r: any) => r.model === "gemini-4-hydrogen-high" && r.input === 1.5 && r.output === 7.5));
+    assert.equal(after.rows.find((r: any) => r.model === "unpriced-agy-model").cost, 1.5);
+    assert.equal(after.rows.find((r: any) => r.model === "unpriced-agy-model-high").cost, 1.5);
+    assert.ok(after.prices.rows.some((r: any) => r.model === "unpriced-agy-model-high" && r.input === 1.5 && r.output === 7.5));
 
     // Subsequent catalog updates also propagate to the kept worker.
-    learn({ "gemini-4-hydrogen": { cost: { input: 2.5, output: 10, cacheRead: 0.1 } } });
+    learn({ "unpriced-agy-model": { cost: { input: 2.5, output: 10, cacheRead: 0.1 } } });
     const updated = await readUsage();
-    assert.equal(updated.rows.find((r: any) => r.model === "gemini-4-hydrogen").cost, 2.5);
-    assert.equal(updated.rows.find((r: any) => r.model === "gemini-4-hydrogen-high").cost, 2.5);
+    assert.equal(updated.rows.find((r: any) => r.model === "unpriced-agy-model").cost, 2.5);
+    assert.equal(updated.rows.find((r: any) => r.model === "unpriced-agy-model-high").cost, 2.5);
   } finally {
     learn(null);
     readers?.close();
@@ -216,7 +216,7 @@ test("ModelCatalog reprices kept session_usage rows that had unpriced calls once
       id, at: 60_000, model, subagent: false, fast: false,
       input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
     });
-    store.recordUsage("/s-gem", { session: "s-gem", offset: 1, model: "gemini-4-carbon" }, "agy", [[call("c1", "gemini-4-carbon"), owner]]);
+    store.recordUsage("/s-gem", { session: "s-gem", offset: 1, model: "unpriced-test-model" }, "agy", [[call("c1", "unpriced-test-model"), owner]]);
     store.recordUsage("/s-cc", { session: "s-cc", offset: 1, model: "claude-opus-5-5" }, "claude", [[call("c2", "claude-opus-5-5"), owner]]);
     keepUsage(store, "s-gem", true);
     keepUsage(store, "s-cc", true);
@@ -225,7 +225,7 @@ test("ModelCatalog reprices kept session_usage rows that had unpriced calls once
     assert.equal((store.sessionUsage("s-gem") as any).unpricedCalls, 1);
 
     const get = async () => new Response(JSON.stringify({
-      models: { "gemini-4-carbon": { name: "Gemini 4 Carbon", cost: { input: 2, output: 10, cacheRead: 0.1 } } },
+      models: { "unpriced-test-model": { name: "Unpriced Test Model", cost: { input: 2, output: 10, cacheRead: 0.1 } } },
     }), { headers: { etag: '"g-1"' } });
     const catalog = new ModelCatalog(file, () => "https://cloud.test", () => 0, get, undefined, () => repriceUsage(store, live));
     await catalog.refresh();
@@ -297,7 +297,7 @@ test("catalog reprices all 140 summaries without the partial index, synchronousl
   });
   let store = Store.open(path);
   const keys = Array.from({ length: 140 }, (_, i) => "s-" + (100 + i));
-  const model = "gemini-4-carbon";
+  const model = "unpriced-test-model";
   let notified = 0;
   const live = { usageCounted: () => { notified++; } } as any;
   try {

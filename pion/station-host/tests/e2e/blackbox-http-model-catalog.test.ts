@@ -125,7 +125,7 @@ test("blackbox HTTP: model catalog ETag fetch, overview models/providers project
 // new model of checked again.
 // (a profile keeps one spelling of a model: config.ts `hubConfig` keeps each once by model-key.ts `key`, its first
 // spelling, so a profile naming both `glm-5.3` and `zai/glm-5.3` runs `glm-5.3` alone)
-const PI_MODELS = ["glm-5.3", "glm-5.3-air", "deepseek-v4-pro", "kimi-k3", "broken", "gemini-4-hydrogen-high"];
+const PI_MODELS = ["glm-5.3", "glm-5.3-air", "deepseek-v4-pro", "kimi-k3", "broken", "unpriced-agy-model-high"];
 
 test("blackbox HTTP: the catalog prices the usage page and names the overview's makers, asked again by the etag the cloud says, its new models' makers' profiles checked again", { skip, timeout: 60000 }, async () => {
   const MODELS: Record<string, unknown> = {
@@ -248,7 +248,7 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       const ins = db.prepare("INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES (?, ?, ?, 't', ?, 'o@example.com', 'cc', 'claude', ?, 0, 0, 1000000, ?, 0, 0, 0, 1)");
-      const models = ["anthropic/claude-haiku-5-5-20261001[1m]", "gpt-6-astra", "claude-opus-5-5", "deepseek-v4-pro", "gemini-4-hydrogen", "gemini-4-hydrogen-high", "claude-opus-5-5-medium", "custom-model-high", "unknown-model"];
+      const models = ["anthropic/claude-haiku-5-5-20261001[1m]", "gpt-6-astra", "claude-opus-5-5", "deepseek-v4-pro", "unpriced-agy-model", "unpriced-agy-model-high", "claude-opus-5-5-medium", "custom-model-high", "unknown-model"];
       models.forEach((m, i) => ins.run(`u${i}`, now - 1000 - i, key, thread, m, m === "deepseek-v4-pro" ? 1000000 : 0));
     } finally {
       db.close();
@@ -268,8 +268,8 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     assert.equal(first.cost("deepseek-v4-pro"), 1, "named without a cache price: cached input at the input's");
     assert.equal(first.cost("custom-model-high"), 3, "an exact entry ending with a tier word wins over stripping");
     assert.equal(first.cost("claude-opus-5-5-medium"), 4, "a tiered id at its base model's");
-    assert.equal(first.cost("gemini-4-hydrogen"), null);
-    assert.equal(first.cost("gemini-4-hydrogen-high"), null);
+    assert.equal(first.cost("unpriced-agy-model"), null);
+    assert.equal(first.cost("unpriced-agy-model-high"), null);
     assert.equal(first.cost("unknown-model"), null);
     // The page's table: the station's own and those its rows name.
     assert.deepEqual([first.priced("claude-haiku-5-5")?.input, first.priced("claude-haiku-5-5")?.cacheWrite], [0.1, 0.125]);
@@ -306,14 +306,14 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     {
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
-        db.prepare("INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('rp1', ?, ?, 't', ?, 'o@example.com', 'cc', 'claude', 'gemini-4-carbon', 0, 0, 1000000, 0, 0, 0, 0, 1)").run(now - 500, rpKey, rp.json.thread?.id ?? rp.json.threadId);
+        db.prepare("INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('rp1', ?, ?, 't', ?, 'o@example.com', 'cc', 'claude', 'unpriced-test-model', 0, 0, 1000000, 0, 0, 0, 0, 1)").run(now - 500, rpKey, rp.json.thread?.id ?? rp.json.threadId);
         db.prepare("INSERT OR REPLACE INTO session_usage (session, usage) VALUES (?, ?)").run(rpKey, JSON.stringify({ modelCalls: 1, inputTokens: 1000000, cachedTokens: 0, outputTokens: 0, cost: 0, unpricedCalls: 1 }));
       } finally {
         db.close();
       }
     }
     const before = asked.length;
-    catalog = { ...MODELS, "gemini-4-carbon": { name: "Gemini 4 Carbon", cost: { input: 2, output: 10, cacheRead: 0.1 } }, "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen", input: ["text", "image"], cost: { input: 1.5, output: 7.5, cacheRead: 0.075 } }, "claude-fable-5-2": { maker: "anthropic" } };
+    catalog = { ...MODELS, "unpriced-test-model": { name: "Unpriced Test Model", cost: { input: 2, output: 10, cacheRead: 0.1 } }, "unpriced-agy-model": { name: "Unpriced Agy Model", input: ["text", "image"], cost: { input: 1.5, output: 7.5, cacheRead: 0.075 } }, "claude-fable-5-2": { maker: "anthropic" } };
     etag = '"two"';
     told('"zero"');
     told('"two"');
@@ -327,18 +327,18 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     assert.equal(providerAsked, checkedOnce + 1, "checked again once, for the catalog naming a model new");
     // A read after it changed prices by it (the tiered id at its base's).
     const second = await usage();
-    assert.equal(second.cost("gemini-4-hydrogen"), 1.5);
-    assert.equal(second.cost("gemini-4-hydrogen-high"), 1.5);
+    assert.equal(second.cost("unpriced-agy-model"), 1.5);
+    assert.equal(second.cost("unpriced-agy-model-high"), 1.5);
     // A tiered Antigravity id is its base model's: images and all.
-    assert.deepEqual((await piGiven("gemini-4-hydrogen-high")).input, ["text", "image"]);
-    const tiered = second.priced("gemini-4-hydrogen-high");
+    assert.deepEqual((await piGiven("unpriced-agy-model-high")).input, ["text", "image"]);
+    const tiered = second.priced("unpriced-agy-model-high");
     assert.deepEqual([tiered?.input, tiered?.cacheRead, tiered?.output], [1.5, 0.075, 7.5]);
     // Changed again (no new model): the reads follow it.
-    catalog = { ...catalog, "gemini-4-hydrogen": { cost: { input: 2.5, output: 10, cacheRead: 0.1 } } };
+    catalog = { ...catalog, "unpriced-agy-model": { cost: { input: 2.5, output: 10, cacheRead: 0.1 } } };
     etag = '"three"';
     told('"three"');
     await given("catalog three kept", () => readJson(join(a.data, "model-catalog.json"))?.etag === '"three"', station.err);
-    assert.equal((await usage()).cost("gemini-4-hydrogen-high"), 2.5);
+    assert.equal((await usage()).cost("unpriced-agy-model-high"), 2.5);
     // (no model new there: only the next catalog naming one checks the profile again, once)
     const settled = providerAsked;
     catalog = { ...catalog, "claude-fable-5-3": { maker: "anthropic" } };
@@ -352,7 +352,7 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     told('"five"');
     await given("asked for five", () => asked.length > beforeDown, station.err);
     assert.equal(readJson(join(a.data, "model-catalog.json"))?.etag, '"four"');
-    assert.equal((await usage()).cost("gemini-4-hydrogen"), 2.5);
+    assert.equal((await usage()).cost("unpriced-agy-model"), 2.5);
     // Kept unpriced again before a restart: the kept catalog reprices it as the station opens (the cloud down).
     {
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
