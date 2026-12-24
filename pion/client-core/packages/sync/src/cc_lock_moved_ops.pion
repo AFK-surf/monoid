@@ -318,8 +318,8 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
               }
               None => {
                 let why = match b {
-                  StationSaid::Answered(_, ej) => match base_codec::json_get(ej, "error") {
-                    Some(base_codec::Json::Str(m)) => m
+                  StationSaid::Answered(status, ej) => match base_codec::json_get(ej, "error") {
+                    Some(base_codec::Json::Str(m)) => away_said(m, self.lang, status).unwrap_or(m)
                     _ => ""
                   }
                   StationSaid::NoAnswer(_) => match failed_err[0] {

@@ -1217,6 +1217,19 @@ test "a station that cannot take a request just now is said in the reader's word
     ("the station is starting; ask again", 503, "station.refused.station.starting"),
     ("the station is busy; try again shortly", 503, "station.refused.busy"),
     ("station is busy", 503, "station.refused.busy"),
+    ("the station is busy or stopping; try again shortly", 503, "station.refused.busy"),
+    ("the station is busy or stopping", 503, "station.refused.busy"),
+    ("the station is busy reading; try again shortly", 503, "station.refused.busy"),
+    ("station_busy", 503, "station.refused.busy"),
+    ("station_starting", 503, "station.refused.station.starting"),
+    ("station_stopping", 503, "station.refused.station.stopping"),
+    ("The Station is stopping", 503, "station.refused.station.stopping"),
+    ("the station is stopping; try again shortly", 503, "station.refused.station.stopping"),
+    ("The station is stopping.", 503, "station.refused.station.stopping"),
+    ("the station is stopping or busy: ask again", 503, "station.refused.busy"),
+    ("station is busy; retry shortly", 503, "station.refused.busy"),
+    ("the station is starting: try again in a moment", 503, "station.refused.station.starting"),
+    ("member duplex dispatcher is busy", 503, "station.refused.busy"),
     ("the station did not answer in time; try again", 504, "station.refused.rig.noAnswer"),
   ]
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
@@ -1228,7 +1241,17 @@ test "a station that cannot take a request just now is said in the reader's word
     }
   }
   // (words that only begin so are another refusal's own: said as they came)
-  let own = "the station is busy with a move of this chat"
-  let e = station_http_error("zh", 409, ("{\"error\":\"" + own + "\"}").to_bytes())
-  if e.message != own { panic(e.message) }
+  let own = [
+    "the station is busy with a move of this chat",
+    "the station is stopping or conversation is being deleted",
+    "that station is busy with web requests: try again shortly",
+    "the station",
+    "station is",
+    "busy",
+    "",
+  ]
+  for said in own {
+    let e = station_http_error("zh", 409, ("{\"error\":\"" + said + "\"}").to_bytes())
+    if e.message != said { panic(said + ": " + e.message) }
+  }
 }

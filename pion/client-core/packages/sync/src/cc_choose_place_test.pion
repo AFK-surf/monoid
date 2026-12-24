@@ -141,6 +141,7 @@ test "anything but a policy's station up places nothing" {
     ("queued", 200, cp_enforce("{\"action\":\"queue\",\"selected\":{\"targetId\":\"st2\"},\"why\":\"cpu_slots\"}"), i18n::tr("zh", "core-logic.choose.error.place_refused", [("why", "cpu_slots")])),
     ("500", 500, "{\"error\":\"cannot read the scheduling policy\"}", i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", "cannot read the scheduling policy")])),
     ("503", 503, "{\"error\":\"the station is busy; try again shortly\"}", i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", i18n::tr("zh", "station.refused.busy", [("status", "503")]))])),
+    ("coded", 503, "{\"error\":\"not up yet\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}", i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", i18n::tr("zh", "station.refused.station.starting"))])),
     ("403", 403, "{\"error\":\"the scheduler belongs to a workspace\"}", i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", "the scheduler belongs to a workspace")])),
     ("not-json", 200, "<html>", unread),
     ("no-mode", 200, "{\"ok\":true}", unread),
