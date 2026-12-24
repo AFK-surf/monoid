@@ -120,28 +120,22 @@ test "parity(search-tools): remote skill_read hint, synced kind stripping, and e
   debug_assert(!peer_kinds.contains("skill") && !peer_kinds.contains("memory"), "peer strips skill & memory")
   debug_assert(local_kinds_seen[local_kinds_seen.length() - 1].contains("skill"), "local keeps skill")
 
-  // 3. Explicit remote failures, old stations, missing stations, and ambiguous station names in skill_read_with.
-  let p_uikit = base_codec::json_obj([("name", base_codec::json_str("uikit"))])
-  let ok_local = fn() -> Result[String, String] { Ok("local skill") }
-  let r_missing = skill_read_with(stations, "missing", p_uikit, ok_local, fn(_p : String, _a : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_null()) })
-  debug_assert(match r_missing { Err(e) => e == "No such station in this workspace"; Ok(_) => false }, "missing station error")
+  // 3. Explicit remote failures, old stations, missing stations, and ambiguous station names of a skill read.
+  debug_assert(match skill_peer(stations, "missing") { Err(e) => e == "No such station in this workspace"; Ok(_) => false }, "missing station error")
+  debug_assert(skill_peer(stations, "") == Ok(None) && skill_peer(stations, "self") == Ok(None), "this station's own")
+  debug_assert(match skill_peer(stations, "cedar") { Ok(Some(_)) => true; _ => false }, "another station's")
 
-  let r_old = skill_read_with(stations, "cedar", p_uikit, ok_local, fn(_p : String, _a : base_codec::Json) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_obj([("error", base_codec::json_str("unknown method"))]))
-  })
+  let r_old = skill_told("cedar", Ok(base_codec::json_obj([("error", base_codec::json_str("unknown method"))])))
   debug_assert(match r_old { Err(e) => e.contains("may need an update"); Ok(_) => false }, "old station error")
 
-  let r_off = skill_read_with(stations, "cedar", p_uikit, ok_local, fn(_p : String, _a : base_codec::Json) -> Result[base_codec::Json, String] {
-    Err("station offline")
-  })
+  let r_off = skill_told("cedar", Err("station offline"))
   debug_assert(match r_off { Err(e) => e.contains("station offline"); Ok(_) => false }, "offline error")
 
   let dup_stations = [
     SearchPeerEntry::{ id: "a", name: "same", here: false },
     SearchPeerEntry::{ id: "b", name: "same", here: false },
   ]
-  let r_ambig = skill_read_with(dup_stations, "same", p_uikit, ok_local, fn(_p : String, _a : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_null()) })
-  debug_assert(match r_ambig { Err(e) => e == "Station name is ambiguous; use the station id from search"; Ok(_) => false }, "ambiguous station error")
+  debug_assert(match skill_peer(dup_stations, "same") { Err(e) => e == "Station name is ambiguous; use the station id from search"; Ok(_) => false }, "ambiguous station error")
 }
 
 test "parity(search-tools): unreachable peer 60s cooldown, connected/refused bypass, onPeerHeard, direct retry, and expiry" {

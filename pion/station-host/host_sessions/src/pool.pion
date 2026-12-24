@@ -1011,8 +1011,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
     let stations = collect_workspace_stations(self.plane, ws, cloud, stop=self.stop)
     // (a list a stop cut short is no list without the station named)
     if host_runtime::cancelled(self.stop) { return Err(READ_STOPPED) }
-    let matched = if raw_station == "" { None } else { Some(resolve_station_entries(stations, raw_station, true)?[0]) }
-    let peer = match matched { Some(m) if !m.here => m.id; _ => return Ok(ToolSaid(local_skill(w, self.data, self.assets, home, self.workspace, params))) }
+    let peer = match skill_peer(stations, raw_station)? { Some(id) => id; None => return Ok(ToolSaid(local_skill(w, self.data, self.assets, home, self.workspace, params))) }
     let plane = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
     let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("skill.read")), ("name", prop(params, "name")), ("session", base_codec::json_str(self.session))]
     match base_codec::json_get(params, "file") { Some(v) => fields.push(("file", v)); None => () }

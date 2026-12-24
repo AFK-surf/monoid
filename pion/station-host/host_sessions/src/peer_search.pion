@@ -473,18 +473,11 @@ fn hub_search_section(name : String, station_id : String, got : base_codec::Json
   search_section(name, station_id, hub_search_outcome(got))
 }
 
-fn skill_read_with(
-  stations : Array[SearchPeerEntry],
-  raw_station : String,
-  params : base_codec::Json,
-  read_local : () -> Result[String, String],
-  ask_remote : (String, base_codec::Json) -> Result[base_codec::Json, String],
-) -> Result[String, String] {
-  if raw_station == "" { return read_local() }
-  let matched = resolve_station_entries(stations, raw_station, true)?
-  let target = matched[0]
-  if target.here { return read_local() }
-  skill_told(raw_station, ask_remote(target.id, params))
+// The other station a skill read of `raw_station` asks, none where it is this one's own.
+fn skill_peer(stations : Array[SearchPeerEntry], raw_station : String) -> Result[Option[String], String] {
+  if raw_station == "" { return Ok(None) }
+  let target = resolve_station_entries(stations, raw_station, true)?[0]
+  Ok(if target.here { None } else { Some(target.id) })
 }
 
 // What station `raw_station` answered a skill read, as the agent is told it.
