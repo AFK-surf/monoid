@@ -34,6 +34,9 @@ let HANDOFF_CHAT_OPENED_FLAG : String = "sessionChatHandoffOpened"
 let HANDOFF_CHAT_OPENED_TABLES : Array[String] = ["opened_chats", "session_creators", "shown_chats"]
 /// Advertised in `connect.describe` once a target station accepts `letter_deliveries` pages in `session.handoff.chat.rows`.
 let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
+/// Advertised in `connect.describe` by a target that takes a chat on the very model and settings a person picked
+/// (`reason` "model_change") or refuses it: one from before would take it and drop some of them.
+let HANDOFF_CHAT_MODEL_FLAG : String = "sessionChatHandoffModel"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
 /// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
 /// activate requests. Every other table of the store stays where it is, each for a reason
@@ -675,6 +678,7 @@ fn execute_native_chat_handoff_with(
         // A chat an agent leads goes only where its opener keeps hearing of it: a target from before took it as a
         // person's own and asked people what its leader was to decide.
         if job.agent_led && !(prop(desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) { continue }
+        if job.exact_model && !(prop(desc, HANDOFF_CHAT_MODEL_FLAG) is Bool(true)) { continue }
         // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
         // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
         if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
@@ -707,7 +711,8 @@ fn execute_native_chat_handoff_with(
   }
   if job.explicit_to != "" && probed.length() == 0 {
     let needs = if job.agent_led { " for a chat an agent leads (" + HANDOFF_CHAT_OPENED_FLAG + ")" } else { "" }
-    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs, false)
+    let exact = if job.exact_model { " with a model picked (" + HANDOFF_CHAT_MODEL_FLAG + ")" } else { "" }
+    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs + exact, false)
   }
   let ranked : Array[(String, String)] = []
   if policy_opt.is_none() {

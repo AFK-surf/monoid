@@ -123,10 +123,18 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
   // alone; else, as the panel opens, only whether there is one.
-  let gone_drafted = present::cj_in(draft, "model") && check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()
+  let uninstalled = present::uninstalled_runtimes(overview)
+  let value_key = present::model_key(value_model_str.unwrap_or(""))
+  // (nothing installed here runs it; what runs now stays as it is, and the stations' union says its own)
+  let unrunnable_here = fn(opt : base_codec::Json) -> Bool {
+    (agg.is_none() || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt) &&
+    present::model_key(cj_string(opt, "model").unwrap_or("")) != value_key
+  }
+  let gone_drafted = present::cj_in(draft, "model") && check_m.is_some() &&
+  (match present::option_of(here_options, check_m, lang) { Some(x) => unrunnable_here(x); None => true })
   let lists_elsewhere = (other_stations && full) || gone_drafted
   if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
-    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, asked=if gone_drafted { present::model_key(check_m.unwrap_or("")) } else { "" }, key~)
+    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, unrunnable=unrunnable_here, asked=if gone_drafted { present::model_key(check_m.unwrap_or("")) } else { "" }, key~)
     options = all
     any_borrowable = any_borrowable || any
   }
@@ -865,7 +873,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   for x in [option, value_option] {
     match x { Some(o) => match cj_string(o, "model") { Some(km) => kept_models.push(km); None => () }; None => () }
   }
-  let uninstalled = present::uninstalled_runtimes(overview)
   let unavailable : Map[String, Bool] = Map::new()
   let mut unrunnable = 0
   let shown : Array[base_codec::Json] = []

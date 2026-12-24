@@ -27,7 +27,8 @@ fn ClientCore::choose_elsewhere_route(self : ClientCore, station : String, o : p
 
 /// The models of the workspace's other stations up now that control `o` can go to and `options` has not got (one only
 /// a manager can borrow counts as not had by who is none), put among those to borrow; `list` false: `options` as they
-/// are, only whether there is any. `asked`: the model picked (its key), had from the station chosen for it
+/// are, only whether there is any. `unrunnable`: whether nothing installed here runs an option: one another station runs
+/// takes its place. `asked`: the model picked (its key), had from the station chosen for it
 /// (`pick.set {elsewhere}`) in control `key` where that one still has it.
 fn ClientCore::choose_with_elsewhere(
   self : ClientCore,
@@ -37,6 +38,7 @@ fn ClientCore::choose_with_elsewhere(
   options : Array[base_codec::Json],
   stations : Array[present::ChooseStation],
   list~ : Bool,
+  unrunnable~ : (base_codec::Json) -> Bool,
   asked~ : String,
   key~ : String,
 ) -> (Array[base_codec::Json], Bool) {
@@ -58,12 +60,10 @@ fn ClientCore::choose_with_elsewhere(
   }
   if to.length() == 0 { return (options, false) }
   let manages = self.choose_manages(station)
-  let uninstalled = present::uninstalled_runtimes(self.choose_overview_or_null(station))
   let have : Array[base_codec::Json] = []
   for i in 0..<options.length() {
-    // (nor one to borrow that nothing installed here would run)
-    let lends = manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending") && !present::option_unrunnable_in(uninstalled, options[i])
-    if i < here || lends { have.push(options[i]) }
+    let had = i < here || (manages && !present::cj_true(present::cj_at(options[i], "borrow"), "pending"))
+    if had && !unrunnable(options[i]) { have.push(options[i]) }
   }
   self.preload_profiled_overviews(addrs, fit=true)
   let takes : Map[String, Bool] = Map::new()
@@ -99,7 +99,15 @@ fn ClientCore::choose_with_elsewhere(
   if !list || moved.length() == 0 { return (options, moved.length() > 0) }
   let own : Array[base_codec::Json] = []
   let borrowed : Array[base_codec::Json] = []
-  for i in 0..<options.length() { if i < here { own.push(options[i]) } else { borrowed.push(options[i]) } }
+  let gone : Map[String, Bool] = Map::new()
+  for x in moved { gone.set(present::model_key(cj_string(x, "model").unwrap_or("")), true) }
+  for i in 0..<options.length() {
+    if i >= here {
+      borrowed.push(options[i])
+    } else if !(unrunnable(options[i]) && gone.contains(present::model_key(cj_string(options[i], "model").unwrap_or("")))) {
+      own.push(options[i])
+    }
+  }
   for x in present::merge_elsewhere(borrowed, moved, self.lang) { own.push(x) }
   (own, true)
 }
@@ -138,14 +146,17 @@ enum ChooseGone {
   Kept(base_codec::Json)
 }
 
-/// `shown`: the call's params, whose `route` and `to` are what the person was shown as they pressed: refused where the
-/// way to the model is another by now.
+/// `shown`: the call's params, whose `route`, `to` and `title` are what the person was shown as they pressed: refused
+/// where the way to the model is another by now, its station's or the account's to share.
 fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, shown : base_codec::Json) -> Result[Option[ChooseGone], protocol::CoreError] {
   let v = self.choose_pick_now(station, of_name, full=false)?
   let option = present::cj_at(v, "borrowOption")
   let route = present::elsewhere_route(option)
   let at = cj_string(present::cj_at(option, "borrow"), "station").unwrap_or("")
   if cj_string(shown, "route") is Some(was) && (was != route || (route != "" && cj_string(shown, "to") != Some(at))) {
+    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
+  }
+  if cj_string(shown, "title") is Some(was) && Some(was) != cj_string(present::cj_at(v, "borrow"), "title") {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
   }
   if route == "" { return Ok(None) }

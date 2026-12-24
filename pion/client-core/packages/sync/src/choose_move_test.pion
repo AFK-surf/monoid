@@ -181,7 +181,8 @@ test "choose move: the way shown is the way taken; one changed since is refused 
   let (_, borrows) = ch_refused(core, 2, "pick.borrow", cm_of(of, ",\"route\":\"\",\"to\":\"\""))
   let (_, other) = ch_refused(core, 3, "pick.borrow", cm_of(of, ",\"route\":\"move\",\"to\":\"" + ch_st("st3") + "\""))
   let _ = rt.run_ready()
-  ch_must(borrows == changed && other == changed && st1.count("POST", "/sessions/s-1/handoff") == 0, "refused: " + borrows + " " + other)
+  let (_, account) = ch_refused(core, 5, "pick.borrow", cm_of(of, ",\"title\":\"another account\""))
+  ch_must(borrows == changed && other == changed && account == changed && st1.count("POST", "/sessions/s-1/handoff") == 0, "refused: " + borrows + " " + other)
   let _ = ch_call(core, 4, "pick.borrow", cm_of(of, ",\"route\":\"move\",\"to\":\"" + ch_st("st2") + "\""))
   let _ = rt.run_ready()
   ch_must(st1.body_of("POST", "/sessions/s-1/handoff").contains("\"to\":\"st2\""), "as shown")
@@ -202,6 +203,12 @@ test "choose move: a model whose runtime this station has not installed is had w
     ch_must(cm_models(p).contains("gemini-4-neon@Elm") && !base_codec::json_stringify(ch_at(p, ["options"])).contains("\"unrunnable\":true"), role + " listed: " + base_codec::json_stringify(ch_at(p, ["options"])))
     let _ = ch_ok(core, 4, "pick.set", cm_of(of, ",\"model\":\"gemini-4-neon\""))
     ch_must(ch_text(ch_pick(core, 5, ch_st("st1"), of), ["borrow", "route"]) == "move", role + " goes there")
+    // (an account here has it too, with nothing to run it: one row, had where it runs)
+    ch_overview(core, "st1", "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"updates\":[{\"id\":\"agy\",\"installed\":false}],\"profiles\":[{\"id\":\"g0\",\"name\":\"Own\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+    let own = ch_pick(core, 6, ch_st("st1"), of)
+    let mut rows = 0
+    for o in present::cj_arr(own, "options") { if ch_s(o, "model") == "gemini-4-neon" { rows += 1 } }
+    ch_must(rows == 1 && cm_models(own).contains("gemini-4-neon@Elm") && ch_text(own, ["borrow", "route"]) == "move", role + " has it there: " + base_codec::json_stringify(ch_at(own, ["options"])))
   }
 }
 

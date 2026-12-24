@@ -41,11 +41,19 @@ test "switch_station: a handoff with settings runs the picked model on the targe
       _ => panic("expected StartChat job")
     }
     debug_assert(job.reason == "manual" && job.exact_model, "a person's move for one model")
+    let older = execute_native_chat_handoff_with(
+      NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
+      fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        debug_assert(field(req, "method") == CONNECT_DESCRIBE_METHOD, "nothing staged on an older target")
+        Ok(cso_describe(true))
+      },
+    )
+    debug_assert(!older.ok && older.error.contains(HANDOFF_CHAT_MODEL_FLAG), "an older target would drop settings: " + older.error)
     let staged = execute_native_chat_handoff_with(
       NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
       fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
         let m = field(req, "method")
-        if m == CONNECT_DESCRIBE_METHOD { return Ok(cso_describe(true)) }
+        if m == CONNECT_DESCRIBE_METHOD { return Ok(with_key(cso_describe(true), HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true))) }
         if m == HANDOFF_CHAT_PREPARE {
           debug_assert(field(req, "reason") == "model_change", "said as a model change")
           return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "maple", "Maple", "willow", "ws-1", req, 1700000000000L)
