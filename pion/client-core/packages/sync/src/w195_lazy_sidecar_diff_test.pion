@@ -246,6 +246,22 @@ test "chat.json_diff leaves nothing out: what is past its 12 labels is said as r
   sh2.dispose()
 }
 
+test "chat.json_diff counts the agents' labels apart when every other place is taken" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "w195-agents-apart")
+  let _ = take_chat_json_diffs_all([core])
+  let m = core.events.rd.hot_chats.json_diffs
+  for i in 0..<200 { bump_diff_bucket(m, "l" + i.to_string(), 1, 1L) }
+  w195_must(m.length() == CHAT_DIFF_KEPT && m.contains(CHAT_DIFF_REST) && !m.contains("l199"), "every place taken: " + m.length().to_string())
+  let late = ["agents:pending", "snapshot:agents:watch.at", "archived:agents:multi"]
+  for l in late { bump_diff_bucket(m, l, 20, 5000L) }
+  let said = take_chat_json_diffs_all([core])
+  for l in late { w195_must(said.contains(l + "=20/5000"), l + " not said apart: " + said) }
+  w195_must(w195_diff_sum(said) == (13, 260, 15200L), "all of it counted: " + said)
+  sh.dispose()
+}
+
 test "chat.json_diff names the agents' field that moved, never what it holds" {
   let row = fn(agents : String) -> base_codec::Json { cue_json("{\"title\":\"t\",\"agents\":" + agents + "}") }
   let says = fn(want : String, before : String, after : String) -> Unit {

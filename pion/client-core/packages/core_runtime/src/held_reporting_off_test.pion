@@ -150,3 +150,21 @@ test "what an account wrote is never told once the core left it, nor counted by 
   held_must(!core.db.write_stats && core.db.pref_writes.length() == 0 && sync::take_chat_json_diffs_all([core]) == "", "off on the next one")
   sqlite.dispose()
 }
+
+test "statements run with reporting off since the start are never told, though the first turn turns it on" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let dev = signed_in_db(h, hro_db(h, "account-u-a"), false)
+  dev.core.init_client_reporting(rh_json("{\"reports\":\"off\"}"))
+  held_must(!dev.db.write_stats, "off from the start")
+  let _ = sql::meter(h.sh, take=true)
+  let _ = dev.db.run("CREATE TABLE hro_before_on (a)")
+  ct_reports(h, dev, true)
+  let _ = dev.db.run("CREATE TABLE hro_after_on (a)")
+  let on = hro_turn(h, dev).0
+  held_must(on.contains("core.held"), "told once on")
+  held_must(!on.contains("hro_before_on"), "statements run while off told: " + on)
+  sqlite.dispose()
+}

@@ -169,6 +169,8 @@ fn held_begin(sess : RuntimeSession) -> Unit {
     h.fg_anew()
     h.unreported = false
   }
+  // (a turn begun with reporting off counts for nothing, though it turns it on: the first of all does so)
+  if !reporting { h.unreported = true }
   t.mark = if reporting { "sql.total" } else { "" }
   t.begin()
   h.asked_from = t.calls

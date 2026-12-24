@@ -240,11 +240,12 @@ fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json
 // What is past the labels said one by one, or past the `CHAT_DIFF_KEPT` counted apart: apart from `other`, a field the program does not name.
 let CHAT_DIFF_REST : String = "rest"
 // Labels counted apart, a station and all merged alike. They are the program's own names, so few: a label first seen late
-// is still counted apart, and may be the largest.
+// is still counted apart, and may be the largest. The agents' (`agents:*`, of every source) are always: they are a fixed
+// few, and what this count is read for.
 let CHAT_DIFF_KEPT : Int = 128
 
 fn bump_diff_bucket(m : Map[String, (Int, Int64)], raw : String, rows : Int, bytes : Int64) -> Unit {
-  let k = if m.contains(raw) || m.length() < (if m.contains(CHAT_DIFF_REST) { CHAT_DIFF_KEPT } else { CHAT_DIFF_KEPT - 1 }) { raw } else { CHAT_DIFF_REST }
+  let k = if m.contains(raw) || raw.contains("agents:") || m.length() < (if m.contains(CHAT_DIFF_REST) { CHAT_DIFF_KEPT } else { CHAT_DIFF_KEPT - 1 }) { raw } else { CHAT_DIFF_REST }
   let c = m.get(k).unwrap_or((0, 0L))
   m.set(k, (c.0 + rows, c.1 + bytes))
 }
