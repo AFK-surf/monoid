@@ -42,12 +42,12 @@ struct HeldCall {
 
 // The tools whose wait a message may end: those that only read, and station_task's steps, each kept by its task's key.
 // None else: an agent told nothing of how a post, a file or a secret's command went would do it twice, and one told
-// nothing of the station an "auto" task went to could not ask after it.
+// nothing of the station a task was placed on ("auto", or none named) could not ask after it.
 fn yields_to_message(name : String, args : base_codec::Json) -> Option[Bool] {
   match name {
     "station_task" => match field(args, "action").trim() {
       "get" | "log" | "list" | "mirrors" => Some(false)
-      "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "auto" => Some(true)
+      "run" | "prepare" | "start" if field(args, "key").trim() != "" && field(args, "station").trim() != "" && !sched_task_auto(args) => Some(true)
       _ => None
     }
     "station_list" | "chat_read" | "chat_history" | "chat_list" | "session_history" | "session_usage" | "search" => Some(false)
