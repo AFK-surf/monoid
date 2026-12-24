@@ -53,3 +53,19 @@ test "MAR asks for parallel tool calls and passes the chosen effort as is" {
   debug_assert(b::json_stringify(prop(high,"thinking")) == "{\"mode\":\"effort\",\"value\":\"high\"}")
   debug_assert(cmft_fallback_efforts("mar").join(",") == "low,medium,high")
 }
+
+test "MAR clamps model output limit below context cap when catalog reports output >= context" {
+  let p = d::Profile::{ ..d::Profile::default("kimi",None,"/example/home"), access_kind:d::AccessKind::ApiProvider,
+    access_provider:Some("kimi-code"),access_login:true,access_key:"unused" }
+  let base = d::OpenOptions::new("k",p,"/example","http://127.0.0.1:8080/mcp","tool-grant","/example",
+    fn(_ : String) -> Bool { false },fn() -> String { "revision" })
+  // Catalogs like Kimi k3.2-flash report context=1048576 and output=1048576.
+  let kimi = d::OpenOptions::{ ..base,model:Some("k3.2-flash"),model_context:Some(1048576),model_output:Some(1048576),
+    data_dir:"/example",text_only:true }
+  let kimi_limits = prop(prop(mar_json(mar_setup(kimi).unwrap_or("")),"execution"),"limits")
+  debug_assert(b::json_stringify(kimi_limits) == "{\"context_window\":1048576,\"max_output_tokens\":32768}")
+  // User context cap smaller than model_output clamps to cap / 2.
+  let capped = d::OpenOptions::{ ..kimi,context:Some(32768),model_output:Some(65536) }
+  let capped_limits = prop(prop(mar_json(mar_setup(capped).unwrap_or("")),"execution"),"limits")
+  debug_assert(b::json_stringify(capped_limits) == "{\"context_window\":1048576,\"max_output_tokens\":16384}")
+}
