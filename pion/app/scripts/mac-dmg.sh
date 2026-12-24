@@ -157,7 +157,7 @@ detach_image() {
     fi
     [ "$attempt" -lt 6 ] || force=-force
     local diag_mount="${MOUNT_POINT:-}"
-    if out="$(python3 - "$target" "$diag_mount" "$force" <<'PY'
+    local detach_py='
 import os, re, subprocess, sys
 target, mount, force = sys.argv[1], sys.argv[2], sys.argv[3]
 cmd = ["hdiutil", "detach", target] + ([force] if force else [])
@@ -165,7 +165,8 @@ p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text
 try:
     out, _ = p.communicate(timeout=2.0)
 except subprocess.TimeoutExpired:
-    sys.stderr.write(f"mac-dmg.sh: slow detach (>2s) for {target} ({mount or 'unmounted'})\n")
+    label = mount or "unmounted"
+    sys.stderr.write(f"mac-dmg.sh: slow detach (>2s) for {target} ({label})\n")
     if mount and os.path.isdir(mount):
         try:
             lr = subprocess.run(["lsof", "+f", "--", mount], capture_output=True, text=True, timeout=2.0)
@@ -185,8 +186,8 @@ except subprocess.TimeoutExpired:
     out, _ = p.communicate()
 sys.stdout.write(out or "")
 sys.exit(p.returncode)
-PY
-)"; then
+'
+    if out="$(python3 -c "$detach_py" "$target" "$diag_mount" "$force")"; then
       return 0
     fi
     echo "mac-dmg.sh: hdiutil detach $target${force:+ $force} failed (attempt $attempt/6): $out" >&2
