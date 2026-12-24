@@ -32,17 +32,18 @@ proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
 protobuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "protobuf-v0.1.2", subdir = "packages/protobuf" }
+udp = { git = "https://github.com/AFK-surf/pion-native.git", tag = "udp-v0.1.7", subdir = "packages/udp" }
 
 [link.linux]
-c_sources = ["native/devices_os.c", "native/device_address.c", "native/device_mdns.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/devices_os.c", "native/device_address.c", "native/device_mdns.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/devices_os.c", "native/device_address.c", "native/device_mdns.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["bcrypt", "iphlpapi", "ntdll", "ws2_32"]
 
 [link.test.linux]

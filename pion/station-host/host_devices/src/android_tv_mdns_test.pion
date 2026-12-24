@@ -1,0 +1,177 @@
+import "host_runtime"
+import "station_devices"
+import "udp"
+
+fn push_u16_be(out : Array[Int], value : Int) -> Unit {
+  out.push((value >> 8) & 0xFF)
+  out.push(value & 0xFF)
+}
+
+fn push_u32_be(out : Array[Int], value : Int) -> Unit {
+  out.push((value >> 24) & 0xFF)
+  out.push((value >> 16) & 0xFF)
+  out.push((value >> 8) & 0xFF)
+  out.push(value & 0xFF)
+}
+
+fn push_dns_name(out : Array[Int], name : String) -> Unit {
+  for label in name.split(".") {
+    let raw = label.to_bytes()
+    out.push(raw.length())
+    for i in 0..<raw.length() { out.push(raw[i].to_int()) }
+  }
+  out.push(0)
+}
+
+fn synthetic_android_tv_mdns_response(ip_a : Int, ip_b : Int, ip_c : Int, ip_d : Int, port : Int) -> Bytes {
+  let svc = station_devices::MDNS_SVC_REMOTE
+  let inst = "LivingRoom." + svc
+  let host = "livingroom.local"
+  let out : Array[Int] = [0, 0, 0x84, 0x00, 0, 0, 0, 3, 0, 0, 0, 0]
+
+  // PTR: svc -> inst
+  push_dns_name(out, svc)
+  push_u16_be(out, 12)
+  push_u16_be(out, 1)
+  push_u32_be(out, 120)
+  let ptr_rdata : Array[Int] = []
+  push_dns_name(ptr_rdata, inst)
+  push_u16_be(out, ptr_rdata.length())
+  for b in ptr_rdata { out.push(b) }
+
+  // SRV: inst -> host:port
+  push_dns_name(out, inst)
+  push_u16_be(out, 33)
+  push_u16_be(out, 1)
+  push_u32_be(out, 120)
+  let srv_rdata : Array[Int] = [0, 0, 0, 0]
+  push_u16_be(srv_rdata, port)
+  push_dns_name(srv_rdata, host)
+  push_u16_be(out, srv_rdata.length())
+  for b in srv_rdata { out.push(b) }
+
+  // A: host -> ip
+  push_dns_name(out, host)
+  push_u16_be(out, 1)
+  push_u16_be(out, 1)
+  push_u32_be(out, 120)
+  push_u16_be(out, 4)
+  out.push(ip_a)
+  out.push(ip_b)
+  out.push(ip_c)
+  out.push(ip_d)
+
+  let bytes = Bytes::new(out.length())
+  for i in 0..<out.length() { bytes[i] = out[i].to_byte() }
+  bytes
+}
+
+fn assert_socket_closed(sock : udp::UdpSocket, label : String) -> Unit {
+  match sock.local_addr() {
+    Err(udp::UdpError::BadHandle) => ()
+    Ok(_) => panic(label + ": socket still open")
+    Err(e) => panic(label + ": expected BadHandle, got " + e.message())
+  }
+}
+
+test "android_mdns_scan_with_socket receives and parses mDNS reply and closes socket" (w : World) {
+  let lo = udp::SocketAddr::new(udp::IpAddr::localhost_v4(), 0)
+  let srv = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind srv: " + e.message()) }
+  let srv_addr = match srv.local_addr() { Ok(a) => a; Err(e) => panic("srv local_addr: " + e.message()) }
+  let cli = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli: " + e.message()) }
+  let query = android_mdns_query()
+  let expected_len = query.length()
+  let saw_query = AtomicInt::new(0)
+  let replied = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let mut cards : Array[station_devices::AndroidTvCandidate] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let reply = synthetic_android_tv_mdns_response(192, 0, 2, 42, 6466)
+      let bufs = udp::RecvBuffers::new(1, 2048)
+      if srv.poll_readable(2000) is Ok(true) {
+        if srv.recv(bufs) is Ok(n) && n >= 1 {
+          if bufs.len(0) == expected_len { saw_query.store(1) }
+          let from = bufs.meta(0).addr
+          if srv.send_to(from, reply, 0, reply.length()).is_ok() {
+            replied.store(1)
+          }
+        }
+      }
+      let _ = srv.close()
+    })
+    cards = android_mdns_scan_with_socket(w, stop, cli, srv_addr, query, 200)
+  })
+  if !(saw_query.load() == 1) { panic("server received full mDNS query") }
+  if !(replied.load() == 1) { panic("server sent synthetic mDNS reply") }
+  if !(cards.length() == 1) { panic("expected 1 parsed candidate, got " + cards.length().to_string()) }
+  if !(cards[0].address == "192.0.2.42") { panic("candidate IP matches") }
+  if !(cards[0].remote_port == Some(6466)) { panic("candidate remote port matches") }
+  assert_socket_closed(cli, "receive-and-parse")
+}
+
+test "android_mdns_scan_with_socket wakes promptly on CancelToken and closes socket" (w : World) {
+  let lo = udp::SocketAddr::new(udp::IpAddr::localhost_v4(), 0)
+  let srv = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind srv: " + e.message()) }
+  let srv_addr = match srv.local_addr() { Ok(a) => a; Err(e) => panic("srv local_addr: " + e.message()) }
+  let cli = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli: " + e.message()) }
+  let query = android_mdns_query()
+  let stop = host_runtime::CancelToken::new()
+  let cancelled_after_query = AtomicInt::new(0)
+  let mut cards : Array[station_devices::AndroidTvCandidate] = []
+  let start_us = clock_monotonic_us()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bufs = udp::RecvBuffers::new(1, 2048)
+      if srv.poll_readable(2000) is Ok(true) {
+        if srv.recv(bufs) is Ok(n) && n >= 1 {
+          cancelled_after_query.store(1)
+          host_runtime::cancel(stop)
+        }
+      }
+      let _ = srv.close()
+    })
+    cards = android_mdns_scan_with_socket(w, stop, cli, srv_addr, query, 10000)
+  })
+  let elapsed_ms = (clock_monotonic_us() - start_us) / 1000L
+  if !(cancelled_after_query.load() == 1) { panic("cancel triggered after query received") }
+  if !(cards.length() == 0) { panic("cancelled scan returns empty list") }
+  if !(elapsed_ms < 2000L) { panic("cancelled scan woke promptly: " + elapsed_ms.to_string() + "ms") }
+  assert_socket_closed(cli, "cancel-wakeup")
+}
+
+test "android_mdns_scan_with_socket handles pre-cancelled token, invalid queries, and timeout" (w : World) {
+  let lo = udp::SocketAddr::new(udp::IpAddr::localhost_v4(), 0)
+  let target = udp::SocketAddr::new(udp::IpAddr::localhost_v4(), 5353)
+  let query = android_mdns_query()
+
+  // Pre-cancelled token returns immediately and closes socket.
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  let cli1 = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli1: " + e.message()) }
+  let r1 = android_mdns_scan_with_socket(w, cancelled_stop, cli1, target, query, 10000)
+  if !(r1.length() == 0) { panic("pre-cancelled returns empty") }
+  assert_socket_closed(cli1, "pre-cancelled")
+
+  // Empty query rejected and closes socket.
+  let stop = host_runtime::CancelToken::new()
+  let cli2 = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli2: " + e.message()) }
+  let r2 = android_mdns_scan_with_socket(w, stop, cli2, target, Bytes::new(0), 1000)
+  if !(r2.length() == 0) { panic("empty query returns empty") }
+  assert_socket_closed(cli2, "empty-query")
+
+  // Oversized query (> 512 bytes) rejected and closes socket.
+  let cli3 = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli3: " + e.message()) }
+  let r3 = android_mdns_scan_with_socket(w, stop, cli3, target, Bytes::new(513), 1000)
+  if !(r3.length() == 0) { panic("oversized query returns empty") }
+  assert_socket_closed(cli3, "oversized-query")
+
+  // Short timeout with no responder returns empty and closes socket.
+  let srv = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind srv: " + e.message()) }
+  let srv_addr = match srv.local_addr() { Ok(a) => a; Err(e) => panic("srv local_addr: " + e.message()) }
+  let cli4 = match udp::UdpSocket::bind(lo) { Ok(s) => s; Err(e) => panic("bind cli4: " + e.message()) }
+  let r4 = android_mdns_scan_with_socket(w, stop, cli4, srv_addr, query, 80)
+  if !(r4.length() == 0) { panic("timeout returns empty") }
+  assert_socket_closed(cli4, "timeout")
+  let _ = srv.close()
+}

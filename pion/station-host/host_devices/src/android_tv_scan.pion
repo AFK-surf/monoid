@@ -1,12 +1,8 @@
 import "base_codec"
 import "host_native"
 import "host_runtime"
-import "net"
 import "station_devices"
-
-extern "C" fn hd_device_mdns_open(query : Ptr, length : Int) -> Int
-extern "C" fn hd_device_mdns_close(fd : Int) -> Unit
-extern "C" fn hd_device_mdns_read(fd : Int, packet : Ptr, capacity : Int) -> Int
+import "udp"
 
 fn android_mdns_query() -> Bytes {
   let services = [station_devices::MDNS_SVC_REMOTE, station_devices::MDNS_SVC_ADB_CONNECT, station_devices::MDNS_SVC_ADB_PAIR]
@@ -26,42 +22,93 @@ fn android_mdns_query() -> Bytes {
   bytes
 }
 
-fn android_mdns_scan(w : World, stop : host_runtime::CancelToken, ms : Int) -> Array[station_devices::AndroidTvCandidate] {
-  let q = android_mdns_query()
-  let data = ptr_alloc(q.length().to_int64())
-  for i in 0..<q.length() { ptr_write_u8(data, i.to_int64(), q[i].to_int()) }
-  let fd = hd_device_mdns_open(data, q.length())
-  ptr_free(data)
-  if fd < 0 { return [] }
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  let reactor = match opened { Ok(r) => r; Err(_) => { hd_device_mdns_close(fd); return [] } }
-  let records : Array[station_devices::ParsedMdnsRecords] = []
-  let packet = ptr_alloc(65536L)
-  if reactor.add(w, fd, fd, net::EV_READ) {
-    let deadline = clock_monotonic_us() + ms.to_int64() * 1000L
-    while records.length() < 512 && !host_runtime::cancelled(stop) {
-      let left = (deadline - clock_monotonic_us()) / 1000L
-      if left <= 0L { break }
-      let events = match reactor.wait(w, left.to_int()) { Ok(events) => events; Err(_) => break }
-      let mut ended = false
-      for event in events {
-        match event {
-          Source(_, _) => {
-            let length = hd_device_mdns_read(fd, packet, 65536)
-            if length > 0 { records.push(station_devices::parse_mdns_packet(bytes_from_ptr(packet, length))) }
-            else { ended = true }
-          }
-          Cancelled | Timeout => ended = true
-        }
-      }
-      if ended { break }
-    }
-    reactor.remove(w, fd)
+fn android_mdns_scan_with_socket(
+  w : World,
+  stop : host_runtime::CancelToken,
+  sock : udp::UdpSocket,
+  target : udp::SocketAddr,
+  query : Bytes,
+  ms : Int,
+) -> Array[station_devices::AndroidTvCandidate] {
+  if query.length() <= 0 || query.length() > 512 || host_runtime::cancelled(stop) {
+    let _ = sock.close()
+    return []
   }
-  ptr_free(packet)
-  reactor.close(w)
-  hd_device_mdns_close(fd)
+  if sock.send_to(target, query, 0, query.length()).is_err() {
+    let _ = sock.close()
+    return []
+  }
+  let poller = match udp::UdpPoller::new() { Ok(p) => p; Err(_) => { let _ = sock.close(); return [] } }
+  let records : Array[station_devices::ParsedMdnsRecords] = []
+  if poller.add(sock, 0, udp::EVENT_READ).is_ok() {
+    let done = host_runtime::CancelToken::new()
+    let combined = host_runtime::CancelToken::any(stop, done)
+    let waker = poller.waker()
+    let bufs = udp::RecvBuffers::new(1, 65536)
+    let events : Array[udp::UdpEvent] = []
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, combined)
+        match opened {
+          Ok(r) => {
+            if !host_runtime::cancelled(combined) {
+              let _ = r.wait(w, -1)
+            }
+            r.close(w)
+          }
+          Err(_) => ()
+        }
+        let _ = waker.wake()
+      })
+      let deadline = clock_monotonic_us() + ms.to_int64() * 1000L
+      while records.length() < 512 && !host_runtime::cancelled(stop) {
+        let left_us = deadline - clock_monotonic_us()
+        if left_us <= 0L { break }
+        let wait_ms = ((left_us + 999L) / 1000L).to_int()
+        if poller.wait_into(events, wait_ms).is_err() { break }
+        if events.length() == 0 { break }
+        let mut ended = false
+        for event in events {
+          if (event.events & udp::EVENT_READ) != 0 {
+            while records.length() < 512 && !host_runtime::cancelled(stop) {
+              match sock.recv(bufs) {
+                Ok(n) => {
+                  if n <= 0 { break }
+                  for i in 0..<n {
+                    if records.length() >= 512 { break }
+                    if bufs.len(i) > 0 {
+                      records.push(station_devices::parse_mdns_packet(bufs.payload_bytes(i)))
+                    }
+                  }
+                }
+                Err(e) => {
+                  if e.is_would_block() { break }
+                  ended = true
+                  break
+                }
+              }
+            }
+          }
+          if (event.events & udp::EVENT_CLOSED) != 0 { ended = true }
+          if (event.events & udp::EVENT_WAKE) != 0 && host_runtime::cancelled(stop) { ended = true }
+        }
+        if ended { break }
+      }
+      host_runtime::cancel(done)
+    })
+    let _ = poller.remove(sock)
+  }
+  poller.close()
+  let _ = sock.close()
   station_devices::merge_mdns_records(records)
+}
+
+fn android_mdns_scan(w : World, stop : host_runtime::CancelToken, ms : Int) -> Array[station_devices::AndroidTvCandidate] {
+  if host_runtime::cancelled(stop) { return [] }
+  let bind_addr = udp::SocketAddr::new(udp::IpAddr::unspecified_v4(), 0)
+  let sock = match udp::UdpSocket::bind(bind_addr) { Ok(s) => s; Err(_) => return [] }
+  let multicast = udp::SocketAddr::new(udp::IpAddr::v4(224, 0, 0, 251), 5353)
+  android_mdns_scan_with_socket(w, stop, sock, multicast, android_mdns_query(), ms)
 }
 
 fn android_host_probe(w : World, stop : host_runtime::CancelToken, host : String, port : Int, timeout_ms : Int) -> Bool {
