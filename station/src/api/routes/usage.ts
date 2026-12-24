@@ -163,18 +163,28 @@ function keepRecent<V>(cache: Map<string, V>, key: string, value: V, cap: number
 const FILE_SIG_HASH_CAP = 256 * 1024;
 const FILE_SIG_RACY_WINDOW_NS = 50_000_000n;
 
-async function fileSig(path: string): Promise<string> {
+/// A small file's signature last taken with its stamps settled, by path.
+type SettledSigs = Map<string, { stamps: string; sig: string }>;
+
+/// What a file is now: its stamps, and for a small one its content too, as a write inside the racy window can leave the
+/// stamps as they were. One form for as long as the file stands unwritten, whatever its age: a form changing as the file
+/// left the window was a change nobody made, and cost a read. Settled stamps say the content by themselves, so it is
+/// read and hashed once more after a write and then taken from `settled`. "-" where there is none, "?" where it cannot
+/// be told.
+async function fileSig(path: string, settled: SettledSigs): Promise<string> {
   try {
     const nowNs = BigInt(wall.now()) * 1_000_000n;
     const s = await stat(path, { bigint: true });
     const secondGranular = s.ctimeNs === 0n || (s.mtimeNs % 1_000_000_000n === 0n && s.ctimeNs % 1_000_000_000n === 0n);
     const fresh = secondGranular || s.mtimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS || s.ctimeNs >= nowNs - FILE_SIG_RACY_WINDOW_NS;
-    if (!fresh) return `m:${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
-    if (s.isFile() && s.size <= BigInt(FILE_SIG_HASH_CAP)) {
-      const digest = createHash("sha256").update(await readFile(path)).digest("hex").slice(0, 16); // cap: 64-bit hex prefix of the SHA-256 content digest
-      return `h:${s.ino}:${s.size}:${digest}`;
-    }
-    return "?";
+    const stamps = `${s.ino}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
+    if (!s.isFile() || s.size > BigInt(FILE_SIG_HASH_CAP)) return fresh ? "?" : `m:${stamps}`;
+    const kept = settled.get(path);
+    if (!fresh && kept?.stamps === stamps) return kept.sig;
+    const digest = createHash("sha256").update(await readFile(path)).digest("hex").slice(0, 16); // cap: 64-bit hex prefix of the SHA-256 content digest
+    const sig = `h:${stamps}:${digest}`;
+    if (!fresh) settled.set(path, { stamps, sig });
+    return sig;
   } catch (e) {
     return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "-" : "?";
   }
@@ -201,9 +211,9 @@ const USAGE_AUX_FILES = [
   ["telegram-names.json"],
 ] as const;
 
-async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<string | null> {
+async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean, settled: SettledSigs): Promise<string | null> {
   if (!dataDir) return null;
-  const sigs = await Promise.all(USAGE_AUX_FILES.map((parts) => fileSig(join(dataDir, ...parts))));
+  const sigs = await Promise.all(USAGE_AUX_FILES.map((parts) => fileSig(join(dataDir, ...parts), settled)));
   if (sigs.some((s) => s === "?")) return null;
   return `${isReading ? "1" : "0"}\0${sigs.join("\0")}\0${namesSigOf(names)}\0${catalog().version}`;
 }
@@ -224,6 +234,7 @@ function validParts(parts: string): boolean {
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
 export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
   const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
+  const settledSigs: SettledSigs = new Map();
   const workloadCache = new Map<string, { etag: string; dbSig: string; asOf: string; body: Buffer }>();
   return [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
@@ -285,7 +296,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
 
       // Pre-check 304 without calling reader when DB + aux file/names/catalog signatures are provably unchanged.
       const beforeDbSig = store ? store.usageDbSig() : null;
-      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading, settledSigs) : null;
       if (beforeDbSig !== null && beforeAuxSig !== null) {
         const cached = etagCache.get(cacheKey);
         if (
@@ -306,7 +317,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
         const tag = s1aTag("usage", r.viewer, extra, digest ?? ans.body);
         if (beforeDbSig !== null && beforeAuxSig !== null && store) {
           const afterDbSig = store.usageDbSig();
-          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading(), settledSigs) : null;
           if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
             if (etagCache.has(cacheKey)) etagCache.delete(cacheKey);
             else if (etagCache.size >= USAGE_ETAG_CACHE_CAP) {
@@ -335,7 +346,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
 
       const beforeDbSig = store ? store.usageDbSig() : null;
-      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading, settledSigs) : null;
       if (beforeDbSig !== null && beforeAuxSig !== null) {
         const cached = etagCache.get(cacheKey);
         if (
@@ -359,7 +370,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
         const tag = s1aTag("usage", r.viewer, extra, ans.body);
         if (beforeDbSig !== null && beforeAuxSig !== null && store) {
           const afterDbSig = store.usageDbSig();
-          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading(), settledSigs) : null;
           if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
             keepRecent(etagCache, cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig }, USAGE_ETAG_CACHE_CAP);
           }

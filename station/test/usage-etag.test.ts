@@ -401,3 +401,68 @@ test("GET /usage aux fileSig handles same-tick same-length edits and fails close
   assert.equal(JSON.parse((lReplaced.body as Buffer).toString("utf8")).catMark, "c");
   assert.notEqual(lReplaced.headers.etag, lAged2.headers.etag);
 });
+
+test("GET /usage 304 pre-check: a file nobody wrote to stays the same as it leaves the racy window, between two reads or during one", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-usage-aging-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const slackPath = path.join(dir, "slack-names.json");
+  const store = Store.open(path.join(dir, "station.db"));
+  t.after(() => store.close());
+
+  // Real file stamps against a clock held an hour back (just written) or an hour on (long settled).
+  const origNow = wall.now;
+  t.after(() => { wall.now = origNow; });
+  const at = origNow();
+  const age = (settled: boolean) => { wall.now = () => at + (settled ? 3_600_000 : -3_600_000); };
+
+  let readCalls = 0;
+  let duringRead = () => {};
+  const tools = {
+    data: dir,
+    store,
+    names: new Map<string, string>(),
+    read: async (): Promise<Answer> => {
+      readCalls++;
+      const body = fs.readFileSync(slackPath, "utf8");
+      duringRead();
+      return json(200, body);
+    },
+    host: { flushWorkload: async () => {} },
+  } as unknown as Tools;
+  const route = usageRoutes(tools, () => false).find((rt) => rt.pattern.test("/usage"))!;
+  const get = (etag?: string) =>
+    route.handle(req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], etag === undefined ? {} : { "if-none-match": etag }), []);
+
+  // 1. Answered while the file is fresh, asked again once it settled.
+  fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 1" }));
+  age(false);
+  const first = await get();
+  assert.equal(first.status, 200);
+  assert.equal(readCalls, 1);
+  age(true);
+  assert.equal((await get(first.headers.etag as string)).status, 304);
+  assert.equal(readCalls, 1, "a file settling is no change: 0 reader calls");
+  assert.equal((await get(first.headers.etag as string)).status, 304);
+  assert.equal(readCalls, 1, "settled: 0 reader calls");
+
+  // 2. The file settles while the reader runs: that answer's tag is kept all the same.
+  fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 2" }));
+  age(false);
+  duringRead = () => age(true);
+  const second = await get(first.headers.etag as string);
+  assert.equal(second.status, 200, "an edit is read");
+  assert.equal(readCalls, 2);
+  duringRead = () => {};
+  assert.equal((await get(second.headers.etag as string)).status, 304);
+  assert.equal(readCalls, 2, "settled during the read: 0 reader calls");
+
+  // 3. A same-length edit after its signature was kept settled is read, fresh or settled.
+  for (const [i, settled] of [[3, false], [4, true]] as const) {
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: `Alice ${i}` }));
+    age(settled);
+    const edited = await get(second.headers.etag as string);
+    assert.equal(edited.status, 200, `same-length edit ${i} must never return stale 304`);
+    assert.equal(JSON.parse((edited.body as Buffer).toString("utf8")).U1, `Alice ${i}`);
+    assert.equal(readCalls, i);
+  }
+});
