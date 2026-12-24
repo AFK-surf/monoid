@@ -174,6 +174,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["experimentalItems", vec("ExperimentalItem"), { default: true, doc: "Experimental features visible in 设置 › 实验性功能 on this channel, in registry order." }],
     ["classic", opt(map("bool")), { default: true, skipNone: true, doc: "Classic mode switches turned on for the primary account (Settings > Classic Mode), by switch id; omitted when all are off." }],
     ["classicByAccount", opt(map(map("bool"))), { default: true, skipNone: true, doc: "Per-account classic mode switches keyed by signed-in account sub; each signed-in account maps to its currently enabled switches (`{}` when all are off); omitted when signed out." }],
+    ["newcomer", opt("bool"), { default: true, skipNone: true, doc: "Every signed-in account is at most 15 days old, or its age is not known yet; omitted otherwise." }],
   ], { doc: "What this device keeps of how its person likes it (the `prefs` topic, `prefs.set`), and what it is." }),
   ExperimentalItem: struct([
     ["id", "String", { doc: "The feature's id in `FEATURES` (`board`, `cmdQuote`, …)." }],

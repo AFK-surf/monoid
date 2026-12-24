@@ -133,6 +133,12 @@ pub fn parse_noel_command(raw : String) -> Bool {
 }
 
 ///|
+/// Whether `raw` is a `/noel` this device acts on: for a newcomer it is words like any others. Read untracked (a press's).
+pub fn noel_command_on(raw : String) -> Bool {
+  signals::untracked(fn() { sfbase::christmas_recap_feature.get() }) && parse_noel_command(raw)
+}
+
+///|
 /// Whether the full-window Christmas Easter egg overlay is open in the current window.
 pub fn noel_open() -> Bool {
   noel_session.get() is Some(_)

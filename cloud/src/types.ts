@@ -12,10 +12,10 @@ export type ExperimentalPrefs = Record<string, boolean>;
 export interface ExperimentalState { experimental: ExperimentalPrefs; rev: number }
 
 export interface UserView { sub: string; email: string; name: string; picture: string }
-/** The signed-in account, as `/v1/me` has it: `beta` only when the admin let it into the test channel; `own_picture` only
+/** The signed-in account, as `/v1/me` has it: `created_at` when it was made (seconds); `beta` only when the admin let it into the test channel; `own_picture` only
  * when `picture` is one it put up for itself (PUT /v1/me/picture), not its sign-in's; `console` only when asked on the
  * console's host (ADMIN_ORIGIN), which serves no workspace's calls (index.ts CONSOLE_CALLS). */
-export interface MeView extends UserView { beta?: true; own_picture?: true; console?: true }
+export interface MeView extends UserView { created_at: number; beta?: true; own_picture?: true; console?: true }
 /** Transport routing policy for an enterprise org workspace: `"hub_only"` forces Hub-only routing when Hub is enabled; omitted / `"hybrid"` keeps default hybrid P2P + Hub routing. */
 export type WorkspaceTransportMode = "hybrid" | "hub_only";
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
