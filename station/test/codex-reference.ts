@@ -209,6 +209,7 @@ export function codexEvents(live: LiveFromCodex, method: string, params: Json): 
   const lost = codexToolsLost(method, params);
   if (lost !== null) out.push({ type: "toolsLost", why: lost });
   if (codexCompacted(method, params)) out.push({ type: "compacted" });
+  if (method === "item/started" && params?.item?.type === "contextCompaction") out.push({ type: "compacting" });
   if (method === "item/completed" && params?.item?.type === "userMessage") {
     const turnId = typeof params?.turnId === "string" && params.turnId !== "" ? params.turnId : null;
     const content = params?.item?.content;

@@ -18,10 +18,11 @@ import { ackedOffset, bytesWithin, debug, findRunner, outFile, runnerId } from "
 import { AgentsHost, HostedProcess, type Heard, type Router, type StartGuard } from "./mb-agents.ts";
 import { accessKind, codexOverrides, expandRoute, isMachine, keyFile, profileEnv, profileFast, profileModel, profileVia } from "./profiles.ts";
 import { platform } from "../platform/index.ts";
-import { cleanEnv, type AgentDriver, type AgentSession, type OpenOptions, type Profile, type RuntimeEvent, type TurnOutcome } from "./runtime.ts";
+import { cleanEnv, failureOf, type AgentDriver, type AgentSession, type OpenOptions, type Profile, type RuntimeEvent, type TurnOutcome } from "./runtime.ts";
 import { liveRunners, listeningSoon, type RunnerInfo } from "./runner.ts";
 import { REPO_RULES_COMMAND } from "./repo-rules.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { Patience, type Wait } from "./patience.ts";
 import { codexGitIdentityConfig } from "../ops/git-identity.ts";
 import type { Clock } from "effect";
 import { Said } from "../ops/i18n.ts";
@@ -119,16 +120,45 @@ export class ModelCatalog {
 
 /// A thread's live steps as the program has them (stillfail-pion `Live::state`): the items started and not completed, and
 /// where its turn stands with the model.
-export type CodexLiveState = { open: string[]; phase: string | null };
+/// `model`: those of them its model writes (its words, its reasoning), where there are any.
+export type CodexLiveState = { open: string[]; phase: string | null; model?: string[] };
 const NO_LIVE: CodexLiveState = { open: [], phase: null };
 
 /// A thread's share of its app-server's notifications: its events as the program read them (stillfail-pion), with
 /// its live steps as they stand after them, and whether its actor in the program is given them there (`routed`).
 type Notice =
   | { kind: "events"; events: Json[]; live: CodexLiveState; routed: boolean }
-  | { kind: "retryError"; error: string }
+  | { kind: "retryError"; error: string; info: unknown; said: string; turnId: string | null }
   | { kind: "hostExited"; reason: string };
 type Sink = (notice: Notice) => void;
+
+// How long Codex is waited on, so that every wait ends, with words a person can act on (Pion: `host_sessions`
+// `codex_patience.pion`; in time as lived, ./patience.ts):
+// - Any request: `ANSWER_MS`. `initialize`, opening a thread, checking its tools fail their opening with `CodexUnanswered`
+//   (tried again by itself: mb-actor.ts `errorOf` `openTimeout`). `turn/start` never fails its prompt so, which its actor
+//   would send again, though Codex may be at work on it: the turn ends `unanswered` instead, left for a person.
+// - An error Codex says it retries itself: a spent account ends the turn at the first one (`codexErrorInfo` alone says so,
+//   never the words), a refused login after `AUTH_RETRIES` or `RETRY_MS`, a lost connection only after `RETRY_MS`, any
+//   output between starting it anew. Codex retries a lost connection several times in a row before it is back, and by
+//   default without end. The time is looked at as a further error comes: with none, it is connected and its model thinks.
+// - Nothing heard for `SILENT_MS` with no command, tool, reasoning item or compaction under way: ended `silent`, as an ACP
+//   turn (acp.ts). Codex says `item/started` as its model begins to think; what comes before its first item counts.
+// A turn given up on is interrupted. One not heard to end (`Host` `strays`) leaves its thread unused, interrupted once its
+// id comes. With no other turn on it, the app-server is replaced (`CodexDriver.unanswered`).
+const ANSWER_MS = 120_000;
+const RETRY_MS = 120_000;
+const AUTH_RETRIES = 5;
+const SILENT_MS = 15 * 60_000;
+/// What a turn's start asks: an app-server not answering one of these is no use to the next turn either.
+const STARTING = new Set(["initialize", "thread/start", "thread/resume", "thread/unsubscribe", "mcpServerStatus/list", "turn/start", "thread/compact/start"]);
+
+/// Its app-server left `method` unanswered. (As one opens: a startup that timed out, `openTimeout`.)
+export class CodexUnanswered extends Error {
+  readonly openTimeout = true;
+  constructor(method: string) {
+    super(`codex app-server timed out answering ${method}`);
+  }
+}
 
 const DIAGNOSTIC_ERROR_MAX = 300;
 const LONG_TURN_LOG_MS = 60_000;
@@ -212,12 +242,21 @@ const readVersion = (host: Host, file: string) => void versionInOutput(file).the
 /// How often what `codex` on the PATH is now is read again, while app-servers are looked at.
 const INSTALLED_MS = 60_000;
 
-type Pending = { method: string; resolve: (v: Json) => void; reject: (e: Error) => void };
+type Pending = { method: string; limit: Wait; resolve: (v: Json) => void; reject: (e: Error) => void };
 
 /// One app-server process and its JSON-RPC connection.
 class Host {
   proc!: HostedProcess;
   readonly pending = new Map<number, Pending>();
+  /// What is done with an answer that comes once it was given up on, by its request (`request` `late`).
+  private readonly late = new Map<number, (answer: Json | null) => void>();
+  /// Threads whose turn was given up on and not heard to end, with its id once known: none takes another turn here.
+  readonly strays = new Map<string, string | null>();
+  /// Its driver's, set as it is started or taken up (`CodexDriver.kept`).
+  patience!: Patience;
+  unanswered: () => void = () => {};
+  /// It left what a turn's start asks unanswered: ended without waiting for its answers (`CodexDriver.drain`).
+  hung = false;
   readonly threads = new Map<string, Sink>();
   /// Whose each thread is: the opening last begun on it (`CodexDriver.openOn`, before its thread/resume is asked), then
   /// the session that came of it. An opening given up (its startup timed out) can end after the one that replaced it:
@@ -505,12 +544,20 @@ class Host {
     const method = typeof msg?.method === "string" ? (msg.method as string) : undefined;
     if (Number.isInteger(msg?.id) && method === undefined) {
       const reply = this.pending.get(msg.id);
+      const late = this.late.get(msg.id);
+      if (late) {
+        this.late.delete(msg.id);
+        late(msg.error !== undefined && msg.error !== null ? null : msg.result);
+        return;
+      }
       if (!reply) {
         log.info("agents::codex", "a reply to a request of an earlier station, dropped", { profile: this.profile, id: msg.id });
         return;
       }
       this.pending.delete(msg.id);
-      if (msg.error !== undefined && msg.error !== null) reply.reject(new Error(`codex ${JSON.stringify(msg.error)}`));
+      reply.limit.stop();
+      // (in Codex's own words where it gives some: a chat is shown them)
+      if (msg.error !== undefined && msg.error !== null) reply.reject(new Error(typeof msg.error.message === "string" && msg.error.message.trim() !== "" ? `codex: ${msg.error.message}` : `codex ${JSON.stringify(msg.error)}`));
       else reply.resolve(msg.result === undefined ? null : msg.result);
     } else if (msg?.id !== undefined && msg?.id !== null && method !== undefined) {
       // Server->client requests (approvals) should not arrive with approvalPolicy "never"; refuse rather than hang.
@@ -522,7 +569,9 @@ class Host {
         const error = truncateDiagnosticError(msg.params?.error ?? null);
         if (msg.params?.willRetry === true) {
           log.warn("agents::codex", "codex retrying turn error", { profile: this.profile, thread, error, willRetry: true });
-          this.threads.get(thread)?.({ kind: "retryError", error });
+          const { message, codexErrorInfo } = msg.params.error ?? {};
+          const turnId = typeof msg.params.turnId === "string" && msg.params.turnId !== "" ? msg.params.turnId : null;
+          this.threads.get(thread)?.({ kind: "retryError", error, info: codexErrorInfo ?? null, said: typeof message === "string" ? message : "", turnId });
         } else {
           log.warn("agents::codex", "codex turn error", { profile: this.profile, thread, error });
         }
@@ -533,8 +582,8 @@ class Host {
   private onExit(said: string, stderr: string) {
     this.stopOrphans();
     const reason = `codex app-server exited (${said})${stderr === "" ? "" : `: ${stderr}`}`;
-    for (const pending of this.pending.values()) pending.reject(new Error(reason));
-    this.pending.clear();
+    this.dropPending(reason);
+    this.strays.clear();
     const threads = [...this.threads.values()];
     this.dropAll();
     this.owners.clear();
@@ -563,14 +612,65 @@ class Host {
     }
   }
 
-  request(method: string, params: Json): Promise<Json> {
+  private dropPending(why: string) {
+    for (const pending of this.pending.values()) {
+      pending.limit.stop();
+      pending.reject(new Error(why));
+    }
+    this.pending.clear();
+    this.late.clear();
+  }
+
+  /// Fails with `CodexUnanswered` once unanswered for `ANSWER_MS`; `late` then has its answer, should it come (null: an
+  /// error).
+  request(method: string, params: Json, late?: (answer: Json | null) => void): Promise<Json> {
     if (this.proc.handed()) return Promise.reject(new Error("codex app-server was handed over"));
     if (!this.alive()) return Promise.reject(new Error("codex app-server is not running"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { method, resolve, reject });
+      const limit = this.patience.wait(ANSWER_MS, () => {
+        this.pending.delete(id);
+        if (late) this.late.set(id, late);
+        log.warn("agents::codex", "gave up waiting on codex", { profile: this.profile, stage: method, thread: params?.threadId ?? null, waitedMs: ANSWER_MS });
+        reject(new CodexUnanswered(method));
+        if (STARTING.has(method)) this.unanswered();
+      });
+      this.pending.set(id, { method, limit, resolve, reject });
       this.proc.write(JSON.stringify({ id, method, params }));
     });
+  }
+
+  /// The turn of `thread` was given up on and not heard to end (`turnId`, null not known): interrupted once its id comes,
+  /// its thread let go of once it ends.
+  stray(thread: string, turnId: string | null) {
+    this.strays.set(thread, turnId);
+    if (!this.threads.has(thread)) return;
+    this.route(thread, null);
+    this.threads.set(thread, (notice) => {
+      if (notice.kind !== "events") return;
+      for (const e of notice.events) {
+        if (e?.type === "turnStarted" && typeof e.turnId === "string") this.strayFound(thread, e.turnId);
+        else if (e?.type === "turnEnded") {
+          this.strays.delete(thread);
+          this.dropThread(thread);
+          void this.request("thread/unsubscribe", { threadId: thread }).catch(() => {});
+        }
+      }
+    });
+  }
+
+  strayFound(thread: string, turnId: string) {
+    if (this.strays.get(thread) === turnId) return;
+    if (this.strays.has(thread)) this.strays.set(thread, turnId);
+    log.info("agents::codex", "a turn given up on is known now; interrupting it", { profile: this.profile, thread, turnId });
+    void this.request("turn/interrupt", { threadId: thread, turnId }).catch(() => {});
+  }
+
+  /// A thread opened once its opening was given up on: let go of, unless it was opened again since.
+  lateOpen(answer: Json | null) {
+    const thread = answer?.thread?.id;
+    if (typeof thread !== "string" || this.owners.has(thread) || this.threads.has(thread)) return;
+    void this.request("thread/unsubscribe", { threadId: thread }).catch(() => {});
   }
 
   /// Stops hearing it (handover): what it says from now on is the next station's; replies owed go there (and are
@@ -578,8 +678,7 @@ class Host {
   freeze() {
     if (this.proc.handed()) return;
     this.proc.freeze();
-    for (const pending of this.pending.values()) pending.reject(new Error("codex app-server was handed over"));
-    this.pending.clear();
+    this.dropPending("codex app-server was handed over");
   }
 
   detach() {
@@ -733,6 +832,7 @@ export class CodexDriver implements AgentDriver {
   /// Its waits (an idle app-server's end), never closed: a driver shut down (the station out of its workspace) is used
   /// again, and a wait for an app-server no longer in `hosts` does nothing.
   private readonly time: Fibers;
+  readonly patience: Patience;
   /// What `codex` on the PATH was when last read, and when.
   private installed: { version: string | null; at: number } | null = null;
   private installedReading: Promise<string | null> | null = null;
@@ -747,6 +847,7 @@ export class CodexDriver implements AgentDriver {
     this.agents = options.agents ?? AgentsHost.where(options.data);
     this.agents.use(this);
     this.time = new Fibers("agents::codex", options.clock);
+    this.patience = new Patience(this.time);
   }
 
   runtime(): "codex" {
@@ -947,7 +1048,7 @@ export class CodexDriver implements AgentDriver {
       sink({ kind: "hostExited", reason: "its app-server is being replaced" });
       releases.push(host.request("thread/unsubscribe", { threadId: thread }).catch(() => {}));
     }
-    await Promise.all(releases);
+    if (!host.hung) await Promise.all(releases);
     // (one being opened on is let go of once its lease is: `let`)
     if (host.threads.size > 0 || host.turns.size > 0 || host.opening > 0) return;
     // Held as this driver's until it and its runner are gone: one let go of first, while it ended, was taken up again
@@ -980,9 +1081,39 @@ export class CodexDriver implements AgentDriver {
     }
   }
 
+  /// What `host` waits by, as it is started or taken up.
+  private kept(host: Host) {
+    host.patience = this.patience;
+    host.unanswered = () => this.unanswered(host);
+  }
+
+  /// An app-server that left what a turn's start asks unanswered: replaced, once for all that waited on it, unless
+  /// another turn runs on it. (At once in the same step: the next opening goes to a new one.)
+  unanswered(host: Host) {
+    if (this.stopped || host.turns.size > 0 || this.hosts.get(host.key) !== host) return;
+    log.warn("agents::codex", "its codex app-server stopped answering; new turns go to a new one", { profile: host.profile, key: host.key });
+    host.hung = true;
+    host.draining = true;
+    this.hosts.delete(host.key);
+    this.draining.add(host);
+    void this.drain(host).catch((error) => log.warn("agents::codex", "a codex app-server being replaced not let go of", { profile: host.profile, error: String(error) }));
+  }
+
+  /// Whether a turn given up on may still be at work on `thread` (Host `strays`).
+  private async strayed(thread: string): Promise<boolean> {
+    for (const host of [...this.hosts.values(), ...this.draining]) {
+      if (!host.strays.has(thread) || !host.alive()) continue;
+      // (being ended: its turn goes with it)
+      if (!host.hung || host.opening > 0) return true;
+      await this.end(host);
+    }
+    return false;
+  }
+
   /// Keep the process and its buffered output until every session has had a chance to attach.
   /// A draining host may briefly have no threads between two adoptions.
   private adopted(host: Host) {
+    this.kept(host);
     if (this.options.takenUp) {
       host.opening++;
       const release = () => {
@@ -1262,6 +1393,7 @@ export class CodexDriver implements AgentDriver {
           wanted: () => !this.stopped,
           detached: () => this.detached,
           started: (started) => {
+            this.kept(started);
             this.hosts.set(key, started);
             started.opening++;
           },
@@ -1403,6 +1535,9 @@ export class CodexDriver implements AgentDriver {
     // Given up before it began here (its startup timed out as it waited for the app-server): nothing is opened, so it
     // takes no thread from the opening that replaced it.
     if (options.signal?.aborted) throw givenUp();
+    // (its last turn may be at work there yet, on the same files: a new thread, told to read its work back, sessions/actor.ts
+    // `openAgent`)
+    if (options.resume !== undefined && (await this.strayed(options.resume))) throw new Error("codex did not confirm that this thread's last turn stopped");
     // A fresh session must not replay the previous turn.
     host.endOrphans();
     // A thread opened again is this opening's from here, with nothing awaited before (Host `owners`): openings begin
@@ -1490,6 +1625,7 @@ export class CodexDriver implements AgentDriver {
     // None for a thread continued from a terminal: it keeps its own, so its cache holds.
     if (options.instructions === "") delete common.developerInstructions;
     let opened: Json;
+    const lateOpen = (answer: Json | null) => host.lateOpen(answer);
     if (options.resume !== undefined) {
       await this.releasedElsewhere(options.profile, host.key, options.resume, host);
       common.threadId = options.resume;
@@ -1499,7 +1635,7 @@ export class CodexDriver implements AgentDriver {
       // reply was one line of an output of 77 GB that no station could take up again (2026-11-13).
       const resume = { ...common, excludeTurns: true };
       stopUnlessMine(options.resume);
-      opened = await host.request("thread/resume", resume);
+      opened = await host.request("thread/resume", resume, lateOpen);
       // A thread still loaded is rejoined as it is, with the MCP connection it had: one that failed (the station's
       // door was closed then) stays failed, and its turns have no station tools. Unloaded, it is loaded again with them.
       // Not one opened again while its tools were looked at (that look stalled, and this opening was given up): it is
@@ -1509,10 +1645,10 @@ export class CodexDriver implements AgentDriver {
         log.warn("agents::codex", "a thread's station tools had failed; loading it again", { thread: options.resume });
         await host.request("thread/unsubscribe", { threadId: options.resume });
         stopUnlessMine(options.resume);
-        opened = await host.request("thread/resume", resume);
+        opened = await host.request("thread/resume", resume, lateOpen);
       }
     } else {
-      opened = await host.request("thread/start", common);
+      opened = await host.request("thread/start", common, lateOpen);
     }
     let threadId = opened?.thread?.id;
     if (typeof threadId !== "string") throw new Error("codex gave no thread id");
@@ -1526,7 +1662,7 @@ export class CodexDriver implements AgentDriver {
           // (a thread this opening started: no other opening has it)
           await host.request("thread/unsubscribe", { threadId });
           config.mcp_servers = { ...config.mcp_servers, ...Object.fromEntries(servers.map((s) => [s.name, { enabled: false }])) };
-          opened = await host.request("thread/start", common);
+          opened = await host.request("thread/start", common, lateOpen);
           threadId = opened?.thread?.id;
           if (typeof threadId !== "string") throw new Error("codex gave no thread id");
           if ((await mcpInventory(host, threadId)).some((s) => s.runtimeStatus !== "disabled")) throw new Error("MCP servers are enabled");
@@ -1654,6 +1790,7 @@ export class CodexDriver implements AgentDriver {
     session.recoverTranscript();
     if (session.busy()) {
       session.initTurnDiag(null);
+      session.follow();
       host.turns.add(session.id());
       // Its turn began at or after where the station before kept: a crash reads from there.
       if (handed) host.running(session.id(), host.handedFrom);
@@ -1765,9 +1902,22 @@ async function stationToolsFailed(host: Host, threadId: string): Promise<boolean
   try {
     const answer = await host.request("mcpServerStatus/list", { threadId, serverName: "stillfail", detail: "toolsAndAuthOnly" });
     return Array.isArray(answer?.data) && answer.data.some((s: Json) => s?.name === "stillfail" && s?.runtimeStatus === "failed");
-  } catch {
+  } catch (error) {
+    if (error instanceof CodexUnanswered) throw error;
     return false;
   }
+}
+
+/// Why Codex retries, as far as how long it may goes by it: its code first (`codexErrorInfo`), then its words. (A turn's own
+/// failure is classed by the program: `parse_codex` `classify_error`.)
+function retryReason(info: unknown, said: string): "limit" | "auth" | "network" | null {
+  const code = typeof info === "string" ? info : info !== null && typeof info === "object" ? (Object.keys(info)[0] ?? "") : "";
+  if (code === "usageLimitExceeded") return "limit";
+  const status = info !== null && typeof info === "object" ? (info as Json)[code]?.httpStatusCode : null;
+  if (code === "unauthorized" || status === 401 || /\b(?:401|unauthorized|token_revoked)\b|invalidated oauth token/i.test(said)) return "auth";
+  if (["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected"].includes(code) && (typeof status !== "number" || status >= 500)) return "network";
+  const reason = failureOf(typeof status === "number" ? `${status} ${said}` : said);
+  return reason === "auth" || reason === "network" ? reason : null;
 }
 
 type ThreadState = { busy: boolean; turnId: string | null; closed: boolean };
@@ -1823,6 +1973,19 @@ export class CodexSession implements AgentSession {
   private pendingSteers: Array<{ turnId: string; text: string; accepted: boolean; seen: boolean }> = [];
   // Per-turn diagnostic timings and retry counters for observability logs.
   private turnDiag: TurnDiag | null = null;
+  /// How long its turn is waited on: for a word of it, and for its end once given up on (`giveUp`), what it ends with then.
+  private silence: Wait | null = null;
+  private leaving: Wait | null = null;
+  private gaveUp: TurnOutcome | null = null;
+  /// Its reasoning items under way, those of a stream begun anew left out (they get no end); whether it compacts.
+  private readonly thinking = new Set<string>();
+  private compacting = false;
+  /// Taken up from another station: what it has under way is not known until its model speaks, so its thread is asked first.
+  private followed = false;
+  /// Refused logins in a row and since when, a lost connection since when (`Patience.now`).
+  private authRetries = 0;
+  private authSince: number | null = null;
+  private netSince: number | null = null;
 
   private now(): number {
     return typeof this.driver.now === "function" ? this.driver.now() : wall.now();
@@ -1839,6 +2002,83 @@ export class CodexSession implements AgentSession {
       lastRetryError: null,
       lastPhase: this.live.phase,
     };
+    this.stopWaits();
+    this.silence = this.driver.patience.wait(SILENT_MS, () => this.silent(), () => this.underWay());
+  }
+
+  /// Whether it runs something, thinks or compacts: silent for as long as that takes. (Its words are no such step.)
+  private underWay(): boolean {
+    return this.compacting || this.live.open.some((id) => this.thinking.has(id) || !(this.live.model ?? []).includes(id));
+  }
+
+  /// Its turn is over here, or no longer this session's to wait on.
+  private stopWaits() {
+    this.silence?.stop();
+    this.leaving?.stop();
+    this.silence = this.leaving = this.gaveUp = this.authSince = this.netSince = null;
+    this.authRetries = 0;
+    this.thinking.clear();
+    this.compacting = this.followed = false;
+  }
+
+  /// Nothing was heard of its turn for `SILENT_MS`, nothing known to be under way.
+  private silent() {
+    const end = () => this.giveUp({ kind: "failed", reason: "network", message: "Codex heard nothing from its model for 15 minutes with no tool running", silent: true });
+    if (!this.followed) return end();
+    const diag = this.turnDiag;
+    const heard = diag?.lastEventAt;
+    this.host.request("thread/read", { threadId: this.threadId, includeTurns: false }).then(
+      (answer) => answer?.thread?.status?.type === "active",
+      () => false,
+    ).then((active) => {
+      if (this.turnDiag !== diag || diag === null) return;
+      if (active || diag.lastEventAt !== heard) this.silence = this.driver.patience.wait(SILENT_MS, () => this.silent(), () => this.underWay());
+      else end();
+    });
+  }
+
+  /// Ends its turn with `outcome`: interrupted first, so nothing of it goes on beside what comes next.
+  private giveUp(outcome: TurnOutcome) {
+    if (!this.state.busy || this.state.closed || this.gaveUp !== null) return;
+    this.gaveUp = outcome;
+    const { turnId } = this.state;
+    log.warn("agents::codex", "giving up on a codex turn", { profile: this.host.profile, thread: this.threadId, turnId, stage: "model", ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}), ...this.turnDiagFields() });
+    if (turnId === null) return this.leave(outcome);
+    const leave = () => { if (this.gaveUp === outcome) this.leave(outcome); };
+    this.leaving = this.driver.patience.wait(ANSWER_MS, leave);
+    this.host.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(leave);
+  }
+
+  /// Its turn not heard to end: it ends here with `outcome`, and its thread takes no other while that one may be at work.
+  private leave(outcome: TurnOutcome) {
+    this.host.stray(this.threadId, this.state.turnId);
+    this.close("codex did not confirm that its turn stopped", outcome);
+    this.driver.unanswered(this.host);
+  }
+
+  /// An error Codex retries by itself, by how long it may.
+  private retrying(info: unknown, said: string) {
+    this.thinking.clear();
+    const why = retryReason(info, said);
+    const now = this.driver.patience.now();
+    if (why === "limit") this.giveUp({ kind: "failed", reason: "rate_limit", message: said || "Codex usage limit reached" });
+    else if (why === "auth") {
+      this.authSince ??= now;
+      if (++this.authRetries >= AUTH_RETRIES || this.driver.patience.over(this.authSince, RETRY_MS)) this.giveUp({ kind: "failed", reason: "auth", message: said });
+    } else if (why === "network") {
+      this.netSince ??= now;
+      if (this.driver.patience.over(this.netSince, RETRY_MS)) this.giveUp({ kind: "failed", reason: "network", message: said });
+    }
+  }
+
+  /// A live step of its turn: what is under way, and that its model or a tool gets on.
+  private step(e: Json) {
+    if (e?.kind !== "start" && e?.kind !== "delta" && e?.kind !== "end") return;
+    this.authRetries = 0;
+    this.authSince = this.netSince = null;
+    if (e.kind === "start" && e.step !== "tool") this.followed = false;
+    if (e.kind === "start" && e.step === "thinking") this.thinking.add(e.id);
+    else if (e.kind === "end") this.thinking.delete(e.id);
   }
 
   private turnDiagFields() {
@@ -1875,6 +2115,8 @@ export class CodexSession implements AgentSession {
   }
 
   private endTurn(outcome: TurnOutcome, routed = false) {
+    if (this.gaveUp !== null && outcome.kind !== "completed") outcome = this.gaveUp;
+    this.stopWaits();
     const turnId = this.state.turnId;
     const fields = this.turnDiagFields();
     if (
@@ -1917,6 +2159,7 @@ export class CodexSession implements AgentSession {
     this.host.disown(this.owner);
     if (this.state.busy) this.endTurn(outcome);
     else this.turnDiag = null;
+    this.stopWaits();
     this.events({ type: "closed", why });
   }
 
@@ -1948,9 +2191,12 @@ export class CodexSession implements AgentSession {
           this.turnDiag.retryCount++;
           this.turnDiag.lastRetryError = notice.error;
           this.turnDiag.lastEventAt = now;
+          this.state.turnId ??= notice.turnId;
+          this.retrying(notice.info, notice.said);
         }
         return;
       }
+      this.silence?.again();
       const given = (event: Json) => this.events((notice.routed ? { ...event, routed: true } : event) as RuntimeEvent);
       for (const e of notice.events) {
         const at = typeof e?.from === "number" && typeof e?.to === "number" ? { from: e.from as number, to: e.to as number } : null;
@@ -1984,11 +2230,16 @@ export class CodexSession implements AgentSession {
               }
             }
           }
+        } else if (e?.type === "compacting") {
+          // (here alone: none of its live steps says it)
+          this.compacting = true;
         } else {
+          if (e?.type === "compacted") this.compacting = false;
           if (this.turnDiag !== null) {
             const now = this.now();
             this.turnDiag.lastEventAt = now;
             if (e?.type === "live") {
+              this.step(e.event);
               const kind = e.event?.kind;
               if (this.turnDiag.firstOutputAt === null && (kind === "delta" || kind === "start")) {
                 this.turnDiag.firstOutputAt = now;
@@ -2006,6 +2257,11 @@ export class CodexSession implements AgentSession {
         this.turnDiag.lastPhase = notice.live.phase;
       }
     };
+  }
+
+  /// Its turn was begun by a station before.
+  follow() {
+    this.followed = true;
   }
 
   /// Its live steps as they stand.
@@ -2106,7 +2362,12 @@ export class CodexSession implements AgentSession {
     }
     this.initTurnDiag(typeof params.serviceTier === "string" ? params.serviceTier : null);
     try {
-      const started = await this.host.request("turn/start", params);
+      const { host, threadId } = this;
+      const started = await host.request("turn/start", params, (late) => {
+        if (typeof late?.turn?.id === "string") host.strayFound(threadId, late.turn.id);
+        else host.strays.delete(threadId);
+      });
+      this.silence?.again();
       const id = started?.turn?.id;
       if (typeof id === "string") this.state.turnId = id;
       log.info("agents::codex", "codex turn started", {
@@ -2118,12 +2379,22 @@ export class CodexSession implements AgentSession {
         serviceTier: typeof params.serviceTier === "string" ? params.serviceTier : null,
       });
     } catch (error) {
-      this.turnDiag = null;
-      this.state.busy = false;
-      this.host.turns.delete(this.threadId);
-      this.host.forget(this.threadId);
+      if (error instanceof CodexUnanswered) {
+        // (heard to begin, or over already: only its answer is missing)
+        if (this.state.turnId === null && this.state.busy && !this.state.closed) this.leave({ kind: "failed", reason: "other", message: "Codex did not answer turn/start", unanswered: true });
+        return;
+      }
+      this.notBegun();
       throw error;
     }
+  }
+
+  private notBegun() {
+    this.stopWaits();
+    this.turnDiag = null;
+    this.state.busy = false;
+    this.host.turns.delete(this.threadId);
+    this.host.forget(this.threadId);
   }
 
   /// thread/compact/start: the app-server runs it as a turn of its own (turn/started, a contextCompaction item,
@@ -2139,10 +2410,10 @@ export class CodexSession implements AgentSession {
     try {
       await this.host.request("thread/compact/start", { threadId: this.threadId });
     } catch (error) {
-      this.turnDiag = null;
-      this.state.busy = false;
-      this.host.turns.delete(this.threadId);
-      this.host.forget(this.threadId);
+      if (error instanceof CodexUnanswered && (this.state.turnId !== null || !this.state.busy)) return;
+      this.notBegun();
+      // (it may compact there yet)
+      if (error instanceof CodexUnanswered && !this.state.closed) this.leave({ kind: "aborted" });
       throw error;
     }
   }
@@ -2153,7 +2424,10 @@ export class CodexSession implements AgentSession {
     const entry = { turnId, text, accepted: false, seen: false };
     this.pendingSteers.push(entry);
     try {
-      await this.host.request("turn/steer", { threadId: this.threadId, input: input(text), expectedTurnId: turnId });
+      // (unanswered, it may be taken yet: counted as given, and given again only if its turn ends with it unread)
+      await this.host.request("turn/steer", { threadId: this.threadId, input: input(text), expectedTurnId: turnId }).catch((error) => {
+        if (!(error instanceof CodexUnanswered)) throw error;
+      });
       const idx = this.pendingSteers.indexOf(entry);
       if (idx !== -1) {
         entry.accepted = true;
@@ -2205,6 +2479,7 @@ export class CodexSession implements AgentSession {
     } catch (error) {
       // (no turn is left to interrupt: stopped, as was asked)
       if (this.gone(error, { kind: "aborted" })) return;
+      if (error instanceof CodexUnanswered) return this.state.busy && !this.state.closed ? this.leave({ kind: "aborted" }) : undefined;
       log.warn("agents::codex", "codex interrupt failed", { thread: this.threadId, error: String(error) });
       throw error;
     }
@@ -2213,6 +2488,7 @@ export class CodexSession implements AgentSession {
   async dispose() {
     if (this.state.closed) return;
     this.state.closed = true;
+    this.stopWaits();
     this.turnDiag = null;
     this.pendingSteers = [];
     // Its thread was opened again since (Host `owners`): its events and its subscription are that opening's to keep.
@@ -2231,6 +2507,7 @@ export class CodexSession implements AgentSession {
   snapshot(): CodexSnapshot {
     this.host.freeze();
     this.state.closed = true;
+    this.stopWaits();
     return {
       runtime: "codex",
       threadId: this.threadId,
@@ -2247,6 +2524,7 @@ export class CodexSession implements AgentSession {
 
   detach() {
     this.state.closed = true;
+    this.stopWaits();
     this.host.freeze();
     this.host.dropThread(this.threadId);
     if (this.host.threads.size === 0) this.host.detach();

@@ -286,6 +286,9 @@ pub fn events_with(
   if compacted(method, params) {
     out.push(live_wire::obj([("type", live_wire::jstr("compacted"))]))
   }
+  if method == "item/started" && live_wire::is_str(live_wire::field(live_wire::field(Some(params), "item"), "type"), "contextCompaction") {
+    out.push(live_wire::obj([("type", live_wire::jstr("compacting"))]))
+  }
   if method == "item/completed" {
     let item = live_wire::field(Some(params), "item")
     if live_wire::is_str(live_wire::field(item, "type"), "userMessage") {

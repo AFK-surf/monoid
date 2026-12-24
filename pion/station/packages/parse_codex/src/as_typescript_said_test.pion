@@ -46,7 +46,7 @@ fn notices_said_chunk_0(out : Array[(String, String, String, String)]) -> Unit {
 
 fn notices_said_chunk_1(out : Array[(String, String, String, String)]) -> Unit {
   out.push(("item/plan/delta", "{\"threadId\":\"t\",\"itemId\":\"m2\",\"delta\":\"plan\"}", "[{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m2\",\"field\":\"text\",\"text\":\"plan\"}}]", "{\"open\":[\"7\",\"7.5\",\"m2\"],\"phase\":\"requesting\",\"model\":[\"m2\"]}"))
-  out.push(("item/started", "{\"threadId\":\"t\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"cc\"}}", "[{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m2\"}}]", "{\"open\":[\"7\",\"7.5\"],\"phase\":\"requesting\"}"))
+  out.push(("item/started", "{\"threadId\":\"t\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"cc\"}}", "[{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"m2\"}},{\"type\":\"compacting\"}]", "{\"open\":[\"7\",\"7.5\"],\"phase\":\"requesting\"}"))
   out.push(("item/completed", "{\"threadId\":\"t\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"cc\"}}", "[{\"type\":\"compacted\"}]", "{\"open\":[\"7\",\"7.5\"],\"phase\":\"requesting\"}"))
   out.push(("item/started", "{\"threadId\":\"t\"}", "[]", "{\"open\":[\"7\",\"7.5\"],\"phase\":\"requesting\"}"))
   out.push(("item/started", "{\"threadId\":\"t\",\"item\":null}", "[]", "{\"open\":[\"7\",\"7.5\"],\"phase\":\"requesting\"}"))

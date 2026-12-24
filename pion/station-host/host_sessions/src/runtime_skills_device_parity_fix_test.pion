@@ -163,7 +163,7 @@ test "F-30: off-actor codex_open injects isolated host HOME ~/.agents/skills (ne
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   let open_writes : Array[String] = []
   let open_tt = ThreadTurn::{
@@ -185,6 +185,7 @@ test "F-30: off-actor codex_open injects isolated host HOME ~/.agents/skills (ne
     overload_aborted: false,
     overload_error: "",
     live: parse_codex::Live::new(),
+    wait: CodexWait::new(),
   }
   match codex_open(fn(line : String) -> Result[Unit, String] { open_writes.push(line); Ok(()) }, cx_state, open_tt, host_home=fake_os_home) {
     Ok(_) => ()
@@ -248,7 +249,7 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
   // Sequence:
   // id 2: thread/resume -> ok
@@ -294,7 +295,7 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
   let chunks2 = [
     ("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-err\",\"path\":\"/tmp/r2.jsonl\"}}}\n" +
@@ -324,7 +325,7 @@ test "F-32: codex_actor_loop_on detects failed stillfail MCP on thread/resume an
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
   let chunks3 = [
     ("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-unsub-err\",\"path\":\"/tmp/r3.jsonl\"}}}\n" +

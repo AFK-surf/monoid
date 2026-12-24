@@ -146,7 +146,7 @@ test "circuit: an upstream failure is a provider's 5xx or overload, never a limi
 test "circuit: Codex says a limit and a 5xx apart from a model's failure, its words generic as ever" {
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let sessions = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  let state = CodexState::{ profile: "cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true }
+  let state = CodexState::{ profile: "cx", sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
   let cases = [
     ("\"usageLimitExceeded\"", "limit", "rate_limit"), ("\"serverOverloaded\"", "busy", "overloaded"), ("{\"httpConnectionFailed\":{\"httpStatusCode\":503}}", "failed", "overloaded"),
     ("null", "Internal server error", "overloaded"), ("null", "bad tool call", "model"),

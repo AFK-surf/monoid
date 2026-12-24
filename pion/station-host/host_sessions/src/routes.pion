@@ -151,6 +151,8 @@ pub enum Request {
   Notice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
+  // A turn's model said or did something of its own: what goes on with it is not given its message again.
+  Worked(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).

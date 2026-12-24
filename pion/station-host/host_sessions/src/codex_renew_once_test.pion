@@ -50,7 +50,7 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   let account = AccountRunner::new(box, stop, Channel::new(4))
   let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
-  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let (t1, _, _) = cx_make_turn(home, "k-r", "turn-r", "", "{\"model\":\"gpt-6.2-sol\"}", rdl_prompt_json("hi"), false, sessions)
   // (a lend's renewal and a quota read's, both asked before the first is answered)
   debug_assert(account.renew.send(1) && account.renew.send(1), "two renewals asked")

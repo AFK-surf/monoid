@@ -60,7 +60,7 @@ test "fb192: codex willRetry serverOverloaded deduplicates notice and resets cou
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   state.turns.set("chat:diag", turn)
   let mut now = 1000L
@@ -116,7 +116,7 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
   let writes : Array[String] = []
   let mut step = 0

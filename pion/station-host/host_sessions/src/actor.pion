@@ -1933,6 +1933,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
+              Some(Worked(key,turn)) => owner.failover.worked.set(key,turn)
               Some(OverloadNotice(key,turn)) => {
                 match owner.active.get(key) {
                   Some(run) if run.turn == turn => {
@@ -2375,7 +2376,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || is_stall_err || agent_unheard(plain_err) {
+        if (fail_kind is TurnFailKind::Auth) || (fail_kind is TurnFailKind::Silent) || is_stall_err || agent_unheard(plain_err) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false
@@ -2449,6 +2450,7 @@ fn actor_handle_ended_with(
   }
   let error = match error { Some(e) => Some(auth_reopen_message(e)); None => None }
   if error.is_none() {
+    let _ = owner.failover.worked.remove(key)
     let _ = owner.failover.auth_reopens.remove(key)
     // (the account the turn ran on, as its limits were marked by, and the model group of its model: `spend_profile_commit`)
     let (succeeded_acc, turn_started, group) = if owner.failover.spent_at.length() > 0 || owner.failover.spent_strikes.length() > 0 || owner.failover.credit_strikes.length() > 0 {

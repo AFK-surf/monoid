@@ -1,0 +1,417 @@
+// The limits on what a Codex turn waits for (codex_patience.pion): what a turn given up on leaves on its app-server,
+// what a person's machine asleep counts for, what is not waited out, and how the sessions actor goes on after each.
+// The app-server is a function in memory and the clock moves only as it is read.
+
+import "base_codec"
+import "host_runtime"
+import "sessions_actors"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+struct CpRig {
+  sessions : host_runtime::Mailbox[Request]
+  box : host_runtime::Mailbox[CodexTurn]
+  account : AccountRunner
+  state : CodexState
+  // What the app-server says next, and what it was asked: method, request id, params.
+  out : Array[String]
+  asked : Array[(String, String, base_codec::Json)]
+  ended : Array[(String, Option[String], TurnFailKind)]
+  worked : Array[String]
+  logs : Array[String]
+  mut ms : Int64
+}
+
+fn CpRig::asks(self : CpRig, method : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for a in self.asked { if a.0 == method { out.push((a.1, a.2)) } }
+  out
+}
+
+fn CpRig::give(self : CpRig, key : String, turn : String, resume : String) -> Unit {
+  let (t, _, _) = cx_make_turn("", key, turn, resume, "{}", user_line("hi"), false, self.sessions)
+  debug_assert(self.box.send(t), "given")
+}
+
+fn CpRig::end_of(self : CpRig, turn : String) -> Option[(String, TurnFailKind)] {
+  for e in self.ended { if e.0 == turn { return Some((e.1.unwrap_or(""), e.2)) } }
+  None
+}
+
+fn cp_rig() -> CpRig {
+  let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let sessions = cns_mailbox()
+  let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
+  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], logs: [], ms: 1000L }
+}
+
+// The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
+// (method, id, params) is what the app-server says to a request.
+fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) -> String, tick : (Int) -> Unit, step~ : (Int) -> Int64 = fn(_ : Int) -> Int64 { 1000L }, run~ : CodexRun = CodexRun::none()) -> Result[Unit, String] {
+  let mut n = 0
+  let hear = fn() -> Unit {
+    for r in rdl_drain_requests(rig.sessions) {
+      match r { Ended(_, turn, why, kind) => rig.ended.push((turn, why, kind)); Worked(_, turn) => rig.worked.push(turn); _ => () }
+    }
+  }
+  let io = AgentIo::{
+    write: fn(s : String) -> Result[Unit, String] {
+      for line in s.split("\n") {
+        let f = match base_codec::json_parse(line.to_string()) { Ok(j) => j; Err(_) => continue }
+        let method = field(f, "method")
+        if method == "" { continue }
+        let id = base_codec::json_stringify(prop(f, "id"))
+        rig.asked.push((method, id, prop(f, "params")))
+        let said = answer(method, id, prop(f, "params"))
+        if said != "" { rig.out.push(said) }
+      }
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput, String] {
+      hear()
+      if rig.out.length() > 0 { return Ok(Out(cns_frame(rig.out.remove(0)))) }
+      n = n + 1
+      if n > steps { host_runtime::cancel(rig.account.stop); return Ok(Idle) }
+      rig.ms = rig.ms + step(n)
+      tick(n)
+      Ok(Idle)
+    },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let result = codex_actor_loop_on(io, rig.account, rig.state, None, run, on_log=fn(m : String) -> Unit { rig.logs.push(m) }, now_ms=fn() -> Int64 { rig.ms }, now_us=fn() -> Int64 { rig.ms * 1000L })
+  hear()
+  result
+}
+
+fn cp_quiet(_ : Int) -> Unit { () }
+
+// As `cns_said`, a thread of its own for each `thread/start`: thr-1, thr-2.
+fn cp_threads() -> (String, String) -> String {
+  let mut n = 0
+  fn(method : String, id : String) -> String {
+    if method == "thread/start" {
+      n = n + 1
+      return "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr-" + n.to_string() + "\",\"path\":\"\"}}}"
+    }
+    if method == "turn/start" { return "{\"id\":" + id + ",\"result\":{\"turn\":{\"id\":\"turn-" + id + "\"}}}" }
+    cns_said(method, id)
+  }
+}
+
+fn cp_item(method : String, thread : String, turn : String, kind : String, id : String) -> String {
+  "{\"method\":\"" + method + "\",\"params\":{\"threadId\":\"" + thread + "\",\"turnId\":\"" + turn + "\",\"item\":{\"type\":\"" + kind + "\",\"id\":\"" + id + "\"}}}"
+}
+
+fn cp_error(info : String, message : String) -> String { cns_error(info, message) }
+
+test "patience: initialize unanswered ends each message waiting on it once, all to start again" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  for i in 0..<3 { rig.give("chat:" + i.to_string(), "turn-" + i.to_string(), "") }
+  let result = cp_run(rig, 3600, fn(_ : String, _ : String, _ : base_codec::Json) -> String { "" }, cp_quiet)
+  debug_assert(result == Err(CODEX_LET_GO), "the app-server is let go")
+  debug_assert(rig.ms >= 121_000L && rig.ms < 130_000L, "after 120 s, at " + rig.ms.to_string())
+  debug_assert(rig.logs.length() == 1 && rig.logs[0].contains("stage=initialize"), "the log names the step: " + rig.logs.join("|"))
+  codex_actor_cleanup(rig.account, rig.state, result=result)
+  let kinds : Array[String] = []
+  for r in rdl_drain_requests(rig.sessions) { match r { Ended(_, turn, _, OpenTimeout) => kinds.push(turn); Ended(_, turn, _, _) => panic(turn + " ends another way"); _ => () } }
+  debug_assert(kinds == ["turn-0", "turn-1", "turn-2"], "each ended once, each with a count of its own: " + kinds.join(","))
+}
+
+test "patience: a turn that never answers is interrupted as its late answer comes, its thread not used meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut held = ""
+  rig.give("chat:a", "a-1", "")
+  let answer = fn(method : String, id : String, _ : base_codec::Json) -> String {
+    if method == "turn/start" && held == "" { held = id; return "" }
+    base(method, id)
+  }
+  let mut at_late = 0
+  let result = cp_run(rig, 400, answer, fn(n : Int) -> Unit {
+    // (another chat at work on the same app-server, so it is kept)
+    if n == 5 { rig.give("chat:b", "b-1", "") }
+    if n == 8 {
+      let id = rig.asks("turn/start")[1].0
+      rig.out.push(cp_item("item/started", "thr-2", "turn-" + id, "commandExecution", "c1"))
+    }
+    if n == 200 {
+      debug_assert(rig.end_of("a-1") is Some((_, Unanswered)), "a-1 ended as unanswered")
+      debug_assert(rig.asks("turn/start").length() == 2, "its words are not given again")
+      debug_assert(rig.asks("turn/interrupt").length() == 0, "nothing to interrupt yet")
+      rig.give("chat:a", "a-2", "thr-1")
+    }
+    if n == 210 {
+      debug_assert(rig.asks("thread/resume").length() == 0 && rig.asks("thread/start").length() == 3, "the next message goes to a new thread")
+      at_late = rig.asked.length()
+      rig.out.push("{\"id\":" + held + ",\"result\":{\"turn\":{\"id\":\"late\"}}}")
+      rig.out.push("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"late\"}}}")
+    }
+    if n == 220 {
+      let cut = rig.asks("turn/interrupt")
+      debug_assert(cut.length() == 1 && field(cut[0].1, "threadId") == "thr-1" && field(cut[0].1, "turnId") == "late", "the late turn is interrupted, once")
+      debug_assert(rig.state.waits.strays.contains("thr-1"), "its thread is kept out until it ends")
+      rig.out.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"late\",\"status\":\"interrupted\"}}}")
+    }
+  })
+  debug_assert(result.is_ok(), "an app-server with another turn on it is kept")
+  debug_assert(at_late > 0 && !rig.state.waits.strays.contains("thr-1"), "its thread may be used again")
+  debug_assert(rig.end_of("b-1").is_none() && rig.end_of("a-2").is_none(), "the other turns go on")
+}
+
+test "patience: a turn that never answers alone on its app-server has it replaced" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  rig.give("chat:a", "a-1", "")
+  let base = cp_threads()
+  let result = cp_run(rig, 400, fn(m : String, id : String, _ : base_codec::Json) -> String { if m == "turn/start" { "" } else { base(m, id) } }, cp_quiet)
+  debug_assert(result == Err(CODEX_LET_GO) && rig.end_of("a-1") is Some((_, Unanswered)), "ended, and the app-server let go")
+}
+
+test "patience: a thread opened too late is let go, never given to a newer turn" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut held = ""
+  rig.give("chat:b", "b-1", "")
+  let answer = fn(method : String, id : String, _ : base_codec::Json) -> String {
+    if method == "thread/start" && held == "" && rig.asks("thread/start").length() == 2 { held = id; return "" }
+    base(method, id)
+  }
+  let _ = cp_run(rig, 400, answer, fn(n : Int) -> Unit {
+    if n == 5 { let id = rig.asks("turn/start")[0].0; rig.out.push(cp_item("item/started", "thr-1", "turn-" + id, "commandExecution", "c1")) }
+    if n == 10 { rig.give("chat:a", "a-1", "") }
+    if n == 140 {
+      debug_assert(rig.end_of("a-1") is Some((_, OpenTimeout)), "a-1 did not open in time")
+      rig.give("chat:a", "a-2", "")
+    }
+    if n == 150 { rig.out.push("{\"id\":" + held + ",\"result\":{\"thread\":{\"id\":\"thr-late\",\"path\":\"\"}}}") }
+  })
+  let gone = rig.asks("thread/unsubscribe")
+  debug_assert(gone.length() == 1 && field(gone[0].1, "threadId") == "thr-late", "the late thread is let go")
+  for t in rig.asks("turn/start") { debug_assert(field(t.1, "threadId") != "thr-late", "nothing is said in it") }
+  debug_assert(rig.end_of("a-2").is_none() && rig.asks("turn/start").length() == 2, "the newer turn goes on in its own")
+}
+
+test "patience: only the code of a spent account ends a turn at once" (w : World) {
+  station_sys::set_world(w)
+  for info in ["\"rateLimitExceeded\"", "\"other\"", "{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}"] {
+    let rig = cp_rig()
+    rig.give("chat:a", "a-1", "")
+    let _ = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+      if n % 10 == 0 { rig.out.push(cp_error(info, "429 Too Many Requests: rate limit reached, usage limit")) }
+    })
+    debug_assert(rig.end_of("a-1").is_none(), info + " is left to Codex")
+  }
+  let rig = cp_rig()
+  rig.give("chat:a", "a-1", "")
+  let result = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+    if n == 10 { rig.out.push(cp_error("\"usageLimitExceeded\"", "You've hit your usage limit.")) }
+  })
+  debug_assert(rig.asks("turn/interrupt").length() == 1, "interrupted at the first one")
+  debug_assert(rig.end_of("a-1") is Some((_, RateLimit)) && rig.ms < 30_000L, "ended soon after")
+  debug_assert(result.is_err(), "an app-server that does not confirm it is let go")
+}
+
+test "patience: a lost connection is waited on by time, output starting it anew" (w : World) {
+  station_sys::set_world(w)
+  let lost = "{\"responseStreamDisconnected\":{\"httpStatusCode\":null}}"
+  let answer = fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }
+  // ten in ten seconds, then back: nothing ended, however long its model thinks after
+  let burst = cp_rig()
+  burst.give("chat:a", "a-1", "")
+  let _ = cp_run(burst, 800, answer, fn(n : Int) -> Unit { if n > 5 && n <= 15 { burst.out.push(cp_error(lost, "stream disconnected")) } })
+  debug_assert(burst.end_of("a-1").is_none(), "a burst of retries is not counted")
+  // output every 100 s: never 120 s without any
+  let some = cp_rig()
+  some.give("chat:a", "a-1", "")
+  let _ = cp_run(some, 1000, answer, fn(n : Int) -> Unit {
+    if n > 5 { some.out.push(if n % 100 == 0 { cp_item("item/started", "thr", "t1", "agentMessage", "m") } else { cp_error(lost, "stream disconnected") }) }
+  })
+  debug_assert(some.end_of("a-1").is_none(), "output starts it anew")
+  let none = cp_rig()
+  none.give("chat:a", "a-1", "")
+  let _ = cp_run(none, 1000, answer, fn(n : Int) -> Unit { if n > 5 && n % 40 == 0 { none.out.push(cp_error(lost, "stream disconnected")) } })
+  debug_assert(none.end_of("a-1") is Some((_, Network)) && none.ms > 160_000L && none.ms < 180_000L, "after 120 s without any, at " + none.ms.to_string())
+}
+
+test "patience: a refused login ends after five retries" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  rig.give("chat:a", "a-1", "")
+  let _ = cp_run(rig, 300, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+    if n == 13 { debug_assert(rig.asks("turn/interrupt").length() == 0, "four are left to Codex") }
+    if n >= 10 && n <= 14 { rig.out.push(cp_error("\"unauthorized\"", "401 Unauthorized")) }
+  })
+  debug_assert(rig.end_of("a-1") is Some((_, Auth)), "told as the login")
+}
+
+test "patience: a machine asleep counts for a step, and its wait goes on after" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  rig.give("chat:a", "a-1", "")
+  let base = cp_threads()
+  // asleep for three hours 115 s into opening its thread
+  let _ = cp_run(rig, 400, fn(m : String, id : String, _ : base_codec::Json) -> String { if m == "thread/start" { "" } else { base(m, id) } }, fn(n : Int) -> Unit {
+    if n == 140 { debug_assert(rig.end_of("a-1").is_none(), "awake again it has a while more") }
+  }, step=fn(n : Int) -> Int64 { if n == 115 { 10_800_000L } else { 1000L } })
+  debug_assert(rig.end_of("a-1") is Some((_, OpenTimeout)), "and still ends")
+  debug_assert(rig.ms - 10_800_000L < 160_000L, "soon after")
+  // the same in 15 min of silence
+  let silent = cp_rig()
+  silent.give("chat:a", "a-1", "")
+  let _ = cp_run(silent, 1200, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+    if n == 700 { debug_assert(silent.end_of("a-1").is_none(), "asleep is not silence") }
+  }, step=fn(n : Int) -> Int64 { if n == 100 { 10_800_000L } else { 1000L } })
+  debug_assert(silent.end_of("a-1") is Some((_, Silent)), "15 min awake is")
+}
+
+test "patience: a loop slow at every step still reaches its limits" (w : World) {
+  station_sys::set_world(w)
+  let base = cp_threads()
+  for case in [("initialize", 60), ("thread/start", 60), ("turn/start", 60), ("", 250)] {
+    let (quiet, steps) = case
+    let rig = cp_rig()
+    rig.give("chat:a", "a-1", "")
+    let result = cp_run(rig, steps, fn(m : String, id : String, _ : base_codec::Json) -> String { if m == quiet { "" } else { base(m, id) } }, cp_quiet, step=fn(_ : Int) -> Int64 { 40_000L })
+    debug_assert(result.is_err(), "`" + quiet + "` unanswered is ended though each step takes 40 s")
+  }
+}
+
+test "patience: what is under way is not silence; nothing under way for 15 min is" (w : World) {
+  station_sys::set_world(w)
+  let answer = fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }
+  for kind in ["reasoning", "contextCompaction", "mcpToolCall", "collabAgentToolCall"] {
+    let rig = cp_rig()
+    rig.give("chat:a", "a-1", "")
+    let _ = cp_run(rig, 5000, answer, fn(n : Int) -> Unit {
+      if n == 10 { rig.out.push(cp_item("item/started", "thr", "t1", kind, "i1")) }
+      if n == 3000 { debug_assert(rig.end_of("a-1").is_none(), kind + " under way is no silence"); rig.out.push(cp_item("item/completed", "thr", "t1", kind, "i1")) }
+      if n == 3800 { debug_assert(rig.end_of("a-1").is_none(), "15 min from its end") }
+    })
+    debug_assert(rig.end_of("a-1") is Some((_, Silent)), "silence after " + kind + " ends it")
+    debug_assert(rig.logs.join("|").contains("stage=model"), "the log names the step")
+  }
+  // reasoning whose stream was lost gets no end; it is not under way for ever
+  let lost = cp_rig()
+  lost.give("chat:a", "a-1", "")
+  let _ = cp_run(lost, 2000, answer, fn(n : Int) -> Unit {
+    if n == 10 { lost.out.push(cp_item("item/started", "thr", "t1", "reasoning", "r1")) }
+    if n == 20 { lost.out.push(cp_error("\"other\"", "stream lost")) }
+  })
+  debug_assert(lost.end_of("a-1") is Some((_, Silent)), "a reasoning item left behind")
+}
+
+test "patience: a turn taken up from another process is asked after before it is given up on" (w : World) {
+  station_sys::set_world(w)
+  let taken = fn(rig : CpRig) -> CodexRun {
+    let (t, _, _) = cx_make_turn("", "chat:a", "a-1", "thr", "", "", false, rig.sessions)
+    CodexRun::{ ..CodexRun::none(), taken: true, followed: [(t, "t1")] }
+  }
+  let mut status = "active"
+  let answer = fn(m : String, id : String, _ : base_codec::Json) -> String {
+    if m == "thread/read" { return "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr\",\"status\":{\"type\":\"" + status + "\",\"activeFlags\":[]}}}}" }
+    cns_said(m, id)
+  }
+  let rig = cp_rig()
+  let _ = cp_run(rig, 5000, answer, fn(n : Int) -> Unit {
+    if n == 3000 { debug_assert(rig.end_of("a-1").is_none() && rig.asks("thread/read").length() == 3, "at work there: left running"); status = "idle" }
+  }, run=taken(rig))
+  debug_assert(rig.end_of("a-1") is Some((_, Silent)), "no more at work: ended")
+  let mute = cp_rig()
+  let _ = cp_run(mute, 2000, fn(m : String, id : String, _ : base_codec::Json) -> String { if m == "thread/read" { "" } else { cns_said(m, id) } }, cp_quiet, run=taken(mute))
+  debug_assert(mute.end_of("a-1") is Some((_, Silent)), "no answer: ended")
+}
+
+test "patience: a turn that did something goes on on another account, never from its message again" (w : World) {
+  station_sys::set_world(w)
+  // the loop says once that a turn did something
+  let rig = cp_rig()
+  rig.give("chat:a", "a-1", "")
+  let _ = cp_run(rig, 30, fn(m : String, id : String, _ : base_codec::Json) -> String { cns_said(m, id) }, fn(n : Int) -> Unit {
+    if n == 5 { debug_assert(rig.worked.length() == 0, "not yet"); rig.out.push(cp_item("item/started", "thr", "t1", "commandExecution", "c1")); rig.out.push(cp_item("item/completed", "thr", "t1", "commandExecution", "c1")) }
+  })
+  debug_assert(rig.worked == ["a-1"], "said once")
+  let (_, db, owner, engine) = cp_store("worked")
+  let now : Int64 = 1_800_000_000_000L
+  let given = fn(turn : String, worked : Bool) -> String {
+    let key = "s-" + turn
+    fo_seed_session(db, key, "codex", "a", 0, "NULL", "gpt-5")
+    r2_seed_turn(db, key, turn, "a", "message", now)
+    if worked { owner.failover.worked.set(key, turn) }
+    let got : Array[String] = []
+    let run = Running::{ ..r2_make_run("a", turn, ["a"]), prompt: user_line("delete the old rows") }
+    let moved = handle_turn_ended_failover_with(None, None, engine, db, owner, key, run, "You've hit your usage limit.", now, 1000L, on_start=Some(fn(_ : Map[String, base_codec::Json], _ : String, p : String, _ : Array[String]) -> Result[Unit, String] { got.push(p); Ok(()) }), fail_kind=TurnFailKind::RateLimit)
+    debug_assert(moved && got.length() == 1, turn + " goes on on another account")
+    got[0]
+  }
+  let fresh = given("t1", false)
+  debug_assert(fresh.contains("delete the old rows"), "one that did nothing is given its message: " + fresh)
+  owner.failover.reset_allowance(db, "a")
+  let on = given("t2", true)
+  debug_assert(!on.contains("delete the old rows") && on.contains(prompt_line_text(user_line(station_drivers::GO_ON_AFTER_SPENT))), "one that did goes on: " + on)
+}
+
+fn prompt_line_text(line : String) -> String {
+  match UserInput::from_json(line.trim()) { Ok(u) => { let t = base_codec::json_stringify(base_codec::json_str(prompt_text(u.message))); t.slice(1, t.length() - 1) }; Err(e) => panic(e) }
+}
+
+fn cp_store(name : String) -> (String, sql_db::Db, TurnOwner, SessionEngine) {
+  let (dir, db, owner, engine) = nr_setup("patience-" + name)
+  let cfg = "{\"profiles\":[{\"id\":\"a\",\"name\":\"A\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/a\",\"models\":[\"gpt-5\"]},{\"id\":\"b\",\"name\":\"B\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/b\",\"models\":[\"gpt-5\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  cb_quota(db, "a", 10, 1_800_000_000_000L, account="sub-a")
+  cb_quota(db, "b", 10, 1_800_000_000_000L, account="sub-b")
+  (dir, db, owner, engine)
+}
+
+fn cp_notices(db : sql_db::Db, key : String, code : String) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = ?1 AND e.notice LIKE ?2", [base_codec::json_str(key), base_codec::json_str("%\"" + code + "\"%")]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+test "patience: a session not open in time is started again three times, then left for a person" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = cp_store("open")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let fails = fn(key : String, turn : String, at : Int64, kind : TurnFailKind, opening : Bool, held : Bool) -> Bool {
+    r2_seed_turn(db, key, turn, "a", "message", now + at)
+    let run = r2_make_run("a", turn, ["a"])
+    run.opening = opening
+    if held { run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" }) }
+    owner.active.set(key, run)
+    actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(if kind is Silent { CODEX_HEARD_NOTHING } else if kind is Unanswered { CODEX_NO_ANSWER } else { CODEX_START_SLOW }), dir, now + at, mono + at, fail_kind=kind)
+  }
+  fo_seed_session(db, "s1", "codex", "a", 0, "NULL", "gpt-5")
+  let mut at : Int64 = 0L
+  for wait in [(1, 30L), (2, 60L), (3, 120L)] {
+    let (i, secs) = wait
+    debug_assert(fails("s1", "t" + i.to_string(), at, TurnFailKind::OpenTimeout, true, true), "try " + i.to_string() + " is made again by itself")
+    debug_assert(net_redeliver_delay_ms(owner, mono + at) == secs * 1000L, "in " + secs.to_string() + " s, not " + net_redeliver_delay_ms(owner, mono + at).to_string())
+    at = at + secs * 1000L
+    debug_assert(net_redeliver_due(owner, mono + at) == ["s1"], "its message is handed again")
+    at = at + 121_000L
+  }
+  debug_assert(cp_notices(db, "s1", "station.notice.openTimedOutRetrying") == 1, "its chat told once")
+  // a chat beside it has a count of its own
+  fo_seed_session(db, "s2", "codex", "a", 0, "NULL", "gpt-5")
+  debug_assert(fails("s2", "u1", at, TurnFailKind::OpenTimeout, true, true) && net_redeliver_delay_ms(owner, mono + at) == 30_000L, "its first wait is 30 s")
+  debug_assert(!fails("s1", "t4", at, TurnFailKind::OpenTimeout, true, true), "then left for a person")
+  debug_assert(cp_notices(db, "s1", "station.notice.openTimedOut") >= 1, "who is told to reply")
+
+  // unanswered or silent: ended, said, nothing given again
+  for left in [("s3", TurnFailKind::Unanswered, "station.notice.startUnanswered"), ("s4", TurnFailKind::Silent, "station.notice.network")] {
+    let (key, kind, code) = left
+    fo_seed_session(db, key, "codex", "a", 0, "NULL", "gpt-5")
+    debug_assert(!fails(key, "v-" + key, at, kind, false, false), key + " is left for a person")
+    debug_assert(owner.waiting.get(key).is_none(), key + " is not tried again")
+    debug_assert(cp_notices(db, key, code) == 1, key + " says " + code)
+  }
+}
