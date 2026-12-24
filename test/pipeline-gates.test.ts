@@ -3798,6 +3798,11 @@ test("preview Windows jobs use depth-1 non-cone sparse checkout, overlap pre-bui
     assert.match(steps[iMqStart]!.run!, /--depth=16 --filter=blob:none --no-tags origin "\$head_sha"/);
     assert.match(steps[iMqStart]!.run!, /M_OUT="\$RUNNER_TEMP\/mq-win-(?:x64|arm64)-job\/out"/);
     assert.match(steps[iMqStart]!.run!, /--github-output "\$M_OUT"/);
+    assert.match(steps[iMqStart]!.run!, /\n  \(\n[\s\S]*\n  \) > "\$M\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(steps[iNodeStart]!.run!, /\n  \(\n[\s\S]*\n  \) > "\$K\/log" 2>&1 \|\| rc=\$\?/);
+    const nodeStep = steps.find(s => s.uses === "./.github/actions/node");
+    assert.ok(nodeStep, `${jobName} should use ./.github/actions/node`);
+    assert.equal(nodeStep.with?.["allow-preinstalled"], "true", `${jobName} should reuse preinstalled Node 24.x`);
     assert.match(steps[iMqCollect]!.run!, /\[ "\$rc" = 0 \]/);
     assert.match(steps[iMqCollect]!.run!, /grep -q '\^hit=' "\$M\/out"/);
     assert.match(steps[iNk]!.run!, /\[ "\$rc" != 0 \] \|\| \[ ! -s "\$K\/key" \]/);
