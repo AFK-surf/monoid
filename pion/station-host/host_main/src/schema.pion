@@ -358,6 +358,14 @@ fn open_schema_db_detail(
       let _ = station_store::ensure_thread_project_rev_column(db)
       let _ = station_store::ensure_thread_auto_project_column(db)
       let _ = station_store::ensure_usage_files_counter_columns(db)
+      match station_store::ensure_entries_from_bot_column(db) {
+        Ok(_) => ()
+        Err(e) =>
+        if !sql_db::is_busy(e) {
+          db.close()
+          return Err("open entries from_bot: " + e.message)
+        }
+      }
       if !existing.contains("session_compactions") {
         match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
           Ok(_) => ()

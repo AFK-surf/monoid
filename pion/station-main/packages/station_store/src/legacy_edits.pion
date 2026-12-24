@@ -120,6 +120,31 @@ fn repair_widget_source_before_add(t : sql_db::Db, legacy : Bool, old_index : Bo
   )
 }
 
+fn resolve_legacy_old_index(t : sql_db::Db) -> Result[(Bool, Bool), sql_db::SqlError] {
+  let has_valid_old = t.has_old_edit_index()?
+  let meta_old = match t.first("SELECT old_index FROM legacy_edit_meta WHERE id=1", [])? {
+    Some(r) => sql_db::row_int(r, "old_index") == 1
+    None => false
+  }
+  if meta_old && !has_valid_old {
+    let _ = t.run("UPDATE legacy_edit_meta SET old_index=0 WHERE id=1", [])?
+  }
+  Ok((has_valid_old, meta_old && has_valid_old))
+}
+
+/// Rebuild the `merged` view inside the caller's write transaction, keeping the prepared
+/// `legacy_edit_meta` lookup on stores that do not have the native `entries_edits` index.
+fn rebuild_merged_view_in_tx(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has_native = t.has_schema("index", "entries_edits")?
+  if !has_native && t.has_schema("table", "legacy_edit_meta")? {
+    let (_, use_old) = resolve_legacy_old_index(t)?
+    t.exec("DROP VIEW IF EXISTS merged; " + legacy_merged_view_sql(use_old))?
+    repair_widget_source_before_add(t, true, use_old)?;
+    return Ok(())
+  }
+  t.exec("DROP VIEW IF EXISTS merged; " + MERGED_VIEW_SQL)
+}
+
 /// Install or repair `legacy_edit_meta` + tables/triggers, `merged` view, and
 /// `widget_source_before_add` / `widget_source_before_gate_run` triggers (matches
 /// `station/src/store/legacy-edits-build.ts` `installLegacyEdits`,
@@ -154,15 +179,7 @@ pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Res
       )?
     }
     if t.has_schema("table", "legacy_edit_meta")? && !has_native {
-      let has_valid_old = t.has_old_edit_index()?
-      let meta_old = match t.first("SELECT old_index FROM legacy_edit_meta WHERE id=1", [])? {
-        Some(r) => sql_db::row_int(r, "old_index") == 1
-        None => false
-      }
-      if meta_old && !has_valid_old {
-        let _ = t.run("UPDATE legacy_edit_meta SET old_index=0 WHERE id=1", [])?
-      }
-      let use_old = meta_old && has_valid_old
+      let (has_valid_old, use_old) = resolve_legacy_old_index(t)?
       let cur_view = match t.sqlite_master_sql("view", "merged")? { Some(s) => s; None => "" }
       let stale_old_view = cur_view.contains("INDEXED BY entries_target") && !has_valid_old
       if !cur_view.contains("legacy_edit_meta") || stale_old_view {
