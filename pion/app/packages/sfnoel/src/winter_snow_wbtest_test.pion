@@ -698,11 +698,15 @@ struct WsGpuSpy {
   mut uploads : Int
   mut last_u : Array[Double]
   mut last_min_y : Double
+  // (the snowball's shader, and what it was last run with)
+  mut ball : Int
+  mut ball_u : Array[Double]
+  mut ball_px : Int
 }
 
 ///|
 fn WsGpuSpy::new() -> WsGpuSpy {
-  WsGpuSpy::{ compiles: 0, destroys: 0, runs: 0, meshes: 0, uploads: 0, last_u: [], last_min_y: 999.0 }
+  WsGpuSpy::{ compiles: 0, destroys: 0, runs: 0, meshes: 0, uploads: 0, last_u: [], last_min_y: 999.0, ball: -1, ball_u: [], ball_px: 0 }
 }
 
 ///|
@@ -722,12 +726,15 @@ fn WsGpuSpy::install(self : WsGpuSpy) -> Unit {
     px.length() == pw * ph * 4
   })
   hostapi::set_shader_hooks(
-    fn(_, _, _, _) {
+    fn(id, a, b, c) {
       self.compiles += 1
+      if (a + b + c).contains("float big = smoothstep(40.0, 170.0, rad)") {
+        self.ball = id
+      }
       true
     },
     fn(_) { self.destroys += 1 },
-    fn(_, _, _, _, uniforms, nu, _, _, _) {
+    fn(id, _, pw, ph, uniforms, nu, _, _, _) {
       self.runs += 1
       let u : Array[Double] = []
       let n = if nu < uniforms.length() { nu } else { uniforms.length() }
@@ -735,6 +742,10 @@ fn WsGpuSpy::install(self : WsGpuSpy) -> Unit {
         u.push(uniforms[i])
       }
       self.last_u = u
+      if id == self.ball {
+        self.ball_u = u
+        self.ball_px = pw * ph
+      }
       true
     },
   )

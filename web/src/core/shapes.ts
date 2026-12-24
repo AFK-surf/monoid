@@ -896,6 +896,8 @@ export interface PrefsView {
 	monoidMixedDismissed?: boolean;
 	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
 	christmasRecapSeen?: boolean;
+	/** The biggest snowball rolled off the winter snow on this device, in points across; none: none yet. */
+	snowballBest?: number;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**
