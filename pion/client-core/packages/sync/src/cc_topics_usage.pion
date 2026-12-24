@@ -897,34 +897,32 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
 
 /// The `usageRecap` topic: personal full-year recap aggregated across stations.
 fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
-  let year_raw = match topic.param("year") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 2026
-  }
-  let year = if year_raw >= 2000 && year_raw <= 2100 { year_raw } else { 2026 }
+  // The scope selects the account. Each of its confirmed workspaces supplies personal station reports.
+  let anchor = topic_scope(self, topic)
+  let year = recap_year(topic)
   let tz = self.utc_offset_min
-  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
-  let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
-  let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
-  let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (
-    !scope_ok || (briefs.length() == 0 && (!ws_doc_ok || !present::cj_is_obj(self.workspace_doc_json(ws_scope))))
-  )
-  if scope_ok && briefs.length() > 0 {
-    self.preload_station_recaps_from_db(ws_scope, year, tz)
-  }
-  let sources : Array[present::UsageRecapSource] = []
-  for i in 0..<briefs.length() {
-    let b = briefs[i]
-    let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
-    if !allowed {
-      continue
+  let ready = self.recap_workspace_ready(anchor)
+  let briefs : Array[views::StationBrief] = []
+  if ready {
+    let scopes = self.membership.known_workspaces()
+    if !scopes.contains(anchor) { scopes.push(anchor) }
+    for ws in scopes {
+      if !self.recap_workspace_ready(ws) { continue }
+      let stations = self.briefs_or_overview_fallback(ws, true)
+      if stations.length() > 0 {
+        self.preload_station_recaps_from_db(ws, year, tz)
+        for station in stations { briefs.push(station) }
+      }
     }
+  }
+  let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
+  (!ready || (briefs.length() == 0 && !present::cj_is_obj(self.workspace_doc_json(anchor))))
+  let sources : Array[present::UsageRecapSource] = []
+  for b in briefs {
     let k = recap_cache_key_cc(b.address, year, tz)
-    if self.live && b.online {
+    // A background workspace can have a cached online flag but no active transport.
+    let online = b.online && self.station_sync_of(b.address).is_some()
+    if self.live && online {
       if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
         self.want_station_recap(b.address, year, tz, false)
       }
@@ -943,10 +941,10 @@ fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic :
     let is_live = self.station_recaps_live.get(k) == Some(true)
     // Keep ready cached data visible while revalidating (usage event, reconnect, or reopen);
     // only report `loading` when no non-reading snapshot is available yet.
-    let loading = self.live && b.online && !is_live && !refused_404 && !failed && !has_ready_doc
+    let loading = self.live && online && !is_live && !refused_404 && !failed && !has_ready_doc
     sources.push(present::UsageRecapSource::{
       station: b.address,
-      online: b.online,
+      online,
       doc: cached_doc,
       refused_404,
       failed,
