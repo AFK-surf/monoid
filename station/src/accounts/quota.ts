@@ -736,13 +736,45 @@ export function featherlessApiBase(override: string | undefined): string {
   return (override?.trim() || "https://api.featherless.ai/v1").replace(/\/+$/, "");
 }
 
-/// Parses Featherless `GET /v1/plan` response into a ProfileQuota.
-export function featherlessQuotaOf(body: Json, lang: Lang = stationLang()): ProfileQuota {
+/// Featherless credit balance URL (`GET /credits/balance` on the API root, outside `/v1`).
+export function featherlessCreditsUrl(base: string): string {
+  const root = base.endsWith("/v1") ? base.slice(0, -3) : base;
+  return `${root}/credits/balance`;
+}
+
+function featherlessBalanceOf(body: Json): number | null {
+  if (!isObject(body)) return null;
+  const usd = finiteNum(body.available_usd) ?? finiteNum(body.balance_usd) ?? finiteNum(body.available) ?? finiteNum(body.balance);
+  if (usd !== null) return usd;
+  const nano = finiteNum(body.available_nano_usd) ?? finiteNum(body.balance_nano_usd);
+  if (nano !== null) return nano / 1e9;
+  return null;
+}
+
+function featherlessPlanCreditsOf(body: Record<string, Json>): number | null {
+  for (const raw of [body.credits, body.credit_balance]) {
+    if (isObject(raw)) {
+      const amt = featherlessBalanceOf(raw);
+      if (amt !== null) return amt;
+    } else {
+      const amt = finiteNum(raw);
+      if (amt !== null) return amt;
+    }
+  }
+  return null;
+}
+
+/// Parses Featherless `GET /v1/plan` (and optional `GET /credits/balance`) response into a ProfileQuota.
+export function featherlessQuotaOf(body: Json, lang: Lang = stationLang(), balanceBody: Json = null): ProfileQuota {
   if (!isObject(body)) return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
-  const planType = typeof body.plan_type === "string" ? body.plan_type.trim() : typeof body.plan === "string" ? body.plan.trim() : "";
+  const planType =
+    (typeof body.plan_type === "string" && body.plan_type.trim()) ||
+    (typeof body.plan === "string" && body.plan.trim()) ||
+    (typeof body.name === "string" && body.name.trim()) ||
+    (typeof body.id === "string" && body.id.trim()) ||
+    "";
   const concurrency = finiteNum(body.concurrency_units) ?? finiteNum(body.concurrency);
-  const rawCredits = body.credit_balance;
-  const creditAmount = isObject(rawCredits) ? finiteNum(rawCredits.balance) : finiteNum(rawCredits);
+  const creditAmount = featherlessBalanceOf(balanceBody) ?? featherlessPlanCreditsOf(body);
   const detail = concurrency !== null && concurrency > 0 ? `${Math.round(concurrency)} concurrency` : null;
   if (creditAmount !== null) {
     const bal = Math.max(0, creditAmount);
@@ -760,10 +792,11 @@ export function featherlessQuotaOf(body: Json, lang: Lang = stationLang()): Prof
   return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
 }
 
-/// Featherless plan and credit balance via `GET /v1/plan`.
+/// Featherless plan and credit balance via `GET /v1/plan` (plus best-effort `GET /credits/balance`).
 async function featherlessQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
   const base = featherlessApiBase(override);
-  const response = await get(`${base}/plan`, { authorization: `Bearer ${key}`, accept: "application/json" });
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const response = await get(`${base}/plan`, headers);
   if (!response.ok) return refused("Featherless ", response, lang);
   let body: Json;
   try {
@@ -771,7 +804,16 @@ async function featherlessQuota(override: string | undefined, key: string, lang:
   } catch {
     return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
   }
-  return featherlessQuotaOf(body, lang);
+  let balanceBody: Json = null;
+  if (isObject(body) && (featherlessPlanCreditsOf(body) === null || body.id === "feather_request_pricing")) {
+    try {
+      const balRes = await get(featherlessCreditsUrl(base), headers);
+      if (balRes.ok) balanceBody = await balRes.json();
+    } catch {
+      // Non-admin keys get 403 or endpoint may be absent on custom mirrors; fall back to /v1/plan.
+    }
+  }
+  return featherlessQuotaOf(body, lang, balanceBody);
 }
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a
