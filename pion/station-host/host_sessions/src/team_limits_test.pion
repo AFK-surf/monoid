@@ -54,7 +54,7 @@ test "team limit: another station's word is taken over, and a well account ends 
   let woke : Array[Bool] = []
   let take = fn(now : Int64) -> Bool { team_take(None, db, b.owner, now, on_wake=fn() -> Unit { woke.push(true) }) }
   debug_assert(!take(HR_NOW), "nothing said")
-  debug_assert(b.owner.failover.team.hears([TL_ACCOUNT, "team"], tl_limits("[{\"group\":\"gemini\",\"leftMs\":600000}]"), HR_NOW), "heard")
+  debug_assert(b.owner.failover.team.hears("team", tl_limits("[{\"group\":\"gemini\",\"leftMs\":600000}]"), HR_NOW), "heard")
   debug_assert(take(HR_NOW) && b.spent(HR_NOW + 599000L), "off as long as its lender says")
   debug_assert(b.next(b.owner, "s-9", [], HR_NOW + 1000L) == "own", "the pick passes it over")
   debug_assert(!b.spent(HR_NOW + 601000L), "and no longer")
@@ -67,9 +67,33 @@ test "team limit: another station's word is taken over, and a well account ends 
   let on = fn(group : String) -> RefusedAccount { RefusedAccount::{ ids: ["x"], group, until: HR_NOW + 9000000L, told: HR_NOW } }
   refused_keep(b.owner, "s-listed", [on("gemini")], HR_NOW)
   refused_keep(b.owner, "s-3p", [on("3p")], HR_NOW)
-  debug_assert(b.owner.failover.team.hears([TL_ACCOUNT, "team"], tl_limits("[]"), HR_NOW + 5000L), "no longer said")
+  debug_assert(b.owner.failover.team.hears("team", tl_limits("[]"), HR_NOW + 5000L), "no longer said")
   debug_assert(take(HR_NOW + 5000L) && !b.spent(HR_NOW + 5000L) && !b.owner.failover.spent_admin.contains(key), "well again")
   debug_assert(!b.owner.failover.handoff_refused.contains("s-listed") && b.owner.failover.handoff_refused.contains("s-3p"), "its lists are over")
+  b.end()
+}
+
+// As it is on every station: an Antigravity account's check names no account, though its lender says its address.
+test "team limit: another station's word holds an account whose check names none, shows it, and lets it go again" (w : World) {
+  station_sys::set_world(w)
+  let b = hr_station("tl-unnamed", [("team", "", 10, "station-a", "team-a"), ("own", "", 10, "", "")])
+  let db = b.store.db
+  let entry = match profile_from_config(None, b.dir, "team") { Some(e) => e; None => panic("no profile") }
+  let shared = base_codec::json_obj(match prop(entry, "share") { Obj(fs) => fs; _ => panic("not lent") })
+  let lent = with_key(entry, "share", with_key(with_key(shared, "email", base_codec::json_str(TL_ACCOUNT)), "id", base_codec::json_str("sh-1")))
+  let say = fn(limits : String, now : Int64) -> Unit {
+    debug_assert(b.owner.failover.team.heard_of(lent, tl_limits("{\"limits\":" + limits + "}"), now), "heard")
+    debug_assert(team_take(None, db, b.owner, now, on_wake=fn() -> Unit { () }), "taken over")
+  }
+  say("[{\"group\":\"gemini\",\"leftMs\":600000}]", HR_NOW)
+  debug_assert(b.held(HR_NOW + 1000L) == 599000L, "a turn of the station's own waits")
+  debug_assert(b.next(b.owner, "s-1", [], HR_NOW + 1000L) == "own", "the pick passes it over")
+  debug_assert(!(prop(with_team_limit(base_codec::json_obj([]), entry, base_codec::json_null(), team_limits_kept(db)), "teamLimit") is Null), "and it can be tried by hand")
+  // A turn of its own refused there is the same mark, not another.
+  b.refuse("s-1", "team", HR_TEAM, HR_NOW + 2000L)
+  debug_assert(b.owner.failover.spent_admin.length() == 1 && team_limits_kept(db).length() == 1, "one mark")
+  say("[]", HR_NOW + 5000L)
+  debug_assert(b.held(HR_NOW + 5000L) == 0L && b.owner.failover.spent_admin.length() == 0 && team_limits_kept(db).length() == 0, "well again")
   b.end()
 }
 
