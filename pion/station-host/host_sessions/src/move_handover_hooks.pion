@@ -165,6 +165,7 @@ fn handle_moved_keys(
   keys : String,
   take : (host_connects::ConnectInboundEvent) -> Bool,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  devices : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   let mut any = false
   for key in keys.split("\n") {
@@ -179,6 +180,9 @@ fn handle_moved_keys(
     }
     detach_warm_for_retry(owner, key)
     remoting.events.invalidate_session_ws(key)
+    if station_store::session_is_live_here(db, key) is Ok(false) {
+      revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
+    }
     told_session(owner, key)
   }
   if any {

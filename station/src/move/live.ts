@@ -232,6 +232,16 @@ export const MovesLive = Layer.effectDiscard(
             if (!list.includes(o)) list.push(o);
             out.set(r.session, list);
           }
+          for (const r of store.db.prepare("SELECT session, vault_owners FROM handed_over WHERE session IN (SELECT value FROM json_each(?)) AND vault_owners IS NOT NULL").all(JSON.stringify(keys)) as { session: string; vault_owners: string }[]) {
+            let parsed: unknown;
+            try { parsed = JSON.parse(r.vault_owners); } catch {}
+            if (!Array.isArray(parsed)) continue;
+            const list = out.get(r.session) ?? [];
+            for (const o of parsed) {
+              if (typeof o === "string" && o !== "" && !list.includes(o)) list.push(o);
+            }
+            if (list.length > 0) out.set(r.session, list);
+          }
           return out;
         },
         plain: plainStore(store.db),
