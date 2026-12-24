@@ -467,6 +467,8 @@ struct WaitPool {
   archive : Mutex[ArchiveProgress]
   on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
+  // The station's stop begun: the mesh still answers people then, and no longer once the pool is stopped itself.
+  leaving : host_runtime::CancelToken
   // (what the jobs that only read, each on its own connection, are stopped on: `say_stop`)
   reads : IndexStop
   threads : Int
@@ -482,7 +484,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -538,6 +540,7 @@ fn WaitPool::run_worker(
   let held = self.held
   let stopped = self.stopped
   let stop_tok = self.stop_tok
+  let leaving = host_runtime::CancelToken::any(self.leaving, self.stop_tok)
   let reads = Some(self.reads)
   let forwards = self.forwards
   let tool_asks = self.tool_asks
@@ -604,8 +607,8 @@ fn WaitPool::run_worker(
       Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
-      Some(MoveAsked(job)) => job.run()
-      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
+      Some(MoveAsked(job)) => job.run(leaving)
+      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
       Some(RigAsked(job)) => job.run(dev_worker)
       Some(RigsSnapshot(plane, ws, box)) => run_rigs_snapshot(plane, ws, box, dev_worker)
       Some(DriveAsked(job)) => job.run(w, stop_tok)
@@ -615,7 +618,7 @@ fn WaitPool::run_worker(
       Some(UploadPartAsked(job)) => job.run()
       Some(SlackPress(job)) => job.run(w)
       Some(FeishuCardEnded(job)) => job.run(w, forwards)
-      Some(Profile(job)) => job.run(w, assets=assets_dir)
+      Some(Profile(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(Password(job)) => job.run(w)
       Some(PasswordAsked(job)) => job.run(w)
       Some(EnrollRun(job)) => job.run(w, stop_tok)
@@ -636,7 +639,7 @@ fn WaitPool::run_worker(
       Some(McpCall(job)) => job.run(w, stop_tok)
       Some(PluginCall(job)) => job.run(w, stop_tok)
       Some(PluginHook(job)) => job.run(w, stop_tok)
-      Some(MemoryEdit(job)) => job.run()
+      Some(MemoryEdit(job)) => job.run(leaving)
       Some(AirplayInstall(job)) => job.run(w)
       Some(DeviceScan(job)) => job.run(w)
       Some(DeviceControl(job)) => job.run(w)
@@ -661,7 +664,7 @@ fn WaitPool::run_worker(
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
-      Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
+      Some(OpsAsked(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
