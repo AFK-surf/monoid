@@ -894,20 +894,12 @@ fn handoff_chat_cleanup_prepared(
 }
 
 /// Off-actor verification of expired native chat `prepared` S_B against origin A (`session.handoff.chat.status`).
-fn run_handoff_verify_prepared_chat_job(job : HandoffVerifyPreparedChatJob) -> Unit {
+fn run_handoff_verify_prepared_chat_job(w : World, job : HandoffVerifyPreparedChatJob, forwards : PeerForwards) -> Unit {
   let req = base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_CHAT_STATUS)),
     ("workspace", base_codec::json_str(job.ws)),
     ("session", base_codec::json_str(job.session_key)),
     ("handoffId", base_codec::json_str(job.handoff_id)),
   ])
-  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.origin_station, req, None)
-  let (all_on_here, none_on_here) = match rep.result {
-    Ok(ans) => {
-      let st = field(ans.json(), "status")
-      if st == "committed" { (true, false) } else if st == "not_committed" { (false, true) } else { (false, false) }
-    }
-    Err(_) => (false, false)
-  }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, all_on_here, none_on_here)) { wake() }
+  forwards.ask(w, job.plane, job.origin_station, job.ws, req, KeptHandoff(HandoffChatStatus(job)))
 }

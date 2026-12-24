@@ -28,6 +28,7 @@ enum PeerKept {
   KeptMeta(RemoteMetaLookupJob)
   KeptCard(FeishuCardEndedJob)
   KeptVaultRun(VaultSent)
+  KeptHandoff(HandoffAsked)
   KeptWork(PeerWork)
 }
 
@@ -199,6 +200,7 @@ fn PeerKept::told(self : PeerKept, w : World, got : Result[host_mesh::PeerAnswer
     KeptMeta(job) => remote_meta_told(job,got)
     KeptCard(job) => job.told(w,got)
     KeptVaultRun(sent) => sent.told(got)
+    KeptHandoff(asked) => asked.told(got)
     // (of the station stopping alone: any other answer is `run`'s to hand on)
     KeptWork(work) => work.next(w,got,None)
     KeptTold(line) => match got { Err(e) => io_eprintln(w,line+": "+e); Ok(_) => () }

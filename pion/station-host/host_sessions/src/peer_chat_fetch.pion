@@ -10,85 +10,152 @@ import "station_sys"
 let PEER_ATTACH_AUTO : Int64 = 16777216L
 let PEER_ATTACH_TOTAL : Int64 = 67108864L
 
-fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, station : String, chat : String, args : base_codec::Json, answer : host_mesh::PeerAnswer) -> Result[String,String] {
+// A chat read there whose attachments are fetched here, a piece of a file asked for at a time: which are left, what the
+// agent is told so far, and the file under way.
+struct PeerFetch {
+  ws : String
+  station : String
+  chat : String
+  uploads : String
+  paths : ImmArray[PeerFetchPath]
+  at : Int
+  rendered : String
+  fetched : ImmArray[String]
+  left : ImmArray[String]
+  budget : Int64
+  part : Option[PeerPart]
+}
+
+struct PeerFetchPath { path : String; size : Int64; explicit : Bool }
+
+// A file as it comes, under a name of its own until it is whole.
+struct PeerPart { handle : Int64; temp : String; name : String; offset : Int64; size : Int64 }
+
+fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, station : String, chat : String, args : base_codec::Json, answer : host_mesh::PeerAnswer) -> Result[ToolStep,String] {
   let text = text_from_peer(answer)?
   let files = values(prop(answer.json(),"files"))
   let wanted = string_items(prop(args,"fetch"))
-  if files.length()==0 && wanted.length()==0 { return Ok(text) }
+  if files.length()==0 && wanted.length()==0 { return Ok(ToolSaid(Ok(text))) }
   let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let sender = peer_sender(db,call.session,cloud,ws)
   db.close()
   let room = text_column(sender?,"workspace")
-  let sep = peer_path_sep()
   let up_dir = session_uploads_dir(call.data,call.session,room)
   if uploads_of_session(call.data,call.session,room).is_none() || !station_sys::mkdir_p(up_dir) { return Err("cannot open the chat's uploads") }
   let uploads = match uploads_of_session(call.data,call.session,room) { Some(d) => d; None => return Err("cannot open the chat's uploads") }
-  let sizes : Map[String,Int64] = Map::new()
-  let paths : Array[String] = []
+  let seen : Map[String,Bool] = Map::new()
+  let paths : Array[PeerFetchPath] = []
   for f in files {
     let path = field(f,"path")
     match station_common::json_strict_int64_field(f,"size") {
-      Some(n) if n>=0L && path!="" && !sizes.contains(path) => { sizes.set(path,n); paths.push(path) }
+      Some(size) if size>=0L && path!="" && !seen.contains(path) => { seen.set(path,true); paths.push(PeerFetchPath::{path,size,explicit:wanted.contains(path)}) }
       _ => ()
     }
   }
-  for path in wanted { if path!="" && !paths.contains(path) { paths.push(path) } }
-  let left : Array[String] = []
-  let fetched : Array[String] = []
-  let mut rendered = text
-  let mut budget = PEER_ATTACH_TOTAL
-  for path in paths {
-    if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
-    let explicit = wanted.contains(path)
-    let size = sizes.get(path).unwrap_or(-1L)
-    if !explicit && (size>PEER_ATTACH_AUTO || size>budget) {
-      left.push(path+" ("+size.to_string()+" bytes)")
-      continue
-    }
-    match fetch_peer_attachment(plane,call.xshare,call.stop,uploads,ws,station,chat,path,size) {
-      Ok(local) => {
-        rendered = rendered.replace("- "+path+" (","- "+local+" (")
-        if explicit { fetched.push(path+" → "+local) } else { budget -= size }
-      }
-      Err(e) => left.push(path+" ("+e+")")
-    }
-  }
-  if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
-  if fetched.length()>0 { rendered = rendered+"\n(Fetched here: "+fetched.join("; ")+".)" }
-  if left.length()>0 { rendered = rendered+"\n(Attachments left on station "+station+"; fetch one with chat_read fetch=[its path]: "+left.join("; ")+".)" }
-  Ok(rendered)
+  for path in wanted { if path!="" && !seen.contains(path) { seen.set(path,true); paths.push(PeerFetchPath::{path,size:-1L,explicit:true}) } }
+  Ok(PeerFetch::{ws,station,chat,uploads,paths:paths.to_imm(),at:0,rendered:text,fetched:[].to_imm(),left:[].to_imm(),budget:PEER_ATTACH_TOTAL,part:None}.step(call,plane))
 }
 
-fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, uploads : String, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[String,String] {
-  let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(station),base_codec::json_str(path)])).to_bytes())
-  let base = nodepath::basename("/",path.replace("\\","/"))
-  let name = hash+"-"+safe_upload_name(base)
-  let local = nodepath::join(peer_path_sep(),[uploads,name])
-  match station_sys::file_open_ro_under_nofollow(uploads,name) {
+fn fetch_and(xs : ImmArray[String], x : String) -> ImmArray[String] {
+  let out = xs.to_array()
+  out.push(x)
+  out.to_imm()
+}
+
+// The file under way left there, and why.
+fn PeerFetch::missed(self : PeerFetch, why : String) -> PeerFetch {
+  PeerFetch::{..self,at:self.at+1,part:None,left:fetch_and(self.left,self.paths[self.at].path+" ("+why+")")}
+}
+
+fn PeerFetch::have(self : PeerFetch, name : String) -> PeerFetch {
+  let p = self.paths[self.at]
+  let local = nodepath::join(peer_path_sep(),[self.uploads,name])
+  PeerFetch::{
+    ..self,at:self.at+1,part:None,rendered:self.rendered.replace("- "+p.path+" (","- "+local+" ("),
+    fetched:if p.explicit { fetch_and(self.fetched,p.path+" → "+local) } else { self.fetched },
+    budget:if p.explicit { self.budget } else { self.budget-p.size },
+  }
+}
+
+// On to the next file still to be asked for, or with none left what the agent is told.
+fn PeerFetch::step(self : PeerFetch, call : StationTool, plane : host_mesh::PlaneInbox) -> ToolStep {
+  let mut now = self
+  while now.at<now.paths.length() {
+    if host_runtime::cancelled(call.stop) || call.done.is_gone() { return ToolSaid(Err(READ_STOPPED)) }
+    let p = now.paths[now.at]
+    if !p.explicit && (p.size>PEER_ATTACH_AUTO || p.size>now.budget) { now = now.missed(p.size.to_string()+" bytes"); continue }
+    match now.begin(p) {
+      Ok(PartHere(name)) => now = now.have(name)
+      Ok(PartOpened(part)) => return PeerFetch::{..now,part:Some(part)}.ask(call,plane,p.path,part)
+      Err(e) => now = now.missed(e)
+    }
+  }
+  if host_runtime::cancelled(call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  let mut told = now.rendered
+  if now.fetched.length()>0 { told = told+"\n(Fetched here: "+now.fetched.to_array().join("; ")+".)" }
+  if now.left.length()>0 { told = told+"\n(Attachments left on station "+now.station+"; fetch one with chat_read fetch=[its path]: "+now.left.to_array().join("; ")+".)" }
+  ToolSaid(Ok(told))
+}
+
+enum PeerPartBegun { PartHere(String); PartOpened(PeerPart) }
+
+fn PeerFetch::begin(self : PeerFetch, p : PeerFetchPath) -> Result[PeerPartBegun,String] {
+  let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.station),base_codec::json_str(p.path)])).to_bytes())
+  let name = hash+"-"+safe_upload_name(nodepath::basename("/",p.path.replace("\\","/")))
+  match station_sys::file_open_ro_under_nofollow(self.uploads,name) {
     Ok(f) => {
-      let complete = expected<0L || f.size==expected
+      let complete = p.size<0L || f.size==p.size
       let _ = f.close()
-      if complete { return Ok(local) }
+      if complete { return Ok(PartHere(name)) }
     }
     _ => ()
   }
   let stamp = match station_sys::random_hex(8) { Ok(s) => s; Err(e) => return Err(e) }
-  let part = "."+hash+"-"+stamp+".part"
-  let handle = match station_sys::create_excl_open_under_nofollow(uploads,part,mode=384) {
-    Ok(h) => h
-    Err(_) => return Err("cannot create the attachment")
+  let temp = "."+hash+"-"+stamp+".part"
+  match station_sys::create_excl_open_under_nofollow(self.uploads,temp,mode=384) {
+    Ok(handle) => Ok(PartOpened(PeerPart::{handle,temp,name,offset:0L,size:p.size}))
+    Err(_) => Err("cannot create the attachment")
   }
-  let downloaded = download_peer_attachment(plane,xshare,stop,handle,ws,station,chat,path,expected)
-  let closed = station_sys::file_rw_close(handle)
-  match downloaded {
-    Ok(_) if closed => match station_sys::publish_replace_under_nofollow(uploads,part,name) {
-      Ok(_) => return Ok(local)
-      Err(_) => ()
-    }
+}
+
+fn PeerFetch::ask(self : PeerFetch, call : StationTool, plane : host_mesh::PlaneInbox, path : String, part : PeerPart) -> ToolStep {
+  let request = base_codec::json_obj([
+    ("method",base_codec::json_str("session.file")),("chat",base_codec::json_str(self.chat)),
+    ("path",base_codec::json_str(path)),("offset",base_codec::json_int64(part.offset)),
+    ("binary",base_codec::json_bool(true)),
+    ("chunk",base_codec::json_int64(PEER_FILE_BINARY_CHUNK_MAX)),
+  ])
+  let (asked,where) = match call.xshare { Some(x) => x.address_from(self.ws,self.station,request,stop=call.stop); None => (request,self.ws) }
+  ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(where),station:self.station,request:base_codec::json_stringify(asked),answer:AnswerPiece(self)})
+}
+
+// The piece asked for answered: written, and the next asked for.
+fn PeerFetch::took(self : PeerFetch, call : StationTool, plane : host_mesh::PlaneInbox, got : Result[host_mesh::PeerAnswer,String]) -> ToolStep {
+  let part = match self.part { Some(p) => p; None => return self.step(call,plane) }
+  let more = if host_runtime::cancelled(call.stop) || call.done.is_gone() { Err(READ_STOPPED) } else { match got { Ok(a) => part.write(a); Err(e) => Err(e) } }
+  match more {
+    Ok((next,false)) => return PeerFetch::{..self,part:Some(next)}.ask(call,plane,self.paths[self.at].path,next)
     _ => ()
   }
-  let _ = station_sys::unlink_under_nofollow(uploads,part)
-  match downloaded { Err(e) => Err(e); _ => Err("cannot save the attachment") }
+  let closed = station_sys::file_rw_close(part.handle)
+  if more.is_ok() && closed && station_sys::publish_replace_under_nofollow(self.uploads,part.temp,part.name).is_ok() { return self.have(part.name).step(call,plane) }
+  let _ = station_sys::unlink_under_nofollow(self.uploads,part.temp)
+  self.missed(match more { Err(e) => e; Ok(_) => "cannot save the attachment" }).step(call,plane)
+}
+
+// Where the file is with the piece `reply` written, and whether that is all of it.
+fn PeerPart::write(self : PeerPart, reply : host_mesh::PeerAnswer) -> Result[(PeerPart,Bool),String] {
+  let answer = reply.json()
+  let size = station_common::json_strict_int64_field(answer,"size").unwrap_or(-1L)
+  if size<0L || (self.size>=0L && self.size!=size) { return Err("the attachment size changed") }
+  let (bytes,chunk_max) = peer_file_chunk_bytes(reply)?
+  let count = bytes.length().to_int64()
+  if count>chunk_max || count>size-self.offset { return Err("the file exceeded its declared size") }
+  if station_sys::file_pwrite(self.handle,self.offset,bytes).is_err() { return Err("cannot write the attachment") }
+  let offset = self.offset+count
+  let whole = prop(answer,"eof") is Bool(true)
+  if (whole && offset!=size) || (!whole && count==0L) { return Err("the file stopped coming") }
+  Ok((PeerPart::{..self,offset,size},whole))
 }
 
 fn peer_file_chunk_bytes(reply : host_mesh::PeerAnswer) -> Result[(Bytes, Int64), String] {
@@ -102,41 +169,4 @@ fn peer_file_chunk_bytes(reply : host_mesh::PeerAnswer) -> Result[(Bytes, Int64)
       _ => Err("the station returned invalid file bytes")
     }
   }
-}
-
-fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
-  let mut offset = 0L
-  let mut size = expected
-  while true {
-    let req = base_codec::json_obj([
-      ("method",base_codec::json_str("session.file")),("chat",base_codec::json_str(chat)),
-      ("path",base_codec::json_str(path)),("offset",base_codec::json_int64(offset)),
-      ("binary",base_codec::json_bool(true)),
-      ("chunk",base_codec::json_int64(PEER_FILE_BINARY_CHUNK_MAX)),
-    ])
-    let reply = peer_ask(plane,xshare,stop,ws,station,req)?
-    let answer = reply.json()
-    let total = station_common::json_strict_int64_field(answer,"size").unwrap_or(-1L)
-    if total<0L || (size>=0L && size!=total) { return Err("the attachment size changed") }
-    size = total
-    let (bytes, chunk_max) = peer_file_chunk_bytes(reply)?
-    let count = bytes.length().to_int64()
-    if count>chunk_max || count>size-offset { return Err("the file exceeded its declared size") }
-    match station_sys::file_pwrite(handle,offset,bytes) {
-      Ok(_) => ()
-      Err(_) => return Err("cannot write the attachment")
-    }
-    offset += count
-    if prop(answer,"eof") is Bool(true) {
-      return if offset==size { Ok(()) } else { Err("the file stopped coming") }
-    }
-    if count==0L { return Err("the file stopped coming") }
-  }
-  Ok(())
-}
-
-// A request of session's workspace `ws` to `station`: the shared way where it is of another workspace a chat is shared
-// with or from (xshare_pages.pion `send_to`), else as ever. `stop` ends the wait alone, never what was asked.
-fn peer_ask(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], stop : host_runtime::CancelToken, ws : String, station : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
-  match xshare { Some(x) => x.send_to(plane,stop,ws,station,request); None => plane.ask_cancel(stop,Some(ws),station,request,None) }
 }
