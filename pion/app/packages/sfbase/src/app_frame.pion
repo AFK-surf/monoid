@@ -800,6 +800,8 @@ fn system_said(json : String) -> Unit {
       // shown over another app, or in its own window again (share.mbt)
       // shown over another app, or in its own window again (share.mbt)
       hostapi::SystemSaid::Over(over) => share_over.set(over)
+      // Android 12+ system launch splash overlay state (true until exit callback removes it or fallback fires)
+      hostapi::SystemSaid::Splash(held) => system_splash_held.set(held)
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       .NavTapped(id) => {
@@ -1061,6 +1063,7 @@ fn app_frame_reset() -> Unit {
   chat_held_beside_places.clear()
   cellular_pending.v = Option::None
   share_over.set(false)
+  system_splash_held.set(false)
 }
 
 ///|

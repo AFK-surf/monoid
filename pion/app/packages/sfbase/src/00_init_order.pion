@@ -132,6 +132,9 @@ pub let nav_tapped_place : signals::Signal[(Double, Double, Double, Double)] = s
 // origin: app_frame.mbt:534:5:46:46
 pub let share_over : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
+// monoid-process-global: Whether Android 12+ still shows the system splash screen over the app window.
+pub let system_splash_held : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
 // origin: app_frame.mbt:538:1:87:121
 let workspace_order_cache : signals::Ref[Option[(Array[Workspace], Array[codec::Json], Array[Workspace])]] = signals::ref_new(Option::None)
 

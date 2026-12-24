@@ -93,6 +93,7 @@ pub fn reset() -> Unit {
   splash_from.v = -1.0
   splash_owner.v = Option::None
   launch_intro_reset()
+  sfbase::system_splash_held.set(false)
   first_shown.set(false)
   first_shown_at.v = -1.0
   first_waiting.v = false
@@ -3377,22 +3378,47 @@ fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
   let min_hold_armed = signals::ref_new(false)
   let cancel_min_hold : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   root.owns(fn() { (cancel_min_hold.v)() }) |> ignore
-  root.reacts(launch_intro_is_active, fn(active) {
-    if android && active && !min_hold_armed.v && splash_from.v >= 0.0 {
-      min_hold_armed.v = true
-      let due = splash_from.v + splash_min_ms
-      if root.cause_at() < due {
-        min_hold_active.set(true)
-        cancel_min_hold.v = root.at_moment(due, fn() {
-          min_hold_active.set(false)
-          launch_intro_begin_grow(due)
-        }, loc="src/sfapp/app.pion@stillfail")
-      } else {
-        launch_intro_begin_grow(root.cause_at())
+  let arm_min_hold = fn(from : Double) {
+    (cancel_min_hold.v)()
+    cancel_min_hold.v = fn() { }
+    min_hold_armed.v = true
+    let due = from + splash_min_ms
+    if root.cause_at() < due {
+      min_hold_active.set(true)
+      cancel_min_hold.v = root.at_moment(due, fn() {
+        cancel_min_hold.v = fn() { }
+        min_hold_active.set(false)
+        launch_intro_begin_grow(due)
+      }, loc="src/sfapp/app.pion@stillfail")
+    } else {
+      min_hold_active.set(false)
+      launch_intro_begin_grow(root.cause_at())
+    }
+  }
+  root.reacts(fn() {
+    (if launch_intro_is_active() { 1 } else { 0 }) +
+    (if sfbase::system_splash_held.get() { 2 } else { 0 })
+  }, fn(state) {
+    let active = (state & 1) != 0
+    let sys_held = (state & 2) != 0
+    if android && active && splash_from.v >= 0.0 {
+      if sys_held {
+        // System splash still covers the window: hold motionless and defer splash_min_ms until it lifts.
+        (cancel_min_hold.v)()
+        cancel_min_hold.v = fn() { }
+        min_hold_armed.v = false
+        if !signals::untracked(fn() { min_hold_active.get() }) {
+          min_hold_active.set(true)
+        }
+      } else if !min_hold_armed.v {
+        // Measure the full splash_min_ms from when the system splash lifted (or splash_from.v when none was held).
+        let base = if root.cause_at() > splash_from.v { root.cause_at() } else { splash_from.v }
+        arm_min_hold(base)
       }
     } else if !active {
       (cancel_min_hold.v)()
       cancel_min_hold.v = fn() { }
+      min_hold_armed.v = false
       if signals::untracked(fn() { min_hold_active.get() }) {
         min_hold_active.set(false)
       }
