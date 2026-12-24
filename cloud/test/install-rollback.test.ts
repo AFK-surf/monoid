@@ -368,6 +368,448 @@ test("STILLFAIL_CONTAINER skips launchd and user systemd for both station and re
   }
 });
 
+test("install.sh defers to a system-level rescue unit targeting the same data dir and cleans stale user units", () => {
+  const script = installScript("https://ember.test");
+  const makeTarball = (root: string, ver: string): string => {
+    const src = join(root, "pkg", `src-${ver}`);
+    rmSync(src, { recursive: true, force: true });
+    mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+    mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+    writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+    writeFileSync(join(src, "stillfail", "BUILD"), "100\n");
+    writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+    const rescueBody = "#!/bin/sh\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+    writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueBody);
+    chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+    const hand = join(root, `stillfail-handed.${ver}`);
+    mkdirSync(hand, { recursive: true });
+    const tar = join(hand, "stillfail.tar.gz");
+    execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+    return tar;
+  };
+  const setupData = (data: string) => {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+  };
+  const assertMissingLink = (p: string, msg: string) => {
+    assert.throws(() => lstatSync(p), { code: "ENOENT" }, msg);
+  };
+
+  // 1. /usr/lib/systemd/system/stillfail-rescue.service matching --data <data>:
+  //    seeds binary, disables/removes stale user unit and wants symlink, reloads user daemon, keeps system unit untouched.
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "my data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      const sysUnit = join(m.sysLib, "stillfail-rescue.service");
+      const sysBody = `[Unit]\nDescription=system rescue\n[Service]\nExecStart="/opt/stillfail-rescue" run --data "${data}"\n`;
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(sysUnit, sysBody);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const wantsDir = join(userDir, "default.target.wants");
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      const wantsLink = join(wantsDir, "stillfail-rescue.service");
+      mkdirSync(wantsDir, { recursive: true });
+      writeFileSync(userUnit, `[Service]\nExecStart=/old/stillfail-rescue run --data "${data}"\n`);
+      symlinkSync(userUnit, wantsLink);
+
+      const r1 = m.run([], { STILLFAIL_DATA: `${data}/`, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r1.status, 0, r1.out);
+      assert.equal(existsSync(join(data, "rescue", "bin", "current", "stillfail-rescue")), true, "rescue binary still seeded");
+      assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100");
+      assertMissingLink(userUnit, "stale user rescue unit removed");
+      assertMissingLink(wantsLink, "stale wants symlink removed");
+      assert.equal(existsSync(join(data, "rescue", "rescue.pid")), false, "must not spawn nohup rescue");
+      assert.equal(readFileSync(sysUnit, "utf8"), sysBody, "system unit untouched");
+      assert.match(r1.said, /^systemctl --user disable --now stillfail-rescue\.service$/m);
+      assert.match(r1.said, /^systemctl --user daemon-reload$/m);
+      assert.doesNotMatch(r1.said, /^systemctl --user (enable|restart|start) stillfail-rescue\.service$/m);
+
+      // Steady state: no stale user unit left, so systemctl --user is not called for rescue at all.
+      writeFileSync(join(m.home, "said"), "");
+      const r2 = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: makeTarball(m.root, "v2") }, script);
+      assert.equal(r2.status, 0, r2.out);
+      assertMissingLink(userUnit, "steady state leaves no user unit");
+      assert.doesNotMatch(r2.said, /stillfail-rescue\.service/);
+    } finally {
+      m.done();
+    }
+  }
+
+  // 2. /etc/systemd/system/stillfail-rescue.service with multi-entry Environment= STILLFAIL_DATA=...
+  //    while PID 1 is systemd (/run/systemd/system exists) and user systemd bus is unavailable:
+  //    - when user@<uid>.service is confirmed stopped: removes stale user unit and wants symlink without systemctl --user or nohup;
+  //    - when it is in any other state, or the query fails (even one that printed "inactive"): keeps user unit for retry,
+  //      removes wants symlink, warns.
+  for (const [label, answer, removed, said] of [
+    ["inactive", "echo inactive; exit 0", true, ""],
+    ["active", "echo active; exit 0", false, "active"],
+    ["deactivating", "echo deactivating; exit 0", false, "deactivating"],
+    ["empty answer", "exit 0", false, "in an unknown state"],
+    ["query failed", "exit 1", false, "in an unknown state"],
+    ["query failed after answering", "echo inactive; exit 1", false, "in an unknown state"],
+  ] as const) {
+    const m = machine("linux", false);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysRun, { recursive: true });
+      mkdirSync(m.sysEtc, { recursive: true });
+      writeFileSync(join(m.sysEtc, "stillfail-rescue.service"), `[Service]\nEnvironment="MALLOC_ARENA_MAX=2" "STILLFAIL_DATA=${data}"\nExecStart=/opt/rescue run\n`);
+      writeFileSync(
+        join(m.root, "stub", "systemctl"),
+        `#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\ncase "$*" in "show -p ActiveState --value user@"*.service) ${answer} ;; esac\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const wantsDir = join(userDir, "default.target.wants");
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      const wantsLink = join(wantsDir, "stillfail-rescue.service");
+      mkdirSync(wantsDir, { recursive: true });
+      writeFileSync(userUnit, `[Service]\nEnvironment="STILLFAIL_DATA=${data}"\nExecStart=/old/stillfail-rescue run\n`);
+      symlinkSync(userUnit, wantsLink);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(existsSync(join(data, "rescue", "bin", "current", "stillfail-rescue")), true);
+      assertMissingLink(wantsLink, "stale wants symlink removed when user bus is unavailable");
+      assert.equal(existsSync(join(data, "rescue", "rescue.pid")), false, "must not fall through to nohup");
+      assert.doesNotMatch(r.said, /systemctl --user (disable|restart|start|enable) stillfail-rescue\.service/);
+      assert.match(r.said, /^systemctl show -p ActiveState --value user@\d+\.service$/m, label);
+      if (removed) {
+        assertMissingLink(userUnit, "stale user unit removed when user@<uid>.service is confirmed stopped");
+        assert.doesNotMatch(r.out, /user systemd bus unreachable/);
+      } else {
+        assert.equal(existsSync(userUnit), true, `${label}: user unit kept unless user@<uid>.service is known to be stopped`);
+        assert.match(r.out, new RegExp(`warning: user systemd bus unreachable while user@\\d+\\.service is ${said};`), label);
+      }
+    } finally {
+      m.done();
+    }
+  }
+
+  // 3. Non-systemd host (no /run/systemd/system) with leftover system unit file: must NOT skip nohup or delete user unit.
+  {
+    const m = machine("linux", false);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(userUnit, `[Service]\nExecStart=/old/stillfail-rescue run --data ${data}\n`);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(existsSync(userUnit), true, "non-systemd host must not delete user unit");
+      assert.equal(existsSync(join(data, "rescue", "rescue.pid")), true, "non-systemd host must still start rescue via nohup");
+    } finally {
+      m.done();
+    }
+  }
+
+  // 4. /run/systemd/system precedence (/etc > /run > /usr/lib), including /run runtime units and /run /dev/null masks.
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysRun, { recursive: true });
+      writeFileSync(join(m.sysRun, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userUnit = join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
+      const rRun = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(rRun.status, 0, rRun.out);
+      assertMissingLink(userUnit, "/run/systemd/system unit suppresses user unit");
+    } finally {
+      m.done();
+    }
+  }
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      mkdirSync(m.sysRun, { recursive: true });
+      symlinkSync("/dev/null", join(m.sysRun, "stillfail-rescue.service"));
+      const userUnit = join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
+      const rMask = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(rMask.status, 0, rMask.out);
+      assert.equal(existsSync(userUnit), true, "/run /dev/null mask shadows /usr/lib unit");
+      assert.match(rMask.said, /^systemctl --user restart stillfail-rescue\.service$/m);
+    } finally {
+      m.done();
+    }
+  }
+
+  // 5. ExecStart --data vs Environment STILLFAIL_DATA precedence, systemd quoting/escaping, resets, and empty clears (matches main.rs parse_cli).
+  for (const [label, body, shouldDefer] of [
+    ["quoted-flag-and-value-match", (d: string) => `[Service]\nExecStart=/opt/rescue run "--data" "${d}"\n`, true],
+    ["env-matches-quoted-exec-other", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=${d}"\nExecStart=/opt/rescue run "--data" "/data/other"\n`, false],
+    ["flag-text-inside-data-value", (d: string) => `[Service]\nExecStart=/opt/rescue run --data "/data/other --data ${d}"\n`, false],
+    ["env-key-inside-other-value", (d: string) => `[Service]\nEnvironment="NOTE=STILLFAIL_DATA=${d}"\nExecStart=/opt/rescue run\n`, false],
+    ["env-matches-exec-other", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=${d}"\nExecStart=/opt/rescue run --data /data/other\n`, false],
+    ["env-other-exec-matches", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=/data/other"\nExecStart=/opt/rescue run --data ${d}\n`, true],
+    ["last-data-flag-other", (d: string) => `[Service]\nExecStart=/opt/rescue run --data ${d} --data /data/other\n`, false],
+    ["last-data-flag-matches", (d: string) => `[Service]\nExecStart=/opt/rescue run --data /data/other --data=${d}\n`, true],
+    ["exec-reset-other", (d: string) => `[Service]\nExecStart=/opt/rescue run --data ${d}\nExecStart=\nExecStart=/opt/rescue run --data /data/other\n`, false],
+    ["env-reset-bare", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=${d}"\nEnvironment=\nExecStart=/opt/rescue run\n`, false],
+    ["env-cleared-empty", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=${d}"\nEnvironment="STILLFAIL_DATA="\nExecStart=/opt/rescue run\n`, false],
+    ["continued-line-matches", (d: string) => `[Service]\nExecStart=/opt/rescue run \\\n  # a comment inside \\\n  ; and another\n    --data \\\n    ${d}\n`, true],
+    ["continued-line-other", (d: string) => `[Service]\nEnvironment="STILLFAIL_DATA=${d}"\nExecStart=/opt/rescue run \\\n    --data /data/other\n`, false],
+    ["continued-line-at-end-of-file", (d: string) => `[Service]\nExecStart=/opt/rescue run --data ${d} \\`, true],
+    ["escaped-backslash-does-not-continue", (d: string) => `[Service]\nEnvironment=NOTE=x\\\\\nExecStart=/opt/rescue run --data ${d}\n`, true],
+    ["comment-does-not-continue", (d: string) => `[Service]\n# note \\\nExecStart=/opt/rescue run --data ${d}\n`, true],
+    ["masked", (d: string) => `[Service]\nExecStart=/opt/rescue run --data ${d}\n`, false],
+    ["other-data", (d: string) => `[Service]\n# ExecStart=/opt/rescue run --data ${d}\nExecStart=/opt/rescue run --data /data/other\n`, false],
+    ["prefix-collision", (d: string) => `[Service]\nExecStart=/opt/rescue run --data=${d}2\n`, false],
+  ] as const) {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      mkdirSync(m.sysEtc, { recursive: true });
+      if (label === "masked") {
+        symlinkSync("/dev/null", join(m.sysEtc, "stillfail-rescue.service"));
+      } else {
+        writeFileSync(join(m.sysEtc, "stillfail-rescue.service"), body(data));
+      }
+      const userUnit = join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, `${label}: ${r.out}`);
+      if (shouldDefer) {
+        assertMissingLink(userUnit, `${label}: user unit must not be written`);
+        assert.doesNotMatch(r.said, /^systemctl --user restart stillfail-rescue\.service$/m, label);
+      } else {
+        assert.equal(existsSync(userUnit), true, `${label}: user unit must be written`);
+        assert.match(r.said, /^systemctl --user restart stillfail-rescue\.service$/m, label);
+      }
+    } finally {
+      m.done();
+    }
+  }
+
+  // 6. Cross-product fresh install (monoid origin):
+  //    - must not create competing monoid-rescue.service;
+  //    - cleans a stale stillfail-rescue.service that targets the SAME $data;
+  //    - leaves a stale stillfail-rescue.service that targets a DIFFERENT directory untouched.
+  for (const [sameTarget, expectRemoved] of [
+    [true, true],
+    [false, false],
+  ] as const) {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const wantsDir = join(userDir, "default.target.wants");
+      mkdirSync(wantsDir, { recursive: true });
+      const monoidUserUnit = join(userDir, "monoid-rescue.service");
+      const stillfailUserUnit = join(userDir, "stillfail-rescue.service");
+      const stillfailWants = join(wantsDir, "stillfail-rescue.service");
+      writeFileSync(stillfailUserUnit, `[Service]\nEnvironment="STILLFAIL_DATA=${sameTarget ? data : "/tmp/unrelated"}"\n`);
+      symlinkSync(stillfailUserUnit, stillfailWants);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, installScript("https://app.monoid.build"));
+      assert.equal(r.status, 0, r.out);
+      assertMissingLink(monoidUserUnit, "must not create competing monoid-rescue.service");
+      if (expectRemoved) {
+        assertMissingLink(stillfailUserUnit, "cross-product user unit targeting same data must be removed");
+        assertMissingLink(stillfailWants, "cross-product wants symlink must be removed");
+        assert.match(r.said, /^systemctl --user disable --now stillfail-rescue\.service$/m);
+      } else {
+        assert.equal(existsSync(stillfailUserUnit), true, "user unit targeting another dir must stay untouched");
+        assert.equal(lstatSync(stillfailWants).isSymbolicLink(), true, "unrelated wants symlink must stay untouched");
+        assert.doesNotMatch(r.said, /systemctl --user (enable|restart|start|disable) (monoid|stillfail)-rescue\.service/);
+      }
+    } finally {
+      m.done();
+    }
+  }
+
+  // 7. User unit /dev/null mask is preserved (monoid-machine PR #320), while lingering wants symlink is removed.
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const wantsDir = join(userDir, "default.target.wants");
+      mkdirSync(wantsDir, { recursive: true });
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      const wantsLink = join(wantsDir, "stillfail-rescue.service");
+      symlinkSync("/dev/null", userUnit);
+      symlinkSync(userUnit, wantsLink);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(lstatSync(userUnit).isSymbolicLink(), true, "user /dev/null mask must stay a symlink");
+      assert.equal(readlinkSync(userUnit), "/dev/null", "user /dev/null mask must be preserved");
+      assertMissingLink(wantsLink, "lingering wants symlink removed even for masked unit");
+      assert.match(r.said, /^systemctl --user daemon-reload$/m);
+      assert.doesNotMatch(r.said, /systemctl --user disable --now stillfail-rescue\.service/);
+    } finally {
+      m.done();
+    }
+  }
+
+  // 8. When systemctl --user disable --now fails, keep the unit file for retry, remove wants symlink, and warn without aborting.
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      writeFileSync(join(m.root, "stub", "systemctl"), '#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\n[ "$1" = "--user" ] && [ "$2" = "disable" ] && exit 1\nexit 0\n', { mode: 0o755 });
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const wantsDir = join(userDir, "default.target.wants");
+      mkdirSync(wantsDir, { recursive: true });
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      const wantsLink = join(wantsDir, "stillfail-rescue.service");
+      writeFileSync(userUnit, `[Service]\nExecStart=/old/stillfail-rescue run --data ${data}\n`);
+      symlinkSync(userUnit, wantsLink);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(existsSync(userUnit), true, "unit file must stay on disable --now failure for retry");
+      assertMissingLink(wantsLink, "wants symlink removed to stop next-login autostart");
+      assert.match(r.out, /warning: failed to disable user rescue unit stillfail-rescue\.service/);
+    } finally {
+      m.done();
+    }
+  }
+
+  // 9. Legacy unit with no --data and no STILLFAIL_DATA: cleaned only for default $HOME/.stillfail, untouched for custom $data.
+  //    Also verifies NOTE=STILLFAIL_DATA=<custom> is parsed as "none" (not a match) and an unreadable unit (000) is kept with a warning.
+  for (const useDefaultData of [true, false] as const) {
+    const m = machine("linux", true);
+    try {
+      const data = useDefaultData ? join(m.home, ".stillfail") : join(m.root, "custom");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      mkdirSync(userDir, { recursive: true });
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      writeFileSync(userUnit, useDefaultData ? "[Service]\nExecStart=/old/stillfail-rescue run\n" : `[Service]\nEnvironment="NOTE=STILLFAIL_DATA=${data}"\nExecStart=/old/stillfail-rescue run\n`);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      if (useDefaultData) {
+        assertMissingLink(userUnit, "default-dir legacy unit without explicit data must be cleaned");
+      } else {
+        assert.equal(existsSync(userUnit), true, "custom-dir install must not delete unspecified legacy user unit");
+      }
+    } finally {
+      m.done();
+    }
+  }
+  if (process.getuid?.() !== 0) {
+    const m = machine("linux", true);
+    const userUnit = join(m.home, ".config", "systemd", "user", "stillfail-rescue.service");
+    try {
+      const data = join(m.home, ".stillfail");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      mkdirSync(join(m.home, ".config", "systemd", "user"), { recursive: true });
+      writeFileSync(userUnit, `[Service]\nExecStart=/old/stillfail-rescue run --data ${data}\n`);
+      chmodSync(userUnit, 0o000);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(existsSync(userUnit), true, "unreadable user unit must be preserved, not treated as unspecified default");
+      assert.match(r.out, /warning: cannot read or parse user rescue unit stillfail-rescue\.service/);
+      assert.doesNotMatch(r.said, /systemctl --user disable --now stillfail-rescue\.service/);
+    } finally {
+      if (existsSync(userUnit)) chmodSync(userUnit, 0o600);
+      m.done();
+    }
+  }
+
+  // 10. Default-dir install keeps a user unit (and its wants symlink) whose directory is set on a continued line, or
+  //     cannot be told because of an unclosed quote or an escape the installer does not resolve.
+  for (const [label, body, warns] of [
+    ["continued line", () => "ExecStart=/opt/rescue run \\\n    --data /data/B\n", false],
+    ["unclosed quote", (d: string) => `ExecStart=/opt/rescue run --data "${d}\n`, true],
+    ["unclosed quote before the flag", () => "ExecStart=/opt/rescue 'run --data /data/B\n", true],
+    ["hex escape", () => "ExecStart=/opt/rescue run --data /data/\\x41\n", true],
+    ["hex escape in the flag", () => 'ExecStart=/opt/rescue run "--d\\x61ta" /data/B\n', true],
+    ["escaped environment", () => 'Environment="STILLFAIL\\x5fDATA=/data/B"\nExecStart=/opt/rescue run\n', true],
+  ] as const) {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.home, ".stillfail");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      const wantsLink = join(userDir, "default.target.wants", "stillfail-rescue.service");
+      mkdirSync(join(userDir, "default.target.wants"), { recursive: true });
+      const unit = `[Service]\n${body(data)}`;
+      writeFileSync(userUnit, unit);
+      symlinkSync(userUnit, wantsLink);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar }, script);
+      assert.equal(r.status, 0, `${label}: ${r.out}`);
+      assert.equal(readFileSync(userUnit, "utf8"), unit, `${label}: user unit must be preserved`);
+      assert.equal(lstatSync(wantsLink).isSymbolicLink(), true, `${label}: wants symlink must be preserved`);
+      assert.equal(/warning: cannot read or parse user rescue unit stillfail-rescue\.service/.test(r.out), warns, `${label}: ${r.out}`);
+      assert.doesNotMatch(r.said, /systemctl --user (disable|enable|restart|start).* stillfail-rescue\.service/, label);
+    } finally {
+      m.done();
+    }
+  }
+
+  // 11. STILLFAIL_CONTAINER=1 ignores system rescue unit and never invokes systemctl or deletes user unit files.
+  {
+    const m = machine("linux", true);
+    try {
+      const data = join(m.root, "data");
+      setupData(data);
+      const tar = makeTarball(m.root, "v1");
+      mkdirSync(m.sysLib, { recursive: true });
+      writeFileSync(join(m.sysLib, "stillfail-rescue.service"), `[Service]\nExecStart=/opt/rescue run --data ${data}\n`);
+      const userDir = join(m.home, ".config", "systemd", "user");
+      const userUnit = join(userDir, "stillfail-rescue.service");
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(userUnit, `[Service]\nExecStart=/old/stillfail-rescue run --data ${data}\n`);
+
+      const r = m.run([], { STILLFAIL_DATA: data, STILLFAIL_ARCHIVE: tar, STILLFAIL_CONTAINER: "1" }, script);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(existsSync(userUnit), true, "container mode must leave unit files untouched");
+      assert.doesNotMatch(r.said, /systemctl|loginctl/);
+    } finally {
+      m.done();
+    }
+  }
+});
+
 test("install.lock reclaims stale locks on boot_id or process-signature mismatch and ages empty locks by mtime", () => {
   const m = machine("linux");
   const data = join(m.home, ".stillfail");
