@@ -2441,6 +2441,17 @@ let ref_agents_sig_seq : signals::Ref[Int] = signals::ref_new(0)
 // (refs.pion: how many chats' agents ref_agents_known keeps at most)
 let ref_agents_most : Int = 256
 
+// (refs.pion: the titles of chats referenced from here, and former titles seen before a rename, by station and chat;
+// kept across drafts and the account's pages, let go of by refs_reset)
+// monoid-process-global: what a chat's row says of its title, the same whichever window reads it
+let ref_titles_known : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// monoid-process-global: former titles seen for a chat before it was renamed, bounded per chat and across chats
+let ref_titles_former : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// (refs.pion: how many former titles ref_titles_former keeps per chat at most)
+let ref_titles_former_most : Int = 8
+
 // origin: refs.mbt:396:1:31:31
 let mark_ink_share : Double = 0.55
 
