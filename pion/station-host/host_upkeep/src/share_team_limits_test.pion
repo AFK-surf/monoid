@@ -38,6 +38,12 @@ test "team limit: over, it is one station's to try, and a refusal or a turn that
 
   let due = t0 + every + 1L
   if tlt_left(claim(due, "peer-a", "s2", "gemini")) != "[{\"group\":\"gemini\",\"leftMs\":0}]" { panic("peer-a tries it") }
+  // A turn of the lending station's own that begins now does not take the try from it.
+  if s.slots.team.begins(TLT_KEY, due + 10L) is Some(_) { panic("peer-a has the try") }
+  match s.slots.team.get(TLT_KEY) { Some(m) if m.peer == "peer-a" && m.until == due + every => (); _ => panic("peer-a's mark stands") }
+  let mine = TeamLimits::new()
+  mine.set(TLT_KEY, tlt_mark(t0))
+  if mine.begins(TLT_KEY, due) is None || mine.begins(TLT_KEY, due) is Some(_) { panic("one turn of its own") }
   let b = tlt_left(claim(due + 1000L, "peer-b", "s3", "gemini"))
   if b != "[{\"group\":\"gemini\",\"leftMs\":" + (every - 1000L).to_string() + "}]" { panic("peer-b waits: " + b) }
   if s.slots.team.take_heard().length() != 1 { panic("this station's sessions are told") }

@@ -10,8 +10,17 @@ import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 
-// Under a station's wait for another's answer (host_mesh ANSWER_MS), both groups' together.
+// Under a station's wait for another's answer (host_mesh ANSWER_MS), both groups' together; the first of two leaves the
+// other the rest.
 let TEAM_TRY_DEADLINE_MS : Int64 = 24000L
+
+let TEAM_TRY_FIRST_MS : Int64 = 16000L
+
+// How long the next request may take, `spent` after the first began, with `more` to come after it.
+fn team_try_time(spent : Int64, more : Bool) -> Int64 {
+  let left = TEAM_TRY_DEADLINE_MS - spent
+  if more && left > TEAM_TRY_FIRST_MS { TEAM_TRY_FIRST_MS } else { left }
+}
 
 struct TeamTryWaits {
   asks : Array[host_mesh::MemberAsk]
@@ -21,10 +30,15 @@ struct TeamTryWaits {
 fn team_try_run(w : World, stop : host_runtime::CancelToken, data : String, id : String, home : String, groups : ImmArray[(String, String)]) -> (ImmArray[(String, String, String)], Int64) {
   let began = clock_now_ms(w)
   let out : Array[(String, String, String)] = []
-  for g in groups {
-    let (kind, words) = match agy_usage_run(w, stop, home, TEAM_TRY_DEADLINE_MS / groups.length().to_int64(), data=data, profile_id=id, prompt="ok", model=g.1) {
-      Some((code, stdout, stderr)) => team_try_said(code, stdout, stderr)
-      None => ("failed", "")
+  for i in 0..<groups.length() {
+    let g = groups[i]
+    let time = team_try_time(clock_now_ms(w) - began, i + 1 < groups.length())
+    // (with no model of its group known, the account's own, a Gemini one, would say nothing of it)
+    let (kind, words) = if (g.0 != "gemini" && g.1 == "") || time <= 0L { ("failed", "") } else {
+      match agy_usage_run(w, stop, home, time, data=data, profile_id=id, prompt="ok", model=g.1) {
+        Some((code, stdout, stderr)) => team_try_said(code, stdout, stderr)
+        None => ("failed", "")
+      }
     }
     out.push((g.0, kind, words))
   }
@@ -57,7 +71,7 @@ fn team_try_there(share : Option[host_upkeep::ShareHandle], id : String) -> Resu
 }
 
 // The model groups of profile `p` with a Team mark, each with a model to try it by: of those its check named, one of that
-// group ("": the account's own, a Gemini one).
+// group ("": none known).
 fn team_try_groups(w : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, check : Option[base_codec::Json]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   if owner.failover.spent_admin.length() == 0 { return out }

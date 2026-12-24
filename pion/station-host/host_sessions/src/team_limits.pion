@@ -81,9 +81,7 @@ fn team_mark_of(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_i
 /// the account, granted meanwhile, is let go of: it asks again, or runs elsewhere.
 fn team_try_begun(w : Option[World], db : sql_db::Db, owner : TurnOwner, session : String, profile_id : String, runtime : String, model : String, now_ms : Int64) -> Unit {
   let key = match team_mark_of(w, db, owner, profile_id, runtime, model) { Some(k) => k; None => return }
-  let mark = match owner.failover.team.get(key) { Some(m) => m; None => return }
-  if mark.until > now_ms { return }
-  owner.failover.team_mark(key, host_upkeep::TeamMark::{ at: mark.at, until: now_ms + host_upkeep::TEAM_TRY_MS, peer: "" })
+  match owner.failover.team.begins(key, now_ms) { Some(mark) => owner.failover.team_keep(key, mark); None => return }
   owner.borrow.let_go_ready([profile_id], session)
 }
 

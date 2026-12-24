@@ -75,6 +75,23 @@ pub fn TeamLimits::set(self : TeamLimits, key : String, mark : Option[TeamMark])
   self.latch.notify()
 }
 
+/// A turn of this station's begins on the account of `key`: the one try, where its mark is over (None: it is not, or
+/// another station's claim took the try first, whose mark stands).
+pub fn TeamLimits::begins(self : TeamLimits, key : String, now : Int64) -> Option[TeamMark] {
+  let began = self.book.with_lock(fn(b) {
+    match b.marks.get(key) {
+      Some(m) if m.until <= now => {
+        let mark = TeamMark::{ at: m.at, until: now + TEAM_TRY_MS, peer: "" }
+        b.marks.set(key, mark)
+        Some(mark)
+      }
+      _ => None
+    }
+  })
+  if began is Some(_) { self.latch.notify() }
+  began
+}
+
 /// A turn of this station's on `account` was refused, or (`ok`) came through having begun `ran_ms` ago: said to the
 /// station that lends it.
 pub fn TeamLimits::say(self : TeamLimits, account : String, group : String, ok : Bool, ran_ms~ : Int64 = 0L) -> Unit {

@@ -111,6 +111,15 @@ test "team try: what one request said, and which model it asks" (w : World) {
   debug_assert(team_try_groups(None, a.store.db, a.owner, "team", Some(check)).length() == 0, "no limit, nothing to try")
   a.refuse("s-1", "team", HR_TEAM, HR_NOW)
   debug_assert(team_try_groups(None, a.store.db, a.owner, "team", Some(check)) == [("gemini", "gemini-4-hydrogen")], "its own group's")
+  // No model of the other group is known: a Gemini one's coming through must not end that group's limit.
+  a.owner.failover.team_mark(spent_key(TL_ACCOUNT, "3p"), host_upkeep::TeamMark::{ at: 1L, until: 2L, peer: "" })
+  let unnamed = team_try_groups(None, a.store.db, a.owner, "team", Some(tl_limits("{\"models\":[\"gemini-4-hydrogen\"]}")))
+  debug_assert(unnamed.contains(("3p", "")), "its group, with no model")
+  let (said, _) = team_try_run(w, host_runtime::CancelToken::new(), a.dir, "team", a.dir, [("3p", "")].take_imm())
+  debug_assert(said.length() == 1 && said[0].0 == "3p" && said[0].1 == "failed", "nothing is asked for it")
+  a.owner.failover.team_well(spent_key(TL_ACCOUNT, "3p"))
+  a.owner.failover.team_wells.clear()
+  debug_assert(team_try_time(0L, true) == 16000L && team_try_time(5000L, false) == 19000L && team_try_time(16000L, false) == 8000L && team_try_time(0L, false) == 24000L, "both within one answer's wait")
   // Shown on that account's profile alone, wherever it is lent.
   let limits = team_limits_kept(a.store.db)
   let agy = tl_limits("{\"id\":\"p\",\"runtime\":\"agy\"}")
