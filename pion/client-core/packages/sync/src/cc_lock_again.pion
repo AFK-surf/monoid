@@ -137,7 +137,7 @@ fn ClientCore::replay_displaced_lock_acts(self : ClientCore, ws : String, root :
   if self.device_id.length() == 0 {
     return
   }
-  let key = match self.device_sign_key {
+  let key = match self.lock_effective_sign_key_for_ws(ws) {
     Some(key) => key
     None => return
   }
@@ -206,7 +206,7 @@ fn ClientCore::replay_lock_act_in_turn_k(
   done : () -> Unit,
 ) -> Unit {
   let ws = batch.ws
-  if self.account_epoch != batch.epoch || !self.can_read_workspace(ws) || self.device_sign_key != Some(batch.key) {
+  if self.account_epoch != batch.epoch || !self.can_read_workspace(ws) || self.lock_effective_sign_key_for_ws(ws) != Some(batch.key) {
     turn_done()
     done()
     return

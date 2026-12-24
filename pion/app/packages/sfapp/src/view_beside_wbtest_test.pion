@@ -1972,6 +1972,32 @@ test "workspace window retries 查看原图 after failure toast fades (control)"
 }
 
 ///|
+/// `compare.png` opened over the whole of window `wid`, its preview come, its original asked by zooming in and refused:
+/// 查看原图 is offered there. `asked` holds what it asked, from its own first.
+fn beside_original_refused(t : ui::Tester, wid : Int, asked : Array[Bool], finish : signals::Ref[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]) -> Unit {
+  asked.clear()
+  t.in_window(wid, fn() {
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true] { panic("setup: no first preview in window \{wid}") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: no original fetch in window \{wid}") }
+  t.in_window(wid, fn() {
+    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+}
+
+///|
 fn main_window_retry_after_workspace_close(wait_toast : Bool) -> Unit {
   let (t, _, asked, _, finish, _) = beside_preview_async("compare.png", 1280.0, 800.0)
   beside_windows(t, w=1280.0, h=800.0)
@@ -1983,28 +2009,15 @@ fn main_window_retry_after_workspace_close(wait_toast : Bool) -> Unit {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   })
   t.run_for(ui::move_most_ms)
-  t.in_window(wid, fn() {
-    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
-  })
-  t.run_for(ui::move_most_ms)
-  if asked != [true] { panic("setup: no first preview in workspace") }
-  t.in_window(wid, fn() {
-    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
-  })
-  t.run_for(ui::move_most_ms)
-  t.in_window(wid, fn() {
-    let v = collections::opt_unwrap(sfbase::viewer.get())
-    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
-  })
-  t.run_for(ui::move_most_ms)
-  if asked != [true, false] { panic("setup: no original fetch in workspace") }
-  t.in_window(wid, fn() {
-    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
-  })
-  t.run_for(ui::move_most_ms)
+  beside_original_refused(t, wid, asked, finish)
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
   if !t.windows_beside().is_empty() { panic("setup: workspace window still open") }
+  // (each window's viewer is its own, `sfbase::viewer`'s ShellSignal: what the workspace window showed went with it)
+  t.in_window(0, fn() {
+    if sfbase::viewer.untracked() is Some(_) { panic("the workspace window's picture came up in the main window") }
+  })
+  beside_original_refused(t, 0, asked, finish)
   t.in_window(0, fn() { sfbase::toast_later("主窗口通知") })
   t.run_for(ui::move_most_ms)
   if wait_toast {

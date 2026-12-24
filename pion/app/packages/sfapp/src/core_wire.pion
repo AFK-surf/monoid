@@ -73,7 +73,7 @@ pub fn core_base_source() -> sfbase::Source {
     sfbase::wire_topic_key(name, sfbase::core_topic_params(name, params))
   }, topic_keyed: fn(name, params, field, keys) {
     core::keyed_of(name, sfbase::core_topic_params(name, params), field, keys)
-  }, topic_scope: Option::None, topic_alive: fn() { true }, topic_lease_own: Option::None, waits: fn(name, params) {
+  }, topic_scope: Option::None, topic_alive: fn() { true }, topic_lease_own: Option::None, topic_ahead: core::reading_ahead, waits: fn(name, params) {
     core::follow_topic(name, params=sfbase::core_topic_params(name, params)).waiting
   }, generation: fn(name, params) {
     core::client.topic_generation(name, params=sfbase::core_topic_params(name, params))

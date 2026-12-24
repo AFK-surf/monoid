@@ -947,7 +947,7 @@ fn connect_route_chosen_in_actor(
   match failed {
     Some(e) => {
       io_eprintln(w, e)
-      job.told(w, false, false)
+      job.told(false, false)
       let _ = take_settled_local_job(route_key)
       for item in thread_route_finish(route_key) { fail_pending_item_callback(w, connect_pool, item) }
     }

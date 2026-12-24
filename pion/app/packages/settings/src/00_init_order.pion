@@ -2322,10 +2322,15 @@ let words_keys : String =
 "desktop.local.noService\u{1e}" +
 "station.helper.window.allow\u{1e}" +
 "station.helper.window.askTitle\u{1e}" +
+"station.helper.window.astrayControl\u{1e}" +
 "station.helper.window.capture\u{1e}" +
+"station.helper.window.close\u{1e}" +
 "station.helper.window.control\u{1e}" +
 "station.helper.window.copied\u{1e}" +
+"station.helper.window.copiedControl\u{1e}" +
+"station.helper.window.copiedList\u{1e}" +
 "station.helper.window.copyFailed\u{1e}" +
+"station.helper.window.copyMissing\u{1e}" +
 "station.helper.window.copyPath\u{1e}" +
 "station.helper.window.deniedWhy\u{1e}" +
 "station.helper.window.deviceControl\u{1e}" +
@@ -2333,15 +2338,16 @@ let words_keys : String =
 "station.helper.window.drag\u{1e}" +
 "station.helper.window.dragLabel\u{1e}" +
 "station.helper.window.grant\u{1e}" +
+"station.helper.window.guideCaptureTitle\u{1e}" +
+"station.helper.window.guideControlTitle\u{1e}" +
 "station.helper.window.override\u{1e}" +
 "station.helper.window.pasteHint\u{1e}" +
 "station.helper.window.pickCapture\u{1e}" +
 "station.helper.window.pickCaptureMissing\u{1e}" +
-"station.helper.window.pickCaptureTitle\u{1e}" +
 "station.helper.window.pickControl\u{1e}" +
 "station.helper.window.pickControlMissing\u{1e}" +
-"station.helper.window.pickControlTitle\u{1e}" +
 "station.helper.window.step\u{1e}" +
+"station.helper.window.stepDone\u{1e}" +
 "web-main.about\u{1e}" +
 "web-main.attention.entry\u{1e}" +
 "web-main.filter.all\u{1e}" +
@@ -4597,10 +4603,15 @@ let en_packed : String =
 "No separately installed station on this machine\u{1e}" +
 "Allow\u{1e}" +
 "Allow still.fail to use these permissions on this Mac\u{1e}" +
+"Undo that: **Done**, then remove it\u{1e}" +
 "Screen Recording\u{1e}" +
+"Close\u{1e}" +
 "Accessibility\u{1e}" +
 "Copied\u{1e}" +
+"+ › Choose App…, then ⇧⌘G and paste\u{1e}" +
+"Click +, then ⇧⌘G and paste\u{1e}" +
 "Copy Failed\u{1e}" +
+"Not listed? Copy app path\u{1e}" +
 "Copy App Path\u{1e}" +
 "Refused before: Allow opens System Settings › Files and Folders, to turn it on there\u{1e}" +
 "Device Control and Data Access\u{1e}" +
@@ -4608,15 +4619,16 @@ let en_packed : String =
 "Drag the app below into System Settings' list to allow **{grant}**.\u{1e}" +
 "Drag\u{1e}" +
 "Permission\u{1e}" +
+"Allow screen recording\u{1e}" +
+"Allow control of this Mac\u{1e}" +
 "System & App Protection Override\u{1e}" +
 "Or press ⇧⌘G in the chooser and paste.\u{1e}" +
-"If macOS shows a message, click “Open System Settings”.\nTurn on {app} in the upper list, and enter your password if asked.\nIf macOS asks to quit the app, click “**Later**”.\u{1e}" +
+"When asked, **Open System Settings**\nTurn on {app} in the upper list\nIf asked to quit it, click **Later**\u{1e}" +
 "Not in the list? Click the + under that list and drag this into the chooser:\u{1e}" +
-"Let {app} record this screen\u{1e}" +
-"Click +, then choose {app} under “Recently Requested”.\nIn the next window, click “**Override System Protections**” at the lower left, not the blue “Choose Apps”.\nRead each warning and click OK. Then click “**Allow System & App Protection Override**” at the bottom and enter your password.\u{1e}" +
+"Click +, choose {app}\nClick **Override…**, not the blue button\nClick OK on each warning, then **Allow…**\u{1e}" +
 "Not under “Recently Requested”? Click “Choose App…” in the + menu and drag this into the chooser:\u{1e}" +
-"Let {app} control this Mac\u{1e}" +
 "Step {n}\u{1e}" +
+"Done\u{1e}" +
 "About\u{1e}" +
 "To do\u{1e}" +
 "All\u{1e}" +
@@ -6860,10 +6872,15 @@ let ja_packed : String =
 "このマシンには個別にインストールされた station はありません\u{1e}" +
 "許可\u{1e}" +
 "still.fail にこの Mac の権限の使用を許可\u{1e}" +
+"やり直し：「**完了**」をクリックし、削除\u{1e}" +
 "画面収録\u{1e}" +
+"閉じる\u{1e}" +
 "アクセシビリティ\u{1e}" +
 "コピーしました\u{1e}" +
+"「+」›「アプリを選択…」で ⇧⌘G、ペースト\u{1e}" +
+"「+」をクリック、⇧⌘G、ペースト\u{1e}" +
 "コピーできませんでした\u{1e}" +
+"リストにない？ アプリのパスをコピー\u{1e}" +
 "アプリのパスをコピー\u{1e}" +
 "以前に拒否されています：「許可」をクリックするとシステム設定の「ファイルとフォルダ」が開くので、そこでオンにしてください\u{1e}" +
 "デバイスの制御とデータへのアクセス\u{1e}" +
@@ -6871,15 +6888,16 @@ let ja_packed : String =
 "下のアプリをシステム設定のリストにドラッグして、**{grant}**を許可してください。\u{1e}" +
 "ドラッグ\u{1e}" +
 "権限\u{1e}" +
+"画面の収録を許可\u{1e}" +
+"この Mac の制御を許可\u{1e}" +
 "システムとアプリの保護の上書き\u{1e}" +
 "選択画面で ⇧⌘G を押してパスをペーストすることもできます。\u{1e}" +
-"メッセージが表示されたら、「システム設定を開く」をクリックします。\n上のリストで {app} をオンにし、求められたらパスワードを入力します。\nアプリの終了を求められたら、「**あとで行う**」をクリックします。\u{1e}" +
+"表示が出たら「**システム設定を開く**」\n上のリストで {app} をオン\n終了の確認は「**あとで行う**」\u{1e}" +
 "リストにない場合は、そのリストの下の「+」をクリックし、これを選択画面にドラッグします：\u{1e}" +
-"{app} に画面の収録を許可\u{1e}" +
-"「+」をクリックし、「最近の要求」から {app} を選びます。\n次の画面で左下の「**システム保護を上書き**」をクリックします。青い「アプリを選択」は選びません。\n警告を 1 つずつ確認して「OK」をクリックし、一番下の「**システムとアプリの保護の上書きを許可**」をクリックしてパスワードを入力します。\u{1e}" +
+"「+」から {app} を選ぶ\n青ではなく「**システム保護を上書き**」\n警告は「OK」、最後に「**…を許可**」\u{1e}" +
 "「最近の要求」にない場合は、「+」のメニューの「アプリを選択…」をクリックし、これを選択画面にドラッグします：\u{1e}" +
-"{app} にこの Mac の制御を許可\u{1e}" +
 "ステップ {n}\u{1e}" +
+"完了\u{1e}" +
 "概要\u{1e}" +
 "要対応\u{1e}" +
 "すべて\u{1e}" +
@@ -9123,10 +9141,15 @@ let ko_packed : String =
 "이 기기에 별도로 설치된 station이 없습니다\u{1e}" +
 "허용\u{1e}" +
 "still.fail 앱이 이 Mac의 권한을 사용하도록 허용\u{1e}" +
+"다시: ‘**완료**’ 클릭 후 제거\u{1e}" +
 "화면 기록\u{1e}" +
+"닫기\u{1e}" +
 "손쉬운 사용\u{1e}" +
 "복사됨\u{1e}" +
+"‘+’ › ‘앱 선택…’에서 ⇧⌘G, 붙여넣기\u{1e}" +
+"‘+’ 클릭 후 ⇧⌘G, 붙여넣기\u{1e}" +
 "복사 실패\u{1e}" +
+"목록에 없나요? 앱 경로 복사\u{1e}" +
 "앱 경로 복사\u{1e}" +
 "이전에 거부됨: ‘허용’을 클릭하면 열리는 시스템 설정 › 파일 및 폴더에서 직접 켜세요\u{1e}" +
 "기기 제어 및 데이터 접근\u{1e}" +
@@ -9134,15 +9157,16 @@ let ko_packed : String =
 "아래 앱을 시스템 설정 목록으로 드래그하여 **{grant}** 권한을 켜세요.\u{1e}" +
 "드래그\u{1e}" +
 "권한\u{1e}" +
+"화면 녹화 허용\u{1e}" +
+"이 Mac 제어 허용\u{1e}" +
 "시스템 및 앱 보호 기능 오버라이드\u{1e}" +
 "선택 창에서 ⇧⌘G를 누르고 경로를 붙여넣을 수도 있습니다.\u{1e}" +
-"메시지가 나타나면 ‘시스템 설정 열기’를 클릭하세요.\n위쪽 목록에서 {app}를 켜고, 요청하면 암호를 입력하세요.\n앱을 종료하라고 하면 ‘**나중에**’를 클릭하세요.\u{1e}" +
+"메시지가 뜨면 ‘**시스템 설정 열기**’\n위쪽 목록에서 {app} 켜기\n종료하라고 하면 ‘**나중에**’\u{1e}" +
 "목록에 없나요? 해당 목록 아래의 ‘+’를 클릭하고 이 앱을 선택 창으로 드래그하세요:\u{1e}" +
-"{app}의 화면 녹화 허용\u{1e}" +
-"‘+’를 클릭하고 ‘최근 요청’에서 {app}를 선택하세요.\n다음 창에서 왼쪽 아래의 ‘**시스템 보호 기능 오버라이드**’를 클릭하세요. 파란색 ‘앱 선택’은 클릭하지 마세요.\n경고를 하나씩 읽고 ‘확인’을 클릭한 다음, 맨 아래의 “**‘시스템 및 앱 보호 기능 오버라이드’ 허용**”을 클릭하고 암호를 입력하세요.\u{1e}" +
+"‘+’에서 {app} 선택\n파란색 말고 ‘**시스템 보호 기능 오버라이드**’\n경고마다 ‘확인’, 마지막에 ‘**…허용**’\u{1e}" +
 "‘최근 요청’에 없나요? ‘+’ 메뉴에서 ‘앱 선택…’을 클릭하고 이 앱을 선택 창으로 드래그하세요:\u{1e}" +
-"{app}의 이 Mac 제어 허용\u{1e}" +
 "{n}단계\u{1e}" +
+"완료됨\u{1e}" +
 "정보\u{1e}" +
 "할 일\u{1e}" +
 "전체\u{1e}" +
@@ -11386,10 +11410,15 @@ let zh_packed : String =
 "本机没有单独安装的 station\u{1e}" +
 "允许\u{1e}" +
 "允许 still.fail 使用这台 Mac 的权限\u{1e}" +
+"点错了：点「**完成**」，再移除它\u{1e}" +
 "屏幕录制\u{1e}" +
+"关闭\u{1e}" +
 "辅助功能\u{1e}" +
 "已拷贝\u{1e}" +
+"点「+」›「选取App…」，按 ⇧⌘G 后粘贴\u{1e}" +
+"点「+」，在选取窗口按 ⇧⌘G 后粘贴\u{1e}" +
 "拷贝失败\u{1e}" +
+"列表里没有？拷贝应用路径\u{1e}" +
 "拷贝应用路径\u{1e}" +
 "之前被拒绝了：点「允许」会打开系统设置的「文件与文件夹」，在那里打开它\u{1e}" +
 "设备控制和数据访问\u{1e}" +
@@ -11397,15 +11426,16 @@ let zh_packed : String =
 "将下方应用拖入系统设置的列表，开启**{grant}**。\u{1e}" +
 "拖拽\u{1e}" +
 "权限\u{1e}" +
+"允许录制屏幕\u{1e}" +
+"允许控制这台 Mac\u{1e}" +
 "系统与App保护覆盖\u{1e}" +
 "也可以在选取窗口里按 ⇧⌘G，粘贴路径。\u{1e}" +
-"系统弹出提示时，点「打开系统设置」。\n在上方的列表里打开 {app} 的开关，按提示输入密码。\n系统要求退出应用时，点「**以后**」。\u{1e}" +
+"系统弹出提示时，点「**打开系统设置**」\n在上方列表里打开 {app}\n问是否退出时，点「**以后**」\u{1e}" +
 "列表里没有？点该列表下方的「+」，把它拖进选取窗口：\u{1e}" +
-"允许 {app} 录制屏幕\u{1e}" +
-"点「+」，在「最近请求」里选 {app}。\n在下一个窗口点左下角的「**覆盖系统保护**」，不要点蓝色的「选取App」。\n逐条看完警告并点「好」，再点最下方的「**允许系统与App保护覆盖**」，输入密码。\u{1e}" +
+"点「+」，选 {app}\n点「**覆盖系统保护**」，别点蓝色按钮\n逐条点「好」，再点「**允许…**」\u{1e}" +
 "「最近请求」里没有？点「+」菜单里的「选取App…」，把它拖进选取窗口：\u{1e}" +
-"允许 {app} 控制这台 Mac\u{1e}" +
 "第 {n} 步\u{1e}" +
+"已完成\u{1e}" +
 "说明\u{1e}" +
 "待处理\u{1e}" +
 "全部\u{1e}" +
@@ -13649,10 +13679,15 @@ let zh_tw_packed : String =
 "本機沒有單獨安裝的 station\u{1e}" +
 "允許\u{1e}" +
 "允許 still.fail 使用這台 Mac 的權限\u{1e}" +
+"按錯了：按「**完成**」，再移除它\u{1e}" +
 "螢幕錄製\u{1e}" +
+"關閉\u{1e}" +
 "輔助使用\u{1e}" +
 "已拷貝\u{1e}" +
+"按「+」›「選擇 App⋯」，按 ⇧⌘G 後貼上\u{1e}" +
+"按「+」，在選擇視窗按 ⇧⌘G 後貼上\u{1e}" +
 "拷貝失敗\u{1e}" +
+"列表中沒有？拷貝應用程式路徑\u{1e}" +
 "拷貝應用程式路徑\u{1e}" +
 "之前被拒絕了：點「允許」會打開系統設定的「檔案和資料夾」，在那裡開啟它\u{1e}" +
 "裝置控制和資料取用\u{1e}" +
@@ -13660,15 +13695,16 @@ let zh_tw_packed : String =
 "將下方應用程式拖入系統設定的列表，開啟**{grant}**。\u{1e}" +
 "拖曳\u{1e}" +
 "權限\u{1e}" +
+"允許錄製螢幕\u{1e}" +
+"允許控制這台 Mac\u{1e}" +
 "覆蓋系統與App防護\u{1e}" +
 "也可以在選擇視窗中按 ⇧⌘G，貼上路徑。\u{1e}" +
-"系統顯示提示時，按「打開系統設定」。\n在上方的列表中開啟 {app} 的開關，依提示輸入密碼。\n系統要求結束應用程式時，按「**稍後**」。\u{1e}" +
+"系統顯示提示時，按「**打開系統設定**」\n在上方列表中開啟 {app}\n詢問是否結束時，按「**稍後**」\u{1e}" +
 "列表中沒有？按該列表下方的「+」，將它拖入選擇視窗：\u{1e}" +
-"允許 {app} 錄製螢幕\u{1e}" +
-"按「+」，在「最近要求」中選擇 {app}。\n在下一個視窗按左下角的「**覆蓋系統防護**」，不要按藍色的「選擇App」。\n逐項看完警告並按「好」，再按最下方的「**允許覆蓋系統與App防護**」，輸入密碼。\u{1e}" +
+"按「+」，選擇 {app}\n按「**覆蓋系統防護**」，別按藍色按鈕\n逐項按「好」，再按「**允許⋯**」\u{1e}" +
 "「最近要求」中沒有？按「+」選單中的「選擇 App⋯」，將它拖入選擇視窗：\u{1e}" +
-"允許 {app} 控制這台 Mac\u{1e}" +
 "第 {n} 步\u{1e}" +
+"已完成\u{1e}" +
 "說明\u{1e}" +
 "待處理\u{1e}" +
 "全部\u{1e}" +

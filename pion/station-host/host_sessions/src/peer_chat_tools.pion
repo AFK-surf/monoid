@@ -77,7 +77,7 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     ("method",base_codec::json_str("session.read")),("session",base_codec::json_str(call.session)),
     ("tool",base_codec::json_str(call.name)),("args",base_codec::json_obj(read)),
   ])
-  // (a read is no message, so no grant goes with it)
+  // (as `peer_ask` asks it: a read is no message, so no grant goes with it)
   let (asked,where) = match call.xshare { Some(x) => x.address_from(ws,station,request,stop=call.stop); None => (request,ws) }
   if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
   let told = if call.name=="chat_read" { AnswerRead(base_codec::json_stringify(cloud),ws,station,reference,base_codec::json_stringify(args)) } else { AnswerText }

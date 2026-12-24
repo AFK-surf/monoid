@@ -53,16 +53,23 @@ fn skydive_guide_words() -> codec::Json {
       ("permission_flow.pane.permission", str(tr("station.helper.window.grant"))),
       ("permission_flow.app.this_app", str(sf::product() + " Helper")),
       // (macOS 27.3 on: the app is chosen, its list taking no drop)
-      ("permission_flow.picker.screen_recording.title", str(fill("station.helper.window.pickCaptureTitle", [("app", "%@")]))),
+      ("permission_flow.picker.screen_recording.title", str(tr("station.helper.window.guideCaptureTitle"))),
       ("permission_flow.picker.screen_recording", str(fill("station.helper.window.pickCapture", [("app", "%@")]))),
       ("permission_flow.picker.screen_recording.missing", str(tr("station.helper.window.pickCaptureMissing"))),
-      ("permission_flow.picker.accessibility.title", str(fill("station.helper.window.pickControlTitle", [("app", "%@")]))),
+      ("permission_flow.picker.accessibility.title", str(tr("station.helper.window.guideControlTitle"))),
       ("permission_flow.picker.accessibility", str(fill("station.helper.window.pickControl", [("app", "%@")]))),
       ("permission_flow.picker.accessibility.missing", str(tr("station.helper.window.pickControlMissing"))),
       ("permission_flow.picker.copy", str(tr("station.helper.window.copyPath"))),
       ("permission_flow.picker.copied", str(tr("station.helper.window.copied"))),
       ("permission_flow.picker.failed", str(tr("station.helper.window.copyFailed"))),
       ("permission_flow.picker.paste", str(tr("station.helper.window.pasteHint"))),
+      // (`missing`, `copied` and `paste` are what a Helper from before these shows)
+      ("permission_flow.picker.copy_missing", str(tr("station.helper.window.copyMissing"))),
+      ("permission_flow.picker.copied_control", str(tr("station.helper.window.copiedControl"))),
+      ("permission_flow.picker.copied_list", str(tr("station.helper.window.copiedList"))),
+      ("permission_flow.picker.accessibility.astray", str(tr("station.helper.window.astrayControl"))),
+      ("permission_flow.picker.step_done", str(tr("station.helper.window.stepDone"))),
+      ("permission_flow.picker.close", str(tr("station.helper.window.close"))),
     ])),
   ])
 }

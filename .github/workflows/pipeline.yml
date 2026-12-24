@@ -29,14 +29,15 @@ env:
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
-  # The parts a branch consumes on Linux x64 + wasm32 (plus conditional cross/Apple lists below).
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 cli:linux-x64 updater:linux-x64
-  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64 cli:win32-x64 updater:win32-x64
+  # The parts a branch builds on Linux x64 when they are missing (plus the cross and Apple lists below). Parts made of
+  # Rust are never here: only prebuild.yml builds them.
+  BRANCH_NATIVES: pion-reader:linux-x64 runner:linux-x64 launcher:linux-x64 cli:linux-x64 updater:linux-x64
+  BRANCH_WIN_NATIVES: launcher:win32-x64 runner:win32-x64 agent-desktop:win32-x64 cli:win32-x64 updater:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
-  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64 updater:win32-arm64
-  BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
+  BRANCH_WIN_ARM64: launcher:win32-arm64 runner:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64 updater:win32-arm64
+  BRANCH_MAC_NATIVES: launcher:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
   # stillfail-cli and stillfail-updater are built there too, with the same pinned pionc.
@@ -66,28 +67,21 @@ jobs:
       win_beta: ${{ steps.plan.outputs.win_beta }}
       win_updater_cached: ${{ steps.win-updater-ready.outputs.ready }}
       natives_mac: ${{ steps.natives.outputs.natives_mac }}
-      mac_matrix: ${{ steps.natives.outputs.mac_matrix }}
       mac_shell_key: ${{ steps.natives.outputs.mac_shell_key }}
       mac_ghostty_vt_key: ${{ steps.natives.outputs.mac_ghostty_vt_key }}
-      natives_mac_manifests: ${{ steps.natives.outputs.natives_mac_manifests }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
       mac_bundle_from_host: ${{ steps.natives.outputs.mac_bundle_from_host }}
       natives_mac_station_pion: ${{ steps.natives.outputs.natives_mac_station_pion }}
       natives_mac_main: ${{ steps.natives.outputs.natives_mac_main }}
-      natives_win_reader: ${{ steps.natives.outputs.natives_win_reader }}
+      missing_mac_main_list: ${{ steps.natives.outputs.missing_mac_main_list }}
       natives_mac_runner: ${{ steps.natives.outputs.natives_mac_runner }}
       natives_mac_reader_runner: ${{ steps.natives.outputs.natives_mac_reader_runner }}
       linux_host_matrix: ${{ steps.natives.outputs.linux_host_matrix }}
-      linux_android_matrix: ${{ steps.natives.outputs.linux_android_matrix }}
-      linux_wasm_matrix: ${{ steps.natives.outputs.linux_wasm_matrix }}
       linux_host_readers_matrix: ${{ steps.natives.outputs.linux_host_readers_matrix }}
       linux_matrix: ${{ steps.natives.outputs.linux_matrix }}
-      linux_readers_matrix: ${{ steps.natives.outputs.linux_readers_matrix }}
       missing_mac_list: ${{ steps.natives.outputs.missing_mac_list }}
       missing_mac_reader_list: ${{ steps.natives.outputs.missing_mac_reader_list }}
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
-      missing_mac_main_list: ${{ steps.natives.outputs.missing_mac_main_list }}
-      missing_win_list: ${{ steps.natives.outputs.missing_win_list }}
       branch_manifests: ${{ steps.natives.outputs.branch_manifests }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
@@ -169,29 +163,6 @@ jobs:
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
-          # The shells pion-station-main's wait-shell waits on (its NEED_X64, NEED_ARM64, NEED_E2E_NATIVES), off its own
-          # planner and the same range: natives plans them, or a queue run whose PRs ahead changed client/shell and whose
-          # own did not skipped them, and wait-shell failed it on this run's skipped natives (49403900581, 2026-12-14).
-          # One the planner cannot answer wants all three, as pion-station-main falls back to --all.
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            ps=pion/station-main/scripts/ci_plan_pion_station_main.py ps_plan=""
-            if [ "$range" = all ]; then
-              ps_plan=$(python3 "$ps" --all) || ps_plan=""
-            elif git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/changed.z"; then
-              ps_args=(--nul)
-              if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-                case "$(python3 "$ps" --help 2>&1 || true)" in *--pr*) ps_args+=(--pr) ;; esac
-              fi
-              ps_plan=$(python3 "$ps" "${ps_args[@]}" < "$RUNNER_TEMP/changed.z") || ps_plan=""
-            fi
-            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -E "^($1)=true$" >/dev/null; }
-            ps_need() { if ps_any "$1"; then echo true; else echo false; fi; }
-            {
-              echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity|host_linux_bin_cache')"
-              echo "pion_station_need_arm64=$(ps_need 'host_portable_arm64')"
-              echo "pion_station_need_e2e=$(ps_need 'host_unit|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity')"
-            } >> "$RUNNER_TEMP/plan"
-          fi
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
           if { [ "$GITHUB_REF" = refs/heads/main ] && grep -qx 'mac_beta=true' "$RUNNER_TEMP/plan"; } || grep -qx 'release_smoke=true' "$RUNNER_TEMP/plan"; then
             echo "MAC_DESKTOP_BUILD=true" >> "$GITHUB_ENV"
@@ -201,8 +172,7 @@ jobs:
           build_number=$(git rev-list --count HEAD)
           case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
-          echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -vE '^(range|pion_station_need_[a-z0-9]+)=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
-          if grep -q '^pion_station_need_' "$RUNNER_TEMP/plan"; then echo "pion-station-main shells: $(grep '^pion_station_need_' "$RUNNER_TEMP/plan" | tr '\n' ' ')"; fi
+          echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
       - id: natives
         name: Inline lightweight guards and plan natives
         env:
@@ -272,7 +242,7 @@ jobs:
     env:
       PARTS: ${{ matrix.parts }}
       TARGET: ${{ matrix.target }}
-      MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
+      MANIFEST: natives-${{ matrix.target }}
       STATION_PION_PATHS: |
         /*
         !/*/*
@@ -382,176 +352,30 @@ jobs:
       - uses: ./.github/actions/setup-native-linux
         if: steps.mq-station-pion.outputs.all_hit != 'true'
         with: { parts: "${{ matrix.parts }}" }
-      - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-client-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-client-
-      - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-client-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-client-
-      - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-mesh-
-      - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-mesh-
-      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-rescue-
-      - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v3-rescue-
-      - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-other-
-      - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-other-
-      # Keep two Zig cache families per target (`shell` for Rust staticlib/build-scripts, `reader` for full exe-link
-      # CRT + C/C++ stubs), removing 12 duplicate mesh/rescue/default/other copies (~266 MB on main). Executable- and
-      # dylib-linking slots (`default`, `other`, `mesh`, `rescue`) restore `reader` first because `shell` staticlib
-      # builds do not populate target link CRT/compiler_rt/libunwind stubs.
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-shell-
-            native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell') && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-shell-
-            native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
-            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-            native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && ((contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:'))) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-reader-
-            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-            native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot != 'shell' && !(matrix.slot == 'default' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')))
+      - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && !contains(matrix.parts, 'pion-reader:') && !contains(matrix.parts, 'station-pion:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
             native-zig-cache-v1-${{ matrix.target }}-reader-
-            native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - id: native-shell-cargo
-        if: contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:')
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/native-target/native/shell-station
-            ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - id: native-mesh-cargo
-        if: contains(matrix.parts, 'mesh:')
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - id: native-rescue-cargo
-        if: contains(matrix.parts, 'rescue:')
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-          restore-keys: |
-            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      # (unpack a v4 archive if present, then give restored sources their mtimes back, .github/cargo_mtime.py)
-      - if: steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != ''
-        env:
-          SHELL_HIT: ${{ steps.native-shell-cargo.outputs.cache-matched-key }}
-          MESH_HIT: ${{ steps.native-mesh-cargo.outputs.cache-matched-key }}
-          RESCUE_HIT: ${{ steps.native-rescue-cargo.outputs.cache-matched-key }}
-        run: |
-          parts=()
-          if [ -n "$SHELL_HIT" ]; then parts+=(shell-station shell); fi
-          if [ -n "$MESH_HIT" ]; then parts+=("mesh-$TARGET"); fi
-          if [ -n "$RESCUE_HIT" ]; then parts+=("rescue-$TARGET"); fi
-          python3 .github/cargo_cache.py unpack "${parts[@]}"
-          python3 .github/cargo_mtime.py restore "${parts[@]}"
       - if: steps.mq-station-pion.outputs.all_hit != 'true' && (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'updater:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -574,7 +398,6 @@ jobs:
         name: Build native parts
         env:
           STILLFAIL_NATIVE_INBOX: ${{ steps.mq-station-pion.outputs.hit == 'true' && format('{0}/mq-native-inbox', runner.temp) || '' }}
-          STILLFAIL_CARGO_REPORT: "1"
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -668,66 +491,6 @@ jobs:
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ (contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'pion-reader:')) && matrix.target || format('updater-{0}', matrix.target) }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
-      - id: cargo-save-budget
-        if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          if [ "$left" -ge 35 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "skipping Cargo target cache save with ${left}s remaining before JOB_END"
-          fi
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record shell-station shell; python3 .github/cargo_cache.py shell-station shell; fi
-          for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
-            [ -d "$d" ] || continue
-            find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
-            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
-          done
-          python3 .github/cargo_cache.py pack shell-station shell
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ${{ runner.temp }}/native-target/native/shell-station
-            ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record mesh-$TARGET; python3 .github/cargo_cache.py mesh-$TARGET; fi
-          d="$RUNNER_TEMP/native-target/native/mesh-$TARGET"
-          if [ -d "$d" ]; then
-            find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
-            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
-          fi
-          python3 .github/cargo_cache.py pack "mesh-$TARGET"
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record rescue-$TARGET; python3 .github/cargo_cache.py rescue-$TARGET; fi
-          d="$RUNNER_TEMP/native-target/native/rescue-$TARGET"
-          if [ -d "$d" ]; then
-            find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
-            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
-          fi
-          python3 .github/cargo_cache.py pack "rescue-$TARGET"
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
-        continue-on-error: ${{ steps.build.outcome != 'success' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
 
   # Cross-platform native targets (linux-arm64, win32-x64, win32-arm64) run alongside natives-build-linux.
   natives-build:
@@ -746,7 +509,7 @@ jobs:
     env:
       PARTS: ${{ matrix.parts }}
       TARGET: ${{ matrix.target }}
-      MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
+      MANIFEST: natives-${{ matrix.target }}
       STATION_PION_PATHS: &station-pion-native-paths |
         .github
         scripts
@@ -766,52 +529,11 @@ jobs:
       UPDATER_PATHS: *updater-native-paths
     steps: *hosted-build-steps
 
-  natives-build-wasm:
-    name: natives-build-wasm (${{ matrix.label }})
-    needs: plan
-    if: needs.plan.outputs.linux_wasm_matrix != '{"include":[]}'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # the release native-artifacts' assets, on main only
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.linux_wasm_matrix) }}
-    env:
-      PARTS: ${{ matrix.parts }}
-      TARGET: ${{ matrix.target }}
-      MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
-      STATION_PION_PATHS: *station-pion-native-paths
-      UPDATER_PATHS: *updater-native-paths
-    steps: *hosted-build-steps
-
-  natives-build-android:
-    name: natives-build-android (${{ matrix.label }})
-    needs: plan
-    if: needs.plan.outputs.linux_android_matrix != '{"include":[]}'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # the release native-artifacts' assets, on main only
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.linux_android_matrix) }}
-    env:
-      PARTS: ${{ matrix.parts }}
-      TARGET: ${{ matrix.target }}
-      MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
-      STATION_PION_PATHS: *station-pion-native-paths
-      UPDATER_PATHS: *updater-native-paths
-    steps: *hosted-build-steps
-
-  # Linux x64 readers deferred from natives-build-linux when shell-station:linux-x64 was rebuilt,
-  # or run alone on branches when only linux-x64 readers are missing.
+  # The Linux x64 readers, on a branch that lacks no other Linux x64 part.
   natives-readers-linux:
     name: natives-readers-linux (${{ matrix.target }})
-    needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.linux_host_readers_matrix != '{"include":[]}' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.linux_host_readers_matrix != '{"include":[]}' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -825,8 +547,7 @@ jobs:
       PARTS: ${{ matrix.parts }}
       MANIFEST: natives-${{ matrix.target }}-readers
       TARGET: ${{ matrix.target }}
-      STAGE1_OK: ${{ needs.natives-build-linux.result }}
-    steps: &hosted-reader-steps
+    steps:
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -893,7 +614,7 @@ jobs:
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
       - uses: ./.github/actions/natives
-        with: { targets: "${{ env.TARGET }}", manifests: "${{ env.STAGE1_OK == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
+        with: { targets: "${{ env.TARGET }}", manifests: "" }
       - id: build
         name: Build reader programs
         env:
@@ -926,92 +647,33 @@ jobs:
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ env.TARGET }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
 
-  # Cross-target Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
-  natives-linux-readers:
-    name: natives-linux-readers (${{ matrix.target }})
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && needs.natives-build.result == 'success' && needs.plan.outputs.linux_readers_matrix != '{"include":[]}' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # the release native-artifacts' assets, on main only
-      actions: read
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.linux_readers_matrix) }}
-    env:
-      PARTS: ${{ matrix.parts }}
-      MANIFEST: natives-${{ matrix.target }}-readers
-      TARGET: ${{ matrix.target }}
-      STAGE1_OK: ${{ needs.natives-build.result }}
-    steps: *hosted-reader-steps
-
   # The native builds' one status, for what reads it from outside this run (scripts/wait-shell.sh, pion-station.yml's
   # gate-natives) and a branch's gate. Nothing on main's way to a release waits for it: station, natives-store, done
   # and planned-out need the builds themselves, as a 3 s job on GitHub's runners waited 450 s (p50) and 908 s
   # (max) for one in front of station on main, 2026-12-10.
   natives:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.natives-build-wasm.result != 'skipped' || needs.natives-build-android.result != 'skipped' || needs.natives-build-linux.result != 'skipped' || needs.natives-readers-linux.result != 'skipped' || needs.natives-build.result != 'skipped' || needs.natives-linux-readers.result != 'skipped') }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.natives-build-linux.result != 'skipped' || needs.natives-readers-linux.result != 'skipped' || needs.natives-build.result != 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
           HOST_BUILD: ${{ needs.natives-build-linux.result }}
-          ANDROID_BUILD: ${{ needs.natives-build-android.result }}
-          WASM_BUILD: ${{ needs.natives-build-wasm.result }}
           HOST_READERS: ${{ needs.natives-readers-linux.result }}
           BUILD: ${{ needs.natives-build.result }}
-          READERS: ${{ needs.natives-linux-readers.result }}
         run: |
           test "$HOST_BUILD" = success || test "$HOST_BUILD" = skipped
-          test "$ANDROID_BUILD" = success || test "$ANDROID_BUILD" = skipped
-          test "$WASM_BUILD" = success || test "$WASM_BUILD" = skipped
           test "$HOST_READERS" = success || test "$HOST_READERS" = skipped
           test "$BUILD" = success || test "$BUILD" = skipped
-          test "$READERS" = success || test "$READERS" = skipped
-
-  # The readers use the native builds' static shell when it changed in this run.
-  natives-win-reader:
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && needs.plan.outputs.natives_win_reader == 'needed' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    env:
-      PARTS: ${{ needs.plan.outputs.missing_win_list }}
-      MANIFEST: natives-win-reader
-      TARGET: win32-x64
-      STAGE1_OK: ${{ needs.natives-build.result }}
-    steps: *hosted-reader-steps
-
-  natives-win-reader-main:
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && needs.plan.outputs.natives_win_reader == 'needed' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    env:
-      PARTS: ${{ needs.plan.outputs.missing_win_list }}
-      MANIFEST: natives-win-reader
-      TARGET: win32-x64
-      STAGE1_OK: ${{ needs.natives-build.result }}
-    steps: *hosted-reader-steps
 
   # The Apple native parts (darwin-arm64, ios-arm64, ios-sim-arm64: scripts/native.ts --mac) but the Mac's reader
   # (natives-mac-reader's), built only when one is missing, where plan's natives_mac_runner says: Mini1's quick runner for main and for a branch's
   # mesh, shell-apple or reader, GitHub's macos-26 for a branch's lighter parts (a branch waited on Mini1 while it was away,
   # 2026-11-17).
   natives-mac:
-    name: natives-mac (${{ matrix.label }})
     needs: plan
     # (natives-build builds the non-Apple parts)
-    if: needs.plan.outputs.natives_mac == 'needed' && needs.plan.outputs.mac_matrix != '{"include":[]}'
+    if: needs.plan.outputs.natives_mac == 'needed'
     runs-on: ${{ fromJSON(needs.plan.outputs.natives_mac_runner) }}
     # (main's: the releases bucket's token, for --publish-store)
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
@@ -1019,13 +681,8 @@ jobs:
     permissions:
       contents: write # the release native-artifacts' assets, on main only
       id-token: write # the branch job can stage its native archives in R2
-    # (on macos-26 each shell-apple target, mesh and rescue on a VM of its own: two cold shell-apple targets on one
-    # 4-core VM never met 5 minutes, main 50116735034 and 50117348032; scripts/mac-natives-matrix.sh)
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.mac_matrix) }}
     env:
-      MANIFEST: ${{ matrix.slot == 'default' && 'natives-mac' || format('natives-mac-{0}', matrix.slot) }}
+      MANIFEST: natives-mac
     steps:
       # (when the job is cut, for the build's own limit on GitHub's runner)
       - run: |
@@ -1076,86 +733,10 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted' && matrix.cache_part != ''
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
-          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
-          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
-          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
-          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      # (the crates by the entry's lockfile; the queue only reads)
-      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
-      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
-      - id: apple-shell
-        if: runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mac-cargo-v1-${{ matrix.cache_part }}-
-      - if: steps.apple-shell.outputs.cache-matched-key != ''
-        run: |
-          python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
-          python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
-      - id: apple-mesh
-        if: runner.environment != 'self-hosted' && matrix.family == 'mesh' && matrix.cache_part != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mac-cargo-v1-${{ matrix.cache_part }}-
-      - if: steps.apple-mesh.outputs.cache-matched-key != ''
-        run: |
-          python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
-          python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
-      - id: apple-rescue
-        if: runner.environment != 'self-hosted' && matrix.family == 'rescue' && matrix.cache_part != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-          restore-keys: |
-            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mac-cargo-v1-${{ matrix.cache_part }}-
-      - if: steps.apple-rescue.outputs.cache-matched-key != ''
-        run: |
-          python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
-          python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
-      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:'))
+      - if: runner.environment != 'self-hosted' && (contains(needs.plan.outputs.missing_mac_list, 'runner:') || contains(needs.plan.outputs.missing_mac_list, 'launcher:'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -1168,17 +749,12 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
-          STILLFAIL_CARGO_REPORT: "1"
-          MISSING_MAC: ${{ matrix.parts }}
-          CACHE_PART: ${{ matrix.cache_part }}
+          MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
         run: |
           limit=()
-          # (GitHub's: a branch's steps after the build took 6-12 s: cut 18 s before the job, main's 25; main's heavy
-          # parts 45, room to save their target for the next run)
+          # (GitHub's: a branch's steps after the build took 6-12 s: cut 18 s before the job, main's 25)
           if [ "$GITHUB_RUNNER" != self-hosted ]; then
-            if [ "$GITHUB_REF" = refs/heads/main ] && [ -n "$CACHE_PART" ]; then
-              limit=(bash scripts/with-timeout.sh @$((JOB_END - 45)))
-            elif [ "$GITHUB_REF" = refs/heads/main ]; then
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 25)))
             else
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 18)))
@@ -1195,94 +771,6 @@ jobs:
           else
             ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" $MISSING_MAC
           fi
-      - id: trim-apple-shell
-        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-shell.outputs.cache-hit != 'true'
-        continue-on-error: true
-        env:
-          CACHE_PART: ${{ matrix.cache_part }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
-          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
-          # A prebuilt archive can satisfy ensure without running Cargo.
-          compgen -G "$d.*.jsonl" >/dev/null || exit 0
-          python3 .github/cargo_mtime.py record "$CACHE_PART"
-          python3 .github/cargo_cache.py "$CACHE_PART"
-          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
-          find "$d" -type d -name incremental -prune -exec rm -rf {} +
-          python3 .github/cargo_cache.py pack "$CACHE_PART"
-          echo "save=true" >> "$GITHUB_OUTPUT"
-      - if: steps.trim-apple-shell.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-      - id: trim-apple-mesh
-        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'mesh' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-mesh.outputs.cache-hit != 'true'
-        continue-on-error: true
-        env:
-          CACHE_PART: ${{ matrix.cache_part }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
-          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
-          # A prebuilt archive can satisfy ensure without running Cargo.
-          compgen -G "$d.*.jsonl" >/dev/null || exit 0
-          python3 .github/cargo_mtime.py record "$CACHE_PART"
-          python3 .github/cargo_cache.py "$CACHE_PART"
-          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete
-          find "$d" -type d -name incremental -prune -exec rm -rf {} +
-          python3 .github/cargo_cache.py pack "$CACHE_PART"
-          echo "save=true" >> "$GITHUB_OUTPUT"
-      - if: steps.trim-apple-mesh.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-      - id: trim-apple-rescue
-        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'rescue' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-rescue.outputs.cache-hit != 'true'
-        continue-on-error: true
-        env:
-          CACHE_PART: ${{ matrix.cache_part }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
-          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
-          # A prebuilt archive can satisfy ensure without running Cargo.
-          compgen -G "$d.*.jsonl" >/dev/null || exit 0
-          python3 .github/cargo_mtime.py record "$CACHE_PART"
-          python3 .github/cargo_cache.py "$CACHE_PART"
-          find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete
-          find "$d" -type d -name incremental -prune -exec rm -rf {} +
-          python3 .github/cargo_cache.py pack "$CACHE_PART"
-          echo "save=true" >> "$GITHUB_OUTPUT"
-      - if: steps.trim-apple-rescue.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-      - id: cargo-save-budget
-        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure' && matrix.cache_part != ''
-        env:
-          CACHE_DIR: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          if [ "$left" -ge 20 ] && [ -d "$CACHE_DIR" ]; then
-            find "$CACHE_DIR" -name '*.d' -type f -delete || true
-            find "$CACHE_DIR" -type d -name incremental -prune -exec rm -rf {} + || true
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "no target saved: ${left}s left"
-          fi
-      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stage native archives in R2
         if: github.ref != 'refs/heads/main'
         env:
@@ -1352,15 +840,9 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
@@ -1377,38 +859,6 @@ jobs:
         if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
         uses: ./.github/actions/pion-cas
         with: { slot: natives-mac-reader-darwin-arm64 }
-      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
-          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
-          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
-          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
-          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git
-          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v3-client-mac-
-      - id: apple-shell
-        if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/target/native/shell-apple-darwin-arm64
-          key: native-shell-cargo-v4-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: |
-            native-shell-cargo-v4-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-
-            native-shell-cargo-v3-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-
-            native-mac-cargo-v1-shell-apple-darwin-arm64-
-      - if: steps.apple-shell.outputs.cache-matched-key != ''
-        run: |
-          python3 .github/cargo_cache.py unpack shell-apple-darwin-arm64
-          python3 .github/cargo_mtime.py restore shell-apple-darwin-arm64
       - name: Get or build the Mac's reader
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1917,8 +1367,8 @@ jobs:
   # carries (the native part agent-desktop) driving Notepad through the agents' computer tool, on GitHub's Windows,
   # whose runner has a signed-in person's session as a station's machine does. For a change to the station.
   ui-windows:
-    needs: [plan, natives-build, natives-win-reader, natives-win-reader-main]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.event_name != 'pull_request' }}
+    needs: [plan, natives-build]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.event_name != 'pull_request' }}
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -2044,8 +1494,8 @@ jobs:
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
   # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
   station-win-arm64:
-    needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
+    needs: [plan, natives-build]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -2206,8 +1656,8 @@ jobs:
   # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
-    needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station_win_arm64_tests == 'true' && github.event_name != 'pull_request' }}
+    needs: [plan, natives-build]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station_win_arm64_tests == 'true' && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -2319,7 +1769,7 @@ jobs:
   # four in its station job (stable.yml). Seconds when the store has them. Node alone: release-put.sh goes through
   # Cloudflare's API with the token.
   natives-store:
-    needs: [plan, natives-build-android, natives-build-wasm, api, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-station-pion]
+    needs: [plan, api, natives-build-linux, natives-readers-linux, natives-build, natives-mac, natives-mac-reader, natives-mac-station-pion]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.api.result)
     runs-on: ubuntu-24.04
     environment: production
@@ -2754,7 +2204,7 @@ jobs:
         uses: ./.github/actions/setup
         with: { pnpm: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
+        with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && 'natives-mac' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
       - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -2809,8 +2259,8 @@ jobs:
   # use come from the release or this run's natives job (mesh and iroh's relay for linux-x64, Android's shell and
   # engine); what passed before at the same inputs is kept in the Actions cache (scripts/check.sh, `remembered`).
   check-linux:
-    needs: [plan, natives-build-wasm, natives-build-linux, natives-readers-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && ((github.ref != 'refs/heads/main' && needs.plan.outputs.check_linux == 'true') || github.event_name == 'workflow_dispatch') }}
+    needs: [plan, natives-build-linux, natives-readers-linux]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && ((github.ref != 'refs/heads/main' && needs.plan.outputs.check_linux == 'true') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -3153,8 +2603,8 @@ jobs:
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);
   # nothing sent, no secrets.
   bundle:
-    needs: [plan, natives-build-wasm]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.bundle == 'true' }}
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref != 'refs/heads/main' && needs.plan.outputs.bundle == 'true' }}
     # On GitHub's runners, not macos-ci: a dry run of half a minute that queued there behind the builds (2026-10-16).
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -4833,6 +4283,7 @@ jobs:
             libs/mesh-transport/src
             libs/mesh-transport/Cargo.toml
             vendor/iroh
+            vendor/iroh-mainline-address-lookup
             vendor/iroh-mdns-address-lookup
             vendor/libadb
             vendor/n0-mainline
@@ -5263,7 +4714,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives, natives-mac, natives-mac-reader, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mac-build-from-host, app-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -5387,8 +4838,8 @@ jobs:
   # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
   # Pion asset packages; zero MoonBit/pnpm).
   app-web:
-    needs: [plan, natives-build-wasm]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -5624,10 +5075,10 @@ jobs:
         with: { name: "app-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
   static:
-    needs: [plan, natives-build-wasm, api, app-web]
+    needs: [plan, api, app-web]
     # After the API (a page may need what it adds), or without it when it did not change. The app's page (app-web) only
     # when the web app goes out (web_beta, or a branch's release smoke): planned, it must have succeeded.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -6219,8 +5670,8 @@ jobs:
   # Kotlin one, on the same core, identity and key, updating an installed beta in place), on android/beta/latest.json,
   # monoid's beta's with it; stable.yml's android builds the stable one so.
   android:
-    needs: [plan, natives-build-android]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
@@ -6726,7 +6177,7 @@ jobs:
         with: { allow-preinstalled: 'true' }
       - if: steps.mac-reuse.outputs.hit != 'true'
         uses: ./.github/actions/natives
-        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '' }}" }
+        with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && 'natives-mac' || '' }}" }
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v6
         id: shell
@@ -8494,8 +7945,8 @@ jobs:
 
   # Move deployed/beta only after every planned release and any checks run by a manual dispatch pass.
   done:
-    needs: [plan, changelog-build, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, changelog-build, natives-build-linux, natives-readers-linux, natives-build, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, check-base, check-rust, check-mac, check-linux, check-station, api, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && (needs.plan.outputs.natives_mac_station_pion != 'needed' || needs.natives-mac-station-pion.result == 'success' || (needs.publish-mac-station-pion-mq.result == 'success' && needs.publish-mac-station-pion-mq.outputs.published == 'true')) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -8535,8 +7986,8 @@ jobs:
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
   # runs measured), with nothing to check out. Independent of done and the tag.
   planned-out:
-    needs: [plan, natives-build-android, natives-build-wasm, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
-    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-android.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build-wasm.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-mac, natives-mac-reader, natives-mac-station-pion, publish-mac-station-pion-mq, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

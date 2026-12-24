@@ -82,6 +82,15 @@ try {
     };
 
     let id = "";
+    /// Makes the machine one that only runs tasks, or a whole station again. Its process gives way to one of the other
+    /// kind: the machine is listed as reached while neither answers, so its launcher says when the new one has taken over.
+    const setMode = async (to: "tasks" | "full") => {
+      const said = readFileSync(rigLog, "utf8").length;
+      await a.call("rig.setMode", { workspace, station: id, mode: to });
+      const since = () => readFileSync(rigLog, "utf8").slice(said);
+      const gave = to === "tasks" ? "the station's process gives way to the rig's" : "the rig's process gives way to the station's";
+      await whenChanged([dirname(rigLog)], () => new RegExp(`${gave}[\\s\\S]* has taken over`).test(since()), 60_000, () => `the new process did not take over: ${since().slice(-600)}`);
+    };
     const code = () => readFileSync(`${process.env.E2E_WORK}/run/rig-enroll.log`, "utf8").match(/安全码(?:为)?\s*([0-9A-Z-]{4,})/)?.[1];
     if (switched) await must(`${mode}a whole station enrolled, then made one that only runs tasks: it comes up as A's`, async () => {
       const before = new Set<string>(((await a.until({ topic: "workspace", workspace }, (v) => v?.stations && v)).stations as J[]).map((s) => s.id));
@@ -98,7 +107,7 @@ try {
       // (reached by this device itself: what makes it one that only runs tasks is asked of it directly; hers to change,
       // as she added it)
       await a.until({ topic: "stations", scope: workspace }, (v) => (v ?? []).find((s: J) => s.id === id && s.online && s.mine), 120_000);
-      await a.call("rig.setMode", { workspace, station: id, mode: "tasks" });
+      await setMode("tasks");
       const r = await rig((r) => r.id === id && r.mine && r.vouched && r.reached === true && r.known && r, 120_000);
       if (r.owner !== a.sub || r.open !== false) throw new Error(`listed as ${JSON.stringify(r)}`);
       const w = await a.until({ topic: "workspace", workspace }, (v) => v?.stations && !(v.stations as J[]).some((s) => s.id === id) && v);
@@ -225,12 +234,7 @@ try {
     }
 
     if (switched) await must(`${mode}A makes it a whole station again: among the stations, the task runs with no grant`, async () => {
-      const said = readFileSync(rigLog, "utf8").length;
-      await a.call("rig.setMode", { workspace, station: id, mode: "full" });
-      // (its rig process gives way to a station's: it is listed online while neither answers, so its launcher says when
-      // the station's has taken over)
-      const since = () => readFileSync(rigLog, "utf8").slice(said);
-      await whenChanged([dirname(rigLog)], () => /the rig's process gives way to the station's[\s\S]* has taken over/.test(since()), 60_000, () => `the station's process did not take over: ${since().slice(-600)}`);
+      await setMode("full");
       await a.until({ topic: "workspace", workspace }, (v) => (v?.stations ?? []).some((s: J) => s.id === id) && !(v.rigs ?? []).some((r: J) => r.id === id) && v, 60_000);
       await a.until({ topic: "stations", scope: workspace }, (v) => (v ?? []).find((s: J) => s.id === id && s.online && s.mine), 120_000);
       await ran();

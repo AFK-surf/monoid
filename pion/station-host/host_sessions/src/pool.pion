@@ -166,6 +166,8 @@ enum Job {
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
   ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
   PeerWorked(PeerWork, Result[host_mesh::PeerAnswer,String])
+  PeerRouteAnswered(PeerConnectRouteJob, host_mesh::PeerReply, Bool)
+  PeerGathered(PeerGather, ImmArray[Option[host_mesh::PeerReply]])
   // What several stations, or the hub for them, answered a tool that goes on with it (tool_gather.pion).
   ToolGathered(ToolGather, ImmArray[Option[host_mesh::PeerReply]])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
@@ -587,9 +589,11 @@ fn WaitPool::run_worker(
       Some(PeerRead(job)) => job.run(w, forwards, read_conn=Some(search_conn), reads~)
       Some(PeerConnectCall(job)) => job.run(w)
       Some(PeerConnectForward(job)) => job.run(w, forwards)
-      Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
+      Some(PeerConnectRoute(job)) => job.run(w, forwards, sched_cache)
+      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache)
+      Some(PeerGathered(then, got)) => then.next(w, got, sched_cache)
       Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
-      Some(HandoffFileProxy(job)) => job.run(w, forwards)
+      Some(HandoffFileProxy(job)) => job.run()
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
@@ -858,6 +862,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     ToolAnswered(a, got) => a.say_stopping(got)
     // (a worker's to end, never refused: `run_worker`)
     PeerWorked(_, _) => ()
+    PeerRouteAnswered(j, rep, _) => j.ended(rep.result.is_ok())
+    PeerGathered(then, _) => then.ended()
     ToolGathered(g, _) => answer(g.call.id, Err("station stopping"), g.call.done)
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")

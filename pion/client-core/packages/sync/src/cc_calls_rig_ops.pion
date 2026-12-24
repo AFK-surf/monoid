@@ -147,7 +147,7 @@ fn ClientCore::rig_signs_as(self : ClientCore, ws : String) -> (Bool, Option[Str
     (Some(root), Some(bound)) => if self.personal_standing() == "member" && root == bound { return (locked, Some("person")) }
     _ => ()
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_sign_key_for_state(f) {
     Some(k) => k
     None => return (locked, None)
   }
@@ -168,13 +168,13 @@ fn ClientCore::rig_pin_hash(self : ClientCore, ws : String) -> Option[String] {
 
 /// `signAdd`: `body` signed by this device's key on the workspace's own lock under `add`'s tag (`signedBytes`), as
 /// `{key, sig}`; the signature the host answers checked against that key before it is used.
-fn ClientCore::rig_sign_add(self : ClientCore, body : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::rig_sign_add(self : ClientCore, ws : String, body : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
   let none = protocol::CoreError::{ code: "lock_no_signer", message: i18n::tr(self.lang, "core-misc.rig.notSigner") }
-  let key = match self.device_sign_key {
+  let key = match self.lock_effective_sign_key_for_ws(ws) {
     Some(k) => k
     None => return Err(none)
   }
-  let sign = match self.lock_writes.sign {
+  let sign = match self.signer_for_key(key) {
     Some(s) => s
     None => return Err(none)
   }
@@ -958,7 +958,7 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
       body_fields.push(fields[i])
     }
     let body = base_codec::json_obj(body_fields)
-    let sig = match self.rig_sign_add(body) {
+    let sig = match self.rig_sign_add(ws, body) {
       Ok(s) => s
       Err(e) => {
         fail(e)

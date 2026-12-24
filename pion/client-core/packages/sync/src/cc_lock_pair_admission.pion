@@ -212,6 +212,9 @@ fn ClientCore::pair_begin_as_k(
     personal: None,
     bound_personal: bound_personal,
     adopt: None,
+    dup_key_retried: false,
+    dup_key_retry_fn: None,
+    sign_key: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -238,6 +241,7 @@ fn ClientCore::pair_begin_as_k(
         return
       }
     }
+    y.sign_key = sign_key
     k(Ok(base_codec::json_null()))
     self.pair_prepare_admission_k(y, fn(r : Result[Option[String], protocol::CoreError]) -> Unit {
       if !self.pair_current(y) {
@@ -259,7 +263,7 @@ fn ClientCore::pair_begin_as_k(
     })
   }
   if self.device_kind == "app" {
-    self.lock_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
+    self.pair_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
       match r {
         Ok(key) => go(Ok(Some(key)))
         Err(e) => go(Err(e))
@@ -274,7 +278,14 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
+  y.sign_key = sign_key
+  if !y.dup_key_retried {
+    y.dup_key_retry_fn = Some(fn(new_sk : String) -> Unit {
+      self.pair_start_credentials(y, host, Some(new_sk), carried_key)
+    })
+  }
   if self.device_kind == "app" && self.vault_able() {
+    y.boxed = None
     let subs = if y.bound_personal.is_some() { [y.sub] } else { [] }
     self.vault_pair_box_certs_k(y.base, subs, pair_credential_workspaces(y), fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
       match b {
@@ -284,7 +295,7 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
       if self.pair_current(y) {
         self.pair_credentials_k(y, host, 0, sign_key, carried_key)
       }
-    })
+    }, signer_key=sign_key)
   } else {
     self.pair_credentials_k(y, host, 0, sign_key, carried_key)
   }
