@@ -28,6 +28,8 @@ struct CodexRun {
   taken : Bool
   // Pair each request with the Codex turn id. Its station turn id cannot steer or interrupt Codex.
   followed : Array[(CodexTurn,String)]
+  // Those turns, looked after while nothing is heard of them (codex_quiet.pion).
+  quiet : Array[CodexQuiet]
   // Where each session's turn began in its output (`FROM_BEFORE`: before what was acknowledged), and the turns whose
   // prompts it was given before this process heard of them (followed), by turn id.
   from : Map[String,Int64]
@@ -42,7 +44,7 @@ struct CodexRun {
 let FROM_BEFORE : Int64 = -2L
 
 fn CodexRun::none() -> CodexRun {
-  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], from: Map::new(), prompted: Map::new(), interrupts: Map::new(), stale: false }
+  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], quiet: [], from: Map::new(), prompted: Map::new(), interrupts: Map::new(), stale: false }
 }
 
 // The run of an app-server on runner `link`: `followed` the turns the process before left under way on it.
@@ -53,6 +55,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
     before: fn() -> Int64 { if link.kept >= 0L { link.kept } else { link.out_from } },
     taken: followed.length() > 0 || stale,
     followed: followed,
+    quiet: [],
     from: Map::new(),
     prompted: Map::new(),
     interrupts: interrupts,
@@ -65,7 +68,9 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
 fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Unit {
   let input = t.input
   let now = now_ms()
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()})
+  let turn = ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new()}
+  state.turns.set(input.key, turn)
+  run.quiet.push(CodexQuiet::of(turn))
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
