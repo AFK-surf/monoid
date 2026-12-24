@@ -51,7 +51,7 @@ pub fn helper_refusal(code : String, message : String) -> HelperRefusal {
 pub struct DesktopHelper {
   data : String
   source : String
-  /// Where the release's apps are, one of each product's name; "" where `source` alone is meant.
+  /// Where the release's apps are, one of each product's name or of one alone; "" where `source` alone is meant.
   release : String
   launching : Mutex[Array[Int64]]
   installed : Mutex[Array[String]]
@@ -73,12 +73,8 @@ pub struct DesktopHelper {
 pub fn DesktopHelper::new(w : World, data : String, assets : String) -> Option[DesktopHelper] {
   if station_sys::os_name() != "darwin" { return None }
   let source = env_get(w, "STILLFAIL_HELPER").unwrap_or("")
-  let released = assets + "/" + HELPER_APP
   if source != "" && fs_exists(w, source + "/Contents/Info.plist") { return Some(DesktopHelper::with_hooks(data, source)) }
-  let found = if fs_exists(w, released + "/Contents/Info.plist") { released }
-  else if fs_exists(w, data + "/helper/" + HELPER_APP + "/Contents/Info.plist") { data + "/helper/" + HELPER_APP }
-  else { "" }
-  let helper = DesktopHelper::with_hooks(data, found, release=assets)
+  let helper = DesktopHelper::with_hooks(data, "", release=assets)
   if helper.bundle(w) == "" { None } else { Some(helper) }
 }
 

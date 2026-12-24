@@ -685,3 +685,37 @@ test "the Helper is the station's product's: monoid's installs monoid Helper in 
   debug_assert(launched.length() == 3 && quits == 2, "left as it is")
   helper_rm_tree(base)
 }
+
+test "a release holding one product's Helper alone runs it in either cloud, before an older one installed" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-alone")
+  let data = base + "/data"
+  let release = base + "/release"
+  let old = "/still.fail Helper.app"
+  let new = "/monoid Helper.app"
+  let _ = station_sys::mkdir_p(data + "/mesh")
+  let helper = DesktopHelper::with_hooks(data, "", test_now=Some(1000000L), release=release)
+  debug_assert(helper.bundle(w) == "", "none anywhere")
+  let clouds = [("https://app.still.fail", old), ("https://app.monoid.build", new)]
+  let runs = fn(origin : String, app : String) -> Unit {
+    let doc = "{\"workspace\":\"w\",\"station\":\"s\",\"origin\":\"" + origin + "\"}"
+    debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", doc.to_bytes()), "write cloud.json")
+    debug_assert(helper.bundle(w) == app, origin + ": " + helper.bundle(w))
+  }
+  // Only what is installed: the product's own, else the other's.
+  make_named_helper(data + "/helper" + old, "older")
+  for c in clouds { runs(c.0, data + "/helper" + old) }
+  make_named_helper(data + "/helper" + new, "older")
+  for c in clouds { runs(c.0, data + "/helper" + c.1) }
+  // The release's one, whichever cloud the station is in.
+  for held in [old, new] {
+    make_named_helper(release + held, "code")
+    for c in clouds { runs(c.0, release + held) }
+    helper_rm_tree(release + held)
+  }
+  // Both: the product's own.
+  for held in [old, new] { make_named_helper(release + held, "code") }
+  for c in clouds { runs(c.0, release + c.1) }
+  helper_rm_tree(base)
+}

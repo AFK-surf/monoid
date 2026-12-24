@@ -9,12 +9,16 @@ import "station_common"
 /// that changes product keeps them.
 pub fn helper_name(product : station_ops::Product) -> String { product.name + " Helper" }
 
-/// The app to run: the one of the name of the product whose cloud the station is in now.
+/// The app to run: the one of the name of the product whose cloud the station is in now. The release's before what is
+/// installed (an older release's), in each the product's own before the one it does hold: a release may hold one alone.
 fn DesktopHelper::bundle(self : DesktopHelper, w : World) -> String {
   if self.release == "" { return self.source }
-  let app = "/" + helper_name(host_upkeep::config_lang(w, self.data).product) + ".app"
+  let names = [helper_name(host_upkeep::config_lang(w, self.data).product) + ".app", HELPER_APP]
+  for p in station_ops::branded_products() { names.push(helper_name(p.product) + ".app") }
   for dir in [self.release, self.data + "/helper"] {
-    if fs_exists(w, dir + app + "/Contents/Info.plist") { return dir + app }
+    for name in names {
+      if fs_exists(w, dir + "/" + name + "/Contents/Info.plist") { return dir + "/" + name }
+    }
   }
   self.source
 }
