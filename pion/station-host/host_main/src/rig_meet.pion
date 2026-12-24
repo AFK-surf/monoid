@@ -34,13 +34,19 @@ fn RigTell::new(workspace : String, peer : String, ended : Option[base_codec::Js
 }
 
 fn rig_peer_targets(w : World, data : String) -> Option[(String,Map[String,Array[String]])] {
-  let raw = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return None }
+  match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(raw) => rig_peer_targets_in(raw); Err(_) => None }
+}
+
+// This station's id and, for each workspace it is a rig in, the stations there, as `cloud.json`'s text says them: the
+// joined workspaces, then the home one.
+fn rig_peer_targets_in(raw : String) -> Option[(String,Map[String,Array[String]])] {
   let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return None }
   let self_id = match base_codec::json_get(root, "station") { Some(base_codec::Json::Str(s)) => s; _ => return None }
   let targets : Map[String,Array[String]] = Map::new()
-  let memberships = match base_codec::json_get(root, "joined") {
-    Some(base_codec::Json::Arr(items)) => items
-    _ => []
+  // (an array of its own: `root` put into its own `joined` holds itself, and is never freed)
+  let memberships : Array[base_codec::Json] = []
+  if base_codec::json_get(root, "joined") is Some(base_codec::Json::Arr(items)) {
+    for item in items { memberships.push(item) }
   }
   memberships.push(root)
   for membership in memberships {
@@ -54,6 +60,23 @@ fn rig_peer_targets(w : World, data : String) -> Option[(String,Map[String,Array
     targets.set(ws,ids)
   }
   Some((self_id,targets))
+}
+
+// The targets of the `cloud.json` text last read, kept while the text stays the same: a watch waiting for answers asks
+// for them every second.
+struct RigTargetsKept {
+  mut raw : Option[String]
+  mut targets : Option[(String,Map[String,Array[String]])]
+}
+
+fn RigTargetsKept::new() -> RigTargetsKept { RigTargetsKept::{ raw: None, targets: None } }
+
+fn RigTargetsKept::of(self : RigTargetsKept, raw : String) -> Option[(String,Map[String,Array[String]])] {
+  if self.raw != Some(raw) {
+    self.targets = rig_peer_targets_in(raw)
+    self.raw = Some(raw)
+  }
+  self.targets
 }
 
 fn for_each_rig_peer(peers : Array[base_codec::Json], self_id : String, ids : Array[String]) -> Unit {
@@ -142,12 +165,14 @@ fn RigTell::on_reply(self : RigTell, reply : Option[host_mesh::PeerReply], now :
 fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox, events : host_devices::DeviceEventsQueue) -> Unit {
   let pending : Map[String,RigTell] = Map::new()
   let buffered : Map[String,host_devices::DeviceEvent] = Map::new()
+  let kept = RigTargetsKept::new()
   while true {
     // timer: only check the mesh's answers and send again while a rig notice is outstanding.
     if events.wait(retry_ms=if pending.length() == 0 && buffered.length() == 0 { -1L } else { 1000L }).is_none() { break }
     for event in events.drain() { buffered.set(event.key,event) }
     let now = clock_monotonic_us()/1000L
-    let (self_id,targets) = match rig_peer_targets(w,data) {
+    let raw = match host_native::station_text(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => continue }
+    let (self_id,targets) = match kept.of(raw) {
       Some(pair) => pair
       None => continue
     }
