@@ -7,7 +7,8 @@ import "view"
 
 // The built-in monoid.link page on a phone, over a made-up plugin that keeps a list and a room as the real one does:
 // the page is the plugin's from the window's top with no bar of the app's; back (the phone's key, its gesture, the
-// swipe from the edge) goes to the plugin first, and leaves the page only where the plugin did nothing with it.
+// swipe from the edge) is the plugin's while it has something to go back to; while it has nothing, the page is left as
+// any other is, following the finger.
 
 ///|
 struct MadePlugin {
@@ -37,14 +38,14 @@ fn mlb_open(platform : Int, pushed : Bool, ready : Bool) -> (ui::Tester, MadePlu
       }
       made.exit.v = Some(frame.on_exit)
       let tell = (frame.back_hook)()
-      tell(Some(fn() {
-        made.asked.v += 1
-        if made.room.untracked() {
+      tell(Some(sfbase::MonoidLinkBack::{
+        back: fn() {
+          made.asked.v += 1
+          let had = made.room.untracked()
           made.room.set(false)
-          true
-        } else {
-          false
-        }
+          had
+        },
+        can_go_back: fn() { made.room.get() },
       }))
       v.owns(fn() { tell(Option::None) }) |> ignore
       sf::words_node(v, fn() { if made.room.get() { "made room" } else { "made list" } }, fn() { ui::text_style(size=.Body) }) |> ignore
@@ -79,8 +80,8 @@ fn mlb_done() -> Unit {
 }
 
 ///|
-/// A finger from the page's left edge `far` across, then let go.
-fn mlb_swipe(t : ui::Tester, far : Double) -> Unit {
+/// A finger from the page's left edge `far` across, then let go; `midway` done while it is down there.
+fn mlb_swipe(t : ui::Tester, far : Double, midway? : () -> Unit) -> Unit {
   t.touch(0, 5.0, 400.0)
   t.advance(ui::input_step_ms)
   for i in 1..=8 {
@@ -88,6 +89,12 @@ fn mlb_swipe(t : ui::Tester, far : Double) -> Unit {
     t.advance(ui::input_step_ms)
   }
   t.advance(ui::input_step_ms * 20.0)
+  if midway is Some(f) {
+    f()
+    t.advance(ui::input_step_ms)
+    t.touch(1, 6.0 + far, 400.0)
+    t.advance(ui::input_step_ms * 20.0)
+  }
   t.touch(2, 5.0 + far, 400.0)
   t.run_for(ui::move_most_ms)
 }
@@ -105,7 +112,7 @@ fn mlb_twice(platform : Int, pushed : Bool, how : String, back : (ui::Tester) ->
   mlb_must(t.takes_back(), at + ": the system is told the app takes back at the list")
   back(t)
   t.run_for(ui::move_most_ms)
-  mlb_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1 && made.asked.v == 2, at + ": the second leaves the page for the chats (asked \{made.asked.v})")
+  mlb_must(sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1, at + ": the second leaves the page for the chats")
   mlb_must(!sfbase::back_held_now(), at + ": nothing holds back once the page is left")
   mlb_done()
 }
@@ -198,4 +205,103 @@ test "monoid.link on a phone: until the plugin is up the page has a bar to leave
   t.run_for(ui::move_most_ms)
   mlb_must(sfbase::app.nav.top() == .Home, "the bar's back leaves the page")
   mlb_done()
+}
+
+///|
+/// Where the plugin's words `said` are drawn across the window.
+fn mlb_x(t : ui::Tester, said : String) -> Double {
+  match t.rect_of(said) {
+    Some((x, _, _, _)) => x
+    Option::None => panic("the plugin shows \{said}")
+  }
+}
+
+///|
+/// Whether the round arrow of a held back shows.
+fn mlb_hint() -> Bool {
+  back_hint_drawn() is Some(_)
+}
+
+///|
+/// The page at the plugin's list, over the chats.
+fn mlb_open_list(platform : Int) -> (ui::Tester, MadePlugin) {
+  let (t, made) = mlb_open(platform, true, true)
+  made.room.set(false)
+  t.run_for(ui::move_most_ms)
+  (t, made)
+}
+
+///|
+test "monoid.link on iOS: at the plugin's list the page follows the finger, and leaves or goes back to its place" {
+  let (t, made) = mlb_open_list(1)
+  let rest = mlb_x(t, "made list")
+  let carried = signals::ref_new(0.0)
+  let look = fn() {
+    carried.v = mlb_x(t, "made list") - rest
+    mlb_must(!mlb_hint(), "no hint where the page itself follows")
+  }
+  mlb_swipe(t, 60.0, midway=look)
+  mlb_must(carried.v > 40.0 && carried.v < 70.0, "the page is under the finger: \{carried.v}")
+  mlb_must(mlb_on(t) && mlb_x(t, "made list") == rest, "let go short, it is back in its place")
+  mlb_swipe(t, 250.0, midway=look)
+  mlb_must(carried.v > 230.0 && carried.v < 260.0, "the page is under the finger again: \{carried.v}")
+  mlb_must(sfbase::app.nav.top() == .Home && made.asked.v == 0, "let go far across, the page is left, the plugin not asked")
+  mlb_done()
+}
+
+///|
+test "monoid.link on iOS: in the plugin's room the page stays under the swipe, a hint showing" {
+  let (t, made) = mlb_open(1, true, true)
+  let rest = mlb_x(t, "made room")
+  mlb_swipe(t, 200.0, midway=fn() {
+    mlb_must(mlb_x(t, "made room") == rest, "the page does not move")
+    mlb_must(mlb_hint(), "the hint shows")
+  })
+  mlb_must(mlb_on(t) && !made.room.untracked() && made.asked.v == 1, "the plugin's room is left alone")
+  mlb_must(!mlb_hint(), "the hint is gone")
+  mlb_done()
+}
+
+///|
+test "monoid.link on a phone: what comes up in the plugin while the page is dragged off calls the drag off" {
+  let kept = fn(t : ui::Tester, made : MadePlugin, rest : Double, at : String) {
+    mlb_must(mlb_on(t) && sfbase::app.nav.depth() == 2 && !sfbase::app.nav.in_gesture(), at + ": the page is kept")
+    mlb_must(made.room.untracked() && mlb_x(t, "made room") == rest, at + ": in its place, what came up still there")
+  }
+  for far in [60.0, 250.0] {
+    let (t, made) = mlb_open_list(1)
+    let rest = mlb_x(t, "made list")
+    mlb_swipe(t, far, midway=fn() { made.room.set(true) })
+    kept(t, made, rest, "iOS, \{far} across")
+    mlb_swipe(t, 200.0)
+    mlb_must(mlb_on(t) && !made.room.untracked(), "the next swipe is the plugin's")
+    mlb_done()
+  }
+  let (t, made) = mlb_open_list(2)
+  let rest = mlb_x(t, "made list")
+  t.back_raw(0, 0.0, -1.0)
+  for i in 1..=8 {
+    t.back_raw(1, 20.0 * i.to_double(), -1.0)
+    t.advance(ui::input_step_ms)
+  }
+  mlb_must(sfbase::app.nav.in_gesture(), "Android: the page follows the gesture")
+  made.room.set(true)
+  t.advance(ui::input_step_ms)
+  t.back_raw(2, 160.0, -1.0)
+  t.run_for(ui::move_most_ms)
+  kept(t, made, rest, "Android")
+  mlb_done()
+}
+
+///|
+test "monoid.link on iOS: the plugin's room gone while a swipe is down, letting go leaves the page where it is" {
+  for pushed in [true, false] {
+    let (t, made) = mlb_open(1, pushed, true)
+    mlb_swipe(t, 200.0, midway=fn() { made.room.set(false) })
+    mlb_must(mlb_on(t) && made.asked.v == 0, "neither the page left nor the plugin asked, pushed=\{pushed}")
+    mlb_must(!mlb_hint(), "no hint is left, pushed=\{pushed}")
+    mlb_swipe(t, 250.0)
+    mlb_must(sfbase::app.nav.top() == .Home, "the next swipe leaves the page, pushed=\{pushed}")
+    mlb_done()
+  }
 }

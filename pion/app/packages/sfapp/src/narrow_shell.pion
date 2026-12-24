@@ -99,6 +99,8 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   let held_hint = sfdesk::back_hint_new(v)
   v.show(at_once=true, narrow_back_held, fn(b) {
     b.follows_back(fn(step) { if held_hint.step(step) { sfbase::go_back() |> ignore } }) |> ignore
+    // (let go of by the page under the finger: the hint goes, and letting go does nothing)
+    b.owns(fn() { held_hint.step(view::BackStep::CalledOff) |> ignore }) |> ignore
   }, loc="src/sfapp/narrow_shell.pion@stillfail")
   v.owns(fn() { held_hint.clear() }) |> ignore
   // trackpad left-swipe forward along the app's history on web/desktop narrow windows, mirroring wide frames
@@ -130,13 +132,22 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
-  ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
+  // back held by the page (hold_back) while the finger or the system's gesture already drags it off: called off, the page
+  // going back to its place, never left by letting go. Taking no input lets go of both; said before the pages are made, so
+  // that it comes before the stack lets back go, whose gesture would else stay where it was
+  let pages : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  v.reacts(fn() { sfbase::back_held_now() && sfbase::app.nav.in_gesture() }, fn(on) {
+    if on && pages.v is Some(p) {
+      p.presses(.Is(false)).presses(.Is(true)) |> ignore
+    }
+  })
+  |> ignore
+  pages.v = Some(ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => page_ready(src, w, page)
       Option::None => true
     }
-  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
-  |> ignore
+  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false))
   // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
   sfbase::stack_waits_timed(v, src, fn(page) {
     match sfbase::workspace_in_view(src).0 {

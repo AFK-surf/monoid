@@ -175,8 +175,18 @@ fn hosted_in(host : link_ui::LinkPluginHost, frame : sfbase::MonoidLinkFrame) ->
   link_ui::LinkPluginHost::{
     ..host,
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
-    back_hook: if frame.is_mobile { Some((frame.back_hook)()) } else { None },
+    back_hook: if frame.is_mobile { Some(back_told((frame.back_hook)())) } else { None },
     dark_mode: Some(fn() { sf::theme().dark }),
+  }
+}
+
+/// The plugin's back as the page takes it.
+fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui::LinkBackHandler]) -> Unit {
+  fn(said) {
+    tell(match said {
+      Some(h) => Some(sfbase::MonoidLinkBack::{ back: h.back, can_go_back: h.can_go_back })
+      None => None
+    })
   }
 }
 

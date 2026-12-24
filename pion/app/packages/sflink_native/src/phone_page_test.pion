@@ -53,6 +53,27 @@ fn spp_on() -> Bool {
   sfbase::app.nav.top() == .Place("monoid-link")
 }
 
+/// A finger from the page's left edge 200 across, then let go; how far the words `on` went with it.
+fn spp_swipe(t : ui::Tester, on : String) -> Double {
+  let x_of = fn() {
+    match t.rect_of(on) {
+      Some((x, _, _, _)) => x
+      None => panic("the page shows \{on}")
+    }
+  }
+  let rest = x_of()
+  t.touch(0, 5.0, 400.0)
+  t.advance(ui::input_step_ms)
+  for i in 1..=8 {
+    t.touch(1, 5.0 + 25.0 * i.to_double(), 400.0)
+    t.advance(ui::input_step_ms)
+  }
+  let carried = x_of() - rest
+  t.touch(2, 205.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  carried
+}
+
 fn spp_open_room(t : ui::Tester) -> Unit {
   match t.find("苏明") {
     Some((x, y)) => t.tap(x, y)
@@ -92,20 +113,11 @@ test "monoid.link phone page: back closes the plugin's room, then leaves the pag
 
 test "monoid.link phone page: the swipe from the edge closes the plugin's room, then leaves the page" {
   let (t, src) = spp_open(1)
-  let swipe = fn() {
-    t.touch(0, 5.0, 400.0)
-    t.advance(ui::input_step_ms)
-    for i in 1..=8 {
-      t.touch(1, 5.0 + 25.0 * i.to_double(), 400.0)
-      t.advance(ui::input_step_ms)
-    }
-    t.touch(2, 205.0, 400.0)
-    t.run_for(ui::move_most_ms)
-  }
   spp_open_room(t)
-  swipe()
+  spp_must(spp_swipe(t, "发送") == 0.0, "the room's page stays under the finger")
   spp_must(spp_on() && t.find("发送") is None && t.find("monoid.link") is Some(_), "the first swipe shows the list")
-  swipe()
+  let carried = spp_swipe(t, "monoid.link")
+  spp_must(carried > 180.0, "the list's page follows the finger: \{carried}")
   spp_must(sfbase::app.nav.top() == .Home, "the second leaves the page")
   spp_done()
 }
@@ -121,6 +133,15 @@ test "monoid.link phone page: a sheet of the plugin's takes back first" {
     spp_must(spp_on() && t.find("重新生成恢复码") is None, "back closes the sheet alone, platform \{platform}")
     spp_done()
   }
+}
+
+test "monoid.link phone page: with a sheet of the plugin's open, the swipe from the edge never leaves the page" {
+  let (t, src) = spp_open(1)
+  t.click(.Button, label="我的账号")
+  t.run_for(ui::move_most_ms)
+  spp_must(spp_swipe(t, "重新生成恢复码") == 0.0, "nothing follows the finger")
+  spp_must(spp_on() && t.find("monoid.link") is Some(_), "the page is kept")
+  spp_done()
 }
 
 test "monoid.link phone page: the plugin's bar leaves the page" {

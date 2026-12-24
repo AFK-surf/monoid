@@ -43,6 +43,14 @@ pub fn monoid_link_has_hooks() -> Bool {
   monoid_link_hooks.v is Some(_)
 }
 
+/// How a mount of the plugin takes back. Both say the same of it: `can_go_back` what `back` would answer.
+pub struct MonoidLinkBack {
+  /// Back one step in the plugin; false where it did nothing with it.
+  pub back : () -> Bool
+  /// Whether `back` would do something now, told as it changes. It changes nothing.
+  pub can_go_back : () -> Bool
+}
+
 /// What the page holding the plugin gives it. On a phone the plugin has the whole page: it draws the only top bar and
 /// keeps clear of the status bar and the home indicator itself, so the page adds neither a bar nor room of its own.
 pub struct MonoidLinkFrame {
@@ -54,12 +62,12 @@ pub struct MonoidLinkFrame {
   pub on_exit : () -> Unit
   /// One registration of the plugin's back, for one mount of it: called with what takes back as the plugin comes up,
   /// with none as it goes. A mount gone never clears the one that took its place.
-  pub back_hook : () -> ((Option[() -> Bool]) -> Unit)
+  pub back_hook : () -> ((Option[MonoidLinkBack]) -> Unit)
 }
 
 /// Mount the embedded `monoid.link` view into `parent` (`is_mobile`: phone/narrow layout, under a status bar `top`
-/// high). While the plugin says what takes back, the system's back and the swipe from the edge ask it first, and the
-/// page is left only where it says it did nothing with it.
+/// high). While the plugin has something to go back to, back and the swipe from the edge are its; while it has nothing,
+/// they are the app's stack's, the page following the finger as any other does.
 pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
   let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
   match monoid_link_hooks.v {
@@ -71,16 +79,24 @@ pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Boo
   }
 }
 
-/// The page's frame in `parent`, its back held (hold_back) for as long as a mount of the plugin says what takes it.
+/// The page's frame in `parent`, its back held (hold_back) while a mount of the plugin says it would take it.
 fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) -> MonoidLinkFrame {
-  let taker : signals::Ref[Option[(Int, () -> Bool)]] = signals::ref_new(Option::None)
+  let taker : signals::Ref[Option[(Int, MonoidLinkBack)]] = signals::ref_new(Option::None)
   let turns = signals::ref_new(0)
-  let taking = signals::signal(false, same=fn(a, b) { a == b })
+  // (told as `taker` changes: whose it is, 0 for none)
+  let taking = signals::signal(0, same=fn(a, b) { a == b })
   if is_mobile {
     let on_top = fn() { app.nav.top() == Page::Place("monoid-link") }
-    hold_back(parent, fn() { taking.get() && on_top() }, fn(_go) {
+    let would = fn() {
+      taking.get() |> ignore
       match taker.v {
-        Some((_, takes)) if signals::untracked(on_top) => takes()
+        Some((_, plugin)) => (plugin.can_go_back)()
+        Option::None => false
+      }
+    }
+    hold_back(parent, fn() { on_top() && would() }, fn(_go) {
+      match taker.v {
+        Some((_, plugin)) if signals::untracked(on_top) => (plugin.back)()
         _ => false
       }
     })
@@ -92,16 +108,16 @@ fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) 
     back_hook: fn() {
       turns.v += 1
       let turn = turns.v
-      fn(said : Option[() -> Bool]) {
+      fn(said : Option[MonoidLinkBack]) {
         match said {
-          Some(takes) => {
-            taker.v = Some((turn, takes))
-            taking.set(true)
+          Some(plugin) => {
+            taker.v = Some((turn, plugin))
+            taking.set(turn)
           }
           Option::None =>
           if taker.v is Some((t, _)) && t == turn {
             taker.v = Option::None
-            taking.set(false)
+            taking.set(0)
           }
         }
       }
