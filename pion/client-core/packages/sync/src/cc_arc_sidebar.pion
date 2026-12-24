@@ -130,7 +130,7 @@ fn ClientCore::chats_project_arc(
     // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
     let threads : Array[String] = []
     let sessions : Array[String] = []
-    let doc = self.folder_doc(a.ws)
+    let doc = self.folder_doc_now(a.ws)
     let created : Map[String,Int64] = Map::new()
     let active : Map[String,Int64] = Map::new()
     let mut read : Option[Array[store::ArcApartRow]] = None
