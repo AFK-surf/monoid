@@ -12,6 +12,7 @@ fn fast_count_mar(fj : FastJson, stack : Array[Int]) -> Option[Int] {
   let mut purpose_conv = false
   let mut purpose_unknown = false
   let mut asst_text_ne = false
+  let mut has_provider_context = false
   let mut inv_count = 0
   let mut outcome_emit = false
   let mut outcome_unknown = false
@@ -35,7 +36,7 @@ fn fast_count_mar(fj : FastJson, stack : Array[Int]) -> Option[Int] {
         return Some(if input_has_str_content { 1 } else { 0 })
       }
       if ev_type == 2 {
-        if purpose_unknown {
+        if purpose_unknown || (purpose_conv && has_provider_context) {
           return None
         }
         return Some((if purpose_conv && asst_text_ne { 1 } else { 0 }) + inv_count)
@@ -72,6 +73,7 @@ fn fast_count_mar(fj : FastJson, stack : Array[Int]) -> Option[Int] {
       purpose_conv = false
       purpose_unknown = false
       asst_text_ne = false
+      has_provider_context = false
       inv_count = 0
       outcome_emit = false
       outcome_unknown = false
@@ -208,6 +210,26 @@ fn fast_count_mar(fj : FastJson, stack : Array[Int]) -> Option[Int] {
                 return None
               }
               asst_text_ne = false
+            }
+          } else if fj.range_eq_ascii(eks, eke, "provider_context") {
+            has_provider_context = false
+            if fj.is_arr_start() {
+              let start_pos = fj.pos
+              fj.pos = fj.pos + 1
+              fj.skip_ws()
+              if fj.pos < fj.end && fj.s.code_unit_at(fj.pos) == 0x5D {
+                fj.pos = fj.pos + 1
+              } else {
+                fj.pos = start_pos
+                if !fj.skip_value(stack, 2) {
+                  return None
+                }
+                has_provider_context = true
+              }
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
             }
           } else if fj.range_eq_ascii(eks, eke, "invocations") {
             inv_count = 0
