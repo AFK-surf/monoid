@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build a portable union Git object-pack seed (.git-pack-seed/*.{pack,idx}) on push: main.
+# Build a portable union Git object-pack seed (.git-pack-seed/*.{pack,idx}) on main push/schedule.
 # Stores only immutable pack+idx pairs (zero config, refs, HEAD, index, promisor, or credentials).
 set -euo pipefail
 
-left=$(( ${JOB_END:-$(( JOB_START_EPOCH + 175 ))} - $(date +%s) ))
+left=$(( ${JOB_END:-$(( JOB_START_EPOCH + 150 ))} - $(date +%s) ))
 if [ "$left" -lt 15 ]; then
   echo "Skipping ui-pack-seed build (${left}s left, 15 s reserve required)"
   echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -26,27 +26,20 @@ if [ -e "$out" ]; then
 fi
 mkdir -p "$work" "$out"
 
-[ -s .git/info/sparse-checkout ] || { echo "ui-pack-seed: missing workspace sparse-checkout"; rm -rf "$out"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+base_sparse="$(python3 -c '
+import sys
+sys.path.insert(0, "pion/app/scripts")
+from ci_plan_pion_ui import checkouts
+with open(".github/workflows/pion-ui.yml", encoding="utf-8") as fh:
+    entries = checkouts(fh.read()).get("pion-ui-check") or []
+if not entries:
+    sys.exit("ui-pack-seed: missing pion-ui-check sparse-checkout")
+print("\n".join(entries))
+')" || { echo "ui-pack-seed: failed to read pion-ui-check sparse-checkout"; rm -rf "$out"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
 git -C "$work" init -q
 git -C "$work" config gc.auto 0
 git -C "$work" remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-
-shopt -s nullglob
-ws_packs=(.git/objects/pack/*.pack)
-shopt -u nullglob
-seeded=0
-for p in "${ws_packs[@]}"; do
-  idx="${p%.pack}.idx"
-  if [ ! -f "$p" ] || [ ! -f "$idx" ]; then
-    continue
-  fi
-  base="$(basename "$p")"
-  cp "$p" "$work/.git/objects/pack/$base"
-  cp "$idx" "$work/.git/objects/pack/${base%.pack}.idx"
-  : > "$work/.git/objects/pack/${base%.pack}.promisor"
-  seeded=$((seeded + 1))
-done
-[ "$seeded" -gt 0 ] || { echo "ui-pack-seed: no workspace pack+idx pairs"; rm -rf "$out"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
 auth_b64="$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n\r')"
 GIT_CONFIG_COUNT=1 \
@@ -54,9 +47,10 @@ GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
 GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
   git -C "$work" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin "$GITHUB_SHA"
 git -C "$work" config core.sparseCheckout true
+git -C "$work" config core.sparseCheckoutCone false
 # Every directory rule uses /** (not trailing /): non-cone /* + !/*/* masks trailing-slash rules.
 {
-  cat .git/info/sparse-checkout
+  printf '%s\n' "$base_sparse"
   cat <<'SPARSE'
 /client/i18n/**
 /client/math/**
