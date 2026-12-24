@@ -423,3 +423,55 @@ async function page(url: URL): Promise<LinkPreview | null> {
     ...(icon ? { icon } : {}), ...(image ? { image } : {}),
   };
 }
+
+const API_HOST_PREFIXES = ["api.", "inference.", "router.", "gateway.", "llm.", "proxy.", "models.", "openai.", "ai."];
+
+/// Candidate site origins to probe for a provider endpoint's favicon: the endpoint's own origin first, then the apex
+/// domain when the host starts with a common API subdomain prefix (e.g. `api.featherless.ai` -> `featherless.ai`).
+export function providerFaviconOrigins(endpoint: string): string[] {
+  const url = URL.parse(endpoint.trim());
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return [];
+  const out = [url.origin];
+  const host = url.hostname.toLowerCase();
+  if (isIP(host.replace(/^\[|\]$/g, "")) === 0) {
+    for (const prefix of API_HOST_PREFIXES) {
+      if (host.startsWith(prefix)) {
+        const apex = host.slice(prefix.length);
+        if (apex.includes(".")) {
+          const fallback = `${url.protocol}//${apex}`;
+          if (!out.includes(fallback)) out.push(fallback);
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/// Best-effort favicon data URL for a custom/hosted API provider endpoint. Only public addresses are fetched.
+export async function providerFavicon(endpoint: string): Promise<string | null> {
+  try {
+    for (const origin of providerFaviconOrigins(endpoint)) {
+      let headIcon: string | undefined;
+      try {
+        const res = await fetchPublic(new URL(`${origin}/`), "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1");
+        if (res?.ok && /html/i.test(res.headers.get("content-type") ?? "")) {
+          const html = (await bodyUpTo(res, PAGE_BYTES, /<\/head>/i)).toString("utf8");
+          headIcon = headOf(html, new URL(res.url || `${origin}/`)).icon;
+        } else {
+          await res?.body?.cancel();
+        }
+      } catch {}
+      const triedFallback = headIcon === `${origin}/favicon.ico`;
+      if (headIcon) {
+        const icon = await iconOf(headIcon);
+        if (icon) return icon;
+      }
+      if (!triedFallback) {
+        const icon = await iconOf(`${origin}/favicon.ico`);
+        if (icon) return icon;
+      }
+    }
+  } catch {}
+  return null;
+}

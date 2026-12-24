@@ -368,3 +368,54 @@ fn page(u : url::Url) -> Result[Option[base_codec::Json], String] {
   json_field(fields, "image", image)
   Ok(Some(base_codec::json_obj(fields)))
 }
+
+let API_HOST_PREFIXES : Array[String] = ["api.", "inference.", "router.", "gateway.", "llm.", "proxy.", "models.", "openai.", "ai."]
+
+/// Candidate site origins to probe for a provider endpoint's favicon (`links/preview.ts` `providerFaviconOrigins`).
+pub fn provider_favicon_origins(endpoint : String) -> Array[String] {
+  let u = match url::Url::parse(endpoint.trim()) { Ok(u) => u; Err(_) => return [] }
+  if u.scheme() != "https" && u.scheme() != "http" { return [] }
+  let origin = u.scheme() + "://" + u.host_and_port()
+  let out : Array[String] = [origin]
+  match u.host() {
+    Some(url::Host::Domain(d)) => {
+      let host = jscase::ascii_lower(d)
+      for prefix in API_HOST_PREFIXES {
+        if host.starts_with(prefix) {
+          let apex = host.slice(prefix.length(), host.length()) // cap: strip known ASCII prefix
+          if apex.contains(".") {
+            let fallback = u.scheme() + "://" + apex
+            if !out.contains(fallback) { out.push(fallback) }
+          }
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Best-effort favicon data URL for a custom/hosted API provider endpoint (`links/preview.ts` `providerFavicon`).
+pub fn provider_favicon(endpoint : String) -> Option[String] {
+  for origin in provider_favicon_origins(endpoint) {
+    let mut head_icon : Option[String] = None
+    match fetch_public(origin + "/", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", BodyLimit::{ most: PAGE_BYTES, until_head: true }) {
+      Ok(Some(res)) if res.ok() && jscase::ascii_lower(res.header("content-type").unwrap_or("")).contains("html") => {
+        let base = if res.url != "" { res.url } else { origin + "/" }
+        head_icon = head_of(host_shim::decode_utf8_lossy_bytes(res.body), base).icon
+      }
+      _ => ()
+    }
+    let fallback_url = origin + "/favicon.ico"
+    let tried_fallback = head_icon == Some(fallback_url)
+    match head_icon {
+      Some(href) => match icon_of(href) { Some(ic) => return Some(ic); None => () }
+      None => ()
+    }
+    if !tried_fallback {
+      match icon_of(fallback_url) { Some(ic) => return Some(ic); None => () }
+    }
+  }
+  None
+}

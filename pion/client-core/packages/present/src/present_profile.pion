@@ -585,7 +585,14 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
       Some((name, mark)) => {
         provider_name = base_codec::json_str(name)
         if !listed_only { put("providerName", provider_name) }
-        put("providerMark", cj_opt_str(mark))
+        let eff_mark = match mark {
+          Some(m) => Some(m)
+          None => match cj_string(check, "icon") {
+            Some(ic) if ic.starts_with("data:image/") => Some(ic)
+            _ => None
+          }
+        }
+        put("providerMark", cj_opt_str(eff_mark))
       }
       None => ()
     }

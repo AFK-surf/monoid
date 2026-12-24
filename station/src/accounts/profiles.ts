@@ -31,6 +31,7 @@ import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.
 import { withShellCommand } from "../ops/shell-path.ts";
 import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
+import { providerFavicon } from "../links/preview.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
 import type { Profile } from "../sessions/config.ts";
 
@@ -67,6 +68,8 @@ export type ProfileCheck = {
   reauthAt?: number;
   /// Transient signal from `/api/oauth/profile` non-2xx restriction body; consumed and stripped by `Accounts.check`.
   restricted?: string;
+  /// Best-effort inline data URL favicon for custom/hosted API providers without a built-in logo.
+  icon?: string;
   checkedAt: number;
 };
 
@@ -167,6 +170,8 @@ export type Urls = {
   commandCode?: string;
   /// OpenRouter's API (its key and credits balance: quota.ts); `https://openrouter.ai/api/v1` when not given.
   openrouter?: string;
+  /// Featherless API base override for tests (`https://api.featherless.ai/v1` when not given).
+  featherless?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
   /// Mistral's API (a Mistral Vibe profile's budget: vibe-quota.ts); `https://api.mistral.ai` when not given.
@@ -939,9 +944,11 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   const listAt =
     source.id === "command-code"
       ? (urls.commandCode ?? base)
-      : isKimiCode(source.id) && urls.kimiApi
-        ? urls.kimiApi.replace(/\/+$/, "")
-        : base;
+      : source.id === "featherless"
+        ? (urls.featherless ?? base)
+        : isKimiCode(source.id) && urls.kimiApi
+          ? urls.kimiApi.replace(/\/+$/, "")
+          : base;
   if (source.id === "command-code") {
     const probe = await profileFetch(`${listAt}/chat/completions`, {
       method: "POST",
@@ -973,9 +980,22 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
     if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null, "auth");
     if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   }
+  // Featherless `/v1/models` is public; `/v1/plan` requires a valid API key and returns 401 for revoked/invalid keys.
+  if (source.id === "featherless") {
+    const probe = await get(`${listAt}/plan`, headers);
+    if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null, "auth");
+    if (!probe.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+  }
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
-  if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+  const attachFavicon = async (res: ProfileCheck): Promise<ProfileCheck> => {
+    if (source.id === "custom" || source.id === "featherless") {
+      const icon = await providerFavicon(listAt).catch(() => null);
+      if (icon !== null) res.icon = icon;
+    }
+    return res;
+  };
+  if (!response.ok) return attachFavicon(check("unknown", t("station.profile.noModelList", { provider: source.name }), null));
   if (source.id === "opencode" || source.id === "opencode-go") {
     let plan: string | null = null;
     if (source.id === "opencode-go" && key !== "") {
@@ -997,7 +1017,7 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   learnFromProvider(extractProviderModelFacts(body, true));
   const ids: string[] = Array.isArray(body?.data) ? body.data.map((m: Json) => m?.id).filter((id: unknown): id is string => typeof id === "string") : [];
   const models = sorted(ids.filter((id) => !id.endsWith(":batch")));
-  return check("ok", t("station.profile.works", { n: models.length }), models);
+  return attachFavicon(check("ok", t("station.profile.works", { n: models.length }), models));
 }
 
 /// Best-effort Command Code billing lookup for model tier filtering: fails open (`null`) if billing endpoints are unreachable.

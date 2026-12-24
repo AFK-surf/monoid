@@ -1,0 +1,58 @@
+test "featherless_api_base normalizes default and trailing slashes" {
+  assert_eq(featherless_api_base(None), "https://api.featherless.ai/v1")
+  assert_eq(featherless_api_base(Some("https://api.featherless.ai/v1///")), "https://api.featherless.ai/v1")
+}
+
+test "featherless_quota_of parses credit balance and flat-rate plans" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let payg = match base_codec::json_parse("{\"plan_type\":\"pay_as_you_go\",\"concurrency_units\":4,\"credit_balance\":{\"balance\":12.5,\"currency\":\"USD\"}}") {
+    Ok(j) => featherless_quota_of(j, words, 1000L)
+    Err(_) => abort("parse")
+  }
+  assert_eq(field(payg, "state"), "ok")
+  assert_eq(field(payg, "plan"), "pay_as_you_go")
+  assert_eq(field(payg, "detail"), "4 concurrency")
+  let cr = prop(payg, "credits")
+  assert_eq(field(cr, "balance"), "$12.50")
+  assert_true(prop(cr, "hasCredits") is Bool(true))
+  assert_true(prop(cr, "unlimited") is Bool(false))
+
+  let flat = match base_codec::json_parse("{\"plan_type\":\"premium\",\"concurrency_units\":8}") {
+    Ok(j) => featherless_quota_of(j, words, 1000L)
+    Err(_) => abort("parse")
+  }
+  assert_eq(field(flat, "state"), "ok")
+  assert_eq(field(flat, "plan"), "premium")
+  assert_eq(field(flat, "detail"), "8 concurrency")
+  let fcr = prop(flat, "credits")
+  assert_true(prop(fcr, "unlimited") is Bool(true))
+
+  let empty = match base_codec::json_parse("{}") {
+    Ok(j) => featherless_quota_of(j, words, 1000L)
+    Err(_) => abort("parse")
+  }
+  assert_eq(field(empty, "state"), "unsupported")
+}
+
+test "check_featherless_quota_core handles 200 and 401" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let ok_q = check_featherless_quota_core(1000L, "sk-fl", "https://api.featherless.ai/v1", words, fn(_m, u, _h, _b, _t) {
+    assert_eq(u, "https://api.featherless.ai/v1/plan")
+    Ok((200, "{\"plan_type\":\"developer\",\"credit_balance\":7.25}"))
+  })
+  assert_eq(field(ok_q, "state"), "ok")
+  assert_eq(field(prop(ok_q, "credits"), "balance"), "$7.25")
+
+  let bad_q = check_featherless_quota_core(1000L, "sk-bad", "https://api.featherless.ai/v1", words, fn(_m, _u, _h, _b, _t) {
+    Ok((401, "{\"error\":\"unauthorized\"}"))
+  })
+  assert_eq(field(bad_q, "state"), "unavailable")
+}
+
+test "provider_favicon_origins handles api subdomains and plain hosts" {
+  assert_eq(provider_favicon_origins("https://api.featherless.ai/v1"), ["https://api.featherless.ai", "https://featherless.ai"])
+  assert_eq(provider_favicon_origins("https://inference.example.com/openai/v1"), ["https://inference.example.com", "https://example.com"])
+  assert_eq(provider_favicon_origins("https://example.com/v1"), ["https://example.com"])
+  assert_eq(provider_favicon_origins("http://127.0.0.1:8080/v1"), ["http://127.0.0.1:8080"])
+  assert_eq(provider_favicon_origins("not-a-url"), [])
+}
