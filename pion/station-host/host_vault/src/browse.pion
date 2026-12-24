@@ -175,18 +175,27 @@ pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : bas
   for kv in browse { next_browse.push(kv) }
   base_codec::json_obj_set(next_browse, "workspaces", base_codec::json_int(workspaces.length()))
   base_codec::json_obj_set(next_browse, "items", base_codec::json_int(checked.length()))
+  let next_browse_json = base_codec::json_obj(next_browse)
   let next : Array[(String, base_codec::Json)] = match r { Obj(fs) => { let o : Array[(String, base_codec::Json)] = []; for kv in fs { o.push(kv) }; o }; _ => [] }
   base_codec::json_obj_set(next, "status", text("granted"))
-  base_codec::json_obj_set(next, "browse", base_codec::json_obj(next_browse))
-  let settled = db.tx(fn(tx : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let n = write_request(tx, "UPDATE vault_requests SET status='granted',body=? WHERE ws=? AND id=? AND status='pending' AND body=?", [text(base_codec::json_stringify(base_codec::json_obj(next))), text(l.ws), text(req_id), text(raw_body)])?
+  base_codec::json_obj_set(next, "browse", next_browse_json)
+  let outcome = base_codec::json_obj([("status", text("granted")), ("browse", next_browse_json)])
+  let settled = db.tx_err(fn(tx : sql_db::Db) -> Result[Bool, GrantError] {
+    let n = match write_request(tx, "UPDATE vault_requests SET status='granted',body=? WHERE ws=? AND id=? AND status='pending' AND body=?", [text(base_codec::json_stringify(base_codec::json_obj(next))), text(l.ws), text(req_id), text(raw_body)]) {
+      Ok(k) => k
+      Err(_) => return Err(Storage)
+    }
     if n != 1 { return Ok(false) }
     for c in checked {
       let (item, body) = c
-      let _ = tx.run("INSERT OR REPLACE INTO vault_cross_listings (ws, session, item, body, at) VALUES (?, ?, ?, ?, ?)", [text(l.ws), text(session), text(item), text(base_codec::json_stringify(body)), base_codec::json_int64(now)])?
+      match tx.run("INSERT OR REPLACE INTO vault_cross_listings (ws, session, item, body, at) VALUES (?, ?, ?, ?, ?)", [text(l.ws), text(session), text(item), text(base_codec::json_stringify(body)), base_codec::json_int64(now)]) {
+        Ok(_) => ()
+        Err(_) => return Err(Storage)
+      }
     }
+    enqueue_vault_outcome_in_tx(tx, now * 1000L, l.ws, req_id, session, outcome)?
     Ok(true)
-  })
+  }, storage)
   match settled {
     Ok(true) => None
     Ok(false) => Some("the request changed while it was decided; try again")
