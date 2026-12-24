@@ -110,8 +110,10 @@ test "link: what is left of a line cut short never reaches the agent, on the nex
   let cut = clk_line("cut")
   rl_send(fd, cut.slice(0, cut.length() - 9))
   debug_assert(runner_sent(fd, clk_line("after"), true).is_none(), "written")
-  let on = clk_said(fd, "after")
-  debug_assert(on == "after\n", "the next line is whole: " + on)
+  // (a line after it: one lost to the cut line is seen as that comes back, never waited for)
+  rl_send(fd, clk_line("end"))
+  let on = clk_said(fd, "end")
+  debug_assert(on == "after\nend\n", "the next line is whole: " + on)
   let _ = close(fd)
   r.over()
 }
