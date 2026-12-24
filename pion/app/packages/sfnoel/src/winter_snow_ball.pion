@@ -456,6 +456,8 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
               if balls.sh is Some(_) {
                 let (lo, hi) = on.ends()
                 balls.said_for = 0.0
+                // (rolling on: the picture of the one before is not offered as this one ends)
+                balls.owed = None
                 world.score.set(ws_score_none)
                 balls.ball = Some(WsBall::new(hold.key, ws_clamp(hold.x0 - self.ox, lo.max(on.snow_from), hi)))
               }

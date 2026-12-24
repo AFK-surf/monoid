@@ -431,6 +431,26 @@ test "winter_snow_ball_gone_with_its_chat_is_never_offered_over_the_next" {
   }
 }
 
+test "winter_snow_ball_another_begun_as_one_falls_offers_its_own_picture_alone" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let rig = ws_ball_rig("ball-again")
+  rig.roll_to(ws_score_least)
+  rig.t.release(400.0, rig.y)
+  rig.t.run_for(100.0)
+  ws_check(!sf::presenting(), "it falls yet")
+  rig.lead(300.0, 340.0, 1.5)
+  rig.t.release(340.0, rig.y)
+  rig.t.run_for(4000.0)
+  ws_check(!sf::presenting(), "a small one after it: no picture, not of the one before either")
+  rig.roll_to(ws_score_least)
+  rig.t.release(400.0, rig.y)
+  rig.t.run_for(3000.0)
+  ws_check(sf::presenting(), "the next big one's is offered")
+  rig.put_away()
+  rig.done(base_sh, base_tgt, "ball-again")
+}
+
 test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
   let base_sh = ui::shader_live_count()
   let base_tgt = ui::shader_target_live_count()
