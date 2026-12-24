@@ -55,6 +55,8 @@ pub struct Sub {
   priv mut after_keep : Option[Int]
   // (asked again for a whole value that could not be read, none held since: view_unread)
   priv mut unread_asked : Bool
+  // (the ask on its way is for a whole value, made as something said could not be read: view_unread)
+  priv mut whole_asked : Bool
 }
 
 ///|
@@ -1548,6 +1550,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked_vault_gen: if is_masked { cur_v } else { 0 },
         after_keep: Option::None,
         unread_asked: false,
+        whole_asked: false,
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -1769,6 +1772,7 @@ pub fn Client::topic_generation(self : Client, topic : String, params? : collect
 ///|
 fn Client::ask(self : Client, s : Sub) -> Unit {
   s.after_keep = Option::None
+  s.whole_asked = false
   for told in (self.tells)(topic_name(s.topic), s.topic) {
     self.call(told.0, params=told.1) |> ignore
   }
@@ -3357,8 +3361,9 @@ fn Client::view_said(self : Client, s : Sub, name : String, m : collections::Ord
 
 ///|
 /// What came for `s` cannot be read (Client::view_said): what is shown stays, and the whole is asked for again, its wait
-/// begun anew. A whole one is asked for once till one is held, or a core that says the same each time would be asked
-/// without end: its wait ends then. A change is let be while the whole is on its way.
+/// begun anew. A whole one is asked for once till one is held, an error said or the core started again, or a core that
+/// says the same each time would be asked without end: its wait ends then. A change is let be while the whole is on its
+/// way.
 fn Client::view_unread(self : Client, s : Sub, whole~ : Bool) -> Unit {
   if whole {
     views_unread.v += 1
@@ -3368,13 +3373,14 @@ fn Client::view_unread(self : Client, s : Sub, whole~ : Bool) -> Unit {
     }
     s.unread_asked = true
     hostapi::log("core: a whole value of " + topic_name(s.topic) + " could not be read; asked for again")
-  } else if s.version > 0 && collections::ordered_map_contains_mapkey(self.sub_waits, s.id) {
+  } else if (s.version > 0 || s.whole_asked) && collections::ordered_map_contains_mapkey(self.sub_waits, s.id) {
     return
   }
   // (whole: no version kept to be answered `same` to, nor another's to start from)
   self.kept.remove(s.look)
   s.from = Option::None
   self.ask(s)
+  s.whole_asked = true
 }
 
 ///|
@@ -3571,6 +3577,7 @@ fn Client::take(self : Client, msg : codec::Json, came : Option[core_bus::TypedV
             // The topic could not be read: the next message is a whole value, not a delta.
             s.hold(Option::None)
             s.error = Some(e)
+            s.unread_asked = false
           }
           _ if view is Some(_) => {
             s.hold(view)
@@ -3988,6 +3995,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
     s.later = Option::None
     s.told = Option::None
     s.waiting = false
+    s.unread_asked = false
     if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
@@ -4163,7 +4171,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   if s.gen_expired || (self.sensitive_policy)(name, s.topic) {
     return
   }
-  let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
+  let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" || core_bus::is_view_topic(name) {
     match collections::opt_bind(value.now(topic=name), fn(v) { self.kept_clean(name, v) }) {
       Some(clean) => Later::{ base: Some(clean), items: [], whole: false }
       Option::None => return

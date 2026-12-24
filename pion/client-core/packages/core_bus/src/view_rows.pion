@@ -5,9 +5,21 @@
 import "json"
 
 /// A view's list: immutable, so a view crosses the bus as it is, written and read as a JSON array.
-#derive(Eq)
 pub struct Rows[T] {
   pub items : ImmArray[T]
+}
+
+// (what a change did not name is the very list or row held before: known the same without reading it)
+pub impl[T : Eq] Eq for Rows[T] {
+  fn equal(a : Rows[T], b : Rows[T]) -> Bool {
+    let (xs, ys) = (a.items, b.items)
+    if physical_equal(xs, ys) { return true }
+    if xs.length() != ys.length() { return false }
+    for i in 0..<xs.length() {
+      if !(physical_equal(xs[i], ys[i]) || xs[i] == ys[i]) { return false }
+    }
+    true
+  }
 }
 
 pub fn Rows::of[T](items : Array[T]) -> Rows[T] {
@@ -46,13 +58,7 @@ pub struct ListChange[K, T] {
 pub fn rows_change[K : Eq, T : Eq](was : Rows[T], now : Rows[T], key : (T) -> K) -> Option[ListChange[K, T]] {
   let a = was.items
   let b = now.items
-  let mut same = a.length() == b.length()
-  let mut i = 0
-  while same && i < a.length() {
-    same = physical_equal(a[i], b[i]) || a[i] == b[i]
-    i += 1
-  }
-  if same { return None }
+  if was == now { return None }
   let had : Map[K, Int] = Map::new()
   for i in 0..<a.length() { had.set(key(a[i]), i) }
   let kept : Map[K, Bool] = Map::new()

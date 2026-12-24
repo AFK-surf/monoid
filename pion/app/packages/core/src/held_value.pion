@@ -148,13 +148,16 @@ fn view_wire(text : String) -> Option[collections::OrderedMap[String, codec::Jso
 }
 
 ///|
-/// Whether the body `m` keeps as its text (view_wire) is JSON at all, where it keeps one so.
+/// Whether what `m` keeps as its text (view_wire) is JSON at all, its change and its value both where it says both.
 fn wire_body_reads(m : collections::OrderedMap[String, codec::Json]) -> Bool {
   guard collections::ordered_map_contains_mapkey(m, "ver") else { return true }
-  match collections::ordered_map_get_mapkey(m, if collections::ordered_map_contains_mapkey(m, "change") { "change" } else { "value" }) {
-    Some(codec::Json::String(text)) => codec::parse_json(text) is Ok(_)
-    _ => true
+  let reads = fn(key : String) {
+    match collections::ordered_map_get_mapkey(m, key) {
+      Some(codec::Json::String(text)) => codec::parse_json(text) is Ok(_)
+      _ => true
+    }
   }
+  reads("change") && reads("value")
 }
 
 ///|

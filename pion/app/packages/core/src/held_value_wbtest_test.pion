@@ -433,3 +433,71 @@ test "what is kept of a topic made as a struct goes through its own cleaning, on
   let other = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ head: core_bus::BusJson::Null, lines: lines.take_imm() })
   if c.kept_clean("jobLog", Held::of_view(other, 1L)) is Some(_) { panic("kept with nothing said of it") }
 }
+
+///|
+test "changes that cannot be read before a first value: the whole asked for once while it is on its way" {
+  let out : Array[String] = []
+  let c = hv_client(out)
+  let live = hv_waits(c)
+  let asked = fn() { collections::arr_filter(out, fn(t) { t.contains("\"subscribe\"") }).length() }
+  let s = c.subscribe("usageWorkload")
+  let bad = "{\"id\":" + s.id.to_string() + ",\"change\":{CORRUPT,\"ver\":9,\"base\":1}"
+  c.receive(bad) |> ignore
+  c.receive(bad) |> ignore
+  c.receive(bad) |> ignore
+  if asked() != 2 || live.length() != 1 { panic("asked " + asked().to_string() + ", waits " + live.length().to_string()) }
+  // (that whole cannot be read either: asked for the once a whole one is)
+  let whole = "{\"id\":" + s.id.to_string() + ",\"value\":{CORRUPT,\"ver\":9}"
+  c.receive(whole) |> ignore
+  c.receive(bad) |> ignore
+  if asked() != 3 || live.length() != 1 { panic("the whole spoilt: asked " + asked().to_string()) }
+  hv_took(c, hv_text(s, hv_first(hv_view("负载", 12, 1L))), "whole")
+  hv_whole(s, "whole")
+  if live.length() != 0 { panic("a wait left behind") }
+}
+
+///|
+test "a whole that cannot be read is asked for once more after an error, and of a core started again" {
+  let out : Array[String] = []
+  let c = hv_client(out)
+  let asked = fn() { collections::arr_filter(out, fn(t) { t.contains("\"subscribe\"") }).length() }
+  let s = c.subscribe("usageWorkload")
+  let bad = "{\"id\":" + s.id.to_string() + ",\"value\":{CORRUPT,\"ver\":9}"
+  let once = fn(at : String) {
+    let before = asked()
+    c.receive(bad) |> ignore
+    c.receive(bad) |> ignore
+    if asked() != before + 1 { panic(at + ": asked " + (asked() - before).to_string()) }
+  }
+  once("first")
+  hv_took(c, "{\"id\":" + s.id.to_string() + ",\"error\":{\"code\":\"offline\",\"message\":\"offline\"}}", "error")
+  once("after an error")
+  c.restarted()
+  once("a core started again")
+}
+
+///|
+test "a view let go of is kept only as its own cleaning leaves it" {
+  let c = hv_client([])
+  let s = c.subscribe("usageWorkload")
+  let kept = fn(held : Held) {
+    c.keep_value(s, Later::{ base: Some(held), items: [], whole: false }, "k:1")
+    collections::ordered_map_contains_mapkey(c.kept, s.look)
+  }
+  // (one nothing is said of: `core_bus::view_to_keep` keeps none of it)
+  let lines : Array[core_bus::TypedJobLogLine] = []
+  let other = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ head: core_bus::BusJson::Null, lines: lines.take_imm() })
+  if kept(Held::of_view(other, 1L)) { panic("kept past its cleaning") }
+  if !kept(Held::of_view(hv_view("负载", 3, 1L), 4L)) { panic("the machines' load not kept") }
+}
+
+///|
+test "a message with both a change and a value reads only where both do" {
+  let reads = fn(change : String, value : String) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("ver", codec::Json::Number(1.0, Option::None)), ("change", codec::Json::String(change)), ("value", codec::Json::String(value)),
+    ])
+    wire_body_reads(m)
+  }
+  if !reads("{}", "{}") || reads("{cut", "{}") || reads("{}", "{cut") { panic("one of the two not read") }
+}

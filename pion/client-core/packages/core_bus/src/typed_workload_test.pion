@@ -100,3 +100,31 @@ test "a workload's text: the contract's names, whole numbers past 2^53, what is 
   tw_must(view_read("usageWorkload", "null") is None && view_read("usageWorkload", "{}") is None && view_read("usageWorkload", "") is None, "no view")
   tw_must(view_read_change(v, "{\"rest\":null,\"buckets\":[]}") is None && view_read_change(v, "") is None, "no change")
 }
+
+/// A row that counts how often it is compared.
+struct TwCounted {
+  v : Int
+  hits : Array[Int]
+}
+
+impl Eq for TwCounted {
+  fn equal(a : TwCounted, b : TwCounted) -> Bool {
+    a.hits[0] += 1
+    a.v == b.v
+  }
+}
+
+test "lists compared: the one list and the rows both hold are never read, a row that differs is found" {
+  let hits = [0]
+  let rows : Array[TwCounted] = []
+  for i in 0..<120 { rows.push(TwCounted::{ v: i, hits }) }
+  let one = Rows::of(rows.copy())
+  let shared = Rows::of(rows.copy())
+  tw_must(one == one && one == shared && hits[0] == 0, "compared " + hits[0].to_string() + " rows both hold")
+  rows[60] = TwCounted::{ v: 60, hits }
+  tw_must(one == Rows::of(rows.copy()) && hits[0] == 1, "a row made anew")
+  rows[60] = TwCounted::{ v: 61, hits }
+  tw_must(one != Rows::of(rows.copy()), "a row that differs")
+  rows.pop() |> ignore
+  tw_must(one != Rows::of(rows), "a list shorter")
+}
