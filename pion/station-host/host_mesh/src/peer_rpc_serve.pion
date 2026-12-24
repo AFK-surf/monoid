@@ -490,13 +490,7 @@ fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs 
   }
   let answer = base_codec::json_get(head, "result").unwrap_or(base_codec::json_null())
   if q.method == "describe" || q.listed.is_some() {
-    match answer {
-      Obj(_) => {
-        let capable = station_common::json_bool_field(answer, "peerPool").unwrap_or(false)
-        self.net.pool.set_mux_capable(q.peer, capable)
-      }
-      _ => ()
-    }
+    self.net.pool.heard_describe(q.peer, answer)
   }
   let bytes = if q.frame.wants_body() { Some(q.frame.body()) } else { None }
   match q.listed {

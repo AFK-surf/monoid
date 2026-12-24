@@ -5,7 +5,7 @@ import "station_common"
 
 // What this station's backup sent to each keeper station and heard back, said once a minute per place
 // (`replica sent minute`; station/src/replica/sent.ts, field for field). Each request is counted by its RPC kind
-// (`put:batch`, `put:file`, `put:head`, `put:head-patch`, `put:head-on`, `held`, `list`, `drop`), its purpose (`sync`:
+// (`put:batch`, `put:file`, `put:head`, `put:head-patch`, `put:head-on`, `held`, `list`, `drop`, `get`), its purpose (`sync`:
 // a level; `handover`: copies handed to another keeper) and the path of the connection it went on
 // (`direct`, `relay`, `unknown`), with the bytes its stream took (its head and the bytes after it, compressed where
 // they were; a failed one's so far) and those that came back (its answer's head and bytes, one cut short's so far),
@@ -37,7 +37,7 @@ pub struct SentMinutes {
 
 pub fn SentMinutes::new() -> SentMinutes { SentMinutes::{ minutes: Map::new() } }
 
-// The RPC kind of a `replica.*` request (sent.ts `sentKind`); "" for one not counted (`hello`, `get`, `chat`).
+// The RPC kind of a `replica.*` request (sent.ts `sentKind`); "" for one not counted (`hello`, `chat`).
 fn sent_kind(request : base_codec::Json) -> String {
   match jstr(request, "method") {
     "replica.put" => match jstr(request, "kind") {
@@ -51,6 +51,7 @@ fn sent_kind(request : base_codec::Json) -> String {
     "replica.drop" => "drop"
     "replica.held" => "held"
     "replica.list" => "list"
+    "replica.get" => "get"
     _ => ""
   }
 }

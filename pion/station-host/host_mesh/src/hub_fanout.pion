@@ -144,7 +144,10 @@ fn Plane::hub_answered(self : Plane, frame : base_codec::Json, kind : String, no
       if kind == "fanout.ask.ok" {
         if f.describe {
           match base_codec::json_get(frame, "answers") {
-            Some(Obj(all)) => { for kv in all { match base_codec::json_get(kv.1, "ok") { Some(ok) if ok is Obj(_) => self.rescue_heard(f.ws, kv.0, "", ok, secs); _ => () } } }
+            Some(Obj(all)) => { for kv in all { match base_codec::json_get(kv.1, "ok") { Some(ok) if ok is Obj(_) => {
+              self.rescue_heard(f.ws, kv.0, "", ok, secs)
+              if eligible(self.client.store, f.ws, kv.0, secs).is_some() { self.net.pool.heard_describe(kv.0, ok) }
+            }; _ => () } } }
             _ => ()
           }
         }

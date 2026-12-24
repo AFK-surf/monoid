@@ -130,6 +130,12 @@ fn PeerPool::set_mux_capable(self : PeerPool, peer : String, capable : Bool) -> 
   self.mux_capable.set(peer, (capable, self.mux_gen))
 }
 
+// What `peer` says of itself (`describe`), answered by it or given by the hub: whether it shares one connection among
+// requests. One saying nothing of it is from before.
+fn PeerPool::heard_describe(self : PeerPool, peer : String, described : base_codec::Json) -> Unit {
+  if described is Obj(_) { self.set_mux_capable(peer, station_common::json_bool_field(described, "peerPool") == Some(true)) }
+}
+
 fn PeerPool::clear_mux_if_gen(self : PeerPool, peer : String, gen : Int64) -> Unit {
   match self.mux_capable.get(peer) {
     Some((true, g)) if g == gen => { let _ = self.mux_capable.remove(peer) }
