@@ -228,7 +228,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   stall.stop.busy = true
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
-  // (commands moved before go on in silence: no stall)
+  work.heard_at = clock_monotonic_us() / 1000L
+  // (commands moved go on in silence: no stall)
   if work.moved.length() > 0 { stall.background_count = work.moved.length(); stall.stop_stall() }
   let pending_interjects : Map[String, Int] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
@@ -304,7 +305,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
     }
     if spec.runtime is Grok && asked_stop < 0L && o.stage == 4 {
-      if work.over() && pending_interjects.length() == 0 {
+      if work.over(clock_monotonic_us() / 1000L) && pending_interjects.length() == 0 {
         kept.heard(grok_answer(o.waiting.id),fn() -> Unit { () },on_live=acp_emit_live(input,run.secrets))
         p.turn_over(stall)
         work.answered = false
@@ -446,9 +447,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let pid = o.prompt_id
       let sid = o.session
       if spec.runtime is Grok && o.stage == 4 {
-        work.heard(frame,sid)
+        work.heard(frame,sid,clock_monotonic_us()/1000L)
         stall.background_count = work.moved.length()
-        if asked_stop < 0L && work.holds(frame,o.waiting.id) { run.answered(kept,pid,frame,sid); continue }
+        if asked_stop < 0L && work.holds(frame,o.waiting.id) {
+          run.answered(kept,pid,frame,sid)
+          acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
+          continue
+        }
       }
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
       if spec.runtime is Agy && agy_pending_read[0] && kept.session.turn.steering.length() == 0 {
@@ -509,6 +514,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let res = prop(frame,"result")
       if !matches_null(prop(frame,"error")) {
         if o.stage == 4 && asked_stop >= 0L {
+          if spec.runtime is Grok && work.left() { finish_chunk(idx,acked); return Err("agent stopped") }
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
@@ -659,6 +665,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         p.turn_over(stall)
         finish_chunk(idx,acked)
+        // (stopped with commands of its own in the background: they end with its process)
+        if spec.runtime is Grok && asked_stop >= 0L && work.left() { return Err("agent stopped") }
         match stop_reason {
           "end_turn" => {
             if spec.runtime is Agy {

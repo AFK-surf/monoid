@@ -28,10 +28,23 @@ fn gb_done(id : String, wakes : Bool) -> String {
   gb_line("_x.ai/task_completed", "\"update\":{\"sessionUpdate\":\"task_completed\",\"task_snapshot\":{\"task_id\":\"" + id + "\"},\"will_wake\":" + wakes.to_string() + "}")
 }
 
+// What it says as it runs the prompt `id`, or none.
+fn gb_runs(id : String) -> String {
+  gb_line("_x.ai/queue/changed", "\"entries\":[]" + (if id == "" { "" } else { ",\"runningPromptId\":\"" + id + "\"" }))
+}
+
+fn gb_over(id : String) -> String {
+  gb_note("turn_completed", ",\"prompt_id\":\"" + id + "\"")
+}
+
+fn gb_answers(work : GrokWork, reason : String) -> Bool {
+  match base_codec::json_parse("{\"id\":\"p\",\"result\":{\"stopReason\":\"" + reason + "\"}}") { Ok(f) => work.holds(f, "p"); Err(_) => panic("answer") }
+}
+
 fn gb_hear(work : GrokWork, lines : Array[String]) -> Array[String] {
   let asked : Array[String] = []
   for line in lines {
-    match base_codec::json_parse(line) { Ok(f) => work.heard(f, "grok-s1"); Err(_) => panic("not a line: " + line) }
+    match base_codec::json_parse(line) { Ok(f) => work.heard(f, "grok-s1", 1000L); Err(_) => panic("not a line: " + line) }
     for call in work.due() { asked.push(call) }
   }
   asked
@@ -57,42 +70,71 @@ test "grok: a message moves the command it would wait for, and none once it was 
   // One a subagent runs is not the turn's.
   let sub = GrokWork::new()
   sub.took_message()
-  match base_codec::json_parse("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"in_progress\"}}}") { Ok(f) => sub.heard(f, "grok-s1"); Err(_) => panic("line") }
+  match base_codec::json_parse("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"in_progress\"}}}") { Ok(f) => sub.heard(f, "grok-s1", 1000L); Err(_) => panic("line") }
   debug_assert(sub.due().length() == 0, "a subagent's stays")
 }
 
 test "grok: a turn is followed till the commands moved in it ended and Grok said what came of them" {
-  let answer = fn(work : GrokWork, reason : String) -> Bool {
-    match base_codec::json_parse("{\"id\":\"p\",\"result\":{\"stopReason\":\"" + reason + "\"}}") { Ok(f) => work.holds(f, "p"); Err(_) => panic("answer") }
-  }
-  let wakes = gb_line("_x.ai/queue/changed", "\"entries\":[],\"runningPromptId\":\"task-completed-a\"")
-  let woken = gb_note("turn_completed", ",\"prompt_id\":\"task-completed-a\"")
   let work = GrokWork::new()
-  debug_assert(!answer(work, "end_turn"), "nothing moved: over")
+  let _ = gb_hear(work, [gb_runs("u-1")])
+  debug_assert(!gb_answers(work, "end_turn"), "nothing moved: over")
   let _ = gb_hear(work, [gb_moved("a")])
-  debug_assert(!answer(work, "cancelled"), "stopped: over")
-  debug_assert(answer(work, "end_turn") && !work.over(), "one goes on")
-  let _ = gb_hear(work, [wakes, gb_done("a", true)])
-  debug_assert(!work.over(), "Grok says what came of it")
-  let _ = gb_hear(work, [woken])
-  debug_assert(work.over(), "said")
-  // It ended before the turn's answer: Grok still says it after.
+  debug_assert(!gb_answers(work, "cancelled"), "stopped: over")
+  let _ = gb_hear(work, [gb_runs(""), gb_over("u-1")])
+  debug_assert(gb_answers(work, "end_turn") && !work.over(9999999L), "one goes on, however long")
+  let _ = gb_hear(work, [gb_runs(""), gb_runs("task-completed-a"), gb_done("a", true)])
+  debug_assert(work.moved.length() == 0 && !work.over(9999999L), "Grok says what came of it")
+  let _ = gb_hear(work, [gb_over("task-completed-a")])
+  debug_assert(work.over(1000L), "said")
+  // Two that end together are each said, one after the other.
+  let two = GrokWork::new()
+  let _ = gb_hear(two, [gb_moved("a"), gb_moved("b")])
+  debug_assert(gb_answers(two, "end_turn"), "both go on")
+  let _ = gb_hear(two, [gb_runs("task-completed-a"), gb_done("a", true), gb_done("b", true), gb_over("task-completed-a")])
+  debug_assert(!two.over(1000L), "the second is due")
+  let _ = gb_hear(two, [gb_runs("task-completed-b"), gb_over("task-completed-b")])
+  debug_assert(two.over(1000L), "both said")
+  // It ended before the turn's answer: Grok says it after, and says so before that answer.
   let before = GrokWork::new()
-  let _ = gb_hear(before, [gb_moved("a"), gb_done("a", true)])
-  debug_assert(answer(before, "end_turn"), "its word is still to come")
+  let _ = gb_hear(before, [gb_runs("u-1"), gb_moved("a"), gb_done("a", true), gb_runs(""), gb_over("u-1"), gb_runs("task-completed-a")])
+  debug_assert(gb_answers(before, "end_turn") && !before.over(9999999L), "it is saying it")
+  // Its agent read what came of it first: Grok leaves the prompt out and says nothing of that.
+  let read = GrokWork::new()
+  let _ = gb_hear(read, [gb_runs("u-1"), gb_moved("a"), gb_done("a", true), gb_runs(""), gb_over("u-1")])
+  debug_assert(gb_answers(read, "end_turn") && !read.over(1000L + GROK_BEGINS_MS), "its word may still come")
+  debug_assert(read.over(1001L + GROK_BEGINS_MS), "it does not")
   // One its agent waited for or ended itself says nothing more; one its agent put there itself holds no turn.
   let known = GrokWork::new()
   let _ = gb_hear(known, [gb_moved("a"), gb_done("a", false), gb_line("_x.ai/task_backgrounded", "\"update\":{\"task_id\":\"b\",\"background_reason\":\"agent\"}")])
-  debug_assert(!answer(known, "end_turn"), "over")
-  // A message taken meanwhile is answered first.
-  let asked = GrokWork::new()
-  let _ = gb_hear(asked, [gb_moved("a")])
-  debug_assert(answer(asked, "end_turn"), "held")
-  asked.took_message()
-  let _ = gb_hear(asked, [gb_done("a", false)])
-  debug_assert(!asked.over(), "its answer is under way")
-  let _ = gb_hear(asked, [gb_note("turn_completed", ",\"prompt_id\":\"interject-fallback-1\"")])
-  debug_assert(asked.over(), "answered")
+  debug_assert(!gb_answers(known, "end_turn"), "over")
+}
+
+test "grok: a message taken while a turn waits on its commands is answered before it ends" {
+  let work = GrokWork::new()
+  let _ = gb_hear(work, [gb_moved("a")])
+  debug_assert(gb_answers(work, "end_turn"), "held")
+  work.took_message()
+  let _ = gb_hear(work, [gb_done("a", false)])
+  debug_assert(!work.over(1000L), "its answer is due")
+  let _ = gb_hear(work, [gb_runs("interject-fallback-1")])
+  debug_assert(!work.over(9999999L), "its answer is under way")
+  let _ = gb_hear(work, [gb_over("interject-fallback-1")])
+  debug_assert(work.over(1000L), "answered")
+  // One the turn took too late to read: Grok answers it in a prompt of its own after the turn's.
+  let late = GrokWork::new()
+  let _ = gb_hear(late, [gb_runs("u-1"), gb_runs(""), gb_over("u-1"), gb_runs("interject-fallback-2")])
+  debug_assert(gb_answers(late, "end_turn") && !late.over(9999999L), "followed")
+}
+
+test "grok: a message that came with the switch off leaves the command to the next one" {
+  let work = GrokWork::new()
+  let _ = gb_hear(work, [gb_note("response_completed", ""), gb_call("tool_call", "a", ""), gb_call("tool_call_update", "a", "in_progress")])
+  work.took_message()
+  let off = work.due()
+  work.keep(off)
+  debug_assert(off.join(",") == "a" && work.due().length() == 0, "this message waits")
+  work.took_message()
+  debug_assert(work.due().join(",") == "a", "turned on since: it goes")
 }
 
 test "grok: live, a running command is moved for a message and its turn ends once Grok said how it went" (w : World) {
@@ -142,17 +184,42 @@ test "grok: a turn that waits on a moved command is followed by the next station
   let left = AcpProcess::new(bs_io([], fn(_ : String) -> Array[String] { [] }), spec, input, AgyState::unwatched())
   left.session = "grok-s1"
   left.owner = "prompt:1"
-  left.warm.grok_work.moved.push("tc-1")
-  left.warm.grok_work.answered = true
+  let _ = gb_hear(left.warm.grok_work, [gb_moved("tc-1"), gb_done("tc-1", true), gb_runs("task-completed-tc-1"), gb_call("tool_call_update", "tc-2", "in_progress")])
+  debug_assert(gb_answers(left.warm.grok_work, "end_turn"), "held")
+  left.warm.grok_work.took_message()
   let snap = match base_codec::json_parse(left.snapshot("grok-1")) { Ok(j) => j; Err(_) => panic("snapshot") }
   let given : Array[String] = []
-  let rest = [gb_done("tc-1", true), gb_note("turn_completed", ",\"prompt_id\":\"task-completed-tc-1\"")]
+  let rest = [gb_over("task-completed-tc-1")]
   let next = AcpProcess::new(gb_says(given, rest), spec, input, AgyState::unwatched())
   next.take(snap, "grok-s1", "", true)
-  debug_assert(next.warm.grok_work.answered && next.warm.grok_work.moved.join(",") == "tc-1", "handed over")
+  let took = next.warm.grok_work
+  debug_assert(base_codec::json_stringify(took.snapshot()) == base_codec::json_stringify(left.warm.grok_work.snapshot()), "handed over whole")
+  debug_assert(took.answered && took.owed.join(",") == "tc-1" && took.current == "task-completed-tc-1" && took.due().join(",") == "tc-2", "as it was")
   let res = acp_exchange(None, next, spec, "", input, stop)
   debug_assert(res.is_ok() && given.length() == 0 && next.owner == "", "followed to its end: " + match res { Ok(_) => given.join(""); Err(e) => e })
   rl_rm_tree(dir)
+}
+
+test "grok: a turn stopped with a command moved ends its process, one stopped with none keeps it" (w : World) {
+  station_sys::set_world(w)
+  for moved in [true, false] {
+    let dir = rl_temp_dir("grok-moved-stop")
+    let stop = host_runtime::CancelToken::new()
+    let (input, _, _) = rdl_make_input(dir, "k-grok", "t-1", "", "", "", "grok-s1", false, stop)
+    let spec = acp_live_spec(station_drivers::RuntimeKind::Grok, dir, None)
+    let given : Array[String] = []
+    let lines = [gb_runs("u-1"), gb_over("u-1"), "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"cancelled\"}}"]
+    let p = AcpProcess::new(gb_says(given, lines), spec, input, AgyState::unwatched())
+    p.session = "grok-s1"
+    p.owner = "prompt:1"
+    if moved { let _ = gb_hear(p.warm.grok_work, [gb_moved("tc-1")]) }
+    host_runtime::cancel(input.stop)
+    let res = acp_exchange(None, p, spec, "", input, host_runtime::CancelToken::new())
+    debug_assert(given.join("").contains("session/cancel"), "told: " + given.join(""))
+    // (an error ends the process, and what runs in it)
+    debug_assert(if moved { res == Err("agent stopped") } else { res.is_ok() }, "stopped: " + match res { Ok(_) => "ok"; Err(e) => e })
+    rl_rm_tree(dir)
+  }
 }
 
 // A process that says `lines` and takes what is written into `given`.

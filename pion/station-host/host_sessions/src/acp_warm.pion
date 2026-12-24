@@ -340,12 +340,8 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
-    // (commands moved to the background, and whether the turn's prompt was answered already: grok_background.pion)
-    let work = self.warm.grok_work
-    if work.moved.length() > 0 {
-      fields.push(("behind", station_common::json_str_arr(work.moved)))
-      fields.push(("answered", base_codec::json_bool(work.answered)))
-    }
+    // (grok_background.pion)
+    if busy { fields.push(("commands", self.warm.grok_work.snapshot())) }
   } else if rt == "acp" {
     fields.push(("acpSessionId",base_codec::json_str(self.session)))
     fields.push(("agentCapabilities",self.generic_caps))
@@ -492,14 +488,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     }
     _ => ()
   }
-  match prop(snap, "behind") {
-    Arr(xs) => {
-      let work = self.warm.grok_work
-      for x in xs { match x { Str(id) if id != "" => work.moved.push(id); _ => () } }
-      work.answered = work.moved.length() > 0 && prop(snap, "answered") is Bool(true)
-    }
-    _ => ()
-  }
+  self.warm.grok_work.take(prop(snap, "commands"))
   match prop(snap,"availableModels") {
     Arr(xs) => {
       let offered : Array[base_codec::Json] = []
