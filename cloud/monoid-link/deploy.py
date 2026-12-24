@@ -708,34 +708,25 @@ def check_app_monoid_build(expected_jwks_sha256: str | None = None) -> str:
 PROPAGATION_TIMEOUT_SECONDS = 300.0
 PROPAGATION_INTERVAL_SECONDS = 10.0
 PROPAGATION_MAX_ATTEMPTS = 30
+CHECK_FAILURE_MAX_ATTEMPTS = 3
 
 
-def _probe_with_propagation_retry(
-    label: str,
-    check_fn,
-    *,
-    max_attempts: int = PROPAGATION_MAX_ATTEMPTS,
-    interval_seconds: float = PROPAGATION_INTERVAL_SECONDS,
-    deadline: float | None = None,
-) -> None:
-    last_error: str | None = None
-    for attempt in range(max_attempts):
-        try:
-            check_fn()
-            return
-        except (OSError, http.client.HTTPException, ValueError, AssertionError) as err:
-            last_error = str(err)
-            if attempt + 1 >= max_attempts:
-                break
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                sleep_for = min(interval_seconds, remaining)
-            else:
-                sleep_for = interval_seconds
-            # timer: wait for newly deployed Cloudflare custom-domain DNS/SSL readiness (up to ~5m)
-            time.sleep(sleep_for)
+class _DomainNotReadyError(Exception):
+    """Transport, TLS, or Cloudflare 5xx error indicating the custom domain is not ready yet."""
+
+
+class _PostDeployCheckFailedError(Exception):
+    """Non-5xx status or payload mismatch from a reachable endpoint after deploy."""
+
+
+def _response_snippet(raw: bytes, limit: int = 160) -> str:
+    text = re.sub(r"\s+", " ", raw.decode("utf-8", errors="replace")).strip()
+    if len(text) > limit:
+        text = text[:limit] + "..."
+    return text or "<empty>"
+
+
+def _fail_not_ready(label: str, last_error: str | None) -> None:
     fail(
         f"Worker `{WORKER_NAME}` 已经部署成功，但自定义域名 `{CUSTOM_DOMAIN}` 在 5 分钟内尚未就绪"
         f"（DNS/SSL 仍在生效中），请勿误判为未部署，请检查 Cloudflare Custom Domain 状态后复测。"
@@ -743,9 +734,73 @@ def _probe_with_propagation_retry(
     )
 
 
+def _fail_check_failed(label: str, last_error: str | None) -> None:
+    fail(
+        f"新版本已在 `{CUSTOM_DOMAIN}` 上线，但部署后检查不通过：{label}（{last_error}）。"
+        f"请立即排查该问题，或使用上一个正常的 `main` commit 重新触发 `deploy-link.yml`。"
+    )
+
+
+def _probe_with_propagation_retry(
+    label: str,
+    check_fn,
+    *,
+    max_attempts: int = PROPAGATION_MAX_ATTEMPTS,
+    check_max_attempts: int = CHECK_FAILURE_MAX_ATTEMPTS,
+    interval_seconds: float = PROPAGATION_INTERVAL_SECONDS,
+    deadline: float | None = None,
+) -> None:
+    not_ready_attempts = 0
+    check_fail_attempts = 0
+    last_kind = "not_ready"
+    last_error: str | None = None
+
+    while True:
+        try:
+            check_fn()
+            return
+        except _PostDeployCheckFailedError as err:
+            last_kind = "check_failed"
+            last_error = str(err)
+            check_fail_attempts += 1
+            if check_fail_attempts >= check_max_attempts:
+                break
+        except (_DomainNotReadyError, OSError, http.client.HTTPException) as err:
+            last_kind = "not_ready"
+            last_error = str(err)
+            not_ready_attempts += 1
+            if not_ready_attempts >= max_attempts:
+                break
+
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sleep_for = min(interval_seconds, remaining)
+        else:
+            sleep_for = interval_seconds
+        # timer: wait for custom-domain readiness (~5m) or brief edge convergence (~30s)
+        time.sleep(sleep_for)
+
+    if last_kind == "check_failed":
+        _fail_check_failed(label, last_error)
+    _fail_not_ready(label, last_error)
+
+
+def _probe_http(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, body: bytes | None = None, timeout: int = 30) -> tuple[int, str, bytes]:
+    try:
+        status, content_type, raw = _http_request(url, method=method, headers=headers, body=body, timeout=timeout)
+    except (OSError, http.client.HTTPException) as err:
+        raise _DomainNotReadyError(str(err)) from err
+    if 500 <= status < 600:
+        raise _DomainNotReadyError(f"HTTP {status}: {_response_snippet(raw)}")
+    return status, content_type, raw
+
+
 def check_link_monoid_build(
     *,
     max_attempts: int = PROPAGATION_MAX_ATTEMPTS,
+    check_max_attempts: int = CHECK_FAILURE_MAX_ATTEMPTS,
     interval_seconds: float = PROPAGATION_INTERVAL_SECONDS,
     timeout_seconds: float = PROPAGATION_TIMEOUT_SECONDS,
 ) -> None:
@@ -756,41 +811,53 @@ def check_link_monoid_build(
         return max(1, min(30, int(remaining)))
 
     def check_healthz() -> None:
-        status, _, raw = _http_request(f"{LINK_BASE_URL}/healthz", timeout=req_timeout())
+        status, _, raw = _probe_http(f"{LINK_BASE_URL}/healthz", timeout=req_timeout())
+        if status == 404:
+            raise _DomainNotReadyError(f"HTTP 404: {_response_snippet(raw)}")
         if status != 200:
-            raise AssertionError(f"HTTP {status}, expected 200")
-        body = json.loads(raw.decode("utf-8"))
+            raise _PostDeployCheckFailedError(f"HTTP {status}, expected 200; body={_response_snippet(raw)}")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError as err:
+            raise _PostDeployCheckFailedError(f"HTTP 200 invalid JSON ({err}); body={_response_snippet(raw)}") from err
         if not isinstance(body, dict) or body.get("ok") is not True:
-            raise AssertionError(f"unexpected body: {raw[:200]!r}")
+            raise _PostDeployCheckFailedError(f"HTTP 200 unexpected body: {_response_snippet(raw)}")
 
     def check_register_disabled() -> None:
-        status, _, raw = _http_request(
+        status, _, raw = _probe_http(
             f"{LINK_BASE_URL}/api/v1/auth/register",
             method="POST",
             headers={"content-type": "application/json"},
             body=b"{}",
             timeout=req_timeout(),
         )
+        snippet = _response_snippet(raw)
         if status != 403:
-            raise AssertionError(f"HTTP {status}, expected 403")
-        text = raw.decode("utf-8", errors="replace")
-        if "password_auth_disabled" not in text:
-            raise AssertionError(f"missing password_auth_disabled in response: {text[:200]!r}")
+            raise _PostDeployCheckFailedError(f"HTTP {status}, expected 403 password_auth_disabled; body={snippet}")
+        if "password_auth_disabled" not in raw.decode("utf-8", errors="replace"):
+            raise _PostDeployCheckFailedError(f"HTTP 403 missing password_auth_disabled; body={snippet}")
 
     def check_root_404_json() -> None:
-        status, content_type, raw = _http_request(f"{LINK_BASE_URL}/", timeout=req_timeout())
+        status, content_type, raw = _probe_http(f"{LINK_BASE_URL}/", timeout=req_timeout())
+        snippet = _response_snippet(raw)
         if status != 404:
-            raise AssertionError(f"HTTP {status}, expected 404")
+            raise _PostDeployCheckFailedError(f"HTTP {status}, expected 404 JSON; body={snippet}")
         if "application/json" not in content_type.lower():
-            raise AssertionError(f"expected JSON content-type, got {content_type!r}")
-        parsed = json.loads(raw.decode("utf-8"))
+            raise _PostDeployCheckFailedError(
+                f"HTTP 404 expected JSON content-type, got {content_type!r}; body={snippet}"
+            )
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except ValueError as err:
+            raise _PostDeployCheckFailedError(f"HTTP 404 invalid JSON ({err}); body={snippet}") from err
         if not isinstance(parsed, dict):
-            raise AssertionError("expected JSON object body for 404")
+            raise _PostDeployCheckFailedError(f"HTTP 404 expected JSON object; body={snippet}")
 
     _probe_with_propagation_retry(
         f"GET {LINK_BASE_URL}/healthz",
         check_healthz,
         max_attempts=max_attempts,
+        check_max_attempts=check_max_attempts,
         interval_seconds=interval_seconds,
         deadline=deadline,
     )
@@ -798,6 +865,7 @@ def check_link_monoid_build(
         f"POST {LINK_BASE_URL}/api/v1/auth/register",
         check_register_disabled,
         max_attempts=max_attempts,
+        check_max_attempts=check_max_attempts,
         interval_seconds=interval_seconds,
         deadline=deadline,
     )
@@ -805,6 +873,7 @@ def check_link_monoid_build(
         f"GET {LINK_BASE_URL}/",
         check_root_404_json,
         max_attempts=max_attempts,
+        check_max_attempts=check_max_attempts,
         interval_seconds=interval_seconds,
         deadline=deadline,
     )

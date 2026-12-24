@@ -330,6 +330,90 @@ class MonoidLinkDeployTests(unittest.TestCase):
         self.assertLessEqual(calls["n"], 30)
         self.assertIn("已经部署成功", stderr2.getvalue())
 
+        # Class 1: /healthz returns Cloudflare 502 -> treated as domain not ready yet.
+        stderr_502 = io.StringIO()
+        with mock.patch.object(deploy, "_http_request", return_value=(502, "text/html", b"bad gateway")), \
+                mock.patch.object(deploy.time, "monotonic", side_effect=lambda: 0.0), \
+                mock.patch.object(deploy.time, "sleep") as sleep_502, \
+                mock.patch("sys.stderr", stderr_502):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build(max_attempts=3, interval_seconds=10.0)
+        self.assertEqual(sleep_502.call_count, 2)
+        self.assertIn("域名", stderr_502.getvalue())
+        self.assertIn("尚未就绪", stderr_502.getvalue())
+        self.assertIn("DNS/SSL", stderr_502.getvalue())
+
+    def test_post_deploy_check_failure_distinguished_from_domain_not_ready(self):
+        self.assertEqual(deploy.CHECK_FAILURE_MAX_ATTEMPTS, 3)
+
+        # Class 2: /healthz is 200 {"ok":true}, but POST /api/v1/auth/register returns 200.
+        reg_calls = {"n": 0}
+
+        def fake_http_reg_200(url, method="GET", **_kwargs):
+            if url == f"{deploy.LINK_BASE_URL}/healthz":
+                return 200, "application/json", b'{"ok":true}'
+            if url == f"{deploy.LINK_BASE_URL}/api/v1/auth/register" and method == "POST":
+                reg_calls["n"] += 1
+                return 200, "application/json", b'{"created":true}'
+            raise AssertionError(f"unexpected {method} {url}")
+
+        stderr = io.StringIO()
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http_reg_200), \
+                mock.patch.object(deploy.time, "sleep") as sleep, \
+                mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build(interval_seconds=10.0)
+        self.assertEqual(reg_calls["n"], 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(10.0), mock.call(10.0)])
+        msg = stderr.getvalue()
+        self.assertIn("新版本已在 `link.monoid.build` 上线，但部署后检查不通过", msg)
+        self.assertIn("POST https://link.monoid.build/api/v1/auth/register", msg)
+        self.assertIn("HTTP 200", msg)
+        self.assertIn("created", msg)
+        self.assertIn("deploy-link.yml", msg)
+        for forbidden in ("not ready", "域名尚未就绪", "尚未就绪", "dns", "ssl"):
+            self.assertNotIn(forbidden, msg.lower())
+
+        # Class 2: /healthz and register pass, GET / returns 200 HTML.
+        root_calls = {"n": 0}
+
+        def fake_http_root_200(url, method="GET", **_kwargs):
+            if url == f"{deploy.LINK_BASE_URL}/healthz":
+                return 200, "application/json", b'{"ok":true}'
+            if url == f"{deploy.LINK_BASE_URL}/api/v1/auth/register" and method == "POST":
+                return 403, "application/json", b'{"error":"password_auth_disabled"}'
+            if url == f"{deploy.LINK_BASE_URL}/":
+                root_calls["n"] += 1
+                return 200, "text/html", b"<html>wrong app</html>"
+            raise AssertionError(f"unexpected {method} {url}")
+
+        stderr_root = io.StringIO()
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http_root_200), \
+                mock.patch.object(deploy.time, "sleep") as sleep_root, \
+                mock.patch("sys.stderr", stderr_root):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build(interval_seconds=10.0)
+        self.assertEqual(root_calls["n"], 3)
+        self.assertEqual(sleep_root.call_args_list, [mock.call(10.0), mock.call(10.0)])
+        root_msg = stderr_root.getvalue()
+        self.assertIn("新版本已在 `link.monoid.build` 上线，但部署后检查不通过", root_msg)
+        self.assertIn("GET https://link.monoid.build/", root_msg)
+        self.assertIn("HTTP 200", root_msg)
+        for forbidden in ("not ready", "域名尚未就绪", "尚未就绪", "dns", "ssl"):
+            self.assertNotIn(forbidden, root_msg.lower())
+
+        # Convergence: one bad register response followed by 403 passes.
+        seq = iter([
+            (200, "application/json", b'{"ok":true}'),
+            (200, "application/json", b'{"old":true}'),
+            (403, "application/json", b'{"error":"password_auth_disabled"}'),
+            (404, "application/json", b'{"error":"not_found"}'),
+        ])
+        with mock.patch.object(deploy, "_http_request", side_effect=lambda *_a, **_kw: next(seq)), \
+                mock.patch.object(deploy.time, "sleep") as sleep_conv:
+            deploy.check_link_monoid_build(interval_seconds=10.0)
+        self.assertEqual(sleep_conv.call_args_list, [mock.call(10.0)])
+
 
 if __name__ == "__main__":
     unittest.main()
