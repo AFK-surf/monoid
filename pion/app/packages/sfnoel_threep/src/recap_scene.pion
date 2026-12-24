@@ -238,7 +238,8 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
 ///| The same scene with no device: each `draw` adds its commands to `recorder`, and the drawing buffer is
 ///| `recap_screen_target`, of the size `drawing_buffer_size` says.
 pub fn RecapScene::record(recorder : RecapRecorder, width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
-  let n = threep::WebGLRenderer::new_with_backend(recorder.backend(), width.max(1), height.max(1))
+  // (the screen target has one sample and no depth: both are the post's own targets' alone)
+  let n = threep::WebGLRenderer::new_with_backend(recorder.backend(), width.max(1), height.max(1), antialias=false)
   recap_scene_whole(n, Some(recorder), width, height, dpr, dark)
 }
 

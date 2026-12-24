@@ -235,7 +235,7 @@ test "async player enforces single-in-flight, drops stale generations, and propa
   let mut disposes = 0
   ctx.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(_, _, _) => starts = starts + 1
+      .Start(_, _, _, _) => starts = starts + 1
       .Render(gen, _, _, _, _, _) => {
         renders = renders + 1
         let px = Bytes::new(16)
@@ -263,7 +263,7 @@ test "async player enforces single-in-flight, drops stale generations, and propa
   worker_u.close()
   ctx_u.run_loop(fn(cmd, emit) {
     match cmd {
-      .Start(gen, _, _) => emit(.Unavailable(gen))
+      .Start(gen, _, _, _) => emit(.Unavailable(gen))
       _ => ()
     }
   })
@@ -478,7 +478,7 @@ test "async player poll drains Ready without queueing a redundant Render and cle
   let mut disposes = 0
   ctx.run_loop(fn(cmd, _) {
     match cmd {
-      .Start(_, _, _) => starts = starts + 1
+      .Start(_, _, _, _) => starts = starts + 1
       .Render(gen, _, _, _, _, _) =>
       if gen == 1 {
         gen1_renders = gen1_renders + 1
