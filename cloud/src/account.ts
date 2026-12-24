@@ -594,7 +594,12 @@ export class Account extends DurableObject<Env> {
   async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
-      const data = this.data() ?? { ...identity, blocked: false, sessions: [] };
+      const existing = this.data();
+      if (!existing) {
+        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      }
+      const data = existing ?? { ...identity, blocked: false, sessions: [] };
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);
@@ -772,6 +777,13 @@ export class Account extends DurableObject<Env> {
     if (testChannel && !(await this.beta(claims.sub))) return "not_beta";
     const bucket = quota === "credential" ? "quota-credential" : quota ? "quota-lock" : "quota";
     return this.charge(bucket, requestId) ? true : "limited";
+  }
+
+  /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
+  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+    const data = this.data();
+    if (!data) return null;
+    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has

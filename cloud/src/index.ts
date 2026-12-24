@@ -25,12 +25,14 @@ import { TUI_FEED } from "./install-tui.ts";
 import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
 import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, isLang, requestLang, setCloud, tr } from "./i18n.ts";
+import { lookupIdentityClient } from "./grants.ts";
 import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { logAdminDenied } from "./admin";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
+import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
 import { passwordAccounts, passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
@@ -440,6 +442,17 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   }
   if (path === "/v1/auth/device/complete" && request.method === "GET") {
     const lang = requestLang(request);
+    const client = lookupIdentityClient(url.searchParams.get("client"));
+    if (client) {
+      const title = tr(lang, "cloud.login.identity.completeTitle", { client: client.displayName });
+      const body = tr(lang, "cloud.login.identity.completeBody", { client: `<strong>${escape(client.displayName)}</strong>` });
+      return identityPage(
+        lang,
+        title,
+        `<div class="state-icon ok">${CHECK_ICON}</div><h1>${escape(title)}</h1><p class="subtitle">${body}</p>`,
+        { idpLabel: tr(lang, "cloud.login.identity.idp") },
+      );
+    }
     return devicePage(lang, tr(lang, "cloud.login.complete.title"), `<p>${tr(lang, "cloud.login.complete.body")}</p>`);
   }
   // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
@@ -461,8 +474,14 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         return path.endsWith("/cancel") ? env.LOGINS.getByName(body.id).cancelDevice(body.code_verifier) : env.LOGINS.getByName(body.id).pollDevice(body.code_verifier);
       }
       if (!validSecret(body.code_challenge) || typeof body.name !== "string") return reply({ error: "invalid_login" }, 400);
+      let identity: { clientId: string; nonce: string } | undefined;
+      if (body.client_id !== undefined || body.nonce !== undefined) {
+        const client = lookupIdentityClient(body.client_id);
+        if (!client || !validSecret(body.nonce)) return reply({ error: "invalid_login" }, 400);
+        identity = { clientId: client.id, nonce: body.nonce };
+      }
       if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
-      return env.LOGINS.getByName(body.id).startDevice(body.id, body.code_challenge, body.name, env.PUBLIC_ORIGIN);
+      return env.LOGINS.getByName(body.id).startDevice(body.id, body.code_challenge, body.name, env.PUBLIC_ORIGIN, identity);
     } catch {
       return reply({ error: "invalid_request" }, 400);
     }

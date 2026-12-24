@@ -16,13 +16,94 @@ import {
   decodeBase64UrlStrict,
   encodeBase64Url,
 } from "../../shared/pq-sig.ts";
-import { nowSeconds } from "./auth";
+import { nowSeconds, randomSecret, validSecret } from "./auth";
 import { fail } from "./directory/types";
 import type { Env } from "./env";
 import { hubIdentityOrigin } from "./hub-identity";
 
 export const MEMBER_TTL_SEC = 30 * 24 * 60 * 60;
 export const CREDENTIAL_ISSUER = "stillfail-cloud";
+export const IDENTITY_TOKEN_TYPE = "monoid-identity+jwt";
+export const IDENTITY_TOKEN_TTL_SEC = 120;
+
+export interface IdentityClient {
+  id: string;
+  audience: string;
+  displayName: string;
+  redirects: readonly string[];
+}
+
+export const IDENTITY_CLIENTS: Readonly<Record<string, IdentityClient>> = {
+  "monoid-link": {
+    id: "monoid-link",
+    audience: "monoid.link",
+    displayName: "monoid.link",
+    redirects: ["monoidlink://auth/callback"],
+  },
+};
+
+export function lookupIdentityClient(clientId: unknown): IdentityClient | null {
+  if (typeof clientId !== "string" || !Object.hasOwn(IDENTITY_CLIENTS, clientId)) return null;
+  return IDENTITY_CLIENTS[clientId]!;
+}
+
+export function lookupIdentityAudience(audience: unknown): string | null {
+  if (typeof audience !== "string") return null;
+  for (const client of Object.values(IDENTITY_CLIENTS)) {
+    if (client.audience === audience) return client.audience;
+  }
+  return null;
+}
+
+export function validIdentityRedirect(client: IdentityClient, value: string): boolean {
+  if (client.redirects.includes(value)) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+export interface IdentityTokenClaims {
+  audience: string;
+  sub: string;
+  name: string;
+  picture: string;
+  nonce: string;
+}
+
+/**
+ * Signs a short-lived, audience-scoped, nonce-bound Ed25519 identity assertion (`monoid-identity+jwt`)
+ * reusing the existing grant signing key. Never includes `email` or any Monoid session identifier.
+ */
+export async function signIdentityToken(
+  env: Env,
+  claims: IdentityTokenClaims,
+): Promise<{ identity_token: string; token_type: typeof IDENTITY_TOKEN_TYPE; audience: string; expires_at: number }> {
+  const audience = lookupIdentityAudience(claims.audience);
+  if (!audience) throw new Error("invalid identity audience");
+  if (!validSecret(claims.nonce)) throw new Error("invalid identity nonce");
+  if (!claims.sub || typeof claims.sub !== "string") throw new Error("invalid identity subject");
+  const now = nowSeconds();
+  const expires = now + IDENTITY_TOKEN_TTL_SEC;
+  const jwk = privateJwk(env);
+  const key = await importJWK(jwk, "EdDSA");
+  const identity_token = await new SignJWT({
+    name: claims.name,
+    picture: claims.picture,
+    nonce: claims.nonce,
+  })
+    .setProtectedHeader({ alg: "EdDSA", typ: IDENTITY_TOKEN_TYPE, kid: jwk.kid })
+    .setIssuer(CREDENTIAL_ISSUER)
+    .setAudience(audience)
+    .setSubject(claims.sub)
+    .setIssuedAt(now)
+    .setExpirationTime(expires)
+    .setJti(randomSecret())
+    .sign(key);
+  return { identity_token, token_type: IDENTITY_TOKEN_TYPE, audience, expires_at: expires };
+}
 
 export interface MemberClaims {
   sub: string;
