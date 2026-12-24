@@ -296,7 +296,7 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// was sent from here the core has not taken over yet (`still`, its row before it followed where it goes close under
 /// it), each by the key it was sent as where a row of the core's took it over (`kept`'s sent_as), then where it stands
 /// and its agents at work, then the agents what is on its way set at work (`answered`: answered_at's).
-fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut) -> (ChatBodyParts, ChatBodyParts) {
+fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool) -> (ChatBodyParts, ChatBodyParts) {
   let over : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   let under : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
@@ -383,8 +383,9 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     }
     if !v.archived && !v.offline && v.moving is Option::None {
       match v.switch_station {
-        Some(sw) => put_tail(sfbase::Entry::SwitchStation(sw))
-        Option::None => ()
+        // (said by the notice of the turn that is stuck, where it is there: no card of its own)
+        Some(sw) if !switch_carried(sw) => put_tail(sfbase::Entry::SwitchStation(sw))
+        _ => ()
       }
     }
     if v.archived {
@@ -655,7 +656,10 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let ends = signals::computed_by(fn(_) {
     let v = head()
     let (still, _) = taken.get()
-    chat_body_ends(kept, v, msgs.keys().is_empty(), still, chat_body_answered(v, msgs, still, card), turns)
+    chat_body_ends(kept, v, msgs.keys().is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
+      let keys = msgs.keys()
+      sfbase::switch_carried(sw, keys.length(), fn(i) { msgs.get(keys[i]) })
+    })
   }, same=fn(a, b) {
     if a.0.keys != b.0.keys || a.1.keys != b.1.keys {
       return false

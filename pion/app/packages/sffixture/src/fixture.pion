@@ -3287,7 +3287,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
       }
       match name {
         "session.retry" => {
-          if f.mode == "chat-turn-failed" || f.mode == "chat-turn-unanswered" || f.mode == "chat-turn-quota" {
+          if f.mode == "chat-turn-failed" || f.mode == "chat-turn-unanswered" || f.mode == "chat-turn-quota" || f.mode == "chat-stuck" {
             f.step += 1
             f.changed()
           } else if f.mode == "chat-turn-failed-repeated" {
@@ -3309,7 +3309,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "session.cancelRetry" => {
-          if f.mode == "chat-overload-after" || f.mode == "chat-turn-network-wait" || f.mode == "chat-turn-quota" {
+          if f.mode == "chat-overload-after" || f.mode == "chat-turn-network-wait" || f.mode == "chat-turn-quota" || f.mode == "chat-stuck" {
             f.step += 1
             f.changed()
           }
