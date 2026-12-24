@@ -1,0 +1,123 @@
+import "hostapi"
+import "sf"
+import "sfbase"
+import "ui"
+
+// The recap while its scene gets ready: with a player that waits unseen (a page's) the app under it is used as if it were
+// not there, and it covers the app from its first frame on; with any other it covers it from its opening.
+
+///|
+/// The recap over an app of one button and one key handler, `ready` telling whether its scene has a frame.
+struct RecapWait {
+  t : ui::Tester
+  src : sfbase::Source
+  mut ready : Bool
+  mut failed : Bool
+  mut pressed : Int
+  mut made : Int
+  mut disposed : Int
+}
+
+fn recap_wait(waits_unseen : Bool) -> RecapWait {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let at : Array[RecapWait] = []
+  let loc = "src/sfnoel/recap_wait_wbtest_test.pion"
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(app) {
+        app.grow(.Is(1.0), loc~).on_press(fn() { at[0].pressed = at[0].pressed + 1 }) |> ignore
+      }, loc~) |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_wait_wbtest_test.pion:39@stillfail",
+  )
+  let g = RecapWait::{ t, src, ready: false, failed: false, pressed: 0, made: 0, disposed: 0 }
+  at.push(g)
+  recap_register_3d_player(
+    Recap3dPlayer::{
+      create: fn(_) {
+        g.made = g.made + 1
+        g.made
+      },
+      resize: fn(_, _, _, _) { false },
+      render_to_rgba: fn(_, _, _) { None },
+      dispose: fn(_) { g.disposed = g.disposed + 1 },
+      step: Some(fn(_, _, _, _, _, _) { if g.failed { .Failed } else if g.ready { .Ready(2, 2, Bytes::new(16)) } else { .Pending } }),
+    },
+    waits_unseen~,
+  )
+  t.draw()
+  g
+}
+
+fn recap_wait_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("recap wait: " + msg)
+  }
+}
+
+///| Whether a press in the middle of the window comes to the app.
+fn RecapWait::app_pressed(self : RecapWait) -> Bool {
+  let n = self.pressed
+  self.t.tap(640.0, 400.0)
+  self.t.frames(1)
+  self.pressed == n + 1
+}
+
+test "recap: while a page's scene gets ready the app under it is used, and it covers the app from its first frame on" {
+  let g = recap_wait(true)
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_wait_check(g.app_pressed(), "the app takes its presses")
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(5)
+  recap_wait_check(recap_asked() && !recap_open(), "asked for, nothing over the app yet")
+  recap_wait_check(g.app_pressed(), "the app is pressed while the scene gets ready")
+  g.t.key(ui::key_escape)
+  g.t.frames(1)
+  recap_wait_check(recap_asked() && g.disposed == 0, "a key of the app's never closes what is not seen")
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  recap_wait_check(g.made == 1 && g.disposed == 0, "asked again, it goes on, never begun afresh")
+  g.ready = true
+  g.t.frames(2)
+  recap_wait_check(recap_open() && !g.app_pressed(), "its first frame covers the app")
+  recap_wait_check(recap_open(), "and stays")
+  g.t.key(ui::key_escape)
+  g.t.frames(1)
+  recap_wait_check(!recap_asked() && g.disposed == 1 && g.app_pressed(), "Escape closes it, its scene given back")
+  // Closed while it gets ready: given back too.
+  g.ready = false
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  recap_close(mark_seen=false)
+  g.t.frames(1)
+  recap_wait_check(g.made == 2 && g.disposed == 2 && g.app_pressed(), "closed while it waits")
+  // Its scene fails: the summary card covers the app at once.
+  g.failed = true
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  recap_wait_check(recap_open() && g.disposed == 3 && !g.app_pressed(), "the summary card in its place")
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: with a player that does not wait unseen it covers the app from its opening" {
+  let g = recap_wait(false)
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  recap_wait_check(recap_open() && !g.app_pressed(), "covers the app before its first frame")
+  recap_open_manual(src=Some(g.src))
+  g.t.frames(2)
+  recap_wait_check(g.made == 2 && g.disposed == 1, "asked again, it begins afresh")
+  recap_unregister_3d_player()
+  recap_reset()
+}
