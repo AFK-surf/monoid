@@ -1075,6 +1075,20 @@ fn parse_controlled_workspaces(raw : Option[base_codec::Json]) -> Array[Controll
                 Some(base_codec::Json::Null) | None => pfs.push(("version", base_codec::json_null()))
                 _ => pfs.push(("version", base_codec::json_null()))
               }
+              // Like ordinary peers, loopback E2E fixtures supply direct addresses. Production cloud omits them.
+              match base_codec::json_get(p, "ips") {
+                Some(base_codec::Json::Arr(xs)) => {
+                  let ips : Array[base_codec::Json] = []
+                  for x in xs {
+                    match x {
+                      base_codec::Json::Str(ip) if ip != "" => ips.push(base_codec::json_str(ip))
+                      _ => ()
+                    }
+                  }
+                  if ips.length() > 0 { pfs.push(("ips", base_codec::json_arr(ips))) }
+                }
+                _ => ()
+              }
               peers.push(base_codec::json_obj(pfs))
             }
           }

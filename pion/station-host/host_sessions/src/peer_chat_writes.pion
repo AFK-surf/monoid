@@ -195,8 +195,13 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?
     }
     let parent_key = if peer == "" { parent } else { "" }
+    let opener_title = if inbound_controller {
+      inbound_controller_origin_from_cloud(cloud, peer)
+    } else {
+      field(prop(ask,"from"),"title")
+    }
     let _ = db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,opener_title,created_at,led) VALUES('',?1,?2,?3,?4,?5,?6,?7,?8,?9)",[
-      child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(field(prop(ask,"from"),"title")),base_codec::json_int64(now),led,
+      child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(opener_title),base_codec::json_int64(now),led,
     ],parent_key,child,true)?
     if !(copy is Null) {
       let row = db.first("SELECT workspace FROM sessions WHERE key=?1",[child_j])?.unwrap_or(Map::new())

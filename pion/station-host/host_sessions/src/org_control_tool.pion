@@ -37,6 +37,22 @@ fn org_control_escape_markers(content : String) -> String {
   .replace("[END EXTERNAL WORKSPACE DATA", "[END EXTERNAL WORKSPACE DATA (escaped)")
 }
 
+/// Trusted external-workspace origin label for inbound controller requests, derived strictly from B's local cloud.json
+/// `inbound_controllers` (keyed by authenticated mesh `peer`), never from the caller's self-reported `from`.
+fn inbound_controller_origin_from_cloud(cloud : base_codec::Json, peer : String) -> String {
+  let mut label = ""
+  for ic in values(prop(cloud, "inbound_controllers")) {
+    if field(ic, "id") == peer {
+      let ws_name = optional(field(ic, "workspace_name")).unwrap_or(field(ic, "workspace"))
+      let st_name = optional(field(ic, "name")).unwrap_or(peer)
+      label = if ws_name != "" { ws_name + " / " + st_name } else { st_name }
+      break
+    }
+  }
+  let safe = org_control_sanitize_label(if label != "" { label } else { peer })
+  "[External workspace: " + safe + "]"
+}
+
 pub fn org_control_wrap(ws_name : String, ws_id : String, st_name : String, st_id : String, content : String) -> String {
   let wlabel = org_control_sanitize_label(if ws_name != "" { ws_name } else { ws_id })
   let slabel = org_control_sanitize_label(if st_name != "" { st_name } else { st_id })

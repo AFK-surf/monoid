@@ -149,3 +149,69 @@ test "org-oneway-ctrl mesh: Plane::rosters emits inbound_controllers separately 
   let r_empty = p.rosters(1700000000L)
   debug_assert(base_codec::json_stringify(base_codec::json_get(r_empty, "inbound_controllers").unwrap_or(base_codec::json_null())) == "[]", "empty inbound_controllers must emit []")
 }
+
+test "org-oneway-ctrl mesh: inbound controller preserves xshare.changed and OUTSIDE_SHARE_METHODS on outside channel" {
+  let ic_a = "[{\"id\":\"st_a\",\"name\":\"alpha-1\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\"}]"
+  let store_b = oc_test_store("ws_b", "st_b", "agent", true, "[]", ic_a)
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) { Ok(k) => k; Err(e) => panic(e) }
+  let p = Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store_b, key),
+    version: "0.0.0", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/oc_outside_test", "st_b", store_b, 1700000000L, store_b.fs),
+    ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_outside_test"), cloud_entry: CloudEntryWatch::new(""),
+    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+  }
+  let q_share = PeerQueue::new()
+  let q_out = PeerQueue::new()
+  p.serve(["share."], base_codec::json_obj([]), q_share, 0L, [], "", None)
+  p.net.outside = Some((q_out, 0L))
+  let secs = 1700000000L
+
+  // 1. With control edge A->B active, xshare.changed routes to outside queue (never inbound_controller).
+  let q_xs = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_xs = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("xshare.changed"))]))])
+  p.request_head(q_xs, h_xs, 1000L, secs)
+  match q_out.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller && r.peer == "st_a" && r.workspace == "ws_b", "xshare.changed routed to outside")
+    None => panic("expected xshare.changed in outside queue while control edge active")
+  }
+  debug_assert(q_share.try_take().is_none(), "xshare.changed not routed to share sink")
+
+  // 2. With control edge A->B active, share.list and share.changed route to share sink with outside=true.
+  for sm in ["share.list", "share.changed"] {
+    debug_assert(!inbound_controller_method(sm), sm + " must never be added to inbound_controller_method")
+    let qs = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+    let hs = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str(sm))]))])
+    p.request_head(qs, hs, 1001L, secs)
+    match q_share.try_take() {
+      Some(r) => debug_assert(r.outside && !r.inbound_controller && r.peer == "st_a" && r.workspace == "ws_b", sm + " routed via outside to share sink")
+      None => panic("expected " + sm + " in share sink while control edge active")
+    }
+    debug_assert(q_out.try_take().is_none(), sm + " not routed to xshare outside queue")
+  }
+
+  // 3. memory.put is STILL rejected.
+  let q_bad = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_bad = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("memory.put"))]))])
+  p.request_head(q_bad, h_bad, 1002L, secs)
+  debug_assert(q_out.try_take().is_none() && q_share.try_take().is_none(), "memory.put must stay rejected")
+
+  // 4. After revoking control edge A->B, outside sharing continues working identically.
+  match store_b.state { Some(s) => s.inbound_controllers = []; None => panic("missing state b") }
+  let q_xs2 = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  p.request_head(q_xs2, h_xs, 1003L, secs)
+  match q_out.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller, "xshare.changed continues after revoke")
+    None => panic("expected xshare.changed in outside queue after revoke")
+  }
+  let q_sh2 = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_sh2 = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("share.list"))]))])
+  p.request_head(q_sh2, h_sh2, 1004L, secs)
+  match q_share.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller, "share.list continues after revoke")
+    None => panic("expected share.list in share sink after revoke")
+  }
+}
