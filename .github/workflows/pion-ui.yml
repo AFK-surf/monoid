@@ -3249,7 +3249,8 @@ jobs:
             t="$(date +%s)"
             nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
               --shard 1/1 \
-              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json
+              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
+              --chunk-size 16 --jobs 1
             echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
           ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
           PID_SFSTORYBOOK=$!
@@ -3285,7 +3286,7 @@ jobs:
               --include-file reader_layout_wbtest_test.pion \
               --include-file place_top_wbtest_test.pion \
               --include-file files_shelf_idle_wbtest_test.pion \
-              --chunk-size 8 --jobs 4
+              --chunk-size 16 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
           PID_SFAPP=$!
