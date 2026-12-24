@@ -1166,8 +1166,16 @@ let row_calls : Array[String] = ["chat.pin", "chat.rename", "chat.archive"]
 // origin: chat_row.mbt:107:1:35:47
 let row_held : signals::Ref[(Int, Bool)] = signals::ref_new((0, false))
 
-// origin: chat_row.mbt:110:1:45:64
-let row_primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
+/// How long a finger stays on a chat's row before its chat is read ahead of being opened: long enough that most
+/// fingers going on to scroll have moved, short of most taps' length. Not tap_indication_ms: what shows pressed is later.
+let chat_ahead_ms : Double = 40.0
+
+/// How far (points, each way) a finger may have moved by then and be a tap still: a scroll's is on its way.
+let chat_ahead_still : Double = 3.0
+
+/// Lets go of what the last press of a chat's row reads ahead or is about to, where it did not open its chat.
+// monoid-process-global: one read ahead at a time in the whole app, whichever list or window the finger is on
+let chat_ahead_now : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: chat_row.mbt:163:1:34:34
 let sample_titles : Array[Int] = [7, 10, 6, 12, 8, 9, 5, 11]

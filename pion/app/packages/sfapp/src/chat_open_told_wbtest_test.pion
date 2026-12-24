@@ -378,12 +378,72 @@ fn cot_press(ms : Double) -> Option[sfpages::ChatPress] {
 
 ///|
 test "a chat opened by its row tells how long the press was and how far ahead the chat was read" {
-  let quick = collections::opt_unwrap(cot_press(60.0))
-  if quick.press_ms < 40.0 || quick.press_ms > 90.0 || quick.ahead_ms >= 0.0 || quick.ahead_state() != "none" {
+  let quick = collections::opt_unwrap(cot_press(30.0))
+  if quick.press_ms < 20.0 || quick.press_ms > 40.0 || quick.ahead_ms >= 0.0 || quick.ahead_state() != "none" {
     panic("a quick tap reads nothing ahead: \{quick.press_ms} \{quick.ahead_ms} \{quick.ahead_state()}")
   }
+  // (long before it shows pressed)
+  let tap = collections::opt_unwrap(cot_press(80.0))
+  if tap.press_ms < 70.0 || tap.press_ms > 100.0 || tap.ahead_state() != "ready" || tap.ahead_ms < 25.0 || tap.ahead_ms > 50.0 {
+    panic("a tap read it ahead: \{tap.press_ms} \{tap.ahead_ms} \{tap.ahead_state()}")
+  }
   let held = collections::opt_unwrap(cot_press(200.0))
-  if held.press_ms < 180.0 || held.press_ms > 230.0 || held.ahead_state() != "ready" || held.ahead_ms < 70.0 || held.ahead_ms > held.press_ms - ui::tap_indication_ms + 1.0 {
+  if held.press_ms < 180.0 || held.press_ms > 230.0 || held.ahead_state() != "ready" || held.ahead_ms < 130.0 || held.ahead_ms > held.press_ms - 39.0 {
     panic("a slower press read it ahead: \{held.press_ms} \{held.ahead_ms} \{held.ahead_state()}")
+  }
+}
+
+///|
+/// Home's list under a finger, its source counting the chats read ahead, and the chats let go of.
+fn cot_ahead_home() -> (ui::Tester, signals::Ref[Int], signals::Ref[Int], Double, Double) {
+  new_run()
+  let base = fixture_app("home")
+  let ahead = signals::ref_new(0)
+  let left = signals::ref_new(0)
+  let src = sfbase::Source::{ ..base, topic_ahead: fn(read) {
+    ahead.v += 1
+    (base.topic_ahead)(read)
+  }, leave: fn(name, params, why) {
+    if name == "chat" { left.v += 1 }
+    (base.leave)(name, params, why)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger)
+  t.frame()
+  let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+  (t, ahead, left, x, y)
+}
+
+///|
+test "scrolling the chats' list reads no chat ahead, quick or slow to begin" {
+  // (points a finger moves each 8 ms: a flick, and a drag that has not gone as far as a scroll takes by chat_ahead_ms)
+  for step in [6.0, 1.0] {
+    let (t, ahead, _, x, y) = cot_ahead_home()
+    t.press_at(x, y)
+    for i in 1..<26 {
+      t.run_for(8.0)
+      t.touch(1, x, y - step * i.to_double())
+    }
+    if ahead.v != 0 { panic("a scroll of \{step} points each 8 ms read \{ahead.v} chats ahead") }
+    t.release(x, y - step * 25.0)
+    t.run_for(500.0)
+    if ahead.v != 0 { panic("a scroll let go read \{ahead.v} chats ahead") }
+    if sfbase::app.nav.top() is sfbase::Page::Chat(_) { panic("a scroll opened a chat") }
+  }
+}
+
+///|
+test "the app put away under a finger lets go at once of what its press read ahead, or was about to" {
+  for ms in [60.0, 20.0] {
+    let (t, ahead, left, x, y) = cot_ahead_home()
+    t.press_at(x, y)
+    t.run_for(ms)
+    let read = if ms > 40.0 { 1 } else { 0 }
+    if ahead.v != read || left.v != 0 { panic("by \{ms} ms: \{ahead.v} read ahead, \{left.v} let go of") }
+    // (no frame waited for: a hidden app may draw none)
+    t.app_state(false, false)
+    if left.v != read { panic("put away, let go of at once: \{left.v}") }
+    t.app_state(true, true)
+    t.run_for(200.0)
+    if ahead.v != read { panic("the press put away read a chat ahead: \{ahead.v}") }
   }
 }

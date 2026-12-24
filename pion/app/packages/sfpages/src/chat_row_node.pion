@@ -109,6 +109,19 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   // (when the press went down, and when it began to read its chat ahead: -1.0 not)
   let pressed_at = signals::ref_new(-1.0)
   let primed_at = signals::ref_new(-1.0)
+  // (a press's read ahead still to begin, and when: none once begun, or called off)
+  let ahead_owed = signals::ref_new(false)
+  let ahead_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let let_ahead_go = fn() {
+    ahead_owed.v = false
+    (ahead_due.v)()
+    ahead_due.v = fn() { }
+    primed_at.v = -1.0
+    match primed.v {
+      Some(reader) => { primed.v = Option::None; reader.cancel() }
+      Option::None => ()
+    }
+  }
   let opened = signals::ref_new(false)
   // (its chat's whole row, asked as the hand comes to it: held while the hand is on it, pointed at, its menu open, or
   // a press waits for it)
@@ -191,12 +204,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       slot
     }
     let row = holder.box(fn(_) { }, loc="src/sfpages/chat_row_node.pion@stillfail")
-    row.owns(fn() {
-      match primed.v {
-        Some(reader) => { primed.v = Option::None; reader.cancel() }
-        Option::None => ()
-      }
-    }) |> ignore
+    row.owns(let_ahead_go) |> ignore
     // held by a finger, it lifts off the list toward the finger (iOS's context menu): a little as its time shows, all
     // the way once its menu opens, back down as the menu goes (@sf.lift_of's), a card of the raised ground over the
     // menu's scrim, drawn in from the screen's sides (row_lifted, @sf.lift_over's)
@@ -777,13 +785,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       (press_due.v)()
       press_due.v = fn() { }
       press_lit.set(false)
-      match primed.v {
-        Some(reader) => {
-          primed.v = Option::None
-          reader.cancel()
-        }
-        Option::None => ()
-      }
+      let_ahead_go()
       opened.v = false
       down_at.v = Option::None
       pressing.v = false
@@ -834,7 +836,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       })
     }
     // pressed: its chat; right clicked, its menu at the pointer; held long by a finger, its menu from the row (its
-    // time shown meanwhile); a finger that stays down as long as it takes to show pressed reads its chat ahead then
+    // time shown meanwhile); a finger that stays down on it a moment reads its chat ahead (chat_ahead_ms)
     row
     .says(.By(fn() { if tray.parked.get() { Option::None } else { Some(view::said(view::Role::Link, label=title())) } }), loc="src/sfpages/chat_row_node.pion@stillfail")
     .on_menu(fn(m) { open_menu(m.wx, m.wy, false) })
@@ -842,6 +844,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     sf::presses_held_node(row, press, ui::long_press_ms, fn(d) {
       if finger {
         held.set(true)
+        // (its menu's, not its chat's: nothing reads the chat under it)
+        let_ahead_go()
         open_menu(d.wx, d.wy, true)
       }
     }, down=fn(d) {
@@ -852,17 +856,29 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       pressed_at.v = row.cause_at()
       opened.v = false
       (press_due.v)()
-      // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
-      // the core's whole answer taken in as the drag begins, and let go again; a tap quicker than that opens its
-      // chat as it is let go)
+      let read_ahead = fn() {
+        guard ahead_owed.v else { return }
+        ahead_owed.v = false
+        primed_at.v = row.cause_at()
+        primed.v = Some(src.lease_ahead("chat", sfbase::chat_params(signals::untracked(r))))
+      }
       press_due.v = row.at_moment(row.cause_at() + ui::tap_indication_ms, fn() {
         press_lit.set(true)
-        if finger && !src.read_only {
-          match primed.v { Some(reader) => { primed.v = Option::None; reader.cancel() }; Option::None => () }
-          primed_at.v = row.cause_at()
-          primed.v = Some(src.lease_ahead("chat", sfbase::chat_params(signals::untracked(r))))
-        }
+        read_ahead()
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
+      // the core's whole answer taken in as the drag begins, and let go again. One that has moved by then, not yet as
+      // far as a scroll takes, waits till it shows pressed; a tap quicker than that opens its chat as it is let go.
+      // One chat at a time in the app: a press lets go of what the one before it read and did not open)
+      if finger && !src.read_only {
+        chat_ahead_let_go()
+        ahead_owed.v = true
+        chat_ahead_now.v = let_ahead_go
+        ahead_due.v = row.at_moment(row.cause_at() + chat_ahead_ms, fn() {
+          let (x, y) = row.tree.pointer_said()
+          if (x - d.wx).abs() <= chat_ahead_still && (y - d.wy).abs() <= chat_ahead_still { read_ahead() }
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      }
     }, up=fn() {
       held.set(false)
       (press_due.v)()
@@ -872,9 +888,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         primed.v = Option::None
         unprime(src, signals::untracked(r), reader)
       }
-      primed.v = Option::None
+      let_ahead_go()
       pressed_at.v = -1.0
-      primed_at.v = -1.0
       pressing.v = false
       whole_idle()
     })
