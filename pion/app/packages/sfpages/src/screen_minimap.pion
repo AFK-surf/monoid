@@ -76,7 +76,7 @@ fn minimap_part(u : ScreenUi) -> Part {
 /// How big the map is with its glass round its picture (followed as the frame's size is told).
 fn minimap_outer(u : ScreenUi) -> (Double, Double) {
   let (tw, th) = minimap_size(u)
-  (tw + 2.0 * (minimap_inset + minimap_pad), th + 2.0 * (minimap_inset + minimap_pad))
+  (tw + 2.0 * minimap_inset, th + 2.0 * minimap_inset)
 }
 
 ///|
@@ -192,7 +192,6 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   parent.box(fn(m) {
-    sf::style_node(m, fn() { minimap_box() }, loc="src/sfpages/screen_minimap.pion:box")
     sf::glass_capsule_node(m, radius=Some(minimap_radius), sharing=false, panel=true) |> ignore
     // (read out with how much of the picture is in sight, across and down)
     m.says(.By(fn() {
@@ -228,7 +227,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
           let tw = map_w.value_at(d.at)
           let th = map_h.value_at(d.at)
           if tw > 0.0 && th > 0.0 {
-            minimap_go(pg, (d.x - minimap_pad - minimap_inset) / tw, (d.y - minimap_pad - minimap_inset) / th, d.at)
+            minimap_go(pg, (d.x - minimap_inset) / tw, (d.y - minimap_inset) / th, d.at)
           }
         }
       }
@@ -237,7 +236,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     m.box(fn(pic) {
       sf::style_node(pic, fn() { minimap_pic() }, loc="src/sfpages/screen_minimap.pion:pic")
       pic
-      .radius(.Is(sf::look_corner(minimap_pic_radius)), loc="src/sfpages/screen_minimap.pion:pic-radius")
+      .radius(.Is(sf::look_corner(minimap_radius)), loc="src/sfpages/screen_minimap.pion:pic-radius")
       .width(.By(fn() { Some(map_w.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-w")
       .height(.By(fn() { Some(map_h.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-h")
       .ground(.By(fn() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) }), loc="src/sfpages/screen_minimap.pion:pic-ground")
@@ -252,7 +251,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
         let (tw, tt) = (map_w.shown_on(pic), map_h.shown_on(pic))
         let p = minimap_part(u)
         let (x, y, w, h) = (minimap_inset + p.x * tw, minimap_inset + p.y * tt, p.w * tw, p.h * tt)
-        let r = sf::dmin(minimap_pic_radius - minimap_inset, sf::dmin(w, h) * 0.35)
+        let r = sf::dmin(sf::look_concentric(minimap_radius, minimap_inset), sf::dmin(w, h) * 0.35)
         let e = minimap_lit_edge
         let r_in = sf::dmax(0.0, r - e)
         let lit = if th.dark { sf::mix(th.color(.Fg), 0.5, th.color(.Bg)) } else { th.color(.Bg) }

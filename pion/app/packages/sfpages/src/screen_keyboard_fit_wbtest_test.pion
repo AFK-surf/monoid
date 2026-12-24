@@ -126,7 +126,7 @@ test "the screen's map, the keyboard up: a finger on its foot takes the view and
     let from = r.inputs().length()
     let top = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0)).y
     // its foot pressed (the picture's own foot on it): the view goes down to it
-    r.t.press_at(mx + mw / 2.0, my + mh - minimap_pad - 1.0)
+    r.t.press_at(mx + mw / 2.0, my + mh - 1.0)
     r.t.draw()
     let part = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(part.y > top && near((part.y + part.h) * 100.0, 100.0)) { panic("down to its foot at \{fps} fps: \{part.y}+\{part.h}") } }
@@ -161,10 +161,12 @@ test "zoomed in with the keyboard down, the screen's map at the stage's foot cor
     { if !(r.map_shown()) { panic("the map while zoomed in at \{fps} fps") } }
     let part = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(near(part.w * 250.0, 100.0)) { panic("a 2.5th of its width in sight at \{fps} fps: \{part.w}") } }
+    // no wider than its picture and the edge round it: nothing more of the screen covered
+    let (mx, my, mw, mh) = r.map_rect()
+    { if !(near(mw, minimap_most_w + 2.0 * minimap_inset) && near(mh, minimap_most_w * 720.0 / 1280.0 + 2.0 * minimap_inset)) { panic("the map its picture alone at \{fps} fps: \{mw}×\{mh}") } }
     // its top left pressed: the view there
-    let (mx, my, _, _) = r.map_rect()
     let from = r.inputs().length()
-    r.t.tap(mx + minimap_pad + 1.0, my + minimap_pad + 1.0)
+    r.t.tap(mx + 1.0, my + 1.0)
     r.t.run_for(ui::move_most_ms)
     let corner = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(corner.x < 0.01) { panic("at its left at \{fps} fps: \{corner.x}") } }
@@ -208,16 +210,17 @@ fn ScreenRig::row_and_stage_middles(self : ScreenRig) -> (Double, Double) {
 test "sideways, the keys row floating over the stage's foot: the picture's foot pans up clear of it and of the map, the row in the middle whether the map shows or not; at every frame rate" {
   for fps in [60.0, 120.0, 24.0, 7.0] {
     // (a phone sideways, the rail beside the stage: the row leaves no room beside it, the map over its end; 全屏 on
-    // the same phone: the map in the stage's foot corner beside the row)
-    for full in [false, true] {
-      let r = kb_rig(874.0, 402.0, 1280.0, 720.0, fps)
+    // the same phone, and on a wider one: the map in the stage's foot corner beside the row)
+    for c in [(844.0, false, false), (844.0, true, true), (874.0, true, true)] {
+      let (w, full, beside) = c
+      let r = kb_rig(w, 390.0, 1280.0, 720.0, fps)
       let u = r.ui()
       if full {
         u.full.set(true)
         r.t.run_for(ui::move_most_ms)
       }
       let before = r.shown_now()
-      r.keyboard_up(874.0, 402.0, 200.0)
+      r.keyboard_up(w, 390.0, 200.0)
       { if !(u.keys_over.get()) { panic("the keys row over the stage at \{fps} fps") } }
       let up = r.shown_now()
       { if !(near(up.w, before.w)) { panic("as large at \{fps} fps") } }
@@ -235,14 +238,14 @@ test "sideways, the keys row floating over the stage's foot: the picture's foot 
       { if !(esc.1 > sy + u.box_h.get() - keys_over_clear && esc.1 < sy + u.box_h.get()) { panic("the row within keys_over_clear at \{fps} fps") } }
       let (mx, my, mw, mh) = r.map_rect()
       { if !(my >= sy && my + mh <= sy + u.box_h.get() && mx + mw <= sx + u.box_w.get()) { panic("the map within the stage at \{fps} fps") } }
-      if full {
+      if beside {
         // (beside the row: its foot S2 over the stage's, right of the row's last key)
         { if !(near(my + mh, sy + u.box_h.get() - ui::Space::S2.px()) && mx > row_mid) { panic("the map in the foot corner at \{fps} fps: \{mx},\{my}") } }
       } else {
-        { if !(my + mh <= sy + u.box_h.get() - keys_over_clear) { panic("the map over the row at \{fps} fps") } }
+        { if !(my + mh <= sy + u.box_h.get() - keys_over_clear) { panic("the map over the row at \{fps} fps (\{w} wide)") } }
       }
       { if !(r.t.squeeze_faults() == []) { panic("nothing over another at \{fps} fps (full \{full})") } }
-      r.keyboard_down(874.0, 402.0)
+      r.keyboard_down(w, 390.0)
       let down = r.shown_now()
       { if !(near(down.w, before.w) && near(down.y, before.y)) { panic("back at \{fps} fps") } }
       screen_done(r.t)
@@ -332,7 +335,7 @@ fn near_at(p : (String, Double, Double), x : Double, y : Double) -> Bool {
 /// Where in the window the point (`fx`, `fy`) of the map's picture is (past 0 … 1, beyond it).
 fn ScreenRig::map_point(self : ScreenRig, fx : Double, fy : Double) -> (Double, Double) {
   let (mx, my, mw, mh) = self.map_rect()
-  let e = minimap_pad + minimap_inset
+  let e = minimap_inset
   (mx + e + fx * (mw - 2.0 * e), my + e + fy * (mh - 2.0 * e))
 }
 
