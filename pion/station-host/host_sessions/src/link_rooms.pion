@@ -65,7 +65,7 @@ fn LinkRooms::new() -> LinkRooms {
   LinkRooms::{ rooms: Map::new(), tools: Map::new(), enters: Map::new(), ending: Map::new(), checking: Map::new(), serial: 0L, start: None }
 }
 
-fn LinkRooms::next(self : LinkRooms) -> Int64 { self.serial += 1L; self.serial }
+fn LinkRooms::next_serial(self : LinkRooms) -> Int64 { self.serial += 1L; self.serial }
 
 /// Whether session `key` is in a room, or was: its agent has the room's tools, which say so once it is out.
 fn LinkRooms::has(self : LinkRooms, key : String) -> Bool { self.rooms.contains(key) }
@@ -416,7 +416,7 @@ fn link_tool(owner : TurnOwner, session : String, id : base_codec::Json, name : 
     if host_link::too_long(text) { return bad(host_link::answer_words(room.lang, host_link::Answer::Long)) }
   }
   let line = match room.line { Some(l) => l; None => return bad(host_link::answer_words(room.lang, host_link::Answer::Stopping)) }
-  let serial = owner.link.next()
+  let serial = owner.link.next_serial()
   owner.link.tools.set(serial, LinkTool::{ session, id, done })
   let ask = if name == "link_read" { host_link::RoomAsk::Read(serial) } else { host_link::RoomAsk::Send(serial, text) }
   if line.ask(ask) { return None }

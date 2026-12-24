@@ -237,7 +237,7 @@ fn link_enter(owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[host_http
   let token = field(body, "token").trim()
   if token == "" || token.length() > 8192 { return Some(link_refused("invite")) }
   let line = match room.line { Some(l) => l; None => return Some(link_refused("busy")) }
-  let serial = owner.link.next()
+  let serial = owner.link.next_serial()
   owner.link.enters.set(serial, (room.session, ask))
   if line.ask(host_link::RoomAsk::Enter(serial, token)) { return None }
   let _ = owner.link.enters.remove(serial)
