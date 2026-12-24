@@ -75,7 +75,7 @@ fn share_frame_node(v : view::View, flat : Bool, count : () -> String, body : (v
           let dot = if sf::theme().dark { sf::share_orange } else { sf::share_receipt_orange }
           product_runs(fn(s, is_dot) { if is_dot { text::span(s, color=dot) } else { text::span(s) } })
         }), loc="src/sfpages/share_quota.pion@stillfail")
-        .words_look(.Is(ui::style_words(sa_brand)), loc="src/sfpages/share_quota.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(sa_brand) }), loc="src/sfpages/share_quota.pion@stillfail")
         .ink(.By(fn() { ui::style_ink(sa_brand) }), loc="src/sfpages/share_quota.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/share_quota.pion@stillfail")
