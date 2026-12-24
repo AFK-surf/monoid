@@ -260,13 +260,87 @@ fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String
   cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, owner.wall_ms(w), owner.mono_ms(), turn_id=turn_id)
 }
 
+/// Restores the single inbound frame that owns persisted `session_mcp_json` (recorded in `_session_mcp_frame_id`)
+/// when adopting an ordinary-router turn with a trusted window. Older frames remain fail-closed; if another inbound
+/// delivery landed strictly after that frame in the turn, `unnamed_blocked` stays true so unnamed `task.create` cannot
+/// reuse the older token.
+fn cmft_restore_adopted_mcp_frame(db : sql_db::Db, owner : TurnOwner, key : String, t : CmftTurn, window_untrusted : Bool) -> Unit {
+  if !t.ordinary_router || t.overflowed || window_untrusted { return }
+  let cc = match db.first("SELECT session_mcp_json, connect_id, meta_json FROM cloud_channel_sessions WHERE chat_key=?1 AND transport='connect' LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let frame_id = cmft_read_session_mcp_frame_id(text_column(cc, "meta_json"))
+  if frame_id == "" { return }
+  let server_url = match host_connects::find_connect_by_kind_id_strict(owner.data, "comma", text_column(cc, "connect_id")) {
+    Ok(Some(c)) if c.enabled => c.comma_server
+    _ => return
+  }
+  if server_url == "" { return }
+  let servers = match base_codec::json_parse(text_column(cc, "session_mcp_json")) {
+    Ok(Obj(fs)) if fs.length() > 0 => base_codec::json_obj(fs)
+    _ => return
+  }
+  let mut cft_url = ""
+  let mut cft_headers : Array[(String, String)] = []
+  match cmft_validate_session_mcp(servers, server_url) {
+    Ok(specs) => {
+      for sp in specs {
+        if sp.name == "cft" && sp.kind == "http" && sp.headers.length() > 0 {
+          cft_url = sp.url
+          cft_headers = clone_headers(sp.headers)
+          break
+        }
+      }
+    }
+    Err(_) => return
+  }
+  if cft_url == "" || cft_headers.length() == 0 { return }
+  let inbound = match db.first("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id=?1 AND chat_key=?2 LIMIT 1", [base_codec::json_str(frame_id), base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let meta = match base_codec::json_parse(text_column(inbound, "metadata_json")) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return
+  }
+  let inbound_tk = { let s = text_column(inbound, "thread_key"); if s != "" { s } else { t.thread_key } }
+  if !cmft_is_ordinary_router(meta, inbound_tk) { return }
+  let dr = match db.first("SELECT d.thread, d.n, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ?1 AND e.ts = ?2 ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(frame_id)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let tok = CmftFrameToken::{ frame_id, thread: row_int(dr, "thread"), n: row_int(dr, "n"), metadata: meta, source_message_id: field(meta, "source_message_id").trim(), cft_url, cft_headers }
+  match sql_db::row_val(dr, "delivered_at") {
+    Null => owner.cmft.stage_frame(key, tok)
+    Num(_, _) => {
+      let da = row_int(dr, "delivered_at")
+      let rid = row_int(dr, "rid")
+      if da > t.after_at || (da == t.after_at && rid > t.after_rowid) {
+        owner.cmft.promote_frame(key, t, tok)
+        match db.first("SELECT 1 FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3)) LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(da), sql_db::int64_to_json(rid)]) {
+          Ok(None) => ()
+          _ => t.unnamed_blocked = true
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
 /// Reattaches CMFT turn tracking (`cmft.draft`, `cmft.usage`, `_meta.source_message_ids`) for a turn adopted
 /// across a hot handover without emitting a blank initial `working` draft that would clobber live preview text.
 fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64, turn_id~ : String = "") -> Unit {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return }
   if owner.cmft.turns.contains(key) { return }
   match cmft_prepare_turn(db, owner.cmft, key) {
-    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, turn_id=turn_id, adopted=true)
+    Ok(Some(prep)) => {
+      cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, turn_id=turn_id, adopted=true)
+      match owner.cmft.turns.get(key) {
+        Some(t) => cmft_restore_adopted_mcp_frame(db, owner, key, t, t.ids_truncated)
+        None => ()
+      }
+    }
     _ => ()
   }
 }

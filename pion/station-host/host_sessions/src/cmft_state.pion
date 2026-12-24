@@ -619,7 +619,7 @@ fn cmft_session_is_ordinary_router(db : sql_db::Db, owner : TurnOwner, key : Str
 /// turns read strictly from `t.first50_ids` / `t.ids_truncated` / `t.last_confirmed` and idle state returns empty `_meta`;
 /// adopted turns (so pre- and post-handover sources both stay visible to Cue's provenance checks), Workers,
 /// `swarm_task_request`, legacy SSE, and non-`cft` servers preserve SQLite paging.
-fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tokens : Bool) -> Result[Option[base_codec::Json], String] {
+fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tokens : Bool, target_id~ : String = "") -> Result[Option[base_codec::Json], String] {
   let thread_key = match station_connects::cloud_channel_thread_key(key) { Some(t) => t; None => return Ok(None) }
   if use_live_tokens {
     match owner.cmft.turns.get(key) {
@@ -664,12 +664,33 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tok
       Err(e) => return Err("the session's last message could not be read: " + e.message)
     }
   }
-  let meta_trunc = match owner.cmft.turns.get(key) {
+  let mut meta_trunc = match owner.cmft.turns.get(key) {
     Some(t) => use_live_tokens && t.adopted && (t.overflowed || t.ids_truncated)
     None => false
   }
   Ok(Some(match station_connects::cloud_channel_merge_batch_meta(metas) {
-    Some(b) => station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=b.source_message_ids, source_message_ids_truncated=meta_trunc)
+    Some(b) => {
+      let mut out_ids = b.source_message_ids
+      if use_live_tokens && out_ids.length() > CMFT_META_SOURCE_CAP {
+        let is_adopted = match owner.cmft.turns.get(key) { Some(t) => t.adopted; None => false }
+        if is_adopted {
+          meta_trunc = true
+          let capped : Array[String] = []
+          let mut found = false
+          for i in 0..<out_ids.length() {
+            if i < CMFT_META_SOURCE_CAP {
+              if target_id != "" && out_ids[i] == target_id { found = true }
+              capped.push(out_ids[i])
+            } else if target_id != "" && !found && out_ids[i] == target_id {
+              capped[CMFT_META_SOURCE_CAP - 1] = target_id
+              found = true
+            }
+          }
+          out_ids = capped
+        }
+      }
+      station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=out_ids, source_message_ids_truncated=meta_trunc)
+    }
     None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]), source_message_ids_truncated=meta_trunc)
   }))
 }
@@ -722,7 +743,12 @@ fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig :
 /// answer is `done`'s), else what to answer now.
 fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, server : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Option[base_codec::Json] {
   let use_live_tokens = server == "cft" && conn.kind == "http" && cmft_session_is_ordinary_router(db, owner, key)
-  let meta_json = match cmft_call_meta(db, owner, key, use_live_tokens) {
+  let meta_target = match cmft_task_create_call(orig, args) {
+    Some(Some(id)) => id
+    Some(None) => match owner.cmft.turns.get(key) { Some(t) => match t.last_confirmed { Some(f) => f.source_message_id; None => "" }; None => "" }
+    None => ""
+  }
+  let meta_json = match cmft_call_meta(db, owner, key, use_live_tokens, target_id=meta_target) {
     Ok(m) => m
     Err(e) => return Some(text_result(e + "; try again shortly", true))
   }
