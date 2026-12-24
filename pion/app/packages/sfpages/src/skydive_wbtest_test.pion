@@ -662,7 +662,13 @@ test "skydive 22-account picker stays 1-row high, searches, selects lazily, and 
     a.1 < b.1 + b.3 && b.1 < a.1 + a.3
   }
   if overlaps_y(search_rect, trigger_rect) || overlaps_y(direct_rect, trigger_rect) || overlaps_y(import_rect, trigger_rect) {
-    panic("account picker popover overlapped trigger button vertically")
+    panic(
+      "account picker popover overlapped trigger button vertically: trigger=(" +
+      trigger_rect.1.to_string() + "," + (trigger_rect.1 + trigger_rect.3).to_string() +
+      ") search=(" + search_rect.1.to_string() + "," + (search_rect.1 + search_rect.3).to_string() +
+      ") direct=(" + direct_rect.1.to_string() + "," + (direct_rect.1 + direct_rect.3).to_string() +
+      ") import=(" + import_rect.1.to_string() + "," + (import_rect.1 + import_rect.3).to_string() + ")",
+    )
   }
   // Search filters down to the matching account.
   t.tap(search_rect.0 + search_rect.2 / 2.0, search_rect.1 + search_rect.3 / 2.0)
@@ -1079,6 +1085,212 @@ test "launch row shows start button when phase is working but capsule window is 
   }
   if t.query(.Button, label=sf::t("web-pages.skydive.launch.hide")) is Some(_) {
     panic("launch row must not show Hide QCC when capsule_open is false")
+  }
+  settings::reset()
+}
+
+test "skydive picker renders live quota chips and fallback states, never on standalone" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let profiles_json =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": {
+  #|        "id": "cx-ok",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 92, "level": "ok", "refills": "4 小时后恢复" },
+  #|            { "label": "每周", "mark": "W", "left": 78, "level": "ok", "refills": "3 天后恢复" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-ok", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:mira@example.com",
+  #|      "title": "mira@example.com",
+  #|      "profile": {
+  #|        "id": "cx-empty",
+  #|        "email": "mira@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 0, "level": "red", "refills": "2 小时后恢复", "refillShort": "2h" },
+  #|            { "label": "每周", "mark": "W", "left": 45, "level": "ok", "refills": "5 天后恢复" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-empty", "role": "user", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:noah@example.com",
+  #|      "title": "noah@example.com",
+  #|      "profile": {
+  #|        "id": "cx-null",
+  #|        "email": "noah@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Plus",
+  #|        "quota": null,
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-null", "role": "user", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:sana@example.com",
+  #|      "title": "sana@example.com",
+  #|      "profile": {
+  #|        "id": "cx-blk",
+  #|        "email": "sana@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "quota": {
+  #|          "state": "blocked",
+  #|          "detail": "本周额度已用完",
+  #|          "windows": []
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-blk", "role": "host", "online": true, "usable": true } ]
+  #|    }
+  #|  ]
+  #|}
+  let core = skydive_profiles_core(base_core, profiles_json)
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_profile_lease_requester(fn(st, id, _l, _f) { reqs.v.push(st + "#" + id) })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  // Collapsed standalone row must not show quota unchecked wording or fake percentages.
+  let unchecked = sf::t("web-main.quota.unchecked")
+  if t.find(unchecked) is Some(_) || t.find("92%") is Some(_) {
+    panic("collapsed standalone row must not render quota text or chips")
+  }
+  // Open picker popover and verify chips + refill countdown + unchecked + blocked.
+  t.click(.Button, label="kai@example.com")
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive quota picker produced corner faults: " + t.corner_faults().join("; "))
+  }
+  for want in ["92%", "78%", "2h", "45%", unchecked, "本周额度已用完"] {
+    if t.find(want) is None {
+      panic("account picker popover did not render expected quota marker: " + want)
+    }
+  }
+  // Standalone entry itself must not carry unchecked text inside its row bounds.
+  let kai_rect = t.get(.Radio, label="kai@example.com").rect
+  let unchecked_pt = match t.find(unchecked) {
+    Some(p) => p
+    Option::None => panic("expected unchecked text point")
+  }
+  let inside_kai = unchecked_pt.1 >= kai_rect.1 && unchecked_pt.1 <= kai_rect.1 + kai_rect.3
+  if inside_kai {
+    panic("standalone picker row must not show quota unchecked wording")
+  }
+  // Keyboard navigation + Enter selects without requesting lease.
+  t.key(ui::key_code_down)
+  t.draw()
+  t.key(ui::key_code_enter)
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_id != "cx-ok" {
+    panic("Down+Enter from standalone did not select cx-ok, got: " + settings::skydive_state_untracked().auth_profile_id)
+  }
+  if !reqs.v.is_empty() {
+    panic("selecting profile with quota must not request lease")
+  }
+  // Collapsed row now displays selected profile quota chips.
+  if t.find("92%") is None || t.find("78%") is None {
+    panic("collapsed profile row did not display selected profile quota chips")
+  }
+  // Narrow 440x844 viewport with selected profile quota chips must not overflow or fault corners.
+  let t_narrow = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=440.0, h=844.0, platform=0)
+  t_narrow.draw()
+  if !t_narrow.corner_faults().is_empty() {
+    panic("narrow 440px skydive row with quota chips produced corner faults: " + t_narrow.corner_faults().join("; "))
+  }
+  if t_narrow.find("92%") is None || t_narrow.find("78%") is None {
+    panic("narrow 440px collapsed profile row did not render quota chips")
+  }
+  let launch = t_narrow.get(.Button, label=sf::t("web-pages.skydive.launch.start")).rect
+  if launch.0 + launch.2 > 440.0 {
+    panic("narrow 440px launch button overflowed: right=" + (launch.0 + launch.2).to_string())
+  }
+  let picker = t_narrow.get(.Button, label="lin@example.com").rect
+  if picker.0 + picker.2 > 440.0 {
+    panic("narrow 440px picker button overflowed: right=" + (picker.0 + picker.2).to_string())
+  }
+  // Standalone-only picker must never display quota unchecked wording.
+  let empty_core = skydive_profiles_core(base_core, "{\"items\":[]}")
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t_solo = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, empty_core, fn() { settings::here_of(empty_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t_solo.draw()
+  t_solo.click(.Button, label="kai@example.com")
+  t_solo.draw()
+  if t_solo.find(unchecked) is Some(_) {
+    panic("standalone-only picker must never show quota unchecked wording")
   }
   settings::reset()
 }

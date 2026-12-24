@@ -909,3 +909,94 @@ test "skydive profile lease sequence numbers reject stale ABA callbacks" {
   }
   reset()
 }
+
+test "skydive_codex_profile_choices passes through quota and reauth_text for WorkspaceProfile and ProfileRow" {
+  let raw_ws =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": {
+  #|        "id": "cx-ws",
+  #|        "email": "lin@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "reauthText": "Re-auth needed",
+  #|        "quota": {
+  #|          "state": "ok",
+  #|          "windows": [
+  #|            { "label": "5 小时", "mark": "5H", "left": 92, "level": "ok" }
+  #|          ]
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/mac1", "stationId": "mac1", "stationName": "Home-Mac", "profileId": "cx-ws", "role": "host", "online": true, "usable": true }
+  #|      ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:alex@example.com",
+  #|      "title": "alex@example.com",
+  #|      "profile": {
+  #|        "id": "cx-null",
+  #|        "email": "alex@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Plus",
+  #|        "quota": null,
+  #|        "access": { "kind": "subscription" }
+  #|      },
+  #|      "members": [
+  #|        { "station": "ws1/pool1", "stationId": "pool1", "stationName": "Team-Pool", "profileId": "cx-null", "role": "user", "online": true, "usable": true }
+  #|      ]
+  #|    }
+  #|  ]
+  #|}
+  let parsed_ws = match codec::parse_json(raw_ws) { Ok(v) => Some(v); Err(_) => panic("invalid ws json") }
+  let ws_got = skydive_codex_profile_choices(parsed_ws)
+  if ws_got.length() != 2 {
+    panic("expected 2 WorkspaceProfile choices, got " + ws_got.length().to_string())
+  }
+  if text(ws_got[0].quota, "state") != "ok" || ws_got[0].reauth_text != "Re-auth needed" {
+    panic("WorkspaceProfile did not pass through quota and reauth_text")
+  }
+  if !(ws_got[1].quota is Some(codec::Json::Null)) || ws_got[1].reauth_text != "" {
+    panic("WorkspaceProfile did not preserve explicit null quota")
+  }
+  let raw_row =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:mira@example.com",
+  #|      "station": "ws1/mac1",
+  #|      "title": "mira@example.com",
+  #|      "usable": true,
+  #|      "profile": {
+  #|        "id": "cx-row",
+  #|        "name": "Codex Pro",
+  #|        "email": "mira@example.com",
+  #|        "runtime": "codex",
+  #|        "planText": "Pro",
+  #|        "reauthText": "Sign in again",
+  #|        "quota": {
+  #|          "state": "blocked",
+  #|          "detail": "Weekly limit reached",
+  #|          "windows": []
+  #|        },
+  #|        "access": { "kind": "subscription" }
+  #|      }
+  #|    }
+  #|  ]
+  #|}
+  let raw_stations =
+  #|[{"station":"ws1/mac1","name":"Home-Mac","online":true}]
+  let parsed_row = match codec::parse_json(raw_row) { Ok(v) => Some(v); Err(_) => panic("invalid row json") }
+  let parsed_st = match codec::parse_json(raw_stations) { Ok(v) => Some(v); Err(_) => panic("invalid stations json") }
+  let row_got = skydive_codex_profile_choices(profiles_rows(parsed_row), stations_json=parsed_st)
+  if row_got.length() != 1 {
+    panic("expected 1 ProfileRow choice, got " + row_got.length().to_string())
+  }
+  if text(row_got[0].quota, "state") != "blocked" || text(row_got[0].quota, "detail") != "Weekly limit reached" || row_got[0].reauth_text != "Sign in again" {
+    panic("ProfileRow did not pass through quota and reauth_text")
+  }
+}
