@@ -65,7 +65,7 @@ fn mc_call(net : LfNet, ctrl : MeshStationTransport) -> (McCall, effect::Fiber[U
       c.at = net.rt.now()
       c.out = Some(ex)
       fk(effect::Exit::Succeeded(()))
-    })
+    }, own_time=false)
   })
   let _ = net.rt.run_ready()
   (c, f)
