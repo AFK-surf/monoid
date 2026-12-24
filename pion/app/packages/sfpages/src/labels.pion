@@ -11,7 +11,8 @@ import "view"
 
 // Original geometry from AFK-surf/invar-component (MIT) @ 0d98ccc46f89e7f73ff1485048761f877a0da18a:
 // scripts/icon_shards/shard_a_nav_edit.py (16-unit grid) and invar_pen() from
-// packages/desktop_icon_pack/src/invar.pion. Vendored here as 5 glyphs until
+// packages/desktop_icon_pack/src/invar.pion. `santa-hat` is from AFK-surf/invar-ui (MIT) @
+// b11aae19efe73c953cf01625b8e5de89a2f888d0: scripts/icon_shards/shard_zzx_feasts.py. Vendored here until
 // invar_icons stops conflicting with monoid's single AFK-surf/invar pin via paint.
 fn pb_invar_pen(width : Double, size : Double) -> Double {
   if !(size > 0.0) {
@@ -53,6 +54,19 @@ fn pb_scale_pts(raw : Array[Double], scale : Double) -> Array[Double] {
 fn pb_invar_icon_shapes(name : String, size : Double) -> Array[paint::Shape] {
   let scale = size / 16.0
   let width = pb_invar_pen(2.25, size)
+  // (its fur and its bobble are masses, only the felt is a line)
+  if name == "santa-hat" {
+    return [
+      paint::shape_of([
+        (pb_scale_pts([2.75, 15.0, 2.197, 14.9108, 1.7166, 14.6623, 1.3378, 14.2834, 1.0892, 13.803, 1.0, 13.25, 1.0893, 12.697, 1.3378, 12.2166, 1.7166, 11.8377, 2.197, 11.5892, 2.75, 11.5, 11.25, 11.5, 11.803, 11.5892, 12.2834, 11.8377, 12.6623, 12.2166, 12.9108, 12.697, 13.0, 13.25, 12.9108, 13.803, 12.6623, 14.2834, 12.2834, 14.6623, 11.803, 14.9108, 11.25, 15.0], scale), true),
+        (pb_scale_pts([15.0, 8.25, 14.9489, 8.6382, 14.799, 9.0, 14.5607, 9.3107, 14.25, 9.549, 13.8882, 9.6989, 13.5, 9.75, 13.1118, 9.6989, 12.75, 9.549, 12.4393, 9.3107, 12.201, 9.0, 12.0511, 8.6382, 12.0, 8.25, 12.0511, 7.8618, 12.201, 7.5, 12.4393, 7.1893, 12.75, 6.951, 13.1118, 6.8011, 13.5, 6.75, 13.8882, 6.8011, 14.25, 6.951, 14.5607, 7.1893, 14.799, 7.5, 14.9489, 7.8618], scale), true),
+      ], fill=0x000000FFL),
+      paint::shape_of([
+        (pb_scale_pts([3.5, 12.5, 5.2083, 4.3333, 5.4466, 3.6193, 5.8314, 2.9946, 6.3405, 2.4772, 6.9516, 2.0853, 7.6424, 1.8368, 8.3906, 1.75, 9.5391, 1.75, 10.3528, 1.8389, 11.1067, 2.0933, 11.7807, 2.4947, 12.3546, 3.0247, 12.8085, 3.6646, 13.1223, 4.396, 13.276, 5.2005, 13.5, 8.0], scale), false),
+        (pb_scale_pts([13.5, 8.0, 12.6068, 7.2188, 12.2171, 6.9712, 11.7806, 6.8558, 11.3294, 6.8756, 10.8958, 7.0339, 10.5306, 7.3162, 10.2728, 7.6868, 10.137, 8.1171, 10.138, 8.5781, 10.75, 12.5], scale), false),
+      ], stroke=0x000000FFL, width~),
+    ]
+  }
   let outlines : Array[(Array[Double], Bool)] = match name {
     "chevron-down" => [(pb_scale_pts([12.25, 6.0, 8.0, 10.0, 3.75, 6.0], scale), false)]
     "check" => [(pb_scale_pts([3.75, 8.1, 6.8, 11.25, 12.25, 4.75], scale), false)]
@@ -77,7 +91,9 @@ fn pb_invar_icon_shapes(name : String, size : Double) -> Array[paint::Shape] {
   }
 }
 
-fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64]) -> view::View {
+///|
+/// Invar's own icon `name` (one of those vendored above) as a node in `parent`, `size` across, in `tint`.
+pub fn pb_invar_icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64]) -> view::View {
   parent.box(fn(i) {
     i
     .width(.Is(Some(size)))
