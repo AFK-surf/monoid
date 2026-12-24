@@ -219,7 +219,8 @@ fn WsBall::step(
   let held_back = self.v.abs().min(drag * dt)
   self.v = if self.v < 0.0 { self.v + held_back } else { self.v - held_back }
   self.x += self.v * dt
-  self.turn += self.v * dt / self.r.max(4.0)
+  // (turned as the ball is drawn, so the face it shows never slips over the snow)
+  self.turn += self.v * dt / self.shown().max(4.0)
 
   // the snow under it wound up (only as it rolls: held still it grows by none that falls)
   let mut got = 0.0

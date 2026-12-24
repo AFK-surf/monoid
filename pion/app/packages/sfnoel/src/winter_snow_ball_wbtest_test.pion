@@ -66,6 +66,25 @@ test "winter_snow_ball_held_still_never_grows" {
   ws_check(b.r == 4.0 && b.x == 400.0, "as it was: r=\{b.r} x=\{b.x}")
 }
 
+test "winter_snow_ball_drawn_smaller_than_it_is_its_face_turns_as_far_as_it_goes" {
+  let on = ws_test_track()
+  let wide = WsTrack::{ ..on, x: -100000.0, w: 200000.0, snow_from: 200000.0 }
+  let h = FixedArray::make(ws_cells, on.rest)
+  let b = WsBall::new("k", 0.0)
+  b.r = 500.0
+  b.most = 180.0
+  let rng = WsRng::{ s: 7 }
+  let x0 = b.x
+  let turn0 = b.turn
+  for _k in 0..<2400 {
+    b.step(wide, b.x + 200.0, h, rng, 0.0, fn(_, _, _) { }) |> ignore
+  }
+  let went = b.x - x0
+  ws_check(b.shown() == 180.0 && went > 100.0, "drawn as big as its room, and rolled: shown=\{b.shown()} went=\{went}")
+  // (no slipping: the arc its drawn face turns through is the way it went)
+  ws_check(((b.turn - turn0) * b.shown() - went).abs() < went * 1.0e-6, "its face turned \{(b.turn - turn0) * b.shown()} for \{went}")
+}
+
 test "winter_snow_ball_the_bigger_the_longer_it_takes_to_go_and_to_stop" {
   let on = ws_test_track()
   let wide = WsTrack::{ ..on, x: -100000.0, w: 200000.0, snow_from: 200000.0 }
@@ -507,6 +526,8 @@ test "winter_snow_ball_its_picture_is_as_big_as_it_got" {
     ws_check(ws_share_ball_mid(r(size)) - r(size) >= ws_share_ball_top - 1.0e-9, "under the words at \{size}")
     ws_check(r(size) <= ws_share_ball_most, "no bigger than the most at \{size}")
   }
+  // (the pines beside it all there by 700; by 5000 they would show only round its edge, so none of them, star nor light)
+  ws_check(ws_share_pines_seen(r(700L)) == 1.0 && ws_share_pines_seen(r(5000L)) == 0.0 && ws_share_pines_seen(r(50000L)) == 0.0, "pines beside it: \{ws_share_pines_seen(r(700L))} \{ws_share_pines_seen(r(5000L))}")
   // (drawn so: the ball's own texture bigger for the bigger one)
   sf::set_words(sfbase::fill)
   let spy = WsGpuSpy::new()

@@ -62,6 +62,13 @@ fn ws_share_ball_mid(shown : Double) -> Double {
 }
 
 ///|
+/// How much of the pines beside the ball (and the star and its light) shows by a ball `shown` big: all while there is
+/// room for them beside it, none once it would cover all but their edges, so no light is left hanging at its side.
+fn ws_share_pines_seen(shown : Double) -> Double {
+  ((ws_share_w * 0.5 - shown - 24.0) / 36.0).max(0.0).min(1.0)
+}
+
+///|
 /// The ball of `share` drawn in `v` `shown` big, its middle at `mid`, in the middle across.
 fn ws_share_ball_node(v : view::View, share : WsShare, shown : Double, mid : Double) -> Unit {
   guard ws_compile(ws_ball_shader_src()) is Some(sh) else { return }
@@ -110,7 +117,7 @@ fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, front : Bool, show
     much,
     ws_share_snow_y,
     ws_share_front_y,
-    0.0,
+    ws_share_pines_seen(shown),
     0.0,
   ]
   if sh.run(tgt, uniforms=u) {
@@ -170,11 +177,12 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
 
 ///|
 /// The night of the picture, worked out for each pixel in its points (`p`, from its top left). `u0 = (w, h, px_per_pt,
-/// front)`, `u1 = (ball_x, ball_y, ball_r, much)`, `u2 = (snow_y, front_y, 0, 0)`. Behind the ball (`front` 0): a deep
+/// front)`, `u1 = (ball_x, ball_y, ball_r, much)`, `u2 = (snow_y, front_y, pines, 0)`. Behind the ball (`front` 0): a deep
 /// blue sky going warm at the hills, stars, far hills with pines and their lights, a pine dressed in lights with a star
-/// on it and a small one, the snow the ball lies on lit warm under it, a warm glow round the ball, falling snow. In front
-/// (`front` 1): the ball's edge lit warm from the right and its sheen, the drift in front of it, lights strung across the
-/// top, nearer flakes, the corners darker. Premultiplied, the light it adds without cover.
+/// on it and a small one (as much as `pines`: gone under a ball that would hide them), the snow the ball lies on lit
+/// warm under it, a warm glow round the ball, falling snow. In front (`front` 1): the ball's edge lit warm from the right
+/// and its sheen, the drift in front of it, lights strung across the top, nearer flakes, the corners darker.
+/// Premultiplied, the light it adds without cover.
 fn ws_share_scene_shader_src() -> String {
   noel_common_glsl() +
   ws_glint_glsl() +
@@ -315,8 +323,11 @@ fn ws_share_scene_shader_src() -> String {
   "      o = sc_over(o, sc_snow(lit) * 0.62, clamp((p.y - fy) * 2.0, 0.0, 1.0));\n" +
   "    }\n" +
   "    o = sc_add(o, warm, exp(-pow(max(length(p - ball) - br * 0.8, 0.0) / (br * 0.5 + 26.0), 2.0)) * (0.16 + 0.26 * much));\n" +
-  "    o = sc_lit_pine(o, p, vec2(52.0, snow_y + 4.0), 150.0, 14.0, 1.0);\n" +
-  "    o = sc_lit_pine(o, p, vec2(318.0, snow_y + 2.0), 92.0, 8.0, 0.0);\n" +
+  "    if (u2.z > 0.0) {\n" +
+  "      vec4 pines = sc_lit_pine(o, p, vec2(52.0, snow_y + 4.0), 150.0, 14.0, 1.0);\n" +
+  "      pines = sc_lit_pine(pines, p, vec2(318.0, snow_y + 2.0), 92.0, 8.0, 0.0);\n" +
+  "      o = mix(o, pines, u2.z);\n" +
+  "    }\n" +
   "    float my = sc_mid_y(p.x, snow_y);\n" +
   "    if (p.y > my - 1.0) {\n" +
   "      float lit = 0.78 + 0.20 * exp(-(p.y - my) / 4.0) - 0.30 * smoothstep(0.0, 40.0, p.y - my) + (noel_fbm3(p * 0.08) - 0.5) * 0.12;\n" +
