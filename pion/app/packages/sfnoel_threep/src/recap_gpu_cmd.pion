@@ -1,0 +1,126 @@
+// A frame of the recap as GPU commands: what the scene's renderer asked of its device on the worker thread, in order,
+// for the render thread to run on the UI's own device.
+//
+// Every type here is deeply immutable (scalars, `String`, `ImmBytes`, `ImmArray`), so a frame is `Send`. `threep` and
+// `gpu` describe draws and pipelines with `Array`, which is not: those have their mirrors below, and descriptors without
+// one (`gpu::SamplerDesc`, `gpu::RenderTargetDesc`, `gpu::RenderPassDesc`, the state enums) are carried as they are.
+// Ids name objects of one generation (`RecapWorkerCmd::Start`): they are never used again within it, and mean nothing
+// in another.
+
+import "gpu"
+
+///| The render target the frame is shown from: made by whoever runs the commands, never by one of them.
+pub let recap_screen_target : Int64 = 1L
+
+///| `gpu::VertexStream`.
+pub struct RecapVertexStream {
+  pub stride : Int
+  pub step_mode : gpu::VertexStepMode
+  pub attrs : ImmArray[gpu::VertexAttr]
+}
+
+///| `gpu::PipelineDesc` with its `gpu::PipelineOptions`.
+pub struct RecapPipeline {
+  pub glsl_vertex : String
+  pub glsl_fragment : String
+  pub msl_source : String
+  pub msl_vertex_entry : String
+  pub msl_fragment_entry : String
+  pub hlsl : Option[gpu::HlslShader]
+  pub uniform_blocks : ImmArray[(Int, String)]
+  pub texture_bindings : ImmArray[(Int, Int, String)]
+  ///| The one stream of a pipeline whose `vertex_streams` is empty.
+  pub vertex_layout : RecapVertexStream
+  pub vertex_streams : ImmArray[RecapVertexStream]
+  pub color_format : gpu::TextureFormat
+  pub has_depth : Bool
+  pub sample_count : Int
+  pub topology : gpu::PrimitiveTopology
+  pub cull_mode : gpu::CullMode
+  pub front_face : gpu::FrontFace
+  pub depth_state : gpu::DepthState
+  pub blend_state : gpu::BlendState
+  pub polygon_offset : Option[(Float, Float)]
+}
+
+///| `threep::BackendInstancedDraw`: `uniforms` are (slot, buffer), `textures` (texture slot, sampler slot, texture,
+///| sampler).
+pub struct RecapDraw {
+  pub pipeline : Int64
+  pub vertex_buffers : ImmArray[Int64]
+  pub index_buffer : Option[Int64]
+  pub index_is_u32 : Bool
+  pub count : Int
+  pub first : Int
+  pub instance_count : Int
+  pub uniforms : ImmArray[(Int, Int64)]
+  pub textures : ImmArray[(Int, Int, Int64, Int64)]
+  pub scissor : Option[(Int, Int, Int, Int)]
+}
+
+///| One call of the renderer's device, in the order it was made. Each makes one object at most, so
+///| a frame can be run in parts (`is_setup`).
+pub enum RecapGpuCmd {
+  CreateBuffer(Int64, gpu::BufferUsage, ImmBytes)
+  ///| (buffer, byte offset, data)
+  UpdateBuffer(Int64, Int, ImmBytes)
+  DestroyBuffer(Int64)
+  ///| (texture, width, height, format, mipmaps, level 0)
+  CreateTexture(Int64, Int, Int, gpu::TextureFormat, Bool, ImmBytes)
+  ///| Drops a texture, or one name of a target's attachment (`TargetTexture`).
+  DestroyTexture(Int64)
+  GenerateMipmaps(Int64)
+  CreateSampler(Int64, gpu::SamplerDesc)
+  DestroySampler(Int64)
+  CreateTarget(Int64, gpu::RenderTargetDesc)
+  ///| (texture, target, depth): another name for the target's color or depth attachment. The target owns the attachment;
+  ///| each name is dropped by a `DestroyTexture` of its own, before or after the target.
+  TargetTexture(Int64, Int64, Bool)
+  DestroyTarget(Int64)
+  CreatePipeline(Int64, RecapPipeline)
+  DestroyPipeline(Int64)
+  ///| (target, pass, draws)
+  Pass(Int64, gpu::RenderPassDesc, ImmArray[RecapDraw])
+}
+
+///| Whether the command only makes something new. Such a command needs nothing but others like it that come before it,
+///| and ids are never used again, so a frame's may all run ahead of the rest of it, over as many turns as they take:
+///| the picture is the same, and nothing is drawn before all it draws with is there.
+pub fn RecapGpuCmd::is_setup(self : RecapGpuCmd) -> Bool {
+  match self {
+    .CreateBuffer(_, _, _) | .CreateTexture(_, _, _, _, _, _) | .CreateSampler(_, _) | .CreateTarget(_, _) | .TargetTexture(_, _, _) | .CreatePipeline(_, _) => true
+    _ => false
+  }
+}
+
+fn recap_stream(s : gpu::VertexStream) -> RecapVertexStream {
+  RecapVertexStream::{ stride: s.stride, step_mode: s.step_mode, attrs: s.attrs.to_imm() }
+}
+
+fn recap_pipeline(d : gpu::PipelineDesc, o : gpu::PipelineOptions) -> RecapPipeline {
+  let streams : Array[RecapVertexStream] = []
+  for s in o.vertex_streams {
+    streams.push(recap_stream(s))
+  }
+  RecapPipeline::{
+    glsl_vertex: d.glsl_vertex,
+    glsl_fragment: d.glsl_fragment,
+    msl_source: d.msl_source,
+    msl_vertex_entry: d.msl_vertex_entry,
+    msl_fragment_entry: d.msl_fragment_entry,
+    hlsl: o.hlsl,
+    uniform_blocks: d.uniform_blocks.to_imm(),
+    texture_bindings: d.texture_bindings.to_imm(),
+    vertex_layout: RecapVertexStream::{ stride: d.vertex_layout.stride, step_mode: .Vertex, attrs: d.vertex_layout.attrs.to_imm() },
+    vertex_streams: streams.to_imm(),
+    color_format: d.color_format,
+    has_depth: d.has_depth,
+    sample_count: d.sample_count,
+    topology: d.topology,
+    cull_mode: d.cull_mode,
+    front_face: d.front_face,
+    depth_state: d.depth_state,
+    blend_state: d.blend_state,
+    polygon_offset: if o.polygon_offset_enabled { Some((o.polygon_offset_factor, o.polygon_offset_units)) } else { None },
+  }
+}

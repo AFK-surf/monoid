@@ -1,0 +1,295 @@
+// A `threep::GpuBackend` with no device: it gives the recap's renderer handles at once and writes down what was asked
+// of them (`RecapGpuCmd`), so the scene is computed on the worker thread and drawn on the render thread.
+//
+// What a device would refuse is refused here where the renderer can still be told (a dead handle, a target or pass no
+// UI device takes). What only a device can say (a shader that does not compile) comes from whoever runs the commands.
+
+import "gpu"
+import "threep"
+
+///| The device calls of one recap scene since the last `take`.
+pub struct RecapRecorder {
+  priv name : String
+  priv mut next_id : Int64
+  priv mut cmds : Array[RecapGpuCmd]
+  ///| Live buffers, with their length in bytes.
+  priv buffers : Map[Int64, Int]
+  priv textures : Map[Int64, Bool]
+  priv samplers : Map[Int64, Bool]
+  priv targets : Map[Int64, gpu::RenderTargetDesc]
+  priv pipelines : Map[Int64, Bool]
+}
+
+///| `backend_name` is the device's that will run the commands: the renderer picks its shaders and clip space by it.
+pub fn RecapRecorder::new(backend_name : String) -> RecapRecorder {
+  RecapRecorder::{
+    name: backend_name,
+    next_id: recap_screen_target + 1L,
+    cmds: [],
+    buffers: Map::new(),
+    textures: Map::new(),
+    samplers: Map::new(),
+    targets: Map::new(),
+    pipelines: Map::new(),
+  }
+}
+
+fn RecapRecorder::name_id(self : RecapRecorder) -> Int64 {
+  let id = self.next_id
+  self.next_id = id + 1L
+  id
+}
+
+///| The commands since the last `take`, oldest first. All of them must be run, in order: a frame dropped would drop the
+///| buffers and textures made in it, which are asked for once.
+pub fn RecapRecorder::take(self : RecapRecorder) -> ImmArray[RecapGpuCmd] {
+  let out = self.cmds.to_imm()
+  self.cmds = []
+  out
+}
+
+///| After a frame that failed half way: its drawing is dropped, and what it made, changed or let go of stays for the
+///| next `take`, as the renderer holds it done.
+pub fn RecapRecorder::drop_drawing(self : RecapRecorder) -> Unit {
+  let kept : Array[RecapGpuCmd] = []
+  for c in self.cmds {
+    match c {
+      // (the renderer makes mipmaps this way of what a pass drew alone: a texture's own come with `CreateTexture`)
+      .Pass(_, _, _) | .GenerateMipmaps(_) => ()
+      _ => kept.push(c)
+    }
+  }
+  self.cmds = kept
+}
+
+///| Objects made and not let go of (the screen target is none of them).
+pub fn RecapRecorder::live_count(self : RecapRecorder) -> Int {
+  self.buffers.length() + self.textures.length() + self.samplers.length() + self.targets.length() + self.pipelines.length()
+}
+
+fn refused[T](what : String) -> Result[T, gpu::GpuError] {
+  Err(gpu::GpuError::InvalidArgument("recap: " + what))
+}
+
+fn RecapRecorder::create_target(self : RecapRecorder, d : gpu::RenderTargetDesc) -> Result[threep::RenderTargetId, gpu::GpuError] {
+  if d.width <= 0 || d.height <= 0 {
+    return refused("a target of \{d.width}x\{d.height}")
+  }
+  if d.sample_count != 1 && d.sample_count != 4 {
+    return refused("a target of \{d.sample_count} samples")
+  }
+  match d.color_format {
+    Some(Rgba8Unorm) | Some(Rgba16Float) => ()
+    _ => return refused("a target that is neither Rgba8Unorm nor Rgba16Float")
+  }
+  let id = self.name_id()
+  self.targets.set(id, d)
+  self.cmds.push(.CreateTarget(id, d))
+  Ok(threep::RenderTargetId::{ id })
+}
+
+fn RecapRecorder::target_texture(self : RecapRecorder, target : Int64, depth : Bool) -> Result[threep::TextureId, gpu::GpuError] {
+  match self.targets.get(target) {
+    Some(d) =>
+    if depth && d.depth_format is None {
+      return refused("the depth texture of a target without depth")
+    }
+    None => return Err(.InvalidHandle)
+  }
+  let id = self.name_id()
+  self.textures.set(id, true)
+  self.cmds.push(.TargetTexture(id, target, depth))
+  Ok(threep::TextureId::{ id })
+}
+
+fn RecapRecorder::create_pipelines(
+  self : RecapRecorder,
+  items : Array[(gpu::PipelineDesc, gpu::PipelineOptions)],
+) -> Result[Array[threep::PipelineId], gpu::GpuError] {
+  for item in items {
+    if self.name == "d3d11" {
+      if item.0.topology is PointList {
+        return Err(.Unsupported("recap: Direct3D 11 draws no point list"))
+      }
+      if item.1.hlsl is None {
+        return refused("a Direct3D 11 pipeline without HLSL")
+      }
+    }
+  }
+  let out : Array[threep::PipelineId] = []
+  for item in items {
+    let id = self.name_id()
+    self.pipelines.set(id, true)
+    self.cmds.push(.CreatePipeline(id, recap_pipeline(item.0, item.1)))
+    out.push(threep::PipelineId::{ id })
+  }
+  Ok(out)
+}
+
+fn RecapRecorder::record_draw(self : RecapRecorder, d : threep::BackendInstancedDraw) -> Option[RecapDraw] {
+  let c = d.call
+  let mut alive = self.pipelines.contains(c.pipeline.id)
+  let buffers = [c.vertex_buffer.id]
+  for b in d.extra_vertex_buffers {
+    buffers.push(b.id)
+  }
+  for b in buffers {
+    alive = alive && self.buffers.contains(b)
+  }
+  let index = match c.index_buffer {
+    Some(b) => {
+      alive = alive && self.buffers.contains(b.id)
+      Some(b.id)
+    }
+    None => None
+  }
+  let uniforms : Array[(Int, Int64)] = []
+  for u in c.uniforms {
+    alive = alive && self.buffers.contains(u.1.id)
+    uniforms.push((u.0, u.1.id))
+  }
+  let textures : Array[(Int, Int, Int64, Int64)] = []
+  for t in c.textures {
+    alive = alive && self.textures.contains(t.2.id) && self.samplers.contains(t.3.id)
+    textures.push((t.0, t.1, t.2.id, t.3.id))
+  }
+  if !alive {
+    return None
+  }
+  Some(RecapDraw::{
+    pipeline: c.pipeline.id,
+    vertex_buffers: buffers.to_imm(),
+    index_buffer: index,
+    index_is_u32: c.index_is_u32,
+    count: c.count,
+    first: c.first,
+    instance_count: d.instance_count,
+    uniforms: uniforms.to_imm(),
+    textures: textures.to_imm(),
+    scissor: c.scissor,
+  })
+}
+
+fn RecapRecorder::pass(
+  self : RecapRecorder,
+  target : Int64,
+  desc : gpu::RenderPassDesc,
+  draws : Array[threep::BackendInstancedDraw],
+) -> Result[Unit, gpu::GpuError] {
+  if target != recap_screen_target {
+    let t = match self.targets.get(target) {
+      Some(t) => t
+      None => return Err(.InvalidHandle)
+    }
+    // A UI device keeps neither a 4x attachment nor a depth buffer from one pass to the next.
+    if t.sample_count == 4 && desc.clear_color is None {
+      return refused("a pass on a 4x target that does not clear its color")
+    }
+    if t.depth_format is Some(_) && desc.clear_depth is None {
+      return refused("a pass on a target with depth that does not clear it")
+    }
+  }
+  let out : Array[RecapDraw] = []
+  for d in draws {
+    match self.record_draw(d) {
+      Some(r) => out.push(r)
+      None => return Err(.InvalidHandle)
+    }
+  }
+  self.cmds.push(.Pass(target, desc, out.to_imm()))
+  Ok(())
+}
+
+///| The device the renderer sees (`threep::WebGLRenderer::new_with_backend`). Uploads are copied as they are recorded:
+///| the renderer may keep and change the bytes it handed over.
+pub fn RecapRecorder::backend(self : RecapRecorder) -> threep::GpuBackend {
+  threep::GpuBackend::{
+    backend_name: fn() { self.name },
+    create_buffer: fn(usage, data) {
+      if data.length() == 0 {
+        return refused("an empty buffer")
+      }
+      let id = self.name_id()
+      self.buffers.set(id, data.length())
+      self.cmds.push(.CreateBuffer(id, usage, data.to_imm()))
+      Ok(threep::BufferId::{ id })
+    },
+    update_buffer: fn(buf, offset, data) {
+      match self.buffers.get(buf.id) {
+        Some(len) => {
+          if offset < 0 || offset > len - data.length() {
+            return refused("\{data.length()} bytes at \{offset} of a buffer of \{len}")
+          }
+          self.cmds.push(.UpdateBuffer(buf.id, offset, data.to_imm()))
+          Ok(())
+        }
+        None => Err(.InvalidHandle)
+      }
+    },
+    destroy_buffer: fn(buf) {
+      if self.buffers.contains(buf.id) {
+        self.buffers.remove(buf.id)
+        self.cmds.push(.DestroyBuffer(buf.id))
+      }
+    },
+    create_texture_2d: fn(w, h, format, mipmaps, data) {
+      if w <= 0 || h <= 0 {
+        return refused("a texture of \{w}x\{h}")
+      }
+      let id = self.name_id()
+      self.textures.set(id, true)
+      self.cmds.push(.CreateTexture(id, w, h, format, mipmaps, data.to_imm()))
+      Ok(threep::TextureId::{ id })
+    },
+    destroy_texture_2d: fn(tex) {
+      if self.textures.contains(tex.id) {
+        self.textures.remove(tex.id)
+        self.cmds.push(.DestroyTexture(tex.id))
+      }
+    },
+    generate_mipmaps: fn(tex) {
+      if !self.textures.contains(tex.id) {
+        return Err(.InvalidHandle)
+      }
+      self.cmds.push(.GenerateMipmaps(tex.id))
+      Ok(())
+    },
+    create_sampler: fn(desc) {
+      let id = self.name_id()
+      self.samplers.set(id, true)
+      self.cmds.push(.CreateSampler(id, desc))
+      Ok(threep::SamplerId::{ id })
+    },
+    destroy_sampler: fn(s) {
+      if self.samplers.contains(s.id) {
+        self.samplers.remove(s.id)
+        self.cmds.push(.DestroySampler(s.id))
+      }
+    },
+    create_render_target_ex: fn(desc) { self.create_target(desc) },
+    render_target_texture: fn(rt) { self.target_texture(rt.id, false) },
+    render_target_depth_texture: fn(rt) { self.target_texture(rt.id, true) },
+    destroy_render_target: fn(rt) {
+      if self.targets.contains(rt.id) {
+        self.targets.remove(rt.id)
+        self.cmds.push(.DestroyTarget(rt.id))
+      }
+    },
+    create_pipeline_with: fn(desc, opts) {
+      match self.create_pipelines([(desc, opts)]) {
+        Ok(ids) => Ok(ids[0])
+        Err(e) => Err(e)
+      }
+    },
+    create_pipelines_with: fn(items) { self.create_pipelines(items) },
+    destroy_pipeline: fn(p) {
+      if self.pipelines.contains(p.id) {
+        self.pipelines.remove(p.id)
+        self.cmds.push(.DestroyPipeline(p.id))
+      }
+    },
+    render_pass_instanced: fn(rt, desc, draws) { self.pass(rt.id, desc, draws) },
+    read_rgba8: fn(_) { Err(.Unsupported("recap: a recorded frame has no pixels to read")) },
+    close: fn() {},
+  }
+}
