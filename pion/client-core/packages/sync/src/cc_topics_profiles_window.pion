@@ -122,7 +122,7 @@ fn ClientCore::pw_row_of(
   let name = fn(id : String) -> String {
     match roster.by_id.get(id) {
       Some(i) => roster.list[i].name
-      None => if id.length() > 8 { id.slice(0, 8) } else { id }
+      None => present::unlisted_station_name(id, self.lang)
     }
   }
   present::account_row_of_seed(key, seed, station, p0, q, name, self.lang, self.cloud_origin)

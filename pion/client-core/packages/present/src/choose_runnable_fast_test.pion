@@ -134,7 +134,7 @@ fn crf_sourced_ref(options : Array[base_codec::Json], overview : base_codec::Jso
       continue
     }
     let host = hosts[0].unwrap_or("")
-    let mark = station_mark_of(by_station.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+    let mark = station_mark_of(by_station.get(host), unlisted_station_name(host, lang))
     let name = cj_string(mark, "name").unwrap_or("")
     let o2 = cj_with(cj_with(cj_with(o, "availability", base_codec::json_str("borrowed")), "from", base_codec::json_str(name)), "fromStation", mark)
     out.push(cj_with(o2, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))

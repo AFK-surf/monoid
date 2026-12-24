@@ -423,3 +423,34 @@ test "detached chat's model panel follows what is picked in it, told by the core
   say()
   if can_confirm() { panic("what the chat runs on picked again: nothing to confirm") }
 }
+
+///|
+/// The chat open in two windows, the model's panel up in the first: the chat's window opens its own, each closing alone.
+test "the model's panel opens in the chat's window while the first window shows one of the same chat" {
+  let pair = detached_chat("chat")
+  let t = pair.t
+  let open = fn() { sfpages::open_triple_panel(pair.src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) }
+  let up = fn(wid : Int) {
+    let out = signals::ref_new(false)
+    t.in_window(wid, fn() { out.v = t.query(.Button, label="确认") is Some(_) })
+    out.v
+  }
+  let must = fn(first : Bool, chat : Bool, what : String) {
+    t.run_for(ui::move_most_ms)
+    if up(0) != first || up(pair.wid) != chat { panic("\{what}: first \{up(0)}, chat's \{up(pair.wid)}") }
+  }
+  t.in_window(0, open)
+  must(true, false, "opened in the first")
+  t.in_window(pair.wid, open)
+  must(true, true, "opened in the chat's too")
+  t.in_window(pair.wid, fn() { t.click(.Button, label="Sonnet 5") })
+  t.in_window(0, open)
+  must(false, true, "pressed again in the first, that one closes")
+  let kept = signals::ref_new(false)
+  t.in_window(pair.wid, fn() { kept.v = !t.get(.Button, label="确认").disabled })
+  if !kept.v { panic("what is picked in the chat's window stays as the first's closes") }
+  t.in_window(pair.wid, open)
+  must(false, false, "pressed again in the chat's")
+  t.in_window(pair.wid, open)
+  must(false, true, "opened again")
+}

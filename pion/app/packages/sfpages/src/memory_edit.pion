@@ -217,6 +217,13 @@ fn MemoryEdit::stop(self : MemoryEdit) -> Unit {
 }
 
 ///|
+/// Back to reading while a save is on its way, which goes on: what was written stays here till its answer, given back to
+/// be edited where that refuses it (`save`).
+fn MemoryEdit::leave_saving(self : MemoryEdit) -> Unit {
+  self.editing.set(false)
+}
+
+///|
 /// Whether what is in the field is not what was read.
 fn MemoryEdit::dirty(self : MemoryEdit) -> Bool {
   self.editing.untracked() && self.field.text() != self.base.v
@@ -288,7 +295,7 @@ fn MemoryEdit::watch(self : MemoryEdit, v : view::View, target : () -> Option[(S
 ///|
 /// What is in the field saved to `address`'s file: with the hash of what was read, or over whatever is there
 /// (`force`, 覆盖保存). Saved, back to reading and said so; refused for a change made meanwhile, that conflict shown;
-/// else why, under the field.
+/// else why, under the field. Left meanwhile and refused, it is being edited again as it was, and why is said too.
 fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, force : Bool) -> Unit {
   guard self.editing.untracked() && !self.saving.untracked() && self.bytes.untracked() <= memory_file_most else {
     return
@@ -311,6 +318,8 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         (core.say)(sf::t(if resolving != "" { "web-main.memory.conflict.taken" } else { "web-main.memory.saved" }))
       }
       Err(e) => {
+        let left = !self.editing.untracked()
+        if left { self.editing.set(true) }
         let status = match settings::field(Some(e), "status") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => 0
@@ -327,6 +336,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         } else {
           self.failed.set(sf::t("web-main.memory.edit.failed", args=[("error", settings::text(Some(e), "message"))]))
         }
+        if left { (core.say)(if self.conflict.untracked() { sf::t("web-main.memory.edit.conflict") } else { self.failed.untracked() }) }
       }
     }
   })
@@ -374,7 +384,7 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
       foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
       sf::button_node(foot, fn() { if edit.resolve.get() != "" { sf::t("web-main.memory.conflict.saveMerge") } else { sf::t("common.save") } }, fn() { edit.save(core, address, false) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() && !edit.conflict.get() }, disabled=fn() { (!edit.changed.get() && edit.resolve.get() == "") || edit.saving.get() || edit.conflict.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore
-      sf::button_node(foot, fn() { sf::t("common.cancel") }, cancel, disabled=fn() { edit.saving.get() }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
+      settings::dialog_leave_node(foot, cancel, fn() { edit.saving.get() }, tone=.Plain, loc="src/sfpages/memory_edit.pion@stillfail")
     }, loc="src/sfpages/memory_edit.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/memory_edit.pion@stillfail")

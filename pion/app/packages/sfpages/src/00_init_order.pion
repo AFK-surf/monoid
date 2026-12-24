@@ -5705,7 +5705,7 @@ fn ring_room_style() -> ui::Style {
 let working_cells_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: model_triple.mbt:28:1:23:23
-let triple : Triple = Triple::{ open: "", open_gens: Map::new(), unsaved: Map::new(), going: Map::new(), shown: 0, accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
+let triple : Triple = Triple::{ open: Map::new(), open_gens: Map::new(), unsaved: Map::new(), going: Map::new(), accounts_asked: false, borrow_asking: "", borrow_serial: 0 }
 
 // origin: model_triple.mbt:106:1:34:34
 let triple_ahead : TripleAhead = TripleAhead::{ lease: Option::None, of: "", wait: Option::None }

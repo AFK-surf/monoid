@@ -7,7 +7,8 @@ import "present"
 // station tells it holds now (`inboxState`'s `digest`) is read only where it is neither that nor what is held here. A
 // station from before says no digest: it is read, and sent whole, as it always was. One carry a station at a time: one
 // asked meanwhile runs once after it. States sent or read whole share a few places (`read_slots.pion`), so what the
-// person asks is never behind every station's. Each request is given up at a deadline (`request_within_k`), so a station
+// person asks is never behind every station's, and none begins while a call of the person's is on its way (`doing_calls`),
+// for `INBOX_YIELD_MS` at most. Each request is given up at a deadline (`request_within_k`), so a station
 // that never answers holds neither its carry nor a place past it.
 // One given up is owed, never tried again by itself: the next edit, a state taken from another station, its own event or
 // its stream opening carries it. With its stream up and nothing changed anywhere after, it lacks the last change till then.
@@ -17,6 +18,8 @@ let INBOX_CARRY_BUDGET : Int = 96 * 1024
 let INBOX_CARRY_MOST : Int = 12
 /// A change said over a state its station no longer holds is made again this many times, then the state sent whole.
 let INBOX_PATCH_TRIES : Int = 3
+/// How long a state sent or read whole gives way to what the person asked: one asked that takes long holds none back past it.
+let INBOX_YIELD_MS : Int = 10000
 
 /// A state with its JSON and its digest: the same words on both ends (`inbox_state_digest`, the station's inbox_state.pion).
 struct InboxSaid {
@@ -41,6 +44,8 @@ struct InboxRun {
   epoch : Int64
   mut patches : Int
   mut whole : Bool
+  /// Whether it gave way as long as it may: it gives way no more.
+  mut yielded : Bool
 }
 
 struct InboxPeer {
@@ -61,10 +66,12 @@ struct InboxCarries {
   /// What is held here as it was said last, and the last change made of two states: every station is sent the same.
   mut own : Option[InboxSaid]
   mut moved : Option[(String, String, base_codec::Json)]
+  /// What goes on once no call of the person's is on its way.
+  yielding : Array[() -> Unit]
 }
 
 fn InboxCarries::new() -> InboxCarries {
-  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None }
+  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None, yielding: [] }
 }
 
 fn InboxCarries::clear(self : InboxCarries) -> Unit {
@@ -72,6 +79,7 @@ fn InboxCarries::clear(self : InboxCarries) -> Unit {
   self.slots.clear()
   self.own = None
   self.moved = None
+  self.yielding.clear()
 }
 
 fn InboxCarries::peer(self : InboxCarries, key : String, sub : String) -> InboxPeer {
@@ -134,7 +142,7 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String, unread : Bool = 
     return
   }
   peer.again = false
-  let run = InboxRun::{ address, ws, sub, id, key, gen, epoch: self.account_epoch, patches: 0, whole: false }
+  let run = InboxRun::{ address, ws, sub, id, key, gen, epoch: self.account_epoch, patches: 0, whole: false, yielded: false }
   peer.run = Some(run)
   self.inbox_carry_step(run)
 }
@@ -245,8 +253,34 @@ fn ClientCore::inbox_carry_step(self : ClientCore, run : InboxRun) -> Unit {
   match peer.known {
     Some(k) if !peer.unread && !run.whole => self.inbox_carry_bring(run, Some(k.state), Some(k))
     // (its place held till the carry ends: a state read whole may be sent whole)
-    _ => if self.inbox_carries.slots.take(run.key) { self.inbox_carry_read(run, peer) }
+    _ => if self.inbox_carries.slots.take(run.key) { self.inbox_yield_k(run, fn(peer : InboxPeer) -> Unit { self.inbox_carry_read(run, peer) }) }
   }
+}
+
+/// `f`, a whole state read or sent for `run`, once no call of the person's is on its way (at once where none is), its
+/// place kept; dropped where another run took its place meanwhile.
+fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) -> Unit) -> Unit {
+  let gone = [false]
+  let go = fn() -> Unit {
+    if gone[0] { return }
+    gone[0] = true
+    if self.inbox_run_peer(run) is Some(peer) { f(peer) }
+  }
+  if run.yielded || self.doing_calls.length() == 0 { return go() }
+  self.inbox_carries.yielding.push(go)
+  // timer: a deadline, INBOX_YIELD_MS the longest it gives way
+  self.rt.after(INBOX_YIELD_MS, fn() -> Unit {
+    if !gone[0] { run.yielded = true }
+    go()
+  })
+}
+
+/// A call of the person's ended (`cc_call_doing.pion`): what gave way goes on where it was the last.
+fn ClientCore::inbox_carry_resume(self : ClientCore) -> Unit {
+  if self.doing_calls.length() > 0 || self.inbox_carries.yielding.length() == 0 { return }
+  let turn = self.inbox_carries.yielding.copy()
+  self.inbox_carries.yielding.clear()
+  for go in turn { go() }
 }
 
 fn ClientCore::inbox_carry_read(self : ClientCore, run : InboxRun, peer : InboxPeer) -> Unit {
@@ -415,6 +449,10 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
 
 /// `now` sent whole: to a station from before, one holding none, or one that moved each time a change was made of it.
 fn ClientCore::inbox_carry_whole(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
+  self.inbox_yield_k(run, fn(_peer : InboxPeer) -> Unit { self.inbox_carry_whole_go(run, now) })
+}
+
+fn ClientCore::inbox_carry_whole_go(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
   let fail = fn() -> Unit { self.inbox_run_unknown(run) }
   let sent = self.station_send_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, within=true, fn(got : StationGot) -> Unit {
     let peer = match self.inbox_run_peer(run) {

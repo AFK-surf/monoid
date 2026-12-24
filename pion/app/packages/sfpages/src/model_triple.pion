@@ -30,14 +30,20 @@ import "view"
 /// none) and that panel (@sf.last_presented), the one asked open (a screen's fixture, a page's) and whether its accounts
 /// are asked open in it too (a screen's fixture), and the borrowing it asks to confirm ("" none). Each panel keeps its
 /// own contents and filter while it is shown.
+struct TripleOpen {
+  me : String
+  mut shown : Int
+}
+
+///|
 struct Triple {
-  mut open : String
+  // (the panel open in each window, by the window's id: a pick's may be open in two, the chat in both)
+  open : Map[Int, TripleOpen]
   open_gens : Map[String, Int]
   // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
   unsaved : Map[String, Bool]
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
   going : Map[String, Bool]
-  mut shown : Int
   mut accounts_asked : Bool
   mut borrow_asking : String
   mut borrow_serial : Int
@@ -53,6 +59,8 @@ struct Triple {
 /// pick stays with it while it leaves: saving a different model may change its options and height immediately, but
 /// must not rearrange the panel that is already going away.
 struct TriplePanel {
+  // (the window it is open in)
+  win : Int
   gen : Int
   mut saved_once : Bool
   // A second agent's pick is keyed by that agent, but its whole chat moves by the primary session.
@@ -120,11 +128,10 @@ fn triple_account_left() -> Unit {
 
 ///|
 fn triple_reset() -> Unit {
-  triple.open = ""
+  triple.open.clear()
   triple.open_gens.clear()
   triple.unsaved.clear()
   triple.going.clear()
-  triple.shown = 0
   triple.accounts_asked = false
   triple.borrow_asking = ""
   triple_ahead_stop()
@@ -149,6 +156,24 @@ struct TripleAhead {
 ///|
 // kept across runs: put back by triple_reset
 // moved to 00_init_order.pion: triple_ahead
+
+///|
+/// The panel of the pick `me` open in the window in place: the presenter's serial of it.
+fn triple_open_here(me : String) -> Option[Int] {
+  match triple.open.get(ui::reactive_window_id()) {
+    Some(o) if o.me == me => Some(o.shown)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether a panel of the pick `me` is open in a window (`but`: other than that one). A window closed holds none.
+fn triple_open_in_any(me : String, but? : Int) -> Bool {
+  for wid in triple.open.keys() {
+    if Some(wid) != but && (wid == 0 || ui::window_tree_of(wid) is Some(_)) && (triple.open.get(wid) is Some(o) && o.me == me) { return true }
+  }
+  false
+}
 
 ///|
 /// Whether a press waits for a panel's pick.
@@ -188,7 +213,7 @@ fn triple_ask(src : sfbase::Source, station : String, of : String) -> Unit {
 fn triple_let_go(me : String, hand? : Bool) -> Unit {
   let hand = match hand { Some(v) => v, None => false }
 
-  guard triple_ahead.of == me && !hand && triple.open != me && !triple_waiting() && triple.borrow_asking != me else {
+  guard triple_ahead.of == me && !hand && !triple_open_in_any(me) && !triple_waiting() && triple.borrow_asking != me else {
     return
   }
   match triple_ahead.lease {
@@ -211,8 +236,8 @@ fn open_triple_whole(src : sfbase::Source, station : String, of : String, from :
   let up = match up { Some(v) => v, None => false }
 
   let me = triple_pick_key(station, of)
-  if triple.open == me {
-    sf::close_presented_of(triple.shown)
+  if triple_open_here(me) is Some(shown) {
+    sf::close_presented_of(shown)
     return
   }
   if pick_move_refused(src, station, of, chat) {
@@ -228,7 +253,7 @@ fn open_triple_whole(src : sfbase::Source, station : String, of : String, from :
       _ => false
     }
   }, fn() {
-    guard triple.open != me else { return }
+    guard triple_open_here(me) is Option::None else { return }
     // (gone: what it held let go of where nothing else holds it)
     open_triple_panel(src, station, of, from, saved=saved, side=side, up=up, chat?=chat, gone=fn() { triple_let_go(me) }, opener?=opener, on_commit?=on_commit)
   }, let_go=fn() { triple_let_go(me) })
@@ -254,14 +279,25 @@ pub fn effort_text(effort : String) -> String {
   }
 }
 
-/// Reopening the same control supersedes its callbacks. A different control
+/// Reopening the same control in a window supersedes its callbacks. A different control
 /// leaves the previous panel free to finish saving its own draft.
 fn triple_pick_key(station : String, of : String) -> String {
   station + "\u{1}" + of
 }
 
 fn triple_panel_current(station : String, of : String, contents : TriplePanel) -> Bool {
-  triple.open_gens.get(triple_pick_key(station, of)) == Some(contents.gen)
+  triple.open_gens.get(triple_gen_key(contents.win, triple_pick_key(station, of))) == Some(contents.gen)
+}
+
+fn triple_gen_key(win : Int, me : String) -> String {
+  win.to_string() + "\u{1}" + me
+}
+
+/// The panel `contents` no longer the one open in its window, where it is.
+fn triple_shut(station : String, of : String, contents : TriplePanel) -> Unit {
+  if triple.open.get(contents.win) is Some(o) && o.me == triple_pick_key(station, of) && triple_panel_current(station, of, contents) {
+    triple.open.remove(contents.win)
+  }
 }
 
 ///|
@@ -500,7 +536,8 @@ fn pick_ask(src : sfbase::Source, station : String, of : String, contents : Trip
 /// shows it already.
 fn pick_untaken(station : String, of : String, contents : TriplePanel) -> Unit {
   let me = triple_pick_key(station, of)
-  if triple.open != me || triple_panel_current(station, of, contents) { triple.unsaved.set(me, true) }
+  if triple_open_in_any(me, but=contents.win) { return }
+  if !(triple.open.get(contents.win) is Some(o) && o.me == me) || triple_panel_current(station, of, contents) { triple.unsaved.set(me, true) }
 }
 
 /// Whether a pick confirmed is on its way: a panel opened of it meanwhile (an agent's card's, the menu's) shows what was
@@ -513,7 +550,7 @@ fn pick_on_its_way(station : String, of : String, contents : TriplePanel) -> Boo
 /// holding nobody in the panel, and one refused is told in words, what was picked kept for the next time it opens.
 fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
   contents.committed = true
-  if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
+  triple_shut(station, of, contents)
   close()
   (contents.on_commit)()
 }
@@ -548,7 +585,7 @@ fn pick_gone_said(result : Option[codec::Json]) -> Bool {
 
 fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
   if settings::flag(option, "unrunnable") {
-    triple.open = ""
+    triple.open.remove(contents.win)
     close()
     sfbase::open_page(.Setting(settings::Route::Station(station)))
     return
@@ -620,23 +657,29 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   let up = match up { Some(v) => v, None => false }
 
   let me = triple_pick_key(station, of)
-  if triple.open == me {
-    sf::close_presented_of(triple.shown)
+  if triple_open_here(me) is Some(shown) {
+    sf::close_presented_of(shown)
     return
   }
   if pick_move_refused(src, station, of, chat) {
     gone()
     return
   }
-  triple.open = me
-  let next_gen = triple.open_gens.get(me).unwrap_or(0) + 1
-  triple.open_gens.set(me, next_gen)
+  let win = ui::reactive_window_id()
+  // (open in another window too: what is picked there stays as it is, one pick shown in both)
+  let shared = triple_open_in_any(me, but=win)
+  let opened = TripleOpen::{ me, shown: 0 }
+  triple.open.set(win, opened)
+  let gen_key = triple_gen_key(win, me)
+  let next_gen = triple.open_gens.get(gen_key).unwrap_or(0) + 1
+  triple.open_gens.set(gen_key, next_gen)
   // (its accounts over it as it opens: asked for by who runs it, an agent's card's 账号)
   if accounts {
     triple.accounts_asked = true
   }
   let up = up && side is view::Side::Bottom
   let contents : TriplePanel = TriplePanel::{
+    win: win,
     gen: next_gen,
     saved_once: false,
     chat,
@@ -675,24 +718,26 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   }
   if triple.unsaved.contains(me) {
     triple.unsaved.remove(me)
-  } else if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
+  } else if !shared && !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
     pick_view(src, station, of, contents, "open", true)
   }
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
-    if triple.open == me && triple_panel_current(station, of, contents) { triple.open = "" }
+    triple_shut(station, of, contents)
     if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {
+      // (open in another window: what is picked is let go of as the last one closes)
+      let last = !triple_open_in_any(me, but=win)
       if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
-        contents.close_after_save = true
+        contents.close_after_save = last
         flush_instant_save(src, station, of, contents)
         if contents.saved_once { (contents.on_commit)() }
-      } else if contents.edited.untracked() {
+      } else if last && contents.edited.untracked() {
         pick_back(src, station, of)
       }
     }
     gone()
   }, focus=false, fade_out_together=true, ruled=true, steps=true, solid_panel=true, side=if up { view::Side::Top } else { side })
   contents.serial = sf::last_presented()
-  triple.shown = contents.serial
+  opened.shown = contents.serial
 }
 
 ///|
@@ -828,7 +873,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
         }
         return
       }
-      guard signals::untracked(can) && triple.open != me else { return }
+      guard signals::untracked(can) && triple_open_here(me) is Option::None else { return }
       opened.set(true)
       // (whether the keys pressed it, read at the press: a model picked gives what it is picked for the focus only
       // where a pointer did, on_commit's; the panel stands beside where it was pressed, the focus back to the control
@@ -2685,7 +2730,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           |> ignore
         }
         safe_mode_inline_hint_node(n, src, fn() { station }, fn() { "" }, fn() { settings::field(v(), "safeModeBlock") }, fn(route) {
-          triple.open = ""
+          triple.open.remove(contents.win)
           close()
           sfbase::open_page(.Setting(route))
         }, compact=true)
@@ -3027,7 +3072,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       }
       sf::pick(head, choices, signals::untracked(now), fn(r) {
         if r == triple_install_runtimes {
-          triple.open = ""
+          triple.open.remove(contents.win)
           close()
           sfbase::open_page(.Setting(settings::Route::Station(station)))
         } else {
@@ -3405,7 +3450,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
           go_there(src, station, of, contents, borrow, close)
           return
         }
-        triple.open = ""
+        triple.open.remove(contents.win)
         // (the panel shut first: shutting it shuts what is over it, the ask put up after it is not; asked of the
         // control's build, said before it shuts, so what the panel held of the pick is held on for it)
         if contents.asks is Option::None {

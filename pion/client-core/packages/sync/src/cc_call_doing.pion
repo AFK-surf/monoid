@@ -271,6 +271,7 @@ pub fn ClientCore::finish_call_doing(self : ClientCore, ev : protocol::CoreEvent
     None => return
   }
   self.doing_calls.remove(id)
+  self.inbox_carry_resume()
   if c.epoch != self.account_epoch {
     return
   }
@@ -312,6 +313,7 @@ fn ClientCore::cancel_call_doing(self : ClientCore, id : Int64) -> Bool {
   match self.doing_calls.get(id) {
     Some(c) => {
       self.doing_calls.remove(id)
+      self.inbox_carry_resume()
       if c.epoch == self.account_epoch {
         self.doing.end(c.entry)
         self.push_topic_changes("doing")

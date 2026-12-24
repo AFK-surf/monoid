@@ -135,11 +135,11 @@ fn WpCtx::by_id(self : WpCtx, id : String) -> Option[ProfilesStation] {
   self.by_id_map.get(id)
 }
 
-/// `name`: a station by its name, else the first eight of its id.
+/// `name`: a station by its name; one the list has not (gone, or another workspace's) as another station, never by its id.
 fn WpCtx::name(self : WpCtx, id : String) -> String {
   match self.by_id(id) {
     Some(s) => s.name
-    None => if id.length() > 8 { id.slice(0, 8) } else { id }
+    None => unlisted_station_name(id, self.lang)
   }
 }
 
