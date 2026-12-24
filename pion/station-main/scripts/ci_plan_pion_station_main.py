@@ -1370,6 +1370,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/release-told.sh",
     "scripts/release.sh",
     "scripts/scale-gate.ts",
+    "scripts/secret-scan-plan.py",
     "scripts/set-slack-tokens.py",
     "scripts/shapes.ts",
     "scripts/share-looks.ts",
