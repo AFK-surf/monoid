@@ -18,6 +18,9 @@ const MAX_TARGET_OFFERS: u8 = 2;
 const IDLE_MS: u64 = 45_000;
 const PROBE_MS: u64 = 1_000;
 const DEAD_MS: u64 = 6_000;
+const MAX_ANSWERS: usize = 2;
+/// The header form bit QUIC sets on every packet sent before the handshake completes (RFC 8999, 5.1).
+const QUIC_LONG_HEADER: u8 = 0x80;
 
 /// Both directions use the same circuit identity within one scope and policy.
 /// A changed path or policy gets fresh QUIC validation and congestion state.
@@ -140,6 +143,9 @@ pub struct Router {
     optimize_after: BTreeMap<Node, u64>,
     search_after: BTreeMap<Node, u64>,
     bootstrap_after: BTreeMap<Node, u64>,
+    /// The way back on circuits a peer used that found no room in `routes`, until each lapses. The peer keeps its
+    /// own two routes to here, not ours, and QUIC takes an answer only on the circuit it was reached by.
+    answers: BTreeMap<Node, Vec<(Vec<Node>, u64)>>,
 }
 
 impl Router {
@@ -162,6 +168,7 @@ impl Router {
             optimize_after: BTreeMap::new(),
             search_after: BTreeMap::new(),
             bootstrap_after: BTreeMap::new(),
+            answers: BTreeMap::new(),
         }
     }
 
@@ -212,6 +219,7 @@ impl Router {
         let pair=|first:Option<&Node>,last:Option<&Node>|
             (first==Some(&leaf) && last==Some(&target)) || (first==Some(&target) && last==Some(&leaf));
         self.routes.retain(|_,routes| {routes.retain(|r|!pair(r.path.first(),r.path.last()));!routes.is_empty()});
+        self.answers.retain(|_,answers| {answers.retain(|(path,_)|!pair(path.first(),path.last()));!answers.is_empty()});
         self.forward.retain(|_,(message,_)|!matches!(message,Message::Discover {path,target,..} if pair(path.first(),Some(target))));
         if let Some(peer)=if self.me==leaf {Some(target)} else if self.me==target {Some(leaf)} else {None} {
             self.searches.remove(&peer);self.backoff.remove(&peer);self.direct_dead_until.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
@@ -403,6 +411,10 @@ impl Router {
 
     pub fn expire(&mut self, now: u64) {
         self.forward.retain(|_, (_, until)| *until > now);
+        self.answers.retain(|_, answers| {
+            answers.retain(|(_, until)| *until > now);
+            !answers.is_empty()
+        });
         self.routes.retain(|_, routes| {
             routes.retain(|r| r.until > now);
             !routes.is_empty()
@@ -506,6 +518,23 @@ impl Router {
         routes.truncate(2);
     }
 
+    /// Keep the way back to a peer that reached here on a circuit `routes` has no room for.
+    fn answer_on(&mut self, path: Vec<Node>, now: u64) {
+        let Some(peer) = path.last().copied() else { return };
+        let answers = self.answers.entry(peer).or_default();
+        answers.retain(|(kept, _)| *kept != path);
+        answers.insert(0, (path, now.saturating_add(IDLE_MS)));
+        answers.truncate(MAX_ANSWERS);
+    }
+
+    /// Admission and links can change after a way back was kept, so both are checked as it is used.
+    fn answer_path(&self, peer: &Node, requested: &[u8; 32]) -> Option<Vec<Node>> {
+        self.answers.get(peer)?.iter().map(|(path, _)| path)
+            .find(|path| circuit(self.scope, self.policy, path) == *requested
+                && self.path_ok(path) && self.neighbors.contains(&path[1]))
+            .cloned()
+    }
+
     pub fn discover(&mut self, target: Node, now: u64) -> Vec<Action> {
         self.expire(now);
         if target == self.me
@@ -584,6 +613,7 @@ impl Router {
             return vec![];
         }
         self.active.insert(target, now.saturating_add(IDLE_MS));
+        let answer = self.answer_path(&target, &requested);
         let Some(routes) = self.routes.get_mut(&target).filter(|rs| !rs.is_empty()) else {
             return self.discover(target, now);
         };
@@ -597,6 +627,7 @@ impl Router {
                 .iter()
                 .find(|r| circuit(self.scope, self.policy, &r.path) == requested)
                 .map(|r| r.path.clone())
+                .or(answer)
         };
         let mut actions = vec![];
         // QUIC path validation must use the exact circuit in the address. Moving
@@ -614,7 +645,13 @@ impl Router {
         // Introduce a route at most once a second until a packet arrives on its
         // reverse circuit. Continuing after that would migrate the same QUIC
         // path between circuits, mixing its RTT and congestion state.
+        // A handshake packet whose circuit is routed is never copied: the client
+        // takes the first circuit a reply comes by as the server's address, while
+        // the server answers only on the one it was reached by. A copy that
+        // overtook the reply left each end discarding what the other sent.
+        let handshake = packet[0] & QUIC_LONG_HEADER != 0;
         if !preferred_seen && chosen.as_ref() != Some(&preferred)
+            && !(handshake && chosen.is_some())
             && now >= *self.bootstrap_after.get(&target).unwrap_or(&0)
         {
             self.bootstrap_after
@@ -896,6 +933,8 @@ impl Router {
                     if let Some(route) = self.routes.get_mut(&source)
                         .and_then(|routes| routes.iter_mut().find(|route| route.path == reverse)) {
                         route.peer_seen = true;
+                    } else {
+                        self.answer_on(reverse, now);
                     }
                     return vec![Action::Deliver(source, packet, circuit(self.scope, self.policy, &path))];
                 }
@@ -940,6 +979,9 @@ impl Router {
                     )];
                 }
                 let target = *path.last().unwrap();
+                if let Some(answers) = self.answers.get_mut(&target) {
+                    answers.retain(|(kept, _)| *kept != path);
+                }
                 let mut removed = false;
                 if let Some(routes) = self.routes.get_mut(&target) {
                     let before = routes.len();
@@ -1220,6 +1262,78 @@ mod tests {
         w[0].routes.get_mut(&n(3)).unwrap().swap(0, 1);
         assert!(!w[0].routes(&n(3))[0].peer_seen, "a new route has no stale confirmation");
         assert_eq!(w[0].packet_on(n(3), vec![42], direct_id, 4002).len(), 2);
+    }
+
+    #[test]
+    fn a_handshake_is_answered_only_on_the_circuit_it_came_by() {
+        // The server (0) found the client (3) over a relay first, then hears it on the direct link.
+        let mut w = world(&[(0, 1), (1, 3)]);
+        let actions = w[0].discover(n(3), 0);
+        run(&mut w, 0, actions, 1);
+        let relayed = vec![n(0), n(1), n(3)];
+        assert_eq!(w[0].routes(&n(3))[0].path, relayed);
+        w[0].link_up(n(3));
+        w[3].link_up(n(0));
+        let direct = vec![n(0), n(3)];
+        let arrived = w[0].receive(n(3), Frame { scope: n(99), message: Message::Data {
+            path: vec![n(3), n(0)], cursor: 1, packet: vec![0xc0],
+        }}, 2);
+        let Some(Action::Deliver(_, _, came_by)) = arrived.first() else { panic!("the handshake arrives") };
+        assert_eq!(*came_by, circuit(n(99), n(98), &direct));
+        let paths = |actions: &[Action]| -> Vec<Vec<Node>> {
+            actions.iter().filter_map(|a| match a {
+                Action::Send(_, Frame { message: Message::Data { path, .. }, .. }) => Some(path.clone()),
+                _ => None,
+            }).collect()
+        };
+        for (first, now) in [(0xc0, 3), (0xe0, 1003)] {
+            assert_eq!(paths(&w[0].packet_on(n(3), vec![first], *came_by, now)), vec![direct.clone()],
+                "a copy on the relayed circuit would move the client off the one the server answers on");
+        }
+        assert_eq!(paths(&w[0].packet_on(n(3), vec![0x40], *came_by, 1004)), vec![direct.clone(), relayed.clone()],
+            "an established connection still introduces the preferred circuit");
+        w[0].routes.get_mut(&n(3)).unwrap().retain(|route| route.path == relayed);
+        assert_eq!(paths(&w[0].packet_on(n(3), vec![0xc0], *came_by, 2005)), vec![relayed],
+            "a first packet to a circuit no longer routed still finds the peer");
+    }
+
+    #[test]
+    fn a_circuit_with_no_room_among_the_routes_is_still_answered() {
+        // Three ways from 0 to 3: direct, over 1, and over 2. Node 0 keeps two; 3 dials on the third.
+        let mut w = world(&[(0, 3), (0, 1), (1, 3), (0, 2), (2, 3)]);
+        for via in [vec![n(0), n(3)], vec![n(0), n(1), n(3)]] { w[0].install(via, 5, 0); }
+        let third = vec![n(0), n(2), n(3)];
+        let id = circuit(n(99), n(98), &third);
+        let sent = |w: &mut [Router], packet: u8, now: u64| -> Vec<Vec<Node>> {
+            w[0].packet_on(n(3), vec![packet], id, now).iter().filter_map(|a| match a {
+                Action::Send(_, Frame { message: Message::Data { path, .. }, .. }) => Some(path.clone()),
+                _ => None,
+            }).collect()
+        };
+        let reach = |w: &mut [Router], now: u64| {
+            let actions = w[0].receive(n(2), Frame { scope: n(99), message: Message::Data {
+                path: vec![n(3), n(2), n(0)], cursor: 2, packet: vec![0xc0],
+            }}, now);
+            assert!(matches!(&actions[..], [Action::Deliver(_, _, came_by)] if *came_by == id));
+        };
+        reach(&mut w, 1);
+        assert_eq!(w[0].routes(&n(3)).len(), 2, "the way back takes no measured route's place");
+        assert_eq!(sent(&mut w, 0xc0, 2), vec![third.clone()]);
+        // It goes with the link, the admission or the circuit it stands on, and lapses unused.
+        w[0].link_down(n(2));
+        assert!(!sent(&mut w, 0xc0, 3).contains(&third));
+        w[0].link_up(n(2));
+        w[0].directory([n(0), n(1), n(3)]).unwrap();
+        assert!(!sent(&mut w, 0xc0, 4).contains(&third));
+        w[0].directory((0..5).map(n)).unwrap();
+        w[0].link_up(n(2));
+        reach(&mut w, 5);
+        w[0].receive(n(2), Frame { scope: n(99), message: Message::Broken { path: third.clone(), cursor: 0 }}, 6);
+        assert!(!sent(&mut w, 0xc0, 7).contains(&third));
+        reach(&mut w, 8);
+        assert!(w[0].answer_path(&n(3), &id).is_some());
+        w[0].expire(8 + IDLE_MS);
+        assert!(w[0].answers.is_empty());
     }
 
     #[test]
