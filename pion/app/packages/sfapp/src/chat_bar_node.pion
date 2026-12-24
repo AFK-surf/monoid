@@ -1130,7 +1130,6 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             |> ignore
-            if click_model { k.radius(.By(fn() { if stops() { 999.0 } else { 0.0 } }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore }
             segs.made(1, k)
             sf::hover_ground_node(k)
             for ag in ags {
@@ -1285,7 +1284,7 @@ fn chat_more_lead(r : sfbase::ChatRef, chat : Option[codec::Json]) -> Array[Opti
 ///|
 fn small_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, segs : sf::Segments) -> Unit {
   x.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-  sf::segment_rule_node(x, segs, fn() { (1, 2) }, loc="src/sfapp/chat_bar_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+  sf::segment_rule_node(x, segs, fn() { (1, 2) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
   let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
   sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
@@ -1298,7 +1297,6 @@ fn small_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Ch
     .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .padding(.Is((8.0, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
-    b.radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
     segs.made(2, b)
     sf::hover_ground_node(b)
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
