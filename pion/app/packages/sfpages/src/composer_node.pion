@@ -41,8 +41,9 @@ struct ComposingNode {
   mut focus_waits : String
   mut wanted : Option[WantedFocus]
   /// How far the main pane's chat composer shown last is drawn as a box (1) or a capsule (0) now: what the next chat's,
-  /// come in its place, goes on from. None after a page with no chat's composer.
-  mut drawn : Option[() -> Double]
+  /// come in its place, goes on from. None after a page with no chat's composer, and told none by one that is no box now
+  /// (its chat going to another station: a card in its place).
+  mut drawn : Option[() -> Option[Double]]
   choosing_cache : sf::LiveMap[String, Bool]
 }
 
@@ -425,6 +426,16 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         recall_let_go(w)
       }
     }
+    // (the shape of the one shown before it, this one's told from here on, shut or not)
+    let was_drawn = if in_side { Option::None } else { cn.drawn }
+    if on && !in_side {
+      let morph = shape_state.morph
+      cn.drawn = if made is Option::None {
+        Some(fn() { if signals::untracked(locked) { Option::None } else { Some(morph.value_at(ui::clock_now())) } })
+      } else {
+        Option::None
+      }
+    }
     guard on && !signals::untracked(locked) else { return }
     let come = if in_side { cn.side_shown != draft } else { cn.shown != draft }
     if in_side {
@@ -432,11 +443,12 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     } else {
       // (in another chat's place: drawn from the shape that one was seen in, to its own)
       if come && made is Option::None && cn.shown != "" && !ui::reduced_motion() {
-        shape_state.came = collections::opt_map(cn.drawn, fn(drawn) { (v.cause_at(), drawn()) })
+        shape_state.came = match was_drawn {
+          Some(drawn) => collections::opt_map(drawn(), fn(from) { (v.cause_at(), from) })
+          Option::None => Option::None
+        }
       }
       cn.shown = draft
-      let morph = shape_state.morph
-      cn.drawn = if made is Option::None { Some(fn() { morph.value_at(ui::clock_now()) }) } else { Option::None }
     }
     // (and the new chat it was, become it under the cursor where its composer had it: that cursor kept, the keyboard as
     // it was; sent from it without it (its send pressed alone), none, as the old composer's)

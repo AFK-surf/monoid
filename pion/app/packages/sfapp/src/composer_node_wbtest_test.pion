@@ -1565,29 +1565,62 @@ test "made as nodes, keyboard and mouse: another chat put in a window of its own
   t.in_window(wid, fn() { t.tap_text("发消息") })
   t.run_for(settle)
   let open = tall_in(wid)
-  for next in ["s-c3", "s-c2"] {
-    t.in_window(wid, fn() { t.ctx().blur() })
-    t.run_for(settle)
-    let shut = tall_in(wid)
-    if !(open - shut > 30.0) { panic("let go: \{dmath::format_double_shortest(shut)} of \{dmath::format_double_shortest(open)}") }
-    let first = tall_in(0)
-    t.in_window(wid, fn() { sfbase::lone_page_replace(.Chat(sfbase::chat_ref("ws1/st1", next))) })
-    let talls : Array[Double] = []
-    let end = t.time() + settle
-    while t.time() < end {
-      t.frame()
-      talls.push(tall_in(wid))
-      if (tall_in(0) - first).abs() > 0.5 { panic("the first window's moved") }
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    t.set_frame_period(1000.0 / fps)
+    for next in ["s-c3", "s-c2"] {
+      t.in_window(wid, fn() { t.ctx().blur() })
+      t.run_for(settle)
+      let shut = tall_in(wid)
+      if !(open - shut > 30.0) { panic("let go: \{dmath::format_double_shortest(shut)} of \{dmath::format_double_shortest(open)}") }
+      let first = tall_in(0)
+      t.in_window(wid, fn() { sfbase::lone_page_replace(.Chat(sfbase::chat_ref("ws1/st1", next))) })
+      let talls : Array[Double] = []
+      let end = t.time() + settle
+      while t.time() < end {
+        t.frame()
+        talls.push(tall_in(wid))
+        if (tall_in(0) - first).abs() > 0.5 { panic("the first window's moved") }
+      }
+      let said = collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ")
+      let mut was = shut
+      let mut mid = 0
+      for h in talls {
+        if h < was - 0.5 { panic("back on its way: \{said}") }
+        if h > shut + 0.5 && h < open - 0.5 { mid += 1 }
+        was = h
+      }
+      if (was - open).abs() > 0.5 || mid < (if fps >= 60.0 { 8 } else if fps > 20.0 { 3 } else { 1 }) { panic("\{fps.to_string()} fps, to \{next}: \{said}") }
     }
-    let said = collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ")
-    let mut was = shut
-    let mut mid = 0
-    for h in talls {
-      if h < was - 0.5 { panic("back on its way: \{said}") }
-      if h > shut + 0.5 && h < open - 0.5 { mid += 1 }
-      was = h
-    }
-    if (was - open).abs() > 0.5 || mid < 8 { panic("to \{next}: \{said}") }
+  }
+}
+
+///|
+test "made as nodes, keyboard and mouse: come from a chat going to another station, a card where its composer was: the next chat's box is there at once, whatever the one before had" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) },
+    call: fn(name, params, done) { if name != "move.start" { (base.call)(name, params, done) } },
+  }
+  sfbase::open_chat(side_parent())
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  let open = cn_box_solid_tall(t)
+  t.ctx().blur()
+  t.run_for(settle)
+  if !(open - cn_box_solid_tall(t) > 30.0) { panic("not let go") }
+  sfbase::chat_move_ask(src, "ws1/st1", "s-c3", "st3", "Cedar", 0.0, codec::Json::Null)
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c3"))
+  t.run_for(settle)
+  if t.query(.Button, label=sf::t("web-main.composer.send")) is Some(_) { panic("a composer in a chat going to another station") }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c2"))
+  let end = t.time() + settle
+  while t.time() < end {
+    t.frame()
+    let h = cn_box_solid_tall(t)
+    if (h - open).abs() > 0.5 { panic("come from the card: \{dmath::format_double_shortest(h)}, not \{dmath::format_double_shortest(open)}") }
   }
 }
 
