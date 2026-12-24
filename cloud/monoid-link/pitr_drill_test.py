@@ -295,7 +295,8 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         self.assertIn("Verified cleanup [2/3]", stdout_ok.getvalue())
         self.assertIn("Verified cleanup [3/3]", stdout_ok.getvalue())
 
-        # 2. Residual domain (owned by drill Worker) + DNS record are explicitly deleted, then verified absent.
+        # 2. Residual domain (owned by drill Worker) is explicitly deleted; residual DNS is NEVER deleted
+        #    directly — we wait for Cloudflare to auto-reclaim it and pass once it disappears.
         cf_deletes = []
 
         def fake_cf(_url, _token, *, method="GET", label=""):
@@ -309,6 +310,7 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         ])
         dns_seq = iter([
             [{"id": "dns-1", "name": "link-drill.monoid.build", "type": "AAAA"}],
+            [{"id": "dns-1", "name": "link-drill.monoid.build", "type": "AAAA"}],
             [],
         ])
         with tempfile.TemporaryDirectory() as tmp, \
@@ -317,8 +319,16 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 mock.patch.object(drill, "list_cloudflare_worker_names", return_value=["monoid-link-server"]), \
                 mock.patch.object(drill, "list_cloudflare_custom_domains", side_effect=lambda *_: next(dom_seq)), \
                 mock.patch.object(drill, "list_cloudflare_dns_records", side_effect=lambda *_: next(dns_seq)):
-            drill.delete_drill_worker(account_id="0" * 32, zone_id="z1", token="tok", env={}, cwd=Path(tmp))
-        self.assertEqual(cf_deletes, ["DELETE workers/domains/dom-1", "DELETE dns_records/dns-1"])
+            drill.delete_drill_worker(
+                account_id="0" * 32,
+                zone_id="z1",
+                token="tok",
+                env={},
+                cwd=Path(tmp),
+                dns_wait_attempts=3,
+                dns_wait_interval=0.0,
+            )
+        self.assertEqual(cf_deletes, ["DELETE workers/domains/dom-1"])
 
         # 3. Fails and never deletes a custom domain owned by another Worker.
         cf_deletes_other = []
@@ -333,24 +343,40 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 ), \
                 mock.patch.object(drill, "list_cloudflare_dns_records", return_value=[]):
             with self.assertRaises(SystemExit):
-                drill.delete_drill_worker(account_id="0" * 32, zone_id="z1", token="tok", env={}, cwd=Path(tmp))
+                drill.delete_drill_worker(account_id="0" * 32, zone_id="z1", token="tok", env={}, cwd=Path(tmp), dns_wait_interval=0.0)
         self.assertEqual(cf_deletes_other, [])
 
-        # 4. Fails if any of Worker / domain / DNS remains after cleanup.
+        # 4. Fails if any of Worker / domain / DNS remains after cleanup — and NEVER calls DELETE dns_records.
         for label, workers_left, doms_left, dns_left in (
             ("worker remains", ["monoid-link-pitr-drill"], [], []),
             ("domain remains", [], [{"id": "dom-1", "hostname": "link-drill.monoid.build", "service": "monoid-link-pitr-drill"}], []),
             ("dns remains", [], [], [{"id": "dns-1", "name": "link-drill.monoid.build", "type": "AAAA"}]),
         ):
+            deletes_seen = []
+
+            def fake_cf_track(_url, _token, *, method="GET", label=""):
+                if method == "DELETE":
+                    deletes_seen.append(label)
+                return {"success": True, "result": []}
+
             with self.subTest(label=label), \
                     tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(drill.subprocess, "run", side_effect=fake_run), \
-                    mock.patch.object(drill, "_cf_api_json", return_value={"success": True, "result": []}), \
+                    mock.patch.object(drill, "_cf_api_json", side_effect=fake_cf_track), \
                     mock.patch.object(drill, "list_cloudflare_worker_names", return_value=workers_left), \
                     mock.patch.object(drill, "list_cloudflare_custom_domains", return_value=doms_left), \
                     mock.patch.object(drill, "list_cloudflare_dns_records", return_value=dns_left):
                 with self.assertRaises(SystemExit):
-                    drill.delete_drill_worker(account_id="0" * 32, zone_id="z1", token="tok", env={}, cwd=Path(tmp))
+                    drill.delete_drill_worker(
+                        account_id="0" * 32,
+                        zone_id="z1",
+                        token="tok",
+                        env={},
+                        cwd=Path(tmp),
+                        dns_wait_attempts=2,
+                        dns_wait_interval=0.0,
+                    )
+            self.assertFalse(any("dns_records" in d for d in deletes_seen), deletes_seen)
 
     def test_run_pitr_drill_happy_path_gate_and_fail_closed_cases(self):
         gate_tok = "g" * 64
@@ -373,6 +399,8 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                     return 200, "application/json", b'{"ok":true}', ""
                 if hdrs.get("x-pitr-drill-gate") != gate_tok:
                     return 403, "application/json", b'{"code":"drill_gate_denied"}', ""
+                if url.endswith("/api/v1/me") and method == "GET":
+                    return 401, "application/json", b'{"code":"unauthorized"}', ""
                 if url.endswith("/api/v1/auth/register"):
                     return 201, "application/json", json.dumps({"user_id": uid, "session_token": "mlk_s1.test"}).encode(), ""
                 if url.endswith("/api/v1/me/keychain/entries"):
@@ -425,16 +453,20 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
 
             return calls, fake_http, restored_with
 
-        # Happy path: /healthz no gate, negative /api/v1/me probe without gate, then all calls carry gate_tok,
-        # /admit < 3x /bookmark < 1x /restore (using bm-3).
+        # Happy path: /healthz no gate, then 3 consecutive dual /api/v1/me probes (no gate -> 403, with gate -> 401),
+        # then all remaining calls carry gate_tok, /admit < 3x /bookmark < 1x /restore (using bm-3).
         calls, fake_http, restored_with = make_fake_http()
         with mock.patch.object(drill, "_drill_http_request", side_effect=fake_http):
             res = drill.run_pitr_drill("https://link-drill.monoid.build", "x" * 64, gate_token=gate_tok, wait_interval=0.0)
         self.assertEqual(res["pre_seqs"], [1, 2])
         self.assertEqual(res["post_seqs"], [1])
         self.assertIsNone(calls[0][2])  # GET /healthz
-        self.assertTrue(calls[1][1].endswith("/api/v1/me") and calls[1][2] is None)
-        self.assertTrue(all(g == gate_tok for _, _, g in calls[2:]))
+        for k in range(3):
+            no_hdr_call = calls[1 + 2 * k]
+            with_hdr_call = calls[2 + 2 * k]
+            self.assertTrue(no_hdr_call[1].endswith("/api/v1/me") and no_hdr_call[2] is None)
+            self.assertTrue(with_hdr_call[1].endswith("/api/v1/me") and with_hdr_call[2] == gate_tok)
+        self.assertTrue(all(g == gate_tok for _, _, g in calls[7:]))
         admit_idx = next(i for i, (_, u, _) in enumerate(calls) if u.endswith("/admit"))
         bm_idxs = [i for i, (_, u, _) in enumerate(calls) if u.endswith("/bookmark")]
         restore_idx = next(i for i, (_, u, _) in enumerate(calls) if u.endswith("/restore"))
@@ -526,6 +558,42 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_wait_gate_enforced_checks_reject_and_allow_three_times(self):
+        gate_tok = "g" * 64
+        # Simulate stale isolate returning 403 on valid gate header during attempt 2, resetting streak.
+        with_hdr_responses = iter([
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+            (401, "application/json", b'{"code":"unauthorized"}', ""),
+        ])
+        calls = []
+
+        def fake_gate(_url, *, headers=None, **_kwargs):
+            hdr = {k.lower(): v for k, v in (headers or {}).items()}.get("x-pitr-drill-gate")
+            calls.append(hdr)
+            if hdr is None:
+                return 403, "application/json", b'{"code":"drill_gate_denied"}', ""
+            return next(with_hdr_responses)
+
+        with mock.patch.object(drill, "_drill_http_request", side_effect=fake_gate):
+            drill._wait_gate_enforced("https://link-drill.monoid.build", gate_tok, max_attempts=6, interval_seconds=0.0)
+        self.assertEqual(len(calls), 10)  # 5 pairs (no-hdr, with-hdr)
+
+        # Always-stale isolate returning 403 even with valid gate header must fail.
+        with mock.patch.object(
+            drill,
+            "_drill_http_request",
+            return_value=(403, "application/json", b'{"code":"drill_gate_denied"}', ""),
+        ):
+            with self.assertRaises(SystemExit):
+                drill._wait_gate_enforced("https://link-drill.monoid.build", gate_tok, max_attempts=3, interval_seconds=0.0)
+
+        # Verify default _wait_ready timeout budget is 24 attempts (120s at 5s interval).
+        import inspect
+        self.assertEqual(inspect.signature(drill._wait_ready).parameters["max_attempts"].default, 24)
 
     def test_wait_bookmark_requires_three_consecutive_ok(self):
         seq = [

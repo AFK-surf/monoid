@@ -493,6 +493,8 @@ def delete_drill_worker(
     token: str,
     env: dict[str, str],
     cwd: Path,
+    dns_wait_attempts: int = 6,
+    dns_wait_interval: float = 5.0,
 ) -> None:
     if not deploy.WRANGLER_BIN.is_file() or not os.access(deploy.WRANGLER_BIN, os.X_OK):
         fail(f"pinned wrangler binary not found or not executable: {deploy.WRANGLER_BIN}")
@@ -527,23 +529,19 @@ def delete_drill_worker(
             )
             print(f"Removed residual custom domain binding {dom_id} for {DRILL_DOMAIN}.", flush=True)
 
-    # Re-check custom domains before touching DNS so we never remove a record owned by another Worker.
+    # Never blindly DELETE zone DNS records: if a pre-existing non-Workers DNS record
+    # triggered `assert_drill_domain_unclaimed`, `--cleanup-only` must not delete it.
+    # Deleting the Worker and its custom domain binding lets Cloudflare reclaim the managed DNS record.
     domains_after = list_cloudflare_custom_domains(account_id, token, DRILL_DOMAIN)
-    records = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
-    if records and not domains_after:
-        for rec in records:
-            rec_id = str(rec.get("id", ""))
-            if rec_id:
-                _cf_api_json(
-                    f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rec_id}",
-                    token,
-                    method="DELETE",
-                    label=f"DELETE dns_records/{rec_id}",
-                )
-                print(f"Removed residual DNS record {rec_id} for {DRILL_DOMAIN}.", flush=True)
-
     names_after = list_cloudflare_worker_names(account_id, token)
     records_after = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
+    for attempt in range(dns_wait_attempts):
+        if not records_after:
+            break
+        if attempt + 1 < dns_wait_attempts:
+            # timer: wait for Cloudflare to automatically reclaim DNS record after custom domain deletion
+            time.sleep(dns_wait_interval)
+            records_after = list_cloudflare_dns_records(zone_id, token, DRILL_DOMAIN)
     errors: list[str] = []
     if DRILL_WORKER_NAME in names_after:
         errors.append(f"Worker {DRILL_WORKER_NAME!r} still exists in workers/scripts")
@@ -683,7 +681,7 @@ def _api_json(
 def _wait_ready(
     base_url: str,
     *,
-    max_attempts: int = 12,
+    max_attempts: int = 24,
     interval_seconds: float = 5.0,
 ) -> None:
     last_err = ""
@@ -697,28 +695,45 @@ def _wait_ready(
         except (OSError, http.client.HTTPException) as err:
             last_err = str(err)
         if attempt + 1 < max_attempts:
-            # timer: wait for newly deployed workers.dev edge route propagation
+            # timer: wait for custom domain DNS + edge TLS certificate issuance (first deploy can take 20-90s)
             time.sleep(interval_seconds)
     fail(f"drill Worker {base_url}/healthz did not become ready: {last_err}")
 
 
 def _wait_gate_enforced(
     base_url: str,
+    gate_token: str,
     *,
-    max_attempts: int = 12,
+    max_attempts: int = 15,
     interval_seconds: float = 5.0,
+    required_consecutive_ok: int = 3,
 ) -> None:
-    """Confirm unauthenticated requests without X-PITR-Drill-Gate are rejected 403 drill_gate_denied."""
+    """Confirm DRILL_GATE_TOKEN both rejects missing headers (403) and forwards valid headers (401)."""
     last_err = ""
+    consecutive_ok = 0
     for attempt in range(max_attempts):
-        status, body = _api_json(base_url, "GET", "/api/v1/me")
-        if status == 403 and body.get("code") == "drill_gate_denied":
-            return
-        last_err = f"HTTP {status}: {body.get('code', 'unexpected')}"
+        st_no, body_no = _api_json(base_url, "GET", "/api/v1/me")
+        no_ok = st_no == 403 and body_no.get("code") == "drill_gate_denied"
+        if not no_ok:
+            consecutive_ok = 0
+            last_err = f"without gate header expected 403 drill_gate_denied, got HTTP {st_no} {body_no.get('code', 'unexpected')}"
+        else:
+            st_ok, body_ok = _api_json(base_url, "GET", "/api/v1/me", gate_token=gate_token)
+            if st_ok == 401 and body_ok.get("code") == "unauthorized":
+                consecutive_ok += 1
+                if consecutive_ok >= required_consecutive_ok:
+                    return
+                last_err = f"stabilizing {consecutive_ok}/{required_consecutive_ok}"
+            else:
+                consecutive_ok = 0
+                last_err = f"with gate header expected 401 unauthorized, got HTTP {st_ok} {body_ok.get('code', 'unexpected')}"
         if attempt + 1 < max_attempts:
-            # timer: wait for DRILL_GATE_TOKEN secret propagation before sending drill traffic
+            # timer: wait for DRILL_GATE_TOKEN secret propagation across edge isolates
             time.sleep(interval_seconds)
-    fail(f"drill gate check failed on {base_url}: expected 403 drill_gate_denied without header, got {last_err}")
+    fail(
+        f"drill gate check failed to stabilize ({consecutive_ok}/{required_consecutive_ok} consecutive OK) "
+        f"on {base_url}: {last_err}"
+    )
 
 
 def _wait_bookmark(
@@ -789,7 +804,7 @@ def run_pitr_drill(
     if not gate_token or len(gate_token) < 32:
         fail("DRILL_GATE_TOKEN (>=32 chars) is required for PITR drill requests")
     _wait_ready(base_url, interval_seconds=wait_interval)
-    _wait_gate_enforced(base_url, interval_seconds=wait_interval)
+    _wait_gate_enforced(base_url, gate_token, interval_seconds=wait_interval)
 
     def api(
         method: str,
