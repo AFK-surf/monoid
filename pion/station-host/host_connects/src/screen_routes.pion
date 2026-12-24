@@ -65,6 +65,9 @@ pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[Brow
   for screen in self.android_listing() { screens.push(screen_with_drop(screen,drop_folder,false)) }
   let fields = [("screens",base_codec::json_arr(screens))]
   if self.user_screens.available { fields.push(("browser",base_codec::json_bool(true))) }
+  // (beside the screens, never one of them: a client from before would show a device that does not open)
+  let phones = self.android_waiting()
+  if phones.length() > 0 { fields.push(("phones",base_codec::json_arr(phones))) }
   base_codec::json_obj(fields)
 }
 

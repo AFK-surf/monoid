@@ -112,6 +112,28 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
   sc_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
 }
 
+test "screens: a phone that waits is said with them as the station says it, and goes as it says none; what an older station answers has none" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[],\"phones\":[{\"state\":\"unauthorized\"},{\"state\":\"offline\",\"model\":\"Pixel 8\"}]}")
+  let _ = rt.run_ready()
+  let first = sc_value(sc_sub(core, 2, "screens"))
+  let phones = sc_list(first, "phones")
+  sc_must(sc_list(first, "screens").length() == 0 && phones.length() == 2, "said beside the screens: " + base_codec::json_stringify(first))
+  sc_must(sc_field(phones[0], "state") == "\"unauthorized\"" && sc_field(phones[1], "name") == "\"Pixel 8\"", "each as it waits: " + base_codec::json_stringify(first))
+  // told as it changes: one allowed since is a screen, no phone that waits
+  core.station_memory_told(station, "screens", base_codec::json_obj([("screens", base_codec::json_arr([])), ("phones", base_codec::json_arr([base_codec::json_obj([("state", base_codec::json_str("offline"))])]))]))
+  sc_must(sc_list(sc_value(sc_sub(core, 3, "screens")), "phones").length() == 1, "told: one left")
+  // (a station from before, and one with none that waits, say no `phones`)
+  core.station_memory_told(station, "screens", base_codec::json_obj([("screens", base_codec::json_arr([]))]))
+  sc_must(sc_list(sc_value(sc_sub(core, 4, "screens")), "phones").length() == 0, "none told: none said")
+}
+
 test "screens: held ones shown again a while after are asked for again, so a station looks for a phone plugged in since" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
