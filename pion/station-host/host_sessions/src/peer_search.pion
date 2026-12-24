@@ -484,7 +484,12 @@ fn skill_read_with(
   let matched = resolve_station_entries(stations, raw_station, true)?
   let target = matched[0]
   if target.here { return read_local() }
-  let answer = match ask_remote(target.id, params) {
+  skill_told(raw_station, ask_remote(target.id, params))
+}
+
+// What station `raw_station` answered a skill read, as the agent is told it.
+fn skill_told(raw_station : String, got : Result[base_codec::Json, String]) -> Result[String, String] {
+  let answer = match got {
     Ok(j) => j
     Err(e) => {
       if station_common::ascii_lower(e).contains("unknown method") {
