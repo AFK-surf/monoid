@@ -35,35 +35,50 @@ chmod +x "$T/count/gh"
 # (`--input -`) are no look. With -i a GraphQL answer comes after its status line and headers ($S/<look>.graphql.head,
 # else 200 and none).
 cat > "$T/bin/gh" <<'EOF'
-#!/bin/bash
+#!/bin/sh
 # (a case with no clock is cut by its calls: past 60, three times the most any case that ends makes, it waits on,
 # whatever the machine's speed)
 if [ ! -f "$S/clock" ]; then
-  c=$(($(cat "$S/ghcalls" 2>/dev/null || echo 0) + 1)); echo "$c" > "$S/ghcalls"
+  c=0
+  [ ! -f "$S/ghcalls" ] || IFS= read -r c < "$S/ghcalls" || true
+  c=$((${c:-0} + 1))
+  printf '%s\n' "$c" > "$S/ghcalls"
   [ "$c" -le 60 ] || : > "$S/cut"
 fi
-n=$(cat "$S/n" 2>/dev/null || echo 0)
+n=0
+[ ! -f "$S/n" ] || IFS= read -r n < "$S/n" || true
+n=${n:-0}
 serve() {
-  local f=$S/$n.$1
-  [ -f "$f" ] || f=$S/all.$1
-  [ -f "$f" ] || { echo "gh: $1: unreachable" >&2; exit 1; }
-  [ ! -f "$f.err" ] || cat "$f.err" >&2
-  cat "$f"
-  exit "$(cat "$f.code" 2>/dev/null || echo 0)"
+  _f=$S/$n.$1
+  [ -f "$_f" ] || _f=$S/all.$1
+  [ -f "$_f" ] || { printf 'gh: %s: unreachable\n' "$1" >&2; exit 1; }
+  [ ! -f "$_f.err" ] || cat "$_f.err" >&2
+  if [ -f "$_f.code" ]; then
+    IFS= read -r _code < "$_f.code" || true
+    cat "$_f"
+    exit "${_code:-0}"
+  fi
+  exec cat "$_f"
 }
 case "$1 $2" in
   "api graphql")
     case " $* " in *" --input - "*) cat > /dev/null; serve notes ;; esac
-    n=$((n + 1)); echo "$n" > "$S/n"
+    n=$((n + 1)); printf '%s\n' "$n" > "$S/n"
     case " $* " in *" -i "*)
       if [ -f "$S/$n.graphql.head" ]; then cat "$S/$n.graphql.head"; else printf 'HTTP/2.0 200 OK\r\n'; fi
       printf '\r\n' ;;
     esac
     serve graphql ;;
 esac
-echo "$*" >> "$S/rest"
+printf '%s\n' "$*" >> "$S/rest"
 case "$1 $2" in
-  "repo view") n=r$(($(cat "$S/rn" 2>/dev/null || echo 0) + 1)); echo "${n#r}" > "$S/rn"; serve repo ;;
+  "repo view")
+    _rn=0
+    [ ! -f "$S/rn" ] || IFS= read -r _rn < "$S/rn" || true
+    _rn=$((${_rn:-0} + 1))
+    n=r$_rn
+    printf '%s\n' "$_rn" > "$S/rn"
+    serve repo ;;
   "api rate_limit") serve ratelimit ;;
   "api repos/"*)
     case "$2" in */check-runs*) serve checkruns ;; */status*) serve statuses ;; *) serve head ;; esac ;;
@@ -72,7 +87,7 @@ case "$1 $2" in
   "run list") serve runs ;;
   "run view") serve view ;;
 esac
-echo "gh: not stood in for: $*" >&2
+printf 'gh: not stood in for: %s\n' "$*" >&2
 exit 1
 EOF
 chmod +x "$T/bin/gh"
@@ -81,17 +96,27 @@ chmod +x "$T/bin/gh"
 real_sleep=$(command -v sleep)
 real_date=$(command -v date)
 cat > "$T/bin/sleep" <<EOF
-#!/bin/bash
-[ -f "\$S/clock" ] || exec $real_sleep "\$@"
-echo "\$1" >> "\$S/slept"
-now=\$((\$(cat "\$S/clock") + \${1%%.*}))
-echo "\$now" > "\$S/clock"
-[ "\$now" -le \$((\$(cat "\$S/clock0") + 172800)) ] || : > "\$S/cut"
+#!/bin/sh
+[ -f "\$S/clock" ] || exec '$real_sleep' "\$@"
+printf '%s\n' "\$1" >> "\$S/slept"
+_now=0; IFS= read -r _now < "\$S/clock" || true
+_c0=0; IFS= read -r _c0 < "\$S/clock0" || true
+_d=\${1%%.*}
+while [ "\${_d#0}" != "\$_d" ] && [ "\$_d" != 0 ]; do _d=\${_d#0}; done
+_now=\$((\${_now:-0} + \${_d:-0}))
+printf '%s\n' "\$_now" > "\$S/clock"
+[ "\$_now" -le \$((\${_c0:-0} + 172800)) ] || : > "\$S/cut"
 EOF
 cat > "$T/bin/date" <<EOF
-#!/bin/bash
-if [ -f "\$S/clock" ]; then case " \$* " in *" +%s "*) cat "\$S/clock"; exit 0 ;; esac; fi
-exec $real_date "\$@"
+#!/bin/sh
+if [ -f "\$S/clock" ]; then
+  case " \$* " in *" +%s "*)
+    IFS= read -r _clk < "\$S/clock" || true
+    printf '%s\n' "\$_clk"
+    exit 0 ;;
+  esac
+fi
+exec '$real_date' "\$@"
 EOF
 chmod +x "$T/bin/sleep" "$T/bin/date"
 
@@ -129,39 +154,112 @@ DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}
 # status, its process group killed): by its clock past two days, or with none past 60 calls of gh ($S/cut), never by
 # how long it took, which is the machine's (a case cut in 5 s of it failed on a busy runner). 120 s of the wall clock
 # is a hang (143), not waiting on.
+# One persistent perl watchdog per group: eliminates per-case perl startup while preserving exact process-group kill
+# on $S/cut (142) and the 120 s wall hang bound (143).
+wd_start() {
+  mkfifo "$W/wd.in" "$W/wd.out"
+  PATH="$T/bin:$PATH" perl -MPOSIX=:sys_wait_h -MTime::HiRes=sleep -e '
+    my ($in_path, $out_path) = @ARGV;
+    open my $in, "<", $in_path or die $!;
+    open my $out, ">", $out_path or die $!;
+    select((select($out), $| = 1)[0]);
+    while (defined(my $hdr = <$in>)) {
+      chomp $hdr;
+      last if $hdr eq "";
+      my $n = $hdr + 0;
+      local $/ = "\0";
+      my @fields;
+      for (1 .. $n) {
+        my $v = <$in>;
+        defined $v or exit 0;
+        chop $v;
+        push @fields, $v;
+      }
+      my ($s, $every, $max_set, $max_v, $git_set, $git_v, $cwd, $log, @argv) = @fields;
+      my $pid = fork // die $!;
+      if (!$pid) {
+        close $in;
+        close $out;
+        $ENV{S} = $s;
+        $ENV{CI_WAIT_EVERY} = $ENV{RUN_WAIT_EVERY} = $ENV{MQ_WAIT_EVERY} = $every;
+        $ENV{CI_WAIT_UNREAD} = $ENV{RUN_WAIT_UNREAD} = $ENV{MQ_WAIT_UNREAD} = 3;
+        if ($max_set eq "1") { $ENV{MQ_WAIT_MAX_SECS} = $max_v } else { delete $ENV{MQ_WAIT_MAX_SECS} }
+        if ($git_set eq "1") { $ENV{GIT_DIR} = $git_v } else { delete $ENV{GIT_DIR} }
+        chdir $cwd or die $!;
+        open STDOUT, ">", $log or die $!;
+        open STDERR, ">&STDOUT" or die $!;
+        setpgrp;
+        exec @argv or die $!;
+      }
+      my ($cut, $hang, $rc) = ("$s/cut", time + 120, 0);
+      while (1) {
+        if (waitpid($pid, WNOHANG) == $pid) { $rc = (-e $cut ? 142 : ($? >> 8)); last }
+        if (-e $cut) { kill "KILL", -$pid; waitpid $pid, 0; $rc = 142; last }
+        if (time > $hang) { kill "KILL", -$pid; waitpid $pid, 0; $rc = 143; last }
+        sleep 0.01;
+      }
+      print $out "$rc\n";
+    }
+  ' "$W/wd.in" "$W/wd.out" &
+  WD_PID=$!
+  exec 7>"$W/wd.in"
+  exec 8<"$W/wd.out"
+}
+wd_stop() {
+  exec 7>&- 2>/dev/null || true
+  exec 8<&- 2>/dev/null || true
+  [ -z "${WD_PID:-}" ] || { wait "$WD_PID" 2>/dev/null || true; WD_PID=""; }
+}
+WD_PID=""
+_out=""
 run() {
-  S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=${EVERY:-0} RUN_WAIT_EVERY=${EVERY:-0} MQ_WAIT_EVERY=${EVERY:-0} \
-    CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 MQ_WAIT_UNREAD=3 perl -MPOSIX=:sys_wait_h -MTime::HiRes=sleep -e '
-    my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
-    my ($cut, $hang) = ("$ENV{S}/cut", time + 120);
-    while (1) {
-      if (waitpid($pid, WNOHANG) == $pid) { exit(-e $cut ? 142 : $? >> 8) }
-      if (-e $cut) { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }
-      if (time > $hang) { kill "KILL", -$pid; waitpid $pid, 0; exit 143 }
-      sleep 0.01;
-    }' bash "$@" > "$W/out" 2>&1
+  local _every=${EVERY:-0} _max_set=0 _max_v="" _git_set=0 _git_v="" _rc
+  if [ "${MQ_WAIT_MAX_SECS+x}" = x ]; then _max_set=1; _max_v=$MQ_WAIT_MAX_SECS; fi
+  if [ "${GIT_DIR+x}" = x ]; then _git_set=1; _git_v=$GIT_DIR; fi
+  printf '%s\n' $((9 + $#)) >&7
+  printf '%s\0' "$S" "$_every" "$_max_set" "$_max_v" "$_git_set" "$_git_v" "$PWD" "$W/out" bash "$@" >&7
+  IFS= read -r _rc <&8 || fail "watchdog exited unexpectedly"
+  return "$_rc"
 }
 # ends <exit code> <name of the case> <script and arguments...>
 ends() {
   local want=$1 what=$2 code=0
   shift 2
   run "$@" || code=$?
-  [ "$code" = "$want" ] || { cat "$W/out" >&2; fail "$what: exit $code, not $want"; }
-  ! grep -q '^jq: ' "$W/out" || { cat "$W/out" >&2; fail "$what: jq complained"; }
+  _out=""
+  [ ! -f "$W/out" ] || IFS= read -rd '' _out < "$W/out" || true
+  [ "$code" = "$want" ] || { printf '%s' "$_out" >&2; fail "$what: exit $code, not $want"; }
+  case "$_out" in "jq: "* | *$'\njq: '*) printf '%s' "$_out" >&2; fail "$what: jq complained" ;; esac
 }
-said() { grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: did not say '$2'"; }; }
-not_said() { ! grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: said '$2'"; }; }
+said() { [[ $_out == *"$2"* ]] || { printf '%s' "$_out" >&2; fail "$1: did not say '$2'"; }; }
+not_said() { [[ $_out != *"$2"* ]] || { printf '%s' "$_out" >&2; fail "$1: said '$2'"; }; }
 ci() { ends "$1" "ci-wait: $2" "$D/ci-wait.sh" 5 o/r; }
 T0=$(jq -n '"2026-12-11T02:00:00Z" | fromdate')
-clocked() { fresh; echo "$T0" > "$S/clock"; echo "$T0" > "$S/clock0"; }
+clocked() { fresh; printf '%s\n' "$T0" > "$S/clock"; printf '%s\n' "$T0" > "$S/clock0"; }
 slept() { # <name> <seconds slept, in order>
-  [ "$(tr '\n' ' ' < "$S/slept" 2>/dev/null)" = "$2 " ] || { cat "$W/out" >&2; fail "$1: slept $(tr '\n' ' ' < "$S/slept" 2>/dev/null)not $2"; }
+  local _s=""
+  [ ! -f "$S/slept" ] || IFS= read -rd '' _s < "$S/slept" || true
+  _s=${_s//$'\n'/ }
+  [ "$_s" = "$2 " ] || { printf '%s' "$_out" >&2; fail "$1: slept ${_s}not $2"; }
 }
-looks() { [ "$(cat "$S/n")" = "$2" ] || fail "$1: $(cat "$S/n") GraphQL looks, not $2"; }
+looks() {
+  local _n=""
+  [ ! -f "$S/n" ] || IFS= read -r _n < "$S/n" || true
+  [ "$_n" = "$2" ] || fail "$1: ${_n} GraphQL looks, not $2"
+}
 no_rest() { # <name> [a REST call allowed]
-  ! grep -v "${2:-^$}" "$S/rest" 2>/dev/null | grep -q . || fail "$1: asked REST: $(cat "$S/rest")"
+  [ ! -s "$S/rest" ] && return 0
+  local _rest=""
+  IFS= read -rd '' _rest < "$S/rest" || true
+  ! printf '%s' "$_rest" | grep -v "${2:-^$}" | grep -q . || fail "$1: asked REST: $_rest"
 }
-once() { [ "$(grep -cF -- "$2" "$W/out")" = 1 ] || { cat "$W/out" >&2; fail "$1: did not say '$2' once"; }; }
+once() {
+  local _line _cnt=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    [[ $_line == *"$2"* ]] && _cnt=$((_cnt + 1))
+  done <<< "$_out"
+  [ "$_cnt" = 1 ] || { printf '%s' "$_out" >&2; fail "$1: did not say '$2' once"; }
+}
 # GraphQL's answer once its quota is spent, as GitHub gave it (200, an error of type RATE_LIMIT, gh exiting 1)
 SPENT='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
 spent() { # <look> <reset, epoch>
@@ -535,6 +633,8 @@ refused() { # <name> <said> <script and arguments...>
   shift 2
   fresh
   S=$S PATH="$T/count:$PATH" bash "$@" > "$W/stdout" 2> "$W/out" || code=$?
+  _out=""
+  [ ! -f "$W/out" ] || IFS= read -rd '' _out < "$W/out" || true
   [ "$code" = 2 ] || { cat "$W/stdout" "$W/out" >&2; fail "$what: exit $code, not 2"; }
   [ ! -s "$S/calls" ] || fail "$what: called gh $(wc -l < "$S/calls" | tr -d ' ') times: $(head -1 "$S/calls")"
   [ ! -s "$W/stdout" ] || fail "$what: wrote stdout: $(head -1 "$W/stdout")"
@@ -583,6 +683,8 @@ for idx in "${!groups[@]}"; do
     W="$T/p$idx"
     mkdir "$W"
     case_no=0
+    wd_start
+    trap wd_stop EXIT
     "$g"
   ) > "$T/p$idx.log" 2>&1 &
   pids+=("$!")
