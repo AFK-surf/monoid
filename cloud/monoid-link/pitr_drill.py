@@ -70,7 +70,6 @@ DRILL_TEMPLATE_BASE_CONFIG: dict[str, Any] = {
         "binding": "CLI_ASSETS",
         "run_worker_first": True,
     },
-    "ratelimits": deploy.EXPECTED_RATELIMITS,
     "vars": DRILL_VARS,
 }
 
@@ -169,6 +168,8 @@ def assert_exact_drill_template_config(config: dict[str, Any]) -> None:
         fail("drill config template must not contain 'build'")
     if "routes" in config or "route" in config:
         fail("drill config template must not define 'routes' or 'route'")
+    if "ratelimits" in config:
+        fail("drill config template must not define 'ratelimits' (namespace_id is account-global)")
     vars_obj = config.get("vars")
     if isinstance(vars_obj, dict) and "PITR_ADMIN_TOKEN" in vars_obj:
         fail("drill config template must not place PITR_ADMIN_TOKEN in 'vars'")
@@ -190,6 +191,8 @@ def assert_exact_drill_rendered_config(
         fail("rendered drill config must not contain 'build'")
     if "routes" in config or "route" in config:
         fail("rendered drill config must not define 'routes' or 'route'")
+    if "ratelimits" in config:
+        fail("rendered drill config must not define 'ratelimits' (namespace_id is account-global)")
     expected: dict[str, Any] = {
         **DRILL_TEMPLATE_BASE_CONFIG,
         "main": expected_main,
@@ -225,6 +228,8 @@ def assert_no_collision(config: dict[str, Any], cloud_dir: Path = deploy.CLOUD_D
         fail(f"drill Worker name uses reserved Monoid Cloud prefix: {name}")
     if "routes" in config or "route" in config:
         fail("drill Worker config must not declare routes or custom domains")
+    if "ratelimits" in config:
+        fail("drill Worker config must not declare ratelimits (namespace_id is account-global)")
     if config.get("workers_dev") is not True:
         fail("drill Worker config must set workers_dev: true")
 
@@ -574,21 +579,9 @@ def run_pitr_drill(
     if st != 201 or int(m1.get("seq", -1)) != 1:
         fail(f"drill baseline seq=1 failed: HTTP {st} {m1}")
 
-    # 4. Capture Cloudflare DO SQLite PITR bookmark.
-    bookmark = _wait_bookmark(base_url, cid, pitr_token, interval_seconds=wait_interval)
-    print(f"Captured PITR bookmark for drill channel {cid} (len={len(bookmark)}).", flush=True)
-
-    # 5. Mutate state AFTER bookmark: post seq=2 + create, redeem, and admit a test agent link.
-    st, m2 = _api_json(
-        base_url,
-        "POST",
-        f"/api/v1/channels/{cid}/envelopes",
-        bearer=session_token,
-        body_obj=_post_envelope_body(epoch_id=current_epoch, roster_seq=roster_seq, tail_seq=1, label="seq2"),
-    )
-    if st != 201 or int(m2.get("seq", -1)) != 2:
-        fail(f"drill post-bookmark seq=2 failed: HTTP {st} {m2}")
-
+    # 4. Create, redeem, and admit test agent link BEFORE bookmark, and confirm it works.
+    #    That way restoring to the bookmark keeps the link row in `capability_links` so
+    #    `checkPitrSafety` genuinely revokes it (410 revoked) rather than missing the row.
     inv_priv, inv_pub = ed25519_keygen()
     ag_priv, ag_pub = ed25519_keygen()
     _, ag_box_pub = ed25519_keygen()
@@ -679,6 +672,34 @@ def run_pitr_drill(
     if st != 200:
         fail(f"drill link admit failed: HTTP {st} {adm}")
 
+    # Confirm the admitted agent link can actively read seq=1 before taking the bookmark.
+    pre_read_path = f"/api/v1/channels/{cid}/envelopes?after_seq=0&limit=10"
+    ag_read_pop = sign_pop_headers(
+        actor_kind="agent",
+        actor_id=link_id,
+        priv_pem=ag_priv,
+        method="GET",
+        path_and_query=pre_read_path,
+    )
+    st, ag_pre = _api_json(base_url, "GET", pre_read_path, extra_headers=ag_read_pop)
+    if st != 200:
+        fail(f"admitted agent pre-bookmark read failed: HTTP {st} {ag_pre}")
+
+    # 5. Capture Cloudflare DO SQLite PITR bookmark (includes seq=1 and live admitted link).
+    bookmark = _wait_bookmark(base_url, cid, pitr_token, interval_seconds=wait_interval)
+    print(f"Captured PITR bookmark for drill channel {cid} (len={len(bookmark)}).", flush=True)
+
+    # 6. Mutate state AFTER bookmark: post seq=2.
+    st, m2 = _api_json(
+        base_url,
+        "POST",
+        f"/api/v1/channels/{cid}/envelopes",
+        bearer=session_token,
+        body_obj=_post_envelope_body(epoch_id=admit_epoch, roster_seq=admit_seq, tail_seq=1, label="seq2"),
+    )
+    if st != 201 or int(m2.get("seq", -1)) != 2:
+        fail(f"drill post-bookmark seq=2 failed: HTTP {st} {m2}")
+
     # Sanity-check seq=1 and seq=2 both exist before restore.
     st, pre_list = _api_json(
         base_url,
@@ -718,12 +739,12 @@ def run_pitr_drill(
         fail(f"PITR rollback verification FAILED: expected only seq [1], got HTTP {st} seqs={post_seqs}")
 
     env_path = f"/api/v1/channels/{cid}/envelopes"
-    locked_body = _post_envelope_body(epoch_id=current_epoch, roster_seq=roster_seq, tail_seq=1, label="blocked")
+    locked_body = _post_envelope_body(epoch_id=admit_epoch, roster_seq=admit_seq, tail_seq=1, label="blocked")
     st, blk = _api_json(base_url, "POST", env_path, bearer=session_token, body_obj=locked_body)
     if st != 409 or blk.get("code") != "pitr_locked":
         fail(f"expected owner post 409 pitr_locked after restore, got HTTP {st} {blk}")
 
-    ag_body = _post_envelope_body(epoch_id=current_epoch, roster_seq=roster_seq, tail_seq=1, label="ag-blocked")
+    ag_body = _post_envelope_body(epoch_id=admit_epoch, roster_seq=admit_seq, tail_seq=1, label="ag-blocked")
     ag_raw = json.dumps(ag_body).encode("utf-8")
     ag_pop = sign_pop_headers(
         actor_kind="agent",

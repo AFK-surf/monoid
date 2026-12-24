@@ -54,6 +54,7 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         self.assertTrue(cfg["workers_dev"])
         self.assertNotIn("routes", cfg)
         self.assertNotIn("route", cfg)
+        self.assertNotIn("ratelimits", cfg)
         self.assertEqual(cfg["vars"]["MONOID_LINK_ENV"], "development")
         self.assertEqual(cfg["vars"]["MONOID_LINK_ALLOW_PASSWORD_AUTH"], "true")
         self.assertEqual(cfg["vars"]["ALLOW_TEST_HOOKS"], "false")
@@ -71,10 +72,11 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
             self.assertIn('"name": "monoid-link-pitr-drill"', output)
             self.assertIn('"workers_dev": true', output)
             self.assertNotIn('"routes"', output)
+            self.assertNotIn('"ratelimits"', output)
             self.assertNotIn('"account_id"', output)
             self.assertIn("env.USERS (UserDO)", output)
-            self.assertIn("env.CONNECT_RATE_LIMITER", output)
-            self.assertIn("env.PAIR_RATE_LIMITER", output)
+            self.assertNotIn("env.CONNECT_RATE_LIMITER", output)
+            self.assertNotIn("env.PAIR_RATE_LIMITER", output)
             self.assertIn("--dry-run: exiting now.", output)
 
     def test_rejects_tampered_config_and_collisions(self):
@@ -96,6 +98,10 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         c = copy.deepcopy(base)
         c["routes"] = [{"pattern": "link.monoid.build", "custom_domain": True}]
         mutations.append(("routes added", c))
+
+        c = copy.deepcopy(base)
+        c["ratelimits"] = [{"name": "CONNECT_RATE_LIMITER", "namespace_id": "1001", "simple": {"limit": 120, "period": 60}}]
+        mutations.append(("ratelimits added", c))
 
         c = copy.deepcopy(base)
         c["workers_dev"] = False
@@ -207,6 +213,8 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 if url.endswith(f"/api/v1/channels/{cid}/links/{lid}/admit"):
                     return 200, "application/json", b"{}"
                 if f"/api/v1/channels/{cid}/envelopes?" in url and method == "GET":
+                    if headers and headers.get("x-monoid-actor-kind") == "agent":
+                        return 200, "application/json", json.dumps({"tail": [{"seq": 1}]}).encode()
                     seq_counter["list"] += 1
                     seqs = [1, 2] if seq_counter["list"] == 1 else list(post_seqs)
                     return 200, "application/json", json.dumps({"tail": [{"seq": s} for s in seqs]}).encode()
@@ -237,12 +245,17 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
 
             return calls, fake_http
 
-        # Happy path.
+        # Happy path: verify agent link admit happens strictly BEFORE bookmark capture.
         calls, fake_http = make_fake_http()
         with mock.patch.object(drill.deploy, "_http_request", side_effect=fake_http):
             res = drill.run_pitr_drill("https://monoid-link-pitr-drill.t.workers.dev", "x" * 64, wait_interval=0.0)
         self.assertEqual(res["pre_seqs"], [1, 2])
         self.assertEqual(res["post_seqs"], [1])
+        admit_idx = next(i for i, (_, u) in enumerate(calls) if u.endswith("/admit"))
+        bookmark_idx = next(i for i, (_, u) in enumerate(calls) if u.endswith("/bookmark"))
+        restore_idx = next(i for i, (_, u) in enumerate(calls) if u.endswith("/restore"))
+        self.assertLess(admit_idx, bookmark_idx)
+        self.assertLess(bookmark_idx, restore_idx)
 
         # 504 outcome_unknown must fail immediately without retrying /restore.
         calls_504, fake_504 = make_fake_http(restore_status=504)
