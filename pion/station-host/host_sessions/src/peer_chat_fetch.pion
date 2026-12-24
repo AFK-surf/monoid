@@ -102,7 +102,16 @@ fn peer_file_chunk_bytes(reply : host_mesh::PeerAnswer) -> Result[(Bytes, Int64)
 }
 
 fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], data : String, cloud : base_codec::Json, handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
-  download_peer_attachment_with(handle,ws,station,chat,path,expected,fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
+  // (a chat another workspace shares: its station's word names no file to read with this workspace's right)
+  let ours = match xshare {
+    Some(x) => {
+      let (addressed, by) = x.address(station,base_codec::json_obj([("method",base_codec::json_str("session.file")),("chat",base_codec::json_str(chat)),("workspace",base_codec::json_str(ws))]))
+      let to_ws = field(addressed,"toWorkspace")
+      by.is_none() && (to_ws=="" || to_ws==ws)
+    }
+    None => true
+  }
+  download_peer_attachment_with(handle,ws,station,chat,path,expected,ours,fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
     if to==station { return peer_ask(plane,xshare,ws,to,req) }
     // (the chat was handed from here: its files are this station's own)
     if to==field(cloud,"station") { return handoff_own_file_part(data,field(cloud,"workspace"),ws,req) }
@@ -111,23 +120,25 @@ fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[Xshar
 }
 
 // `ask` given for a test. A chat handed to `station` left its files where they were: it says there (`elsewhere`), and each
-// is asked for them in turn (`session.handoff.file`).
-fn download_peer_attachment_with(handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64, ask : (String, base_codec::Json) -> Result[host_mesh::PeerAnswer,String]) -> Result[Unit,String] {
-  let at = download_peer_chunks(handle,expected,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
+// is asked for them in turn (`session.handoff.file`), where the chat is of this very workspace (`ours`).
+fn download_peer_attachment_with(handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64, ours : Bool, ask : (String, base_codec::Json) -> Result[host_mesh::PeerAnswer,String]) -> Result[Unit,String] {
+  let size = [expected]
+  let at = download_peer_chunks(handle,size,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
     ask(station,base_codec::json_obj([
       ("method",base_codec::json_str("session.file")),("chat",base_codec::json_str(chat)),
       ("path",base_codec::json_str(path)),("offset",base_codec::json_int64(offset)),
       ("binary",base_codec::json_bool(true)),
       ("chunk",base_codec::json_int64(PEER_FILE_BINARY_CHUNK_MAX)),
-      ("elsewhere",base_codec::json_bool(true)),
+      ("elsewhere",base_codec::json_bool(ours)),
     ]))
   })?
   if at.length()==0 { return Ok(()) }
+  if !ours { return Err("the station returned invalid file bytes") }
   let name = nodepath::basename("/",path.replace("\\","/"))
   let mut why = "the station that keeps it does not have it any more"
   for from in at {
     let there = field(from,"station")
-    match download_peer_chunks(handle,expected,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
+    match download_peer_chunks(handle,size,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
       ask(there,base_codec::json_obj([
         ("method",base_codec::json_str(HANDOFF_FILE_METHOD)),("workspace",base_codec::json_str(ws)),
         ("session",base_codec::json_str(field(from,"session"))),("name",base_codec::json_str(name)),
@@ -142,10 +153,10 @@ fn download_peer_attachment_with(handle : Int64, ws : String, station : String, 
   Err(why)
 }
 
-// The file read a chunk at a time into `handle`; where it is instead, if the station says so (`elsewhere`).
-fn download_peer_chunks(handle : Int64, expected : Int64, ask : (Int64) -> Result[host_mesh::PeerAnswer,String]) -> Result[Array[base_codec::Json],String] {
+// The file read a chunk at a time into `handle`; where it is instead, if the station says so (`elsewhere`). `size`: how
+// long it is, -1 until a station said so; the next one asked must say the same, or what the last wrote stays past its end.
+fn download_peer_chunks(handle : Int64, size : Array[Int64], ask : (Int64) -> Result[host_mesh::PeerAnswer,String]) -> Result[Array[base_codec::Json],String] {
   let mut offset = 0L
-  let mut size = expected
   while true {
     let reply = ask(offset)?
     let answer = reply.json()
@@ -155,18 +166,18 @@ fn download_peer_chunks(handle : Int64, expected : Int64, ask : (Int64) -> Resul
       if prop(answer,"found") is Bool(false) { return Err("the station that keeps it does not have it any more") }
     }
     let total = station_common::json_strict_int64_field(answer,"size").unwrap_or(-1L)
-    if total<0L || (size>=0L && size!=total) { return Err("the attachment size changed") }
-    size = total
+    if total<0L || (size[0]>=0L && size[0]!=total) { return Err("the attachment size changed") }
+    size[0] = total
     let (bytes, chunk_max) = peer_file_chunk_bytes(reply)?
     let count = bytes.length().to_int64()
-    if count>chunk_max || count>size-offset { return Err("the file exceeded its declared size") }
+    if count>chunk_max || count>total-offset { return Err("the file exceeded its declared size") }
     match station_sys::file_pwrite(handle,offset,bytes) {
       Ok(_) => ()
       Err(_) => return Err("cannot write the attachment")
     }
     offset += count
     if prop(answer,"eof") is Bool(true) {
-      return if offset==size { Ok([]) } else { Err("the file stopped coming") }
+      return if offset==total { Ok([]) } else { Err("the file stopped coming") }
     }
     if count==0L { return Err("the file stopped coming") }
   }

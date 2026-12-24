@@ -175,7 +175,7 @@ fn handoff_handle_file_read(
       }
     }
   }
-  Ok(handoff_file_part(data, session, workspace, base, kind, request))
+  handoff_file_part(data, session, workspace, base, kind, request)
 }
 
 /// The room of session `session` whose files a station of `ws` may read here: a live one of `ws` (`COALESCE(s.ws,?2)=?3`
@@ -193,7 +193,7 @@ fn handoff_file_room(db : sql_db::Db, home_ws : String, ws : String, session : S
 }
 
 /// The bytes of file `base` that `request` asks (`offset`, `length`).
-fn handoff_file_part(data : String, session : String, workspace : String, base : String, kind : String, request : base_codec::Json) -> host_mesh::PeerAnswer {
+fn handoff_file_part(data : String, session : String, workspace : String, base : String, kind : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
   let raw_off = station_common::json_strict_int64_field(request, "offset").unwrap_or(0L)
   let offset = if raw_off < 0L { 0L } else { raw_off }
   let raw_len = station_common::json_strict_int64_field(request, "length").unwrap_or(HANDOFF_FILE_CHUNK_MAX)
@@ -211,12 +211,17 @@ fn handoff_file_part(data : String, session : String, workspace : String, base :
           ("contentType", base_codec::json_str(session_file_mime(base))),
         ]
         if kind == "thumb" { fs.push(("preview", base_codec::json_str("0"))) }
-        return host_mesh::PeerAnswer::of(base_codec::json_obj(fs), Some(bytes))
+        return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fs), Some(bytes)))
       }
-      None => ()
+      // (there, but not read: never told as none, which nobody asks again)
+      None => match station_sys::file_open_ro_under_nofollow(actual, base) {
+        Ok(f) => { let _ = f.close(); return Err("the file could not be read") }
+        Err(-3) | Err(-1) => return Err("the file could not be read")
+        Err(_) => ()
+      }
     }
   }
-  host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None)
+  Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
 }
 
 /// A part of a file of a chat handed from this very station, read as `session.handoff.file` reads it for another
@@ -228,7 +233,7 @@ fn handoff_own_file_part(data : String, home_ws : String, ws : String, request :
   let room = handoff_file_room(db, home_ws, ws, session)
   db.close()
   match (room, sanitize_session_upload_name(field(request, "name"))) {
-    (Ok(w), Some(base)) if w != "" => Ok(handoff_file_part(data, session, w, base, "part", request))
+    (Ok(w), Some(base)) if w != "" => handoff_file_part(data, session, w, base, "part", request)
     (Err(e), _) => Err(e)
     _ => Err("invalid file name")
   }
@@ -354,7 +359,10 @@ fn handoff_proxy_file_with(
       ])
       match ask_fn(st, req) {
         Ok((meta, raw_opt)) => {
-          if !(prop(meta, "found") is Bool(true)) { break }
+          if !(prop(meta, "found") is Bool(true)) {
+            if !(prop(meta, "found") is Bool(false)) { failed_here = true }
+            break
+          }
           found_here = true
           let sz = station_common::json_strict_int64_field(meta, "size").unwrap_or(0L)
           if total_size < 0L {
@@ -420,7 +428,7 @@ fn handoff_proxy_poster_with(
       Ok((meta, Some(raw))) if prop(meta, "found") is Bool(true) && raw.length() > 0 => {
         return (200, [("content-type", "image/jpeg"), ("cache-control", SESSION_FILE_CACHE_CONTROL)], raw.to_string())
       }
-      Ok((meta, _)) if !(prop(meta, "found") is Bool(true)) => ()
+      Ok((meta, _)) if prop(meta, "found") is Bool(false) => ()
       _ => unread = true
     }
   }
