@@ -33,7 +33,7 @@ export function memoryWorld(stations: { id: string; name: string }[]) {
       ask: async (to, ws, request) => {
         const other = all.get(to);
         if (!other || !other.up) throw new Error("peer unavailable");
-        return JSON.parse(JSON.stringify(await other.sync.handle(id, request, ws)));
+        return structuredClone(await other.sync.handle(id, request, ws));
       },
     });
   for (const { id, name } of stations) {
