@@ -250,6 +250,7 @@ pub enum HubHandlerOutcome {
   None
   ReceiptCommitted(Bool)
   Rejected(String)
+  NoRoom
 }
 
 fn hub_inbox_token_next() -> Int64 {
@@ -301,6 +302,15 @@ pub fn PeerRequest::reject(self : PeerRequest, why : String) -> Unit {
     HUB_HANDLER_OUTCOMES.with_lock(fn(outs) {
       outs.set(self.token, HubHandlerOutcome::Rejected(why))
     })
+  }
+  self.answer(Err(why))
+}
+
+/// Says there was no room here for a `PeerRequest`: nothing tried it, so a Hub mailbox message is kept to come again and
+/// this never counts toward giving it up. Other requests receive `Err(why)`.
+pub fn PeerRequest::no_room(self : PeerRequest, why : String) -> Unit {
+  if self.token <= HUB_INBOX_TOKEN_BASE {
+    HUB_HANDLER_OUTCOMES.with_lock(fn(outs) { outs.set(self.token, HubHandlerOutcome::NoRoom) })
   }
   self.answer(Err(why))
 }
@@ -608,6 +618,21 @@ fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   }
 }
 
+// The stream of an exchange, let go. Its connection is kept for others, so nothing else closes it: each one left was a
+// socket to the front (or a native handle) held as long as the connection was in use.
+fn Plane::exchange_drop_stream(self : Plane, q : Exchange) -> Unit {
+  if q.stream < 0L { return }
+  let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+  q.stream = -1L
+}
+
+// Whether the other station's answer came whole: such a stream ends by itself. A request heard here never is: one whose
+// answer went out whole ends at `End` (`peer_completed`), so any that comes to `end_exchange` or `end_unreached` was cut.
+fn Exchange::stream_over(self : Exchange) -> Bool {
+  self.priority.is_some() && self.frame.head.is_some() && (self.frame.eof || !self.frame.wants_body())
+}
+
+// Every exchange ends by `end_exchange` or `end_unreached`: they alone let go a stream cut short, whatever cut it.
 fn Plane::end_exchange(
   self : Plane,
   q : Exchange,
@@ -615,6 +640,7 @@ fn Plane::end_exchange(
   now : Int64,
   refused : Bool = false,
 ) -> Unit {
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {
@@ -651,6 +677,7 @@ fn Plane::end_unreached(
   if q.connection < 0L && q.answer.is_some() {
     self.inbox.peer_rtts.on_dial_failed(q.peer)
   }
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {

@@ -229,7 +229,6 @@ fn Plane::give_up_dial(self : Plane, serial : Int64) -> Unit {
 fn Plane::send_piece(self : Plane, q : Exchange, now : Int64) -> Unit {
   if host_runtime::cancelled(q.cancel) {
     let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.remove_active(q)
     self.end_exchange(q, Err(why), now)
     return
@@ -260,6 +259,7 @@ fn Plane::send_piece(self : Plane, q : Exchange, now : Int64) -> Unit {
   q.source_err = why
   let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_FAILED))
   if q.read_call_id == 0L {
+    q.stream = -1L
     self.remove_active(q)
     self.end_exchange(q, Err(why), now)
   }
