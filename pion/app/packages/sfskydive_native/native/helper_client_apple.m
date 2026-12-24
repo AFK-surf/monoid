@@ -137,7 +137,7 @@ static NSString *hc_name(void) {
     NSString *helpers = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers"];
     for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:helpers error:nil])
       if ([file hasSuffix:@" Helper.app"]) name = [file.stringByDeletingPathExtension copy];
-    if (!name) name = @"still.fail Helper";
+    if (!name) name = @"still.fail Helper";  // brand: an app that carries none (a checkout's build)
   });
   return name;
 }
@@ -393,7 +393,7 @@ static void hc_follow(int fd) {
 
 static void *hc_keeper(void *arg) {
   (void)arg;
-  pthread_setname_np("still.fail Helper");
+  pthread_setname_np("Helper client");
   for (;;) {
     @autoreleasepool {
       pthread_mutex_lock(&hc_lock);
@@ -567,7 +567,7 @@ int32_t pion_qcc_open(int32_t *out) {
       hc_close(&in[1]);
       hc_close(&said[0]);
       hc_close(&errors[0]);
-      if (answer[@"error"]) NSLog(@"still.fail Helper: QCC not started: %@", answer[@"error"]);
+      if (answer[@"error"]) NSLog(@"%@: QCC not started: %@", hc_name(), answer[@"error"]);
       id code = answer[@"code"];
       if (!ok) return HC_NO_START;
       if (!answer || [code isEqual:@"restart"]) return HC_AWAY;

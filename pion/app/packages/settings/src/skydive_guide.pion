@@ -51,7 +51,7 @@ fn skydive_guide_words() -> codec::Json {
       ("permission_flow.pane.device_control_and_data_access", str(tr("station.helper.window.deviceControl"))),
       ("permission_flow.pane.system_and_app_protection_override", str(tr("station.helper.window.override"))),
       ("permission_flow.pane.permission", str(tr("station.helper.window.grant"))),
-      ("permission_flow.app.this_app", str("still.fail Helper")),
+      ("permission_flow.app.this_app", str(sf::product() + " Helper")),
       // (macOS 27.3 on: the app is chosen, its list taking no drop)
       ("permission_flow.picker.screen_recording.title", str(fill("station.helper.window.pickCaptureTitle", [("app", "%@")]))),
       ("permission_flow.picker.screen_recording", str(fill("station.helper.window.pickCapture", [("app", "%@")]))),

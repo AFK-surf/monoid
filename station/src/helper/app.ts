@@ -325,7 +325,7 @@ export const shareApp: Share = (app) =>
       } catch {}
       if (said.shared === true && said.dir && said.app) resolve({ dir: said.dir, app: said.app });
       else if (said.shared === false) resolve(null);
-      else reject(new Error(said.error ?? (error?.signal ? `still.fail Helper's install was ended (${error.signal})` : "still.fail Helper was not put in its place")));
+      else reject(new Error(said.error ?? (error?.signal ? `the Helper's install was ended (${error.signal})` : "the Helper was not put in its place")));
     });
   });
 
@@ -436,7 +436,7 @@ export class HelperApp {
       await (pid === undefined ? this.back() : this.restarted(pid));
       return true;
     } catch (error) {
-      log.warn("helper", "still.fail Helper did not come back", { error: (error as Error).message });
+      log.warn("helper", "the Helper did not come back", { error: (error as Error).message });
       return false;
     }
   }
@@ -560,7 +560,7 @@ export class HelperApp {
     // another of the person's programs. (A socket left there refuses, and the app puts its own over it; the shared one's
     // may be another program's start's.)
     if (this.#shared === null) {
-      if (this.#quitting) throw new Error("still.fail Helper is stopping");
+      if (this.#quitting) throw new Error("the Helper is stopping");
       if ((await this.#evict()) === "still-held") throw new Error("still.fail Helper is still holding its lock");
       if (this.#quitting) throw new Error("still.fail Helper is stopping");
       await rm(this.socket, { force: true });

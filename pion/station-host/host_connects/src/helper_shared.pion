@@ -41,7 +41,7 @@ fn shared_helper_set(source : String, place : SharedHelper) -> Unit {
 
 /// What `install` said: the shared app's place, None for a copy that stays this station's alone.
 fn shared_helper_said(raw : String) -> Result[Option[SharedHelper], String] {
-  let refused = Err("still.fail Helper was not put in its place")
+  let refused = Err("the Helper was not put in its place")
   match base_codec::json_parse(raw.trim()) {
     Ok(said) => match (station_common::json_bool_field(said, "shared"), station_common::json_str_field(said, "dir"), station_common::json_str_field(said, "app")) {
       (Some(false), _, _) => Ok(None)
