@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -262,25 +263,35 @@ class CoreReachTest(unittest.TestCase):
         self.dest.write_text(json.dumps(GOOD))
         out = self.dest.with_name("said")
         good = {"ok": True, "total": 2, "passed": 2, "failed": 0, "deps_skipped": 0,
-                "tests": [{"name": "a", "ok": True}, {"name": "b", "ok": True}]}
+                "packages": ["p"], "selection": {}, "timings": {},
+                "tests": [{"pkg": "p", "name": n, "ok": True, "duration_us": 1, "duration_ms": 0} for n in "ab"]}
 
         def said(**change):
             return json.dumps({**good, **change}, separators=(",", ":"))
 
         def check(text):
             out.write_text(text)
-            with contextlib.redirect_stderr(io.StringIO()):
-                return ci_core_reach.main(["check", str(self.dest), str(out)])
+            printed = io.StringIO()
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(printed):
+                return ci_core_reach.main(["check", str(self.dest), str(out)]), printed.getvalue()
 
-        self.assertEqual(check(f"building\n{said()}\n"), 0)
-        self.assertEqual(check(said(total=0, passed=0, tests=[])), 0)
+        self.assertEqual(check(f"building\n{said()}\n"), (0, ""))
+        self.assertEqual(check(said(total=0, passed=0, tests=[])), (0, ""))
+        one = good["tests"][0]
         for text in (said(ok=False), said(failed=1), said(passed=1), said(deps_skipped=1), said(isolated_reruns=1),
-                     said(tests=[good["tests"][0], {"name": "b", "ok": True, "isolated_rerun": True}]),
-                     said(tests=[good["tests"][0], {"name": "b", "ok": False}]), said(tests=good["tests"][:1]),
-                     said(total=None), said(total=True, passed=True, tests=[good["tests"][0]]), said(tests=None), said()[:-1],
-                     f"{said()}\n{said()}\n", f"{said()}\ntest result: ok. 2 passed; 0 failed\n", '{"ok":true}'):
+                     said(tests=[one, {**one, "isolated_rerun": True}]), said(tests=[one, {**one, "ok": False}]), said(tests=[one]),
+                     said(total=None), said(total=True, passed=True, tests=[one]), said()[:-1],
+                     f"{said()}\n{said()}\n", f"{said()}\ntest result: ok. 2 passed; 0 failed\n"):
             with self.subTest(text):
-                self.assertEqual(check(text), 1)
+                self.assertEqual(check(text), (1, ""))
+        # What it does not know may tell of a test run again: no snapshot, and a warning that names it.
+        for text, names in ((said(retried=0), "retried"), (said(tests=[one, {**one, "attempts": 1}]), "tests[].attempts"),
+                            (said(tests={}, total=0, passed=0), "tests"), (said(tests=[1, 2]), "tests"), (said(tests=None), "tests"),
+                            ('{"ok":true}', "tests")):
+            with self.subTest(text):
+                code, printed = check(text)
+                self.assertEqual(code, 1)
+                self.assertRegex(printed, r"^::warning title=.*" + re.escape(names))
 
     def test_picks_the_nearer_snapshot(self):
         queue, main = self.dest.with_name("queue.json"), self.dest

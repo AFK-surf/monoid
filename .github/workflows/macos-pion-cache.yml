@@ -521,30 +521,7 @@ jobs:
                 fi
                 reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
                 ext_out="$RUNNER_TEMP/station-host-sessions-ext.sha256"
-                ext_now=$(
-                  find \
-                    station/test/golden-corpus \
-                    station/test/golden-corpus.test.ts \
-                    station/side/pion-scale-gate.test.ts \
-                    station/test/fixtures/agy-kept.json \
-                    station/test/fixtures/claude-left-by-pion.json \
-                    station/test/fixtures/mention-vectors.json \
-                    station/test/fixtures/notice-reader-page.json \
-                    station/test/fixtures/thumbs \
-                    station/test/fake/generic-acp.mjs \
-                    station/test/fake/fx.mjs \
-                    station/assets/skills \
-                    station/assets/agents/dsh-bridge.mjs \
-                    pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
-                    pion/sched/packages/sched_plugin/testdata \
-                    pion/station-host/host_plugins/testdata \
-                    pion/plugin_sdk/examples/sched_model_router/manifest.json \
-                    pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
-                    pion/plugin_sdk/examples/hook_audit/manifest.json \
-                    pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
-                    -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-                )
-                [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
+                ext_now=$(bash scripts/host-sessions-made-with.sh)
                 rm -f "$reach_out" "$ext_out"
                 printf '%s\n' "$ext_now" > "$ext_out"
                 echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v3-${tc_sha}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
@@ -572,6 +549,11 @@ jobs:
                 rc=0
                 wait "$test_pid" || rc=$?
                 test_pid=
+                if [ "$rc" -eq 0 ] && [ "${#reach_args[@]}" -gt 0 ]; then
+                  bash scripts/host-sessions-guards.sh "$RUNNER_TEMP/station-host-sessions-said.out" "$RUNNER_TEMP/station-host-sessions-guards.out" & test_pid=$!
+                  wait "$test_pid" || rc=$?
+                  test_pid=
+                fi
                 exit "$rc"
               else
                 warm_package host_sessions "Claude OAuth code checks ignore URL fragments"
@@ -678,11 +660,19 @@ jobs:
               efp = p.get("env_fp") if isinstance(p, dict) else None
               assert isinstance(efp, str) and len(efp) == 64, f"bad env_fp: {efp!r}"
           PY
-          if [ "$stem" = station-host-sessions ] && { [ "$GITHUB_RUN_ATTEMPT" != 1 ] ||
-            ! python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$RUNNER_TEMP/station-host-sessions-said.out"; }; then
-            echo "::warning title=${stem} reach snapshot not kept::the run was attempted again, or a test passed only when run again by itself"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "$stem" = station-host-sessions ]; then
+            keep=true
+            [ "$GITHUB_RUN_ATTEMPT" = 1 ] || keep=false
+            for out in "$RUNNER_TEMP/station-host-sessions-said.out" "$RUNNER_TEMP/station-host-sessions-guards.out"; do
+              # (the guards' is there only where they ran)
+              case $out in *-guards.out) [ -f "$out" ] || continue ;; esac
+              python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$out" || keep=false
+            done
+            if [ "$keep" != true ]; then
+              echo "::warning title=${stem} reach snapshot not kept::the run was attempted again, or not every test passed the first time"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           reach_dir="$HOME/.cache/pion-reach/${reach_slot}"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"

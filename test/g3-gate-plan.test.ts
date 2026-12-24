@@ -1610,14 +1610,22 @@ echo ${shellKey}
   assert.ok(macSessionsJobStart >= 0, "pipeline.yml has station-host-macos-sessions");
   const macSessionsJobEnd = pipeline.slice(macSessionsJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
-  assert.deepEqual(extractExtList(warmerSessionsBlock), extractExtList(macSessionsJob), "host_sessions ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+// Main's snapshot and a run's are made with the same things only where one script says them for both.
+  assert.match(warmerSessionsBlock, /ext_now=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
+  assert.match(macSessionsJob, /made_with=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
+  // A test main's refresh skipped is one no snapshot answers for: the guards run after it, and are checked with it.
+  assert.match(warmerSessionsBlock, /if \[ "\$rc" -eq 0 \] && \[ "\$\{#reach_args\[@\]\}" -gt 0 \]; then\n\s+bash scripts\/host-sessions-guards\.sh /);
   assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
   assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 and optional incremental --affected-from");
   assert.match(warmerSessionsBlock, /select_reach_args "host_sessions" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
   // A run of main attempted again tests everything and saves nothing, nor does one with a test that passed only by itself.
   assert.match(warmerSessionsBlock, /if \[ "\$GITHUB_RUN_ATTEMPT" = 1 \]; then\n\s+select_reach_args "host_sessions" [^\n]+\n\s+fi\n/);
-  assert.match(warmer, /if \[ "\$stem" = station-host-sessions \] && \{ \[ "\$GITHUB_RUN_ATTEMPT" != 1 \] \|\|\n\s+! python3 -B pion\/app\/scripts\/ci_core_reach\.py check "\$reach_out" "\$RUNNER_TEMP\/station-host-sessions-said\.out"; \}; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
+  const keepStep = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-budget\n"))!;
+  assert.match(keepStep, /\[ "\$GITHUB_RUN_ATTEMPT" = 1 \] \|\| keep=false/);
+  assert.match(keepStep, /for out in "\$RUNNER_TEMP\/station-host-sessions-said\.out" "\$RUNNER_TEMP\/station-host-sessions-guards\.out"; do/);
+  assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$out" \|\| keep=false/);
+  assert.match(keepStep, /if \[ "\$keep" != true \]; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
   // Both jobs check out what their snapshots are taken and checked with.
   for (const [what, src] of [["pipeline.yml", pipeline], ["macos-pion-cache.yml", warmer]] as const) {
     const paths = /sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)|&station-host-paths \|\n((?: {12}.*\n)+)/.exec(src);

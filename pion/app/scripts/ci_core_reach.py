@@ -54,18 +54,37 @@ def check(raw: bytes) -> None:
         raise ValueError("the snapshot has no packages")
 
 
+# All that `pionc test --json --timings` says of a run whose every test passed the first time.
+RESULT_KEYS = {"ok", "total", "passed", "failed", "deps_skipped", "packages", "tests", "selection", "timings"}
+TEST_KEYS = {"pkg", "name", "ok", "duration_us", "duration_ms"}
+
+
+class UnknownWords(ValueError):
+    """pionc says what this script does not know: until it does, no snapshot is kept, and every run is slower."""
+
+
+def _check_json(result: dict) -> None:
+    tests = result.get("tests")
+    if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
+        raise UnknownWords("`tests` is not a list of tests")
+    if result.get("isolated_reruns", 0) != 0 or any(t.get("isolated_rerun", False) is not False for t in tests):
+        raise ValueError("a test passed only when run again by itself")
+    counts = [result.get(k) for k in ("total", "passed", "failed", "deps_skipped")]
+    if (result.get("ok") is not True or any(type(n) is not int for n in counts) or counts != [len(tests), len(tests), 0, 0]
+            or any(t.get("ok") is not True for t in tests)):
+        raise ValueError(f"not every test passed: ok, total, passed, failed, deps_skipped = {result.get('ok')}, {counts}")
+    # (a word this script does not know may tell of a test run again, under another name)
+    if unknown := sorted(set(result) - RESULT_KEYS | {f"tests[].{k}" for t in tests for k in set(t) - TEST_KEYS}):
+        raise UnknownWords(f"unknown keys: {', '.join(unknown)}")
+
+
 def check_said(said: str) -> None:
     """pionc runs a test that failed among others once more by itself, and passes it if it passes then. Its snapshot
     holds that test as passed and says nothing of it: only the last line does (`; 1 isolated rerun`), or with `--json`
     that line's `isolated_reruns`."""
     results = [line for line in said.splitlines() if line.startswith(("test result: ", '{"ok":'))]
     if len(results) == 1 and results[0].startswith("{"):
-        result = json.loads(results[0])
-        counts = [result.get(k) for k in ("total", "passed", "failed", "deps_skipped")]
-        if (result["ok"] is not True or any(type(n) is not int for n in counts) or counts[0] != counts[1] or any(counts[2:])
-                or len(result["tests"]) != counts[0] or "isolated_reruns" in result
-                or any(t["ok"] is not True or "isolated_rerun" in t for t in result["tests"])):
-            raise ValueError(f"not every test passed the first time: {results[0][:200]}")
+        _check_json(json.loads(results[0]))
         return
     if len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
         raise ValueError(f"not one result with every test passed the first time: {results}")
@@ -155,7 +174,10 @@ def main(argv: list[str]) -> int:
             check(Path(path).read_bytes())
             for out in said:
                 check_said(Path(out).read_text(errors="replace"))
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except UnknownWords as e:
+            print(f"::warning title=No test snapshot is kept until ci_core_reach.py knows what pionc says::{e}")
+            return 1
+        except (OSError, ValueError) as e:
             print(f"reach: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
         return 0

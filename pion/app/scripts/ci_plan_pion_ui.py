@@ -1110,6 +1110,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/git-history.sh",
     "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
+    "scripts/host-sessions-guards.sh",
+    "scripts/host-sessions-made-with.sh",
     "scripts/i18n-words.ts",
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",

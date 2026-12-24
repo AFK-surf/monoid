@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { inputsByGit, inputsIn, inputsOf, tree } from "../scripts/native.ts";
@@ -448,12 +448,11 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const macRun = String(macStep.run ?? "");
   assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
   assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
-  const macGuardMatch = /if \[ "\$run_guards" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(macRun);
-  assert.ok(macGuardMatch, "macOS host-sessions-guards block runs under run_guards == 1");
-  const macFilters = macGuardMatch[1]!.match(/--filter "/g) ?? [];
-  assert.equal(macFilters.length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
-  assert.match(macGuardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
-  assert.match(macGuardMatch[1]!, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
+  assert.match(macRun, /if \[ "\$use_aff" -eq 1 \]; then\n\s+bash scripts\/host-sessions-guards\.sh "\$hs_out" "\$guards_out"/, "macOS guards follow every affected run");
+  const guards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.equal((guards.match(/--filter "/g) ?? []).length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
+  assert.match(guards, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
+  assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
 });
 
 test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
@@ -470,6 +469,8 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
   assert.equal(String((upload as { with?: Record<string, unknown> }).with?.name), "${{ steps.queue-reach.outputs.name }}");
 
   const run = String(named("Run macOS host_sessions unit tests").run);
+  assert.ok(String(upload.if).includes("steps.queue-reach.outputs.name != ''"));
+  assert.equal(steps.find((s) => s.id === "queue-reach")!.if, "runner.environment != 'self-hosted'");
   const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
   assert.ok(chooses, "the part that chooses a snapshot");
   const keeps = /\n(said=\([\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
@@ -487,12 +488,12 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
     const main = join(dir, "main");
     mkdirSync(main);
     const put = (files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text); };
-    const chosen = (event: string, files: Record<string, string>, ref = "refs/heads/x") => {
+    const chosen = (event: string, files: Record<string, string>, more: Record<string, string> = {}) => {
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(main, { recursive: true });
-      put({ "queue-reach.pid": "", "queue-reach.log": "", ...files });
-      const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 ext_now=now reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
-        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_REF: ref });
+      put({ "queue-reach.pid": "", "queue-reach.log": "", "host-sessions-made-with": "now\n", ...files });
+      const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
+        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
       return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
     };
     const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
@@ -508,23 +509,59 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       // The commits alone, or commits that say none, never stand for a snapshot.
       assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), "0 --write-reach /out.json");
       assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      // A run attempted again tests everything, and so does a self-hosted Mac, which has none of the queue's files.
+      assert.equal(chosen(event, { ...mains, ...queues }, { GITHUB_RUN_ATTEMPT: "2" }), "0 --write-reach /out.json");
+      rmSync(join(dir, "host-sessions-made-with"));
+      assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
     }
-    // Main tests everything, whatever snapshot is there.
-    assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }, "refs/heads/main"), "0 --write-reach /out.json");
-    assert.equal(chosen("push", { ...mains, ...queues }, "refs/heads/main"), "0");
+    // A run by hand (main's among them) tests everything, whatever snapshot is there.
+    assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }), "0 --write-reach /out.json");
+    assert.equal(chosen("push", { ...mains, ...queues }), "0");
+
+    // Main's snapshot is taken only where all it was made with stands: one part changed alone, and it is not.
+    const bin = join(dir, "..", `${basename(dir)}-bin`);
+    mkdirSync(bin);
+    try {
+      const parts: Record<string, string> = { uname: "arm64", sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1",
+        xcrun: "26A1", node: "v24", runner: "r1", cli: "c1" };
+      const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+      const madeWith = (change: Record<string, string> = {}, fails = "") => {
+        const said = { ...parts, ...change };
+        for (const name of ["uname", "sw_vers", "xcode-select", "plutil", "xcrun"]) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
+        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; *"key runner"*) ${fails === "runner" ? "exit 1" : `echo ${said.runner}`} ;; *"key cli"*) ${fails === "cli" ? "exit 1" : `echo ${said.cli}`} ;; *) exit 9 ;; esac`);
+        return spawnSync("bash", ["scripts/host-sessions-made-with.sh"], { cwd: new URL("..", import.meta.url), encoding: "utf8",
+          env: { PATH: `${bin}:${process.env.PATH}` } });
+      };
+      const now = madeWith().stdout;
+      assert.match(now, /^[0-9a-f]{64}\n$/);
+      assert.equal(madeWith().stdout, now);
+      for (const part of Object.keys(parts)) {
+        const failed = madeWith({}, part);
+        assert.notEqual(failed.status, 0, `${part} cannot be read`);
+        assert.equal(failed.stdout, "", part);
+        if (part === "xcode-select") continue; // (where Xcode is, not which it is)
+        const other = madeWith({ [part]: "other" }).stdout;
+        assert.match(other, /^[0-9a-f]{64}\n$/);
+        const files = { ...mains, "host-sessions-made-with": now };
+        assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": now }), "1 --affected-from /main/reach.json --write-reach /out.json");
+        assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": other }), "0 --write-reach /out.json", `another ${part}`);
+      }
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
 
     const line = (more: object) => `${JSON.stringify({ ok: true, total: 1, passed: 1, failed: 0, deps_skipped: 0, tests: [{ name: "a", ok: true }], ...more })}\n`;
-    const kept = (guards: number, left = 60, first = line({})) => {
+    const kept = (guards: boolean, left = 60, first = line({})) => {
       put({ "out.json": JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{}] }), "hs.out": first,
-        "host-sessions-guards.out": line({ isolated_reruns: 1 }), output: "" });
-      bash(`reach_out=${dir}/out.json hs_out=${dir}/hs.out run_guards=${guards} JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`,
+        "guards.out": line({ isolated_reruns: 1 }), output: "" });
+      bash(`reach_out=${dir}/out.json hs_out=${dir}/hs.out guards_out=${dir}/${guards ? "guards" : "no-guards"}.out JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`,
         { GITHUB_OUTPUT: join(dir, "output") });
       return readFileSync(join(dir, "output"), "utf8").trim();
     };
-    assert.equal(kept(0), "keep_reach=true");
-    assert.equal(kept(0, 3), "keep_reach=false");
-    assert.equal(kept(0, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
-    assert.equal(kept(1), "keep_reach=false", "a guard that passed only by itself");
+    assert.equal(kept(false), "keep_reach=true");
+    assert.equal(kept(false, 3), "keep_reach=false");
+    assert.equal(kept(false, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
+    assert.equal(kept(true), "keep_reach=false", "a guard that passed only by itself");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -591,7 +628,9 @@ test("pipeline: station-host-macos guards external fixtures and static source sc
   }
   assert.doesNotMatch(run, /export PION_NO_PROVENANCE/);
   const macSessionsStep = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
-  const macSessionsRun = String(macSessionsStep.run ?? "");
+  const macSessionsGuards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.match(String(macSessionsStep.run ?? ""), /^\s*bash scripts\/host-sessions-guards\.sh /m);
+  const macSessionsRun = `${String(macSessionsStep.run ?? "")}\n${macSessionsGuards}`;
   const macSessCmds = macSessionsRun.split("\n").filter((l) => /pionc test /.test(l));
   assert.equal(macSessCmds.length, 2, "expected host_sessions and darwin guard pionc commands");
   for (const line of macSessCmds) {
