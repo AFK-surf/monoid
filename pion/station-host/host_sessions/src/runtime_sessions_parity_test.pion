@@ -34,7 +34,8 @@ fn rs_find_original(db : sql_db::Db, key : String, id : String) -> Option[locate
   None
 }
 
-test "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtime/profile mismatch, and NUL/UTF-8/emoji identity parity" {
+test "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtime/profile mismatch, and NUL/UTF-8/emoji identity parity" (w : World) {
+  station_sys::set_world(w)
   let db = rs_test_db()
   debug_assert(
     db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('one','ember','s','claude','cc','/w','t',1,1,'mine')", []).is_ok(),

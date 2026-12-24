@@ -1,6 +1,8 @@
 import "station_drivers" as d
+import "station_sys"
 
-test "MAR compact preflight accepts an idle chat" {
+test "MAR compact preflight accepts an idle chat" (w : World) {
+  station_sys::set_world(w)
   let key = "chat:mar"
   let db = cmft_test_usage_db(key)
   debug_assert(cmft_ensure_tables(db).is_ok())

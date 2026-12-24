@@ -420,14 +420,17 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   if data == "" {
     return None
   }
-  let cloud = match station_sys::read_file_strict(data + "/model-catalog.json") {
+  merge_catalog_with_provider_models(cloud_catalog_in(data), provider_models_in(data))
+}
+
+fn cloud_catalog_in(data : String) -> Option[base_codec::Json] {
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(doc) => base_codec::json_get(doc, "models")
       Err(_) => None
     }
     Err(_) => None
   }
-  merge_catalog_with_provider_models(cloud, provider_models_in(data))
 }
 
 // The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept
@@ -580,13 +583,18 @@ fn catalog_lookup(find : (String) -> Option[base_codec::Json], model : String) -
   None
 }
 
-fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
-  // json_get scans the catalog. Index it once for all the models this viewer may see.
+// json_get scans the catalog. Index it once for all the models asked of it.
+fn catalog_by_id(models : base_codec::Json) -> Map[String, base_codec::Json] {
   let by_id : Map[String, base_codec::Json] = Map::new()
   match models {
     Obj(fields) => { for pair in fields { if !by_id.contains(pair.0) { by_id.set(pair.0, pair.1) } } }
-    _ => return base_codec::json_obj([])
+    _ => ()
   }
+  by_id
+}
+
+fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match index { Some(m) => m; None => catalog_by_id(models) }
   let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let out : Array[(String, base_codec::Json)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -643,8 +651,31 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
 // a Pi or DeepSeek Harness provider is given for a model it has no entry of its own for (pi.ts `piProvider`, dsh.ts
 // `capacity`).
 fn catalog_capacity_for(data : String, model : String) -> (Option[Int], Option[Int]) {
-  let entry = match catalog_models_in(data) {
-    Some(models) => match catalog_entry_for(models, model) { Some(e) => e; None => return (None, None) }
+  capacity_in(catalog_models_in(data), model)
+}
+
+/// A model's window and most output at one provider (its route's address): the smaller of what the provider lists and
+/// the cloud's catalog says (catalog.ts `limitsAt`). Why: a provider may serve a model with less context than its maker
+/// does (Featherless's Kimi K3.1 Pro takes 262144 tokens, Kimi's 1048576), and refuses a request past its own. Another
+/// provider's list never counts against one that lists the model itself.
+fn capacity_at(data : String, model : String, base_url : Option[String]) -> (Option[Int], Option[Int]) {
+  let known = catalog_capacity_for(data, model)
+  let own = match base_url { Some(u) => provider_limits_for(data, u, model); None => return known }
+  if own.0.is_none() && own.1.is_none() { return known }
+  let cloud = capacity_in(cloud_catalog_in(data), model)
+  let least = fn(listed : Option[Int], said : Option[Int], other : Option[Int]) -> Option[Int] {
+    match (listed, said) {
+      (Some(a), Some(b)) => Some(if a < b { a } else { b })
+      (Some(a), None) => Some(a)
+      (None, _) => other
+    }
+  }
+  (least(own.0, cloud.0, known.0), least(own.1, cloud.1, known.1))
+}
+
+fn capacity_in(models : Option[base_codec::Json], model : String) -> (Option[Int], Option[Int]) {
+  let entry = match models {
+    Some(all) => match catalog_entry_for(all, model) { Some(e) => e; None => return (None, None) }
     None => return (None, None)
   }
   let whole = fn(k : String) -> Option[Int] {
@@ -771,7 +802,7 @@ fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
 fn run_catalog_and_feed_watcher(
   w : World,
   data : String,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   plane_said : Option[host_mesh::PlaneSaidLatch] = None,
   box : Option[host_runtime::Mailbox[Request]] = None,
@@ -792,7 +823,7 @@ fn run_catalog_and_feed_watcher(
     let init_state = parse_cloud_state_opt(init_cloud)
     let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
     match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
-      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(garden_chat, init_state)
+      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(data, garden_chat, init_state)
       ReconcileHomeOutcome::Busy => {
         pending_home_change = true
         home_retry_at = clock_monotonic_us() / 1000L + 100L
@@ -821,7 +852,7 @@ fn run_catalog_and_feed_watcher(
   let mut last_etag = fetch_model_catalog_once(w, data, saved_etag, stop, on_new_models=Some(notify_new_models), on_repriced=Some(notify_repriced))
   if host_runtime::cancelled(stop) { return }
   if maybe_refresh_model_servers_bg(w, stop, clock_monotonic_us() / 1000L) {
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
   }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = host_native::station_text(w, data + "/config.json").unwrap_or("")
@@ -873,7 +904,7 @@ fn run_catalog_and_feed_watcher(
       }
     }
     if maybe_refresh_model_servers_bg(w, stop, now_ms) {
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
     // (its presence alone: a look a round, never an open and read of it)
     let mcp_ready = station_sys::lstat_raw(data + "/run/mcp.json").is_some()
@@ -904,8 +935,8 @@ fn run_catalog_and_feed_watcher(
           pending_back = next_back
           pending_left = next_left
           last_membership = now_membership
-          publish_garden_chat_from_state(garden_chat, snap_state)
-          let _ = on_change.send(true)
+          publish_garden_chat_from_state(data, garden_chat, snap_state)
+          let _ = on_change.try_send(true)
         }
         ReconcileHomeOutcome::Busy => {
           pending_home_change = true
@@ -933,12 +964,12 @@ fn run_catalog_and_feed_watcher(
       last_channel = ch
       let _ = fetch_release_feed(w, data, stop, app=app)
       if host_runtime::cancelled(stop) { break }
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
     let cfg_now = host_native::station_text(w, data + "/config.json").unwrap_or("")
     if cfg_now != last_cfg {
       last_cfg = cfg_now
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
     let colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
     let (colab_rescan, next_colab_pid_check_ms) = colab_should_rescan_pool(
@@ -955,7 +986,7 @@ fn run_catalog_and_feed_watcher(
       last_colab_holders = next_colab.holder_pids
       if next_colab.sig != last_colab_sig {
         last_colab_sig = next_colab.sig
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
       }
       let changed_accounts = colab_changed_accounts(last_colab_ids, next_colab.ids)
       last_colab_ids = next_colab.ids
@@ -970,14 +1001,16 @@ fn run_catalog_and_feed_watcher(
 }
 
 // overview.ts modelWindows. Resolve aliases against the same catalog used at launch.
-fn catalog_context_caps_from(models : Option[base_codec::Json], profiles : Array[base_codec::Json]) -> base_codec::Json {
+fn catalog_context_caps_from(models : Option[base_codec::Json], profiles : Array[base_codec::Json], index~ : Option[Map[String, base_codec::Json]] = None) -> base_codec::Json {
+  let by_id = match (index, models) { (Some(m), _) => m; (None, Some(all)) => catalog_by_id(all); (None, None) => Map::new() }
+  let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
   let windows : Array[(String,base_codec::Json)] = []
   let seen : Map[String,Bool] = Map::new()
   for p in profiles {
     for m in string_items(prop(p,"models")) {
       if seen.contains(m) { continue }
       seen.set(m,true)
-      if model_window(models,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
+      if model_window_by(find,m) is Some(n) { windows.push((m,base_codec::json_int(n))) }
     }
   }
   base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES.to_array())),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])

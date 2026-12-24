@@ -33,6 +33,7 @@ fn cpf_make_handle(data : String, overviews_reply : String) -> (ConnectsHandle, 
     desktop_clipboard: false,
     permission_watch: Mutex::new(None),
     watches: None,
+    stops: Mutex::new(None),
     people: PeopleNames::new(),
   }
   let _ = overviews_reply

@@ -59,7 +59,8 @@ fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : Str
   crypto::sha256_hex(bytes)
 }
 
-fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> String {
+// `token`: said in place of the Claude token the launch would hand it. That one is renewed as the agent runs.
+fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "", token~ : Option[String] = None) -> String {
   if spec.runtime is Acp { return generic_acp_digest(spec,profile_id) }
   let said = StringBuilder::new()
   said.write_string(signature + "\n")
@@ -70,14 +71,26 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String,
   if spec.runtime is Codex {
     said.write_string("args=" + base_codec::json_stringify(station_common::json_str_arr(spec.args.to_array())) + "\n")
   }
-  for k in identity_vars(spec.runtime) { said.write_string(k + "=" + spec.env_var(k).unwrap_or("") + "\n") }
+  for k in identity_vars(spec.runtime) {
+    let value = match token { Some(t) if k == CLAUDE_TOKEN_VAR => t; _ => spec.env_var(k).unwrap_or("") }
+    said.write_string(k + "=" + value + "\n")
+  }
   crypto::sha256_hex(said.to_string().to_bytes())
+}
+
+let CLAUDE_TOKEN_VAR : String = "CLAUDE_CODE_OAUTH_TOKEN"
+
+// Whose Claude Code runs, whichever of its account's tokens it holds: only whether it was handed one ("" for another
+// runtime). A new token is no other account: the profile and its home are in the digest.
+fn identity_account(spec : station_drivers::DriverLaunchSpec, signature : String) -> String {
+  if !(spec.runtime is Claude) { return "" }
+  identity_digest(spec,signature,token=Some(if spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or("") == "" { "" } else { "held" }))
 }
 
 // Who the agent of runner `id` (its runner process `runner`) runs as, kept beside it: whole or not at all, 0600, no link
 // followed.
 fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Result[Unit,String] {
-  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature,profile_id=profile_id)))])
+  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature,profile_id=profile_id))),("account",base_codec::json_str(identity_account(spec,signature))),("tuned",base_codec::json_str(claude_tuned(spec)))])
   match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384) {
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
@@ -91,9 +104,19 @@ fn mark_who_stale(runners : String, id : String) -> Unit {
   let runner = pid_of(json_under(runners, id + ".json"), "runner")
   if runner == 0 { return }
   let who = json_under(runners, id + ".who")
-  let digest = if pid_of(who, "runner") == runner { field(who, "digest") } else { "" }
-  let doc = base_codec::json_obj([("runner", base_codec::json_int(runner)), ("digest", base_codec::json_str(digest)), ("stale", base_codec::json_bool(true))])
+  let own = pid_of(who, "runner") == runner
+  let of = [("runner", base_codec::json_int(runner))]
+  for k in ["digest", "account", "tuned"] { of.push((k, base_codec::json_str(if own { field(who, k) } else { "" }))) }
+  of.push(("stale", base_codec::json_bool(true)))
+  let doc = base_codec::json_obj(of)
   let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384)
+}
+
+// What a Claude Code on runner `id` was set up with (`claude_tuned`), as the station that started it kept it; "" not known.
+fn who_tuned(runners : String, id : String) -> String {
+  let runner = pid_of(json_under(runners, id + ".json"), "runner")
+  let who = json_under(runners, id + ".who")
+  if runner != 0 && pid_of(who, "runner") == runner { field(who, "tuned") } else { "" }
 }
 
 fn forget_who(runners : String, id : String) -> Unit {
@@ -180,7 +203,20 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   if pid_of(who,"runner") == runner {
     if !allow_stale && (prop(who, "stale") is Bool(true)) { return false }
     let digest = field(who, "digest")
-    if digest != "" { return digest == identity_digest(spec,signature,profile_id=profile_id) }
+    if digest != "" {
+      if digest == identity_digest(spec,signature,profile_id=profile_id) { return true }
+      if !(spec.runtime is Claude) { return false }
+      let account = field(who, "account")
+      if account != "" { return account == identity_account(spec,signature) }
+      // (kept by a station before `account`: the same but for the token the agent was started with, as the system says it)
+      return match left_agent_env(runners,id) {
+        Some((_, env)) => {
+          let had = env_value(env,CLAUDE_TOKEN_VAR)
+          (had != "") == (spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or("") != "") && digest == identity_digest(spec,signature,token=Some(had))
+        }
+        None => false
+      }
+    }
   }
   if spec.runtime is Acp { return false }
   // (DeepSeek Harness and GitHub Copilot are told their model and level in their open, which neither their environment
@@ -211,7 +247,9 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
   for k in identity_vars(spec.runtime) {
-    if env_value(env,k) != spec.env_var(k).unwrap_or("") { return false }
+    let (had, now) = (env_value(env,k), spec.env_var(k).unwrap_or(""))
+    // (its account's token now may be another than the one it was started with)
+    if if k == CLAUDE_TOKEN_VAR { (had != "") != (now != "") } else { had != now } { return false }
   }
   true
 }

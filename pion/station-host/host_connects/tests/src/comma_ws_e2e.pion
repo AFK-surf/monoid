@@ -163,7 +163,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
 
   let wc1 = host_connects::with_connects(w, dir1, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir1, "comma", "one", "ws-old", "ws-old") { Ok(c) => c; Err(e) => { err1 = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -261,7 +261,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
 
   let wc2 = host_connects::with_connects(w, dir2, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir2, "comma", "one", "ws-1", "ws-1") { Ok(c) => c; Err(e) => { err2 = Some(e); return } }
     scope(w, fn(s : Scope) -> Unit {
       let br = bridge.clone()

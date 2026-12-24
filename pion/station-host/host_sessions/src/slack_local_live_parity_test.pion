@@ -246,7 +246,8 @@ test "parity(slack): a turn that works again takes back where the thread stood, 
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "parity(slack): outbound post queue steals queued station notices ahead of local posts, waits on running head, cancels cleanly, and evicts" {
+test "parity(slack): outbound post queue steals queued station notices ahead of local posts, waits on running head, cancels cleanly, and evicts" (w : World) {
+  station_sys::set_world(w)
   let cid = "sl-post-q-" + host_shim::wall_ms().to_string()
   let k1 = slack_thread_serial_key(cid, "C1", "10.1")
   let k2 = slack_thread_serial_key(cid, "C2", "20.1")

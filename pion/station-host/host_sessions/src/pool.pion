@@ -163,6 +163,8 @@ enum Job {
   RigAdd(RigAddJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
+  // A tool's ask of another station answered, with more to fetch from it (tool_asks.pion).
+  ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
   StationVersion(StationVersionJob)
   Grant(GrantJob)
@@ -296,6 +298,7 @@ struct MemberDrive {
   query : String
   // The folders members' devices watch (`GET /drive/watch`), none where they are not watched here.
   watches : Option[host_connects::DriveWatches]
+  box : host_runtime::Mailbox[Request]
 }
 
 fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelToken) -> Unit {
@@ -323,7 +326,8 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let data = self.data
-  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop)
+  let box = self.box
+  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
   match ch.try_recv() {
     Ok(Some(h)) => {
       let headers = h.headers.to_array()
@@ -468,13 +472,14 @@ struct WaitPool {
   upload_parts : UploadPartsBook
   poster_flight : PosterFlight
   put_fwd : PeerPutForwardPool
+  tool_asks : ToolAsks
   pending_press : PendingSlackPress
   wake_on_free : Mutex[WakeFlag]
   lazy : Mutex[WaitLazyState]
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -532,6 +537,7 @@ fn WaitPool::run_worker(
   let stop_tok = self.stop_tok
   let reads = Some(self.reads)
   let put_fwd = self.put_fwd
+  let tool_asks = self.tool_asks
   let wake_on_free = self.wake_on_free
   let assets_dir = self.assets
   let lazy = self.lazy
@@ -583,7 +589,11 @@ fn WaitPool::run_worker(
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
-      Some(Tool(call)) => answer(call.id,call.run(w,reads=reads),call.done)
+      Some(Tool(call)) => match call.step(w,reads=reads) {
+        ToolSaid(said) => answer(call.id,said,call.done)
+        ToolAsked(ask) => if !tool_asks.give(ask) { answer(call.id,ask.wait(),call.done) }
+      }
+      Some(ToolAnswered(ask,got)) => ask.say(got)
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
       Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -620,7 +630,7 @@ fn WaitPool::run_worker(
       Some(Infer(job)) => job.run(w)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
-      Some(McpCall(job)) => job.run(w)
+      Some(McpCall(job)) => job.run(w, stop_tok)
       Some(PluginCall(job)) => job.run(w, stop_tok)
       Some(PluginHook(job)) => job.run(w, stop_tok)
       Some(MemoryEdit(job)) => job.run()
@@ -725,10 +735,16 @@ fn WaitPool::start(
   grants : Option[VaultRuns],
   devices : Option[host_devices::DevicesService] = None,
   with_put_fwd : Bool = false,
+  with_tool_asks~ : Bool = false,
   spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
   put_fwd_spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
   idle_exit_ms~ : Int64 = 30000L,
 ) -> Unit {
+  if with_tool_asks {
+    let pool = self
+    self.tool_asks.open()
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
+  }
   if with_put_fwd { self.put_fwd.start(s, spawner=put_fwd_spawner, idle_exit_ms=idle_exit_ms) }
   match spawner {
     Some((sp, slot)) => {
@@ -806,6 +822,7 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
   self.stopped.store(1)
   host_runtime::cancel(self.stop_tok)
   self.put_fwd.close()
+  self.tool_asks.close()
   self.lazy.with_lock(fn(st) {
     st.stopped = true
     self.queue.close()
@@ -829,6 +846,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     HandoffWork(j) => refuse_handoff_pool_job(j)
     HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
+    ToolAnswered(a, _) => a.say(Err("station stopping"))
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -958,7 +976,16 @@ fn answer(rid : String, value : Result[String,String], done : host_http::Pending
   let _ = done.send(reply(200,rpc.to_json()))
 }
 
+// Run whole on the calling thread, waiting for the station it asks.
 fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = None) -> Result[String,String] {
+  match self.step(w,reads~) { ToolSaid(said) => said; ToolAsked(ask) => ask.wait() }
+}
+
+fn StationTool::step(self : StationTool, w : World, reads~ : Option[IndexStop] = None) -> ToolStep {
+  match self.stepped(w,reads~) { Ok(step) => step; Err(e) => ToolSaid(Err(e)) }
+}
+
+fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop]) -> Result[ToolStep,String] {
   if host_runtime::cancelled(self.stop) || self.done.is_gone() { return Err("request cancelled") }
   let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let home = home_workspace(w,self.data)
@@ -966,12 +993,12 @@ fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = 
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params,reads~)
   }
-  if self.name == "session_usage" { return session_usage_tool(self.data,self.session,stop=reads) }
-  if self.name == "feedback_send" { return feedback_send_tool(w,self.stop,self.data,self.session,params) }
-  if self.name == "feedback_reply" { return feedback_reply_tool(w,self.stop,self.data,self.session,params) }
-  if self.name == "relays" { return relays_tool(w,self,home,params) }
-  if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
-  if self.name == "org_control" { return org_control_tool(w,self,home,params) }
+  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads))) }
+  if self.name == "feedback_send" { return Ok(ToolSaid(feedback_send_tool(w,self.stop,self.data,self.session,params))) }
+  if self.name == "feedback_reply" { return Ok(ToolSaid(feedback_reply_tool(w,self.stop,self.data,self.session,params))) }
+  if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }
+  if self.name == "station_rescue" { return Ok(ToolSaid(rescue_tool(w,self,home,params))) }
+  if self.name == "org_control" { return Ok(ToolSaid(org_control_tool(w,self,home,params))) }
   if self.name == "skill_read" {
     let external = match stopped_store_open(self.data,250,reads) {
       Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }
@@ -984,18 +1011,13 @@ fn StationTool::run(self : StationTool, w : World, reads~ : Option[IndexStop] = 
     let stations = collect_workspace_stations(self.plane, ws, cloud, stop=self.stop)
     // (a list a stop cut short is no list without the station named)
     if host_runtime::cancelled(self.stop) { return Err(READ_STOPPED) }
-    return skill_read_with(
-      stations, raw_station, params,
-      fn() -> Result[String, String] { local_skill(w, self.data, self.assets, home, self.workspace, params) },
-      fn(peer : String, p_args : base_codec::Json) -> Result[base_codec::Json, String] {
-        let p = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
-        let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("skill.read")), ("name", prop(p_args, "name")), ("session", base_codec::json_str(self.session))]
-        match base_codec::json_get(p_args, "file") { Some(v) => fields.push(("file", v)); None => () }
-        Ok(p.ask_cancel(self.stop, self.workspace, peer, base_codec::json_obj(fields), None)?.json())
-      },
-    )
+    let peer = match skill_peer(stations, raw_station)? { Some(id) => id; None => return Ok(ToolSaid(local_skill(w, self.data, self.assets, home, self.workspace, params))) }
+    let plane = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
+    let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("skill.read")), ("name", prop(params, "name")), ("session", base_codec::json_str(self.session))]
+    match base_codec::json_get(params, "file") { Some(v) => fields.push(("file", v)); None => () }
+    return Ok(ToolAsked(ToolAsk::{call:self,plane:plane,ws:self.workspace,station:peer,request:base_codec::json_stringify(base_codec::json_obj(fields)),answer:AnswerSkill(raw_station)}))
   }
   let station = if raw_station == "" { "" } else { match workspace_station(self.plane,self.workspace,raw_station,stop=self.stop) { Ok(s) => s; Err(_) => raw_station } }
   if host_runtime::cancelled(self.stop) { return Err(READ_STOPPED) }
-  match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
+  match self.upkeep { Some(h) => Ok(ToolSaid(h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params))); None => Err("workspace limits unavailable") }
 }

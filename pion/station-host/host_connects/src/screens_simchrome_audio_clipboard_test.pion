@@ -288,6 +288,7 @@ test "desktop clipboard, Windows wire options, and real desktop_screen_route ent
     desktop_clipboard: true,
     permission_watch: Mutex::new(None),
     watches: None,
+    stops: Mutex::new(None),
     people: PeopleNames::new(),
   }
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }

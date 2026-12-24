@@ -1,7 +1,7 @@
 // `chat_pin_folder` covering index on real SQLite: personal folder reads (`sql_personal_folder_rows`) use the covering
 // index without table lookups; legacy 3-column indexes upgrade synchronously (`later=false`) or lazily via
 // `ensure_chat_later_step` (`later=true`) without a zero-index gap; all write paths stay 100% consistent with a full
-// table scan across all 17 projected columns.
+// table scan across all 18 projected columns.
 
 import "base_codec"
 import "effect"
@@ -69,7 +69,7 @@ fn cpf_seed_chats(db : sql::Sql) -> Unit {
   )
 }
 
-fn cpf_format_arc_rows(rows : Array[store::ArcApartRow]) -> String {
+fn cpf_format_arc_rows(rows : Array[store::ArcApartRow], whole~ : Bool = true) -> String {
   let lines : Array[String] = []
   for r in rows {
     let thread_s = match r.thread { Some(v) => v.to_string(); None => "NULL" }
@@ -83,19 +83,19 @@ fn cpf_format_arc_rows(rows : Array[store::ArcApartRow]) -> String {
       (if r.mine { "1" } else { "0" }) + "|" + r.hidden.to_string() + "|" +
       (if r.led { "1" } else { "0" }) + "|" + (if r.watched { "1" } else { "0" }) + "|" +
       (if r.unread { "1" } else { "0" }) + "|" + r.project.unwrap_or("NULL") + "|" +
-      r.run.to_string() + "|" + r.created_at.to_string(),
+      r.run.to_string() + "|" + r.created_at.to_string() + (if whole { "|" + r.whole.to_string() } else { "" }),
     )
   }
   lines.sort()
   lines.join("\n")
 }
 
-fn cpf_format_raw_17(rows : Array[Array[base_codec::Json]]) -> String {
+fn cpf_format_raw_18(rows : Array[Array[base_codec::Json]]) -> String {
   let lines : Array[String] = []
   for r in rows {
-    cpf_must(r.length() == 17, "expected 17 columns, got " + r.length().to_string())
+    cpf_must(r.length() == 18, "expected 18 columns, got " + r.length().to_string())
     let cols : Array[String] = []
-    for i in 0..<17 {
+    for i in 0..<18 {
       cols.push(base_codec::json_stringify(r[i]))
     }
     lines.push(cols.join("|"))
@@ -107,12 +107,12 @@ fn cpf_format_raw_17(rows : Array[Array[base_codec::Json]]) -> String {
 fn cpf_assert_matches_full_scan(db : sql::Sql, stations : Array[String], label : String) -> Unit {
   let q_idx = store::sql_personal_folder_rows(db)
   cpf_must(q_idx.contains("INDEXED BY chat_pin_folder"), label + ": expected INDEXED BY chat_pin_folder")
-  let q_scan = q_idx.replace(" INDEXED BY chat_pin_folder", "")
+  let q_scan = q_idx.replace(" INDEXED BY chat_pin_folder", "").replace(" INDEXED BY chat_marks", "").replace(" INDEXED BY chat_unmade", "")
   let p = [cpf_stations_param(stations)]
   let r_idx = cpf_ok(db.all(q_idx, params=p), label + " indexed")
   let r_scan = cpf_ok(db.all(q_scan, params=p), label + " full scan")
-  let s_idx = cpf_format_raw_17(r_idx)
-  let s_scan = cpf_format_raw_17(r_scan)
+  let s_idx = cpf_format_raw_18(r_idx)
+  let s_scan = cpf_format_raw_18(r_scan)
   cpf_must(s_idx == s_scan, label + ": mismatch\nindexed:\n" + s_idx + "\nscan:\n" + s_scan)
 }
 
@@ -155,7 +155,9 @@ test "3. legacy 3-column index defers upgrade when later=true on non-empty chat 
   let s = SqliteShell::new(effect::Runtime::new())
   let db = cpf_open(s, "cpf-lazy-upgrade")
   cpf_seed_chats(db)
-  let want = cpf_format_arc_rows(cpf_ok(store::query_personal_folder_rows(db, ["ws/a", "ws/b"]), "baseline rows"))
+  let baseline = cpf_ok(store::query_personal_folder_rows(db, ["ws/a", "ws/b"]), "baseline rows")
+  let want = cpf_format_arc_rows(baseline)
+  let want_cols = cpf_format_arc_rows(baseline, whole=false)
   cpf_exec(db, "DROP INDEX chat_pin_folder; " + CPF_OLD_DDL)
   db.close()
 
@@ -163,8 +165,11 @@ test "3. legacy 3-column index defers upgrade when later=true on non-empty chat 
   let reopened = cpf_open(s, "cpf-lazy-upgrade")
   cpf_must(reopened.indexes_later.contains("chat_pin_folder"), "lazy open must mark chat_pin_folder in indexes_later")
   cpf_must(cpf_index_sql(reopened, "chat_pin_folder") == CPF_OLD_DDL, "legacy index must remain on disk during deferred window")
-  let during = cpf_format_arc_rows(cpf_ok(store::query_personal_folder_rows(reopened, ["ws/a", "ws/b"]), "deferred window rows"))
-  cpf_must(during == want, "deferred window read mismatch:\ngot:\n" + during + "\nwant:\n" + want)
+  let deferred = cpf_ok(store::query_personal_folder_rows(reopened, ["ws/a", "ws/b"]), "deferred window rows")
+  // (its columns may not be made either: every row is to be read whole meanwhile)
+  for r in deferred { cpf_must(r.whole, "deferred window row not whole: " + r.id) }
+  let during = cpf_format_arc_rows(deferred, whole=false)
+  cpf_must(during == want_cols, "deferred window read mismatch:\ngot:\n" + during + "\nwant:\n" + want_cols)
 
   // Step through ensure_chat_later_step until done.
   let mut slot = 0
@@ -199,7 +204,7 @@ test "3. legacy 3-column index defers upgrade when later=true on non-empty chat 
   s.dispose()
 }
 
-test "4. write path consistency matrix: all 17 columns match full scan across INSERT, UPDATE, clear, archive, unarchive" {
+test "4. write path consistency matrix: all 18 columns match full scan across INSERT, UPDATE, clear, archive, unarchive" {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("cpf-write-matrix")
   let db = cpf_open(s, "cpf-write-matrix")
