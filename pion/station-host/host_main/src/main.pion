@@ -1071,6 +1071,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let _ = agents_drain_deadlines.lock()
           agents_drain_deadlines.set((grace_deadline, hard_deadline))
           agents_drain_deadlines.unlock()
+          if sessions.try_send(host_sessions::Request::AgentsClosing) { host_sessions::wake() }
           host_runtime::cancel(agents_token)
           let mut open_doors = agents_doors
           for _ in 0..<agents_doors {

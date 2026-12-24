@@ -161,7 +161,7 @@ test "shadow: judged beside each placement, nothing placed otherwise, the last d
     let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
     let call = task_call(more)
     let input = sched_task_live_input(sched_task_rows(task_rows()))
-    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book }
+    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book }
     job.run_with(None)
     match box.try_recv() { Ok(Some(TaskPlaced(p))) => p; _ => panic("no placement") }
   }

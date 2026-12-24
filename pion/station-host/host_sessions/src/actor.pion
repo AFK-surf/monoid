@@ -1449,6 +1449,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
               Some(Release(key)) => handle_release(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
               Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
+              Some(AgentsClosing) => remoting.peer_calls.close()
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)

@@ -160,6 +160,7 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
     args: "{}",
     placed: Ok("{\"station\":\"st1\"}"),
     done: host_http::Pending::waiting(tp_ch),
+    call: 1L,
     now_ms: 1000L,
     base_busy: 0.0,
     local: false,
