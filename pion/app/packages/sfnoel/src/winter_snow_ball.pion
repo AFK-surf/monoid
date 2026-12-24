@@ -336,8 +336,8 @@ struct WsDrop {
 
 ///|
 fn WsDrop::fall(self : WsDrop, dt : Double) -> Unit {
-  // (one bigger than the window is out of it as soon as one of 400)
-  self.vy += 1050.0 * (self.look / 400.0).max(1.0) * dt
+  // (fall using the drawn radius so even a tens-of-thousands ball visibly drops off-screen instead of vanishing in one frame)
+  self.vy += 1050.0 * (self.r / 400.0).max(1.0) * dt
   self.x += self.vx * dt
   self.y += self.vy * dt
   self.turn += self.vx * dt / self.r.max(4.0)

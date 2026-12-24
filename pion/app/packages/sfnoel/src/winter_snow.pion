@@ -783,7 +783,8 @@ struct WsWorld {
   mut keep_best : (Int64) -> Unit
   // (how far the camera has drawn back from a ball too big for the room over its control: winter_snow_world.pion)
   cam : signals::Signal[WsCam]
-  // (the app's content the camera draws smaller, and where it was laid out as it drew back: winter_snow_world.pion)
+  // (the untransformed world root, the app's content drawn smaller, and fallback box: winter_snow_world.pion)
+  mut world_view : Option[view::View]
   mut app_view : Option[view::View]
   mut app_steady : Option[(Double, Double, Double, Double)]
 }
@@ -806,6 +807,7 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     best: signals::signal(0L, same=fn(a, b) { a == b }),
     keep_best: fn(_) { },
     cam: signals::signal(ws_cam_whole, same=fn(a, b) { a == b }),
+    world_view: None,
     app_view: None,
     app_steady: None,
   }

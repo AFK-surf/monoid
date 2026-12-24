@@ -20,21 +20,37 @@ fn ws_world_stage(size : Double) -> Double {
 
 ///|
 /// Where the app lies in the window as it was laid out (left, top, width, height) while the camera of `world` stands
-/// back as `c` says. Reads the untransformed layout box so resizing the window while rolling updates smoothly.
+/// back as `c` says. Reads the untransformed parent (`world_view`) plus `app_view`'s laid-out size so `app_view`'s own
+/// camera `.offset`/`.scale` never feeds back into itself, while mid-roll window resizes still update immediately.
 fn ws_app_box(world : WsWorld, c : WsCam) -> Option[(Double, Double, Double, Double)] {
   if c.s >= 1.0 {
     world.app_steady = None
     return None
   }
-  match world.app_view {
-    Some(v) if v.alive() => {
-      let b = signals::untracked(fn() { v.placed_window_base_now() })
-      if b.2 > 0.0 && b.3 > 0.0 {
+  let base = match world.world_view {
+    Some(r) if r.alive() => Some(signals::untracked(fn() { r.placed_window_base_now() }))
+    _ => None
+  }
+  let laid = match world.app_view {
+    Some(v) if v.alive() => Some(signals::untracked(fn() { v.laid_size() }))
+    _ => None
+  }
+  match (base, laid) {
+    (Some((rx, ry, rw, rh)), Some((lw, lh))) => {
+      let aw = if lw > 0.0 { lw } else { rw }
+      let ah = if lh > 0.0 { lh } else { rh }
+      if aw > 0.0 && ah > 0.0 {
+        let b = (rx, ry, aw, ah)
         world.app_steady = Some(b)
         Some(b)
       } else {
         world.app_steady
       }
+    }
+    (Some((rx, ry, rw, rh)), None) if rw > 0.0 && rh > 0.0 => {
+      let b = (rx, ry, rw, rh)
+      world.app_steady = Some(b)
+      Some(b)
     }
     _ => world.app_steady
   }
@@ -76,6 +92,7 @@ let ws_world_app_corner : Double = 28.0
 pub fn snowball_world_node(root : view::View) -> Unit {
   guard winter_snow_on() else { return }
   let world = ws_world.untracked()
+  world.world_view = Some(root)
   root.show(at_once=true, fn() { world.cam.get().s < 1.0 }, fn(n) {
     n.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc).presses(.Is(false)) |> ignore
     guard ws_compile(ws_world_shader_src()) is Some(sh) else { return }

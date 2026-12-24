@@ -689,3 +689,95 @@ test "winter_snow_world_camera_lifecycle_resize_and_no_repaint_on_new_message" {
   sfbase::christmas_recap_feature.set(false)
   ws_spy_cleanup()
 }
+
+test "winter_snow_world_camera_tracks_app_across_frames_without_feedback_drift" {
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let mut app_ref : Option[view::View] = None
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          app_ref = Some(app)
+          snowball_camera_node(app)
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let app = match app_ref {
+    Some(v) => v
+    None => panic("no app")
+  }
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.frame()
+  // Step continuously across 40 frames from s=0.95 down to s=0.02 (simulating real rolling).
+  for k in 0..<40 {
+    let frac = k.to_double() / 39.0
+    let s = 0.95 * (0.02 / 0.95).pow(frac)
+    let px = 200.0
+    let py = 782.0
+    let sx = 195.0
+    let sy = 782.0 - 150.0 * frac
+    let size = 400.0 * (50000.0 / 400.0).pow(frac)
+    world.cam.set(WsCam::{ s, px, py, sx, sy, size, travel: k.to_double() * 8.0 })
+    t.frame()
+    let exp_x = sx - px * s
+    let exp_y = sy - py * s
+    let (dx, dy, _, _) = app.placed_window_now()
+    ws_check((dx - exp_x).abs() < 0.5 && (dy - exp_y).abs() < 0.5, "frame \{k} s=\{s}: app drawn=(\{dx},\{dy}) expected=(\{exp_x},\{exp_y})")
+    ws_check(spy.last_u.length() >= 8, "world uniforms present")
+    ws_check(
+      (spy.last_u[4] - exp_x).abs() < 0.5 &&
+      (spy.last_u[5] - exp_y).abs() < 0.5 &&
+      (spy.last_u[6] - (exp_x + 390.0 * s)).abs() < 0.5 &&
+      (spy.last_u[7] - (exp_y + 844.0 * s)).abs() < 0.5,
+      "frame \{k} s=\{s}: world box=(\{spy.last_u[4]},\{spy.last_u[5]},\{spy.last_u[6]},\{spy.last_u[7]}) expected=(\{exp_x},\{exp_y})",
+    )
+  }
+  // Mid-roll resize must still track without drift.
+  t.resize(500.0, 900.0)
+  let s2 = 0.12
+  world.cam.set(WsCam::{ s: s2, px: 250.0, py: 820.0, sx: 250.0, sy: 650.0, size: 12000.0, travel: 400.0 })
+  t.frame()
+  let ex2 = 250.0 - 250.0 * s2
+  let ey2 = 650.0 - 820.0 * s2
+  let (dx2, dy2, _, _) = app.placed_window_now()
+  ws_check((dx2 - ex2).abs() < 0.5 && (dy2 - ey2).abs() < 0.5, "post-resize drawn=(\{dx2},\{dy2}) expected=(\{ex2},\{ey2})")
+  ws_check(
+    (spy.last_u[6] - (ex2 + 500.0 * s2)).abs() < 0.5 && (spy.last_u[7] - (ey2 + 900.0 * s2)).abs() < 0.5,
+    "post-resize world box=(\{spy.last_u[4]},\{spy.last_u[5]},\{spy.last_u[6]},\{spy.last_u[7]})",
+  )
+  world.cam.set(ws_cam_whole)
+  t.frame()
+  sfbase::christmas_recap_feature.set(false)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_drop_large_ball_falls_visibly_not_in_one_frame" {
+  let d = WsDrop::{ x: 200.0, y: 500.0, vx: 30.0, vy: 0.0, r: 140.0, look: 45000.0, turn: 0.0 }
+  let mut frames = 0
+  while d.y - d.r <= 864.0 && frames < 180 {
+    d.fall(1.0 / 60.0)
+    frames += 1
+  }
+  ws_check(frames >= 25 && frames <= 120, "90k ball visibly falls across frames: \{frames}")
+}
+
+test "winter_snow_share_six_and_seven_digit_scores_clear_moon" {
+  // Moon on 360x440 share card sits at x = 288 +/- 23.4 (left edge 264.6).
+  for score in [100000L, 999999L, 1234567L] {
+    let big = ws_share_score_font(score)
+    let right = 28.0 + 0.64 * score.to_string().length().to_double() * big
+    ws_check(big >= 32.0 && right <= 245.0, "score \{score} font=\{big} right=\{right} must clear moon at 264.6")
+  }
+}

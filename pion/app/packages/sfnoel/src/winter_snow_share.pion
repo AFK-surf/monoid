@@ -147,6 +147,15 @@ fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, share : WsShare, f
 }
 
 ///|
+/// Score font size (pt) on the share card: fits on one line without clipping, and leaves room for the moon on the right
+/// once the space stage brings it in.
+fn ws_share_score_font(size : Int64) -> Double {
+  let len = size.to_string().length().to_double().max(1.0)
+  let max_w = if ws_world_stage(size.to_double()) > 1.25 { 212.0 } else { 300.0 }
+  (max_w / (0.64 * len)).min(64.0)
+}
+
+///|
 /// The picture of `share` in `v`, the same in either theme. `flat`: handed out, its ground to its edges.
 fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
   v.box(fn(card) {
@@ -184,8 +193,7 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
       |> ignore
     }
     let size = share.size.to_string()
-    // (as many figures as there are, in one line of it)
-    let big = (300.0 / (0.64 * size.length().to_double())).min(64.0)
+    let big = ws_share_score_font(share.size)
     line(fn() { sf::t("web-main.snowball.title") }, 28.0, 30.0, 15.0, 500, 0xFFFFFFB8L)
     line(fn() { size }, 28.0, 50.0, big, 700, 0xFFFFFFFFL)
     line(fn() { sf::t("web-main.snowball.best", args=[("size", share.best.to_string())]) }, 28.0, 54.0 + (big * 1.2).ceil(), 15.0, 500, 0xFFFFFFB8L)
