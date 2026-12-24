@@ -1267,7 +1267,7 @@ pub fn apply_prefs_patch(
   }
   match prefs.get("snowballBest") {
     Some(base_codec::Json::Num(n, _)) =>
-    if n != n || n < 0.0 || n > 100000.0 || n.floor() != n { return Err("invalid:snowballBest") }
+    if n != n || n < 0.0 || n > 9007199254740991.0 || n.floor() != n { return Err("invalid:snowballBest") }
     Some(_) => return Err("invalid:snowballBest")
     None => ()
   }

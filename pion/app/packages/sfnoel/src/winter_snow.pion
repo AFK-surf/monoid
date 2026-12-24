@@ -776,8 +776,8 @@ struct WsWorld {
   hold : WsHold
   hold_seq : signals::Signal[Int]
   score : signals::Signal[WsScore]
-  best : signals::Signal[Int]
-  mut keep_best : (Int) -> Unit
+  best : signals::Signal[Int64]
+  mut keep_best : (Int64) -> Unit
 }
 
 ///|
@@ -795,7 +795,7 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     hold: WsHold::new(),
     hold_seq: signals::signal(0, same=fn(a, b) { a == b }),
     score: signals::signal(ws_score_none, same=fn(a, b) { a == b }),
-    best: signals::signal(0, same=fn(a, b) { a == b }),
+    best: signals::signal(0L, same=fn(a, b) { a == b }),
     keep_best: fn(_) { },
   }
 })
