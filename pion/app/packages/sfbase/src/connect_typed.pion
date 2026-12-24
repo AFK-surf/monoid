@@ -1,0 +1,565 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+pub fn connect_typed_of(v : codec::Json) -> Option[core_bus::TypedConnectView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Connect(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+pub fn opt_connect_same(a : Option[core_bus::TypedConnectView], b : Option[core_bus::TypedConnectView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn connect_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectView] {
+  match v {
+    Option::None => Option::None
+    Some(j) =>
+    match connect_typed_of(j) {
+      Some(snap) => Some(snap)
+      Option::None => Some(connect_view_from_json(j))
+    }
+  }
+}
+
+fn ct_opt_text(v : Option[codec::Json], key : String) -> Option[String] {
+  match settings::field(v, key) {
+    Some(codec::Json::String(s)) => Some(s)
+    _ => Option::None
+  }
+}
+
+fn ct_finite_num(j : Option[codec::Json]) -> Option[Double] {
+  match j {
+    Some(codec::Json::Number(d, _)) if d == d && d - d == 0.0 => Some(if d == 0.0 { 0.0 } else { d })
+    _ => Option::None
+  }
+}
+
+fn ct_num(v : Option[codec::Json], key : String) -> Double {
+  ct_finite_num(settings::field(v, key)).unwrap_or(0.0)
+}
+
+fn ct_opt_int(v : Option[codec::Json], key : String) -> Option[Int] {
+  match ct_finite_num(settings::field(v, key)) {
+    Some(n) => Some(n.to_int())
+    Option::None => Option::None
+  }
+}
+
+fn ct_int(v : Option[codec::Json], key : String) -> Int {
+  ct_opt_int(v, key).unwrap_or(0)
+}
+
+fn ct_opt_i64(v : Option[codec::Json], key : String) -> Option[Int64] {
+  match ct_finite_num(settings::field(v, key)) {
+    Some(n) => Some(n.to_int64())
+    Option::None => Option::None
+  }
+}
+
+fn ct_i64(v : Option[codec::Json], key : String) -> Int64 {
+  ct_opt_i64(v, key).unwrap_or(0L)
+}
+
+fn ct_opt_bool(v : Option[codec::Json], key : String) -> Option[Bool] {
+  match settings::field(v, key) {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ => Option::None
+  }
+}
+
+fn ct_is_obj(v : Option[codec::Json]) -> Bool {
+  v is Some(codec::Json::Object(_))
+}
+
+fn ct_strings_of(j : codec::Json) -> ImmArray[String] {
+  match j {
+    codec::Json::Array(rows) => {
+      let out : Array[String] = Array::with_capacity(rows.length())
+      for row in rows {
+        match row {
+          codec::Json::String(s) => out.push(s)
+          _ => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn ct_strings(v : Option[codec::Json], key : String) -> ImmArray[String] {
+  match settings::field(v, key) {
+    Some(j) => ct_strings_of(j)
+    Option::None => [].take_imm()
+  }
+}
+
+fn ct_opt_strings(v : Option[codec::Json], key : String) -> Option[ImmArray[String]] {
+  match settings::field(v, key) {
+    Some(j) if j is codec::Json::Array(_) => Some(ct_strings_of(j))
+    _ => Option::None
+  }
+}
+
+fn ct_bind_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectBind] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectBind::{
+    runtime: settings::text(v, "runtime"),
+    model: ct_opt_text(v, "model"),
+    effort: ct_opt_text(v, "effort"),
+    profile: ct_opt_text(v, "profile"),
+    profiles: ct_opt_strings(v, "profiles"),
+  })
+}
+
+fn ct_slack_tokens_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackTokens] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedSlackTokens::{
+    app_token: settings::text(v, "appToken"),
+    bot_token: settings::text(v, "botToken"),
+  })
+}
+
+fn ct_feishu_of(v : Option[codec::Json]) -> Option[core_bus::TypedFeishuApp] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedFeishuApp::{
+    app_id: settings::text(v, "appId"),
+    app_secret: settings::text(v, "appSecret"),
+    domain: settings::text(v, "domain"),
+    threads: ct_opt_bool(v, "threads"),
+    direct_threads: ct_opt_bool(v, "directThreads"),
+    console: ct_opt_text(v, "console"),
+  })
+}
+
+fn ct_weixin_of(v : Option[codec::Json]) -> Option[core_bus::TypedWeixinConnect] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedWeixinConnect::{
+    bot_id: ct_opt_text(v, "botId"),
+    base_url: ct_opt_text(v, "baseUrl"),
+    bot_name: ct_opt_text(v, "botName"),
+    user_id: ct_opt_text(v, "userId"),
+    has_token: settings::flag(v, "hasToken"),
+  })
+}
+
+fn ct_telegram_of(v : Option[codec::Json]) -> Option[core_bus::TypedTelegramConnect] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "users")
+  let users : Array[core_bus::TypedTelegramUser] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    users.push(core_bus::TypedTelegramUser::{
+      id: settings::text(rv, "id"),
+      name: settings::text(rv, "name"),
+      by: ct_opt_text(rv, "by"),
+    })
+  }
+  Some(core_bus::TypedTelegramConnect::{
+    bot_id: settings::text(v, "botId"),
+    username: settings::text(v, "username"),
+    bot_name: ct_opt_text(v, "botName"),
+    has_token: settings::flag(v, "hasToken"),
+    link: settings::text(v, "link"),
+    users: users.take_imm(),
+  })
+}
+
+fn ct_group_of(v : Option[codec::Json]) -> Option[core_bus::TypedGroupConnect] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedGroupConnect::{
+    server: settings::text(v, "server"),
+    relays: ct_strings(v, "relays"),
+    bot_name: ct_opt_text(v, "botName"),
+    member_id: ct_opt_text(v, "memberId"),
+    device: ct_opt_text(v, "device"),
+    joining: settings::flag(v, "joining"),
+  })
+}
+
+fn ct_slack_identity_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackIdentity] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedSlackIdentity::{
+    team: settings::text(v, "team"),
+    team_id: settings::text(v, "teamId"),
+    url: settings::text(v, "url"),
+    bot_user_id: settings::text(v, "botUserId"),
+    bot_name: settings::text(v, "botName"),
+    bot_image: ct_opt_text(v, "botImage"),
+  })
+}
+
+fn ct_state_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectState] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectState::{
+    state: settings::text(v, "state"),
+    bot_user_id: ct_opt_text(v, "botUserId"),
+    last_error: ct_opt_text(v, "lastError"),
+    workspace: ct_slack_identity_of(settings::field(v, "workspace")),
+    error: ct_opt_text(v, "error"),
+  })
+}
+
+fn ct_person_shown_of(v : Option[codec::Json]) -> Option[core_bus::TypedPersonShown] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedPersonShown::{
+    name: settings::text(v, "name"),
+    display: settings::text(v, "display"),
+    picture: ct_opt_text(v, "picture"),
+    mine: settings::flag(v, "mine"),
+  })
+}
+
+fn ct_owner_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectOwner] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectOwner::{
+    id: settings::text(v, "id"),
+    name: settings::text(v, "name"),
+    shown: ct_person_shown_of(settings::field(v, "shown")),
+  })
+}
+
+fn ct_mode_word_of(v : Option[codec::Json]) -> Option[core_bus::TypedModeWord] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedModeWord::{
+    label: settings::text(v, "label"),
+    description: settings::text(v, "description"),
+  })
+}
+
+pub fn mode_words_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedModeWords] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedModeWords::{
+    multi: ct_mode_word_of(settings::field(v, "multi")),
+    threads: ct_mode_word_of(settings::field(v, "threads")),
+    single: ct_mode_word_of(settings::field(v, "single")),
+    mention_on: settings::text(v, "mentionOn"),
+    mention_off: settings::text(v, "mentionOff"),
+  })
+}
+
+fn ct_connect_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnect] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnect::{
+    id: settings::text(v, "id"),
+    name: settings::text(v, "name"),
+    team: ct_opt_text(v, "team"),
+    bot_image: ct_opt_text(v, "botImage"),
+    enabled: settings::flag(v, "enabled"),
+    kind: settings::text(v, "kind"),
+    mode: settings::text(v, "mode"),
+    require_mention: settings::flag(v, "requireMention"),
+    bind: ct_bind_of(settings::field(v, "bind")),
+    worker_bind_on: ct_opt_bool(v, "workerBindOn"),
+    slack: ct_slack_tokens_of(settings::field(v, "slack")),
+    feishu: ct_feishu_of(settings::field(v, "feishu")),
+    weixin: ct_weixin_of(settings::field(v, "weixin")),
+    telegram: ct_telegram_of(settings::field(v, "telegram")),
+    group: ct_group_of(settings::field(v, "group")),
+    connection: ct_state_of(settings::field(v, "connection")),
+    created_by: ct_owner_of(settings::field(v, "createdBy")),
+    sessions: ct_i64(v, "sessions"),
+    session: ct_opt_text(v, "session"),
+    starts_on: ct_opt_text(v, "startsOn"),
+    starts_on_stations: ct_opt_strings(v, "startsOnStations"),
+    starts_on_auto: ct_opt_bool(v, "startsOnAuto"),
+    moves: ct_opt_bool(v, "moves"),
+    hub_transfer_pending: ct_opt_bool(v, "hubTransferPending"),
+    status_text: settings::text(v, "statusText"),
+    presence: settings::text(v, "presence"),
+    mode_text: settings::text(v, "modeText"),
+    mode_short: settings::text(v, "modeShort"),
+    runtime_text: settings::text(v, "runtimeText"),
+    run_text: settings::text(v, "runText"),
+    model_name: ct_opt_text(v, "modelName"),
+    mode_words: mode_words_from_json(settings::field(v, "modeWords")),
+    mode_label: settings::text(v, "modeLabel"),
+    mode_sentence: settings::text(v, "modeSentence"),
+    place_text: settings::text(v, "placeText"),
+  })
+}
+
+fn ct_targets_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedConnectTarget]] {
+  match settings::field(v, "targets") {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[core_bus::TypedConnectTarget] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedConnectTarget::{
+          station: settings::text(rv, "station"),
+          station_name: settings::text(rv, "stationName"),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+pub fn telegram_pairing_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedTelegramPairing] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedTelegramPairing::{
+    connect: settings::text(v, "connect"),
+    code: settings::text(v, "code"),
+    link: settings::text(v, "link"),
+    expires_at: ct_i64(v, "expiresAt"),
+  })
+}
+
+pub fn qr_code_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedQrCode] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedQrCode::{
+    size: ct_int(v, "size"),
+    rows: ct_strings(v, "rows"),
+  })
+}
+
+fn ct_auto_run_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectAutoRun] {
+  if !ct_is_obj(v) { return Option::None }
+  let tiers : Array[core_bus::TypedConnectTier] = []
+  match settings::field(v, "tiers") {
+    Some(codec::Json::Object(fields)) => {
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, entry)) =>
+          match entry {
+            codec::Json::String(s) => tiers.push(core_bus::TypedConnectTier::{ key: k, value: s })
+            _ => ()
+          }
+          Option::None => break
+        }
+      }
+    }
+    _ => ()
+  }
+  Some(core_bus::TypedConnectAutoRun::{
+    decision_model: settings::text(v, "decisionModel"),
+    decision_name: settings::text(v, "decisionName"),
+    tiers: tiers.take_imm(),
+  })
+}
+
+fn ct_auto_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectAuto] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "models")
+  let models : Array[core_bus::TypedConnectAutoModel] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    models.push(core_bus::TypedConnectAutoModel::{
+      id: settings::text(rv, "id"),
+      name: settings::text(rv, "name"),
+    })
+  }
+  Some(core_bus::TypedConnectAuto::{
+    models: models.take_imm(),
+    run: ct_auto_run_of(settings::field(v, "run")),
+    worker: ct_auto_run_of(settings::field(v, "worker")),
+  })
+}
+
+fn ct_creator_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectCreator] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectCreator::{
+    id: settings::text(v, "id"),
+    name: settings::text(v, "name"),
+    email: ct_opt_text(v, "email"),
+    via: settings::text(v, "via"),
+    picture: ct_opt_text(v, "picture"),
+    shown: ct_person_shown_of(settings::field(v, "shown")),
+  })
+}
+
+fn ct_turn_about_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectTurnAbout] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectTurnAbout::{
+    thread: ct_i64(v, "thread"),
+    seq: ct_i64(v, "seq"),
+    ts: settings::text(v, "ts"),
+  })
+}
+
+fn ct_last_turn_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectTurnSummary] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectTurnSummary::{
+    id: ct_opt_text(v, "id"),
+    kind: settings::text(v, "kind"),
+    ending: ct_opt_text(v, "ending"),
+    need: ct_opt_text(v, "need"),
+    about: ct_turn_about_of(settings::field(v, "about")),
+    detail: ct_opt_text(v, "detail"),
+  })
+}
+
+fn ct_maker_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectMaker] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectMaker::{ id: settings::text(v, "id") })
+}
+
+fn ct_stamp_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectStamp] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectStamp::{
+    at: ct_num(v, "at"),
+    ago: settings::text(v, "ago"),
+    full: settings::text(v, "full"),
+    until: settings::text(v, "until"),
+    past: settings::flag(v, "past"),
+  })
+}
+
+fn ct_time_entries_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedConnectStampEntry] {
+  match settings::field(v, "time") {
+    Some(codec::Json::Object(fields)) => {
+      let out : Array[core_bus::TypedConnectStampEntry] = Array::with_capacity(fields.length())
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, entry)) =>
+          match ct_stamp_of(Some(entry)) {
+            Some(st) => out.push(core_bus::TypedConnectStampEntry::{ key: k, stamp: st })
+            Option::None => ()
+          }
+          Option::None => break
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn ct_watch_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectWatching] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectWatching::{
+    names: ct_strings(v, "names"),
+    since: ct_i64(v, "since"),
+    at: ct_i64(v, "at"),
+  })
+}
+
+fn ct_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectSession] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectSession::{
+    key: settings::text(v, "key"),
+    conv: ct_opt_text(v, "conv"),
+    connect: ct_opt_text(v, "connect"),
+    session_scope: ct_opt_text(v, "scope"),
+    title: ct_opt_text(v, "title"),
+    created_by: ct_opt_text(v, "createdBy"),
+    creator: ct_creator_of(settings::field(v, "creator")),
+    runtime: settings::text(v, "runtime"),
+    profile: ct_opt_text(v, "profile"),
+    profile_pinned: ct_opt_bool(v, "profilePinned"),
+    profiles: ct_opt_strings(v, "profiles"),
+    model: ct_opt_text(v, "model"),
+    effort: ct_opt_text(v, "effort"),
+    fast: ct_opt_bool(v, "fast"),
+    tui: ct_opt_bool(v, "tui"),
+    speed: ct_opt_text(v, "speed"),
+    afresh: ct_opt_bool(v, "afresh"),
+    context: ct_opt_int(v, "context"),
+    workspace: ct_opt_text(v, "workspace"),
+    running: ct_opt_bool(v, "running"),
+    created_at: ct_opt_i64(v, "createdAt"),
+    last_active_at: ct_opt_i64(v, "lastActiveAt"),
+    process: settings::text(v, "process"),
+    pending: ct_i64(v, "pending"),
+    last_turn: ct_last_turn_of(settings::field(v, "lastTurn")),
+    status_text: settings::text(v, "statusText"),
+    status_lead: ct_opt_text(v, "statusLead"),
+    status_rest: ct_opt_text(v, "statusRest"),
+    tone: settings::text(v, "tone"),
+    mark: ct_opt_text(v, "mark"),
+    badge_text: ct_opt_text(v, "badgeText"),
+    title_text: settings::text(v, "titleText"),
+    agent_text: settings::text(v, "agentText"),
+    model_name: ct_opt_text(v, "modelName"),
+    model_short: ct_opt_text(v, "modelShort"),
+    maker: ct_maker_of(settings::field(v, "maker")),
+    runtime_text: settings::text(v, "runtimeText"),
+    process_text: ct_opt_text(v, "processText"),
+    efforts: ct_strings(v, "efforts"),
+    can_compact: ct_opt_bool(v, "canCompact"),
+    can_clear: ct_opt_bool(v, "canClear"),
+    can_afresh: ct_opt_bool(v, "canAfresh"),
+    compactions: ct_opt_i64(v, "compactions"),
+    time: ct_time_entries_of(v),
+    chat: ct_opt_i64(v, "chat"),
+    description: ct_opt_text(v, "description"),
+    current: ct_opt_bool(v, "current"),
+    watch: ct_watch_of(settings::field(v, "watch")),
+  })
+}
+
+fn ct_sessions_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedConnectSession] {
+  let rows = settings::items(v, "sessions")
+  let out : Array[core_bus::TypedConnectSession] = Array::with_capacity(rows.length())
+  for row in rows {
+    match ct_session_of(Some(row)) {
+      Some(s) => out.push(s)
+      Option::None => ()
+    }
+  }
+  out.take_imm()
+}
+
+fn ct_changes_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedModeChange] {
+  let rows = settings::items(v, "changes")
+  let out : Array[core_bus::TypedModeChange] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedModeChange::{
+      mode: settings::text(rv, "mode"),
+      require_mention: settings::flag(rv, "requireMention"),
+      threads: ct_opt_bool(rv, "threads"),
+      changed: settings::flag(rv, "changed"),
+      effects: ct_strings(rv, "effects"),
+      action: settings::text(rv, "action"),
+    })
+  }
+  out.take_imm()
+}
+
+pub fn connect_view_from_json(j : codec::Json) -> core_bus::TypedConnectView {
+  let v = Some(j)
+  core_bus::TypedConnectView::{
+    station: settings::text(v, "station"),
+    station_name: settings::text(v, "stationName"),
+    connect: ct_connect_of(settings::field(v, "connect")),
+    hub_hosted: ct_opt_bool(v, "hubHosted"),
+    lease_held: ct_opt_bool(v, "leaseHeld"),
+    revision: ct_opt_i64(v, "revision"),
+    fingerprint: ct_opt_text(v, "fingerprint"),
+    allowlist: ct_opt_strings(v, "allowlist"),
+    auto_station: ct_opt_bool(v, "autoStation"),
+    hub_connectors_available: ct_opt_bool(v, "hubConnectorsAvailable"),
+    hub_can_manage: ct_opt_bool(v, "hubCanManage"),
+    hub_can_resume: ct_opt_bool(v, "hubCanResume"),
+    offline: ct_opt_bool(v, "offline"),
+    origin: ct_opt_text(v, "origin"),
+    directory_id: ct_opt_text(v, "directoryId"),
+    epoch: ct_opt_i64(v, "epoch"),
+    can_takeover: ct_opt_bool(v, "canTakeover"),
+    targets: ct_targets_of(v),
+    runtime_changes: settings::flag(v, "runtimeChanges"),
+    telegram_pairing: telegram_pairing_from_json(settings::field(v, "telegramPairing")),
+    telegram_pairing_qr: qr_code_from_json(settings::field(v, "telegramPairingQr")),
+    auto: ct_auto_of(settings::field(v, "auto")),
+    default_visibility: ct_opt_text(v, "defaultVisibility"),
+    sessions: ct_sessions_of(v),
+    bound: ct_session_of(settings::field(v, "bound")),
+    running: ct_i64(v, "running"),
+    changes: ct_changes_of(v),
+    head: core_bus::BusJson::Null,
+  }
+}

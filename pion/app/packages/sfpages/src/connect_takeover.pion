@@ -5,6 +5,7 @@
 
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -16,10 +17,10 @@ import "view"
 ///|
 /// The head of a down station's connect: its mark and name, where people reach it and the station it was on, its dot
 /// and words saying the station is down.
-fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Option[codec::Json], stint : () -> Int) -> Unit {
-  let cv = fn() { settings::field(item(), "connect") }
-  sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") },
-    lines=fn() { [settings::text(cv(), "placeText"), settings::text(item(), "stationName")] },
+fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Option[core_bus::TypedConnectView], stint : () -> Int) -> Unit {
+  let cv = fn() { cd_cv_of(item()) }
+  sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { cd_cv_str(cv(), fn(c) { c.name }) },
+    lines=fn() { [cd_cv_str(cv(), fn(c) { c.place_text }), cd_station_name_of(item())] },
     state=fn(st) {
       sf::head_state_node(st, fn() { "" }, fn() { "" }, fn() { "offline" }, fn() { sf::t("web-pages.connects.stationDown") }, fn(_) {})
   })
@@ -27,29 +28,33 @@ fn offline_connect_head(h : view::View, core : settings::Core, item : () -> Opti
 
 ///|
 /// `<id>@<origin>`: the connect's identity, kept by whoever takes it over.
-fn offline_identity(item : Option[codec::Json]) -> String {
-  settings::text(item, "directoryId") + "@" + settings::text(item, "origin")
+fn offline_identity(item : Option[core_bus::TypedConnectView]) -> String {
+  match item {
+    Some(v) => v.directory_id.unwrap_or("") + "@" + v.origin.unwrap_or("")
+    Option::None => "@"
+  }
 }
 
 ///|
 /// What is said of a station's connect that is down: that its station is, what taking it over keeps, who may, and the
 /// way to take it over where the viewer may and a full station is online.
-fn offline_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
+fn offline_connect_node(b : view::View, core : settings::Core, here : () -> settings::Here, item : () -> Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
   sf::group_node(b, fn(g) {
     g.box(fn(card) {
       sf::style_node(card, fn() { ot_note() })
       sf::words_node(card, fn() { sf::t("web-pages.connect.offline.title") }, fn() { ot_note_title }) |> ignore
-      sf::words_node(card, fn() { sf::t("web-pages.connect.offline.body", args=[("station", settings::text(item(), "stationName"))]) }, fn() { ot_note_body }) |> ignore
+      sf::words_node(card, fn() { sf::t("web-pages.connect.offline.body", args=[("station", cd_station_name_of(item()))]) }, fn() { ot_note_body }) |> ignore
     })
     |> ignore
     sf::link_row_node(g, fn() { sf::t("web-pages.connect.identity") }, fn() {}, value=fn() { offline_identity(item()) }, goes=false)
   })
   b.pick(fn() {
-    if settings::flag(item(), "canTakeover") {
+    let it = item()
+    if cd_view_flag(it, fn(v) { v.can_takeover == Some(true) }) {
       0
-    } else if !takeover_kind(settings::text(settings::field(item(), "connect"), "kind")) {
+    } else if !takeover_kind(cd_cv_str(cd_cv_of(it), fn(c) { c.kind })) {
       3
-    } else if takeover_targets(item()).length() > 0 {
+    } else if takeover_targets(it).length() > 0 {
       1
     } else {
       2
@@ -78,16 +83,21 @@ fn takeover_kind(kind : String) -> Bool {
 
 ///|
 /// The core's `targets` of a down station's connect page as a choice: each full station online by its address.
-fn takeover_targets(item : Option[codec::Json]) -> Array[(String, String)] {
+fn takeover_targets(item : Option[core_bus::TypedConnectView]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  match settings::field(item, "targets") {
-    Some(codec::Json::Array(rows)) => {
-      for row in rows {
-        let address = settings::text(Some(row), "station")
-        if address != "" { out.push((address, settings::text(Some(row), "stationName"))) }
+  match item {
+    Some(v) =>
+    match v.targets {
+      Some(rows) => {
+        for row in rows {
+          if row.station != "" {
+            out.push((row.station, row.station_name))
+          }
+        }
       }
+      Option::None => ()
     }
-    _ => ()
+    Option::None => ()
   }
   out
 }
@@ -130,9 +140,9 @@ fn review_card_node(v : view::View, lines : (view::View) -> Unit) -> Unit {
 /// Taking a down station's connect over: to which full station online, with its bot's credentials typed again (the
 /// down station's secrets never cross the network), another bot's allowed only where turned on; its answer said with
 /// the threads routed again, then the connect's page on the station that took it.
-pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json], on_back : () -> Unit) -> Unit {
-  let cv = settings::field(item, "connect")
-  let kind = settings::text(cv, "kind")
+pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Option[core_bus::TypedConnectView], on_back : () -> Unit) -> Unit {
+  let cv = cd_cv_of(item)
+  let kind = cd_cv_str(cv, fn(c) { c.kind })
   let slack = kind == "slack"
   let targets = takeover_targets(item)
   let picked = signals::signal(match collections::arr_get(targets, 0) { Some(t) => t.0; None => "" })
@@ -152,15 +162,17 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
     }
   }
   let ready = fn() { picked.get() != "" && typed(app) != "" && typed(secret) != "" && (slack || domain.get() != "") }
+  let dir_id = match item { Some(v) => v.directory_id.unwrap_or(""); Option::None => "" }
+  let origin = match item { Some(v) => v.origin.unwrap_or(""); Option::None => "" }
   open_dialog_nodes(sf::t("web-pages.connect.takeover.title"), fn(v, _) {
     review_card_node(v, fn(card) {
       review_pair_node(card, fn(a) {
-        review_line_node(a, fn() { sf::t("web-pages.connect.hub.name") }, fn() { settings::text(cv, "name") })
+        review_line_node(a, fn() { sf::t("web-pages.connect.hub.name") }, fn() { cd_cv_str(cv, fn(c) { c.name }) })
       }, fn(b) {
         review_line_node(b, fn() { sf::t("web-pages.connect.kindLabel") }, fn() { hub_kind_name(kind) })
       })
       review_pair_node(card, fn(a) {
-        review_line_node(a, fn() { sf::t("web-pages.connect.fromStation") }, fn() { settings::text(item, "stationName") })
+        review_line_node(a, fn() { sf::t("web-pages.connect.fromStation") }, fn() { cd_station_name_of(item) })
       }, fn(b) {
         review_line_node(b, fn() { sf::t("web-pages.connect.identity") }, fn() { offline_identity(item) }, mono=true)
       })
@@ -199,8 +211,8 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
       let to = picked.get()
       let params = [
         ("station", settings::str(to)),
-        ("id", settings::str(settings::text(item, "directoryId"))),
-        ("origin", settings::str(settings::text(item, "origin"))),
+        ("id", settings::str(dir_id)),
+        ("origin", settings::str(origin)),
         ("kind", settings::str(if slack { "slack" } else { "feishu" })),
         ("credentials", credentials()),
       ]
