@@ -697,6 +697,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/helper-signature.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-sign-station-tar.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/web-app.sh", {"ui_check"}, {"ui_check"}),
