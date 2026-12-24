@@ -463,8 +463,8 @@ fn gc_sync_one_thread(
 ) -> GcSyncStep {
   let step = gc_sync_words(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, thread_id, is_retry, now_ms, backfill_tid=backfill_tid, watches_cache=watches_cache)
   match step {
-    GcSyncStep::Settled => gc_sync_files(self, w, station_db, sync_db, files, b, thread_id)
-    GcSyncStep::SettledAdvanced => match gc_sync_files(self, w, station_db, sync_db, files, b, thread_id) {
+    GcSyncStep::Settled => gc_sync_files(self, w, station_db, sync_db, caps, files, b, home_ws, thread_id)
+    GcSyncStep::SettledAdvanced => match gc_sync_files(self, w, station_db, sync_db, caps, files, b, home_ws, thread_id) {
       GcSyncStep::More => {
         gc_requeue_dirty_threads(self, [thread_id], immediate=true)
         step

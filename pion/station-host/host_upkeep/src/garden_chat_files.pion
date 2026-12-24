@@ -120,7 +120,8 @@ fn gc_read_chat_file(w : World, stop : host_runtime::CancelToken, data : String,
   let dir = nodepath::dirname(sep, file.path)
   let base = nodepath::basename(sep, file.path)
   match station_sys::read_file_under_nofollow_capped(dir, base, GARDEN_FILE_MAX_BYTES) {
-    Err(-2) => match session_room(data, nodepath::dirname(sep, dir)) {
+    // (packing removes the workspace whole, and a directory that is not there reads as a refused one)
+    Err(e) if e == -2 || (e == -5 && stat(dir).kind == 0) => match session_room(data, nodepath::dirname(sep, dir)) {
       Some(room) => gc_read_packed(w, stop, room, base)
       None => GcFileRead::Missing("gone")
     }
@@ -207,8 +208,10 @@ fn gc_sync_files(
   w : World,
   station_db : sql_db::Db,
   sync_db : sql_db::Db,
+  caps : GcStationCaps,
   progress : GcFileProgress,
   b : GcBinding,
+  home_ws : String,
   thread_id : Int64,
 ) -> GcSyncStep {
   let mut cur = match gc_load_cursor(sync_db, b.target_key, thread_id, "") { Ok(c) => c; Err(_) => return GcSyncStep::LocalDbErr }
@@ -219,6 +222,15 @@ fn gc_sync_files(
   }
   let files = progress.of(b.target_key, thread_id, cur.garden_chat_id)
   if files.held { return GcSyncStep::Settled }
+  // A chat moved to another workspace, or gone to its cloud archive, settles its words too: none of its files go.
+  match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id) {
+    Ok(Some(t)) if gc_str(t, "ws") == b.ws && !(base_codec::json_get(t, "cloud_evicted_at") is Some(base_codec::Json::Num(_, _))) => ()
+    Ok(_) => return GcSyncStep::Settled
+    Err(msg) => {
+      io_eprintln(w, "WARN: garden chat sync load thread failed thread=" + thread_id.to_string() + ": " + msg)
+      return GcSyncStep::LocalDbErr
+    }
+  }
   let (moved, next) = match gc_next_file(station_db, cur, files.told) {
     Ok(v) => v
     Err(msg) => {

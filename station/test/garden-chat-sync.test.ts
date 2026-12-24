@@ -1858,7 +1858,7 @@ test("a file packed away with its archived workspace is read out of the archive"
     mkdirSync(join(room, "workspace", "uploads"), { recursive: true });
     writeFileSync(path, "packed");
     await packWorkspace(room);
-    rmSync(path, { force: true });
+    rmSync(join(room, "workspace"), { recursive: true, force: true });
     const file = { name: "old.txt", path, size: 6 };
     assert.deepEqual(await readChatFile(fx.data, file), { bytes: new Uint8Array(Buffer.from("packed")) });
     assert.equal(await readChatFile(fx.data, { ...file, path: `${path}.not` }), "gone");

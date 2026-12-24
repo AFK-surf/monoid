@@ -32,7 +32,9 @@ test "garden_chat_files: a chat's files go to its Garden chat after its words, a
   let packed = host_native::shell_run("tar.pack", base_codec::json_stringify(base_codec::json_obj([
     ("dir", base_codec::json_str(old + "/workspace")), ("out", base_codec::json_str(old + "/workspace.tar.zst")),
   ])), None, -1, 0)
-  debug_assert(packed.is_ok() && station_sys::unlink(old_file), "packed")
+  debug_assert(packed.is_ok(), "packed")
+  let _ = remove_tree_under_root(old, old + "/workspace")
+  debug_assert(stat(old + "/workspace").kind == 0, "the workspace gone whole")
   let _ = station_sys::symlink_err(data + "/config.json", up("5-link.txt"))
   let files = fn(given : Array[(String, String)]) -> base_codec::Json {
     let list : Array[base_codec::Json] = []
