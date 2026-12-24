@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { startWarmNodeEval } from "./warm-node-eval.ts";
 
 // The station's feeds (station.json, station-beta.json) only go forward: a superseded main run made again would put its
 // older station over the newer one, its packages first (their names are the same each release). scripts/release-put.sh
@@ -14,6 +15,8 @@ import { test } from "node:test";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = "beta/stillfail-station-linux-x64.tar.gz";
 const feed = (build: unknown, commit = `commit-${build}`) => JSON.stringify({ version: `0.1.${build}`, build, commit });
+const warmNode = await startWarmNodeEval();
+after(() => warmNode.close());
 
 /** A bucket in a directory behind a fake curl (Cloudflare's API) and a fake wrangler. FAKE_API=down: the API answers 503
  * to a read; FAKE_WRANGLER: `bucket` reads the same bucket, else the words it fails with. */
@@ -45,6 +48,7 @@ obj="$FAKE_BUCKET/\${6#stillfail-releases/}"
 cp "$obj" "$8"
 `);
   tool("sleep", "exit 0\n");
+  tool("node", warmNode.shimBody);
   const write = (dir: string, files: Record<string, string>) => {
     for (const [name, body] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -58,7 +62,7 @@ cp "$obj" "$8"
       write(release, files);
       return spawnSync("sh", [join(root, "scripts/release-put.sh"), ...mode, release], {
         cwd: root, encoding: "utf8",
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
+        env: { ...process.env, ...warmNode.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
           STILLFAIL_DIRECT_DNS: "", FAKE_BUCKET: bucket, FAKE_LOG: log, ...env },
       });
     },
@@ -95,7 +99,8 @@ for (const FEED of ["station.json", "station-beta.json"]) {
 test("the same build of another commit is refused", (t) => {
   const b = fakeBucket(t);
   b.has({ "station.json": feed(100, "a") });
-  const r = b.put({ "station.json": feed(100, "b") });
+  // Keep one real cold `node -e` smoke end-to-end against scripts/release-put.sh.
+  const r = b.put({ "station.json": feed(100, "b") }, { WARM_NODE_DIR: "" });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /build 100 is out from commit a, and this one is from b/);
   assert.deepEqual(b.puts(), []);
