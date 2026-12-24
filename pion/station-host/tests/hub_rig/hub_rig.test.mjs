@@ -177,3 +177,5 @@ test("hub-rig(turn-ends-overloaded-start): a message a model at capacity never t
 test("hub-rig(turn-ends-start-again): a turn of the station's own whose start failed is tried again with its own words", () => runSuite("turn-ends-start-again"));
 test("hub-rig(turn-ends-answered): a person's answer given to a working agent ends what it asked, a notice does not", () => runSuite("turn-ends-answered"));
 test("hub-rig(turn-ends-wait-stopped): a chat stopped while it needs a person and waits is told so, once", () => runSuite("turn-ends-wait-stopped"));
+test("hub-rig(turn-ends-unread-overloaded): a message a failed turn never read waits for its next try, over another chat's turn, and is given once", () => runSuite("turn-ends-unread-overloaded"));
+test("hub-rig(turn-ends-unread-credits): the same for an account out of credits, and for a turn of the station's own", () => runSuite("turn-ends-unread-credits"));

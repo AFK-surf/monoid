@@ -2527,19 +2527,7 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  if !is_compact && error.is_some() {
-    // Written steers are still in the inbox. Match the next delivery's complete
-    // input, including a batch that was waiting for its write when the turn failed.
-    if run.queue.written.length() > 0 {
-      match pending_newest_for(db, owner, key, failed=Some(run)) {
-        Ok(Some(newest)) => fail_input(owner, key, newest)
-        Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
-        _ => ()
-      }
-    } else if let Some(p) = run.pending {
-      fail_input(owner, key, p.newest)
-    }
-  }
+  if !is_compact && error.is_some() { fail_unread(w_opt, db, owner, key, run) }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)

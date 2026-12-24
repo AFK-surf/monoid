@@ -693,7 +693,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => { borrow_abandon(owner, key); continue }
     }
     if has_pending_delivery(db, key, notices=Some(owner.notices)) {
-      if overload_input(db, owner, key) { clear_failed_input(owner, key); untaken.push(key) }
+      // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
+      if overload_input(db, owner, key) { clear_failed_input(owner, key) }
+      untaken.push(key)
       continue
     }
     // (an open turn nothing runs would hide the turn that waits)

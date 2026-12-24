@@ -30,8 +30,8 @@ fn overloaded_wait(
   owner.release_slot(key)
   let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
   let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, tag)
-  // (messages it never took are held until that wait is over, then given again: `fire_due_waiting`)
-  match run.pending { Some(p) if run.opening => fail_input(owner, key, p.newest); _ => () }
+  // (messages it never read are held until that wait is over, then given again: `fire_due_waiting`)
+  fail_unread(w_opt, db, owner, key, run)
   keep_start(db, owner, key, run)
   true
 }
