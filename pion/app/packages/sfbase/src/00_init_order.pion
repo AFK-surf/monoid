@@ -2441,6 +2441,17 @@ let ref_agents_sig_seq : signals::Ref[Int] = signals::ref_new(0)
 // (refs.pion: how many chats' agents ref_agents_known keeps at most)
 let ref_agents_most : Int = 256
 
+// (refs.pion: the titles of chats referenced from here, and former titles seen before a rename, by station and chat;
+// kept across drafts and the account's pages, let go of by refs_reset)
+// monoid-process-global: what a chat's row says of its title, the same whichever window reads it
+let ref_titles_known : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// monoid-process-global: former titles seen for a chat before it was renamed, bounded per chat and across chats
+let ref_titles_former : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// (refs.pion: how many former titles ref_titles_former keeps per chat at most)
+let ref_titles_former_most : Int = 8
+
 // origin: refs.mbt:396:1:31:31
 let mark_ink_share : Double = 0.55
 
@@ -3674,6 +3685,7 @@ let words_keys : String =
 "core-views.present.profile.reauth_due\u{1e}" +
 "core-views.quoted\u{1e}" +
 "core-views.screen.control\u{1e}" +
+"core-views.screen.kind.android\u{1e}" +
 "core-views.screen.kind.browser\u{1e}" +
 "core-views.screen.kind.desktop\u{1e}" +
 "core-views.screen.kind.simulator\u{1e}" +
@@ -4186,6 +4198,14 @@ let words_keys : String =
 "web-main.folders.retry\u{1e}" +
 "web-main.folders.save\u{1e}" +
 "web-main.folders.saved\u{1e}" +
+"web-main.folders.sort\u{1e}" +
+"web-main.folders.sort_asc\u{1e}" +
+"web-main.folders.sort_created\u{1e}" +
+"web-main.folders.sort_desc\u{1e}" +
+"web-main.folders.sort_idle\u{1e}" +
+"web-main.folders.sort_manual\u{1e}" +
+"web-main.folders.sort_status\u{1e}" +
+"web-main.folders.sort_updated\u{1e}" +
 "web-main.folders.target_clear\u{1e}" +
 "web-main.folders.target_in\u{1e}" +
 "web-main.folders.undo\u{1e}" +
@@ -9199,6 +9219,7 @@ let en_packed : String =
 "Sign in again\u{1e}" +
 "“{text}”\u{1e}" +
 "Controlling\u{1e}" +
+"Android device\u{1e}" +
 "Browser tab\u{1e}" +
 "Desktop\u{1e}" +
 "iOS Simulator\u{1e}" +
@@ -9711,6 +9732,14 @@ let en_packed : String =
 "Retry\u{1e}" +
 "Save\u{1e}" +
 "Saved\u{1e}" +
+"Sort in folders\u{1e}" +
+"Oldest first\u{1e}" +
+"Date created\u{1e}" +
+"Newest first\u{1e}" +
+"Idle\u{1e}" +
+"Manual\u{1e}" +
+"Status\u{1e}" +
+"Last updated\u{1e}" +
 "Not in a folder\u{1e}" +
 "New chat goes in \"{name}\"\u{1e}" +
 "Undo\u{1e}" +
@@ -14712,6 +14741,7 @@ let ja_packed : String =
 "再ログインが必要\u{1e}" +
 "「{text}」\u{1e}" +
 "操作\u{1e}" +
+"Android デバイス\u{1e}" +
 "ブラウザタブ\u{1e}" +
 "デスクトップ\u{1e}" +
 "iOS シミュレータ\u{1e}" +
@@ -15224,6 +15254,14 @@ let ja_packed : String =
 "再試行\u{1e}" +
 "保存\u{1e}" +
 "保存しました\u{1e}" +
+"フォルダ内の並べ替え\u{1e}" +
+"古い順\u{1e}" +
+"作成日時\u{1e}" +
+"新しい順\u{1e}" +
+"アイドル\u{1e}" +
+"手動\u{1e}" +
+"ステータス\u{1e}" +
+"更新日時\u{1e}" +
 "フォルダに入れない\u{1e}" +
 "新しいチャットは「{name}」に入ります\u{1e}" +
 "元に戻す\u{1e}" +
@@ -20225,6 +20263,7 @@ let ko_packed : String =
 "다시 로그인 필요\u{1e}" +
 "“{text}”\u{1e}" +
 "제어 중\u{1e}" +
+"Android 기기\u{1e}" +
 "브라우저 탭\u{1e}" +
 "데스크톱\u{1e}" +
 "iOS 시뮬레이터\u{1e}" +
@@ -20737,6 +20776,14 @@ let ko_packed : String =
 "다시 시도\u{1e}" +
 "저장\u{1e}" +
 "저장했습니다\u{1e}" +
+"폴더 내 정렬\u{1e}" +
+"오래된순\u{1e}" +
+"만든 시간\u{1e}" +
+"최신순\u{1e}" +
+"유휴\u{1e}" +
+"직접 정렬\u{1e}" +
+"상태\u{1e}" +
+"업데이트 시간\u{1e}" +
 "폴더에 넣지 않기\u{1e}" +
 "새 대화는 \"{name}\"에 들어갑니다\u{1e}" +
 "실행 취소\u{1e}" +
@@ -25738,6 +25785,7 @@ let zh_packed : String =
 "需重新登录\u{1e}" +
 "「{text}」\u{1e}" +
 "控制\u{1e}" +
+"安卓设备\u{1e}" +
 "浏览器标签页\u{1e}" +
 "桌面\u{1e}" +
 "iOS 模拟器\u{1e}" +
@@ -26250,6 +26298,14 @@ let zh_packed : String =
 "重试\u{1e}" +
 "保存\u{1e}" +
 "已保存\u{1e}" +
+"文件夹内排序\u{1e}" +
+"升序（最早在前）\u{1e}" +
+"创建时间\u{1e}" +
+"倒序（最近在前）\u{1e}" +
+"空闲\u{1e}" +
+"手动\u{1e}" +
+"状态\u{1e}" +
+"更新时间\u{1e}" +
 "不放进文件夹\u{1e}" +
 "新对话将放进「{name}」\u{1e}" +
 "撤销\u{1e}" +
@@ -31251,6 +31307,7 @@ let zh_tw_packed : String =
 "需重新登入\u{1e}" +
 "「{text}」\u{1e}" +
 "控制\u{1e}" +
+"Android 裝置\u{1e}" +
 "瀏覽器分頁\u{1e}" +
 "桌面\u{1e}" +
 "iOS 模擬器\u{1e}" +
@@ -31763,6 +31820,14 @@ let zh_tw_packed : String =
 "重試\u{1e}" +
 "儲存\u{1e}" +
 "已儲存\u{1e}" +
+"資料夾內排序\u{1e}" +
+"升序（最早在前）\u{1e}" +
+"建立時間\u{1e}" +
+"降序（最近在前）\u{1e}" +
+"閒置\u{1e}" +
+"手動\u{1e}" +
+"狀態\u{1e}" +
+"更新時間\u{1e}" +
 "不放進資料夾\u{1e}" +
 "新對話將放進「{name}」\u{1e}" +
 "復原\u{1e}" +
@@ -39188,6 +39253,14 @@ let new_chat_folder_now : signals::Signal[Option[(String, String)]] = signals::s
 // origin: folder_order.pion
 // monoid-process-global: the device's prefs (listDisplay) said ahead of the core, one for every window as the prefs are
 let list_compact_said : signals::Ref[Option[(Bool, Int, Bool)]] = signals::ref_new(Option::None)
+
+// origin: folder_sort.pion
+// monoid-process-global: the device's prefs (folderSort, folderStatusOrder) said ahead of the core, one for every window as the prefs are
+let folder_sort_said : signals::Ref[Option[((String, String), Int, Bool)]] = signals::ref_new(Option::None)
+
+// origin: folder_sort.pion
+// monoid-process-global: the generations of folder_sort_said
+let folder_sort_gen : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: folder_order.pion
 // monoid-process-global: the generations of list_compact_said

@@ -105,7 +105,9 @@ pub fn fx_folders_mode(mode : String) -> Unit {
   // (its rows a line each, their titles alone: prefs.listDisplay)
   if mode.starts_with("projects-arc-order") {
     let n = if mode == "projects-arc-order-long" { 198 } else { 16 }
-    for i in 0..<n { fx_chat_project.set("ws1/st1:s-queue" + i.to_string(), Some("board")) }
+    // (projects-arc-order-status: a chat of each status, in the last folder, clear of the filter panel over the list)
+    let folder = if mode == "projects-arc-order-status" { "monoid" } else { "board" }
+    for i in 0..<n { fx_chat_project.set("ws1/st1:s-queue" + i.to_string(), Some(folder)) }
   }
   if mode == "projects-arc-compact" || mode.starts_with("projects-arc-bare-compact") || mode.starts_with("projects-arc-order") {
     fx_list_display.v = "compact"
@@ -122,6 +124,22 @@ pub fn fx_folders_mode(mode : String) -> Unit {
   if mode == "projects-arc-zero-old" {
     fx_arc_plan_says.v = "old"
   }
+}
+
+///|
+/// What the `i`th chat of projects-arc-order-status says of itself: each status in turn, none alike beside each other.
+fn fx_status_row(i : Int) -> collections::OrderedMap[String, codec::Json] {
+  let tones = ["busy", "", "done", "wait", "", "waiting", "alert", "done", "busy"]
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  match tones[i % tones.length()] {
+    "" => ()
+    "waiting" => {
+      out.set("tone", codec::Json::String("busy"))
+      out.set("stateLead", codec::Json::String("wait"))
+    }
+    t => out.set("tone", codec::Json::String(t))
+  }
+  out
 }
 
 ///|

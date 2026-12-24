@@ -51,9 +51,10 @@ Rules only: a file's Node source is its head comment's to say.
 - Every writer of `config.json` here goes through host_upkeep's `update_config`, one at a time. Credentials are
   written 0600 through `upkeep_write_private`; transcripts 0600 in a 0700 directory, never through a link at the file.
 - A turn under way is handed over either way, never ended or given again; a process still opening its session (prompt
-  not written) is ended at a handover. A runner's output is acknowledged only once whole lines were taken in, so the
-  next process reads on from a line's start. A runner left by another process is taken up only where it runs as the
-  session would now (`runner_identity.pion`).
+  not written) is ended, its chat told nothing: its words begin again in the next process, in its account's place.
+  A runner's output is acknowledged only once whole lines were taken in, so the next process reads on from a line's
+  start. A runner left by another process is taken up only where it runs as the session would now
+  (`runner_identity.pion`).
 - Stopping, the host removes from `<data>/run` only its own (`leave_run`), under a launcher never ports.json (a taker
   writes it first) nor mcp.json (the port agents still running know, rebound by the next launcher).
 

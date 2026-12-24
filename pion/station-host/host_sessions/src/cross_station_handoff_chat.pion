@@ -333,7 +333,7 @@ fn try_submit_native_chat_handoff(
   owner.failover.handoff_in_flight.set(key, token)
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
-  let refused = refused_carry(db, owner, here, elig.ws, home_ws, key, reason, field(target,"model"), now_ms)
+  let refused = refused_carry(owner, key, reason, now_ms)
   let job = NativeChatHandoffJob::{
     active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model")),
     token, data: owner.data, here, here_name, key, ws: elig.ws, home_ws, reason, explicit_to,

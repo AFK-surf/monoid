@@ -83,6 +83,10 @@ export function machine(os: "mac" | "linux" | "wsl" = "mac", systemd = true, bas
   if (os === "mac") tool("uname", '[ "$1" = -m ] && echo arm64 || echo Darwin\n');
   else tool("uname", '[ "$1" = -m ] && echo x86_64 || echo Linux\n');
   const osrelease = join(root, "osrelease");
+  const sysEtc = join(root, "etc-systemd-system");
+  const sysRun = join(root, "run-systemd-system");
+  const sysLib = join(root, "usr-lib-systemd-system");
+  if (os !== "mac" && systemd) mkdirSync(sysRun, { recursive: true });
   writeFileSync(osrelease, os === "wsl" ? "6.6.87.2-microsoft-standard-WSL2\n" : "6.8.0-45-generic\n");
   tool("systemctl", systemd ? "exit 0\n" : "exit 1\n");
   tool("loginctl", "exit 0\n");
@@ -105,7 +109,11 @@ esac
     return { status: done.status, out: done.stdout + done.stderr, said: existsSync(join(home, "said")) ? readFileSync(join(home, "said"), "utf8") : "" };
   };
   const run = (args: string[] = [], env: Record<string, string> = {}, installer = installScript("https://app.still.fail")) => {
-    const script = installer.replaceAll("/proc/sys/kernel/osrelease", osrelease);
+    const script = installer
+      .replaceAll("/proc/sys/kernel/osrelease", osrelease)
+      .replaceAll("/etc/systemd/system", sysEtc)
+      .replaceAll("/run/systemd/system", sysRun)
+      .replaceAll("/usr/lib/systemd/system", sysLib);
     const done = spawnSync("sh", ["-c", script, "sh", ...args], {
       // Only these: not the caller's (an agent's STILLFAIL_DATA would aim it at the real station).
       // Pure mock-stub tests disable the post-start `startedAt` wait (`STILLFAIL_START_WAIT=0`);
@@ -115,7 +123,7 @@ esac
     });
     return { status: done.status, out: done.stdout + done.stderr, said: existsSync(join(home, "said")) ? readFileSync(join(home, "said"), "utf8") : "" };
   };
-  return { root, home, run, typed, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, home, sysEtc, sysRun, sysLib, run, typed, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /**

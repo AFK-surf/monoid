@@ -4343,14 +4343,15 @@ jobs:
           # --jobs 8: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
           # so the VM's 3 cores sit idle at the default 3; at >= 8, pionc caps forked emit workers to jobs / 2 (4 vs 6),
           # keeping peak compile RSS bounded on the 7 GB macOS runner while matching Linux host_sessions.
-          ( set -o pipefail; pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hm_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hm_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Static source-scanning tests across host_upkeep and host_plugins always run on affected PR / merge_group
-          # runs that skipped any test, so cross-package invariants are never skipped. When affected-v1 already ran
-          # every candidate (skipped == 0), skip the duplicate pass.
+          # runs that skipped any test in those packages, so cross-package invariants are never skipped. When affected-v1
+          # already ran every candidate in host_upkeep and host_plugins (skipped == 0), skip the duplicate pass even if
+          # other untouched packages were skipped.
           run_guards=0
           if [ "$use_aff" -eq 1 ]; then
             if python3 - "$hm_out" <<'PY'
@@ -4373,22 +4374,34 @@ jobs:
                   sys.exit(1)
               if not isinstance(pkgs, list) or not pkgs:
                   sys.exit(1)
+              required = {"host_upkeep", "host_plugins"}
               names = {p.get("package") for p in pkgs if isinstance(p, dict)}
-              if not {"host_upkeep", "host_plugins"}.issubset(names):
+              if not required.issubset(names):
                   sys.exit(1)
+              sel_sum = 0
               cand_sum = 0
+              guard_seen = set()
               for p in pkgs:
                   if not isinstance(p, dict):
                       sys.exit(1)
+                  name = p.get("package")
                   c = p.get("candidates")
                   s = p.get("selected")
                   k = p.get("skipped")
-                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
+                  if not (
+                      type(c) is int and type(s) is int and type(k) is int
+                      and c >= 0 and s >= 0 and k >= 0 and s + k == c
+                  ):
                       sys.exit(1)
+                  if name in required:
+                      if name in guard_seen or not (c > 0 and s == c and k == 0):
+                          sys.exit(1)
+                      guard_seen.add(name)
+                  sel_sum += s
                   cand_sum += c
-              if d.get("total") != cand_sum:
+              if guard_seen != required or d.get("total") != sel_sum:
                   sys.exit(1)
-              print(f"[station-host-macos-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
+              print(f"[station-host-macos-guards] skipped (affected-v1 ran all host_upkeep/host_plugins, total={sel_sum}/{cand_sum})")
               sys.exit(0)
           sys.exit(1)
           PY
@@ -4399,7 +4412,7 @@ jobs:
             fi
           fi
           if [ "$run_guards" -eq 1 ]; then
-            pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
               --filter "each periodic step has one caller in the station, so none runs twice" \
               --filter "parity(storage-classes): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST" \
               > "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" 2>&1 & test_pid=$!
@@ -4423,7 +4436,7 @@ jobs:
                   break
           assert found, "missing JSON summary line (host_upkeep)"
           PY
-            pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
               --filter "connect (1): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module" \
               > "$RUNNER_TEMP/station-host-macos-guards-plugins.out" 2>&1 & test_pid=$!
             grc=0
@@ -4852,7 +4865,7 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          ( set -o pipefail; pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
@@ -4908,7 +4921,7 @@ jobs:
             fi
           fi
           if [ "$run_guards" -eq 1 ]; then
-            pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
               --filter "parity(skills-list): every built-in station skill has valid YAML frontmatter" \
               --filter "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans" \
               --filter "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows" \

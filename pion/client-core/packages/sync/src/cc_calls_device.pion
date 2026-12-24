@@ -865,6 +865,8 @@ pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Js
   if changed("groupCollapsed") {
     for ws in collapsed_moved(before, after) { self.chats_grouped_said_again(ws) }
   }
+  // (every workspace's folders go by it: "" names them all, `grouped_lists`)
+  if (changed("folderSort") || changed("folderStatusOrder")) && store::folder_sort_text(before) != store::folder_sort_text(after) { self.chats_grouped_said_again("") }
   let hint_moved = changed("archiveHint") && store::archive_hint_of(before) != store::archive_hint_of(after)
   let gone_moved = changed("failsGone") &&
   !protocol::json_equal(base_codec::json_get(before, "failsGone").unwrap_or(base_codec::Json::Null), base_codec::json_get(after, "failsGone").unwrap_or(base_codec::Json::Null))

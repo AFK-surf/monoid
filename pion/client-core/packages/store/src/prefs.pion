@@ -14,7 +14,7 @@ let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
-  f == "listDisplay" || f == "boardViews" ||
+  f == "listDisplay" || f == "folderSort" || f == "folderStatusOrder" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
@@ -1028,6 +1028,7 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:listDisplay")
     None => ()
   }
+  if folder_sort_refused(prefs.get("folderSort"), prefs.get("folderStatusOrder")) is Some(f) { return Err("invalid:" + f) }
   match prefs.get("noticeWindowOnTop") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:noticeWindowOnTop")

@@ -374,20 +374,34 @@ fn fmb_seed_21_clusters_and_5000_usage(dir : String, db : sql_db::Db) -> Array[(
   debug_assert(db.exec(sb.to_string()).is_ok(), "seed 21 split clusters")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for u in 0..<5000 {
-        let th = if u < 210 {
-          let (d, _) = pairs[u % 21]
-          d
-        } else if u < 420 {
-          let (_, k) = pairs[u % 21]
-          k
-        } else {
-          90000L + (u % 50).to_int64()
+      let mut u = 0
+      while u < 5000 {
+        let end = if u + 250 < 5000 { u + 250 } else { 5000 }
+        let usb = StringBuilder::new()
+        usb.write_string("INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES")
+        let mut j = u
+        while j < end {
+          if j > u { usb.write_string(",") }
+          let th = if j < 210 {
+            let (d, _) = pairs[j % 21]
+            d
+          } else if j < 420 {
+            let (_, k) = pairs[j % 21]
+            k
+          } else {
+            90000L + (j % 50).to_int64()
+          }
+          usb.write_string("('u-")
+          usb.write_string(j.to_string())
+          usb.write_string("',")
+          usb.write_string((1000 + j).to_string())
+          usb.write_string(",'vm-s',NULL,")
+          usb.write_string(th.to_string())
+          usb.write_string(",'claude',1,0,0,0,2,1)")
+          j = j + 1
         }
-        let _ = t.run(
-          "INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES(?1,?2,'vm-s',NULL,?3,'claude',1,0,0,0,2,1)",
-          [base_codec::json_str("u-" + u.to_string()), sql_db::int64_to_json(1000L + u.to_int64()), sql_db::int64_to_json(th)],
-        )?
+        let _ = t.exec(usb.to_string())?
+        u = end
       }
       Ok(())
     }).is_ok(),
@@ -396,11 +410,38 @@ fn fmb_seed_21_clusters_and_5000_usage(dir : String, db : sql_db::Db) -> Array[(
   pairs
 }
 
+fn fmb_clone_db(bytes : Bytes, tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir clone")
+  debug_assert(station_sys::write_file_mode(dir + "/stillfail.db", bytes), "write clone db")
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("attach clone db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema clone")
+  (dir, db)
+}
+
 test "feishu_merge cuts UPDATE usage scans on 21 clusters x 5000 rows from 21 calls to <= 2 and >= 85% fewer VM steps" (w : World) {
-  let (dir_old, db_old) = fmb_open_db(w, "fmb-vm-old")
-  let (dir_new, db_new) = fmb_open_db(w, "fmb-vm-new")
-  let pairs = fmb_seed_21_clusters_and_5000_usage(dir_old, db_old)
-  let _ = fmb_seed_21_clusters_and_5000_usage(dir_new, db_new)
+  // Seed one template DB, truncate/verify zero WAL, and clone to all 4 isolated test DBs.
+  let (tpl_dir, tpl_db) = fmb_open_db(w, "fmb-tpl")
+  let pairs = fmb_seed_21_clusters_and_5000_usage(tpl_dir, tpl_db)
+  let (ckpt_rc, ckpt_log, ckpt_done) = tpl_db.wal_checkpoint_truncate()
+  debug_assert(ckpt_rc == 0 && ckpt_log == ckpt_done, "checkpoint template db")
+  tpl_db.close()
+  match station_sys::read_file_strict(tpl_dir + "/stillfail.db-wal") {
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    Ok(wb) => debug_assert(wb.length() == 0, "template wal must be empty after truncate")
+    Err(_) => panic("failed to check template wal")
+  }
+  let tpl_bytes = match station_sys::read_file_strict(tpl_dir + "/stillfail.db") {
+    Ok(b) => b
+    Err(_) => panic("read template db")
+  }
+  fmb_cleanup_dir(tpl_dir)
+
+  let (dir_old, db_old) = fmb_clone_db(tpl_bytes, "fmb-vm-old")
+  let (dir_new, db_new) = fmb_clone_db(tpl_bytes, "fmb-vm-new")
 
   // Baseline: legacy per-donor loop (`UPDATE usage SET thread=?1 WHERE thread=?2` executed 21 times).
   let mut before_calls = 0
@@ -466,10 +507,9 @@ test "feishu_merge cuts UPDATE usage scans on 21 clusters x 5000 rows from 21 ca
   fmb_cleanup_dir(dir_new)
 
   // Pure scan VM steps comparison (21 split clusters + 5,000 unmatched usage rows, isolating scan cost from row triggers).
-  let (dir_s_old, db_s_old) = fmb_open_db(w, "fmb-scan-old")
-  let (dir_s_new, db_s_new) = fmb_open_db(w, "fmb-scan-new")
-  let spairs = fmb_seed_21_clusters_and_5000_usage(dir_s_old, db_s_old)
-  let _ = fmb_seed_21_clusters_and_5000_usage(dir_s_new, db_s_new)
+  let (dir_s_old, db_s_old) = fmb_clone_db(tpl_bytes, "fmb-scan-old")
+  let (dir_s_new, db_s_new) = fmb_clone_db(tpl_bytes, "fmb-scan-new")
+  let spairs = pairs
   debug_assert(db_s_old.exec("UPDATE usage SET thread = thread + 100000 WHERE thread < 90000").is_ok(), "shift old scan rows")
   debug_assert(db_s_new.exec("UPDATE usage SET thread = thread + 100000 WHERE thread < 90000").is_ok(), "shift new scan rows")
 

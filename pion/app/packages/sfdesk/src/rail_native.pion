@@ -233,10 +233,10 @@ fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw?
       break
     }
   }
-  // Even the short system column needs its entries to the chat's info and menu. (Read as the page is built: the column
-  // come to be short or no longer, what built it builds again and hands as it is now, what it handed before not left
-  // in the bars.)
-  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/more") {
+  // Even the short system column needs its entries to the chat's info and menu, plus new-chat files (the sole action on
+  // NewChat). (Read as the page is built: the column come to be short or no longer, what built it builds again and hands
+  // as it is now, what it handed before not left in the bars.)
+  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/more" && id != "new/files") {
     return false
   }
   let data = match raw {

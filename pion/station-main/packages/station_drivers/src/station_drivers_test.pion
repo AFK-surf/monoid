@@ -2168,6 +2168,7 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(is_admin_limit_message("⚠ Quota pool exhausted. Contact your administrator to enable overages."), "its older words")
   expect(!is_admin_limit_message("⚠ Individual quota reached. Please upgrade your subscription to increase your limits."), "a personal plan's limit")
   expect(!is_admin_limit_message("Usage is billed pay-as-you-go. Contact your administrator for access."), "no limit named")
+  expect(!is_admin_limit_message("Rate limited: ask your administrator to enable overages."), "another limit's words")
   expect(spent_cooldown_ms(true, 900000L, monthly, 3) == 900000L, "ok-quota account keeps default cooldown")
   expect(spent_cooldown_ms(false, 900000L, "rate limit", 1) == UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 1 is 1h")
   expect(spent_cooldown_ms(false, 900000L, "rate limit", 2) == 2L * UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 2 is 2h")

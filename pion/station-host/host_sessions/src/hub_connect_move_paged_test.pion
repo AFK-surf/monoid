@@ -20,7 +20,7 @@ test "hub_move_routes_page exports 10050 routes across pages without duplicates 
   station_sys::set_world(w)
   let data = rc_test_dir("hub-routes-paged-10050")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);").is_ok(), "ddl")
+  debug_assert(db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT); CREATE TABLE thread_sessions (connect TEXT, thread TEXT); CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT, PRIMARY KEY (connect, channel, thread_ts));").is_ok(), "ddl")
   debug_assert(db.exec("BEGIN").is_ok(), "begin")
   // Seed 10,050 valid routes:
   // - 5,025 local-only (thread_sessions)

@@ -57,8 +57,12 @@ export function isMonthlyLimitMessage(message: string): boolean {
 
 /// Whether a limit's words are an administrator-managed plan's: Antigravity on a Gemini Team account ("Your usage limit
 /// has been reached. Contact your administrator to enable overages."). Google goes on refusing such an account while its
-/// quota API says there is room, so that reading is no word of it (station_drivers `is_admin_limit_message` 1:1).
-export const isAdminLimitMessage = (message: string): boolean => message.toLowerCase().includes("administrator to enable overages");
+/// quota API says there is room, so that reading is no word of it. The two whole notices alone: other words are another
+/// limit's (station_drivers `is_admin_limit_message` 1:1).
+export const isAdminLimitMessage = (message: string): boolean => {
+  const lower = message.toLowerCase();
+  return ["your usage limit has been reached.", "quota pool exhausted."].some((why) => lower.includes(`${why} contact your administrator to enable overages.`));
+};
 
 /// Cooldown duration after a subscription rate limit: accounts with a working quota API keep `SPENT_FOR_MS` (cleared
 /// early by quota polls); accounts without a quota API back off exponentially on repeated hits, starting higher for
@@ -394,7 +398,8 @@ export class Accounts {
     const prev = map.get(mapKey);
     // (any other limit until such a mark's strikes decay leaves it one: tried again, it may be refused in other words;
     // that one, maybe a short rate limit, waits the first cooldown and counts no strike)
-    const saidAdmin = isAdminLimitMessage(message);
+    // (a Team plan is Antigravity's alone, whose limits are a model group's: no other account's words make it one)
+    const saidAdmin = scope !== "" && isAdminLimitMessage(message);
     const admin = saidAdmin || (prev?.admin === true && now - prev.untilAt <= SPENT_STRIKE_DECAY_MS);
     const hasOkQuota = quotaRead && !admin;
     let strikes = 1;

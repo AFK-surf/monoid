@@ -16,10 +16,15 @@ fn arc_filter_clear(h : view::View, ws : String) -> Unit {
 }
 
 ///|
-fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, has_value : Bool) -> Unit {
+fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, has_value : Bool, chosen? : () -> Bool) -> Unit {
   row.row(.Is(true)).lines_up(.Is(Some(.Start))).gap(.Is(12.0)) |> ignore
   sf::first_line_node(row, .Ui, fn(lead) {
-    sf::icon_node(lead, "", 18.0, .By(fn() { sf::theme().p.muted }), name_now=icon, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+    lead.width(.Is(Some(18.0))) |> ignore
+    let (name, ink) = match chosen {
+      Some(on) => (fn() { if on() { "check" } else { "" } }, fn() { sf::theme().p.accent })
+      None => (icon, fn() { sf::theme().p.muted })
+    }
+    sf::icon_node(lead, "", 18.0, .By(ink), name_now=name, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
   }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
   let label = sf::words_node(row, title, fn() { ui::text_style(size=.Ui, wrap=!has_value) }, loc="src/sfpages/arc_filter_list.pion@stillfail")
   if has_value { label.shrink(.Is(0.0)) |> ignore }
@@ -30,8 +35,9 @@ fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, 
 let arc_filter_outset : Double = 17.5
 
 ///|
-/// Keep the clear button beside the link so that it never opens the picker.
-fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, open : () -> Unit, value? : () -> String, active? : () -> Bool, clear? : (String, () -> Unit), action? : Bool, last~ : Bool = false) -> Unit {
+/// Keep the clear button beside the link so that it never opens the picker. `chosen`: one of a choice, checked where its
+/// icon would be.
+fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, open : () -> Unit, value? : () -> String, active? : () -> Bool, clear? : (String, () -> Unit), action? : Bool, chosen? : () -> Bool, last~ : Bool = false) -> Unit {
   // The last row follows the sheet’s bottom inset on both sides.
   let outset = if last { 0.0 } else { arc_filter_outset }
   let active = active.unwrap_or(fn() { false })
@@ -39,7 +45,7 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
   col.box(fn(line) {
     line.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
     line.margin(.Is((-outset, 0.0, -outset, 0.0))) |> ignore
-    let said = fn() { match value { Some(words) => title() + ", " + words(); None => title() } }
+    let said = fn() { match value { Some(words) if words() != "" => title() + ", " + words(); _ => title() } }
     sf::panel_content_row_node(line, said, fn(_) { open() }, fn(row) {
       sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/arc_filter_list.pion@stillfail")
       row.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).focus_ring_theme() |> ignore
@@ -47,7 +53,7 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
       row.min_height(.Is(Some(48.0))).lies_along(.Is(.Middle)) |> ignore
       row.box(fn(content) {
         content.width_share(.Is(1.0)) |> ignore
-        arc_filter_lead(content, icon, title, value.is_some())
+        arc_filter_lead(content, icon, title, value.is_some(), chosen?=chosen)
         content.box(fn(space) { space.grow(.Is(1.0)) |> ignore }) |> ignore
         match value {
           Some(words) => {
@@ -114,14 +120,21 @@ pub fn filter_choice_sheet(from : sf::Anchor, along : view::Along, title : Strin
 }
 
 ///|
-fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, choices : Array[(String, String)], current : () -> String, select : (String) -> Unit) -> Unit {
+/// A panel a step further in from the filter panel, counted as the filter menu's while it is open: `open` opens it,
+/// given what tells it gone.
+fn filter_step_kept(open : (() -> Unit) -> Unit) -> Unit {
   let parent = filter_menu_serial.v
   let serial = signals::ref_new(-1)
-  filter_choice_sheet(from, along, sf::t(title), fn() { collections::arr_map(choices, fn(c) { (c.0, sf::t(c.1)) }) }, current, select, let_go=fn() {
-    if filter_menu_serial.v == serial.v { filter_menu_serial.v = parent }
-  })
+  open(fn() { if filter_menu_serial.v == serial.v { filter_menu_serial.v = parent } })
   serial.v = sf::last_presented()
   filter_menu_serial.v = serial.v
+}
+
+///|
+fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, choices : Array[(String, String)], current : () -> String, select : (String) -> Unit) -> Unit {
+  filter_step_kept(fn(let_go) {
+    filter_choice_sheet(from, along, sf::t(title), fn() { collections::arr_map(choices, fn(c) { (c.0, sf::t(c.1)) }) }, current, select, let_go=let_go)
+  })
 }
 
 ///|
@@ -164,6 +177,10 @@ fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_no
     close()
     arc_filter_choice(from, along, "web-main.folders.display", display, mode, fn(k) { sfbase::set_list_compact(src, k == "compact") })
   }, value=fn() { chosen(display, mode()) })
+  arc_filter_row(col, fn() { "chevrons-up-down" }, fn() { sf::t("web-main.folders.sort") }, fn() {
+    close()
+    folder_sort_sheet(src, from, along)
+  }, value=fn() { folder_sort_said(src) })
   let can_collapse = fn() { sfbase::has_grouped_collapse_hook(ws) }
   // The reveal clips to its own bounds, including the row's press tint.
   sf::reveal_part_node(col, can_collapse, look=fn(_) {

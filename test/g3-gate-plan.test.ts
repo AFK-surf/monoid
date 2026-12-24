@@ -443,7 +443,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   // Golden digests from actions/runner v2.338.2 with the original hashFiles arguments.
   const empty = runKeyCli("station-host");
   assert.equal(empty.key, "pion-cas-v2-station-host--");
-  assert.equal(empty.git_key, "pion-station-git-host-v2-");
+  assert.equal(empty.git_key, "pion-station-git-host-v3-");
   for (const path of [
     "station/TOOLCHAIN", "station/.dot", "station/A", "station/a-dir/x", "station/a-file", "station/pion.lock",
     "station-main/child/pion.lock", "station-test-harness/pion.lock", "station-host/pion.lock",
@@ -463,13 +463,13 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   ] as const) {
     const out = slot === "natives-linux-x64" ? runKeyCli(slot, parts) : runKey(slot, parts);
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
-    assert.equal(out.git_prefix, "pion-station-git-host-v2-");
-    assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
-    assert.equal(out.git_key, `pion-station-git-host-v2-187b218e2519c7260fd1cf9930919dea294ff5296a4cc0bdf3fbf7e84b217648`);
+    assert.equal(out.git_prefix, "pion-station-git-host-v3-");
+    assert.equal(out.git_seed_prefix, "");
+    assert.equal(out.git_key, `pion-station-git-host-v3-187b218e2519c7260fd1cf9930919dea294ff5296a4cc0bdf3fbf7e84b217648`);
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${hostSources}`);
     assert.equal(out.seed_key, `pion-cas-v2-other-${tc}-${hostSources}`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
-    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v2-$/);
+    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v3-$/);
   }
 
   for (const [slot, parts] of [
@@ -761,6 +761,67 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   } finally {
     rmSync(rootPkgRepo, { recursive: true, force: true });
     rmSync(rootPkgHome, { recursive: true, force: true });
+  }
+
+  // Redundant full checkout eviction: drop checkouts/<rev> (+ .ro/.used) only when sealed sparse/<rev> covers
+  // every required (rev, subdir) pair for that rev; otherwise keep checkouts/<rev> intact.
+  const dedupRepo = mkdtempSync(join(tmpdir(), "pion-cas-dedup-repo-"));
+  const dedupHome = mkdtempSync(join(tmpdir(), "pion-cas-dedup-home-"));
+  try {
+    const revAll = "1".repeat(40);
+    const revPartial = "2".repeat(40);
+    const revUnsealed = "3".repeat(40);
+    mkdirSync(join(dedupRepo, "pion/station-host"), { recursive: true });
+    writeFileSync(
+      join(dedupRepo, "pion/station-host/pion.lock"),
+      [
+        `[[package]]\nname = "a1"\nrev = "${revAll}"\nsubdir = "packages/a1"\n`,
+        `[[package]]\nname = "a2"\nrev = "${revAll}"\nsubdir = "packages/a2"\n`,
+        `[[package]]\nname = "p1"\nrev = "${revPartial}"\nsubdir = "packages/p1"\n`,
+        `[[package]]\nname = "p2"\nrev = "${revPartial}"\nsubdir = "packages/p2"\n`,
+        `[[package]]\nname = "u1"\nrev = "${revUnsealed}"\nsubdir = "packages/u1"\n`,
+      ].join(""),
+    );
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: dedupRepo, encoding: "utf8", env: cleanGitEnv() }).status, 0);
+    assert.equal(spawnSync("git", ["add", "pion/station-host/pion.lock"], { cwd: dedupRepo, encoding: "utf8", env: cleanGitEnv() }).status, 0);
+
+    const g = join(dedupHome, ".cache/pion/git");
+    for (const [rev, subs] of [[revAll, ["packages/a1", "packages/a2"]], [revPartial, ["packages/p1", "packages/p2"]], [revUnsealed, ["packages/u1"]]] as const) {
+      for (const sd of subs) {
+        mkdirSync(join(g, "checkouts", rev, sd), { recursive: true });
+        writeFileSync(join(g, "checkouts", rev, sd, "pion.toml"), "name = \"x\"\n");
+      }
+      writeFileSync(join(g, "checkouts", `${rev}.ro`), "1\n");
+      writeFileSync(join(g, "checkouts", `${rev}.used`), "1\n");
+    }
+    for (const sd of ["packages/a1", "packages/a2"]) {
+      mkdirSync(join(g, "sparse", revAll, sd), { recursive: true });
+      writeFileSync(join(g, "sparse", revAll, sd, "pion.toml"), "name = \"x\"\n");
+    }
+    writeFileSync(join(g, "sparse", `${revAll}.ro`), "sub:packages/a1\nsub:packages/a2\n");
+    writeFileSync(join(g, "sparse", `${revAll}.used`), "1\n");
+    mkdirSync(join(g, "sparse", revPartial, "packages/p1"), { recursive: true });
+    writeFileSync(join(g, "sparse", revPartial, "packages/p1/pion.toml"), "name = \"x\"\n");
+    writeFileSync(join(g, "sparse", `${revPartial}.ro`), "sub:packages/p1\n");
+    mkdirSync(join(g, "sparse", revUnsealed, "packages/u1"), { recursive: true });
+    writeFileSync(join(g, "sparse", revUnsealed, "packages/u1/pion.toml"), "name = \"x\"\n");
+    writeFileSync(join(g, "sparse", `${revUnsealed}.ro`), "sub:packages/other\n");
+
+    const res = runGitBudget(dedupHome, "host", dedupRepo);
+    assert.equal(res.out, "ok=true", res.stdout);
+    assert.ok(!existsSync(join(g, "checkouts", revAll)), "redundant full checkout dropped when sparse covers all subdirs");
+    assert.ok(!existsSync(join(g, "checkouts", `${revAll}.ro`)), "redundant full checkout .ro dropped");
+    assert.ok(!existsSync(join(g, "checkouts", `${revAll}.used`)), "redundant full checkout .used dropped");
+    assert.ok(existsSync(join(g, "sparse", revAll, "packages/a1/pion.toml")), "sealed sparse tree kept");
+    assert.ok(existsSync(join(g, "sparse", `${revAll}.ro`)), "sealed sparse .ro kept");
+    assert.ok(existsSync(join(g, "sparse", `${revAll}.used`)), "sealed sparse .used kept");
+    assert.ok(existsSync(join(g, "checkouts", revPartial, "packages/p2/pion.toml")), "partial sparse keeps full checkout");
+    assert.ok(existsSync(join(g, "checkouts", `${revPartial}.ro`)), "partial sparse keeps full checkout .ro");
+    assert.ok(existsSync(join(g, "checkouts", revUnsealed, "packages/u1/pion.toml")), "unsealed sparse keeps full checkout");
+    assert.ok(existsSync(join(g, "checkouts", `${revUnsealed}.ro`)), "unsealed sparse keeps full checkout .ro");
+  } finally {
+    rmSync(dedupRepo, { recursive: true, force: true });
+    rmSync(dedupHome, { recursive: true, force: true });
   }
 
   // A revision list past what two pipe buffers hold (4096 x 41 B = 167.9 KB > 2 x 64 KiB): a `printf | grep -q`
@@ -1311,7 +1372,7 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(!warmer.includes("HOST_SOURCES:"), "macos-pion-cache.yml must not duplicate hashFiles for HOST_SOURCES");
   assert.ok(!warmer.includes("HOST_GIT_LOCKS:"), "macos-pion-cache.yml must not duplicate hashFiles for HOST_GIT_LOCKS");
   assert.ok(warmer.includes("node .github/actions/pion-cas/hash.mjs host"));
-  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$locks") && warmer.includes("git_key=pion-station-git-host-v2-$host_git_locks"));
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v3-$locks") && warmer.includes("git_key=pion-station-git-host-v3-$host_git_locks"));
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$host_sources"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
@@ -1371,7 +1432,7 @@ echo ${shellKey}
       const i = l.indexOf("=");
       return [l.slice(0, i), l.slice(i + 1)];
     }));
-    assert.equal(kv.git_key, "pion-station-git-host-v2-locks");
+    assert.equal(kv.git_key, "pion-station-git-host-v3-locks");
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
     assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
     assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");

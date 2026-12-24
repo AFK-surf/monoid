@@ -5,10 +5,12 @@
 # - Job `build` NEVER enters `environment: production` and never receives `MONOID_CLOUDFLARE_API_TOKEN`.
 #   It validates `inputs.commit_sha` is a 40-hex commit on `AFK-surf/monoid-link` `origin/main`, runs
 #   `workers/server` checks and builds only allowlisted `dist-bundle/`.
-# - Job `drill` enters `environment: production`, installs pinned `wrangler` from `cloud/`, generates an
-#   ephemeral high-entropy `PITR_ADMIN_TOKEN` in memory (masked, stdin-only), runs the drill against
-#   `monoid-link-pitr-drill.*.workers.dev`, and unconditionally (`if: always()`) deletes the disposable
-#   Worker and verifies its absence plus production `/healthz` 200.
+# - Job `drill` enters `environment: production`, installs pinned `wrangler` from `cloud/`, generates
+#   ephemeral high-entropy `PITR_ADMIN_TOKEN` and `DRILL_GATE_TOKEN` in memory (masked, stdin-only),
+#   verifies `link-drill.monoid.build` has no pre-existing DNS record or custom domain binding, runs the
+#   drill against `https://link-drill.monoid.build`, and unconditionally (`if: always()`) deletes the
+#   disposable Worker and verifies absence of the Worker, custom domain binding, and DNS record plus
+#   production `/healthz` 200.
 name: pitr-drill-link
 
 on:
@@ -166,8 +168,11 @@ jobs:
               --dry-run
           else
             PITR_ADMIN_TOKEN="$(openssl rand -hex 32)"
+            DRILL_GATE_TOKEN="$(openssl rand -hex 32)"
             echo "::add-mask::${PITR_ADMIN_TOKEN}"
+            echo "::add-mask::${DRILL_GATE_TOKEN}"
             export PITR_ADMIN_TOKEN
+            export DRILL_GATE_TOKEN
             python3 cloud/monoid-link/pitr_drill.py \
               --bundle-dir "$RUNNER_TEMP/monoid-link-pitr-drill-bundle"
           fi

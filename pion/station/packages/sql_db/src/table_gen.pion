@@ -2018,7 +2018,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "sandbox_name_dirty" | "sandbox_name_meta" | "sandbox_name_rows" => true
     "search_job_session_audit" | "search_scope_members" | "search_scope_members_dirty" | "search_scope_meta" => true
     "search_scope_orphans" | "search_scope_sessions_dirty" | "search_scope_threads" => true
-    "search_scope_threads_dirty" | "search_sidecar_epoch" => true
+    "search_scope_threads_dirty" | "search_sidecar_epoch" | "search_jobs_sidecar_epoch" => true
     "session_awake_deadlines" | "session_awake_wait_meta" | "session_binding_meta" => true
     "session_binding_replaced" | "session_binding_rows" | "session_chat_meta" | "session_chat_rows" => true
     "session_chat_scopes" | "session_compactions" | "session_count_groups" | "session_count_meta" => true
@@ -2867,7 +2867,7 @@ pub fn Db::table_generation(self : Db, table : String) -> Int64 {
 /// calls it read-only or not: a read moves nothing but a rollback; a write moves its table's generation, or every
 /// table's where its table is not known. Beginning, committing, a savepoint and its release move nothing.
 /// Exact single-statement DDLs whose target table and trigger bodies are excluded from every shared
-/// answer cache (`search_sidecar_epoch`, `usage_counter.timed_v`). Unknown DDL still bumps all gens.
+/// answer cache (`search_sidecar_epoch`, `search_jobs_sidecar_epoch`, `usage_counter.timed_v`). Unknown DDL still bumps all gens.
 fn is_non_shared_ddl(sql : String) -> Bool {
   let n = sql.length()
   let mut start = 0
@@ -2890,6 +2890,9 @@ fn is_non_shared_ddl(sql : String) -> Bool {
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete_v2 AFTER DELETE ON entries WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM entries) BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_delete AFTER DELETE ON jobs WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM jobs) BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update AFTER UPDATE OF rowid, _rowid_, oid, name, command, cwd, port ON jobs WHEN OLD.rowid IS NOT NEW.rowid OR OLD.name IS NOT NEW.name OR OLD.command IS NOT NEW.command OR OLD.cwd IS NOT NEW.cwd OR OLD.port IS NOT NEW.port BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0"
 }
 

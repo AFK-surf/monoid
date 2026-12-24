@@ -163,11 +163,17 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     }
     let id = settings::text(sv, "id")
     let agent = settings::flag(sv, "agent")
+    let is_android = id.starts_with("android:")
+    let sim_kind = if is_android {
+      sf::t("core-views.screen.kind.android")
+    } else {
+      sf::t("core-views.screen.kind.simulator")
+    }
     let title = if kind == "desktop" {
       sf::t("core-views.screen.kind.desktop")
     } else {
       let t = settings::text(sv, "title")
-      if t != "" { t } else { sf::t("core-views.screen.kind.simulator") }
+      if t != "" { t } else { sim_kind }
     }
     rows.push(RemoteRow::{
       key: "s/" + address + "/" + id,
@@ -180,7 +186,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       // line after its machine's name has room for little more; a display's its size, as the core says it)
       machine: "",
       status: "",
-      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sf::t("core-views.screen.kind.simulator") } else { remote_screen_line(sv) },
+      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sim_kind } else { remote_screen_line(sv) },
       agent: agent,
       lit: false,
       mine: settings::flag(sv, "mine") || viewed_by_me(sv),

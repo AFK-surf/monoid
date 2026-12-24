@@ -219,6 +219,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       match collections::arr_get(signals::untracked(cur_items), i) {
         Some(Some(item)) if !menu_disabled(item) && !item.heading => {
           if cascade && has_inline_sub(item) {
+            // (chosen itself, and what narrows it beside it)
+            if item.stays_open { (item.select)() }
             match row_opt {
               Some(r) => open_sub(i, r, r.focus_shown())
               Option::None => ()
@@ -809,6 +811,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                         remember(i, r)
                         if cascade {
                           let was_on = signals::ref_new(false)
+                          let grabbed = signals::ref_new(false)
                           r.reacts(fn() {
                             let on_row = hovered_node(r)
                             let is_mine = open_sub_idx.get() == Some(i)
@@ -816,9 +819,10 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                               Some(sh) if sh.alive() && (is_mine || !sub_levels().is_empty()) => sh.pointed_in()
                               _ => false
                             }
-                            (on_row, is_mine, on_sub)
+                            (on_row, is_mine, on_sub, r.window_held())
                           }, at_start=false, fn(st) {
-                            let (on_row, is_mine, on_sub) = st
+                            let (on_row, is_mine, on_sub, down) = st
+                            let has_hold = submenu_grabbed(grabbed, is_mine, on_sub, down)
                             let at_t = r.cause_at()
                             let entered = on_row && !was_on.v
                             let left = was_on.v && !on_row
@@ -827,7 +831,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                             if on_row && (is_mine || (!signals::untracked(sub_levels).is_empty() && pushed_anchor_idx.untracked() == Some(i))) {
                               last_on_sub_row.v = Some(r.tree.pointer_said())
                             }
-                            if entered && ui::pointing() is .Mouse {
+                            if entered && !down && ui::pointing() is .Mouse {
                               stop_sub_open()
                               if has_inline_sub(it) && !menu_disabled(it) {
                                 if is_mine {
@@ -873,7 +877,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                                 }
                               }
                             } else if is_mine {
-                              if on_row || on_sub {
+                              if on_row || on_sub || has_hold {
                                 stop_sub_close()
                               } else if ui::pointing() is .Mouse && sub_close_due.v is Option::None {
                                 let delay = if left && in_sub_aim_corridor(r) { submenu_corridor_ms } else { submenu_close_ms }

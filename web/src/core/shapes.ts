@@ -583,6 +583,16 @@ export interface PrefsView {
 	groupCollapsed?: Record<string, string>;
 	/** Chat list row density on this device: `compact` (title-only single line), or none for standard two-line rows. */
 	listDisplay?: string;
+	/**
+	 * How the chats of the Arc sidebar's folders are ordered on this device: `created:asc|desc`, `updated:asc|desc` or
+	 * `status` (as `folder_status_order` says); none: by hand.
+	 */
+	folderSort?: string;
+	/**
+	 * The statuses `folder_sort` `status` puts first to last on this device, by commas (`wait`, `alert`, `done`, `busy`,
+	 * `waiting`, `idle`); none: that order.
+	 */
+	folderStatusOrder?: string;
 	appearance?: Appearance;
 	/**
 	 * The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically

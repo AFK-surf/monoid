@@ -1,0 +1,74 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+
+// Remote sidebar rows (remote_node.pion remote_station_rows): stations report Android devices and iOS Simulators both
+// with kind "simulator", distinguished by the `android:` id prefix. Android rows use `core-views.screen.kind.android`
+// instead of `core-views.screen.kind.simulator` for both their default title and subtitle.
+
+///|
+test "remote sidebar labels android: screens as Android device, not iOS Simulator" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let android_word = sf::t("core-views.screen.kind.android")
+  let sim_word = sf::t("core-views.screen.kind.simulator")
+  if android_word == "core-views.screen.kind.android" {
+    panic("core-views.screen.kind.android missing from app word table")
+  }
+  if android_word == sim_word {
+    panic("android and simulator words must differ: \{android_word}")
+  }
+  let screen = fn(id : String, title : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("kind", codec::Json::String("simulator")),
+      ("title", codec::Json::String(title)),
+    ]))
+  }
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "screens" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("screens", codec::Json::Array([
+          screen("android:FA8", "FA8 · Android 14"),
+          screen("android:FA8-blank", ""),
+          screen("simulator:UDID-1", "iPhone 16"),
+        ])),
+      ])))
+    } else {
+      Option::None
+    }
+  })
+  let rows = remote_station_rows(src, "ws1/st1", false)
+  if rows.length() != 3 {
+    panic("expected 3 rows, got \{rows.length()}")
+  }
+  let a = rows[0]
+  if a.title != "FA8 · Android 14" {
+    panic("titled android title mismatch: \{a.title}")
+  }
+  if a.under != android_word || a.under == sim_word {
+    panic("titled android under mismatch: \{a.under}")
+  }
+  if a.icon != "phone" {
+    panic("titled android icon mismatch: \{a.icon}")
+  }
+  let b = rows[1]
+  if b.title != android_word || b.title == sim_word {
+    panic("untitled android title mismatch: \{b.title}")
+  }
+  if b.under != android_word || b.under == sim_word {
+    panic("untitled android under mismatch: \{b.under}")
+  }
+  let c = rows[2]
+  if c.title != "iPhone 16" {
+    panic("ios simulator title mismatch: \{c.title}")
+  }
+  if c.under != sim_word {
+    panic("ios simulator under mismatch: \{c.under}")
+  }
+  if c.icon != "phone" {
+    panic("ios simulator icon mismatch: \{c.icon}")
+  }
+}

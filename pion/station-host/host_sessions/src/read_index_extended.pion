@@ -300,6 +300,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SearchScope => KEY_SEARCH_SCOPE
     SessionListAudit => KEY_SESSION_LIST_AUDIT
     SearchSidecar => KEY_SEARCH_SIDECAR
+    JobsSearchSidecar => KEY_JOBS_SEARCH_SIDECAR
     HistoryPrefilter => KEY_HISTORY_PREFILTER
     PageLetters(tid) => page_letters_key(tid)
     ClosedCards(tid) => closed_cards_key(tid)
@@ -478,6 +479,7 @@ fn ReadIndexBuilder::step_worker_session(
   turn_scans : Map[String, builders_requested::TurnScan],
   stats : Option[ReadIndexWorkerStats],
   sidecar_state : Option[SearchSidecarWorkerState] = None,
+  jobs_sidecar_state : Option[JobsSidecarWorkerState] = None,
   hist_pf_state : Option[HistoryPrefilterWorkerState] = None,
 ) -> WorkerStepOutcome {
   if should_retry_workspace_activity_ready(self.db_path) {
@@ -561,6 +563,7 @@ fn ReadIndexBuilder::step_worker_session(
     turn_scans=Some(turn_scans),
     on_err=Some(log_err),
     sidecar_state=sidecar_state,
+    jobs_sidecar_state=jobs_sidecar_state,
     hist_pf_state=hist_pf_state,
     w_opt=w_opt,
   )
@@ -594,11 +597,12 @@ fn ReadIndexBuilder::run_worker_loop(
   let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
   let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
   let sidecar_state = SearchSidecarWorkerState::new()
+  let jobs_sidecar_state = JobsSidecarWorkerState::new()
   let hist_pf_state = HistoryPrefilterWorkerState::new()
   // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
   let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
-    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats, sidecar_state=Some(sidecar_state), hist_pf_state=Some(hist_pf_state)) {
+    match self.step_worker_session(w_opt, db_opt, cc, said_scans, turn_scans, stats, sidecar_state=Some(sidecar_state), jobs_sidecar_state=Some(jobs_sidecar_state), hist_pf_state=Some(hist_pf_state)) {
       WorkerStepOutcome::Progressed => {
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
@@ -606,6 +610,7 @@ fn ReadIndexBuilder::run_worker_loop(
       }
       WorkerStepOutcome::RecoverableDrop => {
         sidecar_state.flush_and_close_db()
+        jobs_sidecar_state.flush_and_close_db()
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
         match on_busy_retry {
@@ -623,6 +628,9 @@ fn ReadIndexBuilder::run_worker_loop(
       WorkerStepOutcome::Idle => {
         if !self.sidecar_keep_open_on_idle() {
           sidecar_state.flush_and_close_db()
+        }
+        if !self.jobs_sidecar_keep_open_on_idle() {
+          jobs_sidecar_state.flush_and_close_db()
         }
       }
     }
@@ -652,6 +660,7 @@ fn ReadIndexBuilder::run_worker_loop(
     }
   }
   sidecar_state.close_db_discard()
+  jobs_sidecar_state.close_db_discard()
   hist_pf_state.flush_on_stop(self.db_path, w_opt=w_opt)
   match db_opt[0] {
     Some(d) => { d.close(); db_opt[0] = None }

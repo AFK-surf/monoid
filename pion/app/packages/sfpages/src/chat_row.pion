@@ -453,7 +453,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: its folder's order sheet)
     if can_file && !sf::pointer_rests() && signals::untracked(fn() {
       if item.pin_folder.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
-      else { folder_place_of(src, item).1.length() > 1 }
+      else { sfbase::folder_sort_now(src) == "" && folder_place_of(src, item).1.length() > 1 }
     }) {
       organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
         match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
@@ -616,7 +616,7 @@ fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit
     sfbase::moving_refused_said()
     return
   }
-  chat_rename_call(src, item.station, item.session, item.thread, words)
+  chat_rename_call(src, item.station, item.session, item.thread, words, was=item.title, id=item.id)
 }
 
 ///|

@@ -141,7 +141,7 @@ fn AccountLeases::restore_handover(
   self : AccountLeases,
   items : Array[base_codec::Json],
   now_ms : Int64,
-  share : Option[host_upkeep::ShareHandle],
+  adopt : (String, String, String) -> Unit,
 ) -> Bool {
   let mut restored = false
   for item in items {
@@ -177,10 +177,7 @@ fn AccountLeases::restore_handover(
       lease_expires_at_ms: clamped_lease_exp,
     })
     if borrowed {
-      match share {
-        Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotAdopt(profile_id, slot_key, workspace.unwrap_or(""))) }
-        None => ()
-      }
+      adopt(profile_id, slot_key, workspace.unwrap_or(""))
     }
     restored = true
   }

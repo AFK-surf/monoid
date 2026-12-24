@@ -122,6 +122,8 @@ struct FailoverState {
   handoff_failed_at : Map[String, Int64]
   // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
   handoff_refused : Map[String, Array[RefusedAccount]]
+  // session_key -> the Team accounts that refused it here, for its next handoff to say
+  team_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the rate-limited turn held while another station is asked for a subscription
   // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
@@ -217,6 +219,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
     handoff_refused: Map::new(),
+    team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
     handoff_stopped_tokens: Map::new(),
     handoff_batch_queue: [],
@@ -479,7 +482,8 @@ fn FailoverState::mark_spent_for_limit(
     return
   }
   let kept = match self.spent_strikes.get(key) { Some((_, until)) => now_ms - until <= station_drivers::SPENT_STRIKE_DECAY_MS; None => false }
-  let said_admin = station_drivers::is_admin_limit_message(message)
+  // (a Team plan is Antigravity's alone, whose limits are a model group's: no other account's words make it one)
+  let said_admin = group != "" && station_drivers::is_admin_limit_message(message)
   let admin = said_admin || (kept && self.spent_admin.contains(key))
   let has_ok_quota = has_ok_quota && !admin
   let mut strikes = 1

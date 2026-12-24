@@ -535,7 +535,6 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
-  owner.borrow.sync_local_active(owner)
   let stop = slot.stop
   let leave = slot.leave
   let box = slot.box

@@ -67,6 +67,11 @@
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",
       "done": "sandbox_name_meta"
     },
+    "search_jobs_sidecar_epoch": {
+      "by": "the jobs sidecar search index builder (host_sessions read_index_jobs_sidecar.pion, builders_search jobs_sidecar_epoch.pion)",
+      "why": "installed lazily by the low-priority background read-index step after the first job exists, so whether it is present at stop depends on when the builder ran",
+      "done": "search-index/jobs-current"
+    },
     "search_sidecar_epoch": {
       "by": "the sidecar search index builder (host_sessions read_index_search_sidecar.pion, builders_search search_sidecar_epoch.pion)",
       "why": "installed lazily by the lowest-priority background read-index step after the first entry exists, so whether it is present at stop depends on when the builder ran",

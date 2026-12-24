@@ -171,6 +171,9 @@ pub fn skills_may_be_at(words : String, caret : Int) -> Bool {
 ///|
 /// The person's edit `e` of draft `key`'s field (`input`), tracking `/query` at the caret for the skill menu.
 pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::FieldEdit) -> Unit {
+  if refs_is_syncing(key) {
+    return
+  }
   let f = skill_field(key)
   f.input = Some(input)
   let (anchor, caret) = e.selection
