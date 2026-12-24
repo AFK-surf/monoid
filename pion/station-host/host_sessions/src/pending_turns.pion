@@ -438,8 +438,9 @@ fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : Strin
   run.can_steer_now() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
-// Handles `Request::Written(key, turn)`: acknowledges pending input for the active turn, clears failure/long-chat
-// markers, and returns true when a queued message, letter, or notice can now steer the active turn.
+// Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with
+// `Request::Read` before acknowledging so a turn ending after pipe write without reading re-delivers the steer.
+// Returns true when a queued message, letter, or notice can now steer the active turn.
 fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms : Int64) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
@@ -447,6 +448,11 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
         r.clear_direct_written()
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
+      if !r.opening && r.unread {
+        if r.pending.is_some() { r.mark_steer_written() }
+        return Ok(false)
+      }
+      r.clear_steer_written()
       acknowledge(db, owner, key, r, at_ms)?
       borrow_forget(owner, key)
       clear_failed_input(owner, key)
@@ -457,15 +463,22 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
   }
 }
 
-// Handles `Request::Read(key, turn)`: clears `unread` for the active turn, clears any earlier declared
-// turn state (parity with `sessions_actors` `undeclare_k`: a steered message read after the turn said its
-// state invalidates that state), and returns true when queued input can now steer the active turn.
-fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+// Handles `Request::Read(key, turn)`: commits a mid-turn steer whose `Request::Written` already arrived,
+// clears `unread` and any earlier declared turn state (parity with `sessions_actors` `undeclare_k`),
+// and returns true when queued input can now steer the active turn.
+fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
         r.clear_direct_read()
-        return should_deliver_after_turn_ack(db, owner, key, r)
+        return Ok(should_deliver_after_turn_ack(db, owner, key, r))
+      }
+      if !r.opening && r.unread && r.has_steer_written() {
+        acknowledge(db, owner, key, r, at_ms)?
+        r.clear_steer_written()
+        borrow_forget(owner, key)
+        clear_failed_input(owner, key)
+        if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
@@ -478,9 +491,9 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         )
         if updated is Ok(n) && n > 0 { told_rows(owner, [comma_session_row(key)]) }
       }
-      should_deliver_after_turn_ack(db, owner, key, r)
+      Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
-    _ => false
+    _ => Ok(false)
   }
 }
 
@@ -493,6 +506,7 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
       } else {
         r.pending = None
         r.clear_unread()
+        r.clear_steer_written()
       }
       r.steerable = false
     }
@@ -1003,6 +1017,7 @@ fn deliver_pending_with(
       Some(r) => {
         cancel_waiting(owner, key)
         if r.steer(prompt, now_ms) {
+          r.clear_steer_written()
           r.pending = Some(pending)
           mark_tags_told(owner, key, tags)
           r.mark_unread_deliveries(batch.deliveries)

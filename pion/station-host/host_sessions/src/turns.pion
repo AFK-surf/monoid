@@ -12,6 +12,9 @@ import "station_tools"
 let DIRECT_ACK_WRITTEN : Int = 1
 let DIRECT_ACK_READ : Int = 2
 let DIRECT_ACK_BOTH : Int = 3
+// Tracks `Request::Written` for a mid-turn user/notice steer until paired `Request::Read` commits `pending`.
+// Stored in `direct_ack` so Vibe handover persists it via `vibeInFlight.directAck` without changing all constructors.
+let STEER_ACK_WRITTEN : Int = 4
 
 struct Running {
   mut progress_post : Bool
@@ -42,7 +45,7 @@ struct Running {
 }
 
 fn Running::direct_in_flight(self : Running) -> Bool {
-  self.direct_ack != 0
+  (self.direct_ack & DIRECT_ACK_BOTH) != 0
 }
 
 fn Running::has_direct_written(self : Running) -> Bool {
@@ -54,11 +57,23 @@ fn Running::has_direct_read(self : Running) -> Bool {
 }
 
 fn Running::clear_direct_written(self : Running) -> Unit {
-  self.direct_ack = self.direct_ack & DIRECT_ACK_READ
+  self.direct_ack = self.direct_ack & (DIRECT_ACK_READ | STEER_ACK_WRITTEN)
 }
 
 fn Running::clear_direct_read(self : Running) -> Unit {
-  self.direct_ack = self.direct_ack & DIRECT_ACK_WRITTEN
+  self.direct_ack = self.direct_ack & (DIRECT_ACK_WRITTEN | STEER_ACK_WRITTEN)
+}
+
+fn Running::has_steer_written(self : Running) -> Bool {
+  (self.direct_ack & STEER_ACK_WRITTEN) != 0
+}
+
+fn Running::mark_steer_written(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack | STEER_ACK_WRITTEN
+}
+
+fn Running::clear_steer_written(self : Running) -> Unit {
+  self.direct_ack = self.direct_ack & DIRECT_ACK_BOTH
 }
 
 fn Running::can_steer_now(self : Running) -> Bool {

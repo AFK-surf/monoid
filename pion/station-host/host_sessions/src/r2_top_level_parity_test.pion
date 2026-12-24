@@ -918,15 +918,15 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   // 2) User sends steer #2 while `unread` is true: `Written` clears `pending` but must NOT wake while `unread` holds.
   let _ = enqueue("steer-2", 1030L)
   debug_assert(handle_turn_written(db, owner, key, "t1", 1040L) is Ok(false), "handle_turn_written must wait while unread is true")
-  debug_assert(!handle_turn_read(db, owner, key, "wrong-turn"), "wrong turn ignored on Read")
+  debug_assert(handle_turn_read(db, owner, key, "wrong-turn") is Ok(false), "wrong turn ignored on Read")
   debug_assert(run.unread, "wrong turn leaves unread intact")
   let resend = base_codec::json_obj([("to", to), ("send", base_codec::json_str("held-1"))])
   debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Immediate(_), "unread steer-1 holds the post")
   debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Immediate(_), "still unread")
   debug_assert(run.held.length() == 1 && run.held.contains("held-1"), "resend keeps the same held post")
 
-  // `Request::Read` runs `handle_turn_read`: clears `unread` and signals redelivery for queued steer-2.
-  let wake_read = handle_turn_read(db, owner, key, "t1")
+  // `Request::Read` runs `handle_turn_read`: commits steer-1, clears `unread`, and signals redelivery for queued steer-2.
+  let wake_read = match handle_turn_read(db, owner, key, "t1", at_ms=1050L) { Ok(b) => b; Err(e) => panic(e.message) }
   debug_assert(wake_read, "handle_turn_read must signal redelivery for queued steer-2")
   debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Dispatch(_, Some("held-1")), "Read releases the post while steer-2 is still queued")
   if wake_read { deliver_once(1050L) }
@@ -938,10 +938,10 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
 
   // 3) Once acknowledged and read with no remaining deliveries, both handlers return false; non-steerable also returns false.
   debug_assert(handle_turn_written(db, owner, key, "t1", 1060L) is Ok(false), "no pending deliveries -> Written false")
-  debug_assert(!handle_turn_read(db, owner, key, "t1"), "no pending deliveries -> Read false")
+  debug_assert(handle_turn_read(db, owner, key, "t1") is Ok(false), "no pending deliveries -> Read false")
   let _ = enqueue("steer-3", 1070L)
   owner.active.set(key, Running::{ ..run, steerable: false, pending: None, unread: true })
-  debug_assert(!handle_turn_read(db, owner, key, "t1"), "non-steerable run -> Read false")
+  debug_assert(handle_turn_read(db, owner, key, "t1") is Ok(false), "non-steerable run -> Read false")
   debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Dispatch(_, None), "a non-steerable turn cannot read queued steer-3")
 
   store.close()

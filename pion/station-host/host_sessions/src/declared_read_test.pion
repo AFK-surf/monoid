@@ -58,7 +58,7 @@ fn declared_read_claude(steer : Bool) -> Unit {
         }
         Read(k, t) => {
           trace.push("read")
-          debug_assert(!handle_turn_read(db, owner, k, t), "no queued successor")
+          debug_assert(handle_turn_read(db, owner, k, t) is Ok(false), "no queued successor")
         }
         _ => ()
       }
@@ -79,12 +79,12 @@ fn declared_read_claude(steer : Bool) -> Unit {
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 3 && steer {
-      debug_assert(writes.length() == 2 && writes[1].contains("follow-up") && run.pending.is_none() && run.unread, "notice written")
-      debug_assert(!owner.notices.pending.contains(key), "notice acknowledged")
+      debug_assert(writes.length() == 2 && writes[1].contains("follow-up") && run.pending.is_some() && run.has_steer_written() && run.unread, "notice written, awaiting Read")
+      debug_assert(owner.notices.pending.contains(key), "notice pending until Read")
       return Ok(Out(requesting.to_bytes()))
     }
     if phase == 4 && steer {
-      cleared = !run.unread && text_column(declared_read_row(db), "declared") == "" && !snapshot_mid_turn_waits(dir, at).contains(key)
+      cleared = !run.unread && run.pending.is_none() && !run.has_steer_written() && !owner.notices.pending.contains(key) && text_column(declared_read_row(db), "declared") == "" && !snapshot_mid_turn_waits(dir, at).contains(key)
       declared_read_wait(db, owner, at)
       trace.push("state")
       return Ok(Out(requesting.to_bytes()))
@@ -165,12 +165,12 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   if reverse {
     queue()
     debug_assert(run.input.try_recv() is Ok(Some(_)))
-    debug_assert(!handle_turn_read(db, owner, key, "old") && run.unread)
-    debug_assert(!handle_turn_read(db, owner, key, "t"))
+    debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false) && run.unread)
+    debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(!run.unread && run.pending.is_some() && stamp() == -1L, "a strong Read can arrive first")
     debug_assert(!snapshot_mid_turn_waits(dir, 1300L).contains(key) && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
     declared_read_wait(db, owner, 1350L)
-    debug_assert(!handle_turn_read(db, owner, key, "t"))
+    debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
     debug_assert(pt_deliver(db, owner, key, [], [], 1360L).is_ok())
     debug_assert(!(run.input.try_recv() is Ok(Some(_))))
     debug_assert(handle_turn_written(db, owner, key, "t", 1400L) is Ok(true))
@@ -205,14 +205,14 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
           }
           Read(k, t) => {
             trace.push("read")
-            debug_assert(handle_turn_read(db, owner, k, t), "only a consumed steer wakes B")
+            debug_assert(handle_turn_read(db, owner, k, t, at_ms=1400L) is Ok(true), "only a consumed steer wakes B")
           }
           _ => ()
         }
       }
       if phase == 2 {
-        debug_assert(writes == 1 && stamp() == 1400L && run.pending.is_none() && run.has_unread_in(1L))
-        debug_assert(!handle_turn_read(db, owner, key, "old"))
+        debug_assert(writes == 1 && stamp() == -1L && run.pending.is_some() && run.has_steer_written() && run.has_unread_in(1L))
+        debug_assert(handle_turn_read(db, owner, key, "old") is Ok(false))
         debug_assert(text_column(declared_read_row(db), "declared") == "waiting" && snapshot_mid_turn_waits(dir, 1400L).contains(key))
         debug_assert(pt_deliver(db, owner, key, [], [], 1410L).is_ok() && !(run.input.try_recv() is Ok(Some(_))))
         return Ok(Out(batch))
@@ -235,7 +235,7 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   }
   let done = base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("finished"))])
   let _ = post_state_at(db, owner, key, done, false, 1600L, now_mono_ms=1600L)
-  debug_assert(handle_turn_read(db, owner, key, "t"), "a duplicate may still wake the queue")
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1600L) is Ok(true), "a duplicate may still wake the queue")
   debug_assert(text_column(declared_read_row(db), "declared") == "all_done" && stamp() == 1400L, "same input cannot cancel twice")
   debug_assert(pt_deliver(db, owner, key, [], [], 1700L).is_ok())
   match run.input.try_recv() {
@@ -244,7 +244,7 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   }
   debug_assert(!(run.input.try_recv() is Ok(Some(_))))
   debug_assert(handle_turn_written(db, owner, key, "t", 1800L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1800L) is Ok(false))
   debug_assert(text_column(declared_read_row(db), "declared") == "", "new input cancels all_done")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -284,17 +284,17 @@ test "declared read: replay without a steer preserves need_help until a new mess
   let question = declared_read_row(db)
   debug_assert(text_column(question, "declared") == "need_help")
   debug_assert(int_column(question, "about_thread") == 1L && int_column(question, "about_n") == 1L && text_column(question, "about_ts") == "1.1")
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
   debug_assert(handle_turn_written(db, owner, key, "t", 1300L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
+  debug_assert(handle_turn_read(db, owner, key, "t") is Ok(false))
   debug_assert(text_column(declared_read_row(db), "declared") == "need_help", "opening and replay are not a steer")
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'1.400001','message','person','lin@example.com','answer',1400); INSERT INTO deliveries(thread,n,session) VALUES(1,2,'chat:read')").is_ok())
   debug_assert(pt_deliver(db, owner, key, [], [], 1400L).is_ok())
   debug_assert(run.input.try_recv() is Ok(Some(_)))
   debug_assert(handle_turn_written(db, owner, key, "t", 1500L) is Ok(false))
-  debug_assert(run.has_unread_in(1L) && text_column(declared_read_row(db), "declared") == "need_help")
-  debug_assert(!handle_turn_read(db, owner, key, "t"))
-  debug_assert(!run.unread && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
+  debug_assert(run.pending.is_some() && run.has_steer_written() && run.has_unread_in(1L) && text_column(declared_read_row(db), "declared") == "need_help")
+  debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1500L) is Ok(false))
+  debug_assert(!run.unread && run.pending.is_none() && !run.has_steer_written() && matches_null(sql_db::row_val(declared_read_row(db), "declared")))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

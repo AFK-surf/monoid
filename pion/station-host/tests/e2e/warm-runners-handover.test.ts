@@ -164,7 +164,9 @@ async function warmStation(twins: Twins, kind: "node" | "pion" = "node", cold = 
     assert.ok(fake.includes(transcript));
     const step = '  [ -n "$what" ] || what=nudge';
     assert.ok(fake.includes(step));
-    writeFileSync(claude, fake.replace(transcript, ">> /dev/null").replace(step, `${step}
+    const runScript = 'URL="$url" TO="$to" SID="$sid" N="$k" /bin/sh "$FAKE_SCRIPTS/$what.sh"';
+    assert.ok(fake.includes(runScript));
+    writeFileSync(claude, fake.replace(transcript, ">> /dev/null").replace(runScript, `${runScript} 3>&1`).replace(step, `${step}
   say '{"type":"system","subtype":"status","status":"requesting"}'
   if [ "$what" = cache-steer ]; then continue; fi`));
   }
@@ -600,7 +602,10 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         const busyHeld = join(s.out, "busy-held");
         const busyRelease = join(s.out, "busy-release");
         writeFileSync(join(twins.scripts, "cache-busy.sh"),
-          `/bin/echo ready > "${busyHeld}"\nwhile [ ! -f "${busyRelease}" ]; do /bin/sleep 0.1; done\n` +
+          `/bin/echo ready > "${busyHeld}"\n` +
+          `while IFS= read -r _steered; do case "$_steered" in *'"type":"user"'*) break ;; esac; done\n` +
+          `printf '%s\\n' '{"type":"system","subtype":"status","status":"requesting"}' >&3\n` +
+          `while [ ! -f "${busyRelease}" ]; do /bin/sleep 0.1; done\n` +
           script([["end", mcp(1, "chat_state", { kind: "all_done", done: "the busy turn was released" })]]));
         const started = await s.ask("POST", `/threads/${busy.thread}/messages`, { text: "do: cache-busy" });
         assert.ok(started.status >= 200 && started.status < 300, started.text);

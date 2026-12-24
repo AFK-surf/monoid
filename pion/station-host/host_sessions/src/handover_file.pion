@@ -1043,7 +1043,10 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         }
         _ => ()
       }
-      Some(Read(key, turn)) => { let _ = handle_turn_read(db, owner, key, turn) }
+      Some(Read(key, turn)) => match handle_turn_read(db, owner, key, turn, at_ms=wall_now()) {
+        Err(err) => log_err(err.message)
+        _ => ()
+      }
       Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(owner, key, turn)
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => runtime_session_opened(db, e, owner, key, id, r.profile, wall_now())
@@ -1092,7 +1095,21 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         settle_completed_switch(db, owner, key, run.turn, pair.0)
         pair
       }
-      None if left.contains(key) && !clearing && (!switched || codex_left_runner(told.get(key).unwrap_or("")) != "") => { handed.set(key, run.turn); continue }
+      None if left.contains(key) && !clearing && (!switched || codex_left_runner(told.get(key).unwrap_or("")) != "") => {
+        if run.has_steer_written() && !run.direct_in_flight() {
+          match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+            Ok(Some(r)) if text_column(r, "runtime") != "vibe" => {
+              match acknowledge(db, owner, key, run, wall_now()) {
+                Ok(_) => run.clear_steer_written()
+                Err(err) => log_err(err.message)
+              }
+            }
+            Err(err) => log_err(err.message)
+            _ => ()
+          }
+        }
+        handed.set(key, run.turn); continue
+      }
       None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
     }
     if owner.stopping.get(key) == Some(run.turn) {

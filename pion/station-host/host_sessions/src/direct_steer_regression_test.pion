@@ -192,14 +192,15 @@ fn dreg_handover_reopen(entry : String, letter : Bool) -> Unit {
     for req in rdl_drain_requests(sess2) {
       match req {
         Written(k, t) => debug_assert(handle_turn_written(db2, succ, k, t, 66100L) is Ok(false))
-        Read(k, t) => debug_assert(!handle_turn_read(db2, succ, k, t))
+        Read(k, t) => debug_assert(handle_turn_read(db2, succ, k, t, at_ms=66100L) is Ok(false))
         _ => ()
       }
     }
     if phase2 == 1 {
-      debug_assert(dreg_stamp_of(db2, key, letter, "follow-up-A") == 66100L, "successor A stamped on its own Written")
+      debug_assert(dreg_stamp_of(db2, key, letter, "follow-up-A") == -1L && run2.has_steer_written(), "successor A waits for Read before stamping")
       return Ok(Out("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n".to_bytes()))
     }
+    debug_assert(dreg_stamp_of(db2, key, letter, "follow-up-A") == 66100L, "successor A stamped once Read pairs with Written")
     debug_assert(!run2.unread && run2.pending.is_none() && !has_pending_delivery(db2, key), "A completed cleanly")
     debug_assert(pt_deliver(db2, succ, key, [], [], 66200L).is_ok(), "second deliver is no-op")
     Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
@@ -263,15 +264,15 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
 
   // Stale turn receipts must be ignored.
   debug_assert(handle_turn_written(db, owner, key, "old-turn", 5200L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, "old-turn"))
+  debug_assert(handle_turn_read(db, owner, key, "old-turn") is Ok(false))
 
   // First direct receipt + duplicate of that same receipt while the other direct receipt is still missing.
   if read_first {
-    debug_assert(!handle_turn_read(db, owner, key, turn), "direct Read alone must not wake A before direct Written")
+    debug_assert(handle_turn_read(db, owner, key, turn) is Ok(false), "direct Read alone must not wake A before direct Written")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "direct Read must NOT clear re-armed wait")
     debug_assert(snapshot_mid_turn_waits(dir, 5210L).contains(key), "mid-turn wait stays armed after direct Read")
     // Duplicate Read while direct Written is still missing must remain in direct branch.
-    debug_assert(!handle_turn_read(db, owner, key, turn), "duplicate direct Read must not wake A")
+    debug_assert(handle_turn_read(db, owner, key, turn) is Ok(false), "duplicate direct Read must not wake A")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "duplicate direct Read preserves wait")
     // Now direct Written arrives -> both receipts paired -> wakes A, without touching sentinels or stamping A!
     debug_assert(handle_turn_written(db, owner, key, turn, 5250L) is Ok(true), "paired direct Written wakes A")
@@ -283,7 +284,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
     debug_assert(handle_turn_written(db, owner, key, turn, 5260L) is Ok(false), "duplicate direct Written must stay in direct branch")
     debug_assert(owner.failed_input.get(key) == Some("sentinel-failed") && owner.read_back.contains(key) && owner.long_chat_pending.get(key) == Some(turn), "duplicate Written must NOT clear sentinels")
     // Now direct Read arrives -> both receipts paired -> wakes A without clearing re-armed wait!
-    debug_assert(handle_turn_read(db, owner, key, turn), "paired direct Read wakes A")
+    debug_assert(handle_turn_read(db, owner, key, turn) is Ok(true), "paired direct Read wakes A")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "paired direct Read must NOT clear re-armed wait")
     debug_assert(snapshot_mid_turn_waits(dir, 5270L).contains(key), "mid-turn wait stays armed after paired direct Read")
   }
@@ -303,16 +304,17 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
 
   // Ack A in both orders too:
   if read_first {
-    debug_assert(!handle_turn_read(db, owner, key, turn), "A Read before A Written clears wait but waits for Written")
+    debug_assert(handle_turn_read(db, owner, key, turn, at_ms=5400L) is Ok(false), "A Read before A Written clears wait but waits for Written")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "", "A Read clears re-armed waiting")
     debug_assert(!snapshot_mid_turn_waits(dir, 5400L).contains(key), "A Read cancels mid-turn wait")
     debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == -1L, "A not stamped until A Written")
     debug_assert(handle_turn_written(db, owner, key, turn, 5450L) is Ok(true), "A Written stamps A and wakes B")
   } else {
-    debug_assert(handle_turn_written(db, owner, key, turn, 5450L) is Ok(false), "A Written stamps A and waits for A Read")
-    debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == 5450L && dreg_stamp_of(db, key, letter, "msg-B") == -1L, "only A stamped")
+    debug_assert(handle_turn_written(db, owner, key, turn, 5450L) is Ok(false), "A Written records steer_written and waits for A Read")
+    debug_assert(run.pending.is_some() && run.has_steer_written() && dreg_stamp_of(db, key, letter, "msg-A") == -1L && dreg_stamp_of(db, key, letter, "msg-B") == -1L, "A unstamped until A Read")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "wait kept until A Read")
-    debug_assert(handle_turn_read(db, owner, key, turn), "A Read clears wait and wakes B")
+    debug_assert(handle_turn_read(db, owner, key, turn, at_ms=5450L) is Ok(true), "A Read stamps A, clears wait, and wakes B")
+    debug_assert(run.pending.is_none() && !run.has_steer_written(), "paired Read clears pending and steer_written")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "" && !snapshot_mid_turn_waits(dir, 5460L).contains(key), "A Read clears wait")
   }
   debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == 5450L && dreg_stamp_of(db, key, letter, "msg-B") == -1L, "A stamped, B unstamped")
@@ -324,7 +326,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
     _ => panic("missing B in inbox")
   }
   debug_assert(handle_turn_written(db, owner, key, turn, 5550L) is Ok(false))
-  debug_assert(!handle_turn_read(db, owner, key, turn))
+  debug_assert(handle_turn_read(db, owner, key, turn, at_ms=5550L) is Ok(false))
   debug_assert(dreg_stamp_of(db, key, letter, "msg-B") == 5550L)
   debug_assert(pt_deliver(db, owner, key, [], [], 5600L).is_ok())
   debug_assert(!(run.input.try_recv() is Ok(Some(_))), "B delivered strictly once")
@@ -406,4 +408,138 @@ test "dreg busy paths: progress, compacted, and mid-turn wait backoff" (w : Worl
   cancel_mid_turn_wait(owner, key)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// 4. Mid-turn steer whose runner reported Written without Read before ending leaves both message deliveries
+//    and InboxNotices unacknowledged so the next turn re-delivers them instead of dropping them silently.
+test "dreg mid-turn steer ended after Written without Read re-delivers message and notice" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("dreg-steer-loss")
+  let db = hr_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let key = "chat:steer-loss"
+  let turn = "t1"
+  dreg_seed_base(db, key, turn)
+  let run = Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, opening: false }
+  owner.active.set(key, run)
+  owner.failed_input.set(key, "sentinel-failed")
+  owner.read_back.set(key, true)
+  owner.long_chat_pending.set(key, turn)
+
+  dreg_insert_incoming(db, key, false, 100, "msg-lost", 2000L)
+  debug_assert(owner.notices.push(db, key, "notice-lost", 2010L) is Ok(true), "seed notice")
+  let turns : Array[String] = [turn]
+  let started : Array[String] = []
+  debug_assert(pt_deliver(db, owner, key, turns, started, 2050L).is_ok())
+  match run.input.try_recv() {
+    Ok(Some(line)) => debug_assert(line.contains("msg-lost") && line.contains("notice-lost"), "steered msg and notice: " + line)
+    _ => panic("missing steered msg and notice")
+  }
+  debug_assert(handle_turn_written(db, owner, key, turn, 2100L) is Ok(false), "Written alone must not commit mid-turn steer")
+  debug_assert(run.pending.is_some() && run.has_steer_written() && run.unread, "steer stays pending+written+unread")
+  debug_assert(dreg_stamp_of(db, key, false, "msg-lost") == -1L, "msg-lost stays unstamped after Written")
+  debug_assert(owner.notices.pending.contains(key), "notice-lost stays pending after Written")
+  debug_assert(owner.failed_input.get(key) == Some("sentinel-failed") && owner.read_back.contains(key) && owner.long_chat_pending.get(key) == Some(turn), "sentinels preserved until Read")
+
+  // Turn ends without Request::Read (e.g. result arrived and killed the runner before it read stdin).
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, turn, None, dir, 2200L, 2200L)
+  debug_assert(!owner.active.contains(key), "turn removed after end")
+  debug_assert(dreg_stamp_of(db, key, false, "msg-lost") == -1L, "msg-lost remains undelivered after end without Read")
+  debug_assert(owner.notices.pending.contains(key), "notice-lost remains queued after end without Read")
+
+  // Next delivery starts a new turn carrying both msg-lost and notice-lost.
+  debug_assert(pt_deliver(db, owner, key, turns, started, 2300L).is_ok())
+  debug_assert(started.length() == 1 && started[0].contains("msg-lost") && started[0].contains("notice-lost"), "next turn re-delivers both")
+  debug_assert(turns.length() == 2, "second turn started")
+  debug_assert(handle_turn_written(db, owner, key, turns[1], 2350L) is Ok(false), "opening Written commits second turn")
+  debug_assert(dreg_stamp_of(db, key, false, "msg-lost") == 2350L, "msg-lost stamped on second turn Written")
+  debug_assert(!owner.notices.pending.contains(key), "notice-lost acked on second turn Written")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// 5. SQL error while committing a paired Read leaves pending, steer_written, unread, and declared state intact.
+test "dreg handle_turn_read propagates SqlError without clearing steer state" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("dreg-read-sqlerr")
+  let db = hr_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:steer-err"
+  let turn = "t1"
+  dreg_seed_base(db, key, turn)
+  let run = Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, opening: false }
+  owner.active.set(key, run)
+  dreg_arm_wait(db, owner, key, turn, 2000L, 900)
+  dreg_insert_incoming(db, key, false, 100, "msg-err", 2010L)
+  debug_assert(pt_deliver(db, owner, key, [], [], 2050L).is_ok())
+  debug_assert(run.input.try_recv() is Ok(Some(_)))
+  debug_assert(handle_turn_written(db, owner, key, turn, 2100L) is Ok(false))
+  debug_assert(run.pending.is_some() && run.has_steer_written() && run.unread)
+
+  debug_assert(db.exec("CREATE TRIGGER fail_deliv_update BEFORE UPDATE OF delivered_at ON deliveries BEGIN SELECT RAISE(ABORT, 'injected'); END;").is_ok())
+  debug_assert(handle_turn_read(db, owner, key, turn, at_ms=2200L) is Err(_), "SqlError propagated from paired Read")
+  debug_assert(run.pending.is_some() && run.has_steer_written() && run.unread, "state preserved on SqlError")
+  debug_assert(dreg_stamp_of(db, key, false, "msg-err") == -1L, "delivery stays unstamped on SqlError")
+  debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "declared waiting preserved on SqlError")
+
+  debug_assert(db.exec("DROP TRIGGER fail_deliv_update;").is_ok())
+  debug_assert(handle_turn_read(db, owner, key, turn, at_ms=2250L) is Ok(false), "paired Read succeeds after error clears")
+  debug_assert(run.pending.is_none() && !run.has_steer_written() && !run.unread, "state cleared once committed")
+  debug_assert(dreg_stamp_of(db, key, false, "msg-err") == 2250L, "delivery stamped with Read at_ms")
+  debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "", "declared waiting cleared once committed")
+
+  cancel_mid_turn_wait(owner, key)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// 6. Handover acknowledges already-Written mid-turn steers only for surviving non-Vibe warm runners.
+test "dreg settle_for_handover_at acks steer_written only for surviving non-Vibe runners" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(tag : String, runtime : String, survive : Bool, expect_stamped : Bool) -> Unit {
+    let dir = fo_temp("dreg-ho-steer-" + tag)
+    let db = hr_open_db(dir)
+    let owner = wt_test_owner(dir)
+    let key = "chat:ho-steer-" + tag
+    let turn = "t1"
+    dreg_seed_base(db, key, turn)
+    debug_assert(db.exec("UPDATE sessions SET runtime='" + runtime + "' WHERE key='" + key + "';").is_ok())
+    let run = Running::{ ..r2_make_run("cc1", turn, ["cc1"]), steerable: true, opening: false }
+    owner.active.set(key, run)
+    let engine = r2_test_engine(dir, owner.events)
+    if survive {
+      let slot = osr_make_warm(key, turn)
+      owner.warm.set(key, slot)
+      let _ = slot.joined.send(false)
+    }
+    dreg_insert_incoming(db, key, false, 100, "msg-ho-" + tag, 2010L)
+    debug_assert(pt_deliver(db, owner, key, [], [], 2050L).is_ok())
+    debug_assert(run.input.try_recv() is Ok(Some(_)))
+    debug_assert(handle_turn_written(db, owner, key, turn, 2100L) is Ok(false))
+    debug_assert(run.pending.is_some() && run.has_steer_written() && run.unread)
+    debug_assert(dreg_stamp_of(db, key, false, "msg-ho-" + tag) == -1L)
+
+    let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
+    if survive {
+      debug_assert(handed.get(key) == Some(turn), tag + " handed over")
+    } else {
+      debug_assert(handed.get(key).is_none(), tag + " not handed over")
+    }
+    if expect_stamped {
+      debug_assert(dreg_stamp_of(db, key, false, "msg-ho-" + tag) == 2200L, tag + " stamped on handover")
+      debug_assert(run.pending.is_none() && !run.has_steer_written(), tag + " pending and steer_written cleared")
+    } else {
+      debug_assert(dreg_stamp_of(db, key, false, "msg-ho-" + tag) == -1L, tag + " stays unstamped")
+      debug_assert(run.pending.is_some() && run.has_steer_written(), tag + " pending and steer_written preserved")
+    }
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+  run_case("claude-live", "claude", true, true)
+  run_case("claude-dead", "claude", false, false)
+  run_case("vibe-live", "vibe", true, false)
 }
