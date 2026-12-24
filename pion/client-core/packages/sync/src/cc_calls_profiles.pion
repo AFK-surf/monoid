@@ -643,7 +643,16 @@ fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, 
       } else {
         None
       }
+      // (QCC is the device's, so the account it borrows may be of a workspace not in view, its stations not linked at all
+      // (`prefs.otherWorkspaces` `"off"`) or still waiting behind the one in view: linked while its token is asked, never
+      // told offline for it)
+      let release = if call_name == "profile.codexToken" {
+        self.hold_workspace_for_xshare(ca_of_address(proto_str(sent, "station").unwrap_or("")))
+      } else {
+        fn() -> Unit {}
+      }
       self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        release()
         match r {
           Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
           Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))

@@ -77,7 +77,7 @@ pub fn ClientCore::is_xshare_held(self : ClientCore, ws : String) -> Bool {
 }
 
 /// Temporarily hold workspace `ws` linked (even when `prefs.otherWorkspaces == "off"`) for an in-flight
-/// cross-workspace share, reconciling autodial/Hub routes immediately; returns an idempotent release function.
+/// cross-workspace share or QCC's token (`perform_asked`), reconciling autodial/Hub routes immediately; returns an idempotent release function.
 pub fn ClientCore::hold_workspace_for_xshare(self : ClientCore, ws : String) -> () -> Unit {
   if ws.length() == 0 {
     return fn() -> Unit {}

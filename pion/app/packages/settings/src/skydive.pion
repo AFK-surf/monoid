@@ -252,6 +252,8 @@ pub struct SkydiveProfileChoice {
   pub email : String
   pub plan : String
   pub station_name : String
+  /// The workspace's name, "" until `skydive_choices_in` says it.
+  pub workspace_name : String
   pub role : String
   pub quota : Option[codec::Json]
   pub reauth_text : String
@@ -321,6 +323,38 @@ pub fn skydive_request_profile_lease(station : String, id : String, label : Stri
   match skydive_profile_lease_requester_kept.v {
     Some(f) => f(station, id, label, force_refresh)
     Option::None => ()
+  }
+}
+
+///|
+/// Whether the chosen subscription's token was refused though its station is up, as `stations` (its workspace's) say:
+/// asked again as this turns true, so an error of when the station was away never outlives it.
+pub fn skydive_lease_due(stations : Option[codec::Json], s : SkydiveUiState) -> Bool {
+  if s.auth_source != "profile" || s.auth_status != "error" || s.auth_profile_station == "" {
+    return false
+  }
+  match stations {
+    Some(codec::Json::Array(xs)) => {
+      for x in xs {
+        if text(Some(x), "station") == s.auth_profile_station { return flag(Some(x), "online") }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// Ask again for the token refused before. A session waiting on the refused one is let go of first: the microphone never
+/// turns on by itself once the station is back.
+pub fn skydive_lease_again() -> Unit {
+  let s = skydive_state_untracked()
+  if s.auth_source != "profile" || s.auth_status != "error" || skydive_capsule_is_running(s) {
+    return
+  }
+  (skydive_actions().auth_clear_lease)()
+  if skydive_lease_try_begin(skydive_now_ms()) {
+    skydive_request_profile_lease(s.auth_profile_station, s.auth_profile_id, s.auth_profile_label, false)
   }
 }
 
@@ -519,8 +553,9 @@ fn skydive_role_rank(role : String) -> Int {
 /// Filter workspace `profiles` topic JSON into deduplicated, usable online Codex subscription choices.
 /// Handles both whole `WorkspaceProfile` items (with `members`, preferring `host` > `own` > `user`) and
 /// real `client-core` / `profiles_rows` `ProfileRow` items (without `members`, resolving station names and
-/// online status from optional `stations_json`).
-pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], stations_json? : Option[codec::Json]) -> Array[SkydiveProfileChoice] {
+/// online status from optional `stations_json`). `unlinked`: the workspace's stations are not linked now, so what is
+/// kept of them does not say whether they are up, and every enabled subscription is offered.
+pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], stations_json? : Option[codec::Json], unlinked~ : Bool = false) -> Array[SkydiveProfileChoice] {
   let ws_station_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let ws_station_online : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   match stations_json {
@@ -577,7 +612,7 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
     if !members.is_empty() {
       for m in members {
         let m_opt = Some(m)
-        if !flag(m_opt, "usable") || !flag(m_opt, "online") { continue }
+        if !unlinked && (!flag(m_opt, "usable") || !flag(m_opt, "online")) { continue }
         if has(m_opt, "enabled") && !flag(m_opt, "enabled") { continue }
         if has(m_opt, "serves") && !flag(m_opt, "serves") { continue }
         let st_addr = { let s = text(m_opt, "station"); if s != "" { s } else { fallback_station } }
@@ -614,11 +649,11 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
       }
     } else {
       // Real `client-core` `profiles` topic and `sffixture` `profiles_rows` emit `ProfileRow` items without `members`.
-      if !flag(it_opt, "usable") { continue }
+      if !unlinked && !flag(it_opt, "usable") { continue }
       if has(prof, "enabled") && !flag(prof, "enabled") { continue }
       if has(prof, "serves") && !flag(prof, "serves") { continue }
       if fallback_station == "" || fallback_pid == "" { continue }
-      if ws_station_online.get(fallback_station) is Some(false) { continue }
+      if !unlinked && ws_station_online.get(fallback_station) is Some(false) { continue }
       let share_role = text(field(prof, "share"), "role")
       let role = if share_role == "user" { "user" } else if share_role != "" { "host" } else { "own" }
       let sname = match ws_station_names.get(fallback_station) {
@@ -659,6 +694,7 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
       email: email,
       plan: plan,
       station_name: best_station_name,
+      workspace_name: "",
       role: best_role,
       quota: field(prof, "quota"),
       reauth_text: text(prof, "reauthText"),
@@ -713,6 +749,78 @@ pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], statio
     out[i] = SkydiveProfileChoice::{ ..c, label: label }
   }
   out
+}
+
+///|
+/// The workspaces QCC may borrow a subscription from, `here` first: every one the person's accounts reach, each once.
+/// QCC is this computer's, not a workspace's, so its account is not tied to the one in view.
+pub fn skydive_workspaces(core : Core, here : Here) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if here.workspace != "" {
+    out.push((here.workspace, here.name))
+  }
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  seen.set(here.workspace, true)
+  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
+    Some(codec::Json::Array(accounts)) => {
+      for a in accounts {
+        for w in items(Some(a), "workspaces") {
+          let id = text(Some(w), "id")
+          if id == "" || seen.get(id) is Some(true) { continue }
+          seen.set(id, true)
+          out.push((id, text(Some(w), "name")))
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+///|
+/// Whether `workspace`'s stations are left unlinked: not the one in view, and the device follows that one alone
+/// (`prefs.otherWorkspaces`). They read as offline then, up or not; the core links them as QCC asks for its token.
+fn skydive_unlinked(core : Core, here : Here, workspace : String) -> Bool {
+  workspace != here.workspace && pref(core, "otherWorkspaces") == "off"
+}
+
+///|
+/// The Codex subscriptions `workspace` lends, each on a station of its own.
+pub fn skydive_choices_in(core : Core, here : Here, workspace : String, name : String) -> Array[SkydiveProfileChoice] {
+  let asked = collections::ordered_map_from_array([("scope", codec::Json::String(workspace))])
+  let profiles = (core.topic)("profiles", asked).get().value
+  let stations = (core.topic)("stations", asked).get().value
+  let out : Array[SkydiveProfileChoice] = []
+  for c in skydive_codex_profile_choices(profiles, stations_json=stations, unlinked=skydive_unlinked(core, here, workspace)) {
+    if workspace_of(c.station) == workspace {
+      out.push(SkydiveProfileChoice::{ ..c, workspace_name: name })
+    }
+  }
+  out
+}
+
+///|
+/// Where the chosen subscription is: its workspace's name, its station's, and whether that station is known to be offline.
+/// Read of its own workspace, whichever is in view. None where no subscription is chosen.
+pub fn skydive_profile_place(core : Core, here : Here, s : SkydiveUiState) -> Option[(String, String, Bool)] {
+  if s.auth_source != "profile" || s.auth_profile_station == "" || s.auth_profile_id == "" {
+    return Option::None
+  }
+  let ws = workspace_of(s.auth_profile_station)
+  let place = here_of(core, ws, "")
+  match stations_of(core, place).value {
+    Some(codec::Json::Array(xs)) => {
+      for x in xs {
+        if text(Some(x), "station") == s.auth_profile_station {
+          let n = text(Some(x), "name")
+          let away = has(Some(x), "online") && !flag(Some(x), "online") && !skydive_unlinked(core, here, ws)
+          return Some((place.name, if n != "" { n } else { station_name(s.auth_profile_station) }, away))
+        }
+      }
+    }
+    _ => ()
+  }
+  Some((place.name, station_name(s.auth_profile_station), false))
 }
 
 pub fn skydive_set_capsule_window_id(wid : Int) -> Unit {

@@ -309,6 +309,21 @@ fn review_r22_restored_route(late : Bool) -> Unit {
     "station links after selecting B: A=" + linked(sess, IT_WS1, IT_ST1).to_string() + " B=" + linked(sess, IT_WS2, IT_ST2).to_string() + " frames: " + emitted_text())
 }
 
+test "QCC's token links its account's workspace though the device follows only the one in view" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  let _ = store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}")
+  let _ = reconcile_station_autodial(sess)
+  rbc_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "only the workspace in view is linked")
+  send(h, sess, "{\"id\":2211,\"call\":\"profile.codexToken\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST2 + "\",\"id\":\"cx\"}}")
+  rbc_must(sess.core.is_xshare_held(IT_WS2) && linked(sess, IT_WS2, IT_ST2), "the account's workspace is linked while its station is asked")
+  rbc_must(emitted("\"id\":2211,\"error\"") == 0, "not refused as offline before it was dialed: " + emitted_text())
+}
+
 test "review R22 choosing the only linked workspace attaches its station" {
   review_r22_restored_route(false)
 }
