@@ -44,12 +44,14 @@ fn open_limit_ms(db : sql_db::Db, key : String) -> Int64 {
 fn open_deadline_delay(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let shortest = sessions_actors::open_timeout_ms_for_runtime("").to_int64()
   let opens = opens_under_way(owner, now_mono_ms)
+  // (what its processes said is heard first: a prompt written just in time is no start given up)
+  let heard = !owner.box.waiting()
   let mut best = -1L
   for key in opens.keys() {
     let spent = now_mono_ms - opens[key].since_mono_ms
     // (its runtime read only once the shortest of them is over)
     let limit = if spent < shortest { shortest } else { open_limit_ms(db, key) }
-    let left = if spent >= limit { 0L } else { limit - spent }
+    let left = if spent >= limit { if heard { 0L } else { 1L } } else { limit - spent }
     if best < 0L || left < best { best = left }
   }
   best

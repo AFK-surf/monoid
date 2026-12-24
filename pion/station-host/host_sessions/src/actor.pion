@@ -2147,7 +2147,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let plugin_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L)
       drain_plugin_connects(w, budget_ms=plugin_ms)
       let runner_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), SETTLE_RUNNERS_MS, 2000L, min_ms=250L)
-      for item in limit_checks_left(owner) { let _ = box.send(Request::Ended(item.0, item.1, item.2, item.3)) }
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths),wait_ms=runner_ms)
       // (what the next process takes of connect threads' first stations: each mark with its pin)
       for broken in route_intent_without_pin(db) { io_eprintln(w,"WARN " + broken) }

@@ -343,12 +343,14 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Boo
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let had_wait = owner.waiting.contains(key)
+  let kept = kept_wait_stands(owner, key)
+  let _ = owner.failover.turn_ends.kept_waits.remove(key)
   cancel_waiting(owner, key)
   net_forget(owner, key)
   let _ = owner.failover.refill_failures.remove(key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if owner.failover.cap_queue.remove(key) { owner.release_slot(key) }
-  stop_wait_in_db(db, key, refill=had_wait)
+  stop_wait_in_db(db, key, refill=had_wait) || kept
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {
@@ -673,6 +675,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if timer.due_mono_ms <= now_mono_ms { due.push((key, timer)) }
   }
   let mut drain = false
+  let untaken : Array[String] = []
   for item in due {
     let (key, timer) = item
     if owner.rooms.held(key) || moving_here(owner,key) { continue }
@@ -689,7 +692,10 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => { borrow_abandon(owner, key); continue }
     }
-    if has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
+    if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+      if overload_input(db, owner, key) { clear_failed_input(owner, key); untaken.push(key) }
+      continue
+    }
     // (an open turn nothing runs would hide the turn that waits)
     match close_orphan_turns(db, owner, key) {
       Err(err) => {
@@ -713,6 +719,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if !refill && secs <= 0L { continue }
     let _ = run_waiting_wake(w, s, e, db, owner, key, srow, last, secs, now_mono_ms)
   }
+  if untaken.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(untaken)) { Err(err) => io_eprintln(w, err); _ => () } }
   if drain { let _ = deliver_pending(w, s, e, db, owner) }
 }
 
@@ -828,7 +835,8 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
   let lost = !refill && !retrying && waited_on_stopped(owner, key)
-  let turn_kind = if refill || retrying || lost { "resume" } else { "nudge" }
+  let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
+  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => { owner.release_slot(key); io_eprintln(w, err); return false }
     _ => ()
@@ -843,7 +851,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       None => wait_over_prompt(secs)
     }
   }
-  let prompt = user_line(body)
+  let prompt = match again { Some(k) => k.prompt; None => user_line(body) }
   let failure = [TurnFailKind::Other]
   let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep, failure~) {

@@ -173,3 +173,7 @@ test("hub-rig(turn-ends-stopped-chat): a chat stopped by a move says why as a pe
 test("hub-rig(turn-ends-after-refill): a chat that waited for its allowance is told so, never that it changed accounts", () => runSuite("turn-ends-after-refill"));
 test("hub-rig(turn-ends-account-came): an account added wakes the chats of its runtime whose start failed", () => runSuite("turn-ends-account-came"));
 test("hub-rig(turn-ends-billed-start): a new chat begun on an account billed per use because the subscriptions are spent tells the managers", () => runSuite("turn-ends-billed-start"));
+test("hub-rig(turn-ends-overloaded-start): a message a model at capacity never took is held for the whole wait, over another chat's turn and a restart", () => runSuite("turn-ends-overloaded-start"));
+test("hub-rig(turn-ends-start-again): a turn of the station's own whose start failed is tried again with its own words", () => runSuite("turn-ends-start-again"));
+test("hub-rig(turn-ends-answered): a person's answer given to a working agent ends what it asked, a notice does not", () => runSuite("turn-ends-answered"));
+test("hub-rig(turn-ends-wait-stopped): a chat stopped while it needs a person and waits is told so, once", () => runSuite("turn-ends-wait-stopped"));

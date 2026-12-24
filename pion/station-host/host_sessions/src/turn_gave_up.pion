@@ -13,10 +13,19 @@ struct TurnEnds {
   profiles : ProfilesSeen
   limit_checks : Map[String, LimitCheck]
   opens : Map[String, OpenDeadline]
+  starts : Map[String, KeptStart]
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), opens: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), opens: Map::new(), starts: Map::new() }
+}
+
+// Session `key` where it still goes on here: not archived, nor handed over or on its way.
+fn session_going_on(db : sql_db::Db, key : String) -> Option[Map[String, base_codec::Json]] {
+  match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [base_codec::json_str(key)]) {
+    Ok(r) => r
+    Err(_) => None
+  }
 }
 
 // How much of an agent's last words is quoted (actor.ts `FALLBACK_MOST`).
@@ -24,8 +33,10 @@ let GAVE_UP_SAID_MOST : Int = 4000
 
 // A turn that told nobody anything, past its nudges or with none of the station's tools to reach, whatever its runtime
 // (sessions_actors `give_up_k`): the station says so in its chat, with the agent's own last words quoted where it said
-// any (none of mar's, which are not its reply), and its opener is told the same (`gave_up_words`).
+// any (none of mar's, which are not its reply), and its opener is told the same (`gave_up_words`). One archived or
+// handed over meanwhile is told nothing.
 fn turn_gave_up(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, said : String, now_ms : Int64) -> Unit {
+  if session_going_on(db, key).is_none() { return }
   let words = failover_words(w_opt, owner.data)
   let last = if session_runtime_of(db, key) == "mar" { "" } else { said.trim() }
   let (text, code) = if last == "" {

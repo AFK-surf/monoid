@@ -73,6 +73,8 @@ fn suite_circuit_breaker(w : World) -> Unit {
     failing.fail("API Error: 529 overloaded_error")
     rig.wait_idle(k5)
     sa_is(sa_open(rig), "acct-payg", "open a third time")
+    // (a model at capacity is tried again by itself: not here, where the next chats' turns are looked at)
+    rig_assert(rig.member_post("/sessions/" + k5 + "/stop", "{}").0 == 200, "its wait stopped")
     rig.advance_ms(150000L)
     let (k6, t6) = rig.open_chat(title="circuit-6")
     let (k7, t7) = rig.open_chat(title="circuit-7")

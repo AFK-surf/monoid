@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_upkeep"
 import "sessions_actors"
 import "sql_db"
@@ -29,16 +30,52 @@ fn overloaded_wait(
   owner.release_slot(key)
   let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
   let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, tag)
-  // (messages it never took are held until then, not handed again at once)
-  match run.pending {
-    Some(p) if run.opening => {
-      let _ = owner.waiting.remove(key)
-      net_redeliver_at(owner, key, session_runtime_of(db, key), now_mono_ms + secs * 1000L)
-      fail_input(owner, key, p.newest)
-    }
-    _ => ()
-  }
+  // (messages it never took are held until that wait is over, then given again: `fire_due_waiting`)
+  match run.pending { Some(p) if run.opening => fail_input(owner, key, p.newest); _ => () }
+  keep_start(db, owner, key, run)
   true
+}
+
+fn overload_waits(last : Map[String, base_codec::Json]) -> Bool {
+  is_retrying_wait(last) && text_column(last, "detail").starts_with("overloaded")
+}
+
+// Whether messages of `key` its model at capacity never took are held until its wait is over.
+fn overload_held(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  owner.waiting.contains(key) && overload_input(db, owner, key)
+}
+
+fn overload_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if !owner.failed_input.contains(key) { return false }
+  match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(last)) => overload_waits(last)
+    _ => false
+  }
+}
+
+// Such waits taken up again (a restart, a handover) hold the messages they held: all of them said before the turn
+// ended. A chat spoken in since goes on at once, as it would have.
+fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let held : Map[String, Bool] = Map::new()
+  for key in owner.waiting.keys() {
+    let last = match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
+    if !overload_waits(last) { continue }
+    let since = db.first(
+      "SELECT 1 FROM (SELECT thread,n FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT thread,n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.at>?2 LIMIT 1",
+      [base_codec::json_str(key), sql_db::row_val(last, "ended_at")],
+    )
+    if since is Ok(None) { held.set(key, true) }
+  }
+  if held.is_empty() { return }
+  match deliver_pending_prepare(db, owner, fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}) {
+    Ok(batches) => {
+      for b in batches {
+        let key = text_column(b.session, "key")
+        if held.contains(key) { fail_input(owner, key, b.newest()) }
+      }
+    }
+    Err(_) => ()
+  }
 }
 
 // Whether `turn`'s own runtime said the model is at capacity in its chat already (codex.pion `OverloadNotice`): the

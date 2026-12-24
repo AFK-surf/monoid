@@ -10,7 +10,7 @@ let KEPT_ASK_THREADS : Int = 20
 // about the same message, and its own wait still runs. The wait's seconds where so.
 fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Option[Int64] {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
-  if run.queue.seq > 0 || run.unread { return None }
+  if run.queue.said || run.unread { return None }
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(run.turn)
   let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 2", [k]) { Ok(rs) => rs; Err(_) => return None }
@@ -59,6 +59,11 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> 
 fn arm_kept_wait(owner : TurnOwner, key : String, seconds : Int64, now_mono_ms : Int64) -> Unit {
   if seconds <= 0L || owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + seconds * 1000L, seconds })
+}
+
+// Whether `key` waits so: its turn is not recorded as waiting, so a stop is told of this wait here alone.
+fn kept_wait_stands(owner : TurnOwner, key : String) -> Bool {
+  owner.waiting.contains(key) && owner.failover.turn_ends.kept_waits.contains(key)
 }
 
 // Whether turn `last` of `key` waits: it said so, or it asks as before with its own wait kept.

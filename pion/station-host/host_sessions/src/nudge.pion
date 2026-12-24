@@ -122,17 +122,12 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     clear_said_turn(owner,key)
     return false
   }
-  let session = if (n.lost || n.count < most) && !owner.rooms.held(key) {
-    match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)",[k]) {
-      Ok(Some(r)) => Some(r)
-      _ => None
-    }
-  } else { None }
-  let srow = match session {
-    Some(r) => r
-    None => {
-      // (one archived or handed over meanwhile is told nothing)
-      if session_here(db,key) { turn_gave_up(Some(w),db,owner,key,run.turn,n.answer,owner.wall_ms(w)) }
+  let asked_out = !n.lost && n.count >= most
+  let srow = match session_going_on(db,key) {
+    Some(r) if !asked_out && !owner.rooms.held(key) => r
+    _ => {
+      // (one held is not asked now, which is no giving up)
+      if asked_out { turn_gave_up(Some(w),db,owner,key,run.turn,n.answer,owner.wall_ms(w)) }
       let _ = owner.nudging.remove(key)
       clear_said_turn(owner, key)
       return false

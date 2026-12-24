@@ -70,11 +70,16 @@ fn limit_checks_due(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, n
   due
 }
 
-// The ends still waiting as the station stops: each as it failed.
+// The ends still waiting as the station stops: each as it failed, of a turn still under way.
 fn limit_checks_left(owner : TurnOwner) -> Array[(String, String, Option[String], TurnFailKind)] {
   let checks = owner.failover.turn_ends.limit_checks
   let left : Array[(String, String, Option[String], TurnFailKind)] = []
-  for key in checks.keys() { left.push((key, checks[key].turn, Some(checks[key].error), checks[key].fail_kind)) }
+  for key in checks.keys() {
+    match owner.active.get(key) {
+      Some(r) if r.turn == checks[key].turn => left.push((key, checks[key].turn, Some(checks[key].error), checks[key].fail_kind))
+      _ => ()
+    }
+  }
   checks.clear()
   left
 }
@@ -101,12 +106,17 @@ fn limit_shown_on(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key
 }
 
 // Profile `id`'s allowance asked again now (accounts/index.ts `readQuota`): None where it cannot be, else whether the
-// answer is there already (only where nothing is asked in the background, hub_rig: what is kept of it).
+// answer is there already (what is kept of it: a login probed a moment ago, or nothing asked in the background, hub_rig).
 fn ProfileDoor::quota_again(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64) -> Option[Bool] {
   let p = match profile_from_config(w_opt, self.data, id) { Some(v) => v; None => return None }
   if self.tokens.suppress_bg_io { return Some(true) }
-  let asked = if is_borrowed(p) { self.submit_ask_host(id, false, None) } else if is_local_claude_setup_token_at(self.data, p, now_ms) {
-    self.token_quota_at(w_opt, db, owner, id, true, None, now_ms).is_none()
-  } else { self.submit_quota(id, p, None) }
-  if asked { Some(false) } else { None }
+  if !is_borrowed(p) && is_local_claude_setup_token_at(self.data, p, now_ms) {
+    // (one probed a moment ago is not probed again: what it told stands; one being probed now is waited for)
+    let probed = self.tokens.probing.contains(id)
+    return match self.token_quota_at(w_opt, db, owner, id, true, None, now_ms) {
+      None => Some(false)
+      Some(r) => if r.status == 200 { Some(!probed) } else { None }
+    }
+  }
+  if (if is_borrowed(p) { self.submit_ask_host(id, false, None) } else { self.submit_quota(id, p, None) }) { Some(false) } else { None }
 }

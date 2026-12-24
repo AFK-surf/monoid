@@ -1162,13 +1162,14 @@ fn handle_turn_ended_failover_with(
   if (fail_kind is TurnFailKind::ModelUnsupported) || error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
-  if fail_kind is TurnFailKind::Overloaded {
+  // (named by its kind or by its words alone, it is one: the words its notice and its circuit read too)
+  let reason = turn_fail_reason(fail_kind, error_msg)
+  if reason is station_drivers::FailureReason::Overloaded {
     return overloaded_wait(w_opt, engine, db, owner, key, run, error_msg, now_ms, now_mono_ms)
   }
   if !(fail_kind is TurnFailKind::Network) { let _ = owner.failover.overloaded_retries.remove(key) }
   // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
   if upstream_failed(fail_kind, error_msg) { return false }
-  let reason = turn_fail_reason(fail_kind, error_msg)
   match reason {
     // Only explicit model_unsupported (handled above) moves to another account and poisons the negative model
     // cache (matching Node actor_run_turn / hub.ts); catch-all FailureReason::Model errors (stalls, Empty prompt,

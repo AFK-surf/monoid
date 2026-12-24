@@ -132,7 +132,8 @@ fn net_failed(
       if engine.end_turn(run.turn, "failed", base_codec::json_str("network: " + error_msg), base_codec::json_str("waiting"), base_codec::json_num(secs), stop_key=Some(key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) }
       owner.release_slot(key)
       owner.borrow.sync_local_active(owner)
-      // (one that held no message is tried again as the turn it is)
+      // (one that held no message is tried again as the turn it is, kept_start.pion)
+      keep_start(db, owner, key, run)
       if held == "" { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + net_seconds(secs) * 1000L, seconds: net_seconds(secs) }) }
       true
     }
@@ -167,6 +168,7 @@ fn net_retry_wait(
       None => m.set(ps, "")
     }
   })
+  keep_start(db, owner, key, run)
   net_tell(w_opt, db, owner, key, run.turn, now_ms)
   engine.app.gen().counters.now = now_ms.to_double()
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])

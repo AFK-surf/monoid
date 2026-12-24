@@ -1,0 +1,84 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn edges_said(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT count(*) n FROM entries WHERE author_kind='station'", []) { Ok(Some(r)) => int_column(r, "n"); _ => panic("entries") }
+}
+
+test "a login probed a moment ago is judged by what it told, and one being probed is waited for" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("limit-probed")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let now = 1700000000000L
+  let home = dir + "/homes/cc-tok"
+  debug_assert(station_sys::mkdir_p(home), "home")
+  let creds = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-limit-probed\",\"scopes\":[\"user:inference\"],\"expiresAt\":1700003600000}}"
+  debug_assert(station_sys::write_file_mode(home + "/.credentials.json", creds.to_bytes(), 384, false), "credentials")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc-tok\",\"name\":\"lin\",\"runtime\":\"claude\",\"home\":\"homes/cc-tok\",\"access\":{\"kind\":\"subscription\"}}]}".to_bytes(), 384, false), "config")
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  keep_checked_at(db, "cc-tok", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  owner.active.set("s1", Running::{ ..hr_mk_running("t1", 1L, None, opening=false), profile: "cc-tok", steerable: true })
+
+  debug_assert(door.token_quota_at(None, db, owner, "cc-tok", true, None, now).is_none(), "a person asked: probed")
+  let asked = door.quota_again(None, db, owner, "cc-tok", now + 10L)
+  debug_assert(asked == Some(false), "being probed: its answer is waited for")
+  let mut ticket = 0L
+  let mut gen = ""
+  for pj in ajq_drain_pool_jobs(pool) { match pj.work { Probe("cc-tok", _, _, g, t) => { gen = g; ticket = t }; _ => () } }
+  let info = "{\"status\":\"rejected\",\"utilization\":1.0,\"resetsAt\":1700010000,\"rateLimitType\":\"five_hour\"}"
+  let _ = door.probed_at(None, db, owner, None, "cc-tok", gen, info, "told", ticket, now + 50L)
+
+  debug_assert(limit_asked(owner, "s1", "t1", Some("Something odd came back"), TurnFailKind::Other, 1000L, fn(id : String) -> Option[Bool] { door.quota_again(None, db, owner, id, now + 100L) }), "probed a moment ago: what it told is read")
+  debug_assert(limit_checks_delay(owner, 1000L) == 0L, "at once")
+  let due = limit_checks_due(None, db, owner, 1000L, now + 100L)
+  debug_assert(due.length() == 1 && due[0].2 == Some("limit:: Something odd came back"), "the account's allowance is used up")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a turn that ends with no state in a chat archived, moved away or held is not said to have told nobody" (w : World) {
+  station_sys::set_world(w)
+  for c in [("", 2, false, true), ("UPDATE sessions SET archived_at=5 WHERE key='s1'", 2, false, false), ("UPDATE sessions SET ws='handed:far' WHERE key='s1'", 2, false, false), ("", 0, true, false)] {
+    let (gone, count, held, told) = c
+    let dir = scratch("nudge-gone")
+    let db = nudge_db(dir)
+    if gone != "" { debug_assert(db.run(gone, []).is_ok(), gone) }
+    debug_assert(db.run("INSERT INTO turns (id,session_key,kind,started_at,thread) VALUES ('t2','s1','nudge',1200,7)", []).is_ok(), "turn")
+    let owner = wt_test_owner(dir)
+    let engine = r2_test_engine(dir, owner.events)
+    let run = hr_mk_running("t2", 7L, None, opening=false)
+    owner.active.set("s1", run)
+    let n = Nudging::new()
+    n.count = count
+    n.posted = held
+    owner.nudging.set("s1", n)
+    if held { debug_assert(owner.rooms.start_stopped("s1"), "held") }
+    scope(w, fn(s : Scope) -> Unit { debug_assert(!nudge_undeclared(w, s, engine, db, owner, "s1", run), "not asked again") })
+    debug_assert(edges_said(db) == (if told { 1L } else { 0L }), gone + (if held { " held" } else { "" }) + ": said " + edges_said(db).to_string())
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "a start at its deadline is given up only once what its process said is heard" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("open-heard")
+  let db = nudge_db(dir)
+  let owner = wt_test_owner(dir)
+  owner.active.set("s1", hr_mk_running("t1", 7L, None))
+  debug_assert(open_deadline_delay(db, owner, 0L) == 120000L, "from its start")
+  debug_assert(owner.box.send(Request::Written("s1", "t1")), "its prompt is written")
+  debug_assert(open_deadline_delay(db, owner, 120000L) == 1L, "heard first")
+  debug_assert(owner.box.receive() is Some(Written(_, _)), "taken in")
+  debug_assert(open_deadline_delay(db, owner, 120000L) == 0L, "nothing more to hear")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -1057,6 +1057,7 @@ fn deliver_pending_with(
         if r.send_batch(prompt, now_ms) {
           r.clear_steer_written()
           r.pending = Some(pending)
+          if batch.deliveries.length() > 0 { r.queue.said = true }
           mark_tags_told(owner, key, tags)
           r.mark_unread_deliveries(batch.deliveries)
         }
