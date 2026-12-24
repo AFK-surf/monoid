@@ -1076,6 +1076,10 @@ jobs:
                 # the voice input microphone pieces and messages, every platform (speech_pcm.h, pure C)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$rtmp/speech_pcm_test"
                 "$rtmp/speech_pcm_test"
+                # an update straight from a preview made before the rename: its feed and channel under their old names
+                # (linux_env_carry.h, against the launcher install.sh writes; run from the root of the repository)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/linux_env_carry_test.c -o "$rtmp/linux_env_carry_test"
+                "$rtmp/linux_env_carry_test"
                 # what the hosts hand the station installer, Windows uninstall command (bin/stillfail.ps1, word for word),
                 # monoid->stillfail station home resolution, and Windows setup.c station_with_app decision
                 cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$rtmp/station_install_test"
