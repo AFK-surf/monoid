@@ -357,7 +357,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
   match owner.mcp {
-    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email,changed=fn() -> Unit { overview_changed(owner) }) { Some(r) => return r; None => () }
+    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email,mcp_told=fn() -> Unit { overview_changed(owner) }) { Some(r) => return r; None => () }
     None => ()
   }
   if ask.method == "GET" && path == "/copies/settings" {

@@ -103,7 +103,7 @@ test "overview told: an MCP server written, taken out or connected anew is told 
   scope(w, fn(s : Scope) -> Unit {
     let managed = host_upkeep::ManagedMcp::start(w, s, data, None)
     let ask = fn(manages : Bool, method : String, path : String, body : String) -> (Int, Option[Int64]) {
-      let status = match mcp_servers_route(w, data, managed, manages, method, path, body, "lin@example.com", changed=fn() -> Unit { overview_changed(owner) }) { Some(r) => r.status; None => 0 }
+      let status = match mcp_servers_route(w, data, managed, manages, method, path, body, "lin@example.com", mcp_told=fn() -> Unit { overview_changed(owner) }) { Some(r) => r.status; None => 0 }
       (status, person_told_after(owner.box))
     }
     let one = "{\"servers\":{\"docs\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\",\"enabled\":false}}}"

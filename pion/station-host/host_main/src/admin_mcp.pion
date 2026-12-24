@@ -10,7 +10,7 @@ fn register_mcp_servers(w : World, routes : host_http::Routes, data : String, ma
     host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let path = req.path.slice("/admin-api".length(), req.path.length())
       host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-        match host_sessions::mcp_servers_route(w, data, managed, true, method, path, raw, "local", changed=fn() -> Unit { if sessions.try_send(host_sessions::Request::PersonChangedOverview) { host_sessions::wake() } }) {
+        match host_sessions::mcp_servers_route(w, data, managed, true, method, path, raw, "local", mcp_told=fn() -> Unit { if sessions.try_send(host_sessions::Request::PersonChangedOverview) { host_sessions::wake() } }) {
           Some(r) => r
           None => host_http::Reply::{ status: 404, body: "{\"error\":\"not found\"}" }
         }
