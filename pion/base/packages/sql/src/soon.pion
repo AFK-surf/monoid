@@ -16,6 +16,165 @@ pub fn Sql::run_soon(
   }, deadline_ms=deadline_ms)
 }
 
+fn sql_skip_ws_and_comments_checked(sql : String, start : Int, end : Int) -> Int {
+  let mut i = start
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if sql_is_tx_space(c) {
+      i += 1
+    } else if i + 2 < end && c == 239 && sql.code_unit_at(i + 1) == 187 && sql.code_unit_at(i + 2) == 191 {
+      i += 3
+    } else if i + 1 < end && c == 45 && sql.code_unit_at(i + 1) == 45 {
+      i += 2
+      while i < end && sql.code_unit_at(i) != 10 { i += 1 }
+    } else if i + 1 < end && c == 47 && sql.code_unit_at(i + 1) == 42 {
+      i += 2
+      let mut closed = false
+      while i + 1 < end {
+        if sql.code_unit_at(i) == 42 && sql.code_unit_at(i + 1) == 47 {
+          i += 2
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if !closed { return end }
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn sql_is_lex_ident(c : Int) -> Bool {
+  sql_is_ident(c) || c == 36 || c >= 128
+}
+
+fn sql_skip_delimited(sql : String, start : Int, end : Int, close_ch : Int, doubled_escape : Bool) -> Int {
+  let mut i = start + 1
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == close_ch {
+      if doubled_escape && i + 1 < end && sql.code_unit_at(i + 1) == close_ch { i += 2 } else { return i + 1 }
+    } else {
+      i += 1
+    }
+  }
+  -1
+}
+
+fn sql_read_word_end(sql : String, start : Int, end : Int) -> Int {
+  let mut i = start
+  while i < end && sql_is_lex_ident(sql.code_unit_at(i)) { i += 1 }
+  i
+}
+
+fn sql_word_eq_ci(sql : String, start : Int, word_end : Int, lower : String) -> Bool {
+  if word_end - start != lower.length() { return false }
+  for i in 0..<lower.length() {
+    let mut c = sql.code_unit_at(start + i)
+    if c >= 65 && c <= 90 { c += 32 }
+    if c != lower.code_unit_at(i) { return false }
+  }
+  true
+}
+
+/// Classify SQL executed while a deferred batch (`soon_open`) is active:
+/// 0 = ordinary statement or legal multi-statement/trigger DDL, 1 = standalone COMMIT/END,
+/// 2 = standalone ROLLBACK, 3 = disallowed transaction control or unsafe/unterminated script.
+fn sql_classify_active_soon_sql(sql : String) -> Int {
+  let len = sql.length()
+  for i in 0..<len {
+    if sql.code_unit_at(i) == 0 { return 3 }
+  }
+  let mut i = 0
+  let mut stmt_count = 0
+  let mut end_kind = 0
+  let mut at_stmt_start = true
+  let mut stmt_word_idx = 0
+  let mut is_create = false
+  let mut trigger_header = false
+  let mut in_trigger_body = false
+  let mut case_depth = 0
+  let mut tx_end_state = 0
+  while i < len {
+    i = sql_skip_ws_and_comments_checked(sql, i, len)
+    if i < 0 { return 3 }
+    if i >= len { break }
+    let c = sql.code_unit_at(i)
+    if c == 59 {
+      if !in_trigger_body {
+        at_stmt_start = true
+        stmt_word_idx = 0
+        is_create = false
+        trigger_header = false
+        tx_end_state = 0
+      }
+      i += 1
+      continue
+    }
+    if c == 39 || c == 34 || c == 96 || c == 91 {
+      if at_stmt_start { stmt_count += 1; at_stmt_start = false }
+      if tx_end_state != 0 { return 3 }
+      i = sql_skip_delimited(sql, i, len, if c == 91 { 93 } else { c }, c != 91)
+      if i < 0 { return 3 }
+      continue
+    }
+    if sql_is_lex_ident(c) {
+      let w_end = sql_read_word_end(sql, i, len)
+      if in_trigger_body {
+        if sql_word_eq_ci(sql, i, w_end, "case") {
+          case_depth += 1
+        } else if sql_word_eq_ci(sql, i, w_end, "end") {
+          if case_depth > 0 { case_depth -= 1 } else { in_trigger_body = false }
+        }
+        i = w_end
+        continue
+      }
+      if at_stmt_start {
+        stmt_count += 1
+        at_stmt_start = false
+        stmt_word_idx = 1
+        if sql_word_eq_ci(sql, i, w_end, "begin") || sql_word_eq_ci(sql, i, w_end, "savepoint") || sql_word_eq_ci(sql, i, w_end, "release") { return 3 }
+        if sql_word_eq_ci(sql, i, w_end, "commit") || sql_word_eq_ci(sql, i, w_end, "end") {
+          end_kind = 1
+          tx_end_state = 1
+        } else if sql_word_eq_ci(sql, i, w_end, "rollback") {
+          end_kind = 2
+          tx_end_state = 2
+        } else if sql_word_eq_ci(sql, i, w_end, "create") {
+          is_create = true
+        }
+      } else if tx_end_state != 0 {
+        if (tx_end_state == 1 || tx_end_state == 2) && sql_word_eq_ci(sql, i, w_end, "transaction") { tx_end_state = 3 } else { return 3 }
+      } else if is_create && !trigger_header {
+        stmt_word_idx += 1
+        if stmt_word_idx == 2 {
+          if sql_word_eq_ci(sql, i, w_end, "trigger") {
+            trigger_header = true
+          } else if !sql_word_eq_ci(sql, i, w_end, "temp") && !sql_word_eq_ci(sql, i, w_end, "temporary") {
+            is_create = false
+          }
+        } else if stmt_word_idx == 3 {
+          if sql_word_eq_ci(sql, i, w_end, "trigger") { trigger_header = true } else { is_create = false }
+        }
+      } else if trigger_header && sql_word_eq_ci(sql, i, w_end, "begin") {
+        in_trigger_body = true
+        trigger_header = false
+        is_create = false
+        case_depth = 0
+      }
+      i = w_end
+      continue
+    }
+    if at_stmt_start { stmt_count += 1; at_stmt_start = false }
+    if tx_end_state != 0 { return 3 }
+    i += 1
+  }
+  if in_trigger_body { return 3 }
+  if end_kind != 0 { if stmt_count == 1 { end_kind } else { 3 } } else { 0 }
+}
+
 /// Borrow the caller's transaction or share a deferred commit on this connection.
 /// The earliest absolute deadline wins. The callback writes only through the borrowed burst.
 pub fn Sql::in_soon_tx[T](
@@ -33,7 +192,7 @@ pub fn Sql::in_soon_tx[T](
       SqlResult::Err(e) => return SqlResult::Err(e)
       SqlResult::Ok(true) => return f(Burst::in_step(self))
       SqlResult::Ok(false) =>
-      match self.exec_now("BEGIN IMMEDIATE") {
+      match self.exec_now("BEGIN IMMEDIATE", internal_tx=true) {
         SqlResult::Err(e) => return SqlResult::Err(e)
         SqlResult::Ok(_) => {
           self.soon_open = true
@@ -43,23 +202,24 @@ pub fn Sql::in_soon_tx[T](
       }
     }
   }
-  let batch_before = self.soon_batches
+  let batch_id = self.soon_batches
   self.in_soon_depth += 1
   let losses_before = self.soon_losses
+  let auto_losses_before = self.soon_auto_losses
   let res = f(Burst::in_step(self))
   self.in_soon_depth -= 1
   match res {
     SqlResult::Ok(n) => {
       if self.soon_losses != losses_before {
-        if self.soon_open { self.rollback_soon() }
+        if self.soon_open && (self.soon_batches == batch_id || self.soon_auto_losses != auto_losses_before) { self.rollback_soon() }
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
       } else {
-        if self.soon_open { self.arm_soon_timer(schedule, deadline_ms, opened) }
+        if self.soon_open && self.soon_batches == batch_id { self.arm_soon_timer(schedule, deadline_ms, opened) }
         SqlResult::Ok(n)
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open && self.soon_batches == batch_before { self.rollback_soon() }
+      if self.soon_open && self.soon_batches == batch_id { self.rollback_soon() }
       SqlResult::Err(e)
     }
   }
@@ -99,6 +259,36 @@ pub fn Sql::rollback_soon(self : Sql) -> Unit {
   self.do_rollback_soon()
 }
 
+fn Sql::take_all_savepoint_undo(self : Sql) -> Array[() -> Unit] {
+  let undos : Array[() -> Unit] = Array::with_capacity(self.savepoint_undo.length())
+  for item in self.savepoint_undo {
+    undos.push(item.1)
+  }
+  self.savepoint_undo.clear()
+  undos
+}
+
+fn run_undo_lifo(undos : Array[() -> Unit]) -> Unit {
+  let mut i = undos.length()
+  while i > 0 {
+    i -= 1
+    let cb = undos[i]
+    cb()
+  }
+}
+
+fn Sql::close_empty_soon_opener(self : Sql) -> Unit {
+  self.soon_open = false
+  self.soon_before_commit.clear()
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.stop_soon_timer()
+  let has_undo = self.savepoint_undo.length() > 0
+  let undos = if has_undo { self.take_all_savepoint_undo() } else { [] }
+  let _ = self.exec_now("ROLLBACK", internal_tx=true)
+  if has_undo { run_undo_lifo(undos) }
+}
+
 fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
@@ -106,8 +296,10 @@ fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.savepoint_depth = 0
   self.stop_soon_timer()
   self.soon_losses += 1L
-  let _ = self.exec_now("ROLLBACK")
-  self.run_savepoint_undo(1)
+  let has_undo = self.savepoint_undo.length() > 0
+  let undos = if has_undo { self.take_all_savepoint_undo() } else { [] }
+  let _ = self.exec_now("ROLLBACK", internal_tx=true)
+  if has_undo { run_undo_lifo(undos) }
 }
 
 /// Whether a deferred batch is open on this connection (its writes not committed yet).
@@ -163,9 +355,10 @@ fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
 
 // Each runs once, in the order registered, as a nested step of the batch (so its writes never settle the batch
 // themselves); one a callback registers runs after it.
-fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
+fn Sql::run_soon_before_commit(self : Sql, batch_id : Int64) -> SqlResult[Unit] {
   let losses_before = self.soon_losses
-  while self.soon_before_commit.length() > 0 && self.soon_open && self.soon_losses == losses_before {
+  let auto_losses_before = self.soon_auto_losses
+  while self.soon_before_commit.length() > 0 && self.soon_open && self.soon_batches == batch_id && self.soon_losses == losses_before {
     let cb = self.soon_before_commit[0].1
     self.soon_before_commit_drop(0)
     self.in_soon_depth += 1
@@ -173,10 +366,27 @@ fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
     self.in_soon_depth -= 1
     match res {
       SqlResult::Err(e) => return SqlResult::Err(e)
-      SqlResult::Ok(_) => ()
+      SqlResult::Ok(_) => {
+        if !self.soon_open || self.soon_batches != batch_id {
+          if self.soon_open && self.soon_auto_losses != auto_losses_before { self.rollback_soon() }
+          return if self.soon_losses != losses_before {
+            SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
+          } else {
+            SqlResult::Ok(())
+          }
+        }
+      }
     }
   }
-  if self.soon_open && self.soon_losses == losses_before {
+  if !self.soon_open || self.soon_batches != batch_id {
+    if self.soon_open && self.soon_auto_losses != auto_losses_before { self.rollback_soon() }
+    return if self.soon_losses != losses_before {
+      SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
+    } else {
+      SqlResult::Ok(())
+    }
+  }
+  if self.soon_losses == losses_before {
     SqlResult::Ok(())
   } else {
     SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
@@ -188,27 +398,38 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   if !self.soon_open {
     return SqlResult::Ok(())
   }
-  match self.run_soon_before_commit() {
+  let batch_id = self.soon_batches
+  match self.run_soon_before_commit(batch_id) {
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if self.soon_open && self.soon_batches == batch_id { self.rollback_soon() }
       return SqlResult::Err(e)
     }
     SqlResult::Ok(_) => ()
   }
+  if !self.soon_open || self.soon_batches != batch_id {
+    return SqlResult::Ok(())
+  }
   self.soon_open = false
   self.stop_soon_timer()
+  if self.soon_batches != batch_id {
+    return SqlResult::Ok(())
+  }
   // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
   // so what was read and shared since, a page's first value among it, stands)
-  match self.exec_now("COMMIT", seen=false) {
+  match self.exec_now("COMMIT", seen=false, internal_tx=true) {
     SqlResult::Ok(_) => {
-      self.savepoint_owners.clear()
-      self.savepoint_depth = 0
-      self.savepoint_undo.clear()
-      self.soon_commits += 1L
+      if !self.soon_open && self.soon_batches == batch_id {
+        self.savepoint_owners.clear()
+        self.savepoint_depth = 0
+        self.savepoint_undo.clear()
+        self.soon_commits += 1L
+      }
       SqlResult::Ok(())
     }
     SqlResult::Err(e) => {
-      self.do_rollback_soon()
+      if self.soon_batches == batch_id {
+        self.do_rollback_soon()
+      }
       SqlResult::Err(e)
     }
   }

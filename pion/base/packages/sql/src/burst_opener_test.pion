@@ -1,0 +1,1065 @@
+// Tests for savepoint-free Burst::in_soon_tx openers and reentrant rollback safety.
+
+import "base_codec"
+import "effect"
+import "shell"
+
+fn bo_mock(in_tx : Array[Bool], asked : Array[String], fail_if : (String) -> Option[String]) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(42))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if op == "sql.exec" || op == "sql.run" || op == "sql.all" { asked.push(stmt) }
+      if let Some(msg) = fail_if(stmt) { return shell::AskResult::Err(shell::ShellError::{ message: msg }) }
+      if op == "sql.exec" {
+        if stmt == "BEGIN IMMEDIATE" { in_tx[0] = true }
+        if stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == "ROLLBACK /*x*/" || stmt == "; END" || stmt == "; ROLLBACK /*x*/" { in_tx[0] = false }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "sql.run" && (stmt == "ROLLBACK" || stmt == "; ROLLBACK /*x*/") { in_tx[0] = false }
+      if op == "sql.all" {
+        if stmt == "ROLLBACK" || stmt == "ROLLBACK /*x*/" || stmt == "COMMIT" || stmt == "; END" || stmt == "; ROLLBACK /*x*/" { in_tx[0] = false }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_int(1))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn bo_count_prefix(asked : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for s in asked { if s.starts_with(prefix) { n += 1 } }
+  n
+}
+
+fn bo_no_sched(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+test "opener Burst::in_soon_tx skips SAVEPOINT burst_1 while preserving in_savepoint and follow-up burst_1" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "opener_ok"))
+  let inside = [false]
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    let n = unwrap_sql(b.run("INSERT INTO t (k) VALUES (1)"))
+    inside[0] = db.in_savepoint() && db.has_soon_open()
+    SqlResult::Ok(n)
+  }))
+  if !inside[0] || db.in_savepoint() || !db.has_soon_open() {
+    panic("opener must report in_savepoint inside callback and clear it on commit while keeping soon_open")
+  }
+  if !sql_strs_eq(asked, ["BEGIN IMMEDIATE", "INSERT INTO t (k) VALUES (1)"]) {
+    panic("unexpected opener SQL: " + asked.join(" | "))
+  }
+  // Second burst uses regular SAVEPOINT burst_1 / RELEASE SAVEPOINT burst_1.
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t (k) VALUES (2)")
+  }))
+  let _ = unwrap_sql(db.flush_soon())
+  if !sql_strs_eq(asked, [
+    "BEGIN IMMEDIATE", "INSERT INTO t (k) VALUES (1)",
+    "SAVEPOINT burst_1", "INSERT INTO t (k) VALUES (2)", "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]) {
+    panic("unexpected opener + follow-up SQL: " + asked.join(" | "))
+  }
+  db.close()
+}
+
+test "opener rollback closes empty tx without bumping soon_losses and runs undo LIFO" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "INSERT fail" { Some("SQLITE_CONSTRAINT: unique") } else { None }
+  }), "opener_rb"))
+  let order : Array[String] = []
+  let losses0 = db.soon_rollback_count()
+  let res = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.run("INSERT ok"))
+    db.on_savepoint_rollback(fn() -> Unit { order.push("u1") })
+    db.on_savepoint_rollback(fn() -> Unit { order.push("u2") })
+    b.run("INSERT fail")
+  })
+  if res is SqlResult::Ok(_) { panic("expected failure") }
+  if db.has_soon_open() || db.in_savepoint() || db.soon_rollback_count() != losses0 {
+    panic("opener failure must close empty tx without bumping soon_losses")
+  }
+  if !sql_strs_eq(order, ["u2", "u1"]) {
+    panic("expected LIFO undo [u2, u1], got " + order.join(","))
+  }
+  if !sql_strs_eq(asked, ["BEGIN IMMEDIATE", "INSERT ok", "INSERT fail", "ROLLBACK"]) {
+    panic("unexpected rollback SQL: " + asked.join(" | "))
+  }
+  db.close()
+}
+
+test "opener rollback and do_rollback_soon isolate reentrant undo and on_write(ROLLBACK)" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "INSERT fail" { Some("SQLITE_CONSTRAINT: unique") } else { None }
+  }), "opener_reenter_rb"))
+  let fired : Array[String] = []
+  let reopened = [false]
+  let obs_seen = [false]
+  let new_batch = [0L]
+  // Note: Sql::exec_now invokes on_write("ROLLBACK") before SQLite executes ROLLBACK.
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "ROLLBACK" && !obs_seen[0] {
+      obs_seen[0] = true
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("obs_undo") })
+      db.rollback_soon()
+    }
+  })
+  let losses0 = db.soon_rollback_count()
+  let res = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.run("INSERT old_row"))
+    db.on_savepoint_rollback(fn() -> Unit {
+      fired.push("old_undo")
+      if !reopened[0] {
+        reopened[0] = true
+        let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(nb : Burst) -> SqlResult[Int] {
+          let r = nb.run("INSERT new_batch_row")
+          new_batch[0] = db.soon_batch()
+          r
+        }))
+        let b_hold = Burst::new(db)
+        let _ = unwrap_sql(b_hold.begin())
+        db.on_savepoint_rollback(fn() -> Unit { fired.push("new_live_undo") })
+      }
+    })
+    b.run("INSERT fail")
+  })
+  if res is SqlResult::Ok(_) { panic("expected failure") }
+  if !obs_seen[0] || !reopened[0] || !db.has_soon_open() || db.soon_batch() != new_batch[0] || db.soon_rollback_count() != losses0 {
+    panic("new batch opened during undo must survive old opener cleanup")
+  }
+  if !sql_strs_eq(fired, ["old_undo"]) {
+    panic("only old_undo should run once, got " + fired.join(","))
+  }
+  db.rollback_soon()
+  if !sql_strs_eq(fired, ["old_undo", "new_live_undo"]) {
+    panic("new batch undo must stay registered until its own rollback, got " + fired.join(","))
+  }
+  db.close()
+}
+
+test "do_rollback_soon snapshots undo before ROLLBACK and preserves reopened batch" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "do_rb_reenter"))
+  let fired : Array[String] = []
+  let obs_seen = [false]
+  let reopened = [false]
+  let new_batch = [0L]
+  let held_new : Array[Burst] = []
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "ROLLBACK" && !obs_seen[0] {
+      obs_seen[0] = true
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("obs_undo") })
+    }
+  })
+  let _ = unwrap_sql(db.run_soon("INSERT old", [], bo_no_sched))
+  let ob = Burst::new(db)
+  let _ = unwrap_sql(ob.begin())
+  db.on_savepoint_rollback(fn() -> Unit {
+    fired.push("old_undo")
+    if !reopened[0] {
+      reopened[0] = true
+      let _ = unwrap_sql(db.run_soon("INSERT new", [], bo_no_sched))
+      let nb = Burst::new(db)
+      let _ = unwrap_sql(nb.begin())
+      new_batch[0] = db.soon_batch()
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("new_undo") })
+      held_new.push(nb)
+    }
+  })
+  db.rollback_soon()
+  if !obs_seen[0] || !reopened[0] || !db.has_soon_open() || db.soon_batch() != new_batch[0] {
+    panic("do_rollback_soon must not clobber batch opened during undo")
+  }
+  if !sql_strs_eq(fired, ["old_undo"]) {
+    panic("do_rollback_soon must run only old_undo, got " + fired.join(","))
+  }
+  held_new[0].rollback()
+  if !sql_strs_eq(fired, ["old_undo", "new_undo"]) {
+    panic("new_undo must run only when new batch rolls back, got " + fired.join(","))
+  }
+  db.close()
+}
+
+test "on_write(BEGIN IMMEDIATE) reentrant write falls back to SAVEPOINT burst_1" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "opener_reenter_begin"))
+  let injected = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "BEGIN IMMEDIATE" && !injected[0] {
+      injected[0] = true
+      let _ = unwrap_sql(db.run_now("INSERT observer_row", []))
+    }
+  })
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT burst_row")
+  }))
+  if !injected[0] || bo_count_prefix(asked, "SAVEPOINT burst_1") != 1 || bo_count_prefix(asked, "RELEASE SAVEPOINT burst_1") != 1 {
+    panic("dirty opener must fall back to SAVEPOINT burst_1 / RELEASE SAVEPOINT burst_1: " + asked.join(" | "))
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+}
+
+test "nested Burst inside opener uses burst_2, promotes undo on commit, and releases leaked burst_2" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "opener_nested"))
+  let fired : Array[String] = []
+  // 1) Nested rollback keeps opener open and triggers only nested undo.
+  let outer = Burst::new(db)
+  let _ = unwrap_sql(outer.in_soon_tx(bo_no_sched, fn(b1 : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b1.run("INSERT outer_1"))
+    let r2 = Burst::new(db).in_tx(fn(b2 : Burst) -> SqlResult[Int] {
+      let _ = unwrap_sql(b2.run("INSERT inner_rb"))
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("inner_rb") })
+      SqlResult::Err(shell::ShellError::{ message: "inner fail" })
+    })
+    if r2 is SqlResult::Ok(_) { panic("expected inner rollback") }
+    if !db.has_soon_open() || !db.in_savepoint() { panic("opener must remain active") }
+    // 2) Nested commit promotes undo to depth 1 for subsequent whole-batch rollback.
+    let _ = unwrap_sql(Burst::new(db).in_tx(fn(b3 : Burst) -> SqlResult[Int] {
+      let _ = unwrap_sql(b3.run("INSERT inner_ok"))
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("inner_promoted") })
+      SqlResult::Ok(1)
+    }))
+    if !sql_strs_eq(fired, ["inner_rb"]) { panic("promoted undo must not fire on commit") }
+    SqlResult::Ok(())
+  }))
+  if bo_count_prefix(asked, "SAVEPOINT burst_2") != 2 || bo_count_prefix(asked, "ROLLBACK TO SAVEPOINT burst_2") != 1 || bo_count_prefix(asked, "RELEASE SAVEPOINT burst_2") != 2 {
+    panic("unexpected nested SQL: " + asked.join(" | "))
+  }
+  // 3) Leaked nested Burst inside a fresh opener is released when opener commits.
+  let _ = unwrap_sql(db.flush_soon())
+  asked.clear()
+  let leak_outer = Burst::new(db)
+  let _ = unwrap_sql(leak_outer.in_soon_tx(bo_no_sched, fn(b1 : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b1.run("INSERT leak_outer"))
+    let leaked = Burst::new(db)
+    let _ = unwrap_sql(leaked.begin())
+    let _ = unwrap_sql(leaked.run("INSERT leak_inner"))
+    SqlResult::Ok(())
+  }))
+  if bo_count_prefix(asked, "SAVEPOINT burst_2") != 1 || bo_count_prefix(asked, "RELEASE SAVEPOINT burst_2") != 1 || db.in_savepoint() {
+    panic("leaked nested savepoint must be released by opener commit: " + asked.join(" | "))
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+
+  // 4) Whole-batch rollback on opener fires promoted undo from nested commit.
+  let in_tx2 = [false]
+  let asked2 : Array[String] = []
+  let db2 = unwrap_sql(Sql::open(bo_mock(in_tx2, asked2, fn(_) { None }), "opener_nested_promote"))
+  let fired2 : Array[String] = []
+  let res2 = Burst::new(db2).in_soon_tx(bo_no_sched, fn(b1 : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b1.run("INSERT outer_2"))
+    let _ = unwrap_sql(Burst::new(db2).in_tx(fn(b2 : Burst) -> SqlResult[Int] {
+      let _ = unwrap_sql(b2.run("INSERT inner_commit"))
+      db2.on_savepoint_rollback(fn() -> Unit { fired2.push("promoted_undo") })
+      SqlResult::Ok(1)
+    }))
+    SqlResult::Err(shell::ShellError::{ message: "abort outer" })
+  })
+  if res2 is SqlResult::Ok(_) || db2.has_soon_open() || !sql_strs_eq(fired2, ["promoted_undo"]) {
+    panic("promoted undo must fire when opener rolls back: " + fired2.join(","))
+  }
+  db2.close()
+}
+
+test "auto-rollback inside opener rejects subsequent run/commit and executes undo once" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "INSERT ioerr" {
+      in_tx[0] = false
+      Some("SQLITE_IOERR: boom")
+    } else {
+      None
+    }
+  }), "opener_auto_rb"))
+  let undos = [0]
+  let losses0 = db.soon_rollback_count()
+  let res = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT first"))
+    db.on_savepoint_rollback(fn() -> Unit { undos[0] += 1 })
+    match b.run("INSERT ioerr") {
+      SqlResult::Err(_) => ()
+      SqlResult::Ok(_) => panic("expected ioerr")
+    }
+    match b.run("INSERT after_dead") {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("follow-up run must fail with deferred batch rolled back")
+    }
+    SqlResult::Err(shell::ShellError::{ message: "propagated" })
+  })
+  if res is SqlResult::Ok(_) || undos[0] != 1 || db.has_soon_open() || db.soon_rollback_count() != losses0 + 1L {
+    panic("auto-rollback in opener must run undo once and bump soon_losses once")
+  }
+  let res_c = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT first"))
+    let _ = b.run("INSERT ioerr")
+    match b.commit() {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("follow-up commit must fail with deferred batch rolled back")
+    }
+    SqlResult::Err(shell::ShellError::{ message: "propagated" })
+  })
+  if res_c is SqlResult::Ok(_) { panic("expected commit auto-rollback failure") }
+  for s in asked {
+    if s == "INSERT after_dead" { panic("dead opener leaked write") }
+  }
+  db.close()
+}
+
+test "P1-1: on_write(INSERT) calling exec(ROLLBACK) aborts before driver runs" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "p1_1_mock"))
+  let fired = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("guarded") && !fired[0] {
+      fired[0] = true
+      let _ = db.exec("ROLLBACK")
+    }
+  })
+  // virtual opener Burst::run
+  let r2 = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('guarded')")
+  })
+  match r2 {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("P1-1 Burst::run must reject rolled-back batch before driver")
+  }
+  if !fired[0] || db.has_soon_open() || bo_count_prefix(asked, "INSERT INTO t VALUES ('guarded')") != 0 {
+    panic("P1-1 Burst::run leaked INSERT to driver: " + asked.join(" | "))
+  }
+  db.close()
+}
+
+test "P1-2: cold Burst::in_soon_tx preserves batch opened by on_write(BEGIN IMMEDIATE)" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let fail_outer = [false]
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "BEGIN IMMEDIATE" && fail_outer[0] {
+      fail_outer[0] = false
+      return Some("cannot start a transaction within a transaction")
+    }
+    None
+  }), "p1_2_mock"))
+  let opened_b = [0L]
+  let injected = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "BEGIN IMMEDIATE" && !injected[0] {
+      injected[0] = true
+      let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(nb : Burst) -> SqlResult[Int] {
+        nb.run("INSERT INTO t VALUES ('inner_b')")
+      }))
+      opened_b[0] = db.soon_batch()
+      fail_outer[0] = true
+    }
+  })
+  let res = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT outer_never")
+  })
+  if res is SqlResult::Ok(_) { panic("expected outer BEGIN IMMEDIATE error") }
+  if !injected[0] || !db.has_soon_open() || db.soon_batch() != opened_b[0] {
+    panic("P1-2 must preserve observer-opened batch B")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  if bo_count_prefix(asked, "COMMIT") != 1 || bo_count_prefix(asked, "ROLLBACK") != 0 {
+    panic("P1-2 batch B must commit cleanly: " + asked.join(" | "))
+  }
+  db.close()
+}
+
+test "P1-3 and dead opener: foreign batch survives auto-rollback and dead opener stays rejected" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "INSERT trigger_rb" {
+      in_tx[0] = false
+      return Some("SQLITE_CONSTRAINT_TRIGGER: rollback")
+    }
+    None
+  }), "p1_3_mock"))
+  let batch_b = [0L]
+  let reopen_on_err = [true]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    if reopen_on_err[0] {
+      reopen_on_err[0] = false
+      let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(nb : Burst) -> SqlResult[Int] {
+        nb.run("INSERT INTO t VALUES ('b_row')")
+      }))
+      batch_b[0] = db.soon_batch()
+    }
+  })
+  // Err propagation path + dead opener double-run rejection
+  let r_err = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    let r = b.run("INSERT trigger_rb")
+    match b.run("INSERT dead_1") {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("dead opener run #1 must fail")
+    }
+    match b.run("INSERT dead_2") {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("dead opener run #2 must stay dead")
+    }
+    r
+  })
+  if r_err is SqlResult::Ok(_) || !db.has_soon_open() || db.soon_batch() != batch_b[0] {
+    panic("P1-3 Err path must preserve foreign batch B")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  // Swallowed Ok path
+  reopen_on_err[0] = true
+  let r_ok = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    let _ = b.run("INSERT trigger_rb")
+    SqlResult::Ok(1)
+  })
+  if r_ok is SqlResult::Ok(_) || !db.has_soon_open() || db.soon_batch() != batch_b[0] {
+    panic("P1-3 Ok path must preserve foreign batch B")
+  }
+  if bo_count_prefix(asked, "INSERT dead_") != 0 {
+    panic("dead opener leaked writes: " + asked.join(" | "))
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+}
+
+test "P1-4: outer commit does not release or truncate replacement burst_2" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "p1_4_mock"))
+  let outer = Burst::new(db)
+  outer.soon_schedule = Some(bo_no_sched)
+  let _ = unwrap_sql(outer.begin())
+  let leaked = Burst::new(db)
+  let _ = unwrap_sql(leaked.begin())
+  let repl : Array[Burst] = []
+  let swapped = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "RELEASE SAVEPOINT burst_2" && !swapped[0] {
+      swapped[0] = true
+      let _ = unwrap_sql(leaked.commit())
+      let nb = Burst::new(db)
+      let _ = unwrap_sql(nb.begin())
+      let _ = unwrap_sql(nb.run("INSERT repl_row"))
+      repl.push(nb)
+    }
+  })
+  match outer.commit() {
+    SqlResult::Err(e) if e.message == "savepoint already closed" => ()
+    _ => panic("P1-4 outer commit must refuse replaced leaked savepoint")
+  }
+  if !swapped[0] || !db.has_soon_open() || db.savepoint_owners.length() != 2 || repl.length() != 1 {
+    panic("P1-4 must leave replacement burst_2 intact")
+  }
+  let _ = unwrap_sql(repl[0].commit())
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+}
+
+test "R3 P1-1: active soon rejects disallowed tx control and syncs commented/run ROLLBACK" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r3_p1_1"))
+  let fired = [false]
+  // on_write calling exec("ROLLBACK /*x*/")
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("cmt_rb") && !fired[0] {
+      fired[0] = true
+      let _ = unwrap_sql(db.exec("ROLLBACK /*x*/"))
+    }
+  })
+  let l0 = db.soon_rollback_count()
+  match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('cmt_rb')")
+  }) {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R3 P1-1 exec ROLLBACK /*x*/ must abort outer write")
+  }
+  if !fired[0] || db.has_soon_open() || db.tx_open || db.soon_rollback_count() != l0 + 1L || bo_count_prefix(asked, "INSERT INTO t VALUES ('cmt_rb')") != 0 {
+    panic("R3 P1-1 exec ROLLBACK /*x*/ state/leak error: " + asked.join(" | "))
+  }
+  // on_write calling run("ROLLBACK")
+  fired[0] = false
+  asked.clear()
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("run_rb") && !fired[0] {
+      fired[0] = true
+      let _ = unwrap_sql(db.run("ROLLBACK"))
+    }
+  })
+  let l1 = db.soon_rollback_count()
+  match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('run_rb')")
+  }) {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R3 P1-1 run ROLLBACK must abort outer write")
+  }
+  if !fired[0] || db.has_soon_open() || db.tx_open || db.soon_rollback_count() != l1 + 1L || bo_count_prefix(asked, "INSERT INTO t VALUES ('run_rb')") != 0 {
+    panic("R3 P1-1 run ROLLBACK state/leak error: " + asked.join(" | "))
+  }
+  // Pre-dispatch rejection of COMMIT; SELECT 1 and RELEASE SAVEPOINT burst_2
+  db.observe_writes(fn(_ : String) -> Unit {})
+  asked.clear()
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b1 : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b1.run("INSERT outer_ok"))
+    let b2 = Burst::new(db)
+    let _ = unwrap_sql(b2.begin())
+    let _ = unwrap_sql(b2.run("INSERT child_ok"))
+    let sent_before = asked.length()
+    match db.exec("COMMIT; SELECT 1") {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("COMMIT; SELECT 1 must be rejected")
+    }
+    match db.exec("RELEASE SAVEPOINT burst_2") {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("RELEASE SAVEPOINT burst_2 must be rejected")
+    }
+    if asked.length() != sent_before || !db.has_soon_open() || db.savepoint_owners.length() != 2 {
+      panic("disallowed tx control must not hit driver or alter active batch/child")
+    }
+    let _ = unwrap_sql(b2.commit())
+    SqlResult::Ok(())
+  }))
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+}
+
+test "R3 P1-2: guarded SAVEPOINT begin and child rollback protect replacement batch B" {
+  // 1) Child rollback ends A and opens B (with and without same-name burst_2)
+  for with_sp2 in [false, true] {
+    let in_tx = [false]
+    let asked : Array[String] = []
+    let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r3_p1_2_rb"))
+    let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT a_base")
+    }))
+    let pad = Burst::new(db)
+    let _ = unwrap_sql(pad.begin())
+    let child = Burst::new(db)
+    let _ = unwrap_sql(child.begin())
+    let _ = unwrap_sql(child.run("INSERT a_child"))
+    let swapped = [false]
+    let batch_b = [0L]
+    let held_b : Array[Burst] = []
+    db.observe_writes(fn(s : String) -> Unit {
+      if s == "ROLLBACK TO SAVEPOINT burst_2" && !swapped[0] {
+        swapped[0] = true
+        db.rollback_soon()
+        let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(nb : Burst) -> SqlResult[Int] {
+          nb.run("INSERT b_base")
+        }))
+        batch_b[0] = db.soon_batch()
+        if with_sp2 {
+          let bp = Burst::new(db)
+          let _ = unwrap_sql(bp.begin())
+          let bs = Burst::new(db)
+          let _ = unwrap_sql(bs.begin())
+          held_b.push(bp)
+          held_b.push(bs)
+        }
+      }
+    })
+    let before = asked.length()
+    child.rollback()
+    if !swapped[0] || !db.has_soon_open() || db.soon_batch() != batch_b[0] {
+      panic("R3 P1-2 must preserve replacement batch B")
+    }
+    for i in before..<asked.length() {
+      if asked[i] == "ROLLBACK TO SAVEPOINT burst_2" || asked[i] == "RELEASE SAVEPOINT burst_2" {
+        panic("R3 P1-2 leaked child rollback SQL onto B: " + asked.join(" | "))
+      }
+    }
+    if with_sp2 {
+      let _ = unwrap_sql(held_b[1].commit())
+      let _ = unwrap_sql(held_b[0].commit())
+    }
+    let _ = unwrap_sql(db.flush_soon())
+    db.close()
+  }
+  // 2) SAVEPOINT begin ending A fails without implicitly opening a new tx
+  let in_tx2 = [false]
+  let asked2 : Array[String] = []
+  let db2 = unwrap_sql(Sql::open(bo_mock(in_tx2, asked2, fn(_) { None }), "r3_p1_2_begin"))
+  let _ = unwrap_sql(Burst::new(db2).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT a_seed")
+  }))
+  let ended = [false]
+  db2.observe_writes(fn(s : String) -> Unit {
+    if s == "SAVEPOINT burst_1" && !ended[0] {
+      ended[0] = true
+      db2.rollback_soon()
+    }
+  })
+  match Burst::new(db2).begin() {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R3 P1-2 SAVEPOINT begin must fail when A ended")
+  }
+  if !ended[0] || db2.has_soon_open() || in_tx2[0] || bo_count_prefix(asked2, "SAVEPOINT burst_1") != 0 {
+    panic("R3 P1-2 SAVEPOINT leaked to driver or reopened tx: " + asked2.join(" | "))
+  }
+  db2.close()
+}
+
+test "R3 P1-3: saved opener handle stays dead after in_soon_tx returns on Err and Ok" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(s) {
+    if s == "INSERT trigger_rb" {
+      in_tx[0] = false
+      return Some("SQLITE_CONSTRAINT_TRIGGER: rollback")
+    }
+    None
+  }), "r3_p1_3_after"))
+  for swallow in [false, true] {
+    let reopen = [true]
+    let batch_b = [0L]
+    let held : Array[Burst] = []
+    db.observe_errors(fn(_ : String) -> Unit {
+      if reopen[0] {
+        reopen[0] = false
+        let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(nb : Burst) -> SqlResult[Int] {
+          nb.run("INSERT b_alive")
+        }))
+        batch_b[0] = db.soon_batch()
+      }
+    })
+    let res = Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      held.push(b)
+      let r = b.run("INSERT trigger_rb")
+      if swallow { SqlResult::Ok(1) } else { r }
+    })
+    if res is SqlResult::Ok(_) || !db.has_soon_open() || db.soon_batch() != batch_b[0] {
+      panic("R3 P1-3 must return Err and preserve B")
+    }
+    match held[0].begin() {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("R3 P1-3 dead opener begin() after return must fail")
+    }
+    match held[0].run("INSERT dead_after") {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("R3 P1-3 dead opener run() after return must fail")
+    }
+    if !db.has_soon_open() || db.soon_batch() != batch_b[0] || bo_count_prefix(asked, "INSERT dead_after") != 0 {
+      panic("R3 P1-3 dead opener touched B")
+    }
+    let _ = unwrap_sql(db.flush_soon())
+  }
+  db.close()
+}
+
+test "R3b: multi-statement DDL and triggers pass while tx control smuggling stays rejected" {
+  let allowed = [
+    "CREATE TABLE IF NOT EXISTS file_kept (k TEXT PRIMARY KEY); CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (k)",
+    "INSERT INTO t VALUES ('a;b')",
+    "INSERT INTO t VALUES ('a''b; COMMIT; ROLLBACK')",
+    "SELECT \"COMMIT; ROLLBACK\"",
+    "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (1); END;",
+    "CREATE TEMP /*c*/ TRIGGER tr AFTER INSERT ON t WHEN 1 BEGIN UPDATE t SET x = CASE WHEN 1 THEN 2 END; DELETE FROM t WHERE k = 'END'; END;",
+    "CREATE TABLE t(x); CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 'END'; -- END\n END; SELECT 1",
+    "SELECT 1; -- comment\n",
+  ]
+  for q in allowed {
+    let got = sql_classify_active_soon_sql(q)
+    if got != 0 { panic("expected allowed (0) got " + got.to_string() + " for: " + q) }
+  }
+  let commits = [
+    "COMMIT",
+    "COMMIT; -- trailing",
+    "COMMIT;;",
+    "COMMIT/*x*/TRANSACTION",
+    "END TRANSACTION;",
+    "; END",
+  ]
+  for q in commits {
+    let got = sql_classify_active_soon_sql(q)
+    if got != 1 { panic("expected commit (1) got " + got.to_string() + " for: " + q) }
+  }
+  let rollbacks = [
+    "ROLLBACK",
+    "ROLLBACK /*x*/;",
+    "ROLLBACK TRANSACTION /*y*/",
+    "; ; ROLLBACK /*x*/ ;",
+  ]
+  for q in rollbacks {
+    let got = sql_classify_active_soon_sql(q)
+    if got != 2 { panic("expected rollback (2) got " + got.to_string() + " for: " + q) }
+  }
+  let rejected = [
+    "COMMIT; SELECT 1",
+    "SELECT 1; COMMIT",
+    "SELECT 1; ROLLBACK",
+    "ROLLBACK; SELECT 1",
+    "COMMIT TRANSACTION; SELECT 1",
+    "CREATE TABLE t (x); SAVEPOINT s1",
+    "CREATE TABLE t (x); RELEASE SAVEPOINT burst_1",
+    "CREATE TABLE t (x); BEGIN",
+    "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END; ROLLBACK",
+    "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1;",
+    "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; /* trailing",
+    "INSERT INTO t VALUES ('unterminated",
+    "ROLLBACK TO sp1",
+    "; ROLLBACK TO sp1",
+    "ROLLBACK TRANSACTION TO sp1",
+    "SELECT 1\u{0}DROP TABLE t",
+  ]
+  for q in rejected {
+    let got = sql_classify_active_soon_sql(q)
+    if got != 3 { panic("expected rejected (3) got " + got.to_string() + " for: " + q) }
+  }
+  // R6 P2: non-ASCII / `$` identifier continuations and EOF-terminated block comments match SQLite.
+  if sql_classify_active_soon_sql("CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT new.case归档, new.case$x; END") != 0 {
+    panic("R6 P2: case归档 / case$x must not open CASE depth")
+  }
+  if sql_classify_active_soon_sql("SELECT 1 /* trailing") != 0 {
+    panic("R6 P2: trailing unclosed block comment on SELECT must return 0")
+  }
+  if sql_classify_active_soon_sql("SELECT 1; /* unterminated") != 0 {
+    panic("R6 P2: trailing unclosed block comment after semicolon must return 0")
+  }
+  if sql_classify_active_soon_sql("COMMIT /* unterminated") != 1 {
+    panic("R6 P2: trailing unclosed block comment on COMMIT must return 1")
+  }
+  if sql_classify_active_soon_sql("ROLLBACK /* trailing") != 2 {
+    panic("R6 P2: trailing unclosed block comment on ROLLBACK must return 2")
+  }
+  // End-to-end inside in_soon_tx: multi-stmt DDL succeeds without closing soon_open; smuggling fails pre-dispatch.
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r3b_multi"))
+  let ddl = "CREATE TABLE IF NOT EXISTS file_kept (k TEXT PRIMARY KEY); CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (k)"
+  let trig = "CREATE TRIGGER tr AFTER INSERT ON file_kept BEGIN INSERT INTO log VALUES (CASE WHEN 1 THEN 'a' END); END;"
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT seed"))
+    if !db.has_soon_open() { panic("R3b precondition: soon batch must be open") }
+    let _ = unwrap_sql(db.exec(ddl))
+    let _ = unwrap_sql(db.exec(trig))
+    match db.exec("CREATE TABLE t(x); SAVEPOINT s1") {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("R3b must reject smuggled SAVEPOINT")
+    }
+    match db.exec("SELECT 1; ROLLBACK") {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("R3b must reject smuggled ROLLBACK")
+    }
+    if !db.has_soon_open() { panic("R3b multi-stmt DDL/trigger must keep soon_open") }
+    SqlResult::Ok(())
+  }))
+  if bo_count_prefix(asked, "CREATE TABLE t(x); SAVEPOINT s1") != 0 || bo_count_prefix(asked, "SELECT 1; ROLLBACK") != 0 {
+    panic("R3b smuggled SQL reached driver")
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+}
+
+test "R4 P1-1: db.all and db.query_each sync ROLLBACK/COMMIT and reject disallowed control" {
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r4_p1_1"))
+  for q in ["ROLLBACK", "COMMIT"] {
+    let fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.contains("blocked") && !fired[0] {
+        fired[0] = true
+        let _ = unwrap_sql(db.all(q))
+      }
+    })
+    match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT INTO t VALUES ('blocked')")
+    }) {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("R4 P1-1 db.all(" + q + ") must abort outer write")
+    }
+    if !fired[0] || db.has_soon_open() || db.tx_open || in_tx[0] || bo_count_prefix(asked, "INSERT INTO t VALUES ('blocked')") != 0 {
+      panic("R4 P1-1 db.all(" + q + ") state/leak error")
+    }
+    // non-native query_each delegates to db.all
+    fired[0] = false
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.contains("blocked_qe") && !fired[0] {
+        fired[0] = true
+        let _ = unwrap_sql(db.query_each(q, [], fn(_) { true }))
+      }
+    })
+    match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT INTO t VALUES ('blocked_qe')")
+    }) {
+      SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+      _ => panic("R4 P1-1 query_each(" + q + ") must abort outer Burst::run")
+    }
+    if !fired[0] || db.has_soon_open() || db.tx_open || in_tx[0] || bo_count_prefix(asked, "INSERT INTO t VALUES ('blocked_qe')") != 0 {
+      panic("R4 P1-1 query_each(" + q + ") state/leak error")
+    }
+  }
+  db.observe_writes(fn(_ : String) -> Unit {})
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO t VALUES ('keep')"))
+    let before = asked.length()
+    match db.all("ROLLBACK TO burst_1") {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("R4 P1-1 db.all must reject ROLLBACK TO burst_1")
+    }
+    match db.query_each("RELEASE SAVEPOINT burst_1", [], fn(_) { true }) {
+      SqlResult::Err(e) if e.message == "transaction control not allowed inside deferred batch" => ()
+      _ => panic("R4 P1-1 query_each must reject RELEASE SAVEPOINT burst_1")
+    }
+    if asked.length() != before || !db.has_soon_open() {
+      panic("R4 P1-1 disallowed query control reached driver")
+    }
+    SqlResult::Ok(())
+  }))
+  let _ = unwrap_sql(db.flush_soon())
+  // Commented standalone ROLLBACK via db.all is classified as tx_kind == 2 and syncs state cleanly.
+  let cmt_fired = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("blocked_cmt") && !cmt_fired[0] {
+      cmt_fired[0] = true
+      let _ = unwrap_sql(db.all("ROLLBACK /*x*/"))
+    }
+  })
+  match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('blocked_cmt')")
+  }) {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R4 P1-1 db.all(ROLLBACK /*x*/) must abort outer write")
+  }
+  if !cmt_fired[0] || db.has_soon_open() || db.tx_open || in_tx[0] || bo_count_prefix(asked, "INSERT INTO t VALUES ('blocked_cmt')") != 0 {
+    panic("R4 P1-1 db.all(ROLLBACK /*x*/) state/leak error")
+  }
+  // R5: leading empty semicolon + END / ROLLBACK /*x*/ via db.all and db.run sync soon_open = false.
+  let semi_end_fired = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("blocked_semi_end") && !semi_end_fired[0] {
+      semi_end_fired[0] = true
+      let _ = unwrap_sql(db.all("; END"))
+    }
+  })
+  match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('blocked_semi_end')")
+  }) {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R5 db.all(; END) must abort outer write")
+  }
+  if !semi_end_fired[0] || db.has_soon_open() || db.tx_open || in_tx[0] || bo_count_prefix(asked, "INSERT INTO t VALUES ('blocked_semi_end')") != 0 {
+    panic("R5 db.all(; END) state/leak error")
+  }
+  let semi_rb_fired = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s.contains("blocked_semi_rb") && !semi_rb_fired[0] {
+      semi_rb_fired[0] = true
+      let _ = unwrap_sql(db.run("; ROLLBACK /*x*/"))
+    }
+  })
+  match Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('blocked_semi_rb')")
+  }) {
+    SqlResult::Err(e) if e.message == "deferred batch rolled back" => ()
+    _ => panic("R5 db.run(; ROLLBACK /*x*/) must abort outer write")
+  }
+  if !semi_rb_fired[0] || db.has_soon_open() || db.tx_open || in_tx[0] || bo_count_prefix(asked, "INSERT INTO t VALUES ('blocked_semi_rb')") != 0 {
+    panic("R5 db.run(; ROLLBACK /*x*/) state/leak error")
+  }
+  db.close()
+}
+
+test "R4 P1-2: Burst::begin rejects savepoint depth drift at empty stack and nested parent" {
+  // depth=1 (empty stack)
+  let in_tx = [false]
+  let asked : Array[String] = []
+  let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r4_p1_2_root"))
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('seed')")
+  }))
+  let injected = [false]
+  let child : Array[Burst] = []
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "SAVEPOINT burst_1" && !injected[0] {
+      injected[0] = true
+      let c = Burst::new(db)
+      let _ = unwrap_sql(c.begin())
+      child.push(c)
+    }
+  })
+  let before = asked.length()
+  match Burst::new(db).begin() {
+    SqlResult::Err(e) if e.message == "savepoint already closed" => ()
+    _ => panic("R4 P1-2 root begin must fail on stack depth drift")
+  }
+  let mut sp1 = 0
+  for i in before..<asked.length() {
+    if asked[i].starts_with("SAVEPOINT burst_1") { sp1 += 1 }
+  }
+  if !injected[0] || sp1 != 1 {
+    panic("R4 P1-2 root emitted duplicate SAVEPOINT burst_1: " + asked.join(" | "))
+  }
+  child[0].rollback()
+  let _ = unwrap_sql(db.flush_soon())
+  db.close()
+  // depth=2 (nested parent)
+  let in_tx2 = [false]
+  let asked2 : Array[String] = []
+  let db2 = unwrap_sql(Sql::open(bo_mock(in_tx2, asked2, fn(_) { None }), "r4_p1_2_nested"))
+  let _ = unwrap_sql(Burst::new(db2).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO t VALUES ('seed2')")
+  }))
+  let parent = Burst::new(db2)
+  let _ = unwrap_sql(parent.begin())
+  let injected2 = [false]
+  let child2 : Array[Burst] = []
+  db2.observe_writes(fn(s : String) -> Unit {
+    if s == "SAVEPOINT burst_2" && !injected2[0] {
+      injected2[0] = true
+      let c = Burst::new(db2)
+      let _ = unwrap_sql(c.begin())
+      child2.push(c)
+    }
+  })
+  let before2 = asked2.length()
+  match Burst::new(db2).begin() {
+    SqlResult::Err(e) if e.message == "savepoint already closed" => ()
+    _ => panic("R4 P1-2 nested begin must fail on stack depth drift")
+  }
+  let mut sp2 = 0
+  for i in before2..<asked2.length() {
+    if asked2[i].starts_with("SAVEPOINT burst_2") { sp2 += 1 }
+  }
+  if !injected2[0] || sp2 != 1 {
+    panic("R4 P1-2 nested emitted duplicate SAVEPOINT burst_2: " + asked2.join(" | "))
+  }
+  child2[0].rollback()
+  let _ = unwrap_sql(parent.commit())
+  let _ = unwrap_sql(db2.flush_soon())
+  db2.close()
+}
+
+test "R6 P1-2: flush_soon and in_soon_tx preserve replacement batch B across Err and Ok paths" {
+  // 1) before_commit rolls back A, opens B (with own callback and timer), returns Err.
+  {
+    let in_tx = [false]
+    let asked : Array[String] = []
+    let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r6_p1_2_bc_err"))
+    let b_batch = [0L]
+    let b_cb_ran = [0]
+    let b_canceled = [0]
+    let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT a_row")
+    }))
+    db.on_soon_before_commit("a_cb", fn(_b : Burst) -> SqlResult[Unit] {
+      db.rollback_soon()
+      let _ = unwrap_sql(Burst::new(db).in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+        fn() -> Unit { b_canceled[0] += 1 }
+      }, fn(nb : Burst) -> SqlResult[Int] {
+        nb.run("INSERT b_row")
+      }, deadline_ms=Some(200L)))
+      b_batch[0] = db.soon_batch()
+      db.on_soon_before_commit("b_cb", fn(nb : Burst) -> SqlResult[Unit] {
+        b_cb_ran[0] += 1
+        let _ = unwrap_sql(nb.run("INSERT b_cb_row"))
+        SqlResult::Ok(())
+      })
+      SqlResult::Err(shell::ShellError::{ message: "a failed" })
+    })
+    match db.flush_soon() {
+      SqlResult::Err(e) if e.message == "a failed" => ()
+      _ => panic("R6 P1-2(1): expected a failed")
+    }
+    if !db.has_soon_open() || db.soon_batch() != b_batch[0] || b_cb_ran[0] != 0 || b_canceled[0] != 0 {
+      panic("R6 P1-2(1): batch B, callback, or timer was disturbed")
+    }
+    let _ = unwrap_sql(db.flush_soon())
+    if b_cb_ran[0] != 1 || b_canceled[0] != 1 || db.has_soon_open() {
+      panic("R6 P1-2(1): batch B callback/timer did not settle cleanly on B's own flush")
+    }
+    db.close()
+  }
+
+  // 2) before_commit commits A, opens B (with own callback and timer), returns Ok.
+  {
+    let in_tx = [false]
+    let asked : Array[String] = []
+    let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r6_p1_2_bc_ok"))
+    let b_batch = [0L]
+    let b_cb_ran = [0]
+    let b_canceled = [0]
+    let _ = unwrap_sql(Burst::new(db).in_soon_tx(bo_no_sched, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT a_row")
+    }))
+    db.on_soon_before_commit("a_cb", fn(_b : Burst) -> SqlResult[Unit] {
+      let _ = unwrap_sql(db.flush_soon())
+      let _ = unwrap_sql(Burst::new(db).in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+        fn() -> Unit { b_canceled[0] += 1 }
+      }, fn(nb : Burst) -> SqlResult[Int] {
+        nb.run("INSERT b_row")
+      }, deadline_ms=Some(200L)))
+      b_batch[0] = db.soon_batch()
+      db.on_soon_before_commit("b_cb", fn(nb : Burst) -> SqlResult[Unit] {
+        b_cb_ran[0] += 1
+        let _ = unwrap_sql(nb.run("INSERT b_cb_row"))
+        SqlResult::Ok(())
+      })
+      SqlResult::Ok(())
+    })
+    let _ = unwrap_sql(db.flush_soon())
+    if !db.has_soon_open() || db.soon_batch() != b_batch[0] || b_cb_ran[0] != 0 || b_canceled[0] != 0 {
+      panic("R6 P1-2(2): flush_soon consumed or committed replacement batch B")
+    }
+    let _ = unwrap_sql(db.flush_soon())
+    if b_cb_ran[0] != 1 || b_canceled[0] != 1 || db.has_soon_open() {
+      panic("R6 P1-2(2): batch B did not commit with its own callback")
+    }
+    db.close()
+  }
+
+  // 3) in_soon_tx rolls back A, opens B, returns Ok and Err — B, B's callback, and B's timer stay intact.
+  for ret_ok in [true, false] {
+    let in_tx = [false]
+    let asked : Array[String] = []
+    let db = unwrap_sql(Sql::open(bo_mock(in_tx, asked, fn(_) { None }), "r6_p1_2_in_soon"))
+    let b_batch = [0L]
+    let b_cb_ran = [0]
+    let b_canceled = [0]
+    let a_sched_calls = [0]
+    let res = db.in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+      a_sched_calls[0] += 1
+      bo_no_sched(_r)
+    }, fn(b : Burst) -> SqlResult[Int] {
+      let _ = unwrap_sql(b.run("INSERT a_row"))
+      db.rollback_soon()
+      let _ = unwrap_sql(Burst::new(db).in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+        fn() -> Unit { b_canceled[0] += 1 }
+      }, fn(nb : Burst) -> SqlResult[Int] {
+        nb.run("INSERT b_row")
+      }, deadline_ms=Some(500L)))
+      b_batch[0] = db.soon_batch()
+      db.on_soon_before_commit("b_cb", fn(nb : Burst) -> SqlResult[Unit] {
+        b_cb_ran[0] += 1
+        let _ = unwrap_sql(nb.run("INSERT b_cb_row"))
+        SqlResult::Ok(())
+      })
+      if ret_ok { SqlResult::Ok(1) } else { SqlResult::Err(shell::ShellError::{ message: "a err" }) }
+    }, deadline_ms=Some(100L))
+    if res is SqlResult::Ok(_) { panic("R6 P1-2(3): expected Err when A rolled back") }
+    if !db.has_soon_open() || db.soon_batch() != b_batch[0] || b_cb_ran[0] != 0 || b_canceled[0] != 0 || a_sched_calls[0] != 0 {
+      panic("R6 P1-2(3): in_soon_tx clobbered replacement batch B (ret_ok=" + ret_ok.to_string() + ")")
+    }
+    let _ = unwrap_sql(db.flush_soon())
+    if b_cb_ran[0] != 1 || b_canceled[0] != 1 || db.has_soon_open() {
+      panic("R6 P1-2(3): batch B failed to commit on its own flush")
+    }
+    db.close()
+  }
+}

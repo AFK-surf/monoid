@@ -351,7 +351,7 @@ test "w178 unchanged preference pair stays cold and a restricted pair rolls back
   let save = fn() { store::pref_put_many_soon_staged(db, CO_WS, pairs, history_commit_timer(rt)) }
   let start = sh.ran.length()
   wpk_must(save() is sql::SqlResult::Err(_) && writes[0] == 2, "second write failed")
-  wpk_must(hb_count(sh, start, "ROLLBACK TO") == 1 && om_int(db, "SELECT count(*) FROM workspace_pref WHERE key IN ('one','choice:usual:two')") == 0, "savepoint restored both")
+  wpk_must(hb_count(sh, start, "ROLLBACK TO") == 0 && hb_count(sh, start, "ROLLBACK") == 1 && om_int(db, "SELECT count(*) FROM workspace_pref WHERE key IN ('one','choice:usual:two')") == 0, "opener rollback restored both")
   wpk_must(!db.has_soon_open() && !db.in_savepoint(), "failed cold batch closed")
   wpk_ok(save(), "retry pair")
   wpk_ok(db.flush_soon(), "commit pair")

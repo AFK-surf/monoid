@@ -252,7 +252,7 @@ test "tx_kept caches fixed tx control statements without polluting kept_count, d
   must(c.tx_kept.length() == 0, "tx_kept starts empty")
   let _ = sqlite_ffi::take_meter_json()
   let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
-  // 1) One first-opener Burst::in_soon_tx + 5 follow-up Burst::in_soon_tx (6 savepoint pairs), matching Android 17288 ratio.
+  // 1) One first-opener Burst::in_soon_tx (0 savepoints) + 5 follow-up Burst::in_soon_tx (5 savepoint pairs), matching Android 17288 ratio.
   let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
     tx.run("UPDATE t SET n = n + 1 WHERE k = ?", params=[base_codec::json_int(1)])
   }))
@@ -271,9 +271,9 @@ test "tx_kept caches fixed tx control statements without polluting kept_count, d
   let (other1, entries1) = sp_parse_meter(m1)
   must(other1 == 0L, "expected zero meter spill, got " + other1.to_string() + " in " + m1)
   let (sp_n, sp_calls) = sp_entry_calls(entries1, "SAVEPOINT ?")
-  must(sp_n == 1 && sp_calls == 6L, "expected 6 SAVEPOINT ? calls for 6 bursts, got " + sp_n.to_string() + "/" + sp_calls.to_string())
+  must(sp_n == 1 && sp_calls == 5L, "expected 5 SAVEPOINT ? calls for 1 opener + 5 follow-up bursts, got " + sp_n.to_string() + "/" + sp_calls.to_string())
   let (rel_n, rel_calls) = sp_entry_calls(entries1, "RELEASE SAVEPOINT ?")
-  must(rel_n == 1 && rel_calls == 6L, "expected 6 RELEASE SAVEPOINT ? calls for 6 bursts, got " + rel_n.to_string() + "/" + rel_calls.to_string())
+  must(rel_n == 1 && rel_calls == 5L, "expected 5 RELEASE SAVEPOINT ? calls for 1 opener + 5 follow-up bursts, got " + rel_n.to_string() + "/" + rel_calls.to_string())
   let (com_n, com_calls) = sp_entry_calls(entries1, "COMMIT")
   must(com_n == 1 && com_calls == 1L, "expected 1 COMMIT call, got " + com_n.to_string() + "/" + com_calls.to_string())
   // 2) Repeat with 600 dynamic SAVEPOINT names: tx_kept stays bounded (<= 15) and kept_count unchanged.
@@ -338,8 +338,8 @@ test "real WAL SQLite batch of 6 Burst::in_soon_tx preserves exact savepoint and
   let (rel_n, rel_calls) = sp_entry_calls(entries, "RELEASE SAVEPOINT ?")
   let (beg_n, beg_calls) = sp_entry_calls(entries, "BEGIN IMMEDIATE")
   let (com_n, com_calls) = sp_entry_calls(entries, "COMMIT")
-  must(sp_n == 1 && sp_calls == (rounds * 6).to_int64(), "expected 6 savepoints per 6-burst batch, got " + sp_calls.to_string())
-  must(rel_n == 1 && rel_calls == (rounds * 6).to_int64(), "expected 6 releases per 6-burst batch, got " + rel_calls.to_string())
+  must(sp_n == 1 && sp_calls == (rounds * 5).to_int64(), "expected 5 savepoints per 6-burst batch, got " + sp_calls.to_string())
+  must(rel_n == 1 && rel_calls == (rounds * 5).to_int64(), "expected 5 releases per 6-burst batch, got " + rel_calls.to_string())
   must(beg_n == 1 && beg_calls == rounds.to_int64(), "expected 1 BEGIN IMMEDIATE per batch, got " + beg_calls.to_string())
   must(com_n == 1 && com_calls == rounds.to_int64(), "expected 1 COMMIT per batch, got " + com_calls.to_string())
   let _ = elapsed_us
@@ -730,4 +730,724 @@ test "tx_kept yields its 4096th slot to cross-conn, same-conn and open prepares 
   let _ = ok(sql::delete_db(r.sh, "acct_b"))
   let _ = ok(sql::delete_db(r.sh, "acct_open"))
   r.done()
+}
+
+test "real WAL SQLite opener Burst::in_soon_tx handles commit, rollback, nested, leaked, and ROLLBACK reentrancy" {
+  let r = rig("-sp-wal-opener")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = sqlite_ffi::take_meter_json()
+  // 1) Opener commit emits 0 savepoints.
+  let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    let n = ok(tx.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("open_ok"), base_codec::json_int(1)]))
+    must(db.in_savepoint() && db.has_soon_open(), "opener must show in_savepoint inside callback")
+    sql::SqlResult::Ok(n)
+  }))
+  must(!db.in_savepoint() && db.has_soon_open(), "opener clears in_savepoint after commit")
+  let _ = ok(db.flush_soon())
+  let m1 = sqlite_ffi::take_meter_json()
+  let (o1, e1) = sp_parse_meter(m1)
+  must(o1 == 0L, "zero meter spill for opener commit")
+  must(sp_entry_calls(e1, "SAVEPOINT ?").1 == 0L && sp_entry_calls(e1, "RELEASE SAVEPOINT ?").1 == 0L, "opener commit must emit 0 savepoints")
+  // 2) Nested commit + nested rollback + leaked nested burst inside opener.
+  let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b1 : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ok(b1.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("outer_keep"), base_codec::json_int(2)]))
+    match sql::Burst::new(db).in_tx(fn(b2 : sql::Burst) -> sql::SqlResult[Int] {
+      let _ = ok(b2.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("inner_drop"), base_codec::json_int(3)]))
+      sql::SqlResult::Err(shell::ShellError::{ message: "drop inner" })
+    }) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("sql_native: expected inner rollback")
+    }
+    let leaked = sql::Burst::new(db)
+    let _ = ok(leaked.begin())
+    let _ = ok(leaked.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("leaked_keep"), base_codec::json_int(4)]))
+    sql::SqlResult::Ok(())
+  }))
+  let _ = ok(db.flush_soon())
+  let m2 = sqlite_ffi::take_meter_json()
+  let (o2, e2) = sp_parse_meter(m2)
+  must(o2 == 0L && sp_entry_calls(e2, "SAVEPOINT ?").1 == 2L && sp_entry_calls(e2, "RELEASE SAVEPOINT ?").1 == 2L, "nested + leaked burst_2 savepoints must balance (2/2)")
+  // 3) Opener rollback with undo reopening a new batch and on_write("ROLLBACK") observing it.
+  let fired : Array[String] = []
+  let reopened = [false]
+  let obs_seen = [false]
+  let new_batch = [0L]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "ROLLBACK" && !obs_seen[0] {
+      obs_seen[0] = true
+      db.on_savepoint_rollback(fn() -> Unit { fired.push("obs_undo") })
+    }
+  })
+  let losses0 = db.soon_rollback_count()
+  match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = ok(b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("rolled_back"), base_codec::json_int(9)]))
+    db.on_savepoint_rollback(fn() -> Unit {
+      fired.push("old")
+      if !reopened[0] {
+        reopened[0] = true
+        let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+          let r = nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("reentered"), base_codec::json_int(5)])
+          new_batch[0] = db.soon_batch()
+          r
+        }))
+      }
+    })
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort opener" })
+  }) {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("sql_native: expected abort opener")
+  }
+  must(obs_seen[0] && reopened[0] && db.has_soon_open() && db.soon_batch() == new_batch[0] && db.soon_rollback_count() == losses0, "reentered batch must survive opener rollback")
+  must(fired.length() == 1 && fired[0] == "old", "old undo must run once")
+  let _ = ok(db.flush_soon())
+  db.close()
+  // Reopen and verify exact persisted rows.
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  must(sp_has_row(db2, "open_ok") && sp_has_row(db2, "outer_keep") && sp_has_row(db2, "leaked_keep") && sp_has_row(db2, "reentered"), "expected committed rows after reopen")
+  must(!sp_has_row(db2, "inner_drop") && !sp_has_row(db2, "rolled_back"), "rolled-back rows must not persist")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "real WAL SQLite R2 P1-1..P1-4 and dead opener" {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // P1-1: on_write(INSERT) calling db.exec("ROLLBACK") prevents autocommit write in opener Burst::run.
+  {
+    let r = rig("-sp-r2-p1-1")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("INSERT INTO kvs") && !fired[0] {
+        fired[0] = true
+        let _ = db.exec("ROLLBACK")
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("leak_b"), base_codec::json_int(2)])
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "P1-1 opener msg: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: P1-1 opener must fail")
+    }
+    must(fired[0] && !db.has_soon_open() && !sp_has_row(db, "leak_b"), "P1-1 opener must not commit leak_b")
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(!sp_has_row(db2, "leak_b"), "P1-1 rows must be absent after reopen")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // P1-2: cold Burst::in_soon_tx preserves batch B opened by on_write("BEGIN IMMEDIATE").
+  {
+    let r = rig("-sp-r2-p1-2")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let injected = [false]
+    let batch_b = [0L]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s == "BEGIN IMMEDIATE" && !injected[0] {
+        injected[0] = true
+        let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+          nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("p1_2_b"), base_codec::json_int(2)])
+        }))
+        batch_b[0] = db.soon_batch()
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("p1_2_outer"), base_codec::json_int(1)])
+    }) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("sql_native: P1-2 expected outer BEGIN IMMEDIATE failure")
+    }
+    must(injected[0] && db.has_soon_open() && db.soon_batch() == batch_b[0], "P1-2 batch B must stay open")
+    let _ = ok(db.flush_soon())
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "p1_2_b") && !sp_has_row(db2, "p1_2_outer"), "P1-2 batch B must persist after reopen")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // P1-3 + dead opener: foreign batch B opened in on_failure survives Err and Ok paths; dead opener stays dead.
+  {
+    let r = rig("-sp-r2-p1-3")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let _ = ok(db.exec("INSERT INTO kvs (k, v) VALUES ('dup', 1)"))
+    let arm = [1]
+    let batch_b = [0L]
+    db.observe_errors(fn(_msg : String) -> Unit {
+      if arm[0] > 0 {
+        let key = if arm[0] == 1 { "p1_3_err" } else { "p1_3_ok" }
+        arm[0] = 0
+        let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+          nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(key), base_codec::json_int(9)])
+        }))
+        batch_b[0] = db.soon_batch()
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      let err_res = b.run("INSERT OR ROLLBACK INTO kvs (k, v) VALUES ('dup', 2)")
+      match b.run("INSERT INTO kvs (k, v) VALUES ('dead_1', 1)") {
+        sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "dead opener #1: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: dead opener #1 must fail")
+      }
+      match b.run("INSERT INTO kvs (k, v) VALUES ('dead_2', 2)") {
+        sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "dead opener #2: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: dead opener #2 must fail")
+      }
+      err_res
+    }) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("sql_native: P1-3 Err path expected Err")
+    }
+    must(db.has_soon_open() && db.soon_batch() == batch_b[0], "P1-3 Err path must keep batch B open")
+    let _ = ok(db.flush_soon())
+    arm[0] = 2
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      let _ = b.run("INSERT OR ROLLBACK INTO kvs (k, v) VALUES ('dup', 3)")
+      sql::SqlResult::Ok(1)
+    }) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("sql_native: P1-3 Ok path expected Err")
+    }
+    must(db.has_soon_open() && db.soon_batch() == batch_b[0], "P1-3 Ok path must keep batch B open")
+    let _ = ok(db.flush_soon())
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "p1_3_err") && sp_has_row(db2, "p1_3_ok"), "P1-3 batch B rows must persist")
+    must(!sp_has_row(db2, "dead_1") && !sp_has_row(db2, "dead_2"), "dead opener rows must not exist")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // P1-4: outer commit must not release or truncate replacement burst_2 (rollback & commit both independent).
+  {
+    let r = rig("-sp-r2-p1-4")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    for mode in 0..<2 {
+      let swapped = [false]
+      let repl : Array[sql::Burst] = []
+      let outer_key = if mode == 0 { "p1_4_outer_0" } else { "p1_4_outer_1" }
+      let leak_key = if mode == 0 { "p1_4_leak_0" } else { "p1_4_leak_1" }
+      let repl_key = if mode == 0 { "p1_4_repl_drop" } else { "p1_4_repl_keep" }
+      match sql::Burst::new(db).in_soon_tx(schedule, fn(b1 : sql::Burst) -> sql::SqlResult[Unit] {
+        let _ = ok(b1.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(outer_key), base_codec::json_int(1)]))
+        let leaked = sql::Burst::new(db)
+        let _ = ok(leaked.begin())
+        let _ = ok(leaked.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(leak_key), base_codec::json_int(2)]))
+        db.observe_writes(fn(s : String) -> Unit {
+          if s == "RELEASE SAVEPOINT burst_2" && !swapped[0] {
+            swapped[0] = true
+            let _ = ok(leaked.commit())
+            let nb = sql::Burst::new(db)
+            let _ = ok(nb.begin())
+            let _ = ok(nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(repl_key), base_codec::json_int(3)]))
+            repl.push(nb)
+          }
+        })
+        sql::SqlResult::Ok(())
+      }) {
+        sql::SqlResult::Err(e) => must(e.message == "savepoint already closed", "P1-4 msg: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: P1-4 outer commit must fail")
+      }
+      must(swapped[0] && db.has_soon_open() && db.in_savepoint() && repl.length() == 1, "P1-4 replacement burst_2 must stay alive")
+      if mode == 0 {
+        repl[0].rollback()
+      } else {
+        let _ = ok(repl[0].commit())
+      }
+      let _ = ok(db.flush_soon())
+    }
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "p1_4_outer_0") && sp_has_row(db2, "p1_4_leak_0") && !sp_has_row(db2, "p1_4_repl_drop"), "P1-4 rollback mode must isolate repl_drop")
+    must(sp_has_row(db2, "p1_4_outer_1") && sp_has_row(db2, "p1_4_leak_1") && sp_has_row(db2, "p1_4_repl_keep"), "P1-4 commit mode must persist repl_keep")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+}
+
+test "real WAL SQLite R3 P1-1..P1-3 tx control rejection, child rollback guard, and dead opener" {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // P1-1: commented exec ROLLBACK and run ROLLBACK prevent autocommit leak; COMMIT; SELECT 1 and RELEASE SAVEPOINT burst_2 rejected pre-dispatch.
+  {
+    let r = rig("-sp-r3-p1-1")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let mode = [0]
+    let fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("INSERT INTO kvs") && !fired[0] {
+        fired[0] = true
+        if mode[0] == 0 {
+          let _ = ok(db.exec("ROLLBACK /*x*/"))
+        } else if mode[0] == 1 {
+          let _ = ok(db.run("ROLLBACK"))
+        }
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("leak_cmt"), base_codec::json_int(1)])
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R3 P1-1 cmt: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-1 cmt must fail")
+    }
+    must(fired[0] && !db.has_soon_open() && !sp_has_row(db, "leak_cmt"), "R3 P1-1 cmt must not leak")
+    mode[0] = 1
+    fired[0] = false
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("leak_run"), base_codec::json_int(2)])
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R3 P1-1 run: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-1 run must fail")
+    }
+    must(fired[0] && !db.has_soon_open() && !sp_has_row(db, "leak_run"), "R3 P1-1 run must not leak")
+    mode[0] = 2
+    db.observe_writes(fn(_ : String) -> Unit {})
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b1 : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = ok(b1.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("keep_outer"), base_codec::json_int(3)]))
+      let b2 = sql::Burst::new(db)
+      let _ = ok(b2.begin())
+      let _ = ok(b2.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("keep_child"), base_codec::json_int(4)]))
+      match db.exec("COMMIT; SELECT 1") {
+        sql::SqlResult::Err(e) => must(e.message == "transaction control not allowed inside deferred batch", "R3 P1-1 multi: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: COMMIT; SELECT 1 must be rejected")
+      }
+      match db.exec("RELEASE SAVEPOINT burst_2") {
+        sql::SqlResult::Err(e) => must(e.message == "transaction control not allowed inside deferred batch", "R3 P1-1 release: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: RELEASE SAVEPOINT burst_2 must be rejected")
+      }
+      must(db.has_soon_open() && db.in_savepoint(), "R3 P1-1 batch and child must stay open")
+      let _ = ok(b2.commit())
+      sql::SqlResult::Ok(())
+    }))
+    let _ = ok(db.flush_soon())
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(!sp_has_row(db2, "leak_cmt") && !sp_has_row(db2, "leak_run"), "R3 P1-1 leaked rows must be absent after reopen")
+    must(sp_has_row(db2, "keep_outer") && sp_has_row(db2, "keep_child"), "R3 P1-1 valid rows must persist after reopen")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // P1-2: child rollback ending A and opening B (with and without same-name burst_2) preserves B; SAVEPOINT begin ending A fails cleanly.
+  {
+    let r = rig("-sp-r3-p1-2")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    for mode in 0..<2 {
+      let with_sp2 = mode == 1
+      let a_key = if with_sp2 { "a_drop_1" } else { "a_drop_0" }
+      let b_base_key = if with_sp2 { "b_base_1" } else { "b_base_0" }
+      let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(a_key), base_codec::json_int(1)])
+      }))
+      let pad = sql::Burst::new(db)
+      let _ = ok(pad.begin())
+      let child = sql::Burst::new(db)
+      let _ = ok(child.begin())
+      let _ = ok(child.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("a_child"), base_codec::json_int(2)]))
+      let swapped = [false]
+      let batch_b = [0L]
+      let held_b : Array[sql::Burst] = []
+      db.observe_writes(fn(s : String) -> Unit {
+        if s == "ROLLBACK TO SAVEPOINT burst_2" && !swapped[0] {
+          swapped[0] = true
+          db.rollback_soon()
+          let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+            nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(b_base_key), base_codec::json_int(10)])
+          }))
+          batch_b[0] = db.soon_batch()
+          if with_sp2 {
+            let bp = sql::Burst::new(db)
+            let _ = ok(bp.begin())
+            let bs = sql::Burst::new(db)
+            let _ = ok(bs.begin())
+            let _ = ok(bs.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("b_sp2_row"), base_codec::json_int(20)]))
+            held_b.push(bp)
+            held_b.push(bs)
+          }
+        }
+      })
+      child.rollback()
+      db.observe_writes(fn(_ : String) -> Unit {})
+      must(swapped[0] && db.has_soon_open() && db.soon_batch() == batch_b[0], "R3 P1-2 B must stay open")
+      if with_sp2 {
+        let _ = ok(held_b[1].commit())
+        let _ = ok(held_b[0].commit())
+      }
+      let _ = ok(db.flush_soon())
+    }
+    // SAVEPOINT begin ending A must not implicitly open a new transaction.
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("sp_a_drop"), base_codec::json_int(1)])
+    }))
+    let ended = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s == "SAVEPOINT burst_1" && !ended[0] {
+        ended[0] = true
+        db.rollback_soon()
+      }
+    })
+    match sql::Burst::new(db).begin() {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R3 P1-2 sp begin: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-2 SAVEPOINT begin must fail when A ended")
+    }
+    must(ended[0] && !db.has_soon_open() && !(db.in_transaction() is sql::SqlResult::Ok(true)), "R3 P1-2 must not open implicit tx")
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "b_base_0") && sp_has_row(db2, "b_base_1") && sp_has_row(db2, "b_sp2_row"), "R3 P1-2 B rows must persist")
+    must(!sp_has_row(db2, "a_drop_0") && !sp_has_row(db2, "a_drop_1") && !sp_has_row(db2, "a_child") && !sp_has_row(db2, "sp_a_drop"), "R3 P1-2 A rows must be absent")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // P1-3: saved opener reference stays dead AFTER in_soon_tx returns on both propagated Err and swallowed Ok.
+  {
+    let r = rig("-sp-r3-p1-3")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let _ = ok(db.exec("INSERT INTO kvs (k, v) VALUES ('dup', 1)"))
+    for mode in 0..<2 {
+      let swallow = mode == 1
+      let key = if swallow { "r3_b_ok" } else { "r3_b_err" }
+      let arm = [true]
+      let batch_b = [0L]
+      let held : Array[sql::Burst] = []
+      db.observe_errors(fn(_ : String) -> Unit {
+        if arm[0] {
+          arm[0] = false
+          let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+            nb.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(key), base_codec::json_int(5)])
+          }))
+          batch_b[0] = db.soon_batch()
+        }
+      })
+      match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        held.push(b)
+        let err_r = b.run("INSERT OR ROLLBACK INTO kvs (k, v) VALUES ('dup', 2)")
+        if swallow { sql::SqlResult::Ok(1) } else { err_r }
+      }) {
+        sql::SqlResult::Err(_) => ()
+        sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-3 must return Err")
+      }
+      match held[0].begin() {
+        sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R3 P1-3 begin after return: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-3 begin after return must fail")
+      }
+      match held[0].run("INSERT INTO kvs (k, v) VALUES ('dead_after', 9)") {
+        sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R3 P1-3 run after return: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: R3 P1-3 run after return must fail")
+      }
+      must(db.has_soon_open() && db.soon_batch() == batch_b[0], "R3 P1-3 batch B must remain open")
+      let _ = ok(db.flush_soon())
+    }
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "r3_b_err") && sp_has_row(db2, "r3_b_ok") && !sp_has_row(db2, "dead_after"), "R3 P1-3 persisted rows mismatch")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+}
+
+test "real WAL SQLite R4/R5 regressions: query tx control sync, sp depth drift, and leading-semicolon tx end" {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // R4 P1-1: db.all and db.query_each ROLLBACK/COMMIT sync soon_open and prevent autocommit leak (verified on reopen).
+  {
+    let r = rig("-sp-r4-p1-1")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    for q_idx in 0..<4 {
+      let is_qe = q_idx >= 2
+      let q = if q_idx % 2 == 0 { "ROLLBACK" } else { "COMMIT" }
+      let key = "r4_q_" + q_idx.to_string()
+      let fired = [false]
+      db.observe_writes(fn(s : String) -> Unit {
+        if s.starts_with("INSERT INTO kvs") && !fired[0] {
+          fired[0] = true
+          if is_qe {
+            let _ = ok(db.query_each(q, [], fn(_) { true }))
+          } else {
+            let _ = ok(db.all(q))
+          }
+        }
+      })
+      match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str(key), base_codec::json_int(1)])
+      }) {
+        sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R4 P1-1 " + key + ": " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: R4 P1-1 " + key + " must fail")
+      }
+      must(fired[0] && !db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R4 P1-1 tx must be closed after " + key)
+      must(!sp_has_row(db, key), "R4 P1-1 must see no leaked row for " + key)
+    }
+    db.observe_writes(fn(_ : String) -> Unit {})
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = ok(b.run("INSERT INTO kvs (k, v) VALUES ('r4_keep', 7)"))
+      match db.all("ROLLBACK TO burst_1") {
+        sql::SqlResult::Err(e) => must(e.message == "transaction control not allowed inside deferred batch", "R4 P1-1 all rb_to: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: db.all ROLLBACK TO burst_1 must fail")
+      }
+      match db.query_each("RELEASE SAVEPOINT burst_1", [], fn(_) { true }) {
+        sql::SqlResult::Err(e) => must(e.message == "transaction control not allowed inside deferred batch", "R4 P1-1 qe release: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: query_each RELEASE must fail")
+      }
+      sql::SqlResult::Ok(())
+    }))
+    let _ = ok(db.flush_soon())
+    // Commented standalone ROLLBACK via db.all is classified as tx_kind == 2 and syncs state cleanly.
+    let cmt_fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("INSERT INTO kvs") && !cmt_fired[0] {
+        cmt_fired[0] = true
+        let _ = ok(db.all("ROLLBACK /*x*/"))
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES ('r4_q_cmt', 1)")
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R4 P1-1 cmt rb: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: db.all ROLLBACK /*x*/ must abort outer write")
+    }
+    must(cmt_fired[0] && !db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R4 P1-1 tx must be closed after ROLLBACK /*x*/")
+    // R5: unified classifier catches leading empty semicolons in db.all("; END") and db.run("; ROLLBACK /*x*/").
+    let semi_end_fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("INSERT INTO kvs") && !semi_end_fired[0] {
+        semi_end_fired[0] = true
+        let _ = ok(db.all("; END"))
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES ('r5_semi_end', 1)")
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R5 semi END: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: db.all(; END) must abort outer write")
+    }
+    must(semi_end_fired[0] && !db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R5 tx must be closed after ; END")
+    let semi_rb_fired = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("INSERT INTO kvs") && !semi_rb_fired[0] {
+        semi_rb_fired[0] = true
+        let _ = ok(db.run("; ROLLBACK /*x*/"))
+      }
+    })
+    match sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO kvs (k, v) VALUES ('r5_semi_rb', 1)")
+    }) {
+      sql::SqlResult::Err(e) => must(e.message == "deferred batch rolled back", "R5 semi ROLLBACK: " + e.message)
+      sql::SqlResult::Ok(_) => panic("sql_native: db.run(; ROLLBACK /*x*/) must abort outer write")
+    }
+    must(semi_rb_fired[0] && !db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R5 tx must be closed after ; ROLLBACK /*x*/")
+    db.observe_writes(fn(_ : String) -> Unit {})
+    db.close()
+    let reader = ok(sql::Sql::open(r.sh, "acct"))
+    for q_idx in 0..<4 {
+      let key = "r4_q_" + q_idx.to_string()
+      must(!sp_has_row(reader, key), "R4 P1-1 reopened conn must see no leaked row for " + key)
+    }
+    must(!sp_has_row(reader, "r4_q_cmt"), "R4 P1-1 reopened conn must see no leaked row for r4_q_cmt")
+    must(!sp_has_row(reader, "r5_semi_end") && !sp_has_row(reader, "r5_semi_rb"), "R5 reopened conn must see no leaked rows")
+    must(sp_has_row(reader, "r4_keep"), "R4 P1-1 valid row must commit")
+    reader.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // R4 P1-2: Burst::begin rejects savepoint depth drift at depth=1 and depth=2 without clobbering child.
+  {
+    let r = rig("-sp-r4-p1-2")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    for mode in 0..<2 {
+      let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        b.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("seed_" + mode.to_string()), base_codec::json_int(1)])
+      }))
+      let parent_opt : Option[sql::Burst] = if mode == 1 {
+        let p = sql::Burst::new(db)
+        let _ = ok(p.begin())
+        Some(p)
+      } else {
+        None
+      }
+      let target_sp = if mode == 0 { "SAVEPOINT burst_1" } else { "SAVEPOINT burst_2" }
+      let injected = [false]
+      let child : Array[sql::Burst] = []
+      db.observe_writes(fn(s : String) -> Unit {
+        if s == target_sp && !injected[0] {
+          injected[0] = true
+          let c = sql::Burst::new(db)
+          let _ = ok(c.begin())
+          let _ = ok(c.run("INSERT INTO kvs (k, v) VALUES (?, ?)", params=[base_codec::json_str("child_drop_" + mode.to_string()), base_codec::json_int(2)]))
+          child.push(c)
+        }
+      })
+      match sql::Burst::new(db).begin() {
+        sql::SqlResult::Err(e) => must(e.message == "savepoint already closed", "R4 P1-2 drift: " + e.message)
+        sql::SqlResult::Ok(_) => panic("sql_native: R4 P1-2 must reject depth drift")
+      }
+      db.observe_writes(fn(_ : String) -> Unit {})
+      child[0].rollback()
+      if let Some(p) = parent_opt {
+        let _ = ok(p.commit())
+      }
+      let _ = ok(db.flush_soon())
+    }
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "seed_0") && sp_has_row(db2, "seed_1"), "R4 P1-2 seeds must persist")
+    must(!sp_has_row(db2, "child_drop_0") && !sp_has_row(db2, "child_drop_1"), "R4 P1-2 drifted child rows must roll back")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+}
+
+test "real WAL SQLite R6 regressions: query ROLLBACK cache invalidation, cross-batch flush/in_soon_tx, and lexer alignment" {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // R6 P1-1: db.all("ROLLBACK") and db.query_each("ROLLBACK", ...) bump write_generation, table_generation, and refresh local_used_bytes.
+  for is_qe in [false, true] {
+    let r = rig(if is_qe { "-sp-r6-p1-1-qe" } else { "-sp-r6-p1-1-all" })
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, body TEXT NOT NULL)"))
+    let _ = ok(db.run("INSERT INTO t (k, body) VALUES ('old', 'small')"))
+    let sb = StringBuilder::new()
+    for _ in 0..<256 { sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") }
+    let big = sb.to_string()
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO t (k, body) VALUES ('big', ?)", params=[base_codec::json_str(big)])
+    }))
+    let wg0 = db.write_generation()
+    let tg0 = db.table_generation("t")
+    let used_in_tx = db.local_used_bytes()
+    must(used_in_tx >= 32768L, "R6 P1-1 local_used_bytes inside tx must reflect big row: " + used_in_tx.to_string())
+    if is_qe {
+      let _ = ok(db.query_each("ROLLBACK", [], fn(_) { true }))
+    } else {
+      let _ = ok(db.all("ROLLBACK"))
+    }
+    must(!db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R6 P1-1 ROLLBACK must close soon batch")
+    must(db.write_generation() == wg0 + 1L, "R6 P1-1 write_generation must bump by 1")
+    must(db.table_generation("t") == tg0 + 1L, "R6 P1-1 table_generation must bump by 1")
+    let used_after = db.local_used_bytes()
+    must(used_after < used_in_tx, "R6 P1-1 local_used_bytes must refresh smaller: " + used_in_tx.to_string() + " -> " + used_after.to_string())
+    let rows = ok(db.all("SELECT k, body FROM t ORDER BY k"))
+    must(rows.length() == 1 && sql::col_text(rows[0], 0) == "old" && sql::col_text(rows[0], 1) == "small", "R6 P1-1 reread must restore old row")
+    db.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // R6 P1-2: cross-batch flush_soon (before_commit rollback/commit opening B) and in_soon_tx (rollback A, open B, Ok/Err).
+  {
+    let r = rig("-sp-r6-p1-2")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE kvs (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"))
+    let run_case = fn(kind : Int) -> Unit {
+      let b_cb = [0]
+      let b_canceled = [0]
+      let a_sched = [0]
+      let b_id = [0L]
+      let ak = "a" + kind.to_string()
+      let bk = "b" + kind.to_string()
+      let bck = "b" + kind.to_string() + "_cb"
+      let open_b = fn() -> Unit {
+        let _ = ok(sql::Burst::new(db).in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+          fn() -> Unit { b_canceled[0] += 1 }
+        }, fn(nb : sql::Burst) -> sql::SqlResult[Int] {
+          nb.run("INSERT INTO kvs (k, v) VALUES (?, 10)", params=[base_codec::json_str(bk)])
+        }, deadline_ms=Some(500L)))
+        b_id[0] = db.soon_batch()
+        db.on_soon_before_commit(bck, fn(nb : sql::Burst) -> sql::SqlResult[Unit] {
+          b_cb[0] += 1
+          let _ = ok(nb.run("INSERT INTO kvs (k, v) VALUES (?, 11)", params=[base_codec::json_str(bck)]))
+          sql::SqlResult::Ok(())
+        })
+      }
+      if kind == 0 || kind == 1 {
+        let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+          b.run("INSERT INTO kvs (k, v) VALUES (?, 1)", params=[base_codec::json_str(ak)])
+        }))
+        db.on_soon_before_commit(ak + "_cb", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+          if kind == 0 { db.rollback_soon() } else { let _ = ok(db.flush_soon()) }
+          open_b()
+          if kind == 0 { sql::SqlResult::Err(shell::ShellError::{ message: "a_err" }) } else { sql::SqlResult::Ok(()) }
+        })
+        let fr = db.flush_soon()
+        if kind == 0 {
+          must(fr is sql::SqlResult::Err(_), "R6 P1-2(0) expected Err")
+        } else {
+          let _ = ok(fr)
+        }
+      } else {
+        let ir = db.in_soon_tx(fn(_r : () -> Unit) -> (() -> Unit) {
+          a_sched[0] += 1
+          schedule(_r)
+        }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+          let _ = ok(b.run("INSERT INTO kvs (k, v) VALUES (?, 1)", params=[base_codec::json_str(ak)]))
+          db.rollback_soon()
+          open_b()
+          if kind == 2 { sql::SqlResult::Ok(1) } else { sql::SqlResult::Err(shell::ShellError::{ message: "a_err" }) }
+        }, deadline_ms=Some(100L))
+        must(ir is sql::SqlResult::Err(_), "R6 P1-2(in_soon_tx) expected Err")
+      }
+      must(db.has_soon_open() && db.soon_batch() == b_id[0] && b_cb[0] == 0 && b_canceled[0] == 0 && a_sched[0] == 0, "R6 P1-2 B disturbed in kind=" + kind.to_string())
+      let _ = ok(db.flush_soon())
+      must(b_cb[0] == 1 && b_canceled[0] == 1, "R6 P1-2 B callback/timer mismatch in kind=" + kind.to_string())
+    }
+    for kind in 0..<4 { run_case(kind) }
+    db.close()
+    let db2 = ok(sql::Sql::open(r.sh, "acct"))
+    must(sp_has_row(db2, "b0") && sp_has_row(db2, "b0_cb") && !sp_has_row(db2, "a0"), "R6 P1-2(0) rows")
+    must(sp_has_row(db2, "a1") && sp_has_row(db2, "b1") && sp_has_row(db2, "b1_cb"), "R6 P1-2(1) rows")
+    must(sp_has_row(db2, "b2") && sp_has_row(db2, "b2_cb") && !sp_has_row(db2, "a2"), "R6 P1-2(2) rows")
+    must(sp_has_row(db2, "b3") && sp_has_row(db2, "b3_cb") && !sp_has_row(db2, "a3"), "R6 P1-2(3) rows")
+    db2.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // R6 P2: real SQLite executes trigger referencing case归档 / case$x, SELECT with trailing /*, and ROLLBACK with trailing /* under soon_open.
+  {
+    let r = rig("-sp-r6-p2")
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE t (case归档 INTEGER, case$x INTEGER)"))
+    let _ = ok(db.exec("CREATE TABLE log (a INTEGER, b INTEGER)"))
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO t VALUES (1, 2)")
+    }))
+    let _ = ok(db.exec("CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.case归档, new.case$x); END"))
+    let _ = ok(db.exec("INSERT INTO t VALUES (3, 4)"))
+    let s = ok(db.all("SELECT 1 /* trailing"))
+    must(s.length() == 1 && sql::col_int(s[0], 0) == 1, "R6 P2 SELECT trailing /* must run on real SQLite")
+    let _ = ok(db.flush_soon())
+    let _ = ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT INTO t VALUES (9, 9)")
+    }))
+    let _ = ok(db.all("ROLLBACK /* trailing"))
+    must(!db.has_soon_open() && (db.in_transaction() is sql::SqlResult::Ok(false)), "R6 P2 ROLLBACK /* trailing must sync soon_open = false")
+    let log_rows = ok(db.all("SELECT a, b FROM log"))
+    must(log_rows.length() == 1 && sql::col_int(log_rows[0], 0) == 3 && sql::col_int(log_rows[0], 1) == 4, "R6 P2 trigger row mismatch")
+    let t_rows = ok(db.all("SELECT COUNT(*) FROM t"))
+    must(sql::col_int(t_rows[0], 0) == 2, "R6 P2 rolled-back row (9,9) must not exist")
+    db.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
 }

@@ -44,6 +44,7 @@ pub struct Sql {
   mut soon_ready : Option[Array[Bool]]
   mut soon_commits : Int64
   mut soon_losses : Int64
+  mut soon_auto_losses : Int64
   mut savepoint_seq : Int64
   savepoint_owners : Array[Int64]
   savepoint_undo : Array[(Int, () -> Unit)]
@@ -90,7 +91,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_auto_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -398,20 +399,34 @@ fn sql_is_plain_no_tx_open_head(sql : String, start : Int, end : Int) -> Bool {
   }
 }
 
-fn sql_plain_tx_end(sql : String, start : Int, end : Int) -> Bool {
+fn sql_plain_tx_end_kind(sql : String, start : Int, end : Int) -> Int {
+  let mut kind = 0
   let mut p0 = sql_match_word_ci(sql, start, end, "commit")
-  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "end") }
-  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "rollback") }
-  if p0 < 0 { return false }
-  if sql_has_unsafe_tx_syntax(sql, end) { return false }
+  if p0 >= 0 {
+    kind = 1
+  } else {
+    p0 = sql_match_word_ci(sql, start, end, "end")
+    if p0 >= 0 {
+      kind = 1
+    } else {
+      p0 = sql_match_word_ci(sql, start, end, "rollback")
+      if p0 >= 0 { kind = 2 }
+    }
+  }
+  if p0 < 0 { return 0 }
+  if sql_has_unsafe_tx_syntax(sql, end) { return 0 }
   let mut at = p0
   while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
-  if at >= end { return true }
+  if at >= end { return kind }
   let p1 = sql_match_word_ci(sql, at, end, "transaction")
-  if p1 < 0 { return false }
+  if p1 < 0 { return 0 }
   at = p1
   while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
-  at >= end
+  if at >= end { kind } else { 0 }
+}
+
+fn sql_plain_tx_end(sql : String, start : Int, end : Int) -> Bool {
+  sql_plain_tx_end_kind(sql, start, end) != 0
 }
 
 fn Sql::note_tx_sql(self : Sql, sql : String, allow_multi : Bool = true) -> Unit {
@@ -617,6 +632,7 @@ fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
   self.savepoint_depth = 0
   self.stop_soon_timer()
   self.soon_losses += 1L
+  self.soon_auto_losses += 1L
   self.run_savepoint_undo(1)
 }
 
@@ -754,9 +770,58 @@ fn Sql::exec_post_write_guard(self : Sql, sql : String) -> Option[SqlResult[Unit
   None
 }
 
+fn Sql::check_expected_tx_owner(self : Sql, expect_soon_batch : Int64, expect_sp_owner : Int64, expect_sp_idx : Int, expect_sp_len : Int, sp_msg : String) -> Option[shell::ShellError] {
+  if expect_soon_batch != 0L && (!self.soon_open || self.soon_batches != expect_soon_batch) {
+    return Some(shell::ShellError::{ message: "deferred batch rolled back" })
+  }
+  if expect_sp_len >= 0 && self.savepoint_owners.length() != expect_sp_len {
+    return Some(shell::ShellError::{ message: sp_msg })
+  }
+  if expect_sp_owner != 0L {
+    let cur = self.find_savepoint_owner(expect_sp_owner)
+    if (if expect_sp_idx >= 0 { cur != expect_sp_idx } else { cur < 0 }) {
+      return Some(shell::ShellError::{ message: sp_msg })
+    }
+  }
+  None
+}
+
+fn Sql::sync_soon_after_external_tx_end(self : Sql, is_rollback : Bool, already_invalidated : Bool = false) -> Unit {
+  self.tx_open = false
+  self.soon_open = false
+  self.soon_before_commit.clear()
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.stop_soon_timer()
+  if is_rollback {
+    if !already_invalidated {
+      self.generation += 1L
+      self.any_table_gen += 1L
+      self.occupied = None
+    }
+    self.soon_losses += 1L
+    let has_undo = self.savepoint_undo.length() > 0
+    let undos = if has_undo { self.take_all_savepoint_undo() } else { [] }
+    if has_undo { run_undo_lifo(undos) }
+  } else {
+    self.savepoint_undo.clear()
+  }
+}
+
 /// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
 /// writes did not already say, so the reads made since stand).
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false) -> SqlResult[Unit] {
+fn Sql::exec_now(
+  self : Sql,
+  sql : String,
+  index_ddl : Bool = false,
+  seen : Bool = true,
+  settle_soon : Bool = false,
+  expect_soon_batch : Int64 = 0L,
+  expect_sp_owner : Int64 = 0L,
+  expect_sp_idx : Int = -1,
+  expect_sp_len : Int = -1,
+  internal_tx : Bool = false,
+) -> SqlResult[Unit] {
   if self.read_only && !(sql_tx_close_control(sql) && (self.tx_open || self.savepoint_depth > 0)) {
     return SqlResult::Ok(())
   }
@@ -778,6 +843,15 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
       None => ()
     }
   }
+  match self.check_expected_tx_owner(expect_soon_batch, expect_sp_owner, expect_sp_idx, expect_sp_len, "savepoint already closed") {
+    Some(e) => return SqlResult::Err(e)
+    None => ()
+  }
+  let tx_kind = if !internal_tx && self.soon_open { sql_classify_active_soon_sql(sql) } else { 0 }
+  if tx_kind == 3 {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction control not allowed inside deferred batch" })
+  }
+  let soon_batch = self.soon_batches
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
@@ -803,6 +877,9 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       self.note_tx_sql(sql)
+      if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+        self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=true)
+      }
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
       if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
@@ -829,16 +906,16 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
   }
 }
 
-fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> SqlResult[Int] {
+fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json], expect_soon_batch : Int64 = 0L, expect_sp_owner : Int64 = 0L) -> SqlResult[Int] {
   if self.use_native {
-    self.run_ask(sql, [], Some(params_of_json(params)))
+    self.run_ask(sql, [], Some(params_of_json(params)), expect_soon_batch=expect_soon_batch, expect_sp_owner=expect_sp_owner)
   } else {
-    self.run_ask(sql, params, None)
+    self.run_ask(sql, params, None, expect_soon_batch=expect_soon_batch, expect_sp_owner=expect_sp_owner)
   }
 }
 
 /// A write, its parameters as JSON for the shell, or (`typed`) as the host's own SQLite binds them.
-fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> SqlResult[Int] {
+fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], typed : Option[Array[SqlParam]], expect_soon_batch : Int64 = 0L, expect_sp_owner : Int64 = 0L) -> SqlResult[Int] {
   if self.read_only {
     return SqlResult::Ok(0)
   }
@@ -852,6 +929,15 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
   if self.closed {
     return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
   }
+  match self.check_expected_tx_owner(expect_soon_batch, expect_sp_owner, -1, -1, "deferred batch rolled back") {
+    Some(e) => return SqlResult::Err(e)
+    None => ()
+  }
+  let tx_kind = if self.soon_open { sql_classify_active_soon_sql(sql) } else { 0 }
+  if tx_kind == 3 {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction control not allowed inside deferred batch" })
+  }
+  let soon_batch = self.soon_batches
   self.generation += 1L
   self.note_write(sql, false)
   self.occupied = None
@@ -875,12 +961,18 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
     }
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
       self.note_tx_sql(sql, allow_multi=false)
+      if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+        self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=true)
+      }
       let changed = n.to_int()
       if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
       SqlResult::Ok(changed)
     }
     shell::AskResult::Ok(_) => {
       self.note_tx_sql(sql, allow_multi=false)
+      if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+        self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=true)
+      }
       self.note_wal_write(0, payload_of(params, typed))
       SqlResult::Ok(0)
     }
@@ -944,11 +1036,19 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let q = self.as_built(sql)
+  let tx_kind = if self.soon_open { sql_classify_active_soon_sql(q) } else { 0 }
+  if tx_kind == 3 {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction control not allowed inside deferred batch" })
+  }
+  let soon_batch = self.soon_batches
   if self.use_native {
     return match self.native_all(q, params_of_json(params), None) {
       SqlResult::Err(e) => self.failed(e)
       SqlResult::Ok(rows) => {
         self.note_tx_sql(q, allow_multi=false)
+        if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+          self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=false)
+        }
         SqlResult::Ok(rows)
       }
     }
@@ -962,6 +1062,9 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
     SqlResult::Err(e) => self.failed(e)
     SqlResult::Ok(rows) => {
       self.note_tx_sql(q, allow_multi=false)
+      if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+        self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=false)
+      }
       SqlResult::Ok(rows)
     }
   }

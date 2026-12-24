@@ -319,6 +319,8 @@ test "chat.around overlap compares preview markers and commits the original with
     let result = core.events.apply_thread_entries(8, page, around_found=true)
     if fail {
       core.events.set_mirror_commit_timer(mirror_commit_timer(rt))
+    } else {
+      ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush page")
     }
     quote_trace("preview", sh.ran, start)
     quote_check_range(sh.ran, start, ops)

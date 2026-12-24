@@ -266,14 +266,22 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
     }
   }
   match self.trace_reads { Some(trace) => trace(sql); None => () }
-  let f = the_driver().query_each
   let q = self.as_built(sql)
+  let tx_kind = if self.soon_open { sql_classify_active_soon_sql(q) } else { 0 }
+  if tx_kind == 3 {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction control not allowed inside deferred batch" })
+  }
+  let soon_batch = self.soon_batches
+  let f = the_driver().query_each
   let r = self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
     f(self.id, q, params, on_row)
   })
   match r {
     Ok(_) => {
       self.note_tx_sql(q, allow_multi=false)
+      if self.soon_open && self.soon_batches == soon_batch && (tx_kind == 1 || tx_kind == 2) {
+        self.sync_soon_after_external_tx_end(tx_kind == 2, already_invalidated=false)
+      }
       SqlResult::Ok(())
     }
     Err(e) => self.failed(e)
@@ -310,11 +318,11 @@ pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], o
   }
 }
 
-fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam]) -> SqlResult[Int] {
+fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam], expect_soon_batch : Int64 = 0L, expect_sp_owner : Int64 = 0L) -> SqlResult[Int] {
   if self.use_native {
-    self.run_ask(sql, [], Some(params))
+    self.run_ask(sql, [], Some(params), expect_soon_batch=expect_soon_batch, expect_sp_owner=expect_sp_owner)
   } else {
-    self.run_ask(sql, params_json(params), None)
+    self.run_ask(sql, params_json(params), None, expect_soon_batch=expect_soon_batch, expect_sp_owner=expect_sp_owner)
   }
 }
 
@@ -322,7 +330,13 @@ fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam]) -> Sql
 pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = []) -> SqlResult[Int] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) if self.db.soon_open => self.db.run_typed_now(sql, params)
+    SqlResult::Ok(_) if self.db.soon_open =>
+    self.db.run_typed_now(
+      sql,
+      params,
+      expect_soon_batch=if self.opened_soon { self.opened_soon_batch } else { self.soon_batch },
+      expect_sp_owner=self.savepoint_id,
+    )
     SqlResult::Ok(_) => self.db.run_typed(sql, params=params)
   }
 }

@@ -8,20 +8,65 @@ pub struct Burst {
   mut open : Bool
   mut savepoint : Option[String]
   mut savepoint_id : Int64
-  soon_batch : Int64
+  mut soon_batch : Int64
   mut begun_count : Int
   mut committed_count : Int
   mut soon_schedule : Option[(() -> Unit) -> (() -> Unit)]
   mut soon_deadline_ms : Option[Int64]
+  mut opened_soon : Bool
+  mut opened_soon_batch : Int64
+  mut owned_soon_batch : Int64
+  mut owned_soon_clean : Bool
+  mut dead : Bool
+}
+
+fn burst_sp_name(depth : Int) -> String {
+  match depth {
+    1 => "burst_1"
+    2 => "burst_2"
+    3 => "burst_3"
+    4 => "burst_4"
+    _ => "burst_" + depth.to_string()
+  }
+}
+
+fn burst_sp_begin_sql(depth : Int) -> String {
+  match depth {
+    1 => "SAVEPOINT burst_1"
+    2 => "SAVEPOINT burst_2"
+    3 => "SAVEPOINT burst_3"
+    4 => "SAVEPOINT burst_4"
+    _ => "SAVEPOINT burst_" + depth.to_string()
+  }
+}
+
+fn burst_sp_release_sql(depth : Int) -> String {
+  match depth {
+    1 => "RELEASE SAVEPOINT burst_1"
+    2 => "RELEASE SAVEPOINT burst_2"
+    3 => "RELEASE SAVEPOINT burst_3"
+    4 => "RELEASE SAVEPOINT burst_4"
+    _ => "RELEASE SAVEPOINT burst_" + depth.to_string()
+  }
+}
+
+fn burst_sp_rollback_sql(depth : Int) -> String {
+  match depth {
+    1 => "ROLLBACK TO SAVEPOINT burst_1"
+    2 => "ROLLBACK TO SAVEPOINT burst_2"
+    3 => "ROLLBACK TO SAVEPOINT burst_3"
+    4 => "ROLLBACK TO SAVEPOINT burst_4"
+    _ => "ROLLBACK TO SAVEPOINT burst_" + depth.to_string()
+  }
 }
 
 pub fn Burst::new(db : Sql) -> Burst {
-  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None, opened_soon: false, opened_soon_batch: 0L, owned_soon_batch: 0L, owned_soon_clean: false, dead: false }
 }
 
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
-  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None, opened_soon: false, opened_soon_batch: 0L, owned_soon_batch: 0L, owned_soon_clean: false, dead: false }
 }
 
 pub fn Burst::is_open(self : Burst) -> Bool {
@@ -38,9 +83,25 @@ pub fn Burst::committed(self : Burst) -> Int {
 
 /// Take the write lock before a read whose result determines a later write.
 pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
+  if self.dead {
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+  }
   if self.open {
     if self.soon_batch != 0L && (!self.db.soon_open || self.db.soon_batches != self.soon_batch) {
+      self.dead = true
+      self.open = false
       return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+    }
+    if self.opened_soon {
+      if !self.db.soon_open || self.db.soon_batches != self.opened_soon_batch || self.db.find_savepoint_owner(self.savepoint_id) < 0 {
+        self.dead = true
+        self.opened_soon = false
+        self.opened_soon_batch = 0L
+        self.savepoint_id = 0L
+        self.open = false
+        return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+      }
+      return SqlResult::Ok(())
     }
     match self.savepoint {
       Some(sp) =>
@@ -60,13 +121,42 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
       match self.db.in_transaction() {
         SqlResult::Err(e) => return SqlResult::Err(e)
         SqlResult::Ok(true) => ()
-        SqlResult::Ok(false) =>
-        match self.db.exec_now("BEGIN IMMEDIATE") {
-          SqlResult::Err(e) => return SqlResult::Err(e)
-          SqlResult::Ok(_) => {
-            self.db.soon_open = true
-            self.db.soon_batches += 1L
-            self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
+        SqlResult::Ok(false) => {
+          let gen_before = self.db.generation
+          match self.db.exec_now("BEGIN IMMEDIATE", internal_tx=true) {
+            SqlResult::Err(e) => return SqlResult::Err(e)
+            SqlResult::Ok(_) => {
+              if self.db.closed {
+                return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+              }
+              if self.db.read_only {
+                return SqlResult::Ok(())
+              }
+              if !self.db.soon_open {
+                let clean = self.db.generation == gen_before + 1L && self.db.savepoint_owners.length() == 0
+                self.db.soon_open = true
+                self.db.soon_batches += 1L
+                self.owned_soon_batch = self.db.soon_batches
+                self.owned_soon_clean = clean
+                self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
+                if clean {
+                  self.db.savepoint_undo.clear()
+                  self.db.savepoint_seq += 1L
+                  let id = self.db.savepoint_seq
+                  self.db.savepoint_owners.push(id)
+                  self.db.savepoint_depth = self.db.savepoint_owners.length()
+                  self.opened_soon = true
+                  self.opened_soon_batch = self.db.soon_batches
+                  self.savepoint = None
+                  self.savepoint_id = id
+                  self.open = true
+                  self.begun_count += 1
+                  return SqlResult::Ok(())
+                }
+              } else {
+                self.db.arm_soon_timer(schedule, self.soon_deadline_ms, false)
+              }
+            }
           }
         }
       }
@@ -76,18 +166,32 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     _ => ()
   }
   if self.db.soon_open {
-    if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
+    let batch = self.db.soon_batches
     let depth = self.db.savepoint_owners.length() + 1
-    let sp = "burst_" + depth.to_string()
-    match self.db.exec_now("SAVEPOINT " + sp) {
+    let parent_id = if depth > 1 { self.db.savepoint_owners[depth - 2] } else { 0L }
+    let parent_idx = if depth > 1 { depth - 2 } else { -1 }
+    let sp = burst_sp_name(depth)
+    match self.db.exec_now(
+      burst_sp_begin_sql(depth),
+      expect_soon_batch=batch,
+      expect_sp_owner=parent_id,
+      expect_sp_idx=parent_idx,
+      expect_sp_len=depth - 1,
+      internal_tx=true,
+    ) {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
+        if !self.db.soon_open || self.db.soon_batches != batch || self.db.savepoint_owners.length() != depth - 1 || (parent_id != 0L && self.db.find_savepoint_owner(parent_id) != parent_idx) {
+          return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+        }
+        if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
         self.db.savepoint_seq += 1L
         let id = self.db.savepoint_seq
         self.db.savepoint_owners.push(id)
         self.db.savepoint_depth = self.db.savepoint_owners.length()
         self.savepoint = Some(sp)
         self.savepoint_id = id
+        self.soon_batch = batch
         self.open = true
         self.begun_count += 1
         SqlResult::Ok(())
@@ -105,10 +209,19 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   }
 }
 
+fn Burst::owns_current_soon(self : Burst, initial_batch : Int64) -> Bool {
+  self.db.soon_open && ((initial_batch != 0L && self.db.soon_batches == initial_batch) || (self.owned_soon_batch != 0L && self.db.soon_batches == self.owned_soon_batch))
+}
+
 pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) if self.db.soon_open => self.db.exec_now(sql)
+    SqlResult::Ok(_) if self.db.soon_open =>
+    self.db.exec_now(
+      sql,
+      expect_soon_batch=if self.opened_soon { self.opened_soon_batch } else { self.soon_batch },
+      expect_sp_owner=self.savepoint_id,
+    )
     SqlResult::Ok(_) => self.db.exec(sql)
   }
 }
@@ -116,7 +229,13 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
 pub fn Burst::run(self : Burst, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) if self.db.soon_open => self.db.run_now(sql, params)
+    SqlResult::Ok(_) if self.db.soon_open =>
+    self.db.run_now(
+      sql,
+      params,
+      expect_soon_batch=if self.opened_soon { self.opened_soon_batch } else { self.soon_batch },
+      expect_sp_owner=self.savepoint_id,
+    )
     SqlResult::Ok(_) => self.db.run(sql, params=params)
   }
 }
@@ -129,6 +248,70 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
   if !self.open {
     return SqlResult::Ok(())
   }
+  if self.opened_soon {
+    let id = self.savepoint_id
+    let batch = self.opened_soon_batch
+    let idx = self.db.find_savepoint_owner(id)
+    if idx < 0 || !self.db.soon_open || self.db.soon_batches != batch {
+      self.dead = true
+      self.opened_soon = false
+      self.opened_soon_batch = 0L
+      self.savepoint_id = 0L
+      self.open = false
+      return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+    }
+    if self.db.savepoint_owners.length() > idx + 1 {
+      let leaked_id = self.db.savepoint_owners[idx + 1]
+      match self.db.exec_now(
+        burst_sp_release_sql(idx + 2),
+        expect_soon_batch=batch,
+        expect_sp_owner=leaked_id,
+        expect_sp_idx=idx + 1,
+        internal_tx=true,
+      ) {
+        SqlResult::Err(e) => {
+          if self.db.find_savepoint_owner(leaked_id) != idx + 1 || self.db.find_savepoint_owner(id) != idx || !self.db.soon_open || self.db.soon_batches != batch {
+            self.dead = true
+            self.opened_soon = false
+            self.opened_soon_batch = 0L
+            self.savepoint_id = 0L
+            self.open = false
+            self.owned_soon_batch = 0L
+            self.owned_soon_clean = false
+            return SqlResult::Err(e)
+          }
+          self.rollback()
+          return SqlResult::Err(e)
+        }
+        SqlResult::Ok(_) =>
+        if self.db.find_savepoint_owner(id) != idx || !self.db.soon_open || self.db.soon_batches != batch {
+          self.dead = true
+          self.opened_soon = false
+          self.opened_soon_batch = 0L
+          self.savepoint_id = 0L
+          self.open = false
+          return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+        }
+      }
+    }
+    self.opened_soon = false
+    self.opened_soon_batch = 0L
+    self.savepoint_id = 0L
+    self.open = false
+    self.db.truncate_savepoint_owners(idx)
+    self.db.promote_savepoint_undo(idx + 1)
+    if self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
+      return match self.db.flush_soon() {
+        SqlResult::Ok(_) => {
+          self.committed_count += 1
+          SqlResult::Ok(())
+        }
+        SqlResult::Err(e) => SqlResult::Err(e)
+      }
+    }
+    self.committed_count += 1
+    return SqlResult::Ok(())
+  }
   match self.savepoint {
     Some(sp) => {
       let idx = self.db.find_savepoint_owner(self.savepoint_id)
@@ -138,7 +321,7 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
         self.open = false
         return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
       }
-      match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
+      match self.db.exec_now(burst_sp_release_sql(idx + 1), expect_soon_batch=self.soon_batch, expect_sp_owner=self.savepoint_id, expect_sp_idx=idx, internal_tx=true) {
         SqlResult::Err(e) => {
           self.rollback()
           SqlResult::Err(e)
@@ -185,35 +368,75 @@ pub fn Burst::rollback(self : Burst) -> Unit {
     return
   }
   self.open = false
+  if self.opened_soon {
+    let id = self.savepoint_id
+    let batch = self.opened_soon_batch
+    self.opened_soon = false
+    self.opened_soon_batch = 0L
+    self.savepoint_id = 0L
+    let idx = self.db.find_savepoint_owner(id)
+    if idx < 0 {
+      self.dead = true
+      return
+    }
+    if self.db.soon_open && self.db.soon_batches == batch {
+      if self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
+        self.db.rollback_soon()
+      } else {
+        self.db.close_empty_soon_opener()
+      }
+    } else {
+      self.dead = true
+      self.db.truncate_savepoint_owners(idx)
+    }
+    return
+  }
   match self.savepoint {
-    Some(sp) => {
+    Some(_) => {
       let id = self.savepoint_id
+      let batch = self.soon_batch
       self.savepoint = None
       self.savepoint_id = 0L
+      self.soon_batch = 0L
       let idx = self.db.find_savepoint_owner(id)
       if idx < 0 {
         return
       }
       let rolled = idx + 1
-      if self.db.soon_open {
-        match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
+      if self.db.soon_open && (batch == 0L || self.db.soon_batches == batch) {
+        match self.db.exec_now(
+          burst_sp_rollback_sql(rolled),
+          expect_soon_batch=batch,
+          expect_sp_owner=id,
+          expect_sp_idx=idx,
+          internal_tx=true,
+        ) {
           SqlResult::Ok(_) =>
-          match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
-            SqlResult::Ok(_) => {
+          match self.db.exec_now(
+            burst_sp_release_sql(rolled),
+            expect_soon_batch=batch,
+            expect_sp_owner=id,
+            expect_sp_idx=idx,
+            internal_tx=true,
+          ) {
+            SqlResult::Ok(_) =>
+            if self.db.find_savepoint_owner(id) == idx && (batch == 0L || (self.db.soon_open && self.db.soon_batches == batch)) {
               self.db.truncate_savepoint_owners(idx)
               self.db.run_savepoint_undo(rolled)
             }
-            SqlResult::Err(_) => {
+            SqlResult::Err(_) =>
+            if self.db.soon_open && (batch == 0L || self.db.soon_batches == batch) && self.db.find_savepoint_owner(id) == idx {
               self.db.run_savepoint_undo(1)
               self.db.rollback_soon()
             }
           }
-          SqlResult::Err(_) => {
+          SqlResult::Err(_) =>
+          if self.db.soon_open && (batch == 0L || self.db.soon_batches == batch) && self.db.find_savepoint_owner(id) == idx {
             self.db.run_savepoint_undo(1)
             self.db.rollback_soon()
           }
         }
-      } else {
+      } else if !self.db.soon_open {
         self.db.truncate_savepoint_owners(idx)
       }
     }
@@ -223,34 +446,61 @@ pub fn Burst::rollback(self : Burst) -> Unit {
   }
 }
 
-pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
-  let losses_before = self.db.soon_losses
+fn Burst::in_tx_with[T](self : Burst, f : (Burst) -> SqlResult[T], losses_before : Int64, initial_batch : Int64) -> (SqlResult[T], Bool) {
   match f(self) {
     SqlResult::Err(e) => {
-      self.rollback()
-      SqlResult::Err(e)
+      let need_reopened_rollback = self.db.soon_losses != losses_before
+      if need_reopened_rollback {
+        self.dead = true
+        if self.owns_current_soon(initial_batch) {
+          self.open = false
+          self.opened_soon = false
+          self.opened_soon_batch = 0L
+          self.savepoint_id = 0L
+          self.db.rollback_soon()
+        } else {
+          self.rollback()
+        }
+      } else {
+        self.rollback()
+      }
+      (SqlResult::Err(e), need_reopened_rollback)
     }
     SqlResult::Ok(out) => {
       if self.db.soon_losses != losses_before {
-        self.rollback()
-        if self.db.soon_open { self.db.rollback_soon() }
-        return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+        self.dead = true
+        if self.owns_current_soon(initial_batch) {
+          self.open = false
+          self.opened_soon = false
+          self.opened_soon_batch = 0L
+          self.savepoint_id = 0L
+          self.db.rollback_soon()
+        } else {
+          self.rollback()
+        }
+        return (SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" }), false)
       }
       match self.commit() {
         SqlResult::Err(e) => {
           self.rollback()
-          SqlResult::Err(e)
+          (SqlResult::Err(e), false)
         }
         SqlResult::Ok(_) =>
         if self.db.soon_losses != losses_before {
-          if self.db.soon_open { self.db.rollback_soon() }
-          SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+          self.dead = true
+          if self.owns_current_soon(initial_batch) { self.db.rollback_soon() }
+          (SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" }), false)
         } else {
-          SqlResult::Ok(out)
+          (SqlResult::Ok(out), false)
         }
       }
     }
   }
+}
+
+pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
+  let initial_batch = if self.db.soon_open { self.db.soon_batches } else { 0L }
+  self.in_tx_with(f, self.db.soon_losses, initial_batch).0
 }
 
 /// Run a write burst inside a shared deferred transaction opened lazily on the first write.
@@ -266,27 +516,22 @@ pub fn Burst::in_soon_tx[T](
     return f(self)
   }
   let was_soon_open = self.db.soon_open
+  let initial_batch = if was_soon_open { self.db.soon_batches } else { 0L }
   let losses_before = self.db.soon_losses
   self.soon_schedule = Some(schedule)
   self.soon_deadline_ms = deadline_ms
   self.db.in_soon_depth += 1
-  let res = self.in_tx(f)
+  let (res, need_reopened_rollback) = self.in_tx_with(f, losses_before, initial_batch)
   self.db.in_soon_depth -= 1
   self.soon_schedule = None
   self.soon_deadline_ms = None
   match res {
     SqlResult::Err(e) => {
-      if self.db.soon_open {
-        if self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
+      if self.owns_current_soon(initial_batch) {
+        if need_reopened_rollback || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
           self.db.rollback_soon()
-        } else if !was_soon_open {
-          self.db.stop_soon_timer()
-          self.db.soon_open = false
-          self.db.soon_before_commit.clear()
-          self.db.savepoint_owners.clear()
-          self.db.savepoint_depth = 0
-          self.db.savepoint_undo.clear()
-          let _ = self.db.exec_now("ROLLBACK")
+        } else if !was_soon_open && self.owned_soon_clean && self.db.soon_batches == self.owned_soon_batch {
+          self.db.close_empty_soon_opener()
         }
       }
       SqlResult::Err(e)
