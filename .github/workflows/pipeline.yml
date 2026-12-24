@@ -8568,11 +8568,12 @@ jobs:
   # 2026-11-12, every part's release skipped with one put), Android's cut at five minutes (main 44147606865, 2026-11-17).
   # A failed part leaves its feed as it was, stays main's red, and `done` waits for every part it planned, so
   # deployed/beta stays and the next run plans it again.
-  # A feed never goes backward between rounds, provided no superseded main run is ever run again (.github/AGENTS.md: it
-  # would put its older build, and done force-moves the tag): every put-* is a job of this workflow, inside its one
-  # concurrency group (pipeline-refs/heads/main, never cancelled in progress), so the next main run starts only once this
-  # run's last put ended, and its put of a part is the later one. Nothing else guards it (release-put.sh puts what it is
-  # given), so no put-* takes a concurrency of its own nor moves to pipeline-after.yml (test/pipeline-gates.test.ts).
+  # A feed never goes backward between rounds: scripts/release-put.sh refuses a feed whose build is below the bucket's
+  # before it puts anything, so a superseded main run made again fails at its put-* and done records nothing (what it
+  # deploys beside the feeds, the clouds and the web, has no such look: .github/AGENTS.md). It looks, then puts: every
+  # put-* is a job of this workflow, inside its one concurrency group (pipeline-refs/heads/main, never cancelled in
+  # progress), so the next main run starts only once this run's last put ended. So no put-* takes a concurrency of its
+  # own nor moves to pipeline-after.yml (test/pipeline-gates.test.ts).
   # Handovers are never dropped here: a `--failed` rerun of this run reruns a put after a job it needs (monoid-api)
   # failed, while the builds, not rerun, keep their hand keys and would find them gone. What stays is deleted after two
   # days by scripts/release-prune.ts.

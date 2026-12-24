@@ -153,11 +153,18 @@ published() {
   rm -f "$there_"
   return $held_
 }
-# station_feed_forward <station.json | station-beta.json> <file>: whether the station's feed may be put over the one in
-# the bucket: only forward by its build. The same build again is a put made again (a failed job re-run: the same
-# commit), allowed; of another commit it is refused, as .github/stable-plan.py refuses it (no station would update to
-# it). No feed there is a channel's first. One not read, or either saying no build, is refused: never put blind.
-station_feed_forward() {
+# forward_only <name>: whether a feed goes only forward: every one feed() below knows, but modules/ (nothing makes one).
+forward_only() { case $1 in modules/*) return 1 ;; station.json | station-beta.json | */latest.json | desktop/*.yml) return 0 ;; *) return 1 ;; esac; }
+# feed_forward <name in the bucket> <file>: whether a feed may be put over the one in the bucket: only forward by its
+# build. The station's and the TUI's say it as `build`, with their `commit`; an app's (scripts/mac-feeds.sh, win-feeds.sh,
+# release.sh, pion/app/scripts/beta.sh) as `versionCode`, with its package's `sha256` and no commit; electron-updater's
+# yml as `version: 0.1.<build>`, with its package's `sha512`. The same build again is a put made again (a failed job
+# re-run: the same commit or package), allowed; of another it is refused, as .github/stable-plan.py refuses it (nothing
+# would update to it). The Linux app's alone may name another package: its archive's name is not written once (immutable),
+# so a job re-run has put its new one there already, and the feed before would name bytes that are gone. No feed there is
+# a channel's first. One not read, either saying no build, or a new one not saying what it is of, is refused:
+# never put blind.
+feed_forward() {
   there_=$(mktemp)
   for try in 1 2 3; do
     held_=0
@@ -179,16 +186,25 @@ station_feed_forward() {
     const [name, made, there] = process.argv.slice(1);
     const refuse = (why) => { console.error(`release-put.sh: ${name} not put: ${why}`); process.exit(1); };
     const read = (path, whose) => {
-      let feed;
-      try { feed = JSON.parse(require("fs").readFileSync(path, "utf8")); } catch (e) { refuse(`${whose} is not JSON (${e.message})`); }
-      if (!Number.isSafeInteger(feed?.build) || feed.build <= 0) refuse(`${whose} says no build (a positive whole number)`);
-      return feed;
+      const text = require("fs").readFileSync(path, "utf8");
+      let build, of, from;
+      if (name.endsWith(".yml")) {
+        build = Number(/^version: 0\.1\.([1-9][0-9]*)\r?$/m.exec(text)?.[1]);
+        [of, from] = ["sha512", /^sha512: (\S+)\r?$/m.exec(text)?.[1]];
+      } else {
+        let feed;
+        try { feed = JSON.parse(text); } catch (e) { refuse(`${whose} is not JSON (${e.message})`); }
+        [build, of, from] = /^(station|tui\/)/.test(name) ? [feed?.build, "commit", feed?.commit] : [feed?.versionCode, "sha256", feed?.sha256];
+      }
+      if (!Number.isSafeInteger(build) || build <= 0) refuse(`${whose} says no build (a positive whole number)`);
+      return { build, of, from };
     };
     const next = read(made, "the new feed");
+    if (!name.startsWith("station") && (typeof next.from !== "string" || !next.from)) refuse(`the new feed says no ${next.of}`);
     if (there === undefined) process.exit(0);
     const now = read(there, "the feed in the bucket");
     if (next.build < now.build) refuse(`build ${next.build} is older than build ${now.build}, which is out. A superseded run is never run again: release a newer commit`);
-    if (next.build === now.build && next.commit !== now.commit) refuse(`build ${now.build} is out from commit ${now.commit}, and this one is from ${next.commit}: release a commit with a higher build`);
+    if (next.build === now.build && next.from !== now.from && !name.startsWith("linux")) refuse(`build ${now.build} is out from ${now.of} ${now.from}, and this one is from ${next.from}: release a commit with a higher build`);
   ' "$@" || held_=1
   rm -f "$there_"
   return $held_
@@ -327,7 +343,7 @@ case "${1:-}" in
     exit 0 ;;
   --check-feed)
     case "$#:${2:-}" in 3:station.json | 3:station-beta.json) ;; *) echo "usage: release-put.sh --check-feed station.json|station-beta.json <file>" >&2; exit 1 ;; esac
-    station_feed_forward "$2" "$3" || exit 2
+    feed_forward "$2" "$3" || exit 2
     exit 0 ;;
   --stage)
     shift
@@ -384,14 +400,16 @@ case "${1:-}" in
     for key in "$@"; do drop "$key" || echo "deleting $key failed: scripts/release-prune.ts deletes it in two days" >&2; done
     exit 0 ;;
 esac
-# A station's feed is looked at before anything is taken back or put: its packages have the same names each release, so an
-# older run stopped only at its feed would have put its packages under the newer feed already. The look and the put are
-# two steps: each channel's puts run one at a time (the workflow's concurrency group).
+# Every feed is looked at before anything is taken back or put: the station's packages have the same names each release, so
+# an older run stopped only at its feed would have put its packages under the newer feed already, and one feed refused
+# leaves none beside it put. The look and the put are two steps: each channel's puts run one at a time (the workflow's
+# concurrency group).
 case $passes in *feeds*)
   for dir in "$@"; do
-    for name in station.json station-beta.json; do
-      [ -f "$dir/$name" ] || continue
-      station_feed_forward "$name" "$dir/$name" || { echo "release-put.sh: nothing put." >&2; exit 2; }
+    [ -d "$dir" ] || continue
+    for name in $(cd "$dir" && find . -type f | sed 's|^\./||' | sort); do
+      forward_only "$name" || continue
+      feed_forward "$name" "$dir/$name" || { echo "release-put.sh: nothing put." >&2; exit 2; }
     done
   done ;;
 esac
