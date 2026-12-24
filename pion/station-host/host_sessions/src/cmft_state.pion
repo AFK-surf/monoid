@@ -41,6 +41,8 @@ struct CmftMcpWaiter {
   key : String
   // The session server it asks (`/mcp/x/<server>`), or "" for the merged `/mcp`: it waits for that one alone.
   target : String
+  // A call of the session's own tool: it waits for its turn's first messages too (cmft_opening_call.pion).
+  own_call : Bool
   // Its own wait from when it came (CMFT_MCP_WAKE_MS), whatever the session's delivery hold says.
   deadline_mono : Int64
   auth : String
@@ -53,7 +55,8 @@ struct CmftState {
   servers : Map[String, Map[String, CmftServer]]
   // Sessions whose turn waits for their servers: until when (monotonic ms).
   waking : Map[String, Int64]
-  // Parked `/mcp` `tools/list` / `tools/call` requests awaiting in-flight CMFT session MCP handshakes.
+  // Parked `/mcp` `tools/list` / `tools/call` requests awaiting in-flight CMFT session MCP handshakes, or their turn's
+  // first messages.
   mcp_waiters : Array[CmftMcpWaiter]
   // The server names a session's `session_mcp` declares that could not be mounted when last tried (cmft_hydrate_from_db).
   declared : Map[String, Array[String]]
@@ -252,13 +255,13 @@ fn CmftState::is_settling_for(self : CmftState, key : String, target : String) -
   if target == "" { self.is_settling_mcp(key) } else { self.is_connecting(key, target) }
 }
 
-fn CmftState::take_due_mcp_waiters(self : CmftState, now_mono : Int64) -> Array[CmftMcpWaiter] {
+fn CmftState::take_due_mcp_waiters(self : CmftState, now_mono : Int64, unheard~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Array[CmftMcpWaiter] {
   let due : Array[CmftMcpWaiter] = []
   if self.mcp_waiters.length() == 0 { return due }
   let keep : Array[CmftMcpWaiter] = []
   for w in self.mcp_waiters {
     if w.done.is_gone() { continue }
-    if !self.is_settling_for(w.key, w.target) || now_mono >= w.deadline_mono {
+    if !(self.is_settling_for(w.key, w.target) || (w.own_call && unheard(w.key))) || now_mono >= w.deadline_mono {
       due.push(w)
     } else {
       keep.push(w)
