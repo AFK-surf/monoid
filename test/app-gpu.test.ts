@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgl2Api, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/app/gpu.ts";
+import { backendSearchRenamed, bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgl2Api, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/app/gpu.ts";
 
 const LANGS: Lang[] = ["zh", "zh-TW", "en", "ja", "ko"];
 /** The word each language's Retry button says (common.json's, web-login.json's), which every way ends on. */
@@ -72,12 +72,10 @@ test("wantsWebgpu and hasSupportedGraphics match host.js backend selection and s
   assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=auto"), false);
   assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=webgpu"), true);
   assert.equal(wantsWebgpu("?foo=1&INVAR_WEB_BACKEND=%20WebGPU%20"), true);
-  // a link from before the rename still says the old name; where both are given, the new one decides, as host.js's
-  // env reads them (an empty new one too)
-  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgpu"), true);
-  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu"), false);
-  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgl2&INVAR_WEB_BACKEND=webgpu"), true);
-  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=&MBUI_WEB_BACKEND=webgpu"), false);
+  // the old name is not read here: the entry brings it to the new one first (backendSearchRenamed), as Invar's host,
+  // which no longer reads it, must see it
+  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgpu"), false);
+  assert.equal(wantsWebgpu(backendSearchRenamed("?MBUI_WEB_BACKEND=webgpu")!), true);
 
   let gpuChecks = 0;
   const checkGpu = () => { gpuChecks++; return true; };
@@ -98,8 +96,22 @@ test("wantsWebgpu and hasSupportedGraphics match host.js backend selection and s
 
   // the three ways a WebGPU-only browser may be asked: the new name, the old one, and both disagreeing
   assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgpu", () => false, () => true), true);
-  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, () => true), true);
-  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu", () => false, () => true), false);
+  assert.equal(hasSupportedGraphics(backendSearchRenamed("?MBUI_WEB_BACKEND=webgpu")!, () => false, () => true), true);
+  assert.equal(
+    hasSupportedGraphics(backendSearchRenamed("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu")!, () => false, () => true),
+    false,
+  );
+});
+
+test("backendSearchRenamed brings an old link's backend to the new name, the new one deciding where given (even empty)", () => {
+  assert.equal(backendSearchRenamed(""), null);
+  assert.equal(backendSearchRenamed("?INVAR_WEB_BACKEND=webgpu"), null);
+  assert.equal(backendSearchRenamed("?foo=1"), null);
+  assert.equal(backendSearchRenamed("?MBUI_WEB_BACKEND=webgpu"), "?INVAR_WEB_BACKEND=webgpu");
+  assert.equal(backendSearchRenamed("?a=1&MBUI_WEB_BACKEND=WebGPU&b=2"), "?a=1&b=2&INVAR_WEB_BACKEND=WebGPU");
+  assert.equal(backendSearchRenamed("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu"), "?INVAR_WEB_BACKEND=webgl2");
+  assert.equal(backendSearchRenamed("?MBUI_WEB_BACKEND=webgpu&INVAR_WEB_BACKEND="), "?INVAR_WEB_BACKEND=");
+  assert.equal(backendSearchRenamed("?MBUI_WEB_BACKEND="), "?INVAR_WEB_BACKEND=");
 });
 
 const UA = {

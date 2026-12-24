@@ -2,7 +2,8 @@
 // host, its font and its core's worker (SQLite's and iroh's wasm) are megabytes, fetched only where the app is what
 // the person gets. In order:
 //
-// 0. A referral code is taken off the address and kept (referral.ts), before anything else reads the address.
+// 0. A referral code is taken off the address and kept (referral.ts), and an old link's backend parameter brought to
+//    the name Invar's host reads (gpu.ts `backendSearchRenamed`), before anything else reads the address.
 // 1. A link this browser's person chose to open in the desktop app (link-handoff.ts `desktopUrl`) is handed over at
 //    once: no sign-in, no WebGL 2 asked, nothing of the app fetched (start.ts shows handoff-page.ts in its place).
 //    `web=1` is taken off the address and the link stays in the browser (`saveStay`).
@@ -16,7 +17,7 @@
 // Kept free of the DOM's globals (what it reads and does is handed in) so test/web-boot-gate.test.ts runs it in Node.
 import { signInFrom } from "../login/return-to.ts";
 import type { AuthProbeState } from "./auth-probe.ts";
-import { hasSupportedGraphics } from "./gpu.ts";
+import { backendSearchRenamed, hasSupportedGraphics } from "./gpu.ts";
 import { LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { isNumbered } from "./page-history.ts";
 import { type KeptIn, taken } from "./referral.ts";
@@ -141,6 +142,8 @@ export function forgetDesktop(local: KeptIn | null): void {
  *  or is offered. */
 export function linkStep(p: BootPorts): { where: Where; routeKey: string; desktopUrl: string | null; offerUrl: string | null } {
   let where = p.where;
+  const backend = backendSearchRenamed(where.search);
+  if (backend !== null) where = replaced(p, where, `${where.pathname}${backend}${where.hash}`);
   const ref = taken(where, p.local, p.now);
   if (ref.replaceUrl !== null) where = replaced(p, where, ref.replaceUrl);
   const plan = planLinkHandoff({

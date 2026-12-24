@@ -497,15 +497,54 @@ test("boot gate allows WebGPU-only browsers only when INVAR_WEB_BACKEND=webgpu, 
   assert.equal(neither.calls.gl, 1);
   assert.equal(neither.calls.gpu, 1);
 
-  // a link from before the rename (MBUI_WEB_BACKEND) still boots a WebGPU-only browser; given both, the new name decides
+  // a link from before the rename (MBUI_WEB_BACKEND): the gate brings it to the new name in the address first, so the
+  // gate and the host that loads later read one parameter; given both, the new one decides (even empty)
   const oldLink = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgpu", { auth: "signed-in", gl: false, gpu: true });
   assert.deepEqual(await decideBootAction(oldLink.ports), { kind: "boot-app" });
+  assert.deepEqual(oldLink.calls.replaced, ["/?INVAR_WEB_BACKEND=webgpu"]);
   const bothSaid = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu", {
     auth: "signed-in",
     gl: false,
     gpu: true,
   });
   assert.deepEqual(await decideBootAction(bothSaid.ports), { kind: "gpu-guide" });
+  assert.deepEqual(bothSaid.calls.replaced, ["/?INVAR_WEB_BACKEND=webgl2"]);
+});
+
+/** Invar's web host reading `INVAR_WEB_BACKEND` from the address it loads on (web/host.js `envResolve` and its
+ *  backend's read), as the pinned Invar (57fe5b41, which still falls back to the old name) and as Invar from 529ddcff
+ *  on (which reads the new name alone) do. */
+const HOSTS: Record<string, (search: string) => boolean> = {
+  "invar 57fe5b41": (search) => {
+    const params = new URLSearchParams(search);
+    const v = params.get("INVAR_WEB_BACKEND");
+    const raw = v == null ? (params.get("MBUI_WEB_BACKEND") ?? "") : v;
+    return raw.trim().toLowerCase() === "webgpu";
+  },
+  "invar 529ddcff": (search) => (new URLSearchParams(search).get("INVAR_WEB_BACKEND") ?? "").trim().toLowerCase() === "webgpu",
+};
+
+test("on a WebGPU-only browser the gate boots the app exactly where Invar's host, reading the address the gate leaves, draws with WebGPU", async () => {
+  const urls = [
+    "https://app.still.fail/",
+    "https://app.still.fail/?INVAR_WEB_BACKEND=webgpu",
+    "https://app.still.fail/?INVAR_WEB_BACKEND=webgl2",
+    "https://app.still.fail/?MBUI_WEB_BACKEND=webgpu",
+    "https://app.still.fail/?MBUI_WEB_BACKEND=WebGPU&x=1#t",
+    "https://app.still.fail/?MBUI_WEB_BACKEND=webgl2",
+    "https://app.still.fail/?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu",
+    "https://app.still.fail/?INVAR_WEB_BACKEND=&MBUI_WEB_BACKEND=webgpu",
+    "https://app.still.fail/?MBUI_WEB_BACKEND=webgl2&INVAR_WEB_BACKEND=webgpu",
+  ];
+  for (const url of urls) {
+    const p = page(url, { auth: "signed-in", gl: false, gpu: true });
+    const action = await decideBootAction(p.ports);
+    const left = p.calls.replaced.at(-1) ?? url;
+    const search = new URL(left, url).search;
+    for (const [host, drawsWebgpu] of Object.entries(HOSTS)) {
+      assert.equal(action.kind === "boot-app", drawsWebgpu(search), `${host} on ${url} (address left: ${left})`);
+    }
+  }
 });
 
 test("signed-out branch uses hasWebgl2Strict so GPU-disabled visitors see the guide before sign-in, while signed-in hot path skips strict GL context creation", async () => {
