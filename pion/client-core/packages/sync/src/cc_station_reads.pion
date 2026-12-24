@@ -151,10 +151,11 @@ fn ClientCore::station_get_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
 ) -> Bool {
   self.station_read_k(st, path, label, k, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
-    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent)
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers)
 }
 
 /// As `station_get_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -203,12 +204,13 @@ fn ClientCore::station_read_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
   parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
 ) -> Bool {
   self.station_read_reply_k(st, path, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
     held=held, on_lost_post=on_lost_post, on_drop=on_drop, may=may, require_json=require_json,
     bounded=bounded, on_request=on_request, wake=wake, dial=dial, if_none_match=if_none_match,
-    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, parse_reply=parse_reply)
+    on_etag=on_etag, on_headers=on_headers, on_raw=on_raw, read_parent=read_parent, headers=headers, parse_reply=parse_reply)
 }
 
 /// As `station_read_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -232,6 +234,7 @@ fn ClientCore::station_read_reply_k(
   on_headers : Option[(Array[(String, String)]) -> Unit] = None,
   on_raw : Option[(String) -> Unit] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  headers : Array[(String, String)] = [],
   parse_reply : (Int) -> Bool = fn(_status : Int) -> Bool { true },
 ) -> Bool {
   if !self.station_read_open(st) {
@@ -278,6 +281,7 @@ fn ClientCore::station_read_reply_k(
     base_headers.push(("content-type", "application/json"))
     base_headers.push(("stillfail-reads", "1"))
   }
+  for h in headers { base_headers.push(h) }
   if wake { base_headers.push((WAKE_HEADER, "1")) }
   if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
   match if_none_match {
@@ -823,7 +827,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
   // passed as heard before it was taken)
   if !resumed || restored || self.inbox_owed_to(st) {
-    self.inbox_carry(st)
+    self.inbox_carry(st, unread=!resumed || restored, over=true)
   }
   if !resumed || self.board_owed_to(st) {
     self.board_carry(st)
@@ -915,7 +919,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
 fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
   self.sidebar_carry(station)
   self.history_stream_opened(station)
-  self.inbox_carry(station)
+  self.inbox_carry(station, unread=true, over=true)
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
@@ -1031,7 +1035,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
-      self.inbox_carry(st)
+      self.inbox_carry_told(st, data)
     }
   } else if name == "wsRecords" {
     // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
