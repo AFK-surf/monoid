@@ -1,3 +1,5 @@
+import "collections"
+import "invar_icons"
 import "motion"
 import "paint"
 import "signals"
@@ -7,7 +9,8 @@ import "view"
 // The santa hat of Invar's icons, and how it moves: AFK-surf/invar-ui (MIT) @
 // 33fdecf4c60924afce63db76b4c71a67f371899a, `santa-hat` in
 // scripts/icon_shards/shard_zzx_feasts.py and `Dangle(9.0)` in
-// packages/desktop_tokens/src/icon_give.pion. Vendored for the same reason as the glyphs in labels.pion.
+// packages/desktop_tokens/src/icon_give.pion. Drawn here for its nod: the revision this
+// repository pins has no such act.
 //
 // It is worn: a head nods to one side and back, and all of the hat goes with it. Only the tip is soft, and its bobble a
 // weight: that stays behind, is thrown up, falls past its place and swings until it is at rest.
@@ -90,10 +93,10 @@ fn santa_hat_carried(pts : Array[Double], ms : Double, hangs : Bool) -> Array[Do
 fn santa_hat_shapes(size : Double, t : Double) -> Array[paint::Shape] {
   let scale = size / 16.0
   let still = t <= 0.0 || t >= 1.0
-  let at = fn(pts : Array[Double], hangs : Bool) { pb_scale_pts(if still { pts } else { santa_hat_carried(pts, t * santa_hat_ms, hangs) }, scale) }
+  let at = fn(pts : Array[Double], hangs : Bool) { collections::arr_map(if still { pts } else { santa_hat_carried(pts, t * santa_hat_ms, hangs) }, fn(x) { x * scale }) }
   [
     paint::shape_of([(at(santa_hat_fur, false), true), (at(santa_hat_bobble, true), true)], fill=0x000000FFL),
-    paint::shape_of([(at(santa_hat_bow, true), false), (at(santa_hat_fold, false), false)], stroke=0x000000FFL, width=pb_invar_pen(2.25, size)),
+    paint::shape_of([(at(santa_hat_bow, true), false), (at(santa_hat_fold, false), false)], stroke=0x000000FFL, width=invar_icons::invar_pen(2.25, size)),
   ]
 }
 

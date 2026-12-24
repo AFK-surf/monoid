@@ -240,7 +240,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           Option::None => ()
         }
       }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(act, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(act, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", pane=if on_tape { .Now(fn() { side_drawn_open(act, r) }) } else { .Far(fn() { side_come_own_key(act, e, sfpages::chat_key(r), side_drawn_open(act, r)) }) }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
   }, loc="src/sfdesk/panel_bar_node.pion@stillfail")

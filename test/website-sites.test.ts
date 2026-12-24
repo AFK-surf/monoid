@@ -77,6 +77,17 @@ test("still.fail and youdid.wtf build the classic single-page site with real app
       assert.match(html, new RegExp(`https://app\\.still\\.fail/releases/latest/android${suf}"`));
       assert.match(html, new RegExp(`https://${site.replace(".", "\\.")}/assets/og/${site.replace(".", "\\.")}/og\\.png`));
       assert.match(html, new RegExp(`/assets/android-qr-${site.replace(".", "\\.")}\\.svg`));
+      // Every way into the web app or a download asks first (stillfail/main.js), naming monoid's of the same channel.
+      const next = site === "still.fail" ? "https://app.monoid.build" : "https://app.monoid.zone";
+      const ways = [...html.matchAll(/<a\b[^>]*href="(https:\/\/app\.[^"]*)"[^>]*>/g)].filter((m) => !m[0].includes("data-ask="));
+      assert.ok(ways.length >= 12, `${site}: its links into the app`);
+      for (const [tag, href] of ways) {
+        const release = /\/releases\/latest\/.*$/.exec(href!)?.[0];
+        assert.ok(tag.includes(`data-monoid="${release ? `https://app.monoid.build${release}` : next}"`), `${site}: ${tag}`);
+      }
+      // The Android code opens /#android: with no script it lands on this link.
+      assert.match(html, /<a\b[^>]*id="android"[^>]*\/releases\/latest\/android/);
+      assert.match(html, /<button[^>]*terminal-copy[^>]*data-monoid="https:\/\/monoid\.(build|zone)\/"/);
       const statusUrl = site === "still.fail" ? "/status" : "https://still.fail/status";
       assert.match(html, new RegExp(`href="${statusUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}">状态</a>`));
       // The install commands are the site's own cloud's installer (the test channel's on youdid.wtf), copied up to the token.

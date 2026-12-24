@@ -128,6 +128,7 @@ pub fn reader_layout_docked(parent : view::View, close : () -> Unit, fits? : Boo
 
   let paper = fn() { reader_paper((viewer_host().reader_style)().paper) }
   parent.box(made_for=loc, fn(row) {
+    row.takes_back(close) |> ignore
     style_node(row, fn() { desk_panel_row }, loc="src/controls/reader_layout_node.pion@ui")
     row.box(fn(room) { style_node(room, fn() { desk_panel_room }, in_row=true, loc="src/controls/reader_layout_node.pion@ui") }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     row.box(fn(p) {
