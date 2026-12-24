@@ -794,6 +794,7 @@ fn handoff_chat_cleanup_prepared(
 ) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+  let _ = owner.failover.handoff_refused.remove(session_key)
   let handoff_id = field(meta, "handoffId")
   let ws = field(meta, "workspace")
   let k = base_codec::json_str(session_key)

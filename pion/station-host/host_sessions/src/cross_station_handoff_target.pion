@@ -31,6 +31,7 @@ fn handoff_target_base_surface(
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+  let _ = owner.failover.handoff_refused.remove(session_key)
   let k = base_codec::json_str(session_key)
   let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
     Ok(Some(r)) => text_column(r, "workspace")

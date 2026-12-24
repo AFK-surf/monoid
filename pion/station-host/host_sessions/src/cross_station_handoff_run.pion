@@ -812,7 +812,7 @@ fn try_submit_cross_station_handoff(
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(db, owner, here, elig.ws, home_ws, key, reason, field(target,"model"), now_ms)
   let job = CrossStationHandoffJob::{
-    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms)),
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model")),
     token, data: owner.data, here, here_name, key, ws: elig.ws, reason, explicit_to,
     connect: cid, connect_host, hub_connect_id: hub_cid, known_id, known_origin,
     described_json: base_codec::json_stringify(desc_j), policy_json, plugins: owner.failover.handoff_plugins,

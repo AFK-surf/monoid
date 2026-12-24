@@ -347,11 +347,7 @@ fn select_profile_with_config(
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
     if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
-    if refused.length() > 0 {
-      let ran = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
-      let group = spent_scope(entry_runs_agy(entry), snap.status(id).quota, ran)
-      if refused_has(refused, refused_ids(ws_eff, owner.failover.handoff_here, entry, runtime, snap.resolve_account_key(prof_raw)), group) { return None }
-    }
+    if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
     Some(prof_raw)
   }
   let mut serving_strict = false
