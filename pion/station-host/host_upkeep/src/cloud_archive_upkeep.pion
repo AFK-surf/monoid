@@ -390,7 +390,7 @@ fn CloudArchive::whole_if_stale(self : CloudArchive, db : sql_db::Db, anchor : S
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
   for r in receipts { if r.evicted_at.is_some() && station_store::receipt_fresh(r, conv) { return Ok(false) } }
   self.active_anchor = anchor
-  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted)
+  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted, settled=fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { self.settled(f) })
   self.active_anchor = ""
   res?
   (self.cfg.log_info)("cloud-archive: brought back stale evicted conversation " + anchor + " to re-seal")

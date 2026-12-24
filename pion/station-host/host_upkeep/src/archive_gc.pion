@@ -64,18 +64,27 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
       }
     }
     let result = self.delete_batch(db,jobs,failed)
-    // A failed local acknowledgement must keep the rest of its chain too.
-    let blocked : Map[String,String] = Map::new()
-    for job in jobs {
-      if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
-      let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
-      match status {
-        Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
-          Ok(_) => done+=1
-          Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+    // What a stop cut short is no failure of its target: its rows stay as they are, no attempt counted, and the next
+    // process goes on in the same order. The rest is kept whole or, the store stopped already, not at all: a deletion
+    // published and still queued is found done when it is tried again.
+    let stopped = self.is_stopping()
+    if !stopped || result.is_ok() {
+      let _ = self.settled(fn() -> Result[Unit,String] {
+        // A failed local acknowledgement must keep the rest of its chain too.
+        let blocked : Map[String,String] = Map::new()
+        for job in jobs {
+          if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
+          let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
+          match status {
+            Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
+              Ok(_) => done+=1
+              Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+            }
+            Err(e) => { blocked.set(job.chain,e); if !stopped { let _ = station_store::cloud_delete_queue_fail(db,job.id,e) } }
+          }
         }
-        Err(e) => { blocked.set(job.chain,e); let _ = station_store::cloud_delete_queue_fail(db,job.id,e) }
-      }
+        Ok(())
+      })
     }
     archive_busy.with_lock(fn(held) {
       let active = held[self.cfg.data]
@@ -83,7 +92,11 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
       if active.length()==0 { let _ = held.remove(self.cfg.data) }
     })
     cloud_delete_group_settled(self.cfg.data,group)
-    match result { Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e); Ok(_) => wake_manual_compaction() }
+    match result {
+      Err(_) if stopped => (self.cfg.log_info)("Archive deletion cancelled")
+      Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e)
+      Ok(_) => wake_manual_compaction()
+    }
   }
   Ok(done)
 }

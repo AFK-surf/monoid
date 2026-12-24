@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_replica"
+import "station_store"
 import "station_sys"
 
 // A stop as the cloud archive's thread checks a conversation it is to let go: it ends between two pieces of a file, and
@@ -176,6 +177,98 @@ test "cloud archive stop: a statement running as the stop comes ends" (w : World
       db.close()
     })
   })
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+// Two deletions waiting in the queue of a fresh store.
+fn cs_deletions() -> CaRig {
+  let rig = CaRig::new()
+  let store = station_store::Store::{db: rig.db, path: rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false}
+  let routes = delete_routes(CA_ORIGIN, "ws", [], (rig.cloud().cfg.backup)())
+  for key in ["one", "two"] {
+    cb_run(rig.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) " +
+      "VALUES('" + key + "','ember','thread','claude','cc','/w','" + key + "',11,11,'ws')")
+    ca_round_must(store.delete_session(key, routes=Some(routes), now=25L) is Ok(true), "delete " + key)
+  }
+  rig
+}
+
+fn cs_queue(rig : CaRig) -> Array[station_store::CloudDeleteItem] {
+  match station_store::cloud_delete_queue_list(rig.db) { Ok(rs) => rs; Err(e) => panic(e.message) }
+}
+
+test "cloud archive stop: a deletion cut short at any request stays queued as it was, whether the store stopped yet or not" (w : World) {
+  station_sys::set_world(w)
+  let mut kept = 0
+  // `said`: the store's word already said as the request ends, or not yet (another thread says it)
+  let cut = fn(at : Int, said : Bool) -> Bool {
+    let rig = cs_deletions()
+    let before = cs_queue(rig)
+    let store = CloudStoreStop::new()
+    let mut asked = 0
+    let base = rig.cloud(is_stopping=fn() -> Bool { asked > at })
+    let cloud = CloudArchive::new(CloudArchiveConfig::{
+      ..base.cfg,
+      send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        asked += 1
+        if asked <= at { return (base.cfg.send)(m, u, hs, b) }
+        if said { store.say() }
+        Err("cut short")
+      },
+    })
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    let _ = cloud.drain_delete_queue(db)
+    db.close()
+    let after = cs_queue(rig)
+    let whole = asked <= at
+    if whole {
+      ca_round_must(after.length() == 0, "both deleted where nothing stops it")
+    } else {
+      let how = ", stopped at request " + at.to_string() + (if said { ", the store too" } else { "" })
+      ca_round_must(after.length() == 2, "both queued" + how)
+      for i in 0..<2 {
+        ca_round_must(after[i].id == before[i].id && after[i].attempts == 0 && after[i].last_error == "", "as it was" + how)
+      }
+      kept += 1
+      ca_round_must(live_ok(rig.cloud().drain_delete_queue(rig.db)) == 2 && cs_queue(rig).length() == 0, "the next process ends them" + how)
+    }
+    rig.db.close()
+    ca_cleanup(rig.root)
+    whole
+  }
+  for said in [true, false] {
+    let mut at = 0
+    while !cut(at, said) { at += 1 }
+  }
+  ca_round_must(kept > 2, "stopped at each request")
+}
+
+test "cloud archive stop: a conversation back on the disk is kept as read back, a stop between the two or not" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = cs_due(1)
+  let r = match rig.cloud().upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r.evicted == 1, "let go")
+  let stop = host_runtime::CancelToken::new()
+  with_store_stop(w, stop, fn(store) {
+    let cloud = rig.cloud()
+    cloud.store_stop = Some(store)
+    let db = match cloud.open_store() { Ok(d) => d; Err(e) => panic(e) }
+    let mut parts = 0
+    let back = cloud_bring_back(rig.root, CA_ORIGIN, db, cloud.targets(false), cloud.cfg.send, rig.now_ref[0], "s1", true, true, settled=fn(f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      parts += 1
+      let last = parts == 2
+      cloud.settled(fn() -> Result[Unit, String] {
+        if last { host_runtime::cancel(stop); store.say() }
+        f()
+      })
+    })
+    ca_round_must(back == Ok(()) && parts == 2, "its chat and its files back")
+    db.close()
+  })
+  ca_round_must(ca_round_gone(rig) == 0, "back on the disk")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NULL AND touched_at IS NOT NULL") == 1, "and said so")
   rig.db.close()
   ca_cleanup(rig.root)
 }

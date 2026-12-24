@@ -482,8 +482,9 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
     let send = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
     // (what comes back told its copies, as what was let go: the archive's `on_evicted`)
     let on_back = match archive { Some(arch) => arch.cfg.on_evicted; None => fn(_ : Array[Int64], _ : Array[String]) -> Unit {} }
-    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
-    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
+    let settled = fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { match archive { Some(arch) => arch.settled(f); None => f() } }
+    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back,settled=settled)? }
+    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back,settled=settled)? }
     Ok(())
   }()
   db.close()
@@ -609,6 +610,7 @@ pub fn cloud_bring_back(
   replay_key~ : String = "",
   deleted_set~ : Array[String] = [],
   on_back~ : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
+  settled~ : (() -> Result[Unit, String]) -> Result[Unit, String] = fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { f() },
 ) -> Result[Unit, String] {
   let members = conversation_members(db, anchor)
   let keys : Array[base_codec::Json] = []
@@ -638,6 +640,14 @@ pub fn cloud_bring_back(
     let src = match cloud_source(origin, db, targets, send, now, anchor,replay_key,deleted_set)? {
       Some(s) => s
       None => return Ok(())
+    }
+    let files_back = files && evicted_sessions.length() > 0
+    // Kept with the last part back, no stop between the two: one back and not said so is let go again next round.
+    // (wholly back once nothing of it is away any more, its chat and history read back apart)
+    let touch = fn() -> Result[Unit, String] {
+      let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }
+      let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
+      match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     }
     if chat && evicted_threads.length() > 0 {
       let ctx = station_replica::Sfb1Context::{ ws: src.manifest.ws, origin: src.origin, logical_path: station_replica::cloud_chat_logical(src.manifest.archive_id) }
@@ -697,12 +707,15 @@ pub fn cloud_bring_back(
       let _ = station_sys::unlink_under_nofollow(real_dir, name)
       restored?
       src.check_read()?
-      match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+      settled(fn() -> Result[Unit, String] {
+        match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+        if files_back { Ok(()) } else { touch() }
+      })?
       invalidate_archive_watermark()
       // (its copies told at once, before its files are read: a chat back whose files then fail is told all the same)
       on_back(evicted_threads, [])
     }
-    if files && evicted_sessions.length() > 0 {
+    if files_back {
       let real_data = match station_sys::realpath(data) { Some(r) => r; None => return Err("the station's data directory is not there") }
       for t in src.manifest.transcripts {
         if !evicted_sessions.contains(t.session) { continue }
@@ -726,14 +739,14 @@ pub fn cloud_bring_back(
         cloud_blob_back(src, a, range_bytes, up_dir)?
       }
       src.check_read()?
-      match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+      settled(fn() -> Result[Unit, String] {
+        match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+        touch()
+      })?
       invalidate_archive_watermark()
       on_back([], evicted_sessions)
     }
-    // (wholly back once nothing of it is away any more, its chat and history read back apart)
-    let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }
-    let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
-    match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    Ok(())
   }()
   CLOUD_RESTORING.with_lock(fn(m2) {
     for k in members { let _ = m2.remove(k) }
