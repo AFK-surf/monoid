@@ -811,7 +811,7 @@ test "station mention offers a separate move action for an eligible target" {
   let moves = named(calls, "move.start")
   if moves.length() != 1 || !named(calls, "chat.send").is_empty() { panic("expected exactly one move") }
   let p = Some(moves[0].params)
-  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || !settings::flag(p, "withNeeds") { panic("wrong chat or target") }
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || settings::text(p, "files") != "without" || settings::flag(p, "withNeeds") { panic("wrong chat or target") }
 }
 
 ///|

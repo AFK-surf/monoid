@@ -127,6 +127,16 @@ fn urv_dollars(nano : Int64) -> Double {
   nano.to_double() / 1000000000.0
 }
 
+fn urv_clamp_share(v : Double) -> Double {
+  if v <= 0.0 || (v - v) != 0.0 {
+    return 0.0
+  }
+  if v >= 1.0 {
+    return 1.0
+  }
+  v
+}
+
 fn urv_round3(v : Double) -> Double {
   if v <= 0.0 || (v - v) != 0.0 {
     return 0.0
@@ -187,9 +197,9 @@ fn urv_sort_models(items : Array[RecapModelBucket]) -> Unit {
     let mut j = i - 1
     while j >= 0 {
       let prev = items[j]
-      let mut cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano)
-      if cmp == 0 { cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens) }
+      let mut cmp = urv_cmp_desc_f64(cur.tokens, prev.tokens)
       if cmp == 0 { cmp = urv_cmp_desc_f64(cur.calls, prev.calls) }
+      if cmp == 0 { cmp = urv_cmp_desc_i64(cur.cost_nano, prev.cost_nano) }
       if cmp == 0 { cmp = if cur.title < prev.title { -1 } else if cur.title > prev.title { 1 } else { 0 } }
       if cmp < 0 {
         items[j + 1] = prev
@@ -222,6 +232,32 @@ fn urv_sort_chats(items : Array[RecapChatBucket]) -> Unit {
     }
     items[j + 1] = cur
   }
+}
+
+fn urv_valid_prompt_min(v : Option[Double]) -> Option[Int] {
+  match v {
+    Some(n) => {
+      if (n - n) != 0.0 || n < 0.0 || n > 1439.0 || n.floor() != n {
+        None
+      } else {
+        Some(n.to_int())
+      }
+    }
+    None => None
+  }
+}
+
+/// Shift local minutes since midnight so 05:00 -> 0 (earliest) and next-day 04:59 -> 1439 (latest).
+fn urv_prompt_shift(min : Int) -> Int {
+  (min + 1140) % 1440
+}
+
+fn urv_prompt_unshift(shifted : Int) -> Int {
+  (shifted + 300) % 1440
+}
+
+fn urv_format_hhmm(min : Int) -> String {
+  uv_two(min / 60) + ":" + uv_two(min % 60)
 }
 
 /// Aggregate per-station `GET /usage/recap` payloads into a shaped `UsageRecapView`.
@@ -292,6 +328,8 @@ pub fn usage_recap_view(
 
   let mut reading = false
   let mut partial = false
+  let mut earliest_shifted = -1
+  let mut latest_shifted = -1
 
   for i in 0..<sources.length() {
     let src = sources[i]
@@ -320,6 +358,24 @@ pub fn usage_recap_view(
         match cj_num(doc, "detailSince") {
           Some(ds) if ds.to_int64() > start_ms => partial = true
           _ => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "earliestPromptMin")) {
+          Some(em) => {
+            let sh = urv_prompt_shift(em)
+            if earliest_shifted < 0 || sh < earliest_shifted {
+              earliest_shifted = sh
+            }
+          }
+          None => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "latestPromptMin")) {
+          Some(lm) => {
+            let sh = urv_prompt_shift(lm)
+            if latest_shifted < 0 || sh > latest_shifted {
+              latest_shifted = sh
+            }
+          }
+          None => ()
         }
         let tot = cj_at(doc, "total")
         if cj_is_obj(tot) {
@@ -510,16 +566,24 @@ pub fn usage_recap_view(
     }
   }
   urv_sort_models(model_list)
+  let mut tot_model_tokens : Double = 0.0
+  let mut tot_model_calls : Double = 0.0
+  for i in 0..<model_list.length() {
+    tot_model_tokens += model_list[i].tokens
+    tot_model_calls += model_list[i].calls
+  }
+  let denom_tokens = if tot_tokens >= tot_model_tokens { tot_tokens } else { tot_model_tokens }
+  let denom_calls = if tot_calls >= tot_model_calls { tot_calls } else { tot_model_calls }
   let models_arr : Array[base_codec::Json] = []
   let m_limit = if model_list.length() < 5 { model_list.length() } else { 5 }
   for i in 0..<m_limit {
     let m = model_list[i]
-    let share = if tot_cost_nano > 0L {
-      urv_round3(m.cost_nano.to_double() / tot_cost_nano.to_double())
-    } else if tot_tokens > 0.0 {
-      urv_round3(m.tokens / tot_tokens)
-    } else if tot_calls > 0.0 {
-      urv_round3(m.calls / tot_calls)
+    let share = if denom_tokens > 0.0 {
+      urv_clamp_share(m.tokens / denom_tokens)
+    } else if denom_calls > 0.0 {
+      urv_clamp_share(m.calls / denom_calls)
+    } else if tot_cost_nano > 0L {
+      urv_clamp_share(m.cost_nano.to_double() / tot_cost_nano.to_double())
     } else {
       0.0
     }
@@ -559,7 +623,7 @@ pub fn usage_recap_view(
   }
 
   let empty = tot_calls <= 0.0 && tot_cost_nano <= 0L && tot_tokens <= 0.0
-  let raw_view = base_codec::json_obj([
+  let raw_fields : Array[(String, base_codec::Json)] = [
     ("year", base_codec::json_int(y)),
     ("startDay", base_codec::json_str(start_day)),
     ("endDay", base_codec::json_str(end_day)),
@@ -573,13 +637,20 @@ pub fn usage_recap_view(
     ("streakDays", base_codec::json_int(streak_days)),
     ("busiestLabel", base_codec::json_str(busiest_label)),
     ("busiestValue", base_codec::json_str(busiest_value)),
-    ("dailyBars", base_codec::json_arr(daily_bars)),
-    ("monthlyBars", base_codec::json_arr(monthly_bars)),
-    ("models", base_codec::json_arr(models_arr)),
-    ("topChats", base_codec::json_arr(chats_arr)),
-    ("reading", base_codec::json_bool(reading)),
-    ("partial", base_codec::json_bool(partial)),
-    ("empty", base_codec::json_bool(empty)),
-  ])
+  ]
+  if earliest_shifted >= 0 {
+    raw_fields.push(("earliestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(earliest_shifted)))))
+  }
+  if latest_shifted >= 0 {
+    raw_fields.push(("latestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(latest_shifted)))))
+  }
+  raw_fields.push(("dailyBars", base_codec::json_arr(daily_bars)))
+  raw_fields.push(("monthlyBars", base_codec::json_arr(monthly_bars)))
+  raw_fields.push(("models", base_codec::json_arr(models_arr)))
+  raw_fields.push(("topChats", base_codec::json_arr(chats_arr)))
+  raw_fields.push(("reading", base_codec::json_bool(reading)))
+  raw_fields.push(("partial", base_codec::json_bool(partial)))
+  raw_fields.push(("empty", base_codec::json_bool(empty)))
+  let raw_view = base_codec::json_obj(raw_fields)
   as_shaped("UsageRecapView", raw_view)
 }

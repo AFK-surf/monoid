@@ -555,6 +555,13 @@ if part ts; then
     step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
+  # The root's tests of the web's host read its sources (test/web-boot.test.ts slices core.ts): a change there alone
+  # runs them, or one it broke turns red at the next change that runs the whole root suite, another's.
+  if [ $full = 1 ] && [ $tests_ran = 0 ] && touches '^web/src/app/'; then
+    # shellcheck disable=SC2046 # test files' names, split on purpose
+    step "tests: web host" after root node --test $(grep -l 'web/src/app/' test/web-*.test.ts)
+  fi
+
   # The clients' types are made from the shared contract (shared/shapes/schema.ts): checked in, and never other than
   # what it makes.
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
@@ -615,6 +622,11 @@ if part ts; then
   # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
   if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
     step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
+  fi
+  # Guarded monoid.link Worker deploy and PITR drill scripts, strict config allowlists, and real wrangler --dry-run tests.
+  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|pitr-drill-link)\.yml$)'; then
+    prep cloud deps cloud
+    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py'
   fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
@@ -786,6 +798,10 @@ if part ts; then
     else
       step "release signing and pruning" node --test scripts/release-included.test.ts test/release-prune.test.ts test/tui-release.test.ts
     fi
+  fi
+  # What the bucket refuses: a name written once put over, a feed going back (its tests, fake R2).
+  if [ $tests_ran = 0 ] && touches '^scripts/release(-put)?\.sh$|^test/release-(station-feed|by-hand|write-once|hand)\.test\.ts$'; then
+    step "release put" node --test test/release-station-feed.test.ts test/release-by-hand.test.ts test/release-write-once.test.ts test/release-hand.test.ts
   fi
   # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
   if [ $tests_ran = 0 ] && touches '^pion/app/(variants\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then

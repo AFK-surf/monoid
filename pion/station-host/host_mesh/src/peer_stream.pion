@@ -482,6 +482,9 @@ fn refuse_left(message : PlaneMessage) -> Unit {
   let gone : Result[PeerAnswer,String] = Err("station mesh stopped")
   match message {
     AskFile(_,_,_,handle,size,_,_,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
+    ListControlled(reply) => reply.tell(gone)
+    AskControlled(_,_,_,_,reply) => reply.tell(gone)
+    AskControlledFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     AskBackground(_,_,_,_,_,reply) => reply.tell(gone)
     AskMetered(_,_,_,_,reply,_) => reply.tell(gone)
@@ -558,7 +561,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   let asked = station_common::json_str_field(env.request, "method").unwrap_or("")
   let declared_outside = outside_declared_as(env, asked)
   // (a file staged for a chat shared with another workspace, its share checked by the part keeping them: outside.pion)
-  let outside = (q.outsider || declared_outside || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
+  let outside = (q.outsider || declared_outside || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() && inbound_controller_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
   outside_admits(self.client.store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, asked, true, secs)
   if (q.outsider || declared_outside) && !outside { return Some("peer not admitted") }
   // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
@@ -568,14 +571,21 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   q.outside = outside
   if outside { q.outside_as = outside_caller }
   if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
-    if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
+    if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_some() {
+      q.method = asked
+      if !restricted_method(self.client.store, env.workspace, secs, asked) {
+        return Some("method not allowed on rig: " + asked)
+      }
+      q.allow_rig = true
+    } else if inbound_controller_peer(self.client.store, env.workspace, q.peer, secs).is_some() {
+      q.method = asked
+      if !inbound_controller_method(asked) {
+        return Some("method not allowed for one-way controller: " + asked)
+      }
+      q.inbound_controller = true
+    } else {
       return Some("peer not admitted")
     }
-    q.method = asked
-    if !restricted_method(self.client.store, env.workspace, secs, asked) {
-      return Some("method not allowed on rig: " + asked)
-    }
-    q.allow_rig = true
   }
   let method = station_common::json_str_field(env.request, "method").unwrap_or("")
   match select_sink(self.net.sinks, method) {
@@ -666,6 +676,11 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
       }
       None => ()
     }
+    match store.home() {
+      Some(h) if inbound_controller_peer(store, h, peer, secs).is_some() => return true
+      _ => ()
+    }
+    if controlled_target_peer(store, None, peer, secs).is_some() { return true }
     bootstrap_peer_any(store, self.client.key.id, peer, secs)
   }
   let revoked = fn(q : Exchange) -> Bool {
@@ -708,7 +723,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   }
   for tok in self.net.waiting.keys() {
     let q = match self.net.waiting.get(tok) { Some(v) => v; None => continue }
-    if q.stage is Handle && q.outside && revoked(q) {
+    if q.stage is Handle && (q.outside || q.inbound_controller || q.controlled_target) && revoked(q) {
       match q.req_cancelled { Some(flag) => flag.store(1); None => () }
     }
   }

@@ -153,12 +153,17 @@ fn pf_send(json : String) -> Unit {
 }
 
 /// A signed-in session on real SQLite over a workspace of `n` stations up, each its whole overview told by its stream.
-fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None) -> PfFix {
+fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None, world : Option[World] = None) -> PfFix {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
   if wal_path is Some(path) {
-    sqlite_shell::seed_empty_account_file(path)
-    s.keep_wal_file("account-u-a", path)
+    match world {
+      Some(w) => {
+        sqlite_shell::seed_empty_account_file(w, path)
+        s.keep_wal_file("account-u-a", path, world=Some(w))
+      }
+      None => panic("pf_open with wal_path requires world")
+    }
   } else {
     s.seed_empty_account("account-u-a")
   }

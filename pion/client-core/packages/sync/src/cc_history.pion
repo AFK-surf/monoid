@@ -102,6 +102,8 @@ pub struct HistoryLink {
   mut hole_probes : HoleProbes
   mut probing : Bool
   rest_cursor : Array[Option[HistoryIdleCursor]]
+  // True when an uncached session-only `chat` subscription waited on untallied catching (`Some(-1)`) or `detail_reading`.
+  mut uncached_waiters : Bool
 }
 
 fn HistoryLink::new() -> HistoryLink {
@@ -132,6 +134,7 @@ fn HistoryLink::new() -> HistoryLink {
     hole_probes: HoleProbes::new(),
     probing: false,
     rest_cursor: [None],
+    uncached_waiters: false,
   }
 }
 
@@ -340,9 +343,13 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
     Some(link) => if link.queued == 0 && !link.each_busy {
       match link.catching {
         Some(c) => if c.tallied || c.tallying {
+          let was_untallied = !c.tallied
           link.catching = None
           self.fresh_link(st)
           self.history_told(station=st)
+          if was_untallied {
+            self.wake_uncached_chat_waiters(st)
+          }
         }
         None => ()
       }

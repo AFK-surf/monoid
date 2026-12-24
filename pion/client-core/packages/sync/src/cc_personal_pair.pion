@@ -91,7 +91,7 @@ fn personal_later_of(a : PairAsking, later : Option[base_codec::Json]) -> Bool {
     None => return false
   }
   let label = match pair_jstr(l, "label") {
-    Some(s) => if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => cap_utf8_bytes(s, 120)
     None => ""
   }
   a.label = label

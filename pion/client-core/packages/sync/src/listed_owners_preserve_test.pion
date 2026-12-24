@@ -451,13 +451,13 @@ test "listed_owners: rollbacks, savepoint, soon_tx error, read-only, raw SQL, du
   s.dispose()
 }
 
-fn lop_wal_bench(n : Int, round : Int) -> Unit {
+fn lop_wal_bench(world : World, n : Int, round : Int) -> Unit {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "lop-wal-" + n.to_string() + "-" + round.to_string()
   let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(name, path, world=Some(world))
   let db = ems_ok(store::open_account_db(s.sh, name)).db
   let _ = ems_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let cold = ems_ok(store::open_account_db(s.sh, name)).db
@@ -541,9 +541,9 @@ fn lop_wal_bench(n : Int, round : Int) -> Unit {
   }
 }
 
-test "listed_owners: real disk WAL mixed-write benchmark (200 and 500 sessions)" {
+test "listed_owners: real disk WAL mixed-write benchmark (200 and 500 sessions)" (world : World) {
   for n in [200, 500] {
-    lop_wal_bench(n, 0)
+    lop_wal_bench(world, n, 0)
   }
 }
 

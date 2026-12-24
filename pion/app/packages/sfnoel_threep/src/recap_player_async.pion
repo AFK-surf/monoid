@@ -154,6 +154,71 @@ fn AsyncRecapState::new(worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv
   }
 }
 
+fn AsyncRecapState::drain_events(
+  self : AsyncRecapState,
+  worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv],
+) -> Unit {
+  for pair in worker.take_events() {
+    match pair.1 {
+      .Frame(ev_gen, bw, bh, px) => {
+        if ev_gen == self.active_gen {
+          self.in_flight = false
+          self.ready_frame = Some((bw, bh, px))
+        }
+      }
+      .Unavailable(ev_gen) => {
+        if ev_gen == self.active_gen {
+          self.in_flight = false
+          self.unavailable = true
+        }
+      }
+      .Failed(ev_gen) => {
+        if ev_gen == self.active_gen {
+          self.in_flight = false
+          self.failed = true
+        }
+      }
+    }
+  }
+}
+
+///| Exact in-flight status owned by the async worker state (never guessed by the UI layer).
+fn AsyncRecapState::is_in_flight(self : AsyncRecapState, handle : Int) -> Bool {
+  self.sync_fallback is None && handle > 0 && handle == self.active_gen && self.in_flight
+}
+
+///| Non-dispatching event drain for settled-pause waits: delivers `Ready` / `Unavailable` / `Failed`
+///| without queueing a redundant `.Render` behind a paused target frame.
+fn AsyncRecapState::poll(self : AsyncRecapState, handle : Int) -> sfnoel::Recap3dStep {
+  if self.sync_fallback is Some(_) {
+    return .Pending
+  }
+  if handle <= 0 || handle != self.active_gen {
+    return .Failed
+  }
+  let worker = match self.worker {
+    Some(wk) => wk
+    None => return .Failed
+  }
+  self.drain_events(worker)
+  if self.unavailable {
+    self.unavailable = false
+    return .Unavailable
+  }
+  if self.failed {
+    self.failed = false
+    return .Failed
+  }
+  match self.ready_frame {
+    Some((bw, bh, px)) => {
+      self.ready_frame = None
+      self.first_frame_delivered = true
+      .Ready(bw, bh, px)
+    }
+    None => .Pending
+  }
+}
+
 fn recap_threep_async_player_from_state(
   state : AsyncRecapState,
   ensure_worker : () -> Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]],
@@ -177,28 +242,7 @@ fn recap_threep_async_player_from_state(
           Some(wk) => wk
           None => return .Failed
         }
-        for pair in worker.take_events() {
-          match pair.1 {
-            .Frame(ev_gen, bw, bh, px) => {
-              if ev_gen == state.active_gen {
-                state.in_flight = false
-                state.ready_frame = Some((bw, bh, px))
-              }
-            }
-            .Unavailable(ev_gen) => {
-              if ev_gen == state.active_gen {
-                state.in_flight = false
-                state.unavailable = true
-              }
-            }
-            .Failed(ev_gen) => {
-              if ev_gen == state.active_gen {
-                state.in_flight = false
-                state.failed = true
-              }
-            }
-          }
-        }
+        state.drain_events(worker)
         if state.unavailable {
           state.unavailable = false
           return .Unavailable
@@ -253,6 +297,11 @@ fn recap_threep_async_player_from_state(
             if !worker.send(.Start(gen, dark)) {
               return 0
             }
+            sfnoel::recap_register_3d_poll(
+              gen,
+              fn(h) { state.poll(h) },
+              in_flight=fn(h) { state.is_in_flight(h) },
+            )
             gen
           }
           None => {
@@ -276,6 +325,7 @@ fn recap_threep_async_player_from_state(
       if handle <= 0 {
         return
       }
+      sfnoel::recap_unregister_3d_poll(handle)
       if handle == state.active_gen {
         state.active_gen = 0
         state.in_flight = false
@@ -299,6 +349,15 @@ pub fn recap_threep_async_player_with_worker(
 ) -> sfnoel::Recap3dPlayer {
   let state = AsyncRecapState::new(Some(worker))
   recap_threep_async_player_from_state(state, fn() { state.worker })
+}
+
+///| Builds an asynchronous ThreeP recap player paired with its non-dispatching `poll` callback (tests).
+pub fn recap_threep_async_player_with_worker_and_poll(
+  worker : ui::Worker[RecapWorkerCmd, RecapWorkerEv],
+) -> (sfnoel::Recap3dPlayer, (Int) -> sfnoel::Recap3dStep) {
+  let state = AsyncRecapState::new(Some(worker))
+  let player = recap_threep_async_player_from_state(state, fn() { state.worker })
+  (player, fn(h) { state.poll(h) })
 }
 
 ///| Asynchronous ThreeP recap player for native hosts (`stillfail_host`): lazily spawns the

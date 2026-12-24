@@ -9,8 +9,29 @@ import "station_sys"
 let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
-let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
-let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
+/// What waits for its agent as the move commits, the newest first: the export pages carried all that waited before it.
+let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
+let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
+
+/// The most rows of a table, and bytes of all of them, that one activation carries. It is one peer request, 1 MiB whole
+/// (`mesh_wire::MAX_PEER_MESSAGE`): 16 KiB are left for what goes around them.
+let HANDOFF_CHAT_DELTA_ROWS : Int = 500
+let HANDOFF_CHAT_DELTA_MAX_BYTES : Int = 1024 * 1024 - 16 * 1024
+let HANDOFF_CHAT_DELTA_OVER : String = "too much was added to this chat while it was being moved, so it was not moved: move it again"
+
+/// Refuses, before the commit, what came during the export and does not fit the activation: committed, the rows over the
+/// limit would be lost, or the activation refused each time it is sent. The next move exports them in pages.
+fn handoff_chat_delta_fits(deltas : Array[Array[base_codec::Json]]) -> Result[Unit, String] {
+  let mut bytes = 0
+  for rows in deltas {
+    if rows.length() > HANDOFF_CHAT_DELTA_ROWS { return Err(HANDOFF_CHAT_DELTA_OVER) }
+    for r in rows {
+      bytes = bytes + base_codec::json_stringify(r).to_bytes().length() + 1
+      if bytes > HANDOFF_CHAT_DELTA_MAX_BYTES { return Err(HANDOFF_CHAT_DELTA_OVER) }
+    }
+  }
+  Ok(())
+}
 
 /// Fence 2 atomic DB commit on A: verifies not abandoned & S_A still live, writes `handed_over`, and grabs delta entries/deliveries.
 fn handoff_chat_commit_source_db(
@@ -77,8 +98,8 @@ fn handoff_chat_commit_source_db_deltas(
       Err(e) => return Err(e.message)
     }
     match t.all(
-      "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500",
-      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_n)],
+      "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
+      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_n), base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1)],
     ) {
       Ok(rs) => { for r in rs { delta_entries.push(handoff_row_to_json(r)) } }
       Err(e) => return Err(e.message)
@@ -91,8 +112,8 @@ fn handoff_chat_commit_source_db_deltas(
       Err(e) => return Err(e.message)
     }
     match t.all(
-      "SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500",
-      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_letter_n)],
+      "SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
+      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_letter_n), base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1)],
     ) {
       Ok(rs) => { for r in rs { delta_letters.push(handoff_row_to_json(r)) } }
       Err(e) => if !e.message.contains("no such table") { return Err(e.message) }
@@ -104,7 +125,7 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(rs) => { for r in rs { delta_letter_deliveries.push(handoff_row_to_json(r)) } }
       Err(e) => if !e.message.contains("no such table") { return Err(e.message) }
     }
-    Ok(())
+    handoff_chat_delta_fits([delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries])
   }, fn(e : sql_db::SqlError) -> String { e.message })
   res?
   Ok((delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries))

@@ -4,13 +4,21 @@
 // - real `STILLFAIL_PION_READER` binary E2E: table, pack/restore, >16 MiB lines, workspace pack/unpack,
 //   and real mid-flight `workspace.pack` AbortSignal cancellation after output file begins writing
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { platform } from "../src/platform/index.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
-import { PackAborted, PackedProgram, runPackedOnce } from "../src/sessions/packed-mb.ts";
+import {
+  BackgroundPackProgram,
+  PackAborted,
+  PackedProgram,
+  PackedProgramStopped,
+  backgroundPackedProgram,
+  closeBackgroundPackedProgram,
+  runPackedOnce,
+} from "../src/sessions/packed-mb.ts";
 import { seekTable } from "./reference/packed.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 import { missing } from "./prereq.ts";
@@ -251,4 +259,165 @@ test("stillfail-pion E2E: ops against the TS seek table, >16 MiB lines, and real
       "aborted packed child process must exit and be removed from MbProcess.live()",
     );
   });
+});
+
+function makePackedStub(dir: string) {
+  const startedDir = join(dir, "started");
+  const releaseDir = join(dir, "release");
+  mkdirSync(startedDir, { recursive: true });
+  mkdirSync(releaseDir, { recursive: true });
+  const script = join(dir, "stub.mjs");
+  writeFileSync(
+    script,
+    `
+import { existsSync, watch, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import readline from "node:readline";
+const startedDir = ${JSON.stringify(startedDir)};
+const releaseDir = ${JSON.stringify(releaseDir)};
+const waitRelease = (name, fn) => {
+  const target = join(releaseDir, name);
+  if (existsSync(target)) return fn();
+  const w = watch(releaseDir, () => {
+    if (existsSync(target)) { w.close(); fn(); }
+  });
+  if (existsSync(target)) { w.close(); fn(); }
+};
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.op === "hold") {
+    writeFileSync(join(startedDir, msg.tag), String(process.pid));
+    return;
+  }
+  if (msg.op === "hold-reply") {
+    writeFileSync(join(startedDir, msg.tag), String(process.pid));
+    waitRelease(msg.tag, () => {
+      process.stdout.write(JSON.stringify({ id: msg.id, pid: process.pid, tag: msg.tag }) + "\\n");
+    });
+    return;
+  }
+  process.stdout.write(JSON.stringify({ id: msg.id, pid: process.pid, tag: msg.tag }) + "\\n");
+});
+`,
+  );
+  const stub = join(dir, platform.os === "windows" ? "stub.cmd" : "stub.sh");
+  if (platform.os === "windows") {
+    writeFileSync(stub, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    writeFileSync(stub, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    chmodSync(stub, 0o755);
+  }
+  const waitMarker = (name: string) =>
+    existsSync(join(startedDir, name))
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          const w = watch(startedDir, () => {
+            if (existsSync(join(startedDir, name))) {
+              w.close();
+              resolve();
+            }
+          });
+          if (existsSync(join(startedDir, name))) {
+            w.close();
+            resolve();
+          }
+        });
+  const release = (name: string) => writeFileSync(join(releaseDir, name), "go");
+  return { stub, waitMarker, release };
+}
+
+test("BackgroundPackProgram reuses one child sequentially, isolates concurrent asks, and handles abort/trim/close", async () => {
+  const dir = freshDir("packed-bg-");
+  const { stub, waitMarker } = makePackedStub(dir);
+  const pool = new BackgroundPackProgram({ binary: stub, shellDir: join(dir, "shell") });
+  try {
+    const r1 = await pool.run<{ pid: number; tag: string }>("echo", { tag: "a" });
+    const r2 = await pool.run<{ pid: number; tag: string }>("echo", { tag: "b" });
+    assert.equal(pool.started, 1);
+    assert.equal(r1.pid, r2.pid);
+
+    const ac = new AbortController();
+    const heldMarker = waitMarker("hold-1");
+    const held = pool.run("hold", { tag: "hold-1" }, { signal: ac.signal });
+    await heldMarker;
+    assert.equal(pool.busy, true);
+    assert.equal(pool.trimIdle(), 0, "busy worker must not be trimmed");
+
+    // Concurrent call runs in an isolated one-shot child without blocking or sharing the held worker.
+    const concurrent = await pool.run<{ pid: number; tag: string }>("echo", { tag: "c" });
+    assert.equal(concurrent.tag, "c");
+    assert.notEqual(concurrent.pid, r1.pid);
+
+    ac.abort();
+    await assert.rejects(held, PackAborted);
+    assert.equal(pool.busy, false);
+    assert.equal(pool.running, false);
+
+    // Next sequential call spawns a fresh reusable child.
+    const r3 = await pool.run<{ pid: number; tag: string }>("echo", { tag: "d" });
+    assert.equal(pool.started, 2);
+    assert.notEqual(r3.pid, r1.pid);
+    assert.equal(pool.trimIdle(), 1, "idle worker must be trimmed");
+    assert.equal(pool.running, false);
+  } finally {
+    await pool.close();
+  }
+  await assert.rejects(pool.run("echo", { tag: "after-close" }), PackedProgramStopped);
+});
+
+test("BackgroundPackProgram ignores late exit from discarded child while a newer request runs", { skip: platform.os === "windows" && "POSIX exec PID identity" }, async () => {
+  const dir = freshDir("packed-bg-race-");
+  const { stub, waitMarker, release } = makePackedStub(dir);
+  const pool = new BackgroundPackProgram({ binary: stub, shellDir: join(dir, "shell") });
+  try {
+    const r1 = await pool.run<{ pid: number; tag: string }>("echo", { tag: "first" });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    // Synchronous postMessage failure discards child1 (async SIGKILL) and clears #busy/#current immediately.
+    await assert.rejects(pool.run("bad", { circular }), TypeError);
+
+    // Immediately launch request #2 on child2 while child1 is still exiting.
+    const started2 = waitMarker("req-2");
+    const p2 = pool.run<{ pid: number; tag: string }>("hold-reply", { tag: "req-2" });
+    await started2;
+
+    // Wait until child1 has actually exited and let the event loop drain its close/exit callbacks.
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code !== "ESRCH";
+      }
+    };
+    while (alive(r1.pid)) await new Promise<void>((res) => setImmediate(res));
+    for (let i = 0; i < 5; i++) await new Promise<void>((res) => setImmediate(res));
+
+    assert.equal(pool.busy, true, "child1 exit must not clear child2 busy state");
+    release("req-2");
+    const r2 = await p2;
+    assert.equal(r2.tag, "req-2");
+    assert.notEqual(r2.pid, r1.pid);
+    assert.equal(pool.started, 2);
+  } finally {
+    release("req-2");
+    await pool.close();
+  }
+});
+
+test("backgroundPackedProgram registers its beforeExit hook at most once across close/reopen cycles", async () => {
+  await closeBackgroundPackedProgram();
+  const base = process.listenerCount("beforeExit");
+  let afterFirst = base;
+  for (let i = 0; i < 3; i++) {
+    backgroundPackedProgram();
+    await closeBackgroundPackedProgram();
+    if (i === 0) {
+      afterFirst = process.listenerCount("beforeExit");
+      assert.ok(afterFirst <= base + 1, `first cycle added ${afterFirst - base} beforeExit listeners`);
+    } else {
+      assert.equal(process.listenerCount("beforeExit"), afterFirst, `cycle ${i + 1} leaked a beforeExit listener`);
+    }
+  }
 });

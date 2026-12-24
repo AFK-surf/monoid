@@ -180,3 +180,36 @@ test "Arc stable order shows stopped arrivals in previously absent groups" {
   let pushed = arc_shape(value)
   gp_must(pushed.contains("folder:beta=filed") && pushed.contains("unclassified=loose"), "pushed groups: " + pushed)
 }
+
+test "Arc stable order follows the device's folder sort at once and comes back by hand" {
+  let (core, _) = personal_kept(effect::Runtime::new(), [
+    stable_created(gp_chat("one", 1, "alpha", 9000L), 1000),
+    stable_created(gp_chat("two", 2, "alpha", 5000L, asking=true, unread=true), 2000),
+    stable_created(gp_chat("three", 3, "alpha", 7000L), 3000),
+    gp_chat("loose", 4, "", 8000L),
+  ])
+  personal_order(core, 50, OPS_WS, "alpha", ["two", "one"])
+  gp_must(arc_shape(arc_groups_of(core, 1, 40)) == "folder:alpha=two,one,three unclassified=loose", arc_shape(arc_groups_of(core, 1, 40)))
+  let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.drain_frame()
+  let mut call = 60
+  for c in [
+    ("\"created:asc\"", "one,two,three"),
+    ("\"created:desc\"", "three,two,one"),
+    ("\"updated:desc\"", "one,three,two"),
+    ("\"updated:asc\"", "two,three,one"),
+    ("\"status\",\"folderStatusOrder\":\"idle,wait,alert,done,busy,waiting\"", "one,three,two"),
+    ("\"status\",\"folderStatusOrder\":null", "two,one,three"),
+    ("null", "two,one,three"),
+  ] {
+    let _ = gp_call(core, call, "prefs.set", "{\"folderSort\":" + c.0 + "}")
+    let _ = core.drain_frame()
+    let mut said = false
+    for ev in core.drain_pending_wire_events() { if ev.0.contains("\"id\":9") { said = true } }
+    let shape = arc_shape(arc_groups_of(core, call + 1, 40))
+    gp_must(shape == "folder:alpha=" + c.1 + " unclassified=loose", c.0 + ": " + shape)
+    gp_must(said || call == 72 || call == 70, c.0 + " told nothing to the list shown")
+    call += 2
+  }
+}

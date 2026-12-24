@@ -668,7 +668,17 @@ pub fn project_chat_by_params(
         }
         sql::SqlResult::Err(_) => ()
       }
-      let title = chat_view_title(chat_doc, None, rename_ov, lang)
+      let is_pending = match resolved_session { Some(s) => s.starts_with("new:"); None => false }
+      let cold_existing_offline = !online && !is_pending && match resolved_session {
+        Some(s) => s.length() > 0
+        None => thread.is_some()
+      }
+      // A cold deep link to an existing chat while offline has no cached row or thread; do not call it "New chat".
+      let title = if cold_existing_offline {
+        chat_cold_offline_title(chat_doc, rename_ov, lang)
+      } else {
+        chat_view_title(chat_doc, None, rename_ov, lang)
+      }
       let out : Array[(String, base_codec::Json)] = [
         ("archived", base_codec::json_bool(eff_archived)),
         ("me", chat_viewer(viewer_email)),
@@ -686,7 +696,7 @@ pub fn project_chat_by_params(
         ("more", base_codec::json_bool(false)),
         ("newer", base_codec::json_bool(false)),
         ("offline", base_codec::json_bool(!online)),
-        ("pending", base_codec::json_bool(match resolved_session { Some(s) => s.starts_with("new:"); None => false })),
+        ("pending", base_codec::json_bool(is_pending)),
         ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
       ]
       push_chat_classified_shown(out, chat_doc, [], tag_changes, eff_station)

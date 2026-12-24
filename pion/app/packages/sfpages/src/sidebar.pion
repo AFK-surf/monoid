@@ -917,6 +917,11 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
+            sec.box(fn(sort) {
+              sort.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").margin(.Is((-body_px, 0.0, -body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              folder_sort_row_node(sort, src, in_pop && sf::pointer_rests() && !sf::more_held(), from, along, close, words_in?=if in_pop { Some(body_px) } else { None })
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
         } else {
@@ -965,6 +970,11 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            sec.box(fn(sort) {
+              sort.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 4.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              folder_sort_row_node(sort, src, false, from, along, close, words_in?=if in_pop { Some(cvp_in) } else { None })
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/sidebar.pion@stillfail")

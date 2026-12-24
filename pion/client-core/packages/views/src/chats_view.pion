@@ -145,6 +145,7 @@ pub struct RowsMemo {
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
+  memo_dks : Map[String, Int]
   mut row_db : Option[sql::Sql]
   mut row_gen_from : Int64
   mut row_gen_to : Int64
@@ -170,6 +171,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
+    memo_dks: Map::new(),
     row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(), station_touched: Map::new(),
     pending_listed: Map::new(),
     lru_keys: [], lru_gen: Map::new(), lru_clock: 0,
@@ -709,6 +711,7 @@ pub fn project_chats(
   let row_gen = if trusted { gen } else { -1L }
   memo.observe_rows(db, row_gen)
   let made_gens = if trusted { body_gens(db) } else { [] }
+  let made_losses = if trusted { db.soon_rollback_count() } else { -1L }
   let made_rows : Array[(String, String, Option[Int], Option[Int])] = []
   let asking : Array[(String, Int, Int)] = []
   let mut answered_rows = 0
@@ -744,7 +747,7 @@ pub fn project_chats(
   }
   for pair in sides.moved { moved_set.set(memo_key(pair.0, pair.1), true) }
   for k in sides.apart { apart_sessions.push(k) }
-  list.moved = moved_set
+  list.reconcile_moved(db, station_addrs, moved_set, if made_gens.length() > 3 { made_gens[3] } else { -1L })
   // (only what the list shows of them: one listed, or an empty `chat.create` not sent, is no row, so it keeps no read
   // of the list from being taken again as it was, `has_pending`)
   let mut pending_shown = 0
@@ -876,7 +879,7 @@ pub fn project_chats(
       if gen >= 0L { list.window_gen = gen }
     } else {
       match list.window_rows(db, wq, store_filter, total,
-        if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
+        if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && sides.apart.length() == 0 { prefix } else { None }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => {
           for i in 0..<rs.length() {
@@ -946,7 +949,7 @@ pub fn project_chats(
     match memo.rows.get(mk) {
       Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
-        if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
+        if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
         station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or("")) {
           memo_touch(memo, mk)
@@ -960,9 +963,8 @@ pub fn project_chats(
         payloads.set(dk, (prev.raw_json, prev.db_unread))
       } else {
         let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
-        let session = j_opt_str(prev.row, "session").unwrap_or(wr.id)
-        if !row_has_changing_overlay(wr.station, wr.id, session, sent_overlay_thread(prev.row), changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, session)) &&
-        listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks, prev.db_unread) == prev.meta_fp {
+        if !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
+        listed_key(prefix, wr, prev.thread, marks, prev.db_unread) == prev.meta_fp {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -998,23 +1000,25 @@ pub fn project_chats(
           let session = j_opt_str(saved, "session").unwrap_or(wr.id)
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
-          let key = listed_key(prefix, wr, j_opt_int(saved, "thread"), marks, unread)
+          let th = j_opt_int(saved, "thread")
+          let ov_th = sent_overlay_thread(saved)
+          let key = listed_key(prefix, wr, th, marks, unread)
           // (what it asks as it was made: one of a writer before it said none, read again where it asks)
           let asked = match base_codec::json_get(state, "asked") {
             Some(_) => j_opt_int(state, "asked")
             None => if answered.is_some() && listed_asks(saved) { need.push(wr); continue } else { None }
           }
-          if row_has_changing_overlay(wr.station, wr.id, session, sent_overlay_thread(saved), changing_id_map, changing_th_map) || key != r.key || j_str(saved, "id") != wr.id {
+          if row_has_changing_overlay(wr.station, wr.id, session, ov_th, changing_id_map, changing_th_map) || key != r.key || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
           }
-          if moved_set.contains(memo_key(wr.station, session)) { continue }
+          if moved_set.length() > 0 && moved_set.contains(memo_key(wr.station, session)) { continue }
           kept_entries.set(dk, MemoEntry::{index_fp: "", meta_fp: key, row: saved, raw_json: "",
             created_at: j_opt_int64(state, "createdAt").unwrap_or(0L), db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
             archived: j_bool(state, "archived"), client_key: j_opt_str(saved, "clientKey"),
-            db: Some(db), chat_gen: row_gen, session, thread: j_opt_int(saved, "thread"), ov_thread: None, asked, answered: false})
+            db: Some(db), chat_gen: row_gen, session, thread: th, ov_thread: ov_th, asked, answered: false})
           memo.rows_reused += 1
-          match (j_opt_int(saved, "thread"), asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
+          match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq)); _ => () }
         }
       }
     }
@@ -1463,12 +1467,14 @@ pub fn project_chats(
   let raw = base_codec::json_obj(view_fields)
   let (body, unknown) = match prepare_body { Some(prepare) => prepare(raw); None => (raw, []) }
   list.group_window = next_groups
+  list.has_moved_apart = sides.apart.length() > 0
   list.arc_threads = arc_apart.0.copy()
   list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
+  list.adv_gen_from = -1L
   list.made = if trusted {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out)
-    Some(ListMade::{ db, gens: made_gens, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    Some(ListMade::{ db, gens: made_gens, losses: made_losses, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
   } else { None }
   list.moves = moves
   list.group_by_project = filter.group_by_project

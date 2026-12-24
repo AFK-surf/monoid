@@ -1417,3 +1417,39 @@ test "desktop narrow Home, Attention, and Chat Info keep desktop scale while pho
   }
   sf::set_comma_look(false)
 }
+
+///|
+test "Settings -> Profiles on tape layout and iPhone Duo shows inline Add Profile while narrow Place keeps bottom-bar ＋ only" {
+  // 1. Medium desktop tape (760x720) and iPhone Duo (951x669 inner, 466x678 outer) render .Setting(.Profiles(""))
+  // through tape_page.pion with tape_made_frame (named: true) and must still show the inline Add Profile row.
+  for spec in [("tape-medium", 760.0, 720.0, 0, false, 0.0), ("duo-inner", 951.0, 669.0, 1, true, 84.0), ("duo-outer", 466.0, 678.0, 1, true, 84.0)] {
+    let (tag, w, h, platform, able, side) = spec
+    new_run()
+    let src = fixture_app("settings-profiles")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=able, loc="src/sfapp/desk_profile_wbtest_test.pion:1428@stillfail")
+    if able {
+      t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":\{dmath::format_double_shortest(side)}}}")
+    }
+    t.run_for(ui::move_most_ms)
+    let add_label = sf::t("web-pages.settings.profiles.add")
+    if t.find(add_label) is Option::None {
+      panic("\{tag}: expected inline '\{add_label}' row in Settings -> Profiles")
+    }
+    if !(t.corner_faults() == []) { panic("\{tag} corners: " + t.corner_faults().join("; ")) }
+    if !(t.room_faults() == []) { panic("\{tag} room: " + t.room_faults().join("; ")) }
+    if !(t.squeeze_faults() == []) { panic("\{tag} squeeze: " + t.squeeze_faults().join("; ")) }
+    if !(t.fixed_outgrown() == []) { panic("\{tag} outgrown: " + t.fixed_outgrown().join("; ")) }
+    if !(t.gap_faults() == []) { panic("\{tag} gaps: " + t.gap_faults().join("; ")) }
+  }
+  // 2. Narrow Place("profiles") bottom-bar tab still suppresses the inline Add Profile row because the bar owns ＋.
+  new_run()
+  let p_src = fixture_app("place-profiles")
+  let p = ui::Tester::new(fn(c) { view(c, p_src) }, tree=app_tree(p_src), w=390.0, h=844.0, platform=1, loc="src/sfapp/desk_profile_wbtest_test.pion:1445@stillfail")
+  p.run_for(ui::move_most_ms)
+  if !(p.find(sf::t("web-pages.settings.profiles.add")) is Option::None) {
+    panic("narrow Place(\"profiles\") must not duplicate inline Add Profile row")
+  }
+  if !(collections::opt_map(bar.told, fn(b) { b.action }) == Some("plus")) {
+    panic("narrow Place(\"profiles\") bottom bar must own plus action")
+  }
+}

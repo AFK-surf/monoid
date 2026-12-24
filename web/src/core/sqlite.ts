@@ -9,23 +9,43 @@ export function setSqliteJournal(mode: WasmJournal | "auto"): void {
   (globalThis as { __STILLFAIL_SQLITE_JOURNAL__?: string }).__STILLFAIL_SQLITE_JOURNAL__ = mode;
 }
 
+export type LoadedWasmSqlite = WasmSqlite & {
+  pause(): void;
+  readonly hasPool: boolean;
+  readonly opfsUnavailable: boolean;
+  unlinkPersisted(paths: readonly string[]): Promise<void>;
+};
+
+export type LoadSqliteOptions = {
+  delays?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+};
+
 /**
  * SQLite's WASM build and its pool of OPFS files (opfs-sahpool), loaded by the worker running the core alone: the
  * pool holds every file it has, so no other worker could.
  */
-export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pause(): void; readonly hasPool: boolean }> {
+export async function loadSqlite(requirePool = false, options: LoadSqliteOptions = {}): Promise<LoadedWasmSqlite> {
   const { default: init } = await retryBoot(() => import("@sqlite.org/sqlite-wasm"));
   const sqlite3 = await retryBoot(() => init());
   // Pre-allocate headroom so sql.open can open existing and new databases synchronously without JSPI, and probe
   // the OPFS flush cost in parallel so first-visit journal detection does not add a serial round-trip.
   // Only await journalP when the pool actually succeeded so a pool failure degrades immediately to memory mode.
   const journalP = journalFor("stillfail-core").catch((): WasmJournal => "truncate");
-  const pool = await Promise.resolve().then(() =>
-    sqlite3.installOpfsSAHPoolVfs({ name: "stillfail", directory: "/stillfail-core", initialCapacity: 12 })).catch((error: unknown) => {
+  let opfsUnavailable = false;
+  let pool: Awaited<ReturnType<typeof sqlite3.installOpfsSAHPoolVfs>> | null = null;
+  try {
+    pool = await installPoolWithRetry(sqlite3, options);
+  } catch (error: unknown) {
     if (requirePool) throw error;
+    if (isTransientOpfsLockError(error)) {
+      console.error("still.fail core: OPFS pool locked after retries:", error);
+      throw error;
+    }
+    opfsUnavailable = isPermanentOpfsUnavailableError(error);
     console.error("still.fail core: no OPFS pool:", error);
-    return null;
-  });
+    pool = null;
+  }
   const journal = pool ? await journalP : "truncate";
   // Each database needs a slot for its journal even before the first write creates it, and in WAL its log too (one
   // SQLite cannot make as it opens or as it first writes fails SQLITE_CANTOPEN).
@@ -44,6 +64,7 @@ export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pa
     // A browser without OPFS's synchronous handles (a private window, partitioned storage) has no pool: its owner
     // keeps the databases in memory this run (pion-sqlite.ts).
     hasPool: pool !== null,
+    opfsUnavailable,
     journal,
     slots: 1 + sides.length,
     openSync(path) {
@@ -83,6 +104,30 @@ export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pa
       files.delete(path);
       return removed;
     },
+    async unlinkPersisted(paths) {
+      if (pool) {
+        for (const path of paths) {
+          pool.unlink(path);
+          files.delete(path);
+        }
+        return;
+      }
+      if (opfsUnavailable) return;
+      if (!(await hasOpfsDirectory("stillfail-core"))) return;
+      let tempPool: Awaited<ReturnType<typeof sqlite3.installOpfsSAHPoolVfs>>;
+      try {
+        tempPool = await installPoolWithRetry(sqlite3, options);
+      } catch (error: unknown) {
+        if (isPermanentOpfsUnavailableError(error)) return;
+        throw error;
+      }
+      try {
+        await unpausePoolWithRetry(tempPool, options);
+        for (const path of paths) tempPool.unlink(path);
+      } finally {
+        try { tempPool.pauseVfs(); } catch {}
+      }
+    },
     reserve(extra) {
       const task = ready.then(async () => {
         if (pool) await pool.reserveMinimumCapacity(files.size + extra);
@@ -96,6 +141,113 @@ export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pa
     capi: wasmCapiOf(sqlite3),
     pause: () => { pool?.pauseVfs() },
   };
+}
+
+export const OPFS_LOCK_RETRY_DELAYS = [50, 150, 350, 750, 1500] as const;
+
+const POOL_OPTIONS = {
+  name: "stillfail",
+  directory: "/stillfail-core",
+  initialCapacity: 12,
+  preserveOnInitFailure: true,
+  forceReinitIfPreviouslyFailed: true,
+} as const;
+
+const TRANSIENT_LOCK_NAMES = new Set(["NoModificationAllowedError", "InvalidStateError"]);
+const TRANSIENT_LOCK_MSG = /NoModificationAllowedError|InvalidStateError|Access Handles cannot be created/i;
+const PERMANENT_UNAVAILABLE_NAMES = new Set(["SecurityError", "NotSupportedError", "TypeError"]);
+const PERMANENT_UNAVAILABLE_MSG = /Missing required OPFS APIs|too old for opfs-sahpool|OPFS (?:is )?unavailable|createSyncAccessHandle/i;
+
+function errorChain(error: unknown): Array<{ name: string; message: string }> {
+  const out: Array<{ name: string; message: string }> = [];
+  let cur: unknown = error;
+  for (let depth = 0; depth < 4 && cur !== null && cur !== undefined; depth++) {
+    if (typeof cur === "object") {
+      const obj = cur as { name?: unknown; message?: unknown; cause?: unknown };
+      out.push({
+        name: typeof obj.name === "string" ? obj.name : "",
+        message: typeof obj.message === "string" ? obj.message : "",
+      });
+      cur = obj.cause;
+    } else {
+      out.push({ name: "", message: String(cur) });
+      break;
+    }
+  }
+  return out;
+}
+
+export function isTransientOpfsLockError(error: unknown): boolean {
+  for (const { name, message } of errorChain(error)) {
+    if (TRANSIENT_LOCK_NAMES.has(name) || TRANSIENT_LOCK_MSG.test(message)) return true;
+  }
+  return false;
+}
+
+export function isPermanentOpfsUnavailableError(error: unknown): boolean {
+  if (isTransientOpfsLockError(error)) return false;
+  for (const { name, message } of errorChain(error)) {
+    if (PERMANENT_UNAVAILABLE_NAMES.has(name) || PERMANENT_UNAVAILABLE_MSG.test(message)) return true;
+  }
+  return false;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    // timer: bounded backoff retrying transient OPFS SAH pool lock contention
+    setTimeout(resolve, ms);
+  });
+}
+
+async function retryOpfsLock<T>(fn: () => Promise<T>, options: LoadSqliteOptions): Promise<T> {
+  const delays = options.delays ?? OPFS_LOCK_RETRY_DELAYS;
+  const wait = options.sleep ?? sleepMs;
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    if (attempt > 0) {
+      const delay = delays[attempt - 1] ?? 0;
+      if (delay > 0) await wait(delay);
+    }
+    try {
+      return await fn();
+    } catch (error: unknown) {
+      lastError = error;
+      if (attempt === delays.length || !isTransientOpfsLockError(error)) throw error;
+    }
+  }
+  throw lastError;
+}
+
+async function installPoolWithRetry<S extends { installOpfsSAHPoolVfs(opts: typeof POOL_OPTIONS): Promise<unknown> }>(
+  sqlite3: S,
+  options: LoadSqliteOptions,
+): Promise<Awaited<ReturnType<S["installOpfsSAHPoolVfs"]>>> {
+  return retryOpfsLock(
+    () => Promise.resolve().then(() => sqlite3.installOpfsSAHPoolVfs(POOL_OPTIONS)) as Promise<Awaited<ReturnType<S["installOpfsSAHPoolVfs"]>>>,
+    options,
+  );
+}
+
+async function unpausePoolWithRetry(
+  pool: { isPaused?(): boolean; unpauseVfs?(): Promise<unknown> },
+  options: LoadSqliteOptions,
+): Promise<void> {
+  if (typeof pool.isPaused !== "function" || !pool.isPaused() || typeof pool.unpauseVfs !== "function") return;
+  await retryOpfsLock(() => pool.unpauseVfs!(), options);
+}
+
+async function hasOpfsDirectory(directory: string): Promise<boolean> {
+  try {
+    const nav = (globalThis as { navigator?: Navigator }).navigator;
+    if (typeof nav?.storage?.getDirectory !== "function") return false;
+    const root = await nav.storage.getDirectory();
+    await root.getDirectoryHandle(directory, { create: false });
+    return true;
+  } catch (error: unknown) {
+    if ((error as { name?: unknown } | null)?.name === "NotFoundError") return false;
+    if (isPermanentOpfsUnavailableError(error)) return false;
+    return true;
+  }
 }
 
 /// The flush of one fresh page this long or longer (ms, the best of three) is one a disk takes: OPFS of a profile kept

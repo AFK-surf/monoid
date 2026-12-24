@@ -1,0 +1,157 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+pub fn connects_typed_of(v : codec::Json) -> Option[core_bus::TypedConnectsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Connects(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) && l.typed is Some(core_bus::TypedView::Connects(snap)) { return Some(snap) }
+    i -= 1
+  }
+  Option::None
+}
+
+pub fn opt_connects_same(a : Option[core_bus::TypedConnectsView], b : Option[core_bus::TypedConnectsView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn connects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectsView] {
+  match v {
+    Option::None => Option::None
+    Some(j) =>
+    match connects_typed_of(j) {
+      Some(snap) => Some(snap)
+      Option::None => Some(connects_view_from_json(j))
+    }
+  }
+}
+
+fn cts_me_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectMe] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedConnectMe::{
+    id: ct_opt_text(v, "id"),
+    email: ct_opt_text(v, "email"),
+  })
+}
+
+fn cts_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedConnectRow] {
+  let rows = settings::items(v, "items")
+  let out : Array[core_bus::TypedConnectRow] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedConnectRow::{
+      station: settings::text(rv, "station"),
+      station_name: settings::text(rv, "stationName"),
+      connect: ct_connect_of(settings::field(rv, "connect")),
+      hub_hosted: ct_opt_bool(rv, "hubHosted"),
+      offline: ct_opt_bool(rv, "offline"),
+    })
+  }
+  out.take_imm()
+}
+
+fn cts_wait_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectWait] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "failing")
+  let failing : Array[core_bus::TypedConnectFailing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    failing.push(core_bus::TypedConnectFailing::{
+      station: settings::text(rv, "station"),
+      text: settings::text(rv, "text"),
+      message: ct_opt_text(rv, "message"),
+    })
+  }
+  Some(core_bus::TypedConnectWait::{
+    reading: settings::flag(v, "reading"),
+    text: ct_opt_text(v, "text"),
+    failing: failing.take_imm(),
+    empty: settings::flag(v, "empty"),
+  })
+}
+
+fn cts_slack_links_of(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppLinks] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedSlackAppLinks::{
+    settings: settings::text(v, "settings"),
+    install: settings::text(v, "install"),
+    app_token: settings::text(v, "appToken"),
+    oauth: settings::text(v, "oauth"),
+  })
+}
+
+fn cts_made_slack_app_of(v : Option[codec::Json]) -> Option[core_bus::TypedMadeSlackApp] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedMadeSlackApp::{
+    app_id: settings::text(v, "appId"),
+    name: settings::text(v, "name"),
+    team_id: settings::text(v, "teamId"),
+    team: ct_opt_text(v, "team"),
+    created: ct_i64(v, "created"),
+    links: cts_slack_links_of(settings::field(v, "links")),
+    install: ct_opt_text(v, "install"),
+    state: ct_opt_text(v, "state"),
+    installed: settings::flag(v, "installed"),
+    installed_team: ct_opt_text(v, "installedTeam"),
+  })
+}
+
+fn cts_slack_apps_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedWaitingSlackApp] {
+  let rows = settings::items(v, "slackApps")
+  let out : Array[core_bus::TypedWaitingSlackApp] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(core_bus::TypedWaitingSlackApp::{
+      station: settings::text(rv, "station"),
+      station_name: settings::text(rv, "stationName"),
+      app: cts_made_slack_app_of(settings::field(rv, "app")),
+    })
+  }
+  out.take_imm()
+}
+
+fn cts_station_platforms_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedConnectStationPlatforms]] {
+  match settings::field(v, "stationPlatforms") {
+    Some(codec::Json::Object(fields)) => {
+      let out : Array[core_bus::TypedConnectStationPlatforms] = Array::with_capacity(fields.length())
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, entry)) =>
+          match entry {
+            codec::Json::Array(_) => out.push(core_bus::TypedConnectStationPlatforms::{ station: k, platforms: ct_strings_of(entry) })
+            _ => ()
+          }
+          Option::None => break
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+pub fn connects_view_from_json(j : codec::Json) -> core_bus::TypedConnectsView {
+  let v = Some(j)
+  core_bus::TypedConnectsView::{
+    me: cts_me_of(settings::field(v, "me")),
+    items: cts_items_of(v),
+    hub_connectors_available: ct_opt_bool(v, "hubConnectorsAvailable"),
+    hub_can_manage: ct_opt_bool(v, "hubCanManage"),
+    wait: cts_wait_of(settings::field(v, "wait")),
+    slack_apps: cts_slack_apps_of(v),
+    no_profile: settings::flag(v, "noProfile"),
+    station_platforms: cts_station_platforms_of(v),
+    head: core_bus::BusJson::Null,
+  }
+}

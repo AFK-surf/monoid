@@ -500,8 +500,8 @@ fn chat_entries(v : ChatView) -> (Array[Entry], Int) {
     out.push(.Older(if v.older == "failed" { v.older_failed } else { "" }))
   }
   // (nothing in it: not a window showing none of it, what it shows before being brought, `more`; nor one an agent
-  // works in, whose messages are on their way)
-  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !collections::arr_iter(v.agents).any(at_work) {
+  // works in, whose messages are on their way; nor a chat whose offline/updating/archived/moving state stands in its place)
+  if v.messages.length() == 0 && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !chat_hides_empty(v) && !collections::arr_iter(v.agents).any(at_work) {
     out.push(Entry::Empty)
   }
   for e in v.elsewhere {
@@ -1764,11 +1764,19 @@ pub fn ask_clears(v : ChatView) -> Bool {
 
 ///|
 /// Whether chat view `v`'s station is away for good as far as this device knows: not reached past the core's grace
-/// (a link still being opened, or coming back, is not offline) and not updating, the chat one of a thread and not
-/// archived (an archived one says its own line). What its list's foot says so for: that what is sent waits, and where
-/// the station is the one not reached (chat_away_network: not this device off the network), the way on to another.
+/// (a link still being opened, or coming back, is not offline) and not updating, not a pending `new:` chat and not
+/// archived (an archived one says its own line). Cold deep links to existing chats (`thread` absent, `pending` false)
+/// still show the offline card (with no handoff button).
 pub fn chat_away(v : ChatView) -> Bool {
-  v.offline && !v.updating && !v.archived && v.moving is Option::None && v.thread is Some(_)
+  v.offline && !v.updating && !v.archived && v.moving is Option::None && (v.thread is Some(_) || !v.pending)
+}
+
+///|
+/// Whether `Entry::Empty` must be suppressed because the chat is already showing an offline card (`chat_away`),
+/// updating notice, archived line, or move-in-progress state. Pending `new:` chats without those states keep
+/// `Entry::Empty`.
+pub fn chat_hides_empty(v : ChatView) -> Bool {
+  chat_away(v) || v.updating || v.archived || v.moving is Some(_)
 }
 
 ///|

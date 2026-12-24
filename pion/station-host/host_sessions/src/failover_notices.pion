@@ -389,6 +389,7 @@ fn after_session_configured_with(
     return
   }
   cancel_model_switch(owner,key)
+  refused_over(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile

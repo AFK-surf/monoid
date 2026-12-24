@@ -250,6 +250,8 @@ export type MemoryDeps = {
   watch?: Watch;
   /// Tests: the reader (readerBinary's where none is given).
   binary?: string;
+  /// Tests: a shared stateless reader program (`stop()` and `trimIdle()` leave it to its owner).
+  program?: MemoryProgram;
   /// Called whenever `PROJECTS.jsonl` changes locally or is updated from a peer in workspace `ws`.
   onProjectsChanged?: (ws: string) => void;
   /// Whether the home workspace's skill `name` is shared from this station (config.json `sharedSkills`): not deleted
@@ -287,6 +289,7 @@ export class MemorySync {
   readonly #deps: MemoryDeps;
   readonly #time: Fibers;
   readonly #program: MemoryProgram;
+  readonly #ownProgram: boolean;
   readonly #kept = new Map<string, Kept>();
   readonly #files = new Map<string, PrivateFile>();
   /// One look, merge or write at a time a workspace: what the station does to its files there goes in this order.
@@ -315,14 +318,15 @@ export class MemorySync {
   constructor(deps: MemoryDeps) {
     this.#deps = deps;
     this.#time = new Fibers("memory", deps.clock);
-    this.#program = new MemoryProgram(this.#root(), {
+    this.#ownProgram = deps.program === undefined;
+    this.#program = deps.program ?? new MemoryProgram(this.#root(), {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
     });
   }
 
   /// The program let go if nothing is asked of it (read/pool.ts `onTrim`): 1, else 0.
   trimIdle(): number {
-    return this.#program.trimIdle();
+    return this.#ownProgram ? this.#program.trimIdle() : 0;
   }
 
   get #me(): string {
@@ -1485,7 +1489,7 @@ export class MemorySync {
     this.#stopping = (async () => {
       await this.#time.close();
       await this.written();
-      await this.#program.close();
+      if (this.#ownProgram) await this.#program.close();
     })();
     return this.#stopping;
   }

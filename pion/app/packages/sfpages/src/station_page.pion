@@ -16,6 +16,11 @@ import "view"
 
 ///|
 fn station_page_reset() -> Unit {
+  for d in collections::ordered_map_values_iter(env_drafts).collect() {
+    d.pending.set(Option::None)
+    d.source = Option::None
+    d.sent = Option::None
+  }
   env_forms.clear()
   env_forms_made.v = 0
   env_drafts.clear()

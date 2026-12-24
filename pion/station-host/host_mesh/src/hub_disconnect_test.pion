@@ -9,3 +9,15 @@ test "a failed Hub send logs only the reason and closes the socket" (w : World) 
   debug_assert(p.hub.handle.is_none() && p.hub.retry > 1L, "reconnect scheduled")
   debug_assert(p.said == ["hub disconnected why=missing id"], "only the reason")
 }
+
+test "a hub's refusal before its welcome is said with its code and words, never the token shown to it" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  p.hub.token = Some(HubToken::{ token: "hub-token-value", expires: 9999999999L, workspaces: [] })
+  p.hub_input(station_mesh::HubInput::Refused("unauthorized", "no key for hub-token-value"), 1L, 1L)
+  debug_assert(p.said == ["the hub refused a frame code=unauthorized error=no key for [token]", "hub disconnected why=unauthorized"], "refusal said, got " + p.said.join(", "))
+  debug_assert(p.hub.token.is_none() && p.hub.retry > 1L, "a new token and a retry, as before")
+  // What the hub refuses for good still stops the retries.
+  p.hub_input(station_mesh::HubInput::Refused("revoked", ""), 2L, 2L)
+  debug_assert(p.said[2] == "the hub refused a frame code=revoked", "no words, none said")
+}

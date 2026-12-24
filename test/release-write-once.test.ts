@@ -91,35 +91,37 @@ fi
 
 const EXE = "desktop/monoid-0.1.13817-x64-win.exe";
 const FEED = "win/latest.json";
+const feed = (sha256: string, deltas = 0) => JSON.stringify({ versionCode: 13817, sha256, deltas });
 
 test("a stable run made again never puts other bytes over a published installer", (t) => {
   const b = fakeBucket(t);
-  b.stage({ [EXE]: "first run's installer", [FEED]: '{"size":25626728}' });
+  b.stage({ [EXE]: "first run's installer", [FEED]: feed("first") });
   let r = b.put();
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(b.puts(), [EXE, FEED]);
 
-  // the run made again builds the same version anew: other bytes, a feed naming them
-  b.stage({ [EXE]: "second run's installer", [FEED]: '{"size":25626724}' });
+  // the run made again builds the same version anew: other bytes (its feed as the first's: one naming them is refused
+  // before any file is looked at, test/release-station-feed.test.ts)
+  b.stage({ [EXE]: "second run's installer", [FEED]: feed("first", 1) });
   r = b.put();
   assert.notEqual(r.status, 0, "refused");
   assert.match(r.stderr, /desktop\/monoid-0\.1\.13817-x64-win\.exe is in the bucket already with other bytes/);
   assert.match(r.stderr, /re-run only its failed jobs/);
   assert.equal(b.object(EXE), "first run's installer", "the published installer as it was");
-  assert.equal(b.object(FEED), '{"size":25626728}', "nor its feed: the files go first, the feeds only after them all");
+  assert.equal(b.object(FEED), feed("first"), "nor its feed: the files go first, the feeds only after them all");
   assert.deepEqual(b.puts(), [EXE, FEED]);
 });
 
 test("the same bytes again (a put tried again, a job re-run) are not put again; mutable names are put each time", (t) => {
   const b = fakeBucket(t);
-  b.stage({ [EXE]: "installer", [FEED]: "feed 1", "desktop/monoid-0.1.13817-x64-win.exe.sig": "sig 1" });
+  b.stage({ [EXE]: "installer", [FEED]: feed("same"), "desktop/monoid-0.1.13817-x64-win.exe.sig": "sig 1" });
   assert.equal(b.put().status, 0);
-  b.stage({ [EXE]: "installer", [FEED]: "feed 2", "desktop/monoid-0.1.13817-x64-win.exe.sig": "sig 2" });
+  b.stage({ [EXE]: "installer", [FEED]: feed("same", 1), "desktop/monoid-0.1.13817-x64-win.exe.sig": "sig 2" });
   const r = b.put();
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /desktop\/monoid-0\.1\.13817-x64-win\.exe there already, these very bytes: not put again/);
   assert.deepEqual(b.puts().filter((k) => k === EXE), [EXE], "the installer put once");
-  assert.equal(b.object(FEED), "feed 2");
+  assert.equal(b.object(FEED), feed("same", 1));
   assert.equal(b.object("desktop/monoid-0.1.13817-x64-win.exe.sig"), "sig 2");
 });
 
@@ -151,7 +153,7 @@ test("a rerun refused one name written once puts nothing beside it: not its .sig
   assert.equal(b.put().status, 0);
 
   // the job re-run builds the installer anew, signs it anew, and builds another one the first never put
-  b.stage({ [EXE]: "second build", [SIG]: "second build's signature", [ARM]: "arm64 build", [FEED]: "feed" });
+  b.stage({ [EXE]: "second build", [SIG]: "second build's signature", [ARM]: "arm64 build", [FEED]: feed("second") });
   const r = b.put();
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /desktop\/monoid-0\.1\.13817-x64-win\.exe is in the bucket already with other bytes/);

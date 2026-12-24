@@ -700,6 +700,7 @@ fn cn_box_tall(t : ui::Tester) -> Double {
 test "made as nodes: opened and let go whole though their first frame comes late, or reaches the screen late" {
   let t = fake_core([], platform=0)
   t.set_window_hz(0, 60.0)
+  t.set_frame_period(1000.0 / 60.0)
   t.run_for(ui::move_most_ms)
   let near = fn(what : String, tall : Double, want : Double) {
     if (tall - want).abs() > 1.0 {
@@ -722,14 +723,17 @@ test "made as nodes: opened and let go whole though their first frame comes late
     t.frame_late(80.0)
     t.frame_at(t.time() + stall)
     near("opened, its first frame \{stall.to_string()} ms on", cn_box_tall(t), shut)
+    // (the next as late as said: a frame on from it, 80 ms after its time)
     let at = t.time()
-    t.frame_at(at + 80.0)
-    near("opened, its first frame late to the screen", cn_box_tall(t), shut)
+    t.frame_at(at + 80.0 + 1000.0 / 60.0)
+    let first = cn_box_tall(t)
+    if !(first >= shut && first < shut + (open - shut) * 0.2) { panic("opened, its first frame late to the screen: \{dmath::format_double_shortest(first)} tall") }
     t.frame_late(0.0)
     t.frame_at(at + 80.0 + sfpages::composer_shape_ms / 4.0)
     let quarter = cn_box_tall(t)
     if !(quarter > shut + 10.0 && quarter < open - 2.0) { panic("a quarter on: \{dmath::format_double_shortest(quarter)} tall") }
-    t.frame_at(at + 80.0 + sfpages::composer_shape_ms)
+    // (the rest of its way, a frame at a time)
+    t.run_for(sfpages::composer_shape_ms)
     near("opened", cn_box_tall(t), open)
     t.run_for(ui::move_most_ms)
     // (let go: its moment come due in a frame `stall` late)
@@ -739,7 +743,7 @@ test "made as nodes: opened and let go whole though their first frame comes late
     t.run_for(sfpages::composer_shape_ms * 2.0)
     near("let go", cn_box_tall(t), shut)
   }
-  // (its second frame so late that its first start would have it over: moved on by as much as one frame may be)
+  // (its second frame so late that its first start would have it over: moved on by as late as it was)
   press()
   t.frame_late(150.0)
   t.frame_at(t.time() + 50.0)
@@ -760,6 +764,116 @@ test "made as nodes: opened and let go whole though their first frame comes late
   while t.time() < seen + sfpages::composer_shape_ms * 2.0 {
     near("opened and let go unseen", cn_box_tall(t), shut)
     t.frame()
+  }
+}
+
+///|
+test "made as nodes: opened, let go and turned back whole though any frame of it comes late" {
+  let t = fake_core([], platform=0)
+  for hz in [60.0, 120.0] {
+    let period = 1000.0 / hz
+    t.set_window_hz(0, hz)
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+    let press = fn() { collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() }) }
+    let open = cn_box_tall(t)
+    t.ctx().blur()
+    t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+    let shut = cn_box_tall(t)
+    if !(open - shut > 30.0) { panic("opened \{dmath::format_double_shortest(open)}, let go \{dmath::format_double_shortest(shut)}") }
+    // (a frame `gap` after the one before; how far the box went in it)
+    let step = fn(gap : Double) {
+      let was = cn_box_tall(t)
+      t.frame_at(t.time() + gap)
+      (cn_box_tall(t) - was).abs()
+    }
+    // (a frame goes no further than one on time does where its host says it is late, nor than 40 ms where it says
+    // nothing, whatever came before it)
+    let told = fn(what : String, went : Double, most : Double) {
+      if went > (open - shut) * most { panic("\{what} at \{hz.to_string()} Hz: went \{dmath::format_double_shortest(went)} in a frame") }
+    }
+    for stall in [50.0, 100.0, 200.0, 700.0] {
+      for k in [1, 2, 4] {
+        for said in [false, true] {
+          // (its first frame, then the `k`th after it `stall` late, said so before the one it follows, as what hears it
+          // runs ahead of the frame's own clock)
+          let play = fn(what : String, to : Double) {
+            for i in 0..40 {
+              if said && i == k - 1 { t.frame_late(stall - period) }
+              let late = i == k
+              told("\{what}, frame \{(i + 1).to_string()}, \{stall.to_string()} ms at \{k.to_string()}, said \{said.to_string()}", step(if late { stall } else { period }), if late && !said { 0.4 } else { 0.2 })
+            }
+            if (cn_box_tall(t) - to).abs() > 1.0 { panic("\{what} at \{hz.to_string()} Hz: at rest \{dmath::format_double_shortest(cn_box_tall(t))} tall, not \{dmath::format_double_shortest(to)}") }
+          }
+          press()
+          play("opened", open)
+          t.ctx().blur()
+          t.frame_at(t.time() + sfpages::let_go_ms - period)
+          play("let go", shut)
+        }
+      }
+      // (let go, and pressed again a stall after a frame of its way: back from what was seen of it)
+      press()
+      for _ in 0..40 {
+        step(period) |> ignore
+      }
+      t.ctx().blur()
+      t.frame_at(t.time() + sfpages::let_go_ms - period)
+      for _ in 0..4 {
+        step(period) |> ignore
+      }
+      let was = cn_box_tall(t)
+      if !(was > shut + 5.0 && was < open - 2.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
+      collections::opt_unwrap(ui::view_tree()).event(t.time() + stall, fn() { field.focus() })
+      told("turned back \{stall.to_string()} ms on", step(stall), 0.4)
+      for _ in 0..40 {
+        told("turned back", step(period), 0.2)
+      }
+      t.ctx().blur()
+      t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+    }
+    press()
+    t.run_for(ui::move_most_ms)
+  }
+}
+
+///|
+test "made as nodes: opened and let go in their time on a slow display, its frames on time" {
+  let t = fake_core([], platform=0)
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+  for hz in [20.0, 24.0, 30.0] {
+    let period = 1000.0 / hz
+    // (how tall the box is at each frame of it opened, then let go, a frame at the moment each sets off)
+    let play = fn(said : Double) {
+      t.set_window_hz(0, said)
+      t.set_frame_period(period)
+      t.ctx().blur()
+      t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 3.0)
+      let out : Array[Double] = []
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() })
+      t.frame_at(t.time())
+      for _ in 0..12 {
+        out.push(cn_box_tall(t))
+        t.frame_at(t.time() + period)
+      }
+      t.ctx().blur()
+      t.frame_at(t.time() + sfpages::let_go_ms)
+      for _ in 0..12 {
+        out.push(cn_box_tall(t))
+        t.frame_at(t.time() + period)
+      }
+      out
+    }
+    // (a host that says no rate has them where their cause's moment does)
+    let want = play(0.0)
+    let got = play(hz)
+    if !(want[11] - want[0] > 30.0 && want[12] - want[23] > 30.0) { panic("no way at \{hz.to_string()} Hz") }
+    for i in 0..want.length() {
+      if (got[i] - want[i]).abs() > 0.5 {
+        panic("\{hz.to_string()} Hz, frame \{i.to_string()}: \{dmath::format_double_shortest(got[i])} tall, not \{dmath::format_double_shortest(want[i])}")
+      }
+    }
   }
 }
 
@@ -1368,6 +1482,285 @@ test "made as nodes: side_pane composer collapses after resting and waking unfoc
   for b in after2 {
     if b.4 > 62.0 {
       panic("composer stuck open after mid-let_go rest/wake (case 2): x=\{dmath::format_double_shortest(b.0)} h=\{dmath::format_double_shortest(b.4)}")
+    }
+  }
+}
+
+///|
+test "made as nodes, keyboard and mouse: come to another chat with the composer let go, its box opens from the capsule that was there; open already, or from a page with none, it is there at once" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let r1 = side_parent()
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  sfbase::open_chat(r1)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    t.set_frame_period(1000.0 / fps)
+    let open = cn_box_solid_tall(t)
+    // (come to `to`: how tall it is drawn in the first frame, and in each after it till at rest)
+    let come = fn(to : sfbase::ChatRef) {
+      let talls : Array[Double] = []
+      sfbase::open_chat(to)
+      let end = t.time() + settle
+      while t.time() < end {
+        t.frame()
+        talls.push(cn_box_solid_tall(t))
+      }
+      talls
+    }
+    let said = fn(talls : Array[Double]) { collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ") }
+    // (opened already: as tall all along)
+    for h in come(r2) {
+      if (h - open).abs() > 0.5 { panic("\{fps.to_string()} fps, open to open: \{dmath::format_double_shortest(h)}, not \{dmath::format_double_shortest(open)}") }
+    }
+    // (let go there: from the capsule, up all the way, to a chat kept and to one come back to)
+    for to in [r1, r2] {
+      t.ctx().blur()
+      t.run_for(settle)
+      let shut = cn_box_solid_tall(t)
+      if !(open - shut > 30.0) { panic("let go: \{dmath::format_double_shortest(shut)} of \{dmath::format_double_shortest(open)}") }
+      let talls = come(to)
+      let mut was = shut
+      let mut mid = 0
+      for h in talls {
+        if h < was - 0.5 { panic("\{fps.to_string()} fps, back on its way: \{said(talls)}") }
+        if h > shut + 0.5 && h < open - 0.5 { mid += 1 }
+        was = h
+      }
+      if (was - open).abs() > 0.5 { panic("\{fps.to_string()} fps, come to rest: \{said(talls)}") }
+      if mid < (if fps >= 60.0 { 8 } else if fps > 20.0 { 3 } else { 1 }) { panic("\{fps.to_string()} fps, there at once: \{said(talls)}") }
+    }
+    // (from a page with no composer: there at once)
+    t.ctx().blur()
+    t.run_for(settle)
+    sfbase::app.nav.push(.Place("stations"))
+    t.run_for(settle)
+    for h in come(r1) {
+      if (h - open).abs() > 0.5 { panic("\{fps.to_string()} fps, from another page: \{dmath::format_double_shortest(h)}") }
+    }
+  }
+}
+
+///|
+test "made as nodes, keyboard and mouse: come to another chat as the composer opens or lets go, the machine busy till then: the next one's goes on from what was last seen of it" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let r1 = side_parent()
+  let r2 = sfbase::chat_ref("ws1/st1", "s-c2")
+  // (what goes to the next chat as a frame begins, ahead of what the composer's own ways hear of that frame)
+  let goes : signals::Ref[Option[sfbase::ChatRef]] = signals::ref_new(Option::None)
+  let hook = ui::on_before_frame(fn() {
+    match goes.v {
+      Some(to) => {
+        goes.v = Option::None
+        sfbase::open_chat(to)
+      }
+      Option::None => ()
+    }
+  })
+  sfbase::open_chat(r1)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  for hz in [60.0, 120.0, 24.0, 7.0] {
+    let period = 1000.0 / hz
+    t.set_window_hz(0, hz)
+    t.set_frame_period(period)
+    t.run_for(settle)
+    let open = cn_box_solid_tall(t)
+    t.ctx().blur()
+    t.run_for(settle)
+    let shut = cn_box_solid_tall(t)
+    if !(open - shut > 30.0) { panic("not let go") }
+    for opens in [true, false] {
+      for stall in [50.0, 200.0, 700.0] {
+        for in_frame in [false, true] {
+          let (from, to) = if in_frame { (r2, r1) } else { (r1, r2) }
+          sfbase::open_chat(from)
+          t.run_for(settle)
+          t.ctx().blur()
+          if opens {
+            t.run_for(settle)
+          }
+          if opens {
+            let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+            t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
+          }
+          let mut was = cn_box_solid_tall(t)
+          // (some of its way, near its middle where its frames are close enough)
+          let most = t.time() + settle
+          while t.time() < most && (if opens { was < shut + 15.0 } else { was > open - 15.0 }) {
+            t.frame()
+            was = cn_box_solid_tall(t)
+          }
+          if !(was > shut + 1.0 && was < open - 1.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
+          if in_frame {
+            goes.v = Some(to)
+          } else {
+            collections::opt_unwrap(ui::view_tree()).event(t.time() + stall, fn() { sfbase::open_chat(to) })
+          }
+          t.frame_at(t.time() + stall)
+          let now = cn_box_solid_tall(t)
+          if (now - was).abs() > 0.5 {
+            panic("\{hz.to_string()} Hz, opens \{opens.to_string()}, \{stall.to_string()} ms, in its frame \{in_frame.to_string()}: \{dmath::format_double_shortest(now)} tall, last seen \{dmath::format_double_shortest(was)}")
+          }
+          t.run_for(settle)
+          if (cn_box_solid_tall(t) - open).abs() > 0.5 { panic("not open at rest") }
+        }
+      }
+    }
+  }
+  ui::remove_before_frame(hook)
+}
+
+///|
+test "made as nodes, keyboard and mouse: another chat put in a window of its own with its composer let go: its box opens from the capsule there, the first window's left as it is" {
+  new_run()
+  let base = notice_window_on(sffixture::fixture("chat"))
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let t = wsw_tester(src, 60.0)
+  sfbase::open_chat(cw_chat)
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(settle)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  let tall_in = fn(id : Int) {
+    let out = signals::ref_new(0.0)
+    t.in_window(id, fn() { out.v = cn_box_solid_tall(t) })
+    out.v
+  }
+  t.set_window_state(wid, true, true)
+  t.in_window(wid, fn() { t.tap_text("发消息") })
+  t.run_for(settle)
+  let open = tall_in(wid)
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    t.set_frame_period(1000.0 / fps)
+    for next in ["s-c3", "s-c2"] {
+      t.in_window(wid, fn() { t.ctx().blur() })
+      t.run_for(settle)
+      let shut = tall_in(wid)
+      if !(open - shut > 30.0) { panic("let go: \{dmath::format_double_shortest(shut)} of \{dmath::format_double_shortest(open)}") }
+      let first = tall_in(0)
+      t.in_window(wid, fn() { sfbase::lone_page_replace(.Chat(sfbase::chat_ref("ws1/st1", next))) })
+      let talls : Array[Double] = []
+      let end = t.time() + settle
+      while t.time() < end {
+        t.frame()
+        talls.push(tall_in(wid))
+        if (tall_in(0) - first).abs() > 0.5 { panic("the first window's moved") }
+      }
+      let said = collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ")
+      let mut was = shut
+      let mut mid = 0
+      for h in talls {
+        if h < was - 0.5 { panic("back on its way: \{said}") }
+        if h > shut + 0.5 && h < open - 0.5 { mid += 1 }
+        was = h
+      }
+      if (was - open).abs() > 0.5 || mid < (if fps >= 60.0 { 8 } else if fps > 20.0 { 3 } else { 1 }) { panic("\{fps.to_string()} fps, to \{next}: \{said}") }
+    }
+  }
+}
+
+///|
+test "made as nodes, keyboard and mouse: come from a chat going to another station, a card where its composer was: the next chat's box is there at once, whatever the one before had" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) },
+    call: fn(name, params, done) { if name != "move.start" { (base.call)(name, params, done) } },
+  }
+  sfbase::open_chat(side_parent())
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  let open = cn_box_solid_tall(t)
+  t.ctx().blur()
+  t.run_for(settle)
+  if !(open - cn_box_solid_tall(t) > 30.0) { panic("not let go") }
+  sfbase::chat_move_ask(src, "ws1/st1", "s-c3", "st3", "Cedar", 0.0, codec::Json::Null)
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c3"))
+  t.run_for(settle)
+  if t.query(.Button, label=sf::t("web-main.composer.send")) is Some(_) { panic("a composer in a chat going to another station") }
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c2"))
+  let end = t.time() + settle
+  while t.time() < end {
+    t.frame()
+    let h = cn_box_solid_tall(t)
+    if (h - open).abs() > 0.5 { panic("come from the card: \{dmath::format_double_shortest(h)}, not \{dmath::format_double_shortest(open)}") }
+  }
+}
+
+///|
+/// How tall the composer's box is drawn in Comma's look (the shortest solid that holds the chat's field and send).
+fn cn_box_solid_tall(t : ui::Tester) -> Double {
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  let (x, y) = (send.0 + send.2 / 2.0, send.1 + send.3 / 2.0)
+  let mut tall = 1.0e9
+  for g in t.drawn_rects() {
+    if g.0 <= x && x <= g.0 + g.2 && g.1 <= y && y <= g.1 + g.3 && g.2 > 300.0 && g.3 >= 30.0 && g.3 < tall { tall = g.3 }
+  }
+  tall
+}
+
+///|
+test "made as nodes, keyboard and mouse: the cursor of a window of its own let go within a change told with the first window in place: its composer opened and let go after moves each time, let go only after its wait, at every display's rate" {
+  new_run()
+  let base = notice_window_on(sffixture::fixture("chat"))
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { comma_prefs(name, (base.topic_read)(name, params)) } }
+  let t = wsw_tester(src, 60.0)
+  sfbase::open_chat(cw_chat)
+  let settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  t.run_for(settle)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(settle)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_state(wid, true, true)
+  let tall = fn() {
+    let out = signals::ref_new(0.0)
+    t.in_window(wid, fn() { out.v = cn_box_solid_tall(t) })
+    out.v
+  }
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    t.set_frame_period(1000.0 / fps)
+    // (one change of the first window's, told with that window in place once it ends: the composer beside it reads its
+    // cursor anew then, and follows its own window's all the same)
+    signals::batch(fn() { ui::as_window(wid, fn() { t.ctx().blur() }) })
+    t.run_for(settle)
+    for opens in [true, false, true] {
+      let was = tall()
+      t.in_window(wid, fn() {
+        if opens {
+          let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+          t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
+        } else {
+          t.ctx().blur()
+        }
+      })
+      let talls : Array[Double] = []
+      let at = t.time()
+      while t.time() < at + settle {
+        t.frame()
+        talls.push(tall())
+        if !opens && t.time() < at + sfpages::let_go_ms && (tall() - was).abs() > 0.05 { panic("\{fps.to_string()} fps: let go with no wait") }
+      }
+      let last = talls[talls.length() - 1]
+      // (each height on its way counted once)
+      let mut mid = 0
+      let mut before = was
+      for h in talls {
+        if (h - before).abs() > 0.05 && (h - last).abs() > 0.05 { mid += 1 }
+        before = h
+      }
+      if (if opens { last - was } else { was - last }) < 30.0 || mid < (if fps >= 60.0 { 8 } else if fps > 20.0 { 3 } else { 1 }) {
+        let said = collections::arr_map(talls, fn(h) { dmath::format_double_shortest(h) }).join(" ")
+        panic("\{fps.to_string()} fps, opens \{opens.to_string()}, from \{dmath::format_double_shortest(was)}: \{said}")
+      }
     }
   }
 }

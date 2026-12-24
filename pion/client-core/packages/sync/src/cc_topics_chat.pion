@@ -426,13 +426,16 @@ fn ClientCore::answer_chat_view(
   // first dial, or a miss within its grace, shows no station down yet reads nothing of it, its kept messages at once)
   let online = self.chat_online(host, final_st)
   let usable = self.station_link_usable(final_st, host_link_up(host, final_st))
+  if self.uncached_session_chat_waits(final_st, eff_th, final_sess, online, usable, projection.for_sub) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
   self.spent_end("chat.gate", gate_from)
   let sync_from = self.spent_begin()
   // (what its steps read once and hand on: its thread's record and chat row, `cc_chat_open_held.pion`)
   let held = ChatOpenHeld::new()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held), window_rows=window.rows)
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held), window_rows=window.rows, shown_online=online)
     None => None
   }
   self.spent_end("chat.sync", sync_from)

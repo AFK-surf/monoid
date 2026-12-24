@@ -80,7 +80,7 @@ fn w203_steps(db : sql::Sql) -> Int64 {
   steps
 }
 
-fn w203_wal_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
+fn w203_wal_open(world : World, tag : String) -> (SqliteShell, sql::Sql, String, String) {
   let mut root = w203_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -89,8 +89,8 @@ fn w203_wal_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
   let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
   let path = dir + "/account.db"
   let s = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  s.keep_wal_file(tag, path)
+  seed_empty_account_file(world, path)
+  s.keep_wal_file(tag, path, world=Some(world))
   let db = w203_ok(store::open_account_db(s.sh, tag)).db
   w203_ok(db.exec(store::sql_ensure_chat_window_indexes()))
   (s, db, dir, path)
@@ -624,9 +624,9 @@ test "w203 visible_window: canonical apart prefix growth, pinned/unpinned cursor
   s.dispose()
 }
 
-test "w203 bench: W203_BENCH=1 dual-binary benchmark (sqlite_shell)" {
+test "w203 bench: W203_BENCH=1 dual-binary benchmark (sqlite_shell)" (world : World) {
   if w203_env("W203_BENCH") != "1" { return }
-  let (s, db, dir, path) = w203_wal_open("w203b-main")
+  let (s, db, dir, path) = w203_wal_open(world, "w203b-main")
   w203_ok(db.exec(
     "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<19), " +
     "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<199) " +
@@ -738,7 +738,7 @@ test "w203 bench: W203_BENCH=1 dual-binary benchmark (sqlite_shell)" {
   w203_say("W203_BENCH neutral_dense_no_apart " + us_n.to_string() + " us bytes=" + n_out.to_bytes().length().to_string() + " fnv=" + w203_hex64(w203_fnv_step(-3750763034362895579L, n_out)))
 
   // 7. window_large_apart_n: 4 stations with total=40 live rows + 300 apart rows (limit=80).
-  let (s2, db2, dir2, path2) = w203_wal_open("w203b-big")
+  let (s2, db2, dir2, path2) = w203_wal_open(world, "w203b-big")
   w203_ok(db2.exec(
     "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<3), " +
     "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<84) " +

@@ -263,7 +263,14 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
         }
       }, at_start=false)
       o.show(fn() { shown_open.get() }, leave=pop_out_ms_for(), fn(shown) {
-        shown.over(.Is(true), loc="src/controls/offers_node.pion@ui") |> ignore
+        shown
+        .over(.Is(true), loc="src/controls/offers_node.pion@ui")
+        .takes_back(fn() {
+          if can() {
+            close()
+          }
+        })
+        |> ignore
         live.v = true
         shown.owns(fn() { live.v = false }) |> ignore
         // (how far in it is, from the moment it opened; out from the moment it closed)

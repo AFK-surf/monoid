@@ -479,9 +479,14 @@ fn ClientCore::history_link_busy(self : ClientCore, st : String, link : HistoryL
 }
 
 fn ClientCore::history_tally_end(self : ClientCore, st : String, link : HistoryLink, result : Option[HistoryCatching]) -> Unit {
+  let was_untallied = match link.catching { Some(c) => !c.tallied; None => false }
+  let now_done = match result { Some(c) => c.tallied; None => true }
   link.catching = result
   self.fresh_link(st)
   self.history_told(station=st)
+  if was_untallied && now_done {
+    self.wake_uncached_chat_waiters(st)
+  }
 }
 
 fn ClientCore::history_tally_slice(self : ClientCore, st : String, ids : Array[Int], behind : Map[Int, Bool]) -> Bool {

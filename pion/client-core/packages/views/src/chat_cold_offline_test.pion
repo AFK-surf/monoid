@@ -1,0 +1,92 @@
+// Cold-opened existing chat deep links (`eff_thread is None`, non-`new:` session) while offline
+// must not masquerade as a blank "New chat" (`titles_view::chat_untitled`).
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "sql"
+import "sqlite_shell"
+
+fn cco_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_cold_offline views: " + msg)
+  }
+}
+
+fn cco_ok(res : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
+  match res {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("sql error: " + e.to_string())
+  }
+}
+
+fn cco_j(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+test "cold offline existing chat deep link does not fall back to new-chat title" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "cco-views")
+
+  for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+    let cold = cco_ok(project_chat_by_params(db, "ws-1/st1", None, Some("sess-cold-existing"), false, "lin@example.com", 1000L, lang=lang, online=false, station_name="Willow"))
+    let title = j_str(cold, "title")
+    cco_must(title == i18n::tr(lang, "core-views.chat.unavailable"), "cold offline title mismatch (lang=" + lang + ", got=" + title + ")")
+    cco_must(title != chat_untitled(lang), "cold offline existing chat fell back to new-chat title (lang=" + lang + ", got=" + title + ")")
+    cco_must(j_bool(cold, "offline") == true, "offline must be true")
+    cco_must(j_bool(cold, "pending") == false, "pending must be false for existing session")
+    cco_must(base_codec::json_get(cold, "thread").is_none(), "no cached thread expected")
+  }
+
+  // `offline_note(..., cached=false)` distinguishes uncached cold deep links from cached threads.
+  for cause in ["network", "unreached", "updating", "station"] {
+    let link = cco_j("{\"cause\":\"" + cause + "\"}")
+    let cached_zh = offline_note(link, "Willow", "zh")
+    let cold_zh = offline_note(link, "Willow", "zh", cached=false)
+    cco_must(cached_zh.contains("之前读取的内容"), "cached offline_note changed for " + cause + ": " + cached_zh)
+    cco_must(!cold_zh.contains("之前读取的内容"), "uncached offline_note claimed cached content for " + cause + ": " + cold_zh)
+    cco_must(cold_zh.contains("暂无法加载此对话历史"), "uncached offline_note missing unloaded-history copy for " + cause + ": " + cold_zh)
+  }
+  cco_must(
+    offline_note(cco_j("{\"cause\":\"lock\",\"message\":\"未批准\"}"), "Willow", "zh", cached=false) ==
+    offline_note(cco_j("{\"cause\":\"lock\",\"message\":\"未批准\"}"), "Willow", "zh"),
+    "lock refusal copy unchanged when uncached",
+  )
+
+  // Control: real `new:` chat while offline keeps `pending=true` and the new-chat title.
+  let pending = cco_ok(project_chat_by_params(db, "ws-1/st1", None, Some("new:draft-1"), false, "lin@example.com", 1000L, lang="zh", online=false, station_name="Willow"))
+  cco_must(j_str(pending, "title") == chat_untitled("zh"), "new: offline keeps new-chat title")
+  cco_must(j_bool(pending, "pending") == true, "new: keeps pending=true")
+
+  // Control: existing chat online without cached thread keeps existing behavior.
+  let online = cco_ok(project_chat_by_params(db, "ws-1/st1", None, Some("sess-online-unchatted"), false, "lin@example.com", 1000L, lang="zh", online=true, station_name="Willow"))
+  cco_must(j_str(online, "title") == chat_untitled("zh"), "online unchatted unchanged")
+  cco_must(j_bool(online, "offline") == false, "online has offline=false")
+
+  // Control: optimistic rename still wins over cold-offline fallback; blank rename falls back to unavailable.
+  pic_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?)",
+    [base_codec::json_str("ws-1/st1"), base_codec::json_int(1), base_codec::json_str("{\"kind\":\"chat.rename\",\"session\":\"sess-renamed\",\"title\":\"Keep Title\"}")],
+  )
+  let renamed = cco_ok(project_chat_by_params(db, "ws-1/st1", None, Some("sess-renamed"), false, "lin@example.com", 1000L, lang="en", online=false, station_name="Willow"))
+  cco_must(j_str(renamed, "title") == "Keep Title", "rename wins over cold-offline fallback")
+
+  pic_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?)",
+    [base_codec::json_str("ws-1/st1"), base_codec::json_int(2), base_codec::json_str("{\"kind\":\"chat.rename\",\"session\":\"sess-blank\",\"title\":\"  \"}")],
+  )
+  let blank = cco_ok(project_chat_by_params(db, "ws-1/st1", None, Some("sess-blank"), false, "lin@example.com", 1000L, lang="en", online=false, station_name="Willow"))
+  cco_must(j_str(blank, "title") == i18n::tr("en", "core-views.chat.unavailable"), "blank rename falls back to unavailable when cold offline")
+
+  // Cold deep link by thread ID (or moved destination) with no cached `threads` row while offline.
+  let by_th = cco_ok(project_chat_by_params(db, "ws-1/st1", Some(7), None, false, "lin@example.com", 1000L, lang="zh", online=false, station_name="Willow"))
+  cco_must(j_str(by_th, "title") == i18n::tr("zh", "core-views.chat.unavailable"), "thread deep link without cached thread row must not be new-chat")
+  cco_must(j_bool(by_th, "pending") == false && base_codec::json_get(by_th, "thread").is_none(), "thread deep link keeps pending=false and no thread")
+
+  sh.dispose()
+}

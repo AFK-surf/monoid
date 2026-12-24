@@ -18,6 +18,11 @@ fn ClientCore::station_clock(self : ClientCore) -> present::PresentClock {
   present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
 }
 
+/// Decorate a topic value's timestamps (`present::present_times`) with `host`'s clock, offset and language.
+pub fn ClientCore::present_times_for_host(self : ClientCore, value : base_codec::Json, host : TopicHost) -> base_codec::Json {
+  present::present_times(value, present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin })
+}
+
 /// A station's link as this core knows it: its stream's state as the runtime drained it, else up where the host's link
 /// is and being opened otherwise (`views.ts` `linkValue`).
 fn ClientCore::station_link_of(self : ClientCore, st : String) -> (String, Option[String], Option[String]) {

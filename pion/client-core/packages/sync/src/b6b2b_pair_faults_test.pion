@@ -251,11 +251,10 @@ test "b6b2b pair: only a wrong code consumes a try and a pending biometric promp
   lw_must(w.t_cloud.waiting() == 1, "confirmation sends one personal CAS")
   w.t_cloud.reply(200, base_codec::json_obj([]))
   pt_settle(w.rt)
-  while w.n_cloud.waiting() > 0 {
-    w.n_cloud.reply(503, base_codec::json_obj([]))
-    pt_settle(w.rt)
-  }
-  lw_must(pt_ok(pt_answer(w.fresh, 964)) && w.fresh.personal_standing() == "member", "the same code signs the device in")
+  lw_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[w.t_cloud.next].2 == workspace_lock_path(PT_WS), "only confirmation also authorizes the workspace")
+  pt_commit(w)
+  pt_new_reads(w)
+  lw_must(pt_ok(pt_answer(w.fresh, 964)) && w.fresh.personal_standing() == "member" && pt_signed_in(w).is_some(), "the same code signs the device into both")
   lw_must(trusted_host.asked.length() == 3 && fresh_host.asked.length() == 0, "only the approving device asks for confirmation")
 }
 

@@ -583,6 +583,16 @@ export interface PrefsView {
 	groupCollapsed?: Record<string, string>;
 	/** Chat list row density on this device: `compact` (title-only single line), or none for standard two-line rows. */
 	listDisplay?: string;
+	/**
+	 * How the chats of the Arc sidebar's folders are ordered on this device: `created:asc|desc`, `updated:asc|desc` or
+	 * `status` (as `folder_status_order` says); none: by hand.
+	 */
+	folderSort?: string;
+	/**
+	 * The statuses `folder_sort` `status` puts first to last on this device, by commas (`wait`, `alert`, `done`, `busy`,
+	 * `waiting`, `idle`); none: that order.
+	 */
+	folderStatusOrder?: string;
 	appearance?: Appearance;
 	/**
 	 * The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically
@@ -684,6 +694,13 @@ export interface PrefsView {
 	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
 	 */
 	saveTo?: Record<string, string>;
+	/**
+	 * How QCC is set on this device: `on` (`1`), `keys` (its shortcut, none: the default), `dryRun` (`1`), `reasoning`
+	 * (`low` or `high`, none: medium), the account it uses (`source`: `profile`, by `station`, `profile` and `label`, or `standalone`) and
+	 * whether a ChatGPT account is signed in here directly (`direct`: `1`, its `email`). Never a token, and never that unrestricted control
+	 * is on. None: as it comes.
+	 */
+	qcc?: Record<string, string>;
 	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.

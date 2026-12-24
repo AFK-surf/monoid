@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 
 // The workspace's Monoid Hub as a row of its own, on the stations' list and in the wide sidebar, and its own page
@@ -216,8 +217,19 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
   })
   let connects = signals::computed(fn(_) {
     let read = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get()
-    collections::arr_filter(settings::items(read.value, "items"), fn(it) { settings::flag(Some(it), "hubHosted") || settings::text(Some(it), "station") == "hub" })
-  })
+    match sfbase::connects_view_of(read.value) {
+      Some(cv) => {
+        let out : Array[core_bus::TypedConnectRow] = []
+        for it in cv.items {
+          if it.hub_hosted == Some(true) || it.station == "hub" {
+            out.push(it)
+          }
+        }
+        out
+      }
+      Option::None => []
+    }
+  }, same=connect_rows_same)
   sf::page_node(v, hub_title, fn() {
     match read().value {
       Option::None => ["waiting"]
@@ -267,9 +279,29 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       }) })
       "connects" =>
       sf::section_node(b, fn() { sf::t("web-pages.stations.hub.connects") }, fn(sec) { sf::group_node(sec, fn(g) {
-        g.each(fn() { connects.get() }, fn(it) { settings::text(settings::field(Some(it), "connect"), "id") }, fn(row, it) {
-          let c = fn() { settings::field(Some(it.get()), "connect") }
-          sf::link_row_node(row, fn() { settings::text(c(), "name") }, fn() { (core.push)(.Connect("hub", settings::text(signals::untracked(c), "id"))) }, note=fn() { settings::text(c(), "placeText") })
+        g.each(fn() { connects.get() }, fn(it) {
+          match it.connect {
+            Some(c) => c.id
+            Option::None => ""
+          }
+        }, fn(row, it) {
+          let c = fn() { it.get().connect }
+          sf::link_row_node(row, fn() {
+            match c() {
+              Some(x) => x.name
+              Option::None => ""
+            }
+          }, fn() {
+            match signals::untracked(c) {
+              Some(x) => (core.push)(.Connect("hub", x.id))
+              Option::None => (core.push)(.Connect("hub", ""))
+            }
+          }, note=fn() {
+            match c() {
+              Some(x) => x.place_text
+              Option::None => ""
+            }
+          })
         })
       }) })
       _ => ()

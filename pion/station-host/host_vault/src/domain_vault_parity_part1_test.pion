@@ -266,12 +266,12 @@ test "domain(vault-cross-workspace): same-name rejection, item-id disambiguation
   p3_ok_sql(db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r_c1','s1','pending','{\"id\":\"r_c1\"}')", []), "seed req")
   let c1 = Caller::{ workspace: "w", token: "t1" }
   let c2 = Caller::{ workspace: "w", token: "t2" }
-  debug_assert(cancel_request_in_db(db, c2, "w", "r_c1").is_err(), "cross-session cancel refused")
-  match cancel_request_in_db(db, c1, "w", "r_c1") {
+  debug_assert(cancel_request_in_db(db, c2, "w", "r_c1", 1000L).is_err(), "cross-session cancel refused")
+  match cancel_request_in_db(db, c1, "w", "r_c1", 1000L) {
     Ok(msg) => debug_assert(msg == "Withdrew request r_c1: its card is closed and its owner no longer sees it waiting.", "cancel succeeded: " + msg)
     Err(e) => panic("cancel failed: " + e)
   }
-  match cancel_request_in_db(db, c1, "w", "r_c1") {
+  match cancel_request_in_db(db, c1, "w", "r_c1", 1000L) {
     Err(e) => debug_assert(e.contains("Request r_c1 is no longer pending (withdrawn): nothing to withdraw."), "repeat cancel refused: " + e)
     Ok(m) => panic("repeat cancel withdrew again: " + m)
   }

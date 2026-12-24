@@ -215,14 +215,17 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
           ("samples", base_codec::json_arr(kept)),
         ])
       }
-      base_codec::json_obj([
+      let fields = [
         ("host", present::cj_at(st, "host")),
         ("online", present::cj_at(st, "online")),
         ("reconnecting", present::cj_at(st, "reconnecting")),
         ("routedStations", present::cj_at(st, "routedStations")),
         ("routedStationIds", present::cj_at(st, "routedStationIds")),
         ("net", net),
-      ])
+      ]
+      let refused = present::cj_at(st, "refused")
+      if present::cj_is_obj(refused) { fields.push(("refused", refused)) }
+      base_codec::json_obj(fields)
     }
   }
   match held.hub_values.get(ws) {
@@ -276,7 +279,7 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     Some(snapshot) => (true, snapshot.rows.length())
     None => (false, 0)
   }
-  let value = base_codec::json_obj([
+  let fields = [
     ("host", present::cj_at(raw, "host")),
     ("online", base_codec::json_bool(hub_flag(raw, "online"))),
     ("reconnecting", base_codec::json_bool(hub_flag(raw, "reconnecting"))),
@@ -288,6 +291,8 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     }),
     ("connectorsAvailable", base_codec::json_bool(available)),
     ("connectsCount", base_codec::json_num(count.to_double())),
-  ])
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("HubView", value), None))
+  ]
+  let refused = present::cj_at(raw, "refused")
+  if present::cj_is_obj(refused) { fields.push(("refused", refused)) }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("HubView", base_codec::json_obj(fields)), None))
 }

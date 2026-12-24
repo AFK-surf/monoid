@@ -1,0 +1,137 @@
+import "base_codec"
+import "effect"
+
+fn hr_said(h : FakeHub) -> String {
+  match h.pool.hub_status("a") { Some(j) => base_codec::json_stringify(j); None => "" }
+}
+
+test "a Hub refusal is kept while its retry is on its way, and gone once welcomed" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(!hr_said(h).contains("refused"), "nothing refused yet")
+  h.control("{\"type\":\"challenge\",\"nonce\":\"n\"}")
+  h.control("{\"type\":\"error\",\"code\":\"forbidden\",\"error\":\"workspace not permitted\"}")
+  hub_must(hr_said(h).contains("\"code\":\"forbidden\""), "kept as the link closed: " + hr_said(h))
+  // The next dial says it still, until the Hub lets it in.
+  let again = match h.pool.link("a") { Some(l) => l; None => panic("no link") }
+  h.drain()
+  hub_must(h.opened == 2 && !again.welcomed && hr_said(h).contains("\"code\":\"forbidden\""), "kept over the retry: " + hr_said(h))
+  h.handshake()
+  hub_must(again.welcomed && !hr_said(h).contains("refused"), "gone once welcomed: " + hr_said(h))
+  h.stop()
+}
+
+test "a Hub refusal keeps no token, no unbounded words and no code that is not a word" {
+  let frame = fn(code : String, error : String) -> base_codec::Json {
+    base_codec::json_obj([("type", base_codec::json_str("error")), ("code", base_codec::json_str(code)), ("error", base_codec::json_str(error))])
+  }
+  let r = hub_refusal("grant-value", frame("unauthorized", "bad grant-value, Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"))
+  hub_must(r.code == "unauthorized" && !r.why.contains("grant-value") && !r.why.contains("abcdefghijklmnopqrstuvwxyz012345") && r.why.starts_with("bad [hidden]"), "no secret: " + r.why)
+  hub_must(hub_refusal("", frame("Not a word", "")).code == "unknown", "a code that is no word")
+  hub_must(hub_refusal("", frame("", "")).code == "unknown", "no code")
+  let mut long = ""
+  for _ in 0..<300 { long = long + "\u{4e2d}" }
+  // (three bytes a character: 66 of them whole within 200)
+  hub_must(hub_refusal("", frame("invalid", long)).why == long.slice(0, 198), "cut between characters")
+}
+
+test "a kick's reason is kept over the redial, its backoff and fallback as ever, and gone once welcomed" {
+  let cases = [
+    ("\"reason\":\"replaced\"", "replaced"), ("\"reason\":\"outbox_overflow\"", "outbox_overflow"),
+    ("\"reason\":\"revoked\"", "revoked"), ("\"reason\":\"shutdown\"", "shutdown"), ("\"reason\":\"org_expired\"", "org_expired"),
+    ("\"reason\":\"Bearer abc\"", "unknown"), ("\"reason\":7", "unknown"), ("\"id\":\"x\"", "unknown"),
+  ]
+  for c in cases {
+    let (said, code) = c
+    let h = FakeHub::new()
+    let out : Array[effect::Exit[HttpReply]] = []
+    h.get("/overview", out)
+    h.welcome()
+    h.control("{\"type\":\"kicked\"," + said + "}")
+    hub_must(hr_said(h).contains("\"refused\":{\"code\":\"" + code + "\"}"), said + " kept as " + code + ": " + hr_said(h))
+    hub_must(hr_said(h).contains("\"online\":false,\"reconnecting\":true"), said + ": on its way back: " + hr_said(h))
+    hub_must(h.fallback_codes == ["hub_down"], said + ": the fallback's code is as ever: " + h.fallback_codes.join(","))
+    h.rt.advance(1999)
+    h.drain()
+    hub_must(h.opened == 1, said + ": the backoff is as ever")
+    h.rt.advance(1)
+    h.drain()
+    hub_must(h.opened == 2 && hr_said(h).contains("\"code\":\"" + code + "\""), said + ": kept over the redial: " + hr_said(h))
+    h.handshake()
+    hub_must(!hr_said(h).contains("refused"), said + ": gone once welcomed: " + hr_said(h))
+    h.stop()
+  }
+}
+
+test "a kick before the welcome is kept as one after it" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  h.control("{\"type\":\"kicked\",\"reason\":\"shutdown\"}")
+  hub_must(hr_said(h).contains("\"refused\":{\"code\":\"shutdown\"}") && h.fallback_codes == ["hub_down"], "kept: " + hr_said(h))
+  h.stop()
+}
+
+test "a new token's connection the Hub refuses is said of the link still serving, which stays up, until one is let in" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    calls[0] += 1
+    let n = calls[0].to_int64()
+    k(effect::Exit::Succeeded(w4_grant_json("grant-" + n.to_string(), t0 + 43200L + n * 1200L, Some(t0 + 600L + n * 1200L))))
+  }, rt)
+  let said = fn() -> String { match h.pool.hub_status("ent") { Some(j) => base_codec::json_stringify(j); None => "" } }
+  let up = fn(what : String) -> Unit {
+    hub_must(said().contains("\"online\":true,\"reconnecting\":false") && !h.closed.contains(10L), what + ": the old link serves on: " + said())
+    hub_must(h.pool.probes.length() == 0 && h.pool.refused_urls.length() == 0, what + ": no redial and no refused token")
+  }
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+  up("first")
+  hub_must(!said().contains("refused"), "nothing refused yet: " + said())
+  // The replacement is refused in its handshake: the word is kept, with no token in it.
+  h.advance_secs(1200)
+  hub_must(h.opened.length() == 2, "the replacement is dialled")
+  h.control(11L, "{\"type\":\"error\",\"code\":\"unauthorized\",\"error\":\"bad grant-2\"}")
+  h.drain(auto_pong=true)
+  up("refused")
+  hub_must(h.closed.contains(11L) && said().contains("\"refused\":{\"code\":\"unauthorized\",\"why\":\"bad [hidden]\"}"), "kept: " + said())
+  // The next one is lost with no word of the Hub's: the last word stands.
+  h.advance_secs(5)
+  hub_must(h.opened.length() == 3 && said().contains("\"code\":\"unauthorized\""), "kept while the next is dialled: " + said())
+  h.control(12L, "{\"type\":\"welcome\"}")
+  h.drain(auto_pong=true)
+  up("lost")
+  hub_must(h.closed.contains(12L) && said().contains("\"code\":\"unauthorized\""), "kept over a loss: " + said())
+  // The one after is let in and takes the link's place.
+  h.advance_secs(15)
+  hub_must(h.opened.length() == 4, "dialled again")
+  let _ = h.complete_handshake(13L)
+  hub_must(h.closed.contains(10L) && said().contains("\"online\":true") && !said().contains("refused"), "gone once welcomed: " + said())
+  h.pool.close()
+  h.drain()
+}
+
+test "the hub topic says the Hub's refusal, and none once the Hub is up again" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let core = mlc_core(h.rt, HeldStation::new())
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  h.control("{\"type\":\"kicked\",\"reason\":\"shutdown\"}")
+  let kicked = scd_hub_sub(core, 30)
+  hub_must(kicked.contains("\"refused\":{\"code\":\"shutdown\"}"), "said: " + kicked)
+  h.rt.advance(2000)
+  h.handshake()
+  for ws in [OPS_WS, "b"] {
+    h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + ws + "\",\"workspace\":\"" + ws + "\",\"stations\":[]}")
+  }
+  let back = scd_hub_sub(core, 31)
+  hub_must(back.contains("\"online\":true") && !back.contains("refused"), "none once let in: " + back)
+  h.stop()
+}

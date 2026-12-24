@@ -31,6 +31,7 @@ fn handoff_target_base_surface(
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+  let _ = owner.failover.handoff_refused.remove(session_key)
   let k = base_codec::json_str(session_key)
   let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
     Ok(Some(r)) => text_column(r, "workspace")
@@ -358,7 +359,8 @@ fn handoff_handle_prepare(
   // TOCTOU defense + P2-8 station session cap check before any DB write.
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change")?
+  let refused = refused_of_json(prop(request, "refused"), now_ms)
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", refused~)?
   let known = prop(sess, "knownConnect")
   let raw_known_id = field(known, "id")
   let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
@@ -561,6 +563,8 @@ fn handoff_handle_prepare(
     ("chain", base_codec::json_arr(chain)),
     ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
   ])
+  refused_keep(owner, session_key, refused, now_ms)
+  let in_meta = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
   let _ = handoff_write_json(handoff_in_path(data, session_key), in_meta)
   let _ = handoff_write_json(handoff_id_path(data, handoff_id), base_codec::json_obj([
     ("handoffId", base_codec::json_str(handoff_id)),

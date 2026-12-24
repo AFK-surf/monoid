@@ -2353,6 +2353,22 @@ test "agentClickModel on, 大屏 and 中屏: a running or queued agent's stop fo
       if !(s.0 >= a.0 + a.2 && s.0 <= a.0 + a.2 + 4.0) { panic("\{win.0} \{status}: the stop right after the agent (a hairline between): \{s.0} vs \{a.0 + a.2}") }
       if (s.1 + s.3 / 2.0 - (a.1 + a.3 / 2.0)).abs() > 0.5 || (s.3 - a.3).abs() > 0.5 { panic("\{win.0} \{status}: as tall, on the agent's middle") }
       if s.2 < 28.0 { panic("\{win.0} \{status}: room to be pressed: \{s.2}") }
+      // (single agent with stop: all three segments fill flat to the hairlines and rely on the outer capsule clip)
+      let st = collections::arr_filter(t.all(view::Role::Group, label="Willow"), fn(b) { b.rect.1 > 400.0 && b.rect.3 == 30.0 })
+      if st.length() != 1 { panic("\{win.0} \{status}: expected one station segment, got \{st.length()}") }
+      for seg in [("station", st[0].rect), ("agent", a), ("stop", s)] {
+        let (name, r) = seg
+        t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+        t.run_for(ui::move_most_ms)
+        let tree = collections::opt_unwrap(ui::view_tree())
+        let mut lit_flat = false
+        for d in tree.drawn() {
+          if d.h == r.3 && (d.y - r.1).abs() < 0.5 && (d.x - r.0).abs() < 0.5 && (d.w - r.2).abs() < 0.5 && d.radius < 0.5 {
+            lit_flat = true
+          }
+        }
+        if !lit_flat { panic("\{win.0} \{status}: \{name} segment hover highlight should be flat-cut (radius 0) inside the clipped capsule") }
+      }
       wide_bar_click_at(t, s)
       let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
       if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{win.0} \{status}: pressed, session.stop for s-c1") }
@@ -2533,4 +2549,56 @@ test "chat_bar_wide comma floating capsules keep full corners above the composer
     }
   }
   if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+test "wide and tape chat find bar: system back closes find without leaving the chat, then normal back resumes" {
+  // Large (tablet / desktop wide) and Medium (unfolded foldable tape) on Android (platform=2).
+  for cfg in [(1280.0, 800.0, false), (720.0, 840.0, true)] {
+    let (w, h, on_tape) = cfg
+    let t = wide_bar_at([], w=w, h=h, platform=2)
+    let r = match sfbase::app.nav.top() {
+      .Chat(c) => c
+      _ => panic("expected Chat page on top at width \{dmath::format_double_shortest(w)}")
+    }
+    let key = sfpages::chat_key(r)
+    sfpages::find_open(key)
+    t.run_for(ui::move_most_ms)
+    if sfpages::find_chat() != key {
+      panic("expected find bar open at width \{dmath::format_double_shortest(w)}")
+    }
+    if !t.takes_back() {
+      panic("expected takes_back=true while wide find bar is open at width \{dmath::format_double_shortest(w)}")
+    }
+    // First system Back closes only the find bar; the chat stays active.
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if sfpages::find_chat() != "" {
+      panic("system back must close wide find bar at width \{dmath::format_double_shortest(w)}")
+    }
+    if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) {
+      panic("closing wide find bar via system back must keep the chat open at width \{dmath::format_double_shortest(w)}")
+    }
+    if on_tape && sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
+      panic("closing tape find bar via system back must keep tape on Page")
+    }
+    // Second system Back resumes normal navigation (tape slides to Side; Large pops to NewChat).
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if on_tape {
+      if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+        panic("second back on tape must slide back to Side")
+      }
+      if t.takes_back() {
+        panic("takes_back must be false once tape rests on Side")
+      }
+    } else {
+      if !(sfbase::app.nav.top() == sfbase::Page::NewChat) {
+        panic("second back on Large must navigate back to NewChat")
+      }
+      if t.takes_back() {
+        panic("takes_back must be false once Large rests at NewChat")
+      }
+    }
+  }
 }

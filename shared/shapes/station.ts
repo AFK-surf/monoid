@@ -705,11 +705,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
+  HubRefused: struct([
+    ["code", "String", { doc: "The Hub's word for it (unauthorized; a kick's reason, replaced)." }],
+    ["why", opt("String"), { doc: "The Hub's own words, with no secret in them." }],
+  ], { doc: "A connection the Hub refused before its welcome, or ended (kicked)." }),
   HubView: struct([
     ["host", "String", { doc: "Where the Hub is (hub.monoid.build)." }],
     ["online", "bool", { doc: "This device's link to the Hub is up." }],
     ["reconnecting", "bool", { default: true, doc: "Not up now but on its way back (a handshake under way or a retry waiting)." }],
     ["net", opt("StationNet"), { doc: "The Hub link's own figures (its round trip, what goes over it); none while it is not up." }],
+    ["refused", opt("HubRefused"), { doc: "Why the Hub last refused or ended a connection of this device, until it lets one in (while `online`: one that was to replace the link on a new token); none where it did not." }],
     ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
     ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
     ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
@@ -755,7 +760,13 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["allBack", opt("MoveAll"), { doc: "Its ⋯'s 全部迁回 and its confirmation; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
+    ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
+  MoveSize: struct([
+    ["light", "String", { said: true, doc: "Moving the chat alone (4.2 MB; none: not known)." }],
+    ["full", "String", { said: true, doc: "Moving it with its files and history (none: not known)." }],
+    ["measuring", "bool", { doc: "Not measured yet: neither is known." }],
+  ]),
   MoveTarget: struct([
     ["station", "String", { doc: "Its id: `move.start`'s `to`." }],
     ["name", "String", { said: true }],

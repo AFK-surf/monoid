@@ -340,30 +340,12 @@ fn MoveSizes::run_pass(
       let mut dirty = false
       for pair in batch {
         let (key, stamp) = pair
-        // (seen again meanwhile with another stamp: keep the newer stamp for a later batch)
-        if m2.get("s:" + key) == Some(stamp) { let _ = m2.remove("s:" + key) }
         match by_key.get(key) {
           Some(got) => {
-            let bytes = match jget(got, "bytes") { Num(b, _) => b; _ => 0.0 }
-            let complete = jtrue(got, "complete")
-            let room = jget(got, "room")
-            let transcripts = match jget(got, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }
-            let fields : Array[(String, base_codec::Json)] = [
-              ("bytes", base_codec::json_num(bytes)),
-            ]
-            match jget(got, "transcriptBytes") {
-              Num(tb, _) => fields.push(("transcriptBytes", base_codec::json_num(tb)))
-              _ => ()
-            }
-            fields.push(("complete", base_codec::json_bool(complete)))
-            fields.push(("stamp", base_codec::json_str(stamp)))
-            fields.push(("room", room))
-            fields.push(("transcripts", transcripts))
-            m2.set("l:" + key, base_codec::json_stringify(base_codec::json_obj(fields)))
-            let _ = self.measured.fetch_add(1)
+            self.measured_locked(m2, key, stamp, got)
             dirty = true
           }
-          None => ()
+          None => if m2.get("s:" + key) == Some(stamp) { let _ = m2.remove("s:" + key) }
         }
       }
       if dirty { Some(serialize_sizes_map(m2)) } else { None }

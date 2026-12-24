@@ -138,7 +138,7 @@ function carried(t: TestContext, how: (name: string) => Partial<Signature> | nul
   const tar = join(box.dir, "carried/station.tar");
   execFileSync("tar", ["-C", join(box.dir, "release"), "-cf", tar, "stillfail"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   const sha = () => createHash("sha256").update(readFileSync(tar)).digest("hex");
-  const sign = (env: NodeJS.ProcessEnv = {}) => box.run(["bash", join(root, "pion/app/scripts/mac-sign-station-tar.sh"), tar], env);
+  const sign = (env: NodeJS.ProcessEnv = {}, ...flags: string[]) => box.run(["bash", join(root, "pion/app/scripts/mac-sign-station-tar.sh"), ...flags, tar], env);
   const nothingLeft = () => {
     assert.deepEqual(readdirSync(join(box.dir, "scratch")), []);
     assert.deepEqual(readdirSync(join(box.dir, "carried")), ["station.tar"]);
@@ -261,6 +261,56 @@ test("a tar that is no station, or a cut one, fails the build", { skip }, (t) =>
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /no macOS program/);
   nothingLeft();
+});
+
+test("check-only records a verified tar's sha256 without modifying it and matching runs skip codesign", { skip }, (t) => {
+  const { dir, tar, sha, sign, said, nothingLeft, programs } = carried(t);
+  const shaFile = join(dir, "verified.sha256");
+  const before = sha();
+  const checked = sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: shaFile }, "--check-only");
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stdout, /signed for notarization: left as they are/);
+  assert.equal(sha(), before);
+  assert.equal(readFileSync(shaFile, "utf8").trim(), before);
+  assert.equal(said().filter((line) => line.startsWith("--verify --strict ")).length, programs.length);
+
+  // Matching SHA-256 skips unpack and every codesign call.
+  const hit = sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: shaFile });
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.match(hit.stdout, /match verified sha256: left as they are/);
+  assert.equal(said().filter((line) => line.startsWith("--verify --strict ")).length, programs.length);
+
+  // A tampered tar or bogus digest falls through to full verification and re-signing.
+  writeFileSync(shaFile, "0".repeat(64) + "\n");
+  const miss = sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: shaFile });
+  assert.equal(miss.status, 0, miss.stderr);
+  assert.match(miss.stdout, /signed for notarization: left as they are/);
+  assert.equal(readFileSync(shaFile, "utf8").trim(), before);
+  assert.equal(said().filter((line) => line.startsWith("--verify --strict ")).length, programs.length * 2);
+
+  // Invalid multiline digest is rejected rather than trusted.
+  writeFileSync(shaFile, `${before}\nextra\n`);
+  const badFmt = sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: shaFile });
+  assert.equal(badFmt.status, 0, badFmt.stderr);
+  assert.equal(said().filter((line) => line.startsWith("--verify --strict ")).length, programs.length * 3);
+  nothingLeft();
+
+  // Unsigned tar under --check-only is never modified and writes no sha256 file.
+  const unsigned = carried(t, (name) => name === "mar" ? { flags: "0x0(none)" } : {});
+  const uShaFile = join(unsigned.dir, "verified.sha256");
+  const uBefore = unsigned.sha();
+  const uChecked = unsigned.sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: uShaFile }, "--check-only");
+  assert.equal(uChecked.status, 0, uChecked.stderr);
+  assert.match(uChecked.stdout, /need signing for notarization/);
+  assert.equal(unsigned.sha(), uBefore);
+  assert.equal(existsSync(uShaFile), false);
+  assert.deepEqual(forced(unsigned.said()), []);
+  // Real invocation re-signs and writes the new tar's SHA-256.
+  const uSigned = unsigned.sign({ SF_STATION_TAR_VERIFIED_SHA_FILE: uShaFile });
+  assert.equal(uSigned.status, 0, uSigned.stderr);
+  assert.notEqual(unsigned.sha(), uBefore);
+  assert.equal(readFileSync(uShaFile, "utf8").trim(), unsigned.sha());
+  unsigned.nothingLeft();
 });
 
 test("the station's release signs each program for notarization and checks it", { skip }, (t) => {

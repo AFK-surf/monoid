@@ -17,8 +17,9 @@ import "base_codec"
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
-/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog or a connect's
-/// candidates (`typed_changelog.pion`).
+/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
+/// candidates (`typed_changelog.pion`), or the connects list and a connect page (`typed_connects.pion`,
+/// `typed_connect.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -28,6 +29,7 @@ pub enum TypedView {
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   UsageRecap(TypedUsageRecapView)
+  Usage(TypedUsageView)
   WsRecords(TypedWsRecordsView)
   StationRecords(TypedStationRecordsView)
   Notices(TypedNoticesView)
@@ -40,6 +42,8 @@ pub enum TypedView {
   ChatSearch(TypedChatSearchView)
   Changelog(TypedChangelogView)
   ConnectCandidates(TypedConnectCandidatesView)
+  Connects(TypedConnectsView)
+  Connect(TypedConnectView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -917,6 +921,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => typed_workload_same(x, y)
     (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => typed_usage_recap_same(x, y)
+    (TypedView::Usage(x), TypedView::Usage(y)) => typed_usage_same(x, y)
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => typed_ws_records_same(x, y)
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)
@@ -929,6 +934,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
     (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
     (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
+    (TypedView::Connects(x), TypedView::Connects(y)) => typed_connects_same(x, y)
+    (TypedView::Connect(x), TypedView::Connect(y)) => typed_connect_same(x, y)
     _ => false
   }
 }

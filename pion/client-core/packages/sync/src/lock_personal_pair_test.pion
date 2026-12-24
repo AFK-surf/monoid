@@ -287,6 +287,8 @@ test "personal pair: adb.personalJoin → the trusted device's code → adb.pers
   let np = lw_seed(302)
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
   let (w, th, nh) = pp_world("pp-whole", [g], tp, np)
+  // Keep a held workspace for readback, with no workspace approval pending.
+  b6b2b_admit_fresh_to_workspace(w, k)
   pp_must(w.trusted.personal_standing() == "member", "the trusted device on its own lock")
   let host = match w.fresh.pair.host {
     Some(h) => h
@@ -345,7 +347,7 @@ test "personal pair: a device off its own lock shows no code for it; one with no
   let other = lw_seed(312)
   // the trusted device's lock names another key of alice's: outside it
   let g = pp_genesis(other, k.a2_base, k.a2_sign)
-  let (w, _th, _nh) = pp_world("pp-off", [g], tp, lw_seed(313))
+  let (w, _th, _nh) = pp_world("pp-off", [g], tp, lw_seed(313), safe=false)
   pp_must(w.trusted.personal_standing() == "outside", "the trusted device outside its own lock")
   pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [pp_genesis(tp, k.a1_base, k.a1_sign)])
@@ -472,7 +474,7 @@ test "personal pair: approved, but the lock it was put on not kept here: the try
   let tp = lw_seed(341)
   let np = lw_seed(342)
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
-  let (w, _th, _nh) = pp_world("pp-unkept", [g], tp, np)
+  let (w, _th, _nh) = pp_world("pp-unkept", [g], tp, np, safe=false)
   w.fresh.set_on_person_lock_pinned(fn(_s : String, _e : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(false) })
   pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [g])
@@ -532,7 +534,7 @@ test "personal pair: a look sent before its wait ended, landing after, pins noth
   let tp = lw_seed(381)
   let np = lw_seed(382)
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
-  let (w, _th, _nh) = pp_world("pp-lost-late", [g], tp, np)
+  let (w, _th, _nh) = pp_world("pp-lost-late", [g], tp, np, safe=false)
   pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [g])
   let code = pt_code(w.trusted)
@@ -678,7 +680,7 @@ test "review: superseded personal box preparation retires its try without dialin
   let keys = pt_keys()
   let trusted_seed = lw_seed(301)
   let genesis = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
-  let (w, _, _) = pp_world("r3-visible-personal-try", [genesis], trusted_seed, lw_seed(302))
+  let (w, _, _) = pp_world("r3-visible-personal-try", [genesis], trusted_seed, lw_seed(302), safe=false)
   let vault_host = VtHost::new()
   w.fresh.set_vault_host(vault_host.host())
   vault_host.hold_only = Some(VAULT_BOX_PUB)

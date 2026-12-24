@@ -6,7 +6,7 @@
 //   1. `host::install()` installs `invar/packages/host` (Metal / GTK4 / D3D11 / Android); on macOS the pages it opens
 //      go past a browser with no window (`person_browser.pion`).
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
-//   3. `sql_native::install()` answers the core's SQLite in the process (`pion/client-core/packages/sql_native`).
+//   3. `sql_native::install(w)` answers the core's SQLite in the process (`pion/client-core/packages/sql_native`).
 //   4. `pion_stillfail_host_attach()` ensures Pion MT mode (idempotent / fallback on MSVC),
 //      binds `pion/app/packages/core` directly to `pion/client-core` (`core_runtime`), marks
 //      `stillfail`'s `core_linked() == 1`, and wires routed remote-screen media/acks.
@@ -41,7 +41,7 @@ fn main(w : World) -> Unit {
   sfapp_assets_native::register_all()
   // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any; where the host
   // installed it already, as Android's does, nothing more)
-  sql_native::install()
+  sql_native::install(w)
   pion_stillfail_host_attach()
   sfskydive_native::install(w)
   sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_async_player(fn() { pion_sfnoel_spawn_recap_worker() != 0 }))

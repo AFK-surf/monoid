@@ -69,15 +69,16 @@ test("--unstage takes staged files back beside their markers; the put then puts 
   mkdirSync(bin);
   mkdirSync(bucket);
   writeFileSync(join(bin, "curl"), `#!/bin/sh
-out= upload= method=GET url=
+out= upload= status= method=GET url=
 while [ "$#" -gt 0 ]; do
-  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; https://*) url=$1 ;; esac
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; -w) status=yes ;; https://*) url=$1 ;; esac
   shift
 done
 key=\${url#*/objects/}
 object="$FAKE_BUCKET/$(printf %s "$key" | tr / _)"
 if [ -n "$upload" ]; then cp "$upload" "$object"
 elif [ "$method" = DELETE ]; then rm "$object"
+elif [ -n "$status" ] && [ ! -f "$object" ]; then printf 404
 elif [ -n "$out" ]; then echo "$key" >> "$FAKE_GETS"; [ -f "$object" ] || exit 22; cp "$object" "$out"
 fi
 `);
@@ -92,7 +93,7 @@ fi
   const dir = join(tmp, "release");
   mkdirSync(join(dir, "beta"), { recursive: true });
   writeFileSync(join(dir, "beta/stillfail-station-linux-x64.tar.gz"), "archive");
-  writeFileSync(join(dir, "station-beta.json"), "{}");
+  writeFileSync(join(dir, "station-beta.json"), '{"build":1}');
   let result = run("--stage", dir);
   assert.equal(result.status, 0, result.stderr);
   const marker = join(dir, "beta/stillfail-station-linux-x64.tar.gz.staged");
@@ -437,15 +438,16 @@ test("STILLFAIL_STAGED_LIST defers staged deletion so a rerun of put still takes
   mkdirSync(bin);
   mkdirSync(bucket);
   writeFileSync(join(bin, "curl"), `#!/bin/sh
-out= upload= method=GET url=
+out= upload= status= method=GET url=
 while [ "$#" -gt 0 ]; do
-  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; https://*) url=$1 ;; esac
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; -w) status=yes ;; https://*) url=$1 ;; esac
   shift
 done
 object="$FAKE_BUCKET/$(printf %s "\${url#*/objects/}" | tr / _)"
 if [ -n "$upload" ]; then cp "$upload" "$object"
 elif [ "$method" = DELETE ]; then rm "$object"
-elif [ -n "$out" ]; then [ -f "$object" ] || exit 22; cp "$object" "$out"
+elif [ -n "$status" ] && [ ! -f "$object" ]; then printf 404
+elif [ -n "$out" ]; then [ -f "$object" ] || exit 22; cp "$object" "$out"; [ -z "$status" ] || printf 200
 fi
 `);
   writeFileSync(join(bin, "pnpm"), "#!/bin/sh\nexit 1\n");

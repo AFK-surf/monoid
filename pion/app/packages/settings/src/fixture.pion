@@ -77,6 +77,9 @@ struct SettingsFixture {
   mut resets_used : Int
   mut reset_expiry : Bool
   mut reset_kinds : Bool
+  /// A Gemini Team account Google refuses though its dials have room (settings-profile-team-limit): "" none, "until" its
+  /// next try told, "due" tried as a chat needs it, "off" turned off by its person, "well" tried and well again.
+  mut team_limit : String
   mut fable_used : Bool
   models_added : Array[String]
   models_disabled : collections::OrderedMap[String, Array[String]]
@@ -490,6 +493,7 @@ fn fixture_reset() -> Unit {
   fx.resets_used = 0
   fx.reset_expiry = false
   fx.reset_kinds = false
+  fx.team_limit = ""
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
@@ -1644,6 +1648,18 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profiles-long-name" => fx_long_name.v = true
     "settings-profiles-states" => fx_profile_states.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
+    "settings-profile-team-limit" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "until"
+    }
+    "settings-profile-team-limit-due" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "due"
+    }
+    "settings-profile-team-limit-off" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "off"
+    }
     "settings-profile-blocked" => fx.trouble = "blocked"
     "settings-profile-signin" => fx.trouble = "login"
     // a connect's page; its way of making sessions asked (src/sfpages connect.mbt's dialog)
@@ -1887,9 +1903,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-add-people" => up("add-people", "", 0)
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
-    // Monoid Garden's panel: unbound, pending verification code, and connected (sfpages workspace_garden.pion)
+    // Monoid Garden's panel: unbound, pending verification code, connected, and reconnect pending (sfpages workspace_garden.pion)
     "settings-garden" | "settings-garden-bound" => fixture_open.desk = "garden"
-    "settings-garden-pending" => fixture_open.desk = "garden-pending"
+    "settings-garden-pending" | "settings-garden-reconnect-pending" => fixture_open.desk = "garden-pending"
     // (and a workspace the console made letting platform operators make its keys)
     "settings-provision-keys" | "settings-provision-keys-operator" => fixture_open.desk = "provision-keys"
     "settings-serverless-new" => fixture_open.desk = "serverless-new"
@@ -2044,7 +2060,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -2084,6 +2100,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
+    "settings-profile-team-limit" | "settings-profile-team-limit-due" | "settings-profile-team-limit-off" => "profile:ws1/st1#gp"
     "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-ultra" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
     "settings-profile-move-shared" => "profile:ws1/st1#cc"
@@ -2271,6 +2288,21 @@ fn fx_quota_windows() -> Array[codec::Json] {
 }
 
 ///|
+/// What the Gemini Team account of settings-profile-team-limit says beside its dials.
+fn fx_team_limit() -> Array[(String, codec::Json)] {
+  let limit = fn(until : String) -> (String, codec::Json) {
+    let at = obj([("at", codec::Json::Number(0.0, Option::None)), ("ago", str("")), ("full", str("")), ("until", str(until)), ("past", (if until == "" { codec::Json::True } else { codec::Json::False }))])
+    ("teamLimit", obj([("nextTryAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("nextTryAt", at)]))]))
+  }
+  match fx.team_limit {
+    "until" => [limit("12 分钟后")]
+    "due" => [limit("")]
+    "off" => [limit("12 分钟后"), ("enabled", codec::Json::False)]
+    _ => []
+  }
+}
+
+///|
 fn fx_profile(id : String, name : String, kind : String, tone : String, check : String, group : String, title : String, more : Array[(String, codec::Json)]) -> codec::Json {
   let rt = if group == "chatgpt" { "codex" } else if group == "agy" { "agy" } else { "claude" }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", codec::Json::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", codec::Json::String("")), ("homeExists", codec::Json::True), ("models", codec::Json::Array([codec::Json::String("claude-opus-5-5"), codec::Json::String("claude-sonnet-5"), codec::Json::String("claude-haiku-5")])), ("named", codec::Json::Array([])), ("env", codec::Json::Array([])), ("usedBy", codec::Json::Array([codec::Json::String("k1")])), ("loginCommand", codec::Json::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
@@ -2409,7 +2441,7 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
     }
   }
   if fx_colab_profiles.v {
@@ -4116,7 +4148,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" {
+        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-reconnect-pending" {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -4207,10 +4239,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (远程 at real size: twenty machines online, remote20_fixture.pion)
     "stations" if remote20_mode(mode) => Some(remote20_stations_topic())
     "stations" if mode == "settings-skydive" || mode == "settings-skydive-dialog" || mode == "settings-skydive-standalone" || mode == "settings-skydive-picker-many" =>
-    Some(codec::Json::Array([
-      obj([("station", str("ws1/mac1")), ("id", str("mac1")), ("name", str("Home-Mac")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
-      obj([("station", str("ws1/pool1")), ("id", str("pool1")), ("name", str("Team-Pool")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
-    ]))
+    ({ let ws = match params.get("scope") { Some(codec::Json::String(w)) if w != "" => w, _ => "ws1" }
+      Some(codec::Json::Array([
+        obj([("station", str(ws + "/mac1")), ("id", str("mac1")), ("name", str("Home-Mac")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
+        obj([("station", str(ws + "/pool1")), ("id", str("pool1")), ("name", str("Team-Pool")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
+      ])) })
     "stations" =>
     if fx_no_station(mode) {
       Some(codec::Json::Array([]))
@@ -4538,10 +4571,23 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "profiles" if fx_no_station(mode) =>
     Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
     "profiles" if mode == "settings-skydive-picker-many" => {
-      let names = [
+      let ws = match params.get("scope") { Some(codec::Json::String(w)) if w != "" => w, _ => "ws1" }
+      let ok_q = fn(ws : Array[codec::Json]) -> codec::Json {
+        obj([("state", str("ok")), ("windows", codec::Json::Array(ws)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("2 分钟前"))]))])
+      }
+      let quota_at = fn(i : Int) -> codec::Json {
+        match i % 5 {
+          0 => ok_q([fx_window("5 小时", "5H", 92, "4 小时后恢复", ""), fx_window("每周", "W", 78, "3 天后恢复", "")])
+          1 => ok_q([fx_window("5 小时", "5H", 24, "2 小时后恢复", ""), fx_window("每周", "W", 61, "4 天后恢复", "")])
+          2 => ok_q([fx_window("5 小时", "5H", 0, "2 小时后恢复", "", short="2h"), fx_window("每周", "W", 45, "5 天后恢复", "")])
+          3 => codec::Json::Null
+          _ => obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])
+        }
+      }
+      let names = if ws == "ws2" { ["kai", "eva", "leo"] } else { [
         "lin", "alex", "mira", "noah", "sana", "omar", "tessa",
         "dev", "hana", "ravi", "chloe", "yuto", "nadia", "ben",
-      ]
+      ] }
       let items : Array[codec::Json] = []
       for i = 0; i < names.length(); i = i + 1 {
         let email = names[i] + "@example.com"
@@ -4554,7 +4600,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
           ("key", str("sub:codex:" + email)),
           ("group", str("chatgpt")),
           ("groupTitle", str("ChatGPT 订阅")),
-          ("station", str("ws1/" + st_id)),
+          ("station", str(ws + "/" + st_id)),
           ("title", str(email)),
           ("usable", codec::Json::True),
           ("state", codec::Json::Null),
@@ -4565,16 +4611,17 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str(email)),
             ("runtime", str("codex")),
             ("planText", str(plan)),
+            ("quota", quota_at(i)),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([
             obj([("id", str(st_id)), ("name", str(st_name)), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)]),
           ])),
           ("members", codec::Json::Array([
-            obj([("station", str("ws1/" + st_id)), ("stationId", str(st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("role", str(role)), ("about", str("")), ("usable", codec::Json::True), ("online", codec::Json::True), ("checkTone", str("green"))]),
+            obj([("station", str(ws + "/" + st_id)), ("stationId", str(st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("role", str(role)), ("about", str("")), ("usable", codec::Json::True), ("online", codec::Json::True), ("checkTone", str("green"))]),
           ])),
           ("places", codec::Json::Array([
-            obj([("station", str("ws1/" + st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("online", codec::Json::True), ("usable", codec::Json::True), ("sourceName", str("")), ("state", codec::Json::Null)]),
+            obj([("station", str(ws + "/" + st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("online", codec::Json::True), ("usable", codec::Json::True), ("sourceName", str("")), ("state", codec::Json::Null)]),
           ])),
         ]))
       }
@@ -4603,6 +4650,15 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str("lin@example.com")),
             ("runtime", str("codex")),
             ("planText", str("Pro")),
+            ("quota", obj([
+              ("state", str("ok")),
+              ("windows", codec::Json::Array([
+                fx_window("5 小时", "5H", 92, "4 小时后恢复", ""),
+                fx_window("每周", "W", 78, "3 天后恢复", ""),
+              ])),
+              ("checkedAt", codec::Json::Number(0.0, Option::None)),
+              ("time", obj([("checkedAt", stamp_of("2 分钟前"))])),
+            ])),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([
@@ -4630,6 +4686,15 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             ("email", str("alex@example.com")),
             ("runtime", str("codex")),
             ("planText", str("Plus")),
+            ("quota", obj([
+              ("state", str("ok")),
+              ("windows", codec::Json::Array([
+                fx_window("5 小时", "5H", 24, "2 小时后恢复", ""),
+                fx_window("每周", "W", 61, "4 天后恢复", ""),
+              ])),
+              ("checkedAt", codec::Json::Number(0.0, Option::None)),
+              ("time", obj([("checkedAt", stamp_of("2 分钟前"))])),
+            ])),
             ("access", obj([("kind", str("subscription"))])),
           ])),
           ("stations", codec::Json::Array([
@@ -5539,6 +5604,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "profile.retryLimit" => {
+      fx.team_limit = "well"
+      fx_changed()
+      Some(Ok(obj([("state", str("ok"))])))
+    }
     "profile.addModel" => {
       if text(p, "id") == "cx" {
         fx.models_added.push(text(p, "model"))
@@ -5920,7 +5990,7 @@ fn waiting_lock(mode : String) -> codec::Json {
     me.push(("outText", str("Ana 于 11月15日 14:05 将你移出了此 workspace 的安全模式。需要继续使用的话，请联系 Ana 或其他管理员重新添加")))
   }
   if needs_app {
-    me.push(("needsAppText", str("此 workspace 的安全模式要求每位成员至少有一台客户端。请安装桌面或手机客户端并登录，由管理员批准后，再用客户端批准此网页版")))
+    me.push(("needsAppText", str("此 workspace 的安全模式要求每位成员至少有一台已批准的客户端。已经装好并登录了客户端的，请联系管理员批准它；还没有的，请先安装桌面或手机客户端并登录。客户端获批后，再用它批准此网页版")))
   }
   // (the core's words, core-misc.lock.* and android-misc.personal.*)
   match own {
@@ -6140,7 +6210,7 @@ fn fx_profile_flow_google(at : String) -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
   let way = if at == "method" { "" } else { at }
   let fields : Array[(String, codec::Json)] = [("step", str(if at == "method" { "method" } else { "connect" })), ("station", str("ws1/st1")), ("title", str("连接 Google Gemini")), ("hint", str("")), ("method", str(way)), ("tile", obj([("id", str("google")), ("name", str("Google Gemini")), ("kind", str("api-provider")), ("runtime", str("agy")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", if at == "method" {
-    codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])
+    codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])
   } else {
     codec::Json::Array([])
   }), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", (if (at == "key") { codec::Json::True } else { codec::Json::False })), ("key", str("")), ("keyLabel", str(if at == "key" { "API key" } else { "" })), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str(if at == "key" { "验证并添加" } else { "" })), ("usesLine", str(if at == "method" { "" } else { "添加后可用于：Antigravity CLI" }))]
@@ -6162,14 +6232,14 @@ fn fx_profile_flow_key() -> codec::Json {
 /// A new profile's draft at Google's 4-way method picker (`profileFlow`, settings-new-profile-google-colab-ways).
 fn fx_profile_flow_google_colab_ways() -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|
 /// A new profile's draft at Google's 5-way method picker with Vertex AI (`profileFlow`, settings-new-profile-google-vertex-ways).
 fn fx_profile_flow_google_vertex_ways() -> codec::Json {
   let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI（第三方工具使用有封号风险）"), choice("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|

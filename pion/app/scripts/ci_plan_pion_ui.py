@@ -213,7 +213,9 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
     # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
-    ((".node-version", ".github/actions/node/", "scripts/native.ts"),
+    ((".node-version", ".github/actions/node/"),
+     ("web_build", "host", "client_core_test", "rules_sched", "client_core_contract")),
+    (("scripts/native.ts",),
      ("web_build", "host", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
@@ -269,8 +271,10 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 # (the client core and the UI's shared packages wait for merge_group, as they do for host and ui_suites).
 _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/build-stillfail.sh",
+    "pion/app/scripts/ci_core_wasm_hash.py",
     "pion/app/scripts/ci_mq_artifact.py",
     "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
@@ -287,7 +291,6 @@ def _is_web_build_pr_direct(p: str) -> bool:
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
         "web/src/core/",
-        ".github/actions/setup/",
     ))
 
 
@@ -483,8 +486,10 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
-    "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
+    "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),
+    "pion/app/scripts/client-core-sqlite-shell-weights.json": ("client_core_test",),
+    "pion/app/scripts/client-core-sync-weights.json": ("client_core_test",),
     "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
@@ -505,13 +510,15 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
     "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test", "fullstack"),
+    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test", "rules_sched", "fullstack"),
     "pion/app/scripts/realsize-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-flows-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/sfapp-smoke-weights.json": ("ui_smoke",),
     "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
+    "pion/app/scripts/ci_core_wasm_hash.py": ("web_build",),
+    "pion/app/scripts/fetch-web-worker-deps.mjs": ("web_build",),
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
@@ -755,8 +762,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if p in PLUGIN_MANIFESTS:
             out["web_build"] = True
 
-        # (inputs read by cold-start-web.mjs and its pnpm setup in pion-app-web-build)
-        if p.startswith(("web/src/core/", ".github/actions/setup/")) or p in (
+        # (inputs read by cold-start-web.mjs and fetch-web-worker-deps.mjs in pion-app-web-build)
+        if p.startswith("web/src/core/") or p in (
             "web/src/app/boot-fetch.ts",
             "package.json",
             "pnpm-lock.yaml",
@@ -769,6 +776,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if p == ".node-version":
             out["client_core_test"] = True
+            out["rules_sched"] = True
             out["client_core_contract"] = True
             out["web_build"] = True
         elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT or p in CORE_SHARED:
@@ -803,8 +811,17 @@ PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
 # passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
 # none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
-    "ui_check": {"pion-ui-check": ()},
-    "ui_smoke": {"pion-app-sfapp-smoke": ()},
+    "ui_check": {
+        "pion-ui-check": (
+            "Start early static gates and script tests in background",
+            "Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds",
+        ),
+    },
+    "ui_smoke": {
+        "pion-ui-check": (
+            "Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)",
+        ),
+    },
     "ui_suites": {
         "pion-app-sfpages": (),
         "pion-app-pages-test": (),
@@ -814,12 +831,56 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-realsize": (),
         "pion-app-replay-flows": (),
     },
-    "host": {"pion-app-host-build": ()},
+    "host": {
+        "pion-app-host-build": (
+            "Install Linux host headers (GTK4/libsoup/epoxy)",
+            "Compute host-build CAS source hash",
+            "Restore Android Java apk.lock deps cache",
+            "Set up Node for host build",
+            "Start Android arm64 gate",
+            "Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)",
+        ),
+    },
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "client_core_test": {"pion-client-core-test": ()},
-    "rules_sched": {"pion-rules-sched": ()},
+    "client_core_test": {
+        "pion-client-core-test (1/4)": (
+            "Start structure gate, generators' checks and secure natives in background",
+            "Compute client-core CAS source hash",
+            "Start client-core format check in background",
+            "Check and test pion/client-core",
+        ),
+        "pion-client-core-test (2/4)": (
+            "Start structure gate, generators' checks and secure natives in background",
+            "Compute client-core CAS source hash",
+            "Start client-core format check in background",
+            "Check and test pion/client-core",
+        ),
+        "pion-client-core-test (3/4)": (
+            "Start structure gate, generators' checks and secure natives in background",
+            "Compute client-core CAS source hash",
+            "Start client-core format check in background",
+            "Check and test pion/client-core",
+        ),
+        "pion-client-core-test (4/4)": (
+            "Start structure gate, generators' checks and secure natives in background",
+            "Compute client-core CAS source hash",
+            "Start client-core format check in background",
+            "Check and test pion/client-core",
+        ),
+    },
+    "rules_sched": {
+        "pion-client-core-test (1/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
+        "pion-client-core-test (2/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
+        "pion-client-core-test (3/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
+        "pion-client-core-test (4/4)": ("Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",),
+    },
     "client_core_contract": {"pion-client-core-contract": ()},
-    "fullstack": {"pion-app-fullstack": ()},
+    "fullstack": {
+        "pion-app-host-build": (
+            "Ensure SQLite dev headers for fullstack",
+            "Run sffullstack (the whole stack's journeys)",
+        ),
+    },
     "web_build": {"pion-app-web-build": ()},
 }
 
@@ -1010,18 +1071,29 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
 
 
 def _planned_skip(group: str, jobs: list[dict]) -> bool:
-    # GitHub skips a matrix before expansion. Require one empty job and no individual entries.
-    for name, gated in {job_of(r): steps for r, steps in GROUP_RUNS[group].items()}.items():
+    # GitHub skips a matrix before expansion. Require one empty job and no individual entries,
+    # or a shared job whose other group(s) ran while this group's gated steps were skipped.
+    by_job: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    for run, gated in GROUP_RUNS[group].items():
+        by_job.setdefault(job_of(run), []).append((run, gated))
+    for name, entries in by_job.items():
         found = [j for j in jobs if job_of(j["name"]) == name]
-        if len(found) != 1 or found[0]["name"] != name or found[0].get("status") != "completed":
-            return False
-        if found[0].get("conclusion") == "skipped" and found[0].get("steps") == []:
+        if (
+            len(found) == 1
+            and found[0]["name"] == name
+            and found[0].get("status") == "completed"
+            and found[0].get("conclusion") == "skipped"
+            and found[0].get("steps") == []
+        ):
             continue
-        # Another group can run a shared job: its steps passed and this group's were skipped.
-        other = tuple(st for g, runs in GROUP_RUNS.items() if g != group
-                      for r, steps in runs.items() if job_of(r) == name for st in steps)
-        if not gated or not other or _job_problem(found, name, other, gated):
-            return False
+        for run, gated in entries:
+            other = tuple(
+                st for g, runs in GROUP_RUNS.items() if g != group
+                for r, steps in runs.items() if r == run for st in steps
+            )
+            run_found = [j for j in found if j["name"] == run]
+            if not gated or not other or _job_problem(run_found, run, other, gated):
+                return False
     return True
 
 
@@ -1181,6 +1253,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/natives/",
     ".github/actions/pion-cas/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup/",
     ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",

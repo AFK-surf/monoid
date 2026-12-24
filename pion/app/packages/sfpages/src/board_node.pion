@@ -1935,7 +1935,14 @@ fn draft_title_mentions(d : Option[sfbase::BoardDraft]) -> Bool {
 fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own : BoardOwn, id : String, lane : String) -> Unit {
   let d = fn() { collections::ordered_map_get_mapkey((own.drafts_by)(), id) }
   let title = fn() {
-    collections::opt_map(d(), fn(d) { if d.title == "" { collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("") } else { sfbase::board_draft_display_title(d.title, d.encoding) } }).unwrap_or("")
+    collections::opt_map(d(), fn(d) {
+      if d.title == "" {
+        collections::opt_map(collections::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("")
+      } else {
+        let raw = if d.encoding >= 1 { sfbase::refs_sync_serialized(src, d.title) } else { d.title }
+        sfbase::board_draft_display_title(raw, d.encoding)
+      }
+    }).unwrap_or("")
   }
   let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (started from `from` in the window: its chat's card flies in from there, board_chat_card's)
@@ -2029,7 +2036,8 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
           t.show(fn() { marked() }, at_once=true, fn(w) {
             sf::runs_node(w, fn() {
               collections::opt_map(d(), fn(d) {
-                sfbase::person_runs(d.title, Some(sfbase::serialized_words_runs(d.title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
+                let raw = sfbase::refs_sync_serialized(src, d.title)
+                sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
               }).unwrap_or([])
             }, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/board_node.pion@stillfail")
@@ -2106,9 +2114,9 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
   sfbase::refs_follow(src, edit_key, field)
   let unsaved = sfbase::board_unsaved_edit(ws, id)
   if unsaved is Some((title, _)) {
-    sfbase::refs_put(edit_key, field, title)
+    sfbase::refs_put(edit_key, field, sfbase::refs_sync_serialized(src, title))
   } else if d0.encoding >= 1 {
-    sfbase::refs_put(edit_key, field, d0.title)
+    sfbase::refs_put(edit_key, field, sfbase::refs_sync_serialized(src, d0.title))
   } else {
     field.set(d0.title)
   }
@@ -2481,7 +2489,10 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             t.show(fn() { rich() is Some(_) }, at_once=true, fn(w) {
               sf::runs_node(w, fn() {
                 match rich() {
-                  Some(raw) => sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
+                  Some(raw) => {
+                    let synced = sfbase::refs_sync_serialized(src, raw)
+                    sfbase::person_runs(synced, Some(sfbase::serialized_words_runs(synced)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
+                  }
                   Option::None => []
                 }
               }, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore

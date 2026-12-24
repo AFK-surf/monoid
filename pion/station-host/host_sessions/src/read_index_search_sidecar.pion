@@ -36,6 +36,21 @@ struct SearchSidecarWorkerState {
   mut build_start_us : Int64
   mut build_verify_count : Int
   mut build_verify_ms : Int64
+  // Layer B: last clean sealed `Done` watermark snapshot (cleared on discard/rebuild/drift).
+  mut synced_main_fid : String
+  mut synced_gen : Int64
+  mut synced_sidecar_fid : String
+  mut synced_sidecar_size : Int64
+  mut synced_sidecar_mtime_ns : Int64
+  mut synced_epoch : Int64
+  mut synced_last_rowid : Int64
+  mut synced_last_att_rev : Int64
+  mut synced_main_sv : String
+  // Lightweight per-worker operation counters for observability and tests.
+  mut open_writer_count : Int
+  mut ckpt_count : Int
+  mut fsync_count : Int
+  mut fast_path_hit_count : Int
 }
 
 fn SearchSidecarWorkerState::new() -> SearchSidecarWorkerState {
@@ -57,7 +72,32 @@ fn SearchSidecarWorkerState::new() -> SearchSidecarWorkerState {
     build_start_us: 0L,
     build_verify_count: 0,
     build_verify_ms: 0L,
+    synced_main_fid: "",
+    synced_gen: 0L,
+    synced_sidecar_fid: "",
+    synced_sidecar_size: -1L,
+    synced_sidecar_mtime_ns: 0L,
+    synced_epoch: 0L,
+    synced_last_rowid: 0L,
+    synced_last_att_rev: 0L,
+    synced_main_sv: "",
+    open_writer_count: 0,
+    ckpt_count: 0,
+    fsync_count: 0,
+    fast_path_hit_count: 0,
   }
+}
+
+fn SearchSidecarWorkerState::clear_synced(self : SearchSidecarWorkerState) -> Unit {
+  self.synced_main_fid = ""
+  self.synced_gen = 0L
+  self.synced_sidecar_fid = ""
+  self.synced_sidecar_size = -1L
+  self.synced_sidecar_mtime_ns = 0L
+  self.synced_epoch = 0L
+  self.synced_last_rowid = 0L
+  self.synced_last_att_rev = 0L
+  self.synced_main_sv = ""
 }
 
 fn SearchSidecarWorkerState::close_db(self : SearchSidecarWorkerState) -> Unit {
@@ -87,6 +127,7 @@ fn SearchSidecarWorkerState::flush_and_close_db(self : SearchSidecarWorkerState)
 }
 
 fn SearchSidecarWorkerState::close_db_discard(self : SearchSidecarWorkerState) -> Unit {
+  self.clear_synced()
   self.builder.discard_stage()
   match self.db {
     Some(d) => {
@@ -227,6 +268,7 @@ fn is_busy_msg(msg : String) -> Bool {
 // A stale published index is expected after edits and remains readable until replaced.
 fn SearchSidecarWorkerState::rebuild(self : SearchSidecarWorkerState, dir : String, now : Int64, corrupt : Bool) -> Bool {
   self.close_db_discard()
+  self.clear_synced()
   let gen = self.active_gen
   let was_new = self.active_is_new
   if corrupt || was_new {
@@ -259,6 +301,13 @@ fn SearchSidecarWorkerState::rebuild(self : SearchSidecarWorkerState, dir : Stri
 fn sidecar_corruption(msg : String) -> Bool {
   msg.contains("SQLITE_CORRUPT") || msg.contains("SQLITE_NOTADB") || msg.contains("malformed") ||
   msg.contains("not a database") || msg.contains("corrupt")
+}
+
+fn sidecar_wal_clean(path : String) -> Bool {
+  match sql_db::file_stat_of(path + "-wal") {
+    None => true
+    Some((_, sz, _)) => sz == 0L
+  }
 }
 
 fn elapsed_ms_since(start_us : Int64, now_us : () -> Int64) -> Int64 {
@@ -340,6 +389,76 @@ fn ReadIndexBuilder::step_search_sidecar(
     _ => ()
   }
   let dir = builders_search::sidecar_dir_for_db(db_path)
+  // Layer B: pre-open zero-change fast path. Skip opening `sc_db`, unlinking seal,
+  // `wal_checkpoint_truncate`, and `fsync` when both DBs match the last clean sealed `Done`.
+  if state.db.is_none() && !state.force_new_gen && state.synced_gen > 0L {
+    match cur_fid {
+      Some(mfid) if mfid != "" && mfid == state.synced_main_fid => {
+        let gen_path = builders_search::sidecar_gen_path(dir, state.synced_gen)
+        let seal_path = builders_search::sidecar_seal_path(dir, state.synced_gen)
+        let sc_ok = read_sidecar_current_gen(dir) == Some(state.synced_gen) &&
+        sql_db::file_stat_of(gen_path) == Some((state.synced_sidecar_fid, state.synced_sidecar_size, state.synced_sidecar_mtime_ns)) &&
+        sidecar_wal_clean(gen_path) &&
+        !builders_search::is_sidecar_suspect(gen_path, state.synced_sidecar_fid) &&
+        builders_search::is_sidecar_verified(gen_path, state.synced_sidecar_fid) &&
+        sql_db::file_stat_of(seal_path).is_some()
+        if sc_ok {
+          let ep_sv_ok = builders_search::read_sidecar_epoch(main_db) == Ok(state.synced_epoch) &&
+          match main_db.schema_version_i64() {
+            Ok(v) => v.to_string() == state.synced_main_sv
+            Err(_) => false
+          }
+          if ep_sv_ok {
+            let mut max_rid_opt : Option[Int64] = None
+            let mut max_rid_bad = false
+            let max_rid_res = main_db.each_row_args(
+              "SELECT MAX(rowid) FROM entries",
+              [],
+              fn(cur : sql_db::RowCursor) -> Unit {
+                match cur.strict_i64(0) {
+                  Some(v) => max_rid_opt = Some(v)
+                  None => max_rid_bad = true
+                }
+              },
+            )
+            let max_rid_ok = max_rid_res.is_ok() && !max_rid_bad && max_rid_opt == Some(state.synced_last_rowid)
+            if max_rid_ok {
+              let att_ok = match main_db.has_schema("table", "attachment_changes") {
+                Ok(false) => true
+                Ok(true) => {
+                  let mut max_att_opt : Option[Int64] = None
+                  let mut max_att_bad = false
+                  let att_res = main_db.each_row_args(
+                    "SELECT COALESCE(MAX(rev), 0) FROM attachment_changes",
+                    [],
+                    fn(cur : sql_db::RowCursor) -> Unit {
+                      match cur.strict_i64(0) {
+                        Some(v) => max_att_opt = Some(v)
+                        None => max_att_bad = true
+                      }
+                    },
+                  )
+                  att_res.is_ok() && !max_att_bad && match max_att_opt {
+                    Some(v) => v <= state.synced_last_att_rev
+                    None => false
+                  }
+                }
+                Err(_) => false
+              }
+              if att_ok {
+                state.fast_path_hit_count = state.fast_path_hit_count + 1
+                return Ok(true)
+              }
+            }
+          }
+        }
+        state.clear_synced()
+      }
+      _ => state.clear_synced()
+    }
+  } else if state.force_new_gen {
+    state.clear_synced()
+  }
   // Startup also schedules this key on empty stations. Wait for the first
   // message before installing triggers or creating the index directory.
   if state.db.is_none() {
@@ -420,6 +539,7 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.force_new_gen = false
         state.next_gen_hint = 0L
       }
+      state.open_writer_count = state.open_writer_count + 1
       match builders_search::open_sidecar_writer(state.active_gen_path, db_path) {
         Ok(d) => {
           state.db = Some(d)
@@ -510,12 +630,23 @@ fn ReadIndexBuilder::step_search_sidecar(
           }
         }
       }
-      let meta_crc_opt = match builders_search::read_sidecar_meta_crc(sc_db) {
-        Ok(c) => Some(c)
+      let did_write = was_new || sc_db.total_changes() > 0L
+      let skip_ckpt_fsync = !was_new && !did_write && !need_verify && sidecar_wal_clean(path)
+      let meta_snap_opt = match builders_search::read_sidecar_meta_snapshot(sc_db) {
+        Ok(s) => Some(s)
         Err(_) => None
       }
-      let (ckpt_rc, ckpt_log, ckpt_done) = sc_db.wal_checkpoint_truncate()
-      let ckpt_ok = ckpt_rc == 0 && ckpt_log == ckpt_done
+      let meta_crc_opt = match meta_snap_opt {
+        Some(s) => Some(s.meta_crc)
+        None => None
+      }
+      let ckpt_ok = if skip_ckpt_fsync {
+        true
+      } else {
+        state.ckpt_count = state.ckpt_count + 1
+        let (ckpt_rc, ckpt_log, ckpt_done) = sc_db.wal_checkpoint_truncate()
+        ckpt_rc == 0 && ckpt_log == ckpt_done
+      }
       let fid = sc_db.opened_file_id().unwrap_or("")
       state.close_db()
       if fid == "" || sql_db::file_id_of(path) != Some(fid) {
@@ -549,7 +680,9 @@ fn ReadIndexBuilder::step_search_sidecar(
         )
         return Ok(state.rebuild(dir, now, true))
       }
+      let mut sealed_ok = false
       if was_new {
+        state.fsync_count = state.fsync_count + 1
         if !sql_db::fsync_file(path) {
           emit_sidecar_build_log(
             w_opt,
@@ -566,7 +699,7 @@ fn ReadIndexBuilder::step_search_sidecar(
         }
         match meta_crc_opt {
           Some(crc) => {
-            let _ = builders_search::write_sidecar_seal(path, fid, crc)
+            sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
           }
           None => ()
         }
@@ -574,21 +707,53 @@ fn ReadIndexBuilder::step_search_sidecar(
         match write_sidecar_current_atomic(dir, gen) {
           Ok(()) => ()
           Err(msg) => {
+            state.clear_synced()
             builders_search::unmark_sidecar_verified(path)
             state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
             return Err(builders_core::StepError::App(msg))
           }
         }
+      } else if skip_ckpt_fsync {
+        // Layer A: zero DB writes on an already-verified sidecar; skip checkpoint/fsync
+        // and restore the seal only when `-wal` is absent or empty.
+        match meta_crc_opt {
+          Some(crc) => {
+            sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
+          }
+          None => ()
+        }
+        builders_search::mark_sidecar_verified(path, fid)
       } else {
-        if ckpt_ok && sql_db::fsync_file(path) {
-          match meta_crc_opt {
-            Some(crc) => {
-              let _ = builders_search::write_sidecar_seal(path, fid, crc)
+        if ckpt_ok {
+          state.fsync_count = state.fsync_count + 1
+          if sql_db::fsync_file(path) {
+            match meta_crc_opt {
+              Some(crc) => {
+                sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
+              }
+              None => ()
             }
-            None => ()
           }
         }
         builders_search::mark_sidecar_verified(path, fid)
+      }
+      if sealed_ok {
+        match (cur_fid, meta_snap_opt, sql_db::file_stat_of(path)) {
+          (Some(mfid), Some(snap), Some((st_fid, st_sz, st_mt))) if mfid != "" && st_fid == fid && snap.ready && snap.has_last_rowid && snap.non_append_epoch >= 1L && snap.main_schema_version != "" => {
+            state.synced_main_fid = mfid
+            state.synced_gen = gen
+            state.synced_sidecar_fid = st_fid
+            state.synced_sidecar_size = st_sz
+            state.synced_sidecar_mtime_ns = st_mt
+            state.synced_epoch = snap.non_append_epoch
+            state.synced_last_rowid = snap.last_rowid
+            state.synced_last_att_rev = snap.last_att_rev
+            state.synced_main_sv = snap.main_schema_version
+          }
+          _ => state.clear_synced()
+        }
+      } else {
+        state.clear_synced()
       }
       let elapsed_ms = elapsed_ms_since(state.build_start_us, read_now_us)
       emit_sidecar_build_log(

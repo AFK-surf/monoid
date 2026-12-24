@@ -758,7 +758,10 @@ export const PROFILE_SPENT_SET =
 export const PROFILE_SPENT_DELETE = "DELETE FROM profile_spent WHERE account = ?1 AND scope = ?2";
 export const PROFILE_SPENT_DELETE_ALL = "DELETE FROM profile_spent WHERE account = ?1";
 export const PROFILE_SPENT_DELETE_API = "DELETE FROM profile_spent WHERE account = ?1 AND scope = '' AND is_api = 1";
-export type ProfileSpentRow = { account: string; scope: string; spentAt: number; untilAt: number; strikes: number; isApi: boolean };
+export type ProfileSpentRow = { account: string; scope: string; spentAt: number; untilAt: number; strikes: number; isApi: boolean; admin?: boolean };
+/// `is_api` of a mark an administrator-managed plan's limit left (accounts.ts `SpentEntry.admin`): neither 0 nor 1, so
+/// a station from before reads it as any subscription's.
+const SPENT_KIND_ADMIN = 2;
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -2765,14 +2768,14 @@ export class Store {
       const untilAt = Number(r.until_at);
       const strikes = Math.max(1, Math.trunc(Number(r.strikes) || 1));
       if (account === "" || !Number.isFinite(spentAt) || !Number.isFinite(untilAt)) continue;
-      out.push({ account, scope, spentAt, untilAt, strikes, isApi: Number(r.is_api) === 1 });
+      out.push({ account, scope, spentAt, untilAt, strikes, isApi: Number(r.is_api) === 1, admin: Number(r.is_api) === SPENT_KIND_ADMIN });
     }
     return out;
   }
 
   /// Persists an account's post-rate-limit cooldown mark (`profile_spent`).
   setProfileSpent(row: ProfileSpentRow): void {
-    this.#run(PROFILE_SPENT_SET, row.account, row.scope, Math.trunc(row.spentAt), Math.trunc(row.untilAt), Math.max(1, Math.trunc(row.strikes)), row.isApi ? 1 : 0);
+    this.#run(PROFILE_SPENT_SET, row.account, row.scope, Math.trunc(row.spentAt), Math.trunc(row.untilAt), Math.max(1, Math.trunc(row.strikes)), row.isApi ? 1 : row.admin ? SPENT_KIND_ADMIN : 0);
   }
 
   /// Removes a persisted cooldown mark (`scope` omitted: every scope of `account`).
@@ -3685,6 +3688,19 @@ export class Store {
         for (const r of this.#all("SELECT o.parent FROM opened_chats o JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child = ?", key)) {
           const p = String(r.parent ?? "");
           if (p !== "" && p !== key) notifiedParents.push(p);
+        }
+        if (this.#hasPasswordRequests) {
+          const nowSec = Math.floor(now / 1000);
+          this.#run(
+            "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1) WHERE session = ? AND status = 'pending'",
+            nowSec,
+            key,
+          );
+          this.#run(
+            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+            nowSec,
+            key,
+          );
         }
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);

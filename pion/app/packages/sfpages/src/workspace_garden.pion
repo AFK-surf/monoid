@@ -8,8 +8,9 @@ import "utf16"
 import "view"
 
 // The workspace's Monoid Garden connection (cloud garden.ts): owners and admins connect a Garden tenant via device
-// authorization (`workspace.connectGarden` returns a verification code and URL to open in the browser; the user clicks
-// finish to invoke `workspace.finishGarden`, zero background polling), reconnect, or disconnect (`workspace.deleteGarden`).
+// authorization (`workspace.connectGarden` returns a verification code and URL to open in the browser; returning to
+// the app after blur invokes `workspace.finishGarden` once with in-flight dedupe, and the user can also click finish
+// manually — zero timer polling), reconnect, or disconnect (`workspace.deleteGarden`).
 // Non-managers see the connected Garden details read-only.
 
 ///|
@@ -66,7 +67,8 @@ pub fn ws_garden_panel(
   let is_pending = fn() { pending_code.get() != "" }
 
   let connecting = fn() { settings::is_doing(core, ["workspace.connectGarden"], [("workspace", here.workspace)]) }
-  let finishing = fn() { settings::is_doing(core, ["workspace.finishGarden"], [("workspace", here.workspace)]) }
+  let finish_busy = signals::signal(false)
+  let finishing = fn() { finish_busy.get() || settings::is_doing(core, ["workspace.finishGarden"], [("workspace", here.workspace)]) }
   let deleting = fn() { settings::is_doing(core, ["workspace.deleteGarden"], [("workspace", here.workspace)]) }
 
   let clear_pending = fn() {
@@ -91,18 +93,27 @@ pub fn ws_garden_panel(
 
   let finish_connect = fn() {
     if signals::untracked(finishing) { return }
+    finish_busy.set(true)
     (core.call)("workspace.finishGarden", garden_params(here), fn(r) {
+      finish_busy.set(false)
       match r {
         Ok(answer) =>
         if settings::text(Some(answer), "status") == "pending" {
-          pending_hint.set(sf::t("web-pages.settings.garden.stillPending"))
+          if signals::untracked(is_pending) {
+            let key = if settings::text(Some(answer), "reason") == "slow_down" {
+              "web-pages.settings.garden.slowDown"
+            } else {
+              "web-pages.settings.garden.stillPending"
+            }
+            pending_hint.set(sf::t(key))
+          }
         } else {
           clear_pending()
           (core.say)(sf::t("web-pages.settings.garden.connected"))
         }
         Err(e) => {
           let code = settings::text(Some(e), "code")
-          if code == "garden_expired" || code == "garden_denied" || code == "garden_not_started" {
+          if code == "garden_expired" || code == "garden_denied" || code == "garden_not_started" || code == "garden_access_missing" {
             clear_pending()
           }
           (core.say)(settings::error_text(e))
@@ -139,13 +150,26 @@ pub fn ws_garden_panel(
   }
 
   sf::panel_nodes(sf::t("web-pages.settings.garden.title"), from=from, form=true, fn(v, _close) {
-    // 1. Waiting for browser approval (click-driven finish, zero timer polling).
+    // 1. Waiting for browser approval (foreground-return edge auto-finish + manual button, zero timer polling).
     v.show(is_pending, fn(body) {
+      let prev_focused = signals::ref_new(true)
+      body.reacts(ui::app_focused, fn(focused) {
+        let returned = focused && !prev_focused.v
+        prev_focused.v = focused
+        if returned && signals::untracked(is_pending) {
+          signals::untracked(fn() { finish_connect() })
+        }
+      })
       sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
       body.box(fn(code_box) {
         sf::style_node(code_box, fn() { sf::panel_words_in_node(code_box).then(ui::style(gap=.S2)) }, loc="src/sfpages/workspace_garden.pion@stillfail")
         sf::code_display_node(code_box, fn() { pending_code.get() }, groups=[], loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         sf::words_node(code_box, fn() { sf::t("web-pages.settings.garden.pendingLead") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+        code_box.show(fn() { bound() && settings::text(binding(), "handle") != "" }, fn(rh) {
+          sf::words_node(rh, fn() {
+            sf::t("web-pages.settings.garden.reconnectPendingHint", args=[("handle", settings::text(binding(), "handle"))])
+          }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         code_box.show(fn() { pending_hint.get() != "" }, fn(h) {
           sf::words_node(h, fn() { pending_hint.get() }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore

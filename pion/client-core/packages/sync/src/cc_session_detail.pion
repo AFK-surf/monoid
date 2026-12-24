@@ -42,11 +42,12 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
     self.transcripts.detail_reading.remove(tkey)
     match got {
       StationGot::Answered(status, body) => self.session_detail_took(st, key, status, body, cut=cut)
-      StationGot::NotAnswered(_) => ()
+      StationGot::NotAnswered(_) => self.wake_uncached_chat_waiters(st)
     }
   }, may=fn() -> Bool { current() && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }, on_drop=fn() -> Unit {
     if current() {
       self.transcripts.detail_reading.remove(tkey)
+      self.wake_uncached_chat_waiters(st)
     }
   })
   if sent {
@@ -130,11 +131,14 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
     self.transcripts.detail_refused.set(tkey, if status == 404 { protocol::CoreError::{ code: "http_404", message: error.message } } else { error })
     self.session_touch(st, key)
     self.session_detail_page_changed(st, key, base_codec::json_null(), false)
+  } else {
+    self.wake_uncached_chat_waiters(st)
   }
 }
 
-/// A chat page reading a session's detail (one opened by its session, waiting on it) told it came, or was refused,
-/// and of each thread it put here: the runtime's subscriptions are said again by what they read.
+/// Notify `chat_page_reads.deps` subscribers (keyed by `page_session` / `chat_thread_key`) that a session's detail
+/// arrived or was refused; runtime `chat` subscriptions waiting on uncached details are woken by
+/// `wake_uncached_chat_waiters` via `thread_list_changed`.
 fn ClientCore::session_detail_page_changed(self : ClientCore, st : String, key : String, body : base_codec::Json, threads_changed : Bool) -> Unit {
   let canon = self.page_station(st)
   if canon == "" { return }

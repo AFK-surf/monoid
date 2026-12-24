@@ -38,10 +38,14 @@ pub fn windows_update_script(run_dir : String, given : Array[(String, String)], 
   sb.to_string()
 }
 
-pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String]) -> base_codec::Json {
+pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String], to~ : Option[String] = None) -> base_codec::Json {
   let fields = [("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })]
   match boot_id {
     Some(b) if b != "" => fields.push(("bootId", base_codec::json_str(b)))
+    _ => ()
+  }
+  match to {
+    Some(t) if t != "" => fields.push(("to", base_codec::json_str(t)))
     _ => ()
   }
   base_codec::json_obj(fields)
@@ -50,12 +54,12 @@ pub fn update_started_json(at : Int64, from : Option[String], boot_id : Option[S
 /// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
 pub fn start_windows_installer(
   w : World, data : String, app : String, script : String, given : Array[(String, String)], from : Option[String], at : Int64,
-  runner~ : Option[(String) -> Bool] = None, boot_id~ : Option[String] = station_sys::boot_id(),
+  runner~ : Option[(String) -> Bool] = None, boot_id~ : Option[String] = station_sys::boot_id(), to~ : Option[String] = None,
 ) -> Bool {
   let sep = staging_sep()
   let run_dir = nodepath::join(sep, [data, "run"])
   let marker = nodepath::join(sep, [run_dir, "update.started"])
-  let started = update_started_json(at, from, boot_id)
+  let started = update_started_json(at, from, boot_id, to=to)
   let _ = station_sys::write_file_atomic(marker, base_codec::json_stringify(started).to_bytes())
   let ok = register_windows_installer(w, data, app, script, given, run_dir, runner)
   if !ok { let _ = fs_remove(w, marker) }

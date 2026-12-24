@@ -29,9 +29,9 @@ out="${2:-$HOST_DIR/_build/stillfail-station-host-$target$ext}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/station-host-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# The host's compiler is the revision its pion.lock pins for std/net (as pion-station-main.yml's jobs take it).
-node -e 'const m = require("fs").readFileSync(process.argv[1], "utf8").match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/);
-  if (!m) process.exit(1); console.log(m[1]);' "$HOST_DIR/pion.lock" > "$work/toolchain"
+# The host's compiler is the revision its pion.lock pins for std/net, or pion/station/TOOLCHAIN when using { std = true }.
+node -e 'const fs = require("fs"); const m = fs.readFileSync(process.argv[1], "utf8").match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/);
+  console.log(m ? m[1] : fs.readFileSync(process.argv[2], "utf8").trim());' "$HOST_DIR/pion.lock" "$ROOT/pion/station/TOOLCHAIN" > "$work/toolchain"
 PION_SHA="$(cat "$work/toolchain")"
 if [ -n "${PIONC:-}" ] && [ -x "$PIONC" ] \
   && [ -n "${PION_QBE:-}" ] && [ -x "$PION_QBE" ] \

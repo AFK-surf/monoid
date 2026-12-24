@@ -768,6 +768,9 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   k("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64-v2-" + sha1 + ")")
   f("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64, true)")
   f("pion-ui-cas-web-linux-x64-v1-" + sha1 + "-" + lock2, "Some(pion-ui-cas-web-linux-x64, true)")
+  // Prebuilt core.wasm slot folds to v<N>-<pion_sha> and retires older entries automatically.
+  k("pion-ui-cas-web-core-linux-x64-v1-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-core-linux-x64-v1-" + sha1 + ")")
+  f("pion-ui-cas-web-core-linux-x64-v1-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-core-linux-x64, true)")
   // pdf-worker.wasm's one module a key: a new key supersedes the last.
   k("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1)")
   f("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1, false)")

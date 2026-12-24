@@ -156,7 +156,38 @@ detach_image() {
       [ -n "$target" ] && [ -e "$target" ] || return 0
     fi
     [ "$attempt" -lt 6 ] || force=-force
-    if out="$(hdiutil detach "$target" ${force:+"$force"} 2>&1)"; then
+    local diag_mount="${MOUNT_POINT:-}"
+    local detach_py='
+import os, re, subprocess, sys
+target, mount, force = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = ["hdiutil", "detach", target] + ([force] if force else [])
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+try:
+    out, _ = p.communicate(timeout=2.0)
+except subprocess.TimeoutExpired:
+    label = mount or "unmounted"
+    sys.stderr.write(f"mac-dmg.sh: slow detach (>2s) for {target} ({label})\n")
+    if mount and os.path.isdir(mount):
+        try:
+            lr = subprocess.run(["lsof", "+f", "--", mount], capture_output=True, text=True, timeout=2.0)
+            lines = (lr.stdout or "").splitlines()[:30]
+            if lines:
+                sys.stderr.write("mac-dmg.sh: lsof:\n" + "\n".join(lines) + "\n")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        pr = subprocess.run(["ps", "-Ao", "pid,ppid,stat,etime,comm"], capture_output=True, text=True, timeout=2.0)
+        pat = re.compile(r"(mds|fsevent|disk|hdiutil|spotlight|syspolicy|XProtect|revision|ditto)", re.I)
+        hits = [ln for ln in (pr.stdout or "").splitlines() if pat.search(ln)][:30]
+        if hits:
+            sys.stderr.write("mac-dmg.sh: daemons:\n" + "\n".join(hits) + "\n")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    out, _ = p.communicate()
+sys.stdout.write(out or "")
+sys.exit(p.returncode)
+'
+    if out="$(python3 -c "$detach_py" "$target" "$diag_mount" "$force")"; then
       return 0
     fi
     echo "mac-dmg.sh: hdiutil detach $target${force:+ $force} failed (attempt $attempt/6): $out" >&2
@@ -275,9 +306,24 @@ MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$1 ~ /^\/dev\/disk/ && 
 }
 
 T_ATTACH_END="$(phase_now)"
-# Keep Spotlight off the volume before copying the app. Indexing can delay the eject.
+# Keep Spotlight and fseventsd off the volume before copying the app. Indexing or open logs can delay the eject.
 : > "$MOUNT_POINT/.metadata_never_index"
 chflags hidden "$MOUNT_POINT/.metadata_never_index" 2>/dev/null || true
+mkdir -p "$MOUNT_POINT/.fseventsd" 2>/dev/null || true
+: > "$MOUNT_POINT/.fseventsd/no_log" 2>/dev/null || true
+if command -v mdutil >/dev/null 2>&1; then
+  python3 -c '
+import subprocess, sys
+mnt = sys.argv[1]
+for cmd in (["sudo", "-n", "mdutil", "-i", "off", mnt], ["mdutil", "-i", "off", mnt]):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        if r.returncode == 0:
+            break
+    except (OSError, subprocess.SubprocessError):
+        break
+' "$MOUNT_POINT" || true
+fi
 mkdir -p "$MOUNT_POINT/.background"
 cp "$BG_CACHE" "$MOUNT_POINT/.background/background.tiff"
 chflags hidden "$MOUNT_POINT/.background" "$MOUNT_POINT/.background/background.tiff" 2>/dev/null || true

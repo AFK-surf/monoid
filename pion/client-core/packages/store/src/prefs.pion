@@ -14,7 +14,7 @@ let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
-  f == "listDisplay" || f == "boardViews" ||
+  f == "listDisplay" || f == "folderSort" || f == "folderStatusOrder" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
@@ -32,7 +32,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "experimental" || f == "classic" ||
   f == "reports"
 }
 
@@ -56,7 +56,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic"
+  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "experimental" || f == "classic"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -1028,6 +1028,7 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:listDisplay")
     None => ()
   }
+  if folder_sort_refused(prefs.get("folderSort"), prefs.get("folderStatusOrder")) is Some(f) { return Err("invalid:" + f) }
   match prefs.get("noticeWindowOnTop") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:noticeWindowOnTop")

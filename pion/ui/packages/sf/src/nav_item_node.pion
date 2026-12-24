@@ -132,7 +132,11 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         }
         // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl, list_row_in)
         let row = item.then(list_row_in(at))
-        let base = if comma_card && foot_capsule is Some(_) && foot_on() { row.then(ui::style(px=room(corner_inset))) } else { row }
+        let base = match foot_capsule {
+          Some(h) if comma_card && foot_on() =>
+          row.then(ui::style(px=room(corner_inset), pb=inset_room(dmax(0.0, corner_inset - (l.meta_h - h) / 2.0))))
+          _ => row
+        }
         match indent {
           Some(extra) => base.then(ui::style(pl=room(list_row_start(at) + extra())))
           None => base

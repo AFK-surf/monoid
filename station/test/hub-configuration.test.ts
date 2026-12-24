@@ -8,6 +8,7 @@ import { Effect, Queue, Stream } from "effect";
 import { applyState } from "../src/cloud/presence.ts";
 import { Cloud, writeState } from "../src/cloud/state.ts";
 import { PeerBus } from "../src/mesh/bus.ts";
+import { hearLines } from "../src/ops/log.ts";
 import { HubClient } from "../src/mesh/hub-client.ts";
 import { effectiveHubSettings, followHub, hubCursorPath, hubIdle, hubWorkspaces, startHub } from "../src/mesh/hub-sync.ts";
 import { SLEEP_EXIT, sleepAction } from "../src/ops/launcher.ts";
@@ -254,8 +255,11 @@ test("hubWorkspaces excludes locked (safe-mode) and non-allowlisted workspaces; 
   assert.notEqual(p1, p2);
 });
 
-test("HubClient: unauthorized error before welcome invalidates cached JWT for immediate refresh on reconnect", async () => {
+test("HubClient: unauthorized error before welcome invalidates cached JWT for immediate refresh on reconnect", async (t) => {
   const timers = manualTimers();
+  const refused: unknown[] = [];
+  hearLines((l) => { if (l.message === "the hub refused a frame") refused.push([l.level, l.fields]); });
+  t.after(() => hearLines(null));
   let nowMs = 1_700_000_000_000;
   let tokenCalls = 0;
   let helloCount = 0;
@@ -269,7 +273,7 @@ test("HubClient: unauthorized error before welcome invalidates cached JWT for im
           helloCount++;
           seenTokens.push(frame.token);
           if (helloCount === 1) {
-            on.message(JSON.stringify({ type: "error", code: "unauthorized", error: "rotated key" }));
+            on.message(JSON.stringify({ type: "error", code: "unauthorized", error: `rotated key ${frame.token}` }));
             on.close(1008, "unauthorized");
           } else {
             on.message(JSON.stringify({ type: "welcome", protocol: HUB_PROTOCOL, hubId: "h1", station: "st-rot", epoch: frame.epoch }));
@@ -305,6 +309,8 @@ test("HubClient: unauthorized error before welcome invalidates cached JWT for im
   await Promise.resolve();
   assert.equal(tokenCalls, 1);
   assert.equal(client.connected(), false);
+  // Said with the hub's code and words, never the token it was shown.
+  assert.deepEqual(refused, [["WARN", { code: "unauthorized", error: "rotated key [token]" }]]);
 
   // Backoff reconnect must fetch a fresh JWT instead of reusing rejected jwt-v1.
   timers.fire(10_000);

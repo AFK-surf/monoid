@@ -49,6 +49,11 @@ const MAKER_PLAN_PROVIDERS: Record<string, readonly string[]> = {
   moonshotai: ["kimi-code-plan-global", "kimi-code-plan-cn"],
 };
 
+/// Providers that sell models of their own making by names no canonical entry has (abliterated-model-large-v2, made from
+/// GLM-5.3): the prices they list for those names are the list prices. Only the price is taken, never what the model
+/// it was made from can do.
+const OWN_MODEL_PROVIDERS: readonly string[] = ["abliteration-ai"];
+
 type Json = any;
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const number = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
@@ -164,6 +169,16 @@ export function catalog(canonical: Json, providers: Json): Record<string, Facts>
         if (usableCost) f.cost = usableCost;
         out[key] = { ...f, ...CORRECTIONS[key] };
       }
+    }
+  }
+  for (const providerId of OWN_MODEL_PROVIDERS) {
+    const offered = providers?.[providerId]?.models;
+    if (!isObject(offered)) continue;
+    for (const [own, m] of Object.entries(offered)) {
+      const key = own.trim().toLowerCase();
+      const cost = isObject(m) ? costOf(m.cost) : undefined;
+      if (key === "" || key.includes("/") || key in out || cost === undefined) continue;
+      out[key] = { cost, ...CORRECTIONS[key] };
     }
   }
   return out;

@@ -65,6 +65,8 @@ struct TokenQuotas {
   mut round_wrote_status : Bool
   suppress_bg_io : Bool
   borrowed : BorrowedRecovery
+  // Those whose Team limit is being tried, and who waits for what it says (team_try.pion)
+  team_tries : Map[String,TeamTryWaits]
   mut on_login_generation : Option[(String) -> Unit]
   // When each own profile's models were last asked this run, and when the round next asks the due ones
   // (models_refresh.pion).
@@ -72,7 +74,7 @@ struct TokenQuotas {
   mut next_models_round : Int64
 }
 
-fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{status_writes:PendingStatusWrites::new(),agy:AgyQuotaLane::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),check_dispatched_at:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),check_retry_backoff:Map::new(),seen:Map::new(),tickets:0L,last_done_urgent:true,round_wrote_status:false,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None,models_asked_at:Map::new(),next_models_round:0L} }
+fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{status_writes:PendingStatusWrites::new(),agy:AgyQuotaLane::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),check_dispatched_at:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),check_retry_backoff:Map::new(),seen:Map::new(),tickets:0L,last_done_urgent:true,round_wrote_status:false,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),team_tries:Map::new(),on_login_generation:None,models_asked_at:Map::new(),next_models_round:0L} }
 
 // Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), matching
 // `accounts/index.ts` `QUOTA_BACKOFF_STEPS_MS` without adding timers.
@@ -544,7 +546,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     return Some(Some(r))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
-  if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" && action != "codex-token" { return None }
+  if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "retry-limit" && action != "share" && action != "codex-token" { return None }
   if (action == "login-token" || action == "share") && self.is_console_only() {
     return Some(Some(console_managed_refusal(profile_login_words(words,ask))))
   }
@@ -606,6 +608,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       if self.submit_quota(id,p,Some(ask)) { return Some(None) }
       Some(Some(said_json(503,"the station is busy; try again shortly")))
     }
+    "retry-limit" => self.team_try_asked(w,db,owner,id,p,words,ask)
     "reset-quota" => {
       let hdr_key = match base_codec::json_parse(ask.headers) {
         Ok(hj) => field(hj,"idempotency-key")
@@ -1333,6 +1336,8 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       }
       true
     }
+    TeamTried(id,said,began) => self.team_tried(w,db,owner,id,said,began)
+    TeamTriedThere(id,said) => self.team_tried_there(w,id,said)
     QuotaResetDone(token,id,key,status,body_text,quota_text,notify_share) => {
       self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }

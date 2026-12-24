@@ -49,6 +49,9 @@ struct SkydiveSlots {
   mut snapshot_fence : SkydiveSnapshotFence
   mut lease : Option[SkydiveLease]
   mut lease_refresh_attempted : Bool
+  mut pending_voice_start : Bool
+  pending_mic : SkydivePendingToggle
+  pending_paused : SkydivePendingToggle
 }
 
 let sd_slots : Mutex[SkydiveSlots] = Mutex::new(SkydiveSlots::{
@@ -62,6 +65,9 @@ let sd_slots : Mutex[SkydiveSlots] = Mutex::new(SkydiveSlots::{
   snapshot_fence: SkydiveSnapshotFence::new(),
   lease: None,
   lease_refresh_attempted: false,
+  pending_voice_start: false,
+  pending_mic: SkydivePendingToggle::new(),
+  pending_paused: SkydivePendingToggle::new(),
 })
 let sd_stop_flag : AtomicInt = AtomicInt::new(0)
 let sd_running_flag : AtomicInt = AtomicInt::new(0)
@@ -228,38 +234,6 @@ fn with_tracker(f : (skydive_client::SkydiveOverlayTracker) -> Unit) -> Unit {
   })
 }
 
-fn apply_tracker_state(ov : skydive_client::SkydiveOverlayState) -> Unit {
-  let steps : Array[(String, String)] = []
-  for st in ov.steps {
-    steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
-  }
-  let (cid, cact, crem, ctot) = match ov.confirm {
-    Some(c) => (c.id, c.action, c.remaining_ms, c.total_ms)
-    None => ("", "", 0, 0)
-  }
-  settings::skydive_update_state(fn(s) {
-    settings::SkydiveUiState::{
-      ..s,
-      session_gen: ov.session_gen,
-      paused: ov.paused,
-      mic_on: ov.mic_on,
-      level: ov.level,
-      annotations_count: ov.annotations_count,
-      speech: ov.speech,
-      agent_message: ov.speech,
-      steps: steps,
-      step_copies: ov.step_copies.copy(),
-      draft: ov.draft,
-      drafts: ov.drafts.copy(),
-      draft_nonce: ov.draft_nonce,
-      confirm_id: cid,
-      confirm_action: cact,
-      confirm_remaining_ms: crem,
-      confirm_total_ms: ctot,
-    }
-  })
-}
-
 fn lease_auth_set_line(l : SkydiveLease) -> String {
   // SECURITY: `refresh_token` is always empty so SkydiveHost keeps the lease strictly in memory and never touches Keychain.
   json_obj([
@@ -363,6 +337,9 @@ fn retire_helper_for_auth_boundary(
   ) -> (Option[skydive_client::SkydiveChildLink], Int, ImmArray[String]) {
     st.lease = None
     st.lease_refresh_attempted = false
+    st.pending_voice_start = false
+    st.pending_mic.clear()
+    st.pending_paused.clear()
     let next = st.next_helper_id + 1
     st.next_helper_id = next
     st.active_helper_id = next
@@ -619,6 +596,102 @@ fn send_if_running(line : String) -> Unit {
 
 let skydive_capsule_open_err_msg : String = "Failed to open QCC capsule window"
 
+fn start_voice_session_now() -> Unit {
+  let cur = settings::skydive_state_untracked()
+  let logout_failed = cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed)
+  let has_lease = if cur.auth_source == "profile" { has_matching_profile_lease(cur) } else { false }
+  match plan_voice_start(
+    cur.capsule_open,
+    settings::skydive_has_ready_account(cur),
+    cur.auth_source,
+    has_lease,
+    logout_failed,
+  ) {
+    SkydiveVoiceStartPlan::Ignore =>
+    sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+      st.pending_voice_start = false
+      st.pending_mic.clear()
+      st.pending_paused.clear()
+    })
+    SkydiveVoiceStartPlan::RefuseLogoutFailed => {
+      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+        st.pending_voice_start = false
+        st.pending_mic.clear()
+        st.pending_paused.clear()
+      })
+      let _ = refuse_unleased_profile_start(cur)
+    }
+    SkydiveVoiceStartPlan::WaitForLease => {
+      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+        st.pending_voice_start = true
+        st.lease_refresh_attempted = false
+        st.pending_mic.clear()
+        st.pending_paused.clear()
+      })
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, phase: "connecting", last_error: "" }
+      })
+      maybe_refresh_profile_lease(false)
+    }
+    SkydiveVoiceStartPlan::StartNow => {
+      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+        st.pending_voice_start = false
+        st.lease_refresh_attempted = false
+        st.pending_mic.clear()
+        st.pending_paused.clear()
+      })
+      maybe_refresh_profile_lease(false)
+      let ok = send_cmd(start_session_cmd(cur, "", true))
+      if ok {
+        sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.snapshot_fence.begin_session() })
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, phase: "connecting", last_error: "" }
+        })
+      } else {
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{
+            ..s,
+            phase: if s.phase == "connecting" { "idle" } else { s.phase },
+          }
+        })
+      }
+    }
+  }
+}
+
+fn stop_session_and_reset_ui(close_window : Bool) -> Unit {
+  send_if_running(json_obj([("type", codec::Json::String("stop"))]))
+  sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+    st.pending_voice_start = false
+    st.pending_mic.clear()
+    st.pending_paused.clear()
+    st.snapshot_fence.stop_current()
+    let tr = match st.tracker {
+      Some(t) => t
+      None => skydive_client::SkydiveOverlayTracker::new()
+    }
+    tr.reset(open=false, stop=true)
+    st.tracker = Some(tr)
+  })
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{
+      ..settings::skydive_reset_session_fields(s),
+      capsule_open: false,
+    }
+  })
+  if close_window {
+    let wid = settings::skydive_capsule_window_id()
+    if wid > 0 {
+      settings::skydive_set_capsule_window_id(0)
+      ui::window_close_here(wid)
+    }
+  }
+}
+
+fn stop_and_close_capsule_now() -> Unit {
+  stop_session_and_reset_ui(true)
+}
+
 fn open_capsule_now() -> Unit {
   let cur = settings::skydive_state_untracked()
   if cur.capsule_open {
@@ -635,7 +708,7 @@ fn open_capsule_now() -> Unit {
     if moved_work.2 > 0.0 && moved_work.3 > 0.0 {
       let (x, y, w, h) = settings::skydive_quick_cua_frame(
         moved_work,
-        settings::skydive_quick_cua_height(0.0, 0.0),
+        settings::skydive_quick_cua_size().1,
       )
       hostapi::window_set_frame(wid, x, y, w, h)
     }
@@ -648,7 +721,7 @@ fn open_capsule_now() -> Unit {
       }
     })
     with_tracker(fn(tr) { tr.reset(open=true) })
-    maybe_refresh_profile_lease(false)
+    start_voice_session_now()
   } else {
     settings::skydive_update_state(fn(s) {
       settings::SkydiveUiState::{
@@ -661,13 +734,7 @@ fn open_capsule_now() -> Unit {
 }
 
 fn close_capsule_now() -> Unit {
-  let wid = settings::skydive_capsule_window_id()
-  if wid > 0 {
-    settings::skydive_set_capsule_window_id(0)
-    ui::window_close_here(wid)
-  }
-  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, capsule_open: false } })
-  with_tracker(fn(tr) { tr.reset(open=false) })
+  stop_and_close_capsule_now()
 }
 
 fn toggle_capsule_now() -> Unit {
@@ -814,11 +881,14 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
         confirm_total_ms: tot_ms,
         last_error: last_err,
       }
+      let now_ms = settings::skydive_now_ms()
       let mut decision = SkydiveSnapshotDecision::{
         accepted: false,
         overlay: None,
         refresh_lease: false,
       }
+      let mut eff_mic = mic_on
+      let mut eff_paused = paused
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
         let has_lease = match st.lease {
           Some(l) => profile_lease_matches(l.station, l.profile_id, l.access_token, cur_snap.auth_profile_station, cur_snap.auth_profile_id)
@@ -830,23 +900,70 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
         }
         decision = evaluate_helper_snapshot(ev_helper_id, st.active_helper_id, cur_snap.auth_source, has_lease, snap, tr, st.snapshot_fence)
         st.tracker = Some(tr)
+        if decision.accepted {
+          match decision.overlay {
+            Some(ov) => {
+              let mic_reset = phase == "idle" || phase == "error" || activity == "Microphone unavailable"
+              let paused_reset = phase == "idle" || phase == "error"
+              eff_mic = st.pending_mic.reconcile(ov.mic_on, mic_reset, now_ms)
+              eff_paused = st.pending_paused.reconcile(ov.paused, paused_reset, now_ms)
+            }
+            None => ()
+          }
+        }
       })
       if !decision.accepted {
         return
       }
-      settings::skydive_update_state(fn(s) {
-        settings::SkydiveUiState::{
-          ..s,
-          phase: phase,
-          activity: activity,
-          dry_run: dry_run,
-          online: online,
-          last_error: last_err,
-        }
-      })
       match decision.overlay {
-        Some(ov) => apply_tracker_state(ov)
-        None => ()
+        Some(ov) => {
+          let steps : Array[(String, String)] = []
+          for st in ov.steps {
+            steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
+          }
+          let (cid, cact, crem, ctot) = match ov.confirm {
+            Some(c) => (c.id, c.action, c.remaining_ms, c.total_ms)
+            None => ("", "", 0, 0)
+          }
+          let eff_level = if eff_mic { ov.level } else { 0.0 }
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{
+              ..s,
+              phase: phase,
+              activity: activity,
+              dry_run: dry_run,
+              online: online,
+              last_error: last_err,
+              session_gen: ov.session_gen,
+              paused: eff_paused,
+              mic_on: eff_mic,
+              level: eff_level,
+              annotations_count: ov.annotations_count,
+              speech: ov.speech,
+              agent_message: ov.speech,
+              steps: steps,
+              step_copies: ov.step_copies.copy(),
+              draft: ov.draft,
+              drafts: ov.drafts.copy(),
+              draft_nonce: ov.draft_nonce,
+              confirm_id: cid,
+              confirm_action: cact,
+              confirm_remaining_ms: crem,
+              confirm_total_ms: ctot,
+            }
+          })
+        }
+        None =>
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{
+            ..s,
+            phase: phase,
+            activity: activity,
+            dry_run: dry_run,
+            online: online,
+            last_error: last_err,
+          }
+        })
       }
       if decision.refresh_lease {
         maybe_refresh_profile_lease(true)
@@ -980,13 +1097,7 @@ fn handle_hotkey_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   }
   match settings::text(Some(v), "id") {
     "skydive_toggle" => toggle_capsule_now()
-    "skydive_stop" => {
-      let cur = settings::skydive_state_untracked()
-      if !settings::skydive_capsule_can_stop(cur) {
-        send_if_running(json_obj([("type", codec::Json::String("stop"))]))
-      }
-      settings::skydive_capsule_dispatch("stop")
-    }
+    "skydive_stop" => stop_session_and_reset_ui(true)
     _ => ()
   }
 }
@@ -1006,10 +1117,7 @@ pub fn install(w : World) -> Unit {
   ui::when_window_closed(fn(wid) {
     if settings::skydive_is_capsule_window_id(wid) {
       settings::skydive_set_capsule_window_id(0)
-      settings::skydive_update_state(fn(s) {
-        settings::SkydiveUiState::{ ..s, capsule_open: false }
-      })
-      with_tracker(fn(tr) { tr.reset(open=false) })
+      stop_session_and_reset_ui(false)
     }
   })
   settings::skydive_set_actions(settings::SkydiveUiActions::{
@@ -1145,11 +1253,18 @@ pub fn install(w : World) -> Unit {
       settings::skydive_lease_clear_in_flight()
       let cur = settings::skydive_state_untracked()
       if cur.auth_source != "profile" || cur.auth_profile_station == "" || cur.auth_profile_id == "" {
+        sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.pending_voice_start = false })
         return
       }
       if access_token == "" {
+        sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.pending_voice_start = false })
         settings::skydive_update_state(fn(s) {
-          settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Station returned an empty access token" }
+          settings::SkydiveUiState::{
+            ..s,
+            auth_status: "error",
+            auth_error: "Station returned an empty access token",
+            phase: if s.phase == "connecting" { "idle" } else { s.phase },
+          }
         })
         return
       }
@@ -1185,8 +1300,24 @@ pub fn install(w : World) -> Unit {
           auth_error: "",
           auth_logout_failed: false,
           last_error: if clear_last_error { "" } else { s.last_error },
+          phase: if clear_last_error && s.phase == "error" { "idle" } else { s.phase },
         }
       })
+      let after_cur = settings::skydive_state_untracked()
+      let should_start = sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool {
+        let has_lease = match st.lease {
+          Some(l) => profile_lease_matches(l.station, l.profile_id, l.access_token, after_cur.auth_profile_station, after_cur.auth_profile_id)
+          None => false
+        }
+        let go = should_auto_start_voice_on_lease(st.pending_voice_start, after_cur.capsule_open, after_cur.auth_source, has_lease)
+        if go || !after_cur.capsule_open {
+          st.pending_voice_start = false
+        }
+        go
+      })
+      if should_start {
+        start_voice_session_now()
+      }
     },
     auth_clear_lease: fn() {
       settings::skydive_lease_clear_in_flight()
@@ -1217,6 +1348,9 @@ pub fn install(w : World) -> Unit {
       })
     },
     set_hotkey_enabled: fn(next : Bool) {
+      if !next {
+        stop_session_and_reset_ui(true)
+      }
       sync_hotkeys(next, settings::skydive_state_untracked().hotkey_accel)
     },
     set_hotkey_accel: fn(accel : String) {
@@ -1276,20 +1410,34 @@ pub fn install(w : World) -> Unit {
       let cur = settings::skydive_state_untracked()
       let logout_blocked = cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed)
       if !standalone_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), logout_blocked, on) {
+        if mic_press_waits_for_lease(on, cur.auth_source, cur.capsule_open, settings::skydive_capsule_is_running(cur), has_matching_profile_lease(cur)) {
+          // (asks for the account's token, then listens: the person asked for the microphone, and need not press again)
+          start_voice_session_now()
+          return false
+        }
         let _ = refuse_unleased_profile_start(cur)
         return false
       }
+      let now_ms = settings::skydive_now_ms()
       if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
         maybe_refresh_profile_lease(false)
         let ok = send_cmd(start_session_cmd(cur, "", true))
         if ok {
-          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.snapshot_fence.begin_session() })
+          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+            st.snapshot_fence.begin_session()
+            st.pending_mic.arm(on, now_ms, 3000L, 25)
+          })
         }
         return ok
       }
       match skydive_client::skydive_control_line("set_mic", if on { "1" } else { "0" }) {
-        Some(line) => send_if_running(line)
+        Some(line) => {
+          send_if_running(line)
+          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+            st.pending_mic.arm(on, now_ms, 1000L, 12)
+          })
+        }
         None => ()
       }
       true
@@ -1302,29 +1450,29 @@ pub fn install(w : World) -> Unit {
     },
     pause: fn() {
       match skydive_client::skydive_control_line("pause", "") {
-        Some(line) => send_if_running(line)
+        Some(line) => {
+          send_if_running(line)
+          let now_ms = settings::skydive_now_ms()
+          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+            st.pending_paused.arm(true, now_ms, 1000L, 12)
+          })
+        }
         None => ()
       }
     },
     resume: fn() {
       match skydive_client::skydive_control_line("resume", "") {
-        Some(line) => send_if_running(line)
+        Some(line) => {
+          send_if_running(line)
+          let now_ms = settings::skydive_now_ms()
+          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+            st.pending_paused.arm(false, now_ms, 1000L, 12)
+          })
+        }
         None => ()
       }
     },
-    stop: fn() {
-      send_if_running(json_obj([("type", codec::Json::String("stop"))]))
-      let cur_open = settings::skydive_state_untracked().capsule_open
-      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
-        st.snapshot_fence.stop_current()
-        let tr = match st.tracker {
-          Some(t) => t
-          None => skydive_client::SkydiveOverlayTracker::new()
-        }
-        tr.reset(open=cur_open, stop=true)
-        st.tracker = Some(tr)
-      })
-    },
+    stop: stop_and_close_capsule_now,
     confirm_reply: fn(cid : String, review : String) {
       send_if_running(json_obj([
         ("type", codec::Json::String("confirm_reply")),

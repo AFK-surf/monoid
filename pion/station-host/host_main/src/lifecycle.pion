@@ -340,8 +340,9 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane, monitor=Some(mon)), getpid(), 0, None, token, write_health, log_health_err)
   write_volatile_run_file(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
-  // (as the Node station says it: what its agents and the side tests find the door by)
-  io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
+  // (as the Node station says it: what its agents and the side tests find the door by; written whole with its line's end,
+  // which io_eprintln writes apart: the mesh thread's "mesh listening" came in between, and neither line could be read)
+  host_mesh::write_stderr_raw("agents' door open url=http://127.0.0.1:" + m + "/mcp\n")
   if control.fd >= 0 {
     if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() {
       control.finish_pending_vault()

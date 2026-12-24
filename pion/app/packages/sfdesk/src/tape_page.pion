@@ -263,7 +263,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     r.main_to - (if tape_shown_side() is Option::None { r.under } else { 0.0 })
   }
   // (made in the workspace in view, its settings' core; what it says of itself kept with its entry, `k`)
-  let made = fn(kind : String, f : (view::View, settings::Core, () -> settings::Here, () -> Int, (sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, ) -> Unit) {
+  let made_clear = fn(kind : String, f : (view::View, settings::Core, () -> settings::Here, () -> Int, (sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, () -> Unit) -> Unit) {
     Some(
       (
         kind,
@@ -281,13 +281,13 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               last_gen.v = gen
               tape_bar_of(k).page_actions.set(Some((make, side, gen)))
             }
-            p.owns(fn() {
+            let clear_acts = fn() {
               let tb = tape_bar_of(k)
               if last_gen.v > 0 && tb.page_actions.untracked() is Some((_, _, g)) && g == last_gen.v {
                 tb.page_actions.set(Option::None)
               }
-            })
-            |> ignore
+            }
+            p.owns(clear_acts) |> ignore
             match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
               Some(w) => {
                 sfbase::record_entry_identity(k, w.id)
@@ -300,7 +300,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
                 p.covered_box(fn() { wide.tape_at.get() != Page }, fn(a) {
                   a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
-                  f(a, core, here, stint, told, acts)
+                  f(a, core, here, stint, told, acts, clear_acts)
                 })
                 |> ignore
               }
@@ -310,6 +310,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         },
       ),
     )
+  }
+  let made = fn(kind : String, f : (view::View, settings::Core, () -> settings::Here, () -> Int, (sf::PageSaid) -> Unit, ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, ) -> Unit) {
+    made_clear(kind, fn(a, core, here, stint, told, acts, _clear) { f(a, core, here, stint, told, acts) })
   }
   match page {
     // (Home: the board while it is chosen, else the panel's ground: board.mbt)
@@ -368,16 +371,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // (the profiles' place: the profile picked in its list, made once as its page is, none to pick yet the first to add;
     // made in every case, as it has no old view)
     sfbase::Page::Place("profiles") =>
-    made("place/profiles", fn(p, core, here, stint, told, _acts) {
+    made("place/profiles", fn(p, core, here, stint, told, acts) {
       context_node(p)
-      profiles_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips)
+      profiles_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts)
     })
     // (the stations' place: the station picked in its list made once as its page is, none the first to add)
     // (the stations' place: the station picked in its list made once as its page is, none the first to add)
     sfbase::Page::Place("stations") =>
-    made("place/stations", fn(p, core, here, stint, told, _acts) {
+    made("place/stations", fn(p, core, here, stint, told, acts) {
       context_node(p)
-      stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips)
+      stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips, bar_actions=acts)
     })
     // (远程: its canvas beside its sidebar of tabs, the launchpad (remote_hub_node, named by the tape's bar) while none
     // is shown, its tabs' bars their panel's top row, as main's workbench's were: tape_remote_radii)
@@ -606,9 +609,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Station(address)) =>
-    made("station/" + address, fn(p, core, here, stint, told, _acts) {
+    made_clear("station/" + address, fn(p, core, here, stint, told, acts, clear_acts) {
       context_node(p)
-      sfpages::station_node(p, core, src, here, address, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, stint=stint)
+      sfpages::station_node(p, core, src, here, address, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, stint=stint, bar_actions=acts, clear_bar_actions=clear_acts)
     })
     .Setting(.Permissions) =>
     made("permissions", fn(p, core, _here, _stint, told, _acts) {
@@ -646,9 +649,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::workspace_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
     })
     .Setting(.VaultItems) =>
-    made("vault-items", fn(p, core, here, _stint, told, _acts) {
+    made("vault-items", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+      sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.VaultGrants) =>
     made("vault-grants", fn(p, core, here, _stint, told, _acts) {
@@ -762,8 +765,8 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::station_backup_node(p, core, here, st, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.StationMove(st)) =>
-    made("station-move/" + st, fn(p, core, here, _stint, told, _acts) {
-      sfpages::station_move_node(p, core, here, st, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    made("station-move/" + st, fn(p, core, here, _stint, told, acts) {
+      sfpages::station_move_node(p, core, here, st, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     // (a chat, and the new chat that becomes one in place: the same page, a node of the tree's)
     // (a chat, and the new chat that becomes one in place: the same page, a node of the tree's)

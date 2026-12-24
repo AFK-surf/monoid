@@ -1,0 +1,190 @@
+// Regression tests for Wave P4g batched `retire_withdrawn_profiles_with_config`:
+// Verifies EXPLAIN QUERY PLAN (index lookup via sqlite_autoindex_sessions_1, no table scan, no temp B-tree),
+// 0 / 1 / 25 mixed active+warm+archived+missing+cold sessions, exact stop set parity, and SQL count <= 1.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn prb_mk_prof(id : String, rt : String, enabled : Bool, withheld : Array[String]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(rt)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("enabled", base_codec::json_bool(enabled)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ]
+  if withheld.length() > 0 {
+    let ws_arr : Array[base_codec::Json] = []
+    for ws in withheld { ws_arr.push(base_codec::json_str(ws)) }
+    fields.push(("withheld", base_codec::json_arr(ws_arr)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn prb_make_warm() -> (WarmRunner, host_runtime::CancelToken) {
+  let stop = host_runtime::CancelToken::new()
+  let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
+  let wbox = match wbox_r { Ok(b) => b; Err(e) => panic(e) }
+  (WarmRunner::{ id: "claude-warm", stamp: "st", signature: "sig", box: wbox, stop: stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false, lease: None }, stop)
+}
+
+test "profile_retire batch: EXPLAIN QUERY PLAN uses primary key index without SCAN sessions or TEMP B-TREE" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-prb-eqp-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let db_path = dir + "/stillfail.db"
+  let st = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let rows = match db.all(
+    "EXPLAIN QUERY PLAN SELECT s.key, s.runtime, s.profile, s.ws, s.archived_at FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+    [base_codec::json_str("[\"s1\",\"s2\"]")],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let mut saw_pk_search = false
+  for r in rows {
+    let detail = match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" }
+    debug_assert(!detail.contains("SCAN sessions") && !detail.contains("SCAN s "), "unexpected full scan on sessions: " + detail)
+    debug_assert(!detail.contains("TEMP B-TREE"), "unexpected TEMP B-TREE: " + detail)
+    if detail.contains("SEARCH s USING INDEX sqlite_autoindex_sessions_1 (key=?)") { saw_pk_search = true }
+  }
+  debug_assert(saw_pk_search, "expected SEARCH s USING INDEX sqlite_autoindex_sessions_1 (key=?)")
+  let _ = db.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "profile_retire batch: 0, 1, and 25 mixed sessions preserve exact stop semantics with SQL count <= 1" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-prb-mixed-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let db_path = dir + "/stillfail.db"
+  let st = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let _ = sched_policy_ensure(db)
+
+  let sql_count = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _kind : Int, _rows : Int) -> Unit {
+    let _ = sql_count.fetch_add(1)
+  }))
+
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([
+    prb_mk_prof("cc-bad", "claude", true, ["ws1"]),
+    prb_mk_prof("cc-ok", "claude", true, []),
+    prb_mk_prof("cx-off", "codex", false, []),
+  ]))])
+
+  // Case 0: completely empty owner (active=0, warm=0, accounts=0) -> 0 SQL (both with_config and from_disk).
+  let owner0 = wt_test_owner(dir)
+  sql_count.store(0)
+  retire_withdrawn_profiles_with_config(None, db, owner0, cfg, ["ws1", "ws2"], Some("ws1"))
+  retire_withdrawn_profiles_from_disk(w, db, owner0)
+  debug_assert(sql_count.load() == 0, "empty owner must issue 0 SQL, got " + sql_count.load().to_string())
+
+  // Case 0b: only Codex account present -> 0 SQL, account cancelled.
+  let owner_acct = wt_test_owner(dir)
+  let cx_stop = host_runtime::CancelToken::new()
+  let cbox_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let cbox = match cbox_r { Ok(b) => b; Err(e) => panic(e) }
+  owner_acct.accounts.set("cx-off", AccountRunner::new(cbox, cx_stop, Channel::new(1), id="codex-off", assigned=[]))
+  sql_count.store(0)
+  retire_withdrawn_profiles_with_config(None, db, owner_acct, cfg, ["ws1", "ws2"], Some("ws1"))
+  debug_assert(sql_count.load() == 0, "accounts-only owner must issue 0 SQL, got " + sql_count.load().to_string())
+  debug_assert(host_runtime::cancelled(cx_stop), "disabled Codex account cancelled")
+
+  // Case 1: single active session (withdrawn) -> SQL == 1, cancelled + switching/stopping marked.
+  jno_must_run(db, "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES('one-wd','ember','t1','claude','cc-bad','/w','t1',1,1,'ws1',NULL)", [])
+  let owner1 = wt_test_owner(dir)
+  let r1 = r2_make_run("cc-bad", "turn-one", ["cc-bad"])
+  owner1.active.set("one-wd", r1)
+  sql_count.store(0)
+  retire_withdrawn_profiles_with_config(None, db, owner1, cfg, ["ws1", "ws2"], Some("ws1"))
+  debug_assert(sql_count.load() == 1, "single session must issue 1 SQL, got " + sql_count.load().to_string())
+  debug_assert(host_runtime::cancelled(r1.stop), "single withdrawn active cancelled")
+  debug_assert(owner1.switching.get("one-wd") == Some("turn-one") && owner1.stopping.get("one-wd") == Some("turn-one"), "single withdrawn active marked switching/stopping")
+
+  // Case 25: 25 mixed active + warm + archived + missing + empty-profile + other-ws sessions, plus cold sessions.
+  let owner25 = wt_test_owner(dir)
+  let active_stops : Array[(String, host_runtime::CancelToken, Bool, Bool)] = []
+  let warm_stops : Array[(String, host_runtime::CancelToken, Bool)] = []
+
+  // Insert DB rows (indices 0..21 exist; 22..24 are missing from DB; plus 2 cold rows).
+  for i in 0..<25 {
+    let k = "m-" + i.to_string()
+    let is_missing = i == 22 || i == 23 || i == 24
+    let is_archived = i == 3 || i == 15
+    let ws = if i == 6 || i == 18 { "ws2" } else { "ws1" }
+    let prof = if i == 16 { "" } else if (i % 2) == 0 { "cc-bad" } else { "cc-ok" }
+    // Override specific cases:
+    // i=0..9: active only (i=3 archived with cc-bad; i=6 ws2 with cc-bad; evens withdrawn except 6; odds ok except 1/5/9 forced cc-bad)
+    // i=10..11: both active AND warm (i=10 withdrawn -> both cancelled; i=11 archived active + warm -> neither cancelled, active wins)
+    // i=12..21: warm only (i=15 archived cc-bad; i=16 empty profile; i=18 ws2 cc-bad; even indices withdrawn)
+    // i=22: missing active, i=23: missing warm, i=24: missing active+warm
+    let eff_prof = if i == 3 || i == 10 || i == 11 || i == 15 { "cc-bad" } else { prof }
+    let arch_sql = if is_archived || i == 11 { "123456" } else { "NULL" }
+    if !is_missing {
+      jno_must_run(
+        db,
+        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES(?1,'ember',?1,'claude',?2,'/w',?1,1,1,?3," + arch_sql + ")",
+        [base_codec::json_str(k), base_codec::json_str(eff_prof), base_codec::json_str(ws)],
+      )
+    }
+    if i <= 11 || i == 22 || i == 24 {
+      let run_prof = if i == 3 || i == 10 || i == 11 { "cc-bad" } else { prof }
+      let run = r2_make_run(run_prof, "turn-" + i.to_string(), [run_prof])
+      owner25.active.set(k, run)
+      let want_stop = !is_missing && i != 3 && i != 11 && ws == "ws1" && run_prof == "cc-bad"
+      let want_mark = want_stop
+      active_stops.push((k, run.stop, want_stop, want_mark))
+    }
+    if i >= 10 && i != 22 {
+      let (wr, ws_stop) = prb_make_warm()
+      owner25.warm.set(k, wr)
+      let want_stop = if i == 10 {
+        true
+      } else if i == 11 || is_missing || is_archived || eff_prof == "" || ws != "ws1" {
+        false
+      } else {
+        eff_prof == "cc-bad"
+      }
+      warm_stops.push((k, ws_stop, want_stop))
+    }
+  }
+  jno_must_run(db, "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('cold-1','ember','c1','claude','cc-bad','/w','c1',1,1,'ws1'),('cold-2','ember','c2','claude','cc-bad','/w','c2',1,1,'ws1')", [])
+
+  sql_count.store(0)
+  retire_withdrawn_profiles_with_config(None, db, owner25, cfg, ["ws1", "ws2"], Some("ws1"))
+  debug_assert(sql_count.load() == 1, "25 mixed sessions must issue exactly 1 SQL query, got " + sql_count.load().to_string())
+
+  for item in active_stops {
+    let (k, tok, want_stop, want_mark) = item
+    debug_assert(host_runtime::cancelled(tok) == want_stop, "active " + k + " cancelled mismatch: want " + want_stop.to_string())
+    if want_mark {
+      debug_assert(owner25.switching.contains(k) && owner25.stopping.contains(k), "active " + k + " must be marked switching/stopping")
+    } else {
+      debug_assert(!owner25.switching.contains(k) && !owner25.stopping.contains(k), "active " + k + " must NOT be marked switching/stopping")
+    }
+  }
+  for item in warm_stops {
+    let (k, tok, want_stop) = item
+    debug_assert(host_runtime::cancelled(tok) == want_stop, "warm " + k + " cancelled mismatch: want " + want_stop.to_string())
+  }
+
+  for k in owner25.warm.keys() {
+    owner25.warm[k].box.release(w)
+  }
+  cbox.release(w)
+  let _ = db.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}

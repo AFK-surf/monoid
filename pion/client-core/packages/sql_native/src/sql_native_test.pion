@@ -2,7 +2,6 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
-import "sqlite_ffi"
 
 fn must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -43,11 +42,8 @@ fn rig_tmpdir() -> String {
   dir
 }
 
-fn rig(under : String = "") -> Rig {
-  install()
-  // (`SQN_FORCE_WAL_WORKER=1`: every test's databases on the worker, the SQLite linked whatever its version)
-  let forced = rig_getenv(str_data_ptr("SQN_FORCE_WAL_WORKER\u{0}"))
-  if !ptr_is_null(forced) && rig_strlen(forced) == 1L && bytes_from_ptr(forced, 1)[0].to_int() == 49 { force_wal_worker(true) }
+fn rig(w : World, under : String = "") -> Rig {
+  install(w)
   let asked : Array[String] = []
   let dir = rig_tmpdir() + "/sql-native-test-" + rig_getpid().to_string() + "-" + clock_monotonic_us().to_string() + under
   let sh = shell::Shell::with_hooks(
@@ -109,8 +105,8 @@ fn same_readers(r : sql::SqlRow, row : Array[base_codec::Json], what : String) -
   }
 }
 
-test "rows read where they stand answer as the shell's JSON rows, every storage class and edge" {
-  let r = rig()
+test "rows read where they stand answer as the shell's JSON rows, every storage class and edge" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   must(db.use_native, "opened on the driver")
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
@@ -156,8 +152,8 @@ test "rows read where they stand answer as the shell's JSON rows, every storage 
   r.done()
 }
 
-test "a reader that stops early, fails or reads again inside leaves every statement reset for what comes next" {
-  let r = rig()
+test "a reader that stops early, fails or reads again inside leaves every statement reset for what comes next" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   for i in 0..<10 {
@@ -204,8 +200,8 @@ test "a reader that stops early, fails or reads again inside leaves every statem
   r.done()
 }
 
-test "statements stay prepared up to the most a connection keeps, used least recently let go first" {
-  let r = rig()
+test "statements stay prepared up to the most a connection keeps, used least recently let go first" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, ":memory:"))
   must(db.temporary, "in memory")
   for i in 0..<300 {
@@ -213,17 +209,16 @@ test "statements stay prepared up to the most a connection keeps, used least rec
     must(sql::col_int(rows[0], 0) == i, "read " + i.to_string())
   }
   must(kept_count(db.id) <= KEPT_MOST && kept_count(db.id) > 0, "kept " + kept_count(db.id).to_string())
-  let (_, _, now, _) = sqlite_ffi::table_use()
-  must(now <= KEPT_MOST.to_int64() + 4L, "statements prepared now: " + now.to_string())
+  let raw = match db_of(db.id) { Some(d) => d; None => panic("sql_native: missing db") }
+  let now = raw.open_statement_count()
+  must(now == kept_count(db.id) && open_statement_count() <= KEPT_MOST + 4, "statements prepared now: " + now.to_string())
   db.close()
-  must(kept_count(db.id) == -1, "closed")
-  let (_, _, after, _) = sqlite_ffi::table_use()
-  must(after < now, "its statements finalized as it closed")
+  must(kept_count(db.id) == -1 && raw.open_statement_count() == 0 && open_statement_count() < now, "its statements finalized as it closed")
   r.done()
 }
 
-test "a step out of its budget rolls back whole and refuses what follows; budgets are refused where they would roll back another's writes" {
-  let r = rig()
+test "a step out of its budget rolls back whole and refuses what follows; budgets are refused where they would roll back another's writes" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let heavy = "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT x FROM c"
@@ -275,8 +270,8 @@ test "a step out of its budget rolls back whole and refuses what follows; budget
   r.done()
 }
 
-test "what is counted and measured: statements, the total, the meter and a turn's top" {
-  let r = rig()
+test "what is counted and measured: statements, the total, the meter and a turn's top" (w : World) {
+  let r = rig(w)
   let t = sql::statements(r.sh)
   let at = [0L]
   t.clock = fn() -> Int64 { at[0] = at[0] + 3L; at[0] }
@@ -305,8 +300,8 @@ test "what is counted and measured: statements, the total, the meter and a turn'
   r.done()
 }
 
-test "a database deleted is closed and gone; attached ones are left; every one closes as the shell stops" {
-  let r = rig()
+test "a database deleted is closed and gone; attached ones are left; every one closes as the shell stops" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let _ = ok(db.run("INSERT INTO t VALUES (1)"))
@@ -333,7 +328,7 @@ test "a database deleted is closed and gone; attached ones are left; every one c
   r.done()
 }
 
-test "a shell with no directory of its own, or no driver set, is asked as ever" {
+test "a shell with no directory of its own, or no driver set, is asked as ever" (w : World) {
   uninstall()
   let asked : Array[String] = []
   let sh = shell::Shell::stood_in(
@@ -345,7 +340,7 @@ test "a shell with no directory of its own, or no driver set, is asked as ever" 
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  install()
+  install(w)
   let db = ok(sql::Sql::open(sh, "acct"))
   must(!db.use_native && db.id == 7, "asked of the shell")
   let mut rows = 0
@@ -354,8 +349,8 @@ test "a shell with no directory of its own, or no driver set, is asked as ever" 
   uninstall()
 }
 
-test "a directory whose path holds ? or # is a path, never a URI's query or fragment, as the shell opens it" {
-  let r = rig(under="/q?mode=ro#x")
+test "a directory whose path holds ? or # is a path, never a URI's query or fragment, as the shell opens it" (w : World) {
+  let r = rig(w, under="/q?mode=ro#x")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let _ = ok(db.run_typed("INSERT INTO t VALUES (?)", [sql::SqlParam::Int(1)]))
@@ -367,8 +362,8 @@ test "a directory whose path holds ? or # is a path, never a URI's query or frag
   r.done()
 }
 
-test "an exec of more than one statement, or one changing the schema, lets the kept statements go; a transaction's own words keep them" {
-  let r = rig()
+test "an exec of more than one statement, or one changing the schema, lets the kept statements go; a transaction's own words keep them" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, ":memory:"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let _ = ok(db.all("SELECT n FROM t"))
@@ -386,8 +381,8 @@ test "an exec of more than one statement, or one changing the schema, lets the k
   r.done()
 }
 
-test "a budgeted read inside a transaction that SQLite cannot prepare says SQLite's error, never in_transaction" {
-  let r = rig()
+test "a budgeted read inside a transaction that SQLite cannot prepare says SQLite's error, never in_transaction" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, ":memory:"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let _ = ok(db.exec("BEGIN IMMEDIATE"))
@@ -401,29 +396,30 @@ test "a budgeted read inside a transaction that SQLite cannot prepare says SQLit
   r.done()
 }
 
-test "a statement whose last run failed stays kept and runs again; install a second time changes nothing" {
-  let r = rig()
-  install()
+test "a statement whose last run failed stays kept and runs again; install a second time changes nothing" (w : World) {
+  let r = rig(w)
+  install(w)
   let db = ok(sql::Sql::open(r.sh, ":memory:"))
   must(db.use_native, "still the driver's after a second install")
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY)"))
   let q = "INSERT INTO t VALUES (?)"
   let _ = ok(db.run_typed(q, [sql::SqlParam::Text("a")]))
   let kept = kept_count(db.id)
-  let (_, _, before, _) = sqlite_ffi::table_use()
+  let raw = match db_of(db.id) { Some(d) => d; None => panic("sql_native: missing db") }
+  let before = raw.open_statement_count()
   match db.run_typed(q, [sql::SqlParam::Text("a")]) {
     sql::SqlResult::Ok(_) => panic("sql_native: a duplicate key went in")
     sql::SqlResult::Err(e) => must(e.message.contains("UNIQUE"), e.message)
   }
   let _ = ok(db.run_typed(q, [sql::SqlParam::Text("b")]))
-  let (_, _, after, _) = sqlite_ffi::table_use()
+  let after = raw.open_statement_count()
   must(kept_count(db.id) == kept && after == before, "the failed statement was prepared again: " + before.to_string() + " -> " + after.to_string())
   db.close()
   r.done()
 }
 
-test "a burst's rows read where they stand: no write lock taken, its own writes read, gone with its rollback" {
-  let r = rig()
+test "a burst's rows read where they stand: no write lock taken, its own writes read, gone with its rollback" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER, s TEXT)"))
   let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(1), sql::SqlParam::Text("a")]))
@@ -476,7 +472,7 @@ fn change_counter(w : World, path : String) -> Int64 {
 }
 
 test "reading an incremental database after a clean close leaves the header and WAL alone" (w : World) {
-  let r = rig()
+  let r = rig(w)
   let path = r.dir + "/databases/acct.db"
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)"))
@@ -499,8 +495,8 @@ test "reading an incremental database after a clean close leaves the header and 
   r.done()
 }
 
-test "a FULL database switches to incremental and keeps its rows" {
-  let r = rig()
+test "a FULL database switches to incremental and keeps its rows" (w : World) {
+  let r = rig(w)
   ok(sql::Sql::open(r.sh, "seed")).close()
   let _ = ok(sql::delete_db(r.sh, "seed"))
   let db = ok(sql::Sql::attach(r.sh, r.dir + "/databases/full.db", create=true, wait_ms=100))
@@ -516,7 +512,7 @@ test "a FULL database switches to incremental and keeps its rows" {
 }
 
 test "a restart recovers committed rows from the WAL and accepts new writes" (w : World) {
-  let r = rig()
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "source"))
   let _ = ok(db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
   let dir = r.dir + "/databases/"
@@ -538,8 +534,8 @@ test "a restart recovers committed rows from the WAL and accepts new writes" (w 
   r.done()
 }
 
-test "a new in-memory database uses incremental mode and a memory journal" {
-  let r = rig()
+test "a new in-memory database uses incremental mode and a memory journal" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, ":memory:"))
   must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 2, "incremental")
   must(sql::col_text(ok(db.all("PRAGMA journal_mode"))[0], 0) == "memory", "memory journal")
@@ -550,14 +546,14 @@ test "a new in-memory database uses incremental mode and a memory journal" {
 }
 
 test "opening an invalid file releases the connection and its statements" (w : World) {
-  let r = rig()
+  let r = rig(w)
   let path = r.dir + "/databases/bad.db"
   ok(sql::Sql::open(r.sh, "bad")).close()
   match fs_write_bytes(w, path, Bytes::new(4096)) { Ok(_) => (); Err(e) => panic(e) }
-  let (dbs, _, stmts, _) = sqlite_ffi::table_use()
+  let before = open_count()
+  let before_stmts = open_statement_count()
   must(sql::Sql::open(r.sh, "bad") is sql::SqlResult::Err(_), "invalid header refused")
-  let (after, _, kept, _) = sqlite_ffi::table_use()
-  must(after == dbs && kept == stmts, "no handles left open")
+  must(open_count() == before && open_statement_count() == before_stmts, "no handles left open")
   ok(sql::Sql::open(r.sh, "good")).close()
   let _ = ok(sql::delete_db(r.sh, "bad"))
   let _ = ok(sql::delete_db(r.sh, "good"))
@@ -565,14 +561,14 @@ test "opening an invalid file releases the connection and its statements" (w : W
 }
 
 test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" (w : World) {
-  let r = rig()
+  let r = rig(w)
   let fresh = ok(sql::Sql::open(r.sh, "acct"))
   let rows = ok(fresh.all("PRAGMA auto_vacuum"))
   must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
   must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
   must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
-  // (held from other processes either way: `EXCLUSIVE`, or `unix-excl` where the worker gives the WAL back, which
-  // wal_worker_test.pion holds to its contract)
+  // (held from other processes either way: `EXCLUSIVE`, `unix-excl` on Unix, or `<path>-lock` on Windows where the
+  // worker gives the WAL back, which wal_worker_test.pion holds to its contract)
   let locking = sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0)
   must(locking == (if wal_worker_of(fresh.id) > 0L { "normal" } else { "exclusive" }), "locking mode " + locking)
   must((wal_worker_of(fresh.id) > 0L) == wal_worker_usable(), "the worker where the SQLite linked can")
@@ -605,8 +601,8 @@ test "an account's database made new keeps its free pages at its end from its fi
   r.done()
 }
 
-test "the pages read in from a file are counted, only ever growing: the connections closed keep theirs, the mark says them" {
-  let r = rig("-misses")
+test "the pages read in from a file are counted, only ever growing: the connections closed keep theirs, the mark says them" (w : World) {
+  let r = rig(w, under="-misses")
   let t = sql::statements(r.sh)
   t.mark = "sql.total"
   t.begin()
@@ -642,8 +638,8 @@ test "the pages read in from a file are counted, only ever growing: the connecti
   r.done()
 }
 
-test "a PASSIVE checkpoint read as rows moves the file's log into the database and keeps every statement prepared; exec lets them go" {
-  let r = rig("-ckpt")
+test "a PASSIVE checkpoint read as rows moves the file's log into the database and keeps every statement prepared; exec lets them go" (w : World) {
+  let r = rig(w, under="-ckpt")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, body TEXT)"))
   let parts : Array[String] = []
@@ -670,7 +666,7 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   if h > 0L {
     let (b0, l0, _) = said[0]
     must(b0 == 1 && l0 > 0 && kept_count(db.id) == kept, "busy, no statement kept for it")
-    must(ww_settle(h, 1) == 1, "the worker gave it back")
+    must(wal_worker_settle(h, 1) == 1, "the worker gave it back")
     said.clear()
     ask()
     must(said.length() == 1, "one row again")
@@ -695,8 +691,8 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   r.done()
 }
 
-test "WAL samples count bound bytes across commits until a checkpoint and expire on read" {
-  let r = rig()
+test "WAL samples count bound bytes across commits until a checkpoint and expire on read" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
   let take = fn() -> base_codec::Json {
@@ -760,8 +756,8 @@ test "WAL samples count bound bytes across commits until a checkpoint and expire
   r.done()
 }
 
-test "write bytes reserve one overflow key and break ties by fingerprint" {
-  let r = rig()
+test "write bytes reserve one overflow key and break ties by fingerprint" (w : World) {
+  let r = rig(w)
   let st = state()
   for i in 0..<258 {
     note_write_bytes(st, "fp" + i.to_string(), "stmt", 512L)
@@ -780,8 +776,8 @@ test "write bytes reserve one overflow key and break ties by fingerprint" {
   must(st.write_bytes.length() == 0, "uninstall")
 }
 
-test "write samples keep whole UTF-8 characters at the 120 byte limit" {
-  let r = rig()
+test "write samples keep whole UTF-8 characters at the 120 byte limit" (w : World) {
+  let r = rig(w)
   let st = state()
   let mut prefix = "UPDATE t SET v = ? /*"
   while prefix.length() < 119 { prefix = prefix + "x" }
@@ -793,8 +789,8 @@ test "write samples keep whole UTF-8 characters at the 120 byte limit" {
   r.done()
 }
 
-test "only a complete checkpoint clears the native byte count" {
-  let r = rig()
+test "only a complete checkpoint clears the native byte count" (w : World) {
+  let r = rig(w)
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (v TEXT)"))
   db.close()

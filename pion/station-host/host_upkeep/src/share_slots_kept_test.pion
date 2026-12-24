@@ -1,0 +1,175 @@
+import "base_codec"
+import "station_sys"
+
+test "a station started again counts the slots it had granted and its own sessions before it lets anyone in" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  let claim = fn(s : Sharing, at : Int64, peer : String, session : String) -> Bool {
+    match s.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
+      Ok(v) => jtrue(v, "ok")
+      Err(e) => panic("claim failed: " + e)
+    }
+  }
+  let next_of = fn(old : Sharing) -> Sharing {
+    let (s0, _) = ss_make_sharing()
+    let s = Sharing::{ ..s0, data: old.data }
+    s.state.hosted.set("sh-1", [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))])
+    s
+  }
+  let old = ss_host_one("slots-kept", "")
+  debug_assert(claim(old, t0, "peer-a", "s1"), "peer-a has the one slot")
+  debug_assert(old.save_slots(None, t0 + 1000L).is_ok(), "kept as it stops")
+
+  let next = next_of(old)
+  next.load_slots(t0 + 2000L)
+  debug_assert(next.slots_view.with_lock(fn(v) { v.get("sh-1") }) == Some("1:1"), "this station's own chats count it too")
+  debug_assert(!claim(next, t0 + 2000L, "peer-b", "s2"), "no second chat is let in past the cap")
+  debug_assert(claim(next, t0 + 2001L, "peer-a", "s1"), "the one that holds the slot goes on")
+  // A slot whose release was missed ends with the lease it had.
+  let lapsed = next_of(old)
+  lapsed.load_slots(t0 + 2000L)
+  debug_assert(claim(lapsed, t0 + SLOT_LEASE_MS, "peer-b", "s2"), "its lease is no longer than before")
+
+  // This station's own sessions stand until its sessions actor says what runs.
+  let own = ss_host_one("slots-kept-own", "")
+  own.local_active.with_lock(fn(m) { m.set("max", 1) })
+  debug_assert(own.save_slots(None, t0).is_ok(), "its own sessions kept")
+  let after = next_of(own)
+  after.load_slots(t0 + 10L)
+  debug_assert(!claim(after, t0 + 10L, "peer-b", "s2"), "a claim before its own turns are taken up is counted against them")
+  after.local_active.with_lock(fn(m) { m.clear() })
+  debug_assert(claim(after, t0 + 20L, "peer-b", "s2"), "and let in once none runs")
+  // Older than a lease, the file says nothing.
+  let stale = next_of(own)
+  stale.load_slots(t0 + SLOT_LEASE_MS)
+  debug_assert(claim(stale, t0 + SLOT_LEASE_MS, "peer-b", "s2"), "a file from long ago is not read")
+  for s in [old, own] { let _ = wqu_run_sync("/bin/rm", ["-rf", s.data], "/tmp", Some(["PATH=/usr/bin:/bin"])) }
+}
+
+test "a starting station names every slot it took up in one renewal, and one holding none says so to a host started again" (w : World) {
+  station_sys::set_world(w)
+  let root = wqu_tmp_dir("slots-adopt-once")
+  let config = "{\"profiles\":[{\"id\":\"sub-b\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-host\"}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config written")
+  let (s0, _) = ss_make_sharing()
+  let s = Sharing::{ ..s0, data: root }
+  s.adopt_borrowed_slots(1000L, [("sub-b", "s1", "", false), ("sub-b", "s2", "", false), ("sub-b", "s3", "", true)].to_imm())
+  debug_assert(s.slots.borrowed_held.length() == 3 && s.asks.length() == 1, "three slots, one renewal: " + s.asks.length().to_string())
+  debug_assert(s.slots.borrowed_held["s1"].kept_until == 0L && s.slots.borrowed_held["s3"].kept_until > 0L, "a turn not begun has its place only kept")
+  s.asks.clear()
+  s.slots_due(1000L + SLOT_RENEW_MS)
+  debug_assert(s.slots.borrowed_held.length() == 2 && !s.slots.borrowed_held.contains("s3") && s.asks.length() == 1, "a place whose turn never began is let go of")
+  s.slots.borrowed_held.clear()
+  s.asks.clear()
+  s.note_host_slot_epoch("st-host", "ep-1")
+  debug_assert(s.asks.length() == 0, "nothing said on first hearing of it")
+  s.note_host_slot_epoch("st-host", "ep-2")
+  s.slots_due(1000L)
+  debug_assert(s.asks.length() == 1, "a slot let go of while the host was away is not left with it")
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "a place kept for a turn not begun is renewed while its host has it, and takes none from a chat let in since" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let host = ss_host_one("slots-kept-place", "")
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  let claim = fn(at : Int64, peer : String, session : String) -> Bool {
+    match host.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
+      Ok(v) => jtrue(v, "ok")
+      Err(e) => panic("claim failed: " + e)
+    }
+  }
+  let renew = fn(at : Int64) -> Unit {
+    let list = RenewList::new()
+    list.add("sh-1", "s1", true)
+    debug_assert(list.active.length() == 0, "a host from before is not told it is held")
+    let _ = host.handle_slot_renew(at, "peer-a", list.request())
+  }
+  debug_assert(claim(t0, "peer-a", "s1"), "peer-a has the one slot")
+  renew(t0 + 200000L)
+  debug_assert(!claim(t0 + SLOT_LEASE_MS + 1L, "peer-b", "s2"), "renewed: still taken")
+  debug_assert(claim(t0 + SLOT_LEASE_MS + 2L, "peer-a", "s1"), "its turn claims it again")
+  let lapsed = t0 + 2L * SLOT_LEASE_MS + 3L
+  debug_assert(claim(lapsed, "peer-b", "s2"), "its lease ended: another chat is let in")
+  renew(lapsed + 10L)
+  debug_assert(host.slots.hosted.length() == 1 && host.slots.hosted.contains("peer-b\x00s2"), "the place is not taken back past the cap")
+  debug_assert(!claim(lapsed + 11L, "peer-a", "s1"), "its turn waits as any other")
+  // Its slot on another account than its chat has now is no place on this one.
+  host.slots.hosted.clear()
+  host.slots.hosted.set("peer-a\x00s1", HostedSlot::{ peer: "peer-a", session: "s1", as_ws: "", share_id: "sh-0", profile_id: "other", account_key: "another account", expires_at: lapsed + SLOT_LEASE_MS })
+  renew(lapsed + 20L)
+  debug_assert(host.slots.hosted.length() == 0, "let go of, not moved")
+  let _ = wqu_run_sync("/bin/rm", ["-rf", host.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "a host started again is told what is held once no claim is under way, and a grant too late for a kept place is let go of" (w : World) {
+  station_sys::set_world(w)
+  let (root, _, s) = spc_setup("slot-grant-epoch")
+  let config = "{\"profiles\":[{\"id\":\"sub-b\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-host\"}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config written")
+  let _ = spc_drain_asks(s)
+  s.note_host_slot_epoch("st-host", "ep-1")
+  let claim = fn(at : Int64, session : String) -> Int64 {
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    s.claim_borrowed_slot(at, "sub-b", session, false, reply)
+    s.next
+  }
+  let granted = share_json("{\"ok\":true,\"slotEpoch\":\"ep-2\"}")
+  let first = claim(1000L, "s1")
+  let second = claim(1000L, "s2")
+  let _ = spc_drain_asks(s)
+  s.slot_claim_answered_ok(1001L, first, granted)
+  s.slots_due(1001L)
+  debug_assert(spc_drain_asks(s).length() == 0, "the other claim may have been granted too: nothing said that leaves it out")
+  s.slot_claim_answered_ok(1002L, second, granted)
+  s.slots_due(1002L)
+  let said = spc_drain_asks(s)
+  debug_assert(said.length() == 1 && jstr(said[0].2, "method") == "share.slotRenew", "one renewal")
+  debug_assert((match jget(said[0].2, "active") { Arr(xs) => xs.length(); _ => 0 }) == 2, "both are held")
+
+  // The renewal due every SLOT_RENEW_MS waits for a claim as well, but not for good.
+  let beat = s.slots.next_renew_at
+  let asked = claim(beat - 1L, "s4")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat)
+  debug_assert(spc_drain_asks(s).length() == 0, "a renewal due would leave out what the host may have granted")
+  s.slots.pending_claims[asked].replied = true
+  s.slots_due(beat + 1L)
+  debug_assert(spc_drain_asks(s).length() == 1, "said once it is settled")
+  let _ = claim(beat + SLOT_RENEW_MS, "s5")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat + SLOT_RENEW_MS)
+  let _ = claim(beat + SLOT_RENEW_MS + SLOT_RENEW_PUT_OFF_MS, "s6")
+  let _ = spc_drain_asks(s)
+  s.slots_due(beat + SLOT_RENEW_MS + SLOT_RENEW_PUT_OFF_MS)
+  debug_assert(spc_drain_asks(s).length() == 1, "one put off for long is said all the same")
+  // Claims going on: the slots turns hold are renewed no oftener than ever, and none of theirs brings no renewal.
+  let forced = beat + SLOT_RENEW_MS + SLOT_RENEW_PUT_OFF_MS
+  let _ = claim(forced + SLOT_RENEW_PUT_OFF_MS, "s7")
+  let _ = spc_drain_asks(s)
+  s.slots_due(forced + SLOT_RENEW_PUT_OFF_MS)
+  debug_assert(spc_drain_asks(s).length() == 0, "just renewed: not again so soon")
+  let _ = claim(forced + SLOT_RENEW_MS, "s8")
+  s.slots.borrowed_held.clear()
+  for tok in s.slots.pending_claims.keys() { if s.slots.pending_claims[tok].session != "s8" { let _ = s.slots.pending_claims.remove(tok) } }
+  let _ = spc_drain_asks(s)
+  s.slots_due(forced + SLOT_RENEW_MS)
+  debug_assert(spc_drain_asks(s).length() == 0, "with no turn's slot to keep, a claim under way alone brings none")
+  s.slots.pending_claims.clear()
+  s.slots_due(forced + SLOT_RENEW_MS + 1L)
+  debug_assert(spc_drain_asks(s).length() == 1, "and it is said whole once settled")
+
+  // A turn not begun whose claim was given up on (an account that starts none without its host's word).
+  s.slots.borrowed_held.clear()
+  s.adopt_borrowed_slots(2000L, [("sub-b", "s3", "", true)].to_imm())
+  let late = claim(2000L, "s3")
+  s.slots.pending_claims[late].replied = true
+  let _ = spc_drain_asks(s)
+  s.slot_claim_answered_ok(6000L, late, granted)
+  let after = spc_drain_asks(s)
+  debug_assert(after.length() == 1 && jstr(after[0].2, "method") == "share.slotRelease" && jstr(after[0].2, "session") == "s3", "its slot is given back")
+  debug_assert(!s.slots.borrowed_held.contains("s3"), "and named in no later renewal")
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}

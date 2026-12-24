@@ -3747,7 +3747,7 @@ jobs:
         run: |
           set -euo pipefail
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          toolchain_rev=$(python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))')
           printf '%s\n' "$toolchain_rev" > "$toolchain_file"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -3911,7 +3911,7 @@ jobs:
           for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
               if line.startswith('{"ok":'):
                   d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 26, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  assert d.get("ok") is True and d.get("total", 0) >= 29, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
                   t = d.get("timings") or {}
                   print(f"[host-sessions-guards] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
                   found = True
@@ -4132,7 +4132,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -4186,7 +4186,7 @@ jobs:
             done
           fi
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$toolchain_file"
           toolchain_rev="$(cat "$toolchain_file")"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
@@ -4343,14 +4343,16 @@ jobs:
           # --jobs 8: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
           # so the VM's 3 cores sit idle at the default 3; at >= 8, pionc caps forked emit workers to jobs / 2 (4 vs 6),
           # keeping peak compile RSS bounded on the 7 GB macOS runner while matching Linux host_sessions.
-          ( set -o pipefail; pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hm_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hm_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Static source-scanning tests across host_upkeep and host_plugins always run on affected PR / merge_group
-          # runs that skipped any test, so cross-package invariants are never skipped. When affected-v1 already ran
-          # every candidate (skipped == 0), skip the duplicate pass.
+          # Static source-scanning test in host_plugins always runs on affected PR / merge_group runs that skipped
+          # any test in host_plugins, so its invariant is never skipped (host_upkeep's two static source guards moved
+          # to zero-dependency host_static_guards, run unconditionally in Linux station-host-sessions). When
+          # affected-v1 already ran every candidate in host_plugins (skipped == 0), skip the duplicate pass even if
+          # other untouched packages were skipped.
           run_guards=0
           if [ "$use_aff" -eq 1 ]; then
             if python3 - "$hm_out" <<'PY'
@@ -4373,22 +4375,34 @@ jobs:
                   sys.exit(1)
               if not isinstance(pkgs, list) or not pkgs:
                   sys.exit(1)
+              required = {"host_plugins"}
               names = {p.get("package") for p in pkgs if isinstance(p, dict)}
-              if not {"host_upkeep", "host_plugins"}.issubset(names):
+              if not required.issubset(names):
                   sys.exit(1)
+              sel_sum = 0
               cand_sum = 0
+              guard_seen = set()
               for p in pkgs:
                   if not isinstance(p, dict):
                       sys.exit(1)
+                  name = p.get("package")
                   c = p.get("candidates")
                   s = p.get("selected")
                   k = p.get("skipped")
-                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
+                  if not (
+                      type(c) is int and type(s) is int and type(k) is int
+                      and c >= 0 and s >= 0 and k >= 0 and s + k == c
+                  ):
                       sys.exit(1)
+                  if name in required:
+                      if name in guard_seen or not (c > 0 and s == c and k == 0):
+                          sys.exit(1)
+                      guard_seen.add(name)
+                  sel_sum += s
                   cand_sum += c
-              if d.get("total") != cand_sum:
+              if guard_seen != required or d.get("total") != sel_sum:
                   sys.exit(1)
-              print(f"[station-host-macos-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
+              print(f"[station-host-macos-guards] skipped (affected-v1 ran all host_plugins, total={sel_sum}/{cand_sum})")
               sys.exit(0)
           sys.exit(1)
           PY
@@ -4399,31 +4413,7 @@ jobs:
             fi
           fi
           if [ "$run_guards" -eq 1 ]; then
-            pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
-              --filter "each periodic step has one caller in the station, so none runs twice" \
-              --filter "parity(storage-classes): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST" \
-              > "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" 2>&1 & test_pid=$!
-            grc=0
-            wait "$test_pid" || grc=$?
-            test_pid=
-            if [ "$grc" -ne 0 ]; then
-              tail -n 40 "$RUNNER_TEMP/station-host-macos-guards-upkeep.out"
-              exit "$grc"
-            fi
-            python3 - "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" <<'PY'
-          import json, sys
-          found = False
-          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
-              if line.startswith('{"ok":'):
-                  d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 2, f"bad upkeep guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
-                  t = d.get("timings") or {}
-                  print(f"[station-host-macos-guards:host_upkeep] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
-                  found = True
-                  break
-          assert found, "missing JSON summary line (host_upkeep)"
-          PY
-            pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
               --filter "connect (1): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module" \
               > "$RUNNER_TEMP/station-host-macos-guards-plugins.out" 2>&1 & test_pid=$!
             grc=0
@@ -4612,7 +4602,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -4669,7 +4659,7 @@ jobs:
             done
           fi
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$toolchain_file"
           toolchain_rev="$(cat "$toolchain_file")"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
@@ -4852,7 +4842,7 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          ( set -o pipefail; pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
@@ -4908,7 +4898,7 @@ jobs:
             fi
           fi
           if [ "$run_guards" -eq 1 ]; then
-            pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
               --filter "parity(skills-list): every built-in station skill has valid YAML frontmatter" \
               --filter "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans" \
               --filter "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows" \
@@ -5148,7 +5138,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -5254,7 +5244,7 @@ jobs:
         run: |
           set -euo pipefail
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$PION_TOOLCHAIN_FILE"
           real_clang="$(xcrun --find clang)"
           cc_wrap="$RUNNER_TEMP/pion-rt-cc"
           printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
@@ -5773,7 +5763,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ]; then
+          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -d "$PREFIX/share/pion/std" ]; then
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
             git -C "$PION_SRC" init -q
@@ -7288,6 +7278,7 @@ jobs:
           key: app-mac-dmg-bg-v1-${{ hashFiles('pion/app/scripts/mac-dmg-bg.swift') }}
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Fetch unsigned beta Mac bundle from R2 handoff
         if: needs.desktop-build.outputs.hand != ''
         env:
@@ -7676,39 +7667,71 @@ jobs:
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
-      - id: node-keep
+      # Overlap merge_group artifact lookup (plus a 16-commit blobless history window) with node, updater, MSVC, and natives.
+      - name: Try reuse merge_group Windows x64 stillfail_host artifact, started
+        id: mq-prebuilt-start
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
         run: |
-          v=$(tr -d 'v[:space:]' < .node-version); d="$RUNNER_TOOL_CACHE/node/$v/x64"
-          echo "dir=$d" >> "$GITHUB_OUTPUT"
-          echo "key=node-win32-x64-$v" >> "$GITHUB_OUTPUT"
-          [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.node-keep.outputs.kept != 'true' && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ steps.node-keep.outputs.dir }}
-            ${{ steps.node-keep.outputs.dir }}.complete
-          key: ${{ steps.node-keep.outputs.key }}
-      - if: steps.node-keep.outputs.kept != 'true' && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ steps.node-keep.outputs.dir }}
-            ${{ steps.node-keep.outputs.dir }}.complete
-          key: ${{ steps.node-keep.outputs.key }}
-      - id: node
+          M="$(cygpath -u "$RUNNER_TEMP")/mq-win-x64-job"
+          M_OUT="$RUNNER_TEMP/mq-win-x64-job/out"
+          DEST="$RUNNER_TEMP/mq-win-x64"
+          rm -rf "$M" "$DEST" && mkdir -p "$M"
+          nohup bash -c '
+            set -u
+            M="$1"; M_OUT="$2"; DEST="$3"
+            rc=0
+            (
+              if [ -f "$(git rev-parse --git-path shallow)" ]; then
+                head_sha="$(git rev-parse --verify HEAD)"
+                bash scripts/with-timeout.sh 20 git fetch -q --depth=16 --filter=blob:none --no-tags origin "$head_sha" || \
+                  echo "mq-reuse: shallow depth=16 fetch failed; checking HEAD only" >&2
+              fi
+              PY="$(command -v python3 || command -v python || true)"
+              [ -n "$PY" ] || { echo "mq-reuse: python not found" >&2; exit 1; }
+              "$PY" pion/app/scripts/ci_mq_artifact.py fetch --kind win-x64 --dest "$DEST" --max-depth 16 --timeout 30 --github-output "$M_OUT" || exit $?
+              if [ -s "$DEST/libstillfail_win_x64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+                {
+                  echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_x64.a"
+                  echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+                  echo "STILLFAIL_PREBUILT_DIR=$DEST"
+                } > "$M/env"
+              fi
+            ) > "$M/log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$M/status.tmp" && mv "$M/status.tmp" "$M/status"
+          ' _ "$M" "$M_OUT" "$DEST" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
+      # Reuse the runner's preinstalled Node 24.x (verified by .github/actions/node's .mts probe), falling back to the
+      # node-win32-x64-<ver> Actions cache and setup-node if absent or incompatible.
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      # Overlap the bundled beta station fetch with updater, MSVC, natives, clang, and win.sh build (shared by still.fail and monoid).
+      - name: Bundled station (win32-x64), fetch started
+        id: app-station-start
         run: |
-          d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/x64"
-          [ -x "$d/node.exe" ] || exit 0
-          cygpath -w "$d" >> "$GITHUB_PATH"
-          echo "kept=true" >> "$GITHUB_OUTPUT"
-          # (the natives' keys, the three the app links, made beside MSVC's setup)
-          K=$RUNNER_TEMP/native-keys; mkdir -p "$K"
-          nohup bash -c 'PATH="$1:$PATH"; k="natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" && printf %s "$k" > "$0/key"; echo $? > "$0/status"' "$K" "$d" > /dev/null 2>&1 &
-      - if: steps.node.outputs.kept != 'true'
-        uses: actions/setup-node@v7
-        with: { node-version-file: .node-version, package-manager-cache: false }
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          rm -rf "$D" && mkdir -p "$D"
+          nohup bash -c 'd="$0"; dw="$(cygpath -w "$d")"; node scripts/app-station.ts "$dw" win32-x64 beta > "$d/log" 2>&1; rc=$?; if [ "$rc" -eq 0 ] && [ ! -f "$d/station.zip" ]; then touch "$d/.none"; fi; printf "%s\n" "$rc" > "$d/status.tmp"; mv "$d/status.tmp" "$d/status"' "$D" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$D/winpid" 2>/dev/null || true
+      - name: The Windows natives' keys, started
+        id: native-keys-start
+        run: |
+          K="$(cygpath -u "$RUNNER_TEMP")/native-keys"
+          rm -rf "$K" && mkdir -p "$K"
+          nohup bash -c '
+            set -u
+            K="$1"; rc=0
+            (
+              shell_key="$(node scripts/native.ts key shell win32-x64)" || exit $?
+              ghostty_key="$(node scripts/native.ts key ghostty-vt win32-x64)" || exit $?
+              [ -n "$shell_key" ] && [ -n "$ghostty_key" ] || { echo "native-keys: empty key" >&2; exit 1; }
+              printf "%s" "natives-win32-x64-$shell_key-$ghostty_key" > "$K/key.tmp" && mv "$K/key.tmp" "$K/key"
+            ) > "$K/log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$K/status.tmp" && mv "$K/status.tmp" "$K/status"
+          ' _ "$K" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$K/winpid" 2>/dev/null || true
       - uses: actions/download-artifact@v8
         with:
           name: desktop-updater-win-${{ github.sha }}
@@ -7718,10 +7741,15 @@ jobs:
       - name: The Windows natives' keys
         id: native-keys
         run: |
-          K=$RUNNER_TEMP/native-keys
-          if [ -d "$K" ]; then while [ ! -f "$K/status" ]; do sleep 0.2; done; fi
-          if [ "$(cat "$K/status" 2>/dev/null)" = 0 ]; then echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
-          else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"; fi
+          K="$(cygpath -u "$RUNNER_TEMP")/native-keys"
+          node pion/app/scripts/waitfor.mjs --deadline 30 --what "native-keys (win32-x64)" --exists "$(cygpath -w "$K/status")" > /dev/null || { cat "$K/log" 2>/dev/null || true; exit 1; }
+          rc="$(tr -d '\r\n' < "$K/status" 2>/dev/null || true)"
+          if [ "$rc" != 0 ] || [ ! -s "$K/key" ]; then
+            cat "$K/log" 2>/dev/null || true
+            echo "::error::native-keys failed (exit ${rc:-missing})"
+            exit 1
+          fi
+          echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -7738,25 +7766,15 @@ jobs:
           node scripts/native.ts fetch ghostty-vt win32-x64
       - name: Try reuse merge_group Windows x64 stillfail_host artifact
         id: mq-prebuilt
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          PY="$(command -v python3 || command -v python)"
-          DEST="$RUNNER_TEMP/mq-win-x64"
-          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
-            --kind win-x64 \
-            --dest "$DEST" \
-            --max-depth 16 \
-            --timeout 30 \
-            --github-output "$GITHUB_OUTPUT"
-          if [ -s "$DEST/libstillfail_win_x64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
-            {
-              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_x64.a"
-              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
-              echo "STILLFAIL_PREBUILT_DIR=$DEST"
-            } >> "$GITHUB_ENV"
-          fi
+          M="$(cygpath -u "$RUNNER_TEMP")/mq-win-x64-job"
+          node pion/app/scripts/waitfor.mjs --deadline 55 --what "mq-prebuilt (win-x64)" --exists "$(cygpath -w "$M/status")" > /dev/null || { cat "$M/log" 2>/dev/null || true; exit 1; }
+          cat "$M/log" 2>/dev/null || true
+          rc="$(tr -d '\r\n' < "$M/status" 2>/dev/null || true)"
+          [ "$rc" = 0 ] || { echo "::error::mq-prebuilt failed (exit ${rc:-missing})"; exit 1; }
+          [ -s "$M/out" ] && grep -q '^hit=' "$M/out" || { echo "::error::mq-prebuilt produced no hit output"; exit 1; }
+          cat "$M/out" >> "$GITHUB_OUTPUT"
+          [ ! -s "$M/env" ] || cat "$M/env" >> "$GITHUB_ENV"
       # The beta app built in the background from here on, as the
       # release builds it (STILLFAIL_VARIANT, INVAR_BUILD: release.sh takes it as built, STILLFAIL_WIN_BUILT); "Build, pack and sign"
       # waits for it. The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
@@ -7846,6 +7864,17 @@ jobs:
           echo "(waited $((SECONDS - t0)) s for it)"
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          as_wait=$(( JOB_END - $(date +%s) - 35 )); [ "$as_wait" -ge 15 ] || as_wait=15; [ "$as_wait" -le 120 ] || as_wait=120
+          node pion/app/scripts/waitfor.mjs --deadline "$as_wait" --what "app-station (win32-x64)" --exists "$(cygpath -w "$D/status")" > /dev/null || { cat "$D/log" 2>/dev/null || true; exit 1; }
+          cat "$D/log" 2>/dev/null || true
+          as_rc="$(tr -d '\r\n' < "$D/status" 2>/dev/null || true)"
+          [ "$as_rc" = 0 ] || { echo "::error::app-station failed (exit ${as_rc:-missing})"; exit 1; }
+          if ! { [ -f "$D/station.zip" ] && [ -s "$D/station.build" ]; } && [ ! -f "$D/.none" ]; then
+            echo "::error::app-station produced neither station.zip+station.build nor .none"
+            exit 1
+          fi
+          export STILLFAIL_STATION_DIR="$D"
           build=$(cat "$B/build")
           used=$(( $(date +%s) - JOB_BEGAN ))
           monoid=""
@@ -7903,6 +7932,15 @@ jobs:
         with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true, compression-level: 0 }
       # (main's caches, however the build ended, last: after the release is put, never holding it back: what a cut build
       # left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
+      - name: Unfinished background helpers, stopped
+        if: always()
+        run: |
+          for d in "$(cygpath -u "$RUNNER_TEMP")/mq-win-x64-job" "$(cygpath -u "$RUNNER_TEMP")/native-keys" "$(cygpath -u "$RUNNER_TEMP")/app-station"; do
+            if [ ! -s "$d/status" ] && [ -s "$d/winpid" ]; then
+              wp="$(tr -d '\r\n' < "$d/winpid" 2>/dev/null || true)"
+              case "$wp" in ''|*[!0-9]*|0) ;; *) taskkill //F //T //PID "$wp" > /dev/null 2>&1 || true ;; esac
+            fi
+          done
       - name: What a cut build left running, stopped
         if: always() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         run: |
@@ -8041,11 +8079,87 @@ jobs:
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
+      # Overlap merge_group artifact lookup (plus a 16-commit blobless history window) with node, updater, MSVC, and natives.
+      - name: Try reuse merge_group Windows ARM64 stillfail_host artifact, started
+        id: mq-prebuilt-start
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: |
+          M="$(cygpath -u "$RUNNER_TEMP")/mq-win-arm64-job"
+          M_OUT="$RUNNER_TEMP/mq-win-arm64-job/out"
+          DEST="$RUNNER_TEMP/mq-win-arm64"
+          rm -rf "$M" "$DEST" && mkdir -p "$M"
+          nohup bash -c '
+            set -u
+            M="$1"; M_OUT="$2"; DEST="$3"
+            rc=0
+            (
+              if [ -f "$(git rev-parse --git-path shallow)" ]; then
+                head_sha="$(git rev-parse --verify HEAD)"
+                bash scripts/with-timeout.sh 20 git fetch -q --depth=16 --filter=blob:none --no-tags origin "$head_sha" || \
+                  echo "mq-reuse: shallow depth=16 fetch failed; checking HEAD only" >&2
+              fi
+              PY="$(command -v python3 || command -v python || true)"
+              [ -n "$PY" ] || { echo "mq-reuse: python not found" >&2; exit 1; }
+              "$PY" pion/app/scripts/ci_mq_artifact.py fetch --kind win-arm64 --dest "$DEST" --max-depth 16 --timeout 30 --github-output "$M_OUT" || exit $?
+              if [ -s "$DEST/libstillfail_win_arm64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+                {
+                  echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_arm64.a"
+                  echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+                  echo "STILLFAIL_PREBUILT_DIR=$DEST"
+                } > "$M/env"
+              fi
+            ) > "$M/log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$M/status.tmp" && mv "$M/status.tmp" "$M/status"
+          ' _ "$M" "$M_OUT" "$DEST" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$M/winpid" 2>/dev/null || true
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      # Overlap the bundled beta station fetch with updater, MSVC, natives, clang, and win.sh build (shared by still.fail and monoid).
+      - name: Bundled station (win32-arm64), fetch started
+        id: app-station-start
+        run: |
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          rm -rf "$D" && mkdir -p "$D"
+          nohup bash -c 'd="$0"; dw="$(cygpath -w "$d")"; node scripts/app-station.ts "$dw" win32-arm64 beta > "$d/log" 2>&1; rc=$?; if [ "$rc" -eq 0 ] && [ ! -f "$d/station.zip" ]; then touch "$d/.none"; fi; printf "%s\n" "$rc" > "$d/status.tmp"; mv "$d/status.tmp" "$d/status"' "$D" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$D/winpid" 2>/dev/null || true
+      - name: The Windows natives' keys, started
+        id: native-keys-start
+        run: |
+          K="$(cygpath -u "$RUNNER_TEMP")/native-keys"
+          rm -rf "$K" && mkdir -p "$K"
+          nohup bash -c '
+            set -u
+            K="$1"; rc=0
+            (
+              shell_key="$(node scripts/native.ts key shell win32-arm64)" || exit $?
+              ghostty_key="$(node scripts/native.ts key ghostty-vt win32-arm64)" || exit $?
+              [ -n "$shell_key" ] && [ -n "$ghostty_key" ] || { echo "native-keys: empty key" >&2; exit 1; }
+              printf "%s" "natives-win32-arm64-$shell_key-$ghostty_key" > "$K/key.tmp" && mv "$K/key.tmp" "$K/key"
+            ) > "$K/log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$K/status.tmp" && mv "$K/status.tmp" "$K/status"
+          ' _ "$K" > /dev/null 2>&1 < /dev/null &
+          cat "/proc/$!/winpid" > "$K/winpid" 2>/dev/null || true
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-updater-win-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
+        run: |
+          K="$(cygpath -u "$RUNNER_TEMP")/native-keys"
+          node pion/app/scripts/waitfor.mjs --deadline 30 --what "native-keys (win32-arm64)" --exists "$(cygpath -w "$K/status")" > /dev/null || { cat "$K/log" 2>/dev/null || true; exit 1; }
+          rc="$(tr -d '\r\n' < "$K/status" 2>/dev/null || true)"
+          if [ "$rc" != 0 ] || [ ! -s "$K/key" ]; then
+            cat "$K/log" 2>/dev/null || true
+            echo "::error::native-keys failed (exit ${rc:-missing})"
+            exit 1
+          fi
+          echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -8062,25 +8176,15 @@ jobs:
           node scripts/native.ts fetch ghostty-vt win32-arm64
       - name: Try reuse merge_group Windows ARM64 stillfail_host artifact
         id: mq-prebuilt
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          PY="$(command -v python3 || command -v python)"
-          DEST="$RUNNER_TEMP/mq-win-arm64"
-          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
-            --kind win-arm64 \
-            --dest "$DEST" \
-            --max-depth 16 \
-            --timeout 30 \
-            --github-output "$GITHUB_OUTPUT"
-          if [ -s "$DEST/libstillfail_win_arm64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
-            {
-              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_arm64.a"
-              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
-              echo "STILLFAIL_PREBUILT_DIR=$DEST"
-            } >> "$GITHUB_ENV"
-          fi
+          M="$(cygpath -u "$RUNNER_TEMP")/mq-win-arm64-job"
+          node pion/app/scripts/waitfor.mjs --deadline 55 --what "mq-prebuilt (win-arm64)" --exists "$(cygpath -w "$M/status")" > /dev/null || { cat "$M/log" 2>/dev/null || true; exit 1; }
+          cat "$M/log" 2>/dev/null || true
+          rc="$(tr -d '\r\n' < "$M/status" 2>/dev/null || true)"
+          [ "$rc" = 0 ] || { echo "::error::mq-prebuilt failed (exit ${rc:-missing})"; exit 1; }
+          [ -s "$M/out" ] && grep -q '^hit=' "$M/out" || { echo "::error::mq-prebuilt produced no hit output"; exit 1; }
+          cat "$M/out" >> "$GITHUB_OUTPUT"
+          [ ! -s "$M/env" ] || cat "$M/env" >> "$GITHUB_ENV"
       # As desktop-win's, for aarch64-pc-windows-msvc (pionc's arm64_win), cross-built here: Visual Studio's
       # x64 clang named aarch64-pc-windows-msvc-clang(++) beside itself, which takes its target from that prefix (win.sh
       # picks it up); main's CAS falls back to pion-ui.yml's pion-app-host-windows-arm64', which builds the same library
@@ -8103,11 +8207,6 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-      - uses: actions/download-artifact@v8
-        with:
-          name: desktop-updater-win-${{ github.sha }}
-          path: ${{ runner.temp }}/updater
-      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started
@@ -8173,6 +8272,17 @@ jobs:
           echo "(waited $((SECONDS - t0)) s for it)"
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          as_wait=$(( JOB_END - $(date +%s) - 35 )); [ "$as_wait" -ge 15 ] || as_wait=15; [ "$as_wait" -le 120 ] || as_wait=120
+          node pion/app/scripts/waitfor.mjs --deadline "$as_wait" --what "app-station (win32-arm64)" --exists "$(cygpath -w "$D/status")" > /dev/null || { cat "$D/log" 2>/dev/null || true; exit 1; }
+          cat "$D/log" 2>/dev/null || true
+          as_rc="$(tr -d '\r\n' < "$D/status" 2>/dev/null || true)"
+          [ "$as_rc" = 0 ] || { echo "::error::app-station failed (exit ${as_rc:-missing})"; exit 1; }
+          if ! { [ -f "$D/station.zip" ] && [ -s "$D/station.build" ]; } && [ ! -f "$D/.none" ]; then
+            echo "::error::app-station produced neither station.zip+station.build nor .none"
+            exit 1
+          fi
+          export STILLFAIL_STATION_DIR="$D"
           build=$(cat "$B/build")
           used=$(( $(date +%s) - JOB_BEGAN ))
           monoid=""
@@ -8229,6 +8339,15 @@ jobs:
         timeout-minutes: 1
         with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true, compression-level: 0 }
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
+      - name: Unfinished background helpers, stopped
+        if: always()
+        run: |
+          for d in "$(cygpath -u "$RUNNER_TEMP")/mq-win-arm64-job" "$(cygpath -u "$RUNNER_TEMP")/native-keys" "$(cygpath -u "$RUNNER_TEMP")/app-station"; do
+            if [ ! -s "$d/status" ] && [ -s "$d/winpid" ]; then
+              wp="$(tr -d '\r\n' < "$d/winpid" 2>/dev/null || true)"
+              case "$wp" in ''|*[!0-9]*|0) ;; *) taskkill //F //T //PID "$wp" > /dev/null 2>&1 || true ;; esac
+            fi
+          done
       - name: A cut build, stopped
         if: always() && steps.started.outcome == 'success' && steps.build.outcome != 'success'
         run: |
@@ -8414,11 +8533,12 @@ jobs:
   # 2026-11-12, every part's release skipped with one put), Android's cut at five minutes (main 44147606865, 2026-11-17).
   # A failed part leaves its feed as it was, stays main's red, and `done` waits for every part it planned, so
   # deployed/beta stays and the next run plans it again.
-  # A feed never goes backward between rounds, provided no superseded main run is ever run again (.github/AGENTS.md: it
-  # would put its older build, and done force-moves the tag): every put-* is a job of this workflow, inside its one
-  # concurrency group (pipeline-refs/heads/main, never cancelled in progress), so the next main run starts only once this
-  # run's last put ended, and its put of a part is the later one. Nothing else guards it (release-put.sh puts what it is
-  # given), so no put-* takes a concurrency of its own nor moves to pipeline-after.yml (test/pipeline-gates.test.ts).
+  # A feed never goes backward between rounds: scripts/release-put.sh refuses a feed whose build is below the bucket's
+  # before it puts anything, so a superseded main run made again fails at its put-* and done records nothing (what it
+  # deploys beside the feeds, the clouds and the web, has no such look: .github/AGENTS.md). It looks, then puts: every
+  # put-* is a job of this workflow, inside its one concurrency group (pipeline-refs/heads/main, never cancelled in
+  # progress), so the next main run starts only once this run's last put ended. So no put-* takes a concurrency of its
+  # own nor moves to pipeline-after.yml (test/pipeline-gates.test.ts).
   # Handovers are never dropped here: a `--failed` rerun of this run reruns a put after a job it needs (monoid-api)
   # failed, while the builds, not rerun, keep their hand keys and would find them gone. What stays is deleted after two
   # days by scripts/release-prune.ts.

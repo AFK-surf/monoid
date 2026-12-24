@@ -108,6 +108,11 @@ fn is_device_global_topic(name : String) -> Bool {
 }
 
 ///|
+fn is_aggregate_topic(name : String) -> Bool {
+  name == "workspaces" || name == "lockPrompts" || name == "downloads" || name == "usageRecap"
+}
+
+///|
 /// Whether `topic` is affected by an authorization/vault boundary of `scope`.
 pub fn topic_matches_scope(topic : codec::Json, scope_ : AuthScope) -> Bool {
   topic_matches_scope_with(topic, scope_, is_device_global_topic)
@@ -200,7 +205,7 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
     .Workspace(ws) =>
     if is_device_global(name) {
       false
-    } else if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+    } else if is_aggregate_topic(name) {
       true
     } else {
       match topic_workspace(topic) {
@@ -674,7 +679,7 @@ fn Client::current_auth_gen(self : Client, topic : codec::Json) -> Int {
   if (self.device_global_policy)(name) {
     return 0
   }
-  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+  if is_aggregate_topic(name) {
     return if self.aggregate_auth_gen > self.global_auth_gen { self.aggregate_auth_gen } else { self.global_auth_gen }
   }
   match topic_workspace(topic) {
@@ -839,7 +844,7 @@ fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, v
   if self.masked_global_gen > 0 && auth_gen <= self.masked_global_gen {
     return true
   }
-  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+  if is_aggregate_topic(name) {
     if self.masked_ws_agg_gen > 0 && auth_gen <= self.masked_ws_agg_gen {
       return true
     }
@@ -893,13 +898,16 @@ fn is_control_call(name : String) -> Bool {
 
 ///|
 /// Protected sensitive-return read/setup calls whose late `ok` replies must be invalidated when their
-/// scope's generation advances (`vault.setup` returns recovery words). Committed ordinary writes and
-/// non-vaultGen reads (`vault.state`/`vault.prompts`) are NOT in this set.
+/// scope's generation advances (`vault.setup`, `vault.revealPendingRecovery`, and `vault.reset` return
+/// recovery words). Committed ordinary writes and non-vaultGen reads (`vault.state`/`vault.prompts`)
+/// are NOT in this set.
 fn is_protected_read_call(name : String) -> Bool {
   name == "vault.open" ||
   name == "vault.openItem" ||
   name == "vault.export" ||
-  name == "vault.setup"
+  name == "vault.setup" ||
+  name == "vault.revealPendingRecovery" ||
+  name == "vault.reset"
 }
 
 ///|

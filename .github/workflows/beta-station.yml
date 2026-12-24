@@ -3,10 +3,11 @@
 # `deployed/beta-station` (bootstrapping from `deployed/beta` before `deployed/beta-station` exists), so station-only
 # and client-only merges never block each other's release queue.
 #
-# A feed never goes backward between rounds, provided no superseded main run is ever run again (.github/AGENTS.md: it
-# would put its older build, and done-station records that older revision): put-station runs inside this workflow's one
-# serialized concurrency group (beta-station-refs/heads/main, cancel-in-progress: false), so the next main run starts
-# only once this run's put-station and done-station end.
+# A feed never goes backward between rounds: scripts/release-put.sh refuses a station feed whose build is below the
+# bucket's before it puts anything, so a superseded main run made again fails at put-station and done-station records
+# nothing. It looks, then puts: put-station runs inside this workflow's one serialized concurrency group
+# (beta-station-refs/heads/main, cancel-in-progress: false), so the next main run starts only once this run's
+# put-station and done-station end.
 name: beta-station
 
 on:
@@ -14,8 +15,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Serialize main station deployments so station feeds and deployed/beta-station never race,
-# provided no superseded main run is ever run again.
+# Serialize main station deployments so station feeds and deployed/beta-station never race.
 concurrency:
   group: beta-station-${{ github.ref }}
   cancel-in-progress: false

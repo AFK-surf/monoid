@@ -527,3 +527,52 @@ fn ClientCore::jobs_for_station(
   }
   (out, false)
 }
+
+/// Whether a cold deep link to an existing session with no cached chat row or queued local send should keep waiting
+/// during first-dial connect/grace or live detail/initial-list reads instead of flashing "New chat".
+/// Confirmed offline (`!online`) returns `false` so the offline card renders.
+fn ClientCore::uncached_session_chat_waits(
+  self : ClientCore,
+  final_st : String,
+  eff_th : Option[Int],
+  final_sess : Option[String],
+  online : Bool,
+  usable : Bool,
+  for_sub : Bool,
+) -> Bool {
+  match (eff_th, final_sess) {
+    (None, Some(key)) if for_sub => {
+      let has_cached_chat = views::chat_record_for_session_any(self.db, final_st, key).is_some()
+      if has_cached_chat || self.first_sends_for_chat(final_st, None, final_sess).length() > 0 {
+        return false
+      }
+      if online && !usable {
+        return !store::session_detail_exists(self.db, final_st, key)
+      }
+      if usable && self.has_live_chat_sync(final_st) {
+        if self.transcripts.detail_reading.contains(tk(final_st, key)) {
+          self.history_link(final_st).uncached_waiters = true
+          return true
+        }
+        if self.history_catching(final_st) == Some(-1) {
+          self.history_link(final_st).uncached_waiters = true
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Wake uncached session-only `chat` subscriptions waiting on untallied initial lists or `detail_reading`.
+/// If initial lists are still untallied when re-evaluated, `uncached_session_chat_waits` sets the flag back.
+fn ClientCore::wake_uncached_chat_waiters(self : ClientCore, st : String) -> Unit {
+  match self.history.links.get(st) {
+    Some(link) if link.uncached_waiters => {
+      link.uncached_waiters = false
+      self.thread_list_changed(st)
+    }
+    _ => ()
+  }
+}

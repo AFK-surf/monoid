@@ -1,23 +1,15 @@
-// A native app's own SQLite beside the shell: `sql`'s driver (pion/base/packages/sql/src/driver.pion) answering every
-// `sql.*` statement in the process, on the SQLite the app's `libstillfail_shell` already carries (its `sf_sqlite3_*`
-// through pion/station/packages/sqlite_ffi). Keep rows, errors, budgets and metering in sync with sqlite_shell.
+// A native app's own pure-Pion SQLite beside the shell: `sql`'s driver (pion/base/packages/sql/src/driver.pion)
+// answering every `sql.*` statement in the process on `AFK-surf/pion-packages/packages/sqlite` (zero C SQLite,
+// zero `libsqlite3`, zero `sf_sqlite3_*`). Keep rows, errors, budgets and metering in sync with `sqlite_shell`.
 //
 // Each connection keeps its statements prepared (`KEPT_MOST`, kept.pion), reset and their bindings cleared as each
 // call ends, however it ends. Rows are read where they stand (`query_each`), or made into the JSON rows the shell gives
-// (`all`). Every connection is the core thread's own (SQLITE_OPEN_NO_MUTEX), as the shell's are its own.
-//
-// An account's database gives its WAL back on a thread of its own (native/sql_native_wal_worker.c) where the SQLite
-// linked can (`wal_worker_usable`: Unix, 3.51.3 or later, `unix-excl`): opened on `unix-excl` (its WAL index in this
-// process's memory, other processes kept out as `EXCLUSIVE` kept them) with `locking_mode = NORMAL`, so the worker's
-// connection reads it beside this one, and SQLite's own checkpoint after commits off. Anywhere else (Windows, an older
-// SQLite, the worker not attached, a database in memory or attached) it stays `EXCLUSIVE` with SQLite's own after
-// 4000 frames. The core's checkpoints go through the worker (`statement`): its quiet PASSIVE is answered busy while
-// the worker is at it, and a TRUNCATE, FULL or RESTART runs with the worker paused.
+// (`all`). Account databases open in `EXCLUSIVE` WAL mode with `wal_autocheckpoint = 4000` and explicit `PRAGMA wal_checkpoint`.
 
 import "base_codec"
 import "shell_native"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "shell"
 import "wire"
 
@@ -26,17 +18,17 @@ extern "C" fn sqn_mkdir_p(path : Ptr) -> Int
 extern "C" fn sqn_unlink_if_exists(path : Ptr) -> Int
 extern "C" fn sqn_open_wait_ms() -> Int
 extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
-extern "C" fn sqn_wal_supported() -> Int
-extern "C" fn sqn_wal_attach(db : Int64, uri : Ptr) -> Int64
-extern "C" fn sqn_wal_detach(h : Int64) -> Int
-extern "C" fn sqn_wal_pause(h : Int64) -> Int
-extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
-extern "C" fn sqn_wal_kick(h : Int64, out_frames : Ptr, out_done : Ptr) -> Int
-extern "C" fn sqn_wal_stats(h : Int64, out : Ptr) -> Int
-extern "C" fn sqn_wal_shutdown() -> Unit
 
-/// The statements a connection keeps prepared: 128 at 256 connections would still leave SQLite FFI's 4096 slots
-/// (`STQ_MAX_STMTS`, the process's) to the rest.
+let WORLD_CACHE : Array[World] = []
+
+fn sqn_world() -> World {
+  if WORLD_CACHE.length() == 0 {
+    panic("sql_native: install(world) must be called before opening a file database")
+  }
+  WORLD_CACHE[0]
+}
+
+/// The statements a connection keeps prepared.
 pub let KEPT_MOST : Int = 128
 
 /// The fingerprints a connection keeps: all let go of past it.
@@ -51,30 +43,21 @@ let DB_WAIT_MS : Int = 5000
 /// log (`log_bytes_entry_was`, `entry_span_was`) take off in their own BEFORE INSERT trigger instead.
 let OPEN_PRAGMAS : String = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
 
-/// SQLite's own checkpoint after commits where no worker gives the WAL back (`wal_autocheckpoint`).
+/// SQLite's own checkpoint after commits (`wal_autocheckpoint`).
 let OWN_CHECKPOINT_FRAMES : Int = 4000
-
-/// The SQLite a worker may checkpoint beside a writer on (`sqlite3_libversion_number`): 3.51.3 fixed a checkpoint
-/// racing a WAL reset, which could lose a commit.
-let WAL_WORKER_MIN_VERSION : Int = 3051003
-
-// (a test's: the version check passed over, for the SQLite a test links)
-let WAL_WORKER_FORCED : Array[Bool] = []
-
-struct Print {
-  print : sqlite_ffi::Print
-  mut entry : Int
-}
 
 /// A connection given out: its handle, its file (none in memory or attached: `sql.delete` closes only an account's),
 /// its kept statements and fingerprints, and the step open on it (`sql.begin`): none (0), open (1), or out of its
 /// budget and rolled back (2, `out` what ran out), every statement refused till `sql.end`.
 struct Conn {
-  db : sqlite_ffi::Db
+  db : sqlite::Db
   path : Option[String]
+  wal_worker : Int64
   kept : Kept
-  tx_kept : Map[String, sqlite_ffi::Stmt]
+  tx_kept : Map[String, sqlite::Stmt]
   prints : Map[String, Print]
+  budget : BudgetState
+  ring : TurnRing
   mut step : Int
   mut out : base_codec::Json
   mut depth : Int
@@ -96,8 +79,6 @@ struct Conn {
   mut peak_commit_wal_bytes : Int64
   mut peak_commit_has_db_growth : Bool
   mut peak_commit_db_growth : Int64
-  // (its slot with the WAL's worker: 0 none, SQLite's own checkpoint after commits)
-  wal_worker : Int64
 }
 
 let WRITE_METER_MOST : Int = 256
@@ -134,7 +115,7 @@ fn conn_of(id : Int) -> Result[Conn, shell::ShellError] {
   }
 }
 
-fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> Int {
+fn keep_conn(db : sqlite::Db, path : Option[String], wal_worker : Int64) -> Int {
   let st = state()
   let id = st.next
   st.next += 1
@@ -143,12 +124,12 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> 
   // (a missing file is -1: none)
   let open_wal_bytes = if wal_path.length() > 0 { file_size(wal_path) } else { 0L }
   st.conns.set(id, Conn::{
-    db, path, kept: Kept::new(), tx_kept: Map::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0,
+    db, path, wal_worker, kept: Kept::new(), tx_kept: Map::new(), prints: Map::new(), budget: BudgetState::new(), ring: TurnRing::new(),
+    step: 0, out: base_codec::json_null(), depth: 0,
     wal_written_bytes: 0L, wal_path, open_wal_bytes: if open_wal_bytes > 0L { open_wal_bytes } else { 0L },
     last_db_bytes,
     last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
     peak_commit_ended: 0L, peak_commit_us: 0L, peak_commit_written: 0L, peak_commit_wal_bytes: -1L, peak_commit_has_db_growth: false, peak_commit_db_growth: 0L,
-    wal_worker,
   })
   id
 }
@@ -156,22 +137,21 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> 
 fn Conn::drop_tx_kept(self : Conn) -> Unit {
   for sql in self.tx_kept.keys() {
     match self.tx_kept.get(sql) {
-      Some(st) if st.handle != 0L => { let _ = st.finalize() }
-      _ => ()
+      Some(st) => { let _ = st.finalize() }
+      None => ()
     }
   }
   self.tx_kept.clear()
 }
 
 fn Conn::close(self : Conn) -> Unit {
+  if self.wal_worker > 0L {
+    self.db.set_wal_hook(None)
+    wal_worker_detach(self.wal_worker)
+  }
   let missed = self.db.cache_misses()
   if missed > 0L { state().closed_cache_misses += missed }
-  // (no commit wakes the worker from here, and it holds nothing of the file once let go of: what closes or removes it
-  // next has it alone)
-  if self.wal_worker > 0L {
-    let _ = self.db.wal_hook_clear()
-    let _ = sqn_wal_detach(self.wal_worker)
-  }
+  let _ = self.budget.disarm(self.db)
   self.kept.drop_all()
   self.drop_tx_kept()
   self.prints.clear()
@@ -180,61 +160,23 @@ fn Conn::close(self : Conn) -> Unit {
 
 // ── opening and closing ──
 
-fn reclaim_all_tx_kept() -> Bool {
-  let mut freed = false
-  let st = state()
-  for id in st.conns.keys() {
-    match st.conns.get(id) {
-      Some(c) if c.tx_kept.length() > 0 => {
-        c.drop_tx_kept()
-        freed = true
-      }
-      _ => ()
-    }
-  }
-  freed
-}
-
-fn prepare_or_reclaim(db : sqlite_ffi::Db, sql : String) -> Result[sqlite_ffi::Stmt, sqlite_ffi::SqliteError] {
-  match db.prepare(sql) {
-    Ok(s) => Ok(s)
-    Err(e) if e.code == SQLITE_NOMEM && reclaim_all_tx_kept() => db.prepare(sql)
+fn pragma_int(db : sqlite::Db, sql : String) -> Result[Option[Int64], sqlite::SqliteError] {
+  let stmt = db.prepare(sql)?
+  let result : Result[Option[Int64], sqlite::SqliteError] = match stmt.step() {
+    Ok(sqlite::StepResult::Row) => Ok(Some(stmt.column_int64(0).unwrap_or(0L)))
+    Ok(sqlite::StepResult::Done) => Ok(None)
     Err(e) => Err(e)
   }
-}
-
-fn pragma_int(db : sqlite_ffi::Db, sql : String) -> Result[Option[Int64], sqlite_ffi::SqliteError] {
-  let stmt = prepare_or_reclaim(db, sql)?
-  let rc = stmt.step()
-  let result : Result[Option[Int64], sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
-    Ok(Some(stmt.column_int64(0)))
-  } else if rc == sqlite_ffi::SQLITE_DONE {
-    Ok(None)
-  } else {
-    Err(sqlite_ffi::SqliteError::{ code: rc, message: db.errmsg() })
-  }
   let _ = stmt.finalize()
   result
 }
 
-fn pragma_text(db : sqlite_ffi::Db, sql : String) -> Result[String, sqlite_ffi::SqliteError] {
-  let stmt = prepare_or_reclaim(db, sql)?
-  let rc = stmt.step()
-  let result : Result[String, sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
-    Ok(stmt.column_text(0))
-  } else if rc == sqlite_ffi::SQLITE_DONE {
-    Ok("")
-  } else {
-    Err(sqlite_ffi::SqliteError::{ code: rc, message: db.errmsg() })
+/// `db` set as an account's database is: `NORMAL` on `unix-excl` with the pure-Pion WAL worker (autocheckpoint off),
+/// or `EXCLUSIVE` with `wal_autocheckpoint = 4000` where no worker runs (Windows / `:memory:`).
+fn configure_db(db : sqlite::Db, worker : Bool) -> Result[Unit, sqlite::SqliteError] {
+  if !worker {
+    db.exec("PRAGMA locking_mode = EXCLUSIVE;")?
   }
-  let _ = stmt.finalize()
-  result
-}
-
-/// `db` set as an account's database is: true where it is in WAL mode as the worker (`worker`) needs it, false where
-/// it is to keep SQLite's own checkpoint (`own_checkpoint`).
-fn configure_db(db : sqlite_ffi::Db, worker : Bool) -> Result[Bool, sqlite_ffi::SqliteError] {
-  db.exec(if worker { "PRAGMA locking_mode = NORMAL;" } else { "PRAGMA locking_mode = EXCLUSIVE;" })?
   // Setting INCREMENTAL again can write page 1 and sync the WAL before synchronous=NORMAL.
   // Set it before WAL writes the first page of a new file. FULL can switch in place, but
   // a file with pages in NONE mode needs VACUUM to change its format.
@@ -247,33 +189,22 @@ fn configure_db(db : sqlite_ffi::Db, worker : Bool) -> Result[Bool, sqlite_ffi::
     _ => true
   }
   if set_mode { db.exec("PRAGMA auto_vacuum = INCREMENTAL;")? }
-  // (0 lets SQLite's own hook go: the worker's is set after it, which another `wal_autocheckpoint` would replace)
-  let own = if worker { 0 } else { OWN_CHECKPOINT_FRAMES }
-  db.exec(OPEN_PRAGMAS + " PRAGMA wal_autocheckpoint = " + own.to_string() + "; PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";")?
-  if !worker { return Ok(false) }
-  let mode = pragma_text(db, "PRAGMA journal_mode")?
-  Ok(mode == "wal" || mode == "WAL")
+  let auto_ckpt = if worker { "0" } else { OWN_CHECKPOINT_FRAMES.to_string() }
+  db.exec(OPEN_PRAGMAS + " PRAGMA wal_autocheckpoint = " + auto_ckpt + "; PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";")?
+  Ok(())
 }
 
-/// `db` as it is where no worker gives its WAL back: `EXCLUSIVE`, SQLite's own checkpoint after commits.
-fn own_checkpoint(db : sqlite_ffi::Db) -> Result[Int64, sqlite_ffi::SqliteError] {
-  db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA wal_autocheckpoint = " + OWN_CHECKPOINT_FRAMES.to_string() + ";")?
-  Ok(0L)
-}
-
-/// Whether an account's database here gives its WAL back on the worker's thread (the file's head).
+/// Whether this platform runs the pure-Pion background WAL checkpoint worker (`unix-excl`, Unix).
 pub fn wal_worker_usable() -> Bool {
-  sqn_wal_supported() != 0 && (sqlite_ffi::libversion_number() >= WAL_WORKER_MIN_VERSION || WAL_WORKER_FORCED.length() > 0) && sqlite_ffi::has_vfs("unix-excl")
+  sqn_wal_supported() != 0
 }
 
-/// (a test's) The worker used with the SQLite the test links, whatever its version.
-pub fn force_wal_worker(on : Bool) -> Unit {
-  WAL_WORKER_FORCED.clear()
-  if on { WAL_WORKER_FORCED.push(true) }
+/// Retained as a no-op for test compatibility (pure-Pion SQLite supports `unix-excl` on Unix unconditionally).
+pub fn force_wal_worker(_on : Bool) -> Unit {
+  ()
 }
 
-/// `path` as the URI SQLite opens on `unix-excl` (the worker's connection opens the same): `%`, `?` and `#` escaped,
-/// every other byte as it is; the path itself stays what is sized and removed.
+/// `path` as a `file:` URI on `unix-excl`: `%`, `?` and `#` escaped, every other byte as it is.
 pub fn excl_uri(path : String) -> String {
   let sb = StringBuilder::new()
   sb.write_string(if path.starts_with("/") { "file://" } else { "file:" })
@@ -287,18 +218,8 @@ pub fn excl_uri(path : String) -> String {
   sb.to_string()
 }
 
-/// `db` (configured for the worker) handed to it: its slot, or 0 where it could not be, the database then as it is
-/// anywhere else (`EXCLUSIVE`, SQLite's own checkpoint).
-fn attach_worker(db : sqlite_ffi::Db, uri : String) -> Result[Int64, sqlite_ffi::SqliteError] {
-  let h = sqn_wal_attach(db.handle, uri.as_cstr())
-  let _ = uri.length()
-  if h > 0L { return Ok(h) }
-  own_checkpoint(db)
-}
-
 /// `sql.open`: `:memory:`, or `<dir>/databases/<name>.db`, waited for as it opens, its PRAGMAs set.
 fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
-  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   let path = if name == ":memory:" {
     None
   } else {
@@ -313,19 +234,28 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     }
     Some(databases + "/" + name + ".db")
   }
+  let wait_ms = sqn_open_wait_ms()
   let worker = path.is_some() && wal_worker_usable()
   let uri = match path { Some(p) if worker => excl_uri(p); _ => "" }
-  let db = match sqlite_ffi::Db::open(if worker { uri } else { path.unwrap_or(":memory:") }, flags, busy_timeout_ms=sqn_open_wait_ms()) {
-    Ok(db) => db
-    Err(e) => return fail(e.message)
+  let db = match path {
+    None => match sqlite::Db::open_in_memory(busy_timeout_ms=wait_ms) {
+      Ok(db) => db
+      Err(e) => return fail(e.message)
+    }
+    Some(p) => {
+      let open_target = if worker { uri } else { p }
+      let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE | (if worker { sqlite::OPEN_URI } else { 0 })
+      match sqlite::Db::open_with_flags(sqn_world(), open_target, flags, busy_timeout_ms=wait_ms) {
+        Ok(db) => db
+        Err(e) => return fail(e.message)
+      }
+    }
   }
-  let made = match configure_db(db, worker) {
-    Ok(true) => attach_worker(db, uri)
-    Ok(false) => if worker { own_checkpoint(db) } else { Ok(0L) }
-    Err(e) => Err(e)
-  }
-  match made {
-    Ok(h) => Ok(keep_conn(db, path, h))
+  match configure_db(db, worker) {
+    Ok(_) => {
+      let h = if worker { wal_worker_attach(sqn_world(), db, uri) } else { 0L }
+      Ok(keep_conn(db, path, h))
+    }
     Err(e) => {
       let _ = db.close()
       fail(e.message)
@@ -333,11 +263,10 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
   }
 }
 
-/// `sql.attach`: a database another process keeps and writes as well, never made here (but with `create`), never held
-/// for this process alone, waited for `wait_ms` when it is busy.
+/// `sql.attach`: a database at `path`, never made here (but with `create`), waited for `wait_ms` when it is busy.
 fn attach_db(path : String, create : Bool, wait_ms : Int) -> Result[Int, shell::ShellError] {
-  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX | sqlite_ffi::OPEN_URI | (if create { sqlite_ffi::OPEN_CREATE } else { 0 })
-  let db = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=if wait_ms < 0 { 0 } else { wait_ms }) {
+  let flags = sqlite::OPEN_READWRITE | (if create { sqlite::OPEN_CREATE } else { 0 })
+  let db = match sqlite::Db::open_with_flags(sqn_world(), path, flags, busy_timeout_ms=if wait_ms < 0 { 0 } else { wait_ms }) {
     Ok(db) => db
     Err(e) => return fail(e.message)
   }
@@ -371,8 +300,7 @@ fn close_all() -> Unit {
   for id in ids {
     close_db(id)
   }
-  // (its thread joined, none attached now: the next commit past its threshold starts it again)
-  sqn_wal_shutdown()
+  wal_worker_shutdown()
 }
 
 /// `sql.delete`: database `name`'s connections closed and its files removed (none there is no failure).
@@ -416,13 +344,12 @@ struct Failed {
   code : Int
 }
 
-/// `sql`'s fingerprint on `c` and its meter entry, made as it is first run.
+/// `sql`'s fingerprint on `c`, made as it is first run.
 fn Conn::print_of(self : Conn, sql : String) -> Print {
   match self.prints.get(sql) {
     Some(p) => p
     None => {
-      let print = sqlite_ffi::print_of(sql)
-      let p = Print::{ print, entry: self.db.meter_entry(print) }
+      let p = print_of(sql)
       if self.prints.length() >= PRINTS_MOST { self.prints.clear() }
       self.prints.set(sql, p)
       p
@@ -441,13 +368,13 @@ fn Conn::acquire(self : Conn, sql : String) -> Result[KeptStmt, Failed] {
     }
     _ => ()
   }
-  let stmt = match prepare_or_reclaim(self.db, sql) {
+  let stmt = match self.db.prepare(sql) {
     Ok(s) => s
     Err(e) => return Err(Failed::{ message: e.message, code: e.code })
   }
   let p = self.print_of(sql)
-  let k = KeptStmt::{ stmt, sql, print: p.print, entry: p.entry, slot: -1, busy: true }
-  if held.is_none() && stmt.handle != 0L {
+  let k = KeptStmt::{ stmt, sql, print: p, slot: -1, busy: true }
+  if held.is_none() {
     if self.depth == 0 { self.kept.trim(KEPT_MOST) }
     self.kept.add(k)
   }
@@ -459,20 +386,22 @@ fn Conn::acquire(self : Conn, sql : String) -> Result[KeptStmt, Failed] {
 fn Conn::release(self : Conn, k : KeptStmt) -> Unit {
   k.busy = false
   if k.slot < 0 {
-    if k.stmt.handle != 0L { let _ = k.stmt.finalize() }
+    let _ = k.stmt.finalize()
     return
   }
-  // (reset says again what the last step failed with, a constraint or a budget's interrupt among them: the statement
-  // is reset all the same, and kept; one SQLite would not take back as it was is let go of)
-  let rc = k.stmt.reset()
-  if k.stmt.clear_bindings() != sqlite_ffi::SQLITE_OK || rc == SQLITE_SCHEMA || rc == sqlite_ffi::SQLITE_MISUSE {
+  let reset_ok = match k.stmt.reset() {
+    Ok(_) => true
+    Err(e) => e.code != sqlite::SQLITE_SCHEMA && e.code != sqlite::SQLITE_MISUSE
+  }
+  let clear_ok = k.stmt.clear_bindings() is Ok(_)
+  if !reset_ok || !clear_ok {
     self.kept.drop(k)
   }
 }
 
 /// A parameter bound as the shell binds its JSON twin: a double that is whole as an integer, one
 /// JSON cannot say (NaN, an infinity) as null.
-fn bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
+fn bind(st : sqlite::Stmt, i : Int, p : sql::SqlParam) -> Result[Unit, sqlite::SqliteError] {
   match p {
     sql::SqlParam::Null => st.bind_null(i)
     sql::SqlParam::Int(n) => st.bind_int64(i, n.to_int64())
@@ -539,7 +468,7 @@ fn Conn::note_commit(self : Conn, ended : Int64, us : Int64) -> Unit {
 /// Whether a statement only opens, ends or names a transaction or a savepoint (what `exec` runs on a hot path), by its
 /// fingerprint (comments and white space gone): one statement alone, its first word one of those, in any case.
 /// Anything else may change the schema the kept statements were prepared against.
-fn tx_word(print : sqlite_ffi::Print) -> String {
+fn tx_word(print : Print) -> String {
   if print.multi { return "" }
   let t = print.text
   if t == "COMMIT" { return "COMMIT" }
@@ -576,7 +505,7 @@ fn eq_word_ci(s : String, n : Int, w : String) -> Bool {
 /// Uses a strict positive allowlist on single statements (`!print.multi`): anything with leading `;`,
 /// UTF-8 BOM, multi-statement text, non-ASCII lead, or any non-DML/non-SELECT keyword conservatively
 /// returns `false` so `Conn.tx_kept` is invalidated.
-fn keeps_tx_kept(print : sqlite_ffi::Print) -> Bool {
+fn keeps_tx_kept(print : Print) -> Bool {
   if print.multi { return false }
   if print.select { return true }
   let t = print.text
@@ -616,56 +545,66 @@ fn Conn::exec_tx_cached(self : Conn, sql : String) -> Result[Unit, Failed] {
       Some(s) => s
       None => match self.db.prepare(sql) {
         Ok(s) => {
-          if s.handle == 0L { return Ok(()) }
           self.tx_kept.set(sql, s)
           s
-        }
-        Err(e) if e.code == SQLITE_NOMEM => return match self.db.exec(sql) {
-          Ok(_) => Ok(())
-          Err(e2) => Err(Failed::{ message: e2.message, code: e2.code })
         }
         Err(e) => return Err(Failed::{ message: e.message, code: e.code })
       }
     }
-    let mut rc = st.step()
-    while rc == sqlite_ffi::SQLITE_ROW {
-      rc = st.step()
+    let mut err : Option[Failed] = None
+    while true {
+      match st.step() {
+        Ok(sqlite::StepResult::Row) => ()
+        Ok(sqlite::StepResult::Done) => break
+        Err(e) => {
+          err = Some(Failed::{ message: e.message, code: e.code })
+          break
+        }
+      }
     }
-    if rc == sqlite_ffi::SQLITE_DONE {
-      let rrc = st.reset()
-      if rrc == SQLITE_SCHEMA || rrc == sqlite_ffi::SQLITE_MISUSE {
+    match err {
+      None => {
+        match st.reset() {
+          Ok(_) => ()
+          Err(e) if e.code == sqlite::SQLITE_SCHEMA || e.code == sqlite::SQLITE_MISUSE => {
+            self.tx_kept.remove(sql)
+            let _ = st.finalize()
+          }
+          Err(_) => ()
+        }
+        return Ok(())
+      }
+      Some(f) if f.code == sqlite::SQLITE_SCHEMA && tries == 0 => {
         self.tx_kept.remove(sql)
         let _ = st.finalize()
+        tries += 1
+        continue
       }
-      return Ok(())
+      Some(f) => {
+        match st.reset() {
+          Ok(_) => ()
+          Err(e) if e.code == sqlite::SQLITE_SCHEMA || e.code == sqlite::SQLITE_MISUSE => {
+            self.tx_kept.remove(sql)
+            let _ = st.finalize()
+          }
+          Err(_) => ()
+        }
+        return Err(f)
+      }
     }
-    let msg = self.db.errmsg()
-    if rc == SQLITE_SCHEMA && tries == 0 {
-      self.tx_kept.remove(sql)
-      let _ = st.finalize()
-      tries += 1
-      continue
-    }
-    let rrc = st.reset()
-    if rrc == SQLITE_SCHEMA || rrc == sqlite_ffi::SQLITE_MISUSE {
-      self.tx_kept.remove(sql)
-      let _ = st.finalize()
-    }
-    return Err(Failed::{ message: msg, code: rc })
   }
   Ok(())
 }
 
-/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
-/// waiting on another's lock (`station_sqlite.c` `budget_busy`, a database `sql.attach` opened).
+/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why).
 fn stopped(code : Int, by : Int) -> Bool {
-  by != 0 && (code == sqlite_ffi::SQLITE_INTERRUPT || code == sqlite_ffi::SQLITE_BUSY)
+  by != 0 && (code == sqlite::SQLITE_INTERRUPT || code == sqlite::SQLITE_BUSY)
 }
 
 /// What a statement or step out of its budget is told as (`shell::ASK_PREEMPTED`).
 fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Json {
   base_codec::json_obj([
-    ("by", base_codec::json_str(if by == sqlite_ffi::BY_STEPS { "steps" } else if by == sqlite_ffi::BY_MS { "ms" } else { "yield" })),
+    ("by", base_codec::json_str(if by == BY_STEPS { "steps" } else if by == BY_MS { "ms" } else { "yield" })),
     ("steps", base_codec::json_int64(steps)),
     ("ms", base_codec::json_int64(ms)),
     ("fp", base_codec::json_str(fp)),
@@ -680,13 +619,11 @@ fn refused[T](why : String) -> Result[T, shell::ShellError] {
   fail(shell::ASK_REFUSED + why)
 }
 
-/// What `k` just ran cost, counted to its entry (looked up again where the meter was taken since): its VM steps.
-fn Conn::note(self : Conn, k : KeptStmt, us : Int64, ended : Int64, out : Bool) -> Int64 {
-  let steps = k.stmt.meter_note(self.db, k.entry, us, ended, out)
-  if steps != sqlite_ffi::METER_STALE.to_int64() { return steps }
-  k.entry = self.db.meter_entry(k.print)
-  match self.prints.get(k.sql) { Some(p) => p.entry = k.entry; None => () }
-  k.stmt.meter_note(self.db, k.entry, us, ended, out)
+/// What `k` just ran cost, counted to its meter entry and turn ring: its VM steps.
+fn Conn::note(self : Conn, print : Print, steps : Int64, us : Int64, ended : Int64, out : Bool) -> Int64 {
+  meter_record(print, steps, us, out)
+  self.ring.push(TurnEvent::{ fp: print.fp, text: print.text, steps, us, ended_us: ended })
+  steps
 }
 
 /// `sql` prepared (or kept), bound and stepped to its end or till the reader says no more: the rows it changed. The
@@ -698,67 +635,66 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
       Ok(k) => k
       Err(f) => return Err(f)
     }
-    if k.stmt.handle == 0L {
-      self.release(k)
-      return Ok((0, 0L))
-    }
     let st = k.stmt
-    let want = st.bind_parameter_count()
+    let want = st.bind_parameter_count().unwrap_or(0)
     if want != params.length() {
       self.release(k)
-      return Err(Failed::{ message: "Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string(), code: sqlite_ffi::SQLITE_MISUSE })
+      return Err(Failed::{ message: "Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string(), code: sqlite::SQLITE_MISUSE })
     }
     for i in 0..<params.length() {
-      let rc = bind(st, i + 1, params[i])
-      if rc != sqlite_ffi::SQLITE_OK {
-        let m = self.db.errmsg()
-        self.release(k)
-        return Err(Failed::{ message: m, code: rc })
+      match bind(st, i + 1, params[i]) {
+        Ok(_) => ()
+        Err(e) => {
+          self.release(k)
+          return Err(Failed::{ message: e.message, code: e.code })
+        }
       }
     }
+    let _ = st.vm_steps(reset=true)
     let mut rows = 0
     let mut failed : Option[Failed] = None
-    // (the row a reader is handed, made at its statement's first row and handed again for each row after: its columns
-    // are the statement's)
+    let h = push_active_stmt(st)
     let mut standing : Option[sql::SqlRow] = None
     self.depth += 1
     while true {
-      let rc = st.step()
-      if rc == sqlite_ffi::SQLITE_ROW {
-        rows += 1
-        if rows == 1 && sql.starts_with("PRAGMA wal_checkpoint(") && sql::SqlRow::standing(st.handle, COLS).wal_checkpoint() is sql::WalCheckpoint::Complete(_) {
-          self.wal_written_bytes = 0L
-          self.refresh_size()
-        }
-        match sink {
-          Sink::Write => {
-            failed = Some(Failed::{ message: "Execute returned results - did you mean to call query?", code: rc })
-            break
+      match st.step() {
+        Ok(sqlite::StepResult::Row) => {
+          rows += 1
+          if rows == 1 && sql.starts_with("PRAGMA wal_checkpoint(") && sql::SqlRow::standing(h, COLS).wal_checkpoint() is sql::WalCheckpoint::Complete(_) {
+            self.wal_written_bytes = 0L
+            self.refresh_size()
           }
-          Sink::Rows(out) => out.push(row_json(st.handle))
-          Sink::Each(on_row) => {
-            let row = match standing {
-              Some(r) => r
-              None => {
-                let r = sql::SqlRow::standing(st.handle, COLS)
-                standing = Some(r)
-                r
-              }
+          match sink {
+            Sink::Write => {
+              failed = Some(Failed::{ message: "Execute returned results - did you mean to call query?", code: sqlite::SQLITE_ROW })
+              break
             }
-            if !on_row(row) { break }
+            Sink::Rows(out) => out.push(row_json(st))
+            Sink::Each(on_row) => {
+              let row = match standing {
+                Some(r) => r
+                None => {
+                  let r = sql::SqlRow::standing(h, COLS)
+                  standing = Some(r)
+                  r
+                }
+              }
+              if !on_row(row) { break }
+            }
           }
         }
-      } else if rc == sqlite_ffi::SQLITE_DONE {
-        break
-      } else {
-        failed = Some(Failed::{ message: self.db.errmsg(), code: rc })
-        break
+        Ok(sqlite::StepResult::Done) => break
+        Err(e) => {
+          failed = Some(Failed::{ message: e.message, code: e.code })
+          break
+        }
       }
     }
     self.depth -= 1
+    pop_active_stmt(h)
     // (a statement prepared before the schema changed, failing before it gave anything: prepared again, once)
     match failed {
-      Some(f) if f.code == SQLITE_SCHEMA && rows == 0 && tries == 0 => {
+      Some(f) if f.code == sqlite::SQLITE_SCHEMA && rows == 0 && tries == 0 => {
         tries += 1
         if k.slot >= 0 { self.kept.drop(k) }
         self.release(k)
@@ -767,9 +703,10 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
       _ => ()
     }
     let ended = clock_monotonic_us()
-    let out = match failed { Some(f) => armed && stopped(f.code, self.db.budget_by()); None => false }
-    let steps = self.note(k, ended - t0, ended, out)
-    let changes = match sink { Sink::Write => self.db.changes(); _ => 0 }
+    let out = match failed { Some(f) => armed && stopped(f.code, self.budget.by); None => false }
+    let steps = st.vm_steps(reset=true)
+    let _ = self.note(k.print, steps, ended - t0, ended, out)
+    let changes = match sink { Sink::Write => self.db.changes().unwrap_or(0L).to_int(); _ => 0 }
     self.release(k)
     return match failed {
       Some(f) => Err(f)
@@ -778,9 +715,6 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
   }
   Ok((0, 0L))
 }
-
-let SQLITE_SCHEMA : Int = 17
-let SQLITE_NOMEM : Int = 7
 
 /// A budget as SQLite's budget takes it: steps, ms (< 0: none), and whether it gives way.
 fn armed_of(b : sql::Budget) -> (Int64, Int64, Bool) {
@@ -803,9 +737,7 @@ fn word_at(b : Bytes, at : Int, word : String) -> Bool {
   true
 }
 
-/// What a statement asks of a database the worker gives the WAL back of, read as SQLite reads its words (any case,
-/// any space between): 1 the quiet `PRAGMA wal_checkpoint(PASSIVE)` alone (a `;` after it or not), 2 another
-/// `PRAGMA wal_checkpoint` (it then has the database alone), 0 none.
+/// What a statement asks of a database's WAL checkpoint pragma: 1 PASSIVE, 2 another mode, 0 none.
 fn checkpoint_asked(sql : String) -> Int {
   let b = sql.to_bytes()
   let n = b.length()
@@ -817,14 +749,12 @@ fn checkpoint_asked(sql : String) -> Int {
   while i < n && ascii_space(b[i].to_int()) { i += 1 }
   if i == spaced || !word_at(b, i, "wal_checkpoint") { return 0 }
   i += 14
-  // (the pragma's name ends there: `wal_checkpoint_x` is another)
   if i < n && !ascii_space(b[i].to_int()) && b[i].to_int() != 40 && b[i].to_int() != 59 { return 0 }
   let mut end = n
   while end > i && ascii_space(b[end - 1].to_int()) { end -= 1 }
   if end > i && b[end - 1].to_int() == 59 { end -= 1 }
   while end > i && ascii_space(b[end - 1].to_int()) { end -= 1 }
   while i < end && ascii_space(b[i].to_int()) { i += 1 }
-  // `( passive )`, spaces inside or not
   if i >= end || b[i].to_int() != 40 || b[end - 1].to_int() != 41 { return 2 }
   i += 1
   end -= 1
@@ -833,18 +763,12 @@ fn checkpoint_asked(sql : String) -> Int {
   if end - i == 7 && word_at(b, i, "passive") { 1 } else { 2 }
 }
 
-/// `sql.exec`, `sql.run` or `sql.all` (or rows read where they stand), measured; under its `budget`, or the step's, or
-/// a test's ceiling. A checkpoint of a database the worker gives back goes through the worker (the file's head): the
-/// quiet one answered as SQLite answers it while another connection checkpoints (busy, the WAL's frames, those given
-/// back) where the worker is at it, run where every commit is home already (nothing to copy) or the worker cannot;
-/// any other with the worker paused.
 fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink) -> Result[Int, shell::ShellError] {
   let h = match state().conns.get(id) { Some(c) => c.wal_worker; None => 0L }
   if h <= 0L { return run_statement(id, op, sql, params, own, sink, 0L) }
   let asked = checkpoint_asked(sql)
   if asked == 2 {
-    let _ = sqn_wal_pause(h)
-    // (whether it gave every frame back, as its row says: where it is not read, the worker looks again)
+    wal_worker_pause(h)
     let mut whole = false
     let watched = match sink {
       Sink::Write => sink
@@ -859,24 +783,12 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
       Sink::Rows(out) => whole = out.length() == 1 && sql::SqlRow::of_json(out[0]).wal_checkpoint() is sql::WalCheckpoint::Complete(_)
       _ => ()
     }
-    let _ = sqn_wal_resume(h, if r is Ok(_) && whole { 1 } else { 0 })
+    wal_worker_resume(h, r is Ok(_) && whole)
     return r
   }
   run_statement(id, op, sql, params, own, sink, if asked == 1 && !(sink is Sink::Write) && params.length() == 0 { h } else { 0L })
 }
 
-/// The worker's answer to the quiet checkpoint of slot `h`: its frames and those given back where it is at it (busy,
-/// as SQLite answers while another connection checkpoints), none where the core's own PASSIVE is to run.
-fn kicked(h : Int64) -> Option[(Int, Int)] {
-  let out = ptr_alloc(8L)
-  let at = sqn_wal_kick(h, out, ptr_offset(out, 4L))
-  let frames = ptr_read_i32(out, 0L)
-  let done = ptr_read_i32(out, 4L)
-  ptr_free(out)
-  if at == 0 { Some((frames, done)) } else { None }
-}
-
-/// The busy row of a quiet checkpoint handed as a statement's row is (`kicked`): one row, no statement prepared.
 fn Conn::answer_busy(self : Conn, p : Print, sink : Sink, frames : Int, done : Int, t0 : Int64) -> Result[(Int, Int64), Failed] {
   let row = [base_codec::json_num(1.0), base_codec::json_num(frames.to_double()), base_codec::json_num(done.to_double())]
   match sink {
@@ -885,15 +797,11 @@ fn Conn::answer_busy(self : Conn, p : Print, sink : Sink, frames : Int, done : I
     Sink::Each(on_row) => { let _ = on_row(sql::SqlRow::of_json(row)) }
   }
   let ended = clock_monotonic_us()
-  let noted = self.db.meter_note_exec(p.entry, 0L, ended - t0, ended, false)
-  if noted == sqlite_ffi::METER_STALE {
-    p.entry = self.db.meter_entry(p.print)
-    let _ = self.db.meter_note_exec(p.entry, 0L, ended - t0, ended, false)
-  }
+  let _ = self.note(p, 0L, ended - t0, ended, false)
   Ok((0, 0L))
 }
 
-fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink, kick : Int64) -> Result[Int, shell::ShellError] {
+fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink, kick_h : Int64) -> Result[Int, shell::ShellError] {
   let c = match conn_of(id) {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -904,14 +812,10 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
   }
   let stepping = c.step == 1
   if own.is_some() && stepping { return refused("step_open") }
-  let p = c.print_of(sql)
-  let print = p.print
+  let print = c.print_of(sql)
   if own.is_some() {
     if print.multi { return refused("multiple_statements") }
-    if !db.autocommit() {
-      // Inside another's transaction a budget is run only on a statement that reads alone: SQLite rolls the whole
-      // transaction back when a write is interrupted, never when a read is.
-      // (SQLite's own error where it cannot be prepared)
+    if !db.autocommit().unwrap_or(true) {
       if op == "sql.exec" || !print.select { return refused("in_transaction") }
       match c.reads_alone(sql) {
         Ok(true) => ()
@@ -920,13 +824,13 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
       }
     }
   }
-  let strict = sqlite_ffi::meter_strict()
+  let strict = meter_strict()
   let arming = match own {
     Some(b) => Some(armed_of(b))
     None => if strict > 0L && !stepping { Some((strict, -1L, false)) } else { None }
   }
   match arming {
-    Some((steps, ms, give_way)) => { let _ = db.budget_arm(steps, ms, give_way) }
+    Some((steps, ms, give_way)) => c.budget.arm(db, steps, ms, give_way)
     None => ()
   }
   let measured = arming.is_some() || stepping
@@ -952,28 +856,20 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
     if r is Ok(_) {
       if word == "COMMIT" || word == "END" { c.note_commit(ended, ended - t0) } else if word == "" { c.refresh_size() }
     }
-    let out = match r { Err(f) => measured && stopped(f.code, db.budget_by()); Ok(_) => false }
-    let mut noted = db.meter_note_exec(p.entry, if measured { db.budget_steps() } else { 0L }, ended - t0, ended, out)
-    if noted == sqlite_ffi::METER_STALE {
-      p.entry = db.meter_entry(print)
-      noted = db.meter_note_exec(p.entry, if measured { db.budget_steps() } else { 0L }, ended - t0, ended, out)
-    }
+    let out = match r { Err(f) => measured && stopped(f.code, c.budget.by); Ok(_) => false }
+    let _ = c.note(print, if measured { c.budget.steps } else { 0L }, ended - t0, ended, out)
     r
-  } else if kick > 0L {
-    match kicked(kick) {
-      Some((frames, done)) => c.answer_busy(p, sink, frames, done, t0)
+  } else {
+    match wal_worker_kick(kick_h) {
+      Some((frames, done)) => c.answer_busy(print, sink, frames, done, t0)
       None => {
         let r = c.step_through(sql, params, sink, t0, measured)
         if !keeps_tx_kept(print) { c.drop_tx_kept() }
         r
       }
     }
-  } else {
-    let r = c.step_through(sql, params, sink, t0, measured)
-    if !keeps_tx_kept(print) { c.drop_tx_kept() }
-    r
   }
-  let by = if arming.is_some() { db.budget_disarm() } else if stepping { db.budget_by() } else { 0 }
+  let by = if arming.is_some() { c.budget.disarm(db) } else if stepping { c.budget.by } else { 0 }
   let us = clock_monotonic_us() - t0
   let st = state()
   st.calls += 1L
@@ -995,15 +891,14 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
       Ok(n)
     }
     Err(f) if stopped(f.code, by) => {
-      let steps = db.budget_steps()
+      let steps = c.budget.steps
       if own.is_none() && !stepping {
         return fail("over the test budget of " + strict.to_string() + " steps: " + print.fp + " " + print.text)
       }
       let told = told_out(by, steps, us / 1000L, print.fp)
       if stepping {
-        // the step's transaction rolled back whole, and every statement after it refused till `sql.end`
-        let _ = db.budget_disarm()
-        if !db.autocommit() { let _ = db.exec("ROLLBACK") }
+        let _ = c.budget.disarm(db)
+        if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
         c.step = 2
         c.out = told
       }
@@ -1013,11 +908,11 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
   }
 }
 
-/// Whether SQLite takes `sql` to read alone (`stmt_readonly`), on its kept statement.
+/// Whether SQLite takes `sql` to read alone (`Stmt::readonly`), on its kept statement.
 fn Conn::reads_alone(self : Conn, sql : String) -> Result[Bool, Failed] {
   match self.acquire(sql) {
     Ok(k) => {
-      let r = k.stmt.handle != 0L && k.stmt.readonly()
+      let r = k.stmt.readonly().unwrap_or(false)
       self.release(k)
       Ok(r)
     }
@@ -1053,7 +948,7 @@ fn query_each(id : Int, sql : String, params : Array[sql::SqlParam], on_row : (s
 
 fn in_transaction(id : Int) -> Result[Bool, shell::ShellError] {
   match conn_of(id) {
-    Ok(c) => Ok(!c.db.autocommit())
+    Ok(c) => Ok(!c.db.autocommit().unwrap_or(true))
     Err(e) => Err(e)
   }
 }
@@ -1067,29 +962,26 @@ fn begin(id : Int, b : sql::Budget) -> Result[Unit, shell::ShellError] {
   }
   let db = c.db
   if c.step != 0 { return refused("step_open") }
-  if !db.autocommit() { return refused("in_transaction") }
+  if !db.autocommit().unwrap_or(true) { return refused("in_transaction") }
   let (steps, ms, give_way) = armed_of(b)
-  // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host: spent is no steps
-  // left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
   let spent = if steps == 0L {
-    sqlite_ffi::BY_STEPS
+    BY_STEPS
   } else if ms == 0L {
-    sqlite_ffi::BY_MS
-  } else if give_way && sqlite_ffi::waiting_now() {
-    sqlite_ffi::BY_YIELD
+    BY_MS
+  } else if give_way && waiting_now() {
+    BY_YIELD
   } else {
     0
   }
   if spent != 0 { return preempted(told_out(spent, 0L, 0L, "")) }
   let t0 = clock_monotonic_us()
-  let _ = db.budget_arm(steps, ms, give_way)
+  c.budget.arm(db, steps, ms, give_way)
   match c.exec_tx_cached("BEGIN IMMEDIATE") {
     Ok(_) => ()
     Err(e) => {
-      let ran = db.budget_steps()
-      let by = db.budget_disarm()
-      if !db.autocommit() { let _ = db.exec("ROLLBACK") }
-      // (its own budget stopping the BEGIN is the step out of it)
+      let ran = c.budget.steps
+      let by = c.budget.disarm(db)
+      if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
       if stopped(e.code, by) {
         return preempted(told_out(by, ran, (clock_monotonic_us() - t0) / 1000L, ""))
       }
@@ -1114,9 +1006,9 @@ fn end(id : Int, commit : Bool) -> Result[base_codec::Json, shell::ShellError] {
   }
   if c.step == 0 { return fail("no step open") }
   c.step = 0
-  let _ = db.budget_disarm()
-  let steps = db.budget_steps()
-  if !db.autocommit() {
+  let _ = c.budget.disarm(db)
+  let steps = c.budget.steps
+  if !db.autocommit().unwrap_or(true) {
     let start = if commit { clock_monotonic_us() } else { 0L }
     match c.exec_tx_cached(if commit { "COMMIT" } else { "ROLLBACK" }) {
       Ok(_) => if commit {
@@ -1124,7 +1016,7 @@ fn end(id : Int, commit : Bool) -> Result[base_codec::Json, shell::ShellError] {
         c.note_commit(ended, ended - start)
       }
       Err(e) => {
-        if !db.autocommit() { let _ = db.exec("ROLLBACK") }
+        if !db.autocommit().unwrap_or(true) { let _ = db.exec("ROLLBACK") }
         return fail(e.message)
       }
     }
@@ -1146,7 +1038,6 @@ fn note_write_bytes(st : State, fp : String, text : String, wb : Int64) -> Unit 
       m.set(fp, (text.slice(0, end), 1L, wb))
     }
     None => {
-      // Reserve the last key for all other fingerprints.
       let cur = m.get("other").unwrap_or(("(other)", 0L, 0L))
       m.set("other", (cur.0, cur.1 + 1L, cur.2 + wb))
     }
@@ -1176,13 +1067,13 @@ fn write_top(st : State) -> base_codec::Json {
 /// `sql.meter`: what the statements cost since last taken (`take` begins again), every connection's, closed ones'
 /// too, by fingerprint.
 fn meter(take : Bool) -> Result[base_codec::Json, shell::ShellError] {
-  let parsed = base_codec::json_parse(sqlite_ffi::take_meter_json(take=take))
+  let j = meter_take_json(take)
   let st = state()
-  if parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) && st.write_bytes.length() > 0 {
+  if j is base_codec::Json::Obj(fields) && st.write_bytes.length() > 0 {
     fields.push(("writeTop", write_top(st)))
   }
   if take { st.write_bytes.clear() }
-  match parsed { base_codec::JsonParseResult::Ok(j) => Ok(j); base_codec::JsonParseResult::Err(e) => fail(e) }
+  Ok(j)
 }
 
 fn total() -> (Int64, Int64) {
@@ -1190,7 +1081,7 @@ fn total() -> (Int64, Int64) {
   (st.calls, st.us)
 }
 
-/// The pages every connection read in from its file so far (`SQLITE_DBSTATUS_CACHE_MISS`), those closed too: only ever
+/// The pages every connection read in from its file so far (`Db::cache_misses`), those closed too: only ever
 /// growing (`sql.total`'s `cache_miss`).
 pub fn cache_misses() -> Int64 {
   let st = state()
@@ -1213,12 +1104,6 @@ fn turn_top(ms : Int64) -> base_codec::Json {
   // (fp, text, calls, steps, µs)
   let list : Array[(String, String, Int64, Int64, Int64)] = []
   let at : Map[String, Int] = Map::new()
-  let num = fn(e : base_codec::Json, k : String) -> Int64 {
-    match base_codec::json_get(e, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-  }
-  let str = fn(e : base_codec::Json, k : String) -> String {
-    match base_codec::json_get(e, k) { Some(base_codec::Json::Str(t)) => t; _ => "" }
-  }
   let mut lost = false
   let since = clock_monotonic_us() - ms * 1000L
   let mut best : Option[Conn] = None
@@ -1226,7 +1111,6 @@ fn turn_top(ms : Int64) -> base_codec::Json {
   let st = state()
   for id in st.conns.keys() {
     let c = match st.conns.get(id) { Some(c) => c; None => continue }
-    // A fast turn does not ask for a report. Discard its peak if it predates this turn.
     if c.peak_commit_ended > 0L && c.peak_commit_ended >= since {
       c.last_commit_ended = c.peak_commit_ended
       c.last_commit_us = c.peak_commit_us
@@ -1241,22 +1125,18 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     }
     c.peak_commit_ended = 0L
     c.last_commit_ended = 0L
-    let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-    }
-    if base_codec::json_get(parsed, "lost") is Some(base_codec::Json::Bool(true)) { lost = true }
-    let top = match base_codec::json_get(parsed, "top") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
-    for e in top {
-      let fp = str(e, "fp")
-      match at.get(fp) {
+    c.ring.sync_gen()
+    if c.ring.lost { lost = true }
+    for ev in c.ring.events {
+      if ev.ended_us < since { continue }
+      match at.get(ev.fp) {
         Some(i) => {
           let x = list[i]
-          list[i] = (x.0, x.1, x.2 + num(e, "calls"), x.3 + num(e, "steps"), x.4 + num(e, "us"))
+          list[i] = (x.0, x.1, x.2 + 1L, x.3 + ev.steps, x.4 + ev.us)
         }
         None => {
-          at.set(fp, list.length())
-          list.push((fp, str(e, "text"), num(e, "calls"), num(e, "steps"), num(e, "us")))
+          at.set(ev.fp, list.length())
+          list.push((ev.fp, ev.text, 1L, ev.steps, ev.us))
         }
       }
     }
@@ -1287,36 +1167,21 @@ fn turn_top(ms : Int64) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// What a turn's slowest commit says of its connection's WAL worker: whether it has one; its counts where it does
-/// (`sqn_wal_stats`: runs, whole checkpoints, the commit hook's own, fallen back, partial ones, waits at the high
-/// water), else the SQLite linked and whether a worker could be (`wal_worker_usable`), so a device without one says why.
 fn wal_worker_said(h : Int64, wal : Array[(String, base_codec::Json)]) -> Unit {
   wal.push(("walWorker", base_codec::json_int(if h > 0L { 1 } else { 0 })))
   if h <= 0L {
-    wal.push(("walSqliteVer", base_codec::json_int(sqlite_ffi::libversion_number())))
+    wal.push(("walSqliteVer", base_codec::json_int(sqlite::sqlite_libversion_number())))
     wal.push(("walWorkerCan", base_codec::json_int(if wal_worker_usable() { 1 } else { 0 })))
     return
   }
   match wal_worker_stats(h) {
-    Some(st) => {
+    Some(s) => {
       for pair in [("walWorkerRuns", 4), ("walWorkerWholes", 5), ("walWorkerHookCkpts", 6), ("walWorkerFallback", 7), ("walWorkerPartials", 8), ("walWorkerHwWaits", 10)] {
-        wal.push((pair.0, base_codec::json_int64(st[pair.1])))
+        wal.push((pair.0, base_codec::json_int64(s[pair.1])))
       }
     }
     None => ()
   }
-}
-
-/// The worker's 12 counts of slot `h` (`sqn_wal_stats`), none where it holds no such slot.
-fn wal_worker_stats(h : Int64) -> Option[Array[Int64]] {
-  let out = ptr_alloc(96L)
-  let got = sqn_wal_stats(h, out) == 0
-  let counts : Array[Int64] = []
-  if got {
-    for i in 0..<12 { counts.push(ptr_read_i64(out, i.to_int64() * 8L)) }
-  }
-  ptr_free(out)
-  if got { Some(counts) } else { None }
 }
 
 // ── installing it ──
@@ -1352,14 +1217,18 @@ fn open_wal_bytes(id : Int) -> Int64 {
 }
 
 fn tell_waiting(word : Ptr) -> Unit {
-  sqlite_ffi::set_waiting(word)
+  set_waiting(word)
 }
 
 /// Every statement of a native shell opened from now (`shell_native::open`) answered here: the waiting word the host
 /// sets told SQLite's budgets, every connection closed as the shell stops. Called once as the app starts, before its
 /// core. A running shell keeps the driver choice it made at startup.
-pub fn install() -> Unit {
-  // (once: a second call writes nothing a running core may be reading on another thread)
+pub fn install(world : World) -> Unit {
+  if WORLD_CACHE.length() == 0 {
+    WORLD_CACHE.push(world)
+  } else {
+    WORLD_CACHE[0] = world
+  }
   if INSTALLED.length() > 0 { return }
   INSTALLED.push(true)
   sql::register_native_driver(Some(driver()))
@@ -1367,7 +1236,12 @@ pub fn install() -> Unit {
   shell_native::register_stop_hook(Some(close_all))
 }
 
-// (whether `install` ran and `uninstall` has not since)
+/// C-callable entry for standalone C hosts (`core_runtime_bridge.c`, `stillfail_host_android.c`)
+/// that obtain `World` via `pion_world_init(0, NULL)`.
+pub extern "C" fn pion_sql_native_install(world : World) -> Unit {
+  install(world)
+}
+
 let INSTALLED : Array[Bool] = []
 
 /// Every statement asked of the shell again, the connections opened here closed.
@@ -1380,14 +1254,21 @@ pub fn uninstall() -> Unit {
   shell_native::register_stop_hook(None)
 }
 
-/// `install` for native C hosts.
-pub extern "C" fn pion_sql_native_install() -> Unit {
-  install()
-}
-
 /// How many connections are open here (a test's).
 pub fn open_count() -> Int {
   state().conns.length()
+}
+
+/// How many prepared statements are open across all connections here (a test's).
+pub fn open_statement_count() -> Int {
+  let st = state()
+  let mut total = 0
+  for id in st.conns.keys() {
+    if let Some(c) = st.conns.get(id) {
+      total += c.db.open_statement_count()
+    }
+  }
+  total
 }
 
 /// How many statements connection `id` keeps prepared (a test's).
@@ -1398,7 +1279,7 @@ pub fn kept_count(id : Int) -> Int {
   }
 }
 
-/// Connection `id`'s slot with the WAL's worker (0: none), for a test.
+/// Connection `id`'s slot with the WAL's worker (0 where none is attached).
 pub fn wal_worker_of(id : Int) -> Int64 {
   match state().conns.get(id) {
     Some(c) => c.wal_worker
@@ -1407,7 +1288,7 @@ pub fn wal_worker_of(id : Int) -> Int64 {
 }
 
 /// Connection `id`'s handle, for a test's own statements beside the driver's.
-pub fn db_of(id : Int) -> Option[sqlite_ffi::Db] {
+pub fn db_of(id : Int) -> Option[sqlite::Db] {
   match state().conns.get(id) {
     Some(c) => Some(c.db)
     None => None

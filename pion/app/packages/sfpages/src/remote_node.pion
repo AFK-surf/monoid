@@ -152,7 +152,11 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
   let me_low = sf::lower(me.unwrap_or(""))
   let rows : Array[RemoteRow] = []
   // (a screen one of the person's own views watches or drives, from this device or another: theirs too)
-  let viewed_by_me = fn(sv : Option[codec::Json]) { collections::arr_any(settings::items(sv, "views"), fn(v) { settings::flag(Some(v), "mine") }) }
+  let viewed_by_me = fn(sv : Option[codec::Json]) {
+    collections::arr_any(settings::items(sv, "views"), fn(v) {
+      !settings::flag(Some(v), "agent") && (settings::flag(Some(v), "mine") || settings::flag(Some(v), "here"))
+    })
+  }
   let screens = settings::items(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value, "screens")
   let agent_said = sf::t("web-pages.remote.agentDriving")
   for sc in screens {
@@ -163,11 +167,17 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     }
     let id = settings::text(sv, "id")
     let agent = settings::flag(sv, "agent")
+    let is_android = id.starts_with("android:")
+    let sim_kind = if is_android {
+      sf::t("core-views.screen.kind.android")
+    } else {
+      sf::t("core-views.screen.kind.simulator")
+    }
     let title = if kind == "desktop" {
       sf::t("core-views.screen.kind.desktop")
     } else {
       let t = settings::text(sv, "title")
-      if t != "" { t } else { sf::t("core-views.screen.kind.simulator") }
+      if t != "" { t } else { sim_kind }
     }
     rows.push(RemoteRow::{
       key: "s/" + address + "/" + id,
@@ -180,7 +190,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       // line after its machine's name has room for little more; a display's its size, as the core says it)
       machine: "",
       status: "",
-      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sf::t("core-views.screen.kind.simulator") } else { remote_screen_line(sv) },
+      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sim_kind } else { remote_screen_line(sv) },
       agent: agent,
       lit: false,
       mine: settings::flag(sv, "mine") || viewed_by_me(sv),

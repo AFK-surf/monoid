@@ -98,13 +98,14 @@ test("a minute begins with its first request; a quiet place sets no deadline; wh
   assert.equal(said[1]!["list.sync.direct.recv"], 900);
 });
 
-test("only a backup's puts, drops, holdings and listings are counted", () => {
+test("only a backup's puts, drops, holdings, listings and reads are counted", () => {
   for (const kind of ["head", "file", "batch", "head-patch", "head-on"]) assert.equal(sentKind({ method: "replica.put", kind }), `put:${kind}`);
   assert.equal(sentKind({ method: "replica.put", kind: "other" }), null);
   assert.equal(sentKind({ method: "replica.drop" }), "drop");
   assert.equal(sentKind({ method: "replica.held" }), "held");
   assert.equal(sentKind({ method: "replica.list" }), "list");
-  for (const method of ["replica.hello", "replica.get", "replica.chat"]) assert.equal(sentKind({ method }), null);
+  assert.equal(sentKind({ method: "replica.get" }), "get");
+  for (const method of ["replica.hello", "replica.chat"]) assert.equal(sentKind({ method }), null);
 });
 
 import { RelayBudget, RelayQuota } from "../src/replica/sent.ts";

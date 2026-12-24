@@ -11,7 +11,7 @@ import "base_codec"
 import "effect"
 import "protocol"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "sqlite_shell"
 import "store"
 
@@ -210,14 +210,14 @@ fn dk_clean() -> Map[String, String] {
 }
 
 /// A connection beside the core's to the account's database.
-fn dk_beside(s : sqlite_shell::SqliteShell) -> sqlite_ffi::Db {
+fn dk_beside(s : sqlite_shell::SqliteShell) -> sqlite::Db {
   match s.open_beside(DK_ACCT) {
     Ok(db) => db
     Err(m) => panic("dirty db: beside: " + m)
   }
 }
 
-fn dk_exec(db : sqlite_ffi::Db, q : String) -> Unit {
+fn dk_exec(db : sqlite::Db, q : String) -> Unit {
   match db.exec(q) {
     Ok(_) => ()
     Err(e) => panic("dirty db: " + q + ": " + e.message)
@@ -225,12 +225,12 @@ fn dk_exec(db : sqlite_ffi::Db, q : String) -> Unit {
 }
 
 /// Every trigger of the database.
-fn dk_triggers(db : sqlite_ffi::Db) -> Array[String] {
+fn dk_triggers(db : sqlite::Db) -> Array[String] {
   let out : Array[String] = []
   match db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name") {
     Ok(st) => {
-      while st.step() == sqlite_ffi::SQLITE_ROW {
-        out.push(st.column_text(0))
+      while st.step() is Ok(sqlite::StepResult::Row) {
+        out.push(st.column_text(0).unwrap_or(""))
       }
       let _ = st.finalize()
     }
@@ -254,7 +254,6 @@ fn dk_spoiled(spoil : String) -> (ClientCore, sqlite_shell::SqliteShell, effect:
   dk_write(rt, s)
   let db = dk_beside(s)
   dk_exec(db, spoil)
-  let _ = db.close()
   let core = dk_open(rt, s, FileStation::new())
   core.start()
   rt.advance(10)
@@ -382,14 +381,13 @@ fn dk_outbox(s : sqlite_shell::SqliteShell, th : Int) -> String {
   let mut out = "(none)"
   match db.prepare("SELECT json FROM outbox WHERE thread = " + th.to_string()) {
     Ok(st) => {
-      if st.step() == sqlite_ffi::SQLITE_ROW {
-        out = st.column_text(0)
+      if st.step() is Ok(sqlite::StepResult::Row) {
+        out = st.column_text(0).unwrap_or("")
       }
       let _ = st.finalize()
     }
     Err(e) => panic("dirty db: outbox: " + e.message)
   }
-  let _ = db.close()
   out
 }
 
@@ -450,7 +448,6 @@ test "dirty db: an account an older core wrote, before the indexes and tables ma
       dk_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + DL_ST + "', " + (100 + i).to_string() + ", " + n.to_string() + ", '" + base_codec::json_stringify(dk_entry(i, n)) + "')")
     }
   }
-  let _ = db.close()
   let core = dk_open(rt, s, FileStation::new())
   core.start()
   rt.advance(10)
@@ -473,14 +470,13 @@ fn dk_aside(s : sqlite_shell::SqliteShell) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   match db.prepare("SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%' ORDER BY key") {
     Ok(st) => {
-      while st.step() == sqlite_ffi::SQLITE_ROW {
-        out.push((st.column_text(0), st.column_text(1)))
+      while st.step() is Ok(sqlite::StepResult::Row) {
+        out.push((st.column_text(0).unwrap_or(""), st.column_text(1).unwrap_or("")))
       }
       let _ = st.finalize()
     }
     Err(e) => panic("dirty db: aside: " + e.message)
   }
-  let _ = db.close()
   out
 }
 
@@ -522,7 +518,6 @@ test "dirty db: an older account whose chat document is broken JSON refuses to o
     let chat = if i == 3 { "{" } else { base_codec::json_stringify(dk_chat(i)) }
     dk_exec(db, "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, json) VALUES ('" + DL_ST + "', 'c-" + i.to_string() + "', 0, " + i.to_string() + ", " + (100 + i).to_string() + ", 'k-" + i.to_string() + "', " + (2000 + i * 10).to_string() + ", 0, '" + chat + "')")
   }
-  let _ = db.close()
   match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(_) => panic("dirty db: an account whose chat document is broken JSON opened as it is")
     sql::SqlResult::Err(e) => dk_must(e.message.contains("malformed JSON"), "not SQLite's malformed JSON: " + e.message)

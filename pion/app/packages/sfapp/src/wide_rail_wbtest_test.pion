@@ -2148,3 +2148,47 @@ test "QCC capsule opens via window_open_here, mounts skydive_capsule_window_tree
   }
   settings::reset()
 }
+
+///|
+test "QCC's rail button and account are there as the app is started again" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let kept = codec::Json::Object(collections::ordered_map_from_array([
+    ("on", codec::Json::String("1")),
+    ("source", codec::Json::String("profile")),
+    ("station", codec::Json::String("ws1/mac1")),
+    ("profile", codec::Json::String("cx-mac1")),
+    ("label", codec::Json::String("lin@example.com (Pro)")),
+  ]))
+  let writes : Array[String] = []
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = (base.topic_read)(name, params)
+      match tp.value {
+        Some(codec::Json::Object(m)) if name == "prefs" => {
+          let v = m.copy()
+          v.set("qcc", kept)
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+        }
+        _ => tp
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "prefs.set" && settings::has(Some(params), "qcc") { writes.push(params.stringify()) }
+      (base.call)(name, params, done)
+    },
+  }
+  let t = wsw_tester(src, 60.0, platform=0)
+  if t.query(.Button, label="QCC · \u{2325}Space") is Option::None {
+    panic("QCC kept on must be on the rail as the app starts")
+  }
+  if !settings::skydive_has_ready_account(settings::skydive_state_untracked()) {
+    panic("the account kept must be chosen as the app starts")
+  }
+  if !writes.is_empty() { panic("a start writes nothing: " + writes.join(",")) }
+  settings::skydive_set_hotkey_mode(false)
+  t.run_for(ui::move_most_ms)
+  if writes != ["{\"qcc\":{\"on\":null}}"] { panic("turning it off is kept: " + writes.join(",")) }
+  settings::reset()
+}

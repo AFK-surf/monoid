@@ -569,7 +569,7 @@ pub fn local_stopped(address : String) -> Option[codec::Json] {
 /// The station here as `said` (the host's words for it) has it, where it is the station at `address` and is not running
 /// but can be started from here (local_stopped's).
 fn local_stopped_in(address : String, said : String) -> Option[codec::Json] {
-  if address == "" || address != sfbase::this_machine() {
+  if !sfbase::is_this_machine(address) {
     return Option::None
   }
   let s = match said {

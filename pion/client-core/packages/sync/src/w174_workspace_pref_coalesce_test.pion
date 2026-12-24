@@ -225,12 +225,12 @@ fn w174_all(db : sql::Sql) -> Array[String] {
   out
 }
 
-fn w174_scene(bench : Bool) -> Unit {
+fn w174_scene(world : World, bench : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w174-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w174", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w174", path, world=Some(world))
   let bytes = [0L]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
     if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
@@ -314,11 +314,11 @@ fn w174_scene(bench : Bool) -> Unit {
   }
 }
 
-test "w174 ten stations keep notices and chats across reopen" {
-  w174_scene(false)
+test "w174 ten stations keep notices and chats across reopen" (world : World) {
+  w174_scene(world, false)
 }
 
-test "w174 physical WAL benchmark" {
+test "w174 physical WAL benchmark" (world : World) {
   let enabled = cw_getenv(str_data_ptr("W174_BENCH\u{0}"))
-  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { w174_scene(true) }
+  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { w174_scene(world, true) }
 }

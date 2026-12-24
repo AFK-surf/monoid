@@ -36,6 +36,12 @@ struct RefField {
   mut paste_seq : Int
   /// what its field follows its references' chats' rows through (refs_follow), none before or once let go of
   mut src : Option[Source]
+  /// whether a deferred title-sync pass is queued for this field
+  mut sync_queued : Bool
+  /// whether a title-sync pass was deferred by a temporary guard (IME composition, waiting snapshot, outside-share dialog)
+  mut sync_deferred : Bool
+  /// true while programmatically updating stale mention titles in this field
+  mut syncing_title : Bool
 }
 
 ///|
@@ -58,6 +64,9 @@ fn refs_release(f : RefField) -> Unit {
     stop()
   }
   f.src = Option::None
+  f.sync_queued = false
+  f.sync_deferred = false
+  f.syncing_title = false
   f.span_links.clear()
 }
 
@@ -93,6 +102,8 @@ pub fn refs_reset() -> Unit {
   }
   ref_fields.clear()
   ref_agents_known.clear()
+  ref_titles_known.clear()
+  ref_titles_former.clear()
   let read = collections::ordered_map_values_iter(ref_agents_sigs).collect()
   ref_agents_sigs.clear()
   for r in read {
@@ -123,6 +134,9 @@ fn ref_field(key : String) -> RefField {
         stop_follow: fn() { },
         paste_seq: 0,
         src: Option::None,
+        sync_queued: false,
+        sync_deferred: false,
+        syncing_title: false,
       }
       ref_fields.set(key, f)
       f
@@ -403,28 +417,228 @@ fn ref_agents_keep(k : String, agents : Array[(String, String)]) -> Unit {
 }
 
 ///|
-/// What chat `k`'s row (`chatRow`'s value) says of its agents, taken as what is known of it here: its agents where it
-/// says them, kept; none where it says there is no such row (`null`: gone, or no longer the viewer's), what was known
-/// let go of; nothing (`None`) while it has said nothing yet, what is known kept as it is. What reads chat `k`'s told
-/// only where it changed.
-fn ref_agents_adopt(k : String, value : Option[codec::Json]) -> Option[Array[(String, String)]] {
+/// The candidate cache keys for a chat row: its queried `(station, id)` plus the row's own `id`, `session`, and
+/// `client_key` when non-empty, so mentions using chat ID, session key, or pending client key (and chats moved across
+/// stations) share title history.
+fn ref_row_keys(asked_station : String, asked_id : String, row_station : String, row_id : String, row_session : String, row_client_key~ : String = "") -> Array[String] {
+  let keys : Array[String] = []
+  let push_key = fn(st : String, cid : String) {
+    if st != "" && cid != "" {
+      let k = ref_agents_key(st, cid)
+      if !keys.contains(k) {
+        keys.push(k)
+      }
+    }
+  }
+  push_key(asked_station, asked_id)
+  push_key(row_station, row_id)
+  push_key(row_station, row_session)
+  push_key(row_station, row_client_key)
+  keys
+}
+
+///|
+/// Whether `chatRow` item `row` belongs to the queried chat `(asked_station, asked_id)`.
+/// Rejects rows on the same station whose explicit identity belongs to a different chat (for example broad test
+/// overrides), while allowing moved chats on another station and minimal rows that omit identity fields.
+fn ref_row_matches_target(asked_station : String, asked_id : String, row : ChatItem) -> Bool {
+  if asked_id == "" {
+    return false
+  }
+  if row.station != "" && row.station != asked_station {
+    return true
+  }
+  if row.id == "" && row.session == "" && row.client_key == "" {
+    return true
+  }
+  if row.id == asked_id || row.session == asked_id || row.client_key == asked_id {
+    return true
+  }
+  match row.thread {
+    Some(th) => th.to_int().to_string() == asked_id
+    Option::None => false
+  }
+}
+
+///|
+/// Records `title` as a former title for chat key `k` (bounded per chat and across chats).
+fn ref_title_former_add(k : String, title : String) -> Unit {
+  if k == "" || title == "" {
+    return
+  }
+  match collections::ordered_map_get_mapkey(ref_titles_former, k) {
+    Some(list) => {
+      if list.contains(title) {
+        return
+      }
+      if list.length() >= ref_titles_former_most {
+        let next : Array[String] = []
+        for i in 1..<list.length() {
+          next.push(list[i])
+        }
+        next.push(title)
+        ref_titles_former.set(k, next)
+      } else {
+        list.push(title)
+      }
+    }
+    Option::None => {
+      if ref_titles_former.length() >= ref_agents_most {
+        match collections::arr_get(collections::ordered_map_keys_iter(ref_titles_former).collect(), 0) {
+          Some(first) => ref_titles_former.remove(first)
+          Option::None => ()
+        }
+      }
+      ref_titles_former.set(k, [title])
+    }
+  }
+}
+
+///|
+/// Keeps `title` as the latest known title of chat key `k`, recording the previous title in `ref_titles_former` when it
+/// changes (bounded across chats to `ref_agents_most`).
+fn ref_title_known_put(k : String, title : String) -> Unit {
+  if k == "" || title == "" {
+    return
+  }
+  match collections::ordered_map_get_mapkey(ref_titles_known, k) {
+    Some(was) if was == title => ()
+    Some(was) => {
+      ref_title_former_add(k, was)
+      ref_titles_known.set(k, title)
+    }
+    Option::None => {
+      if ref_titles_known.length() >= ref_agents_most {
+        match collections::arr_get(collections::ordered_map_keys_iter(ref_titles_known).collect(), 0) {
+          Some(first) => ref_titles_known.remove(first)
+          Option::None => ()
+        }
+      }
+      ref_titles_known.set(k, title)
+    }
+  }
+}
+
+///|
+/// Updates known and former titles across all alias keys of a chat row (`asked`, `id`, `session`).
+fn ref_row_adopt_title(keys : Array[String], title : String) -> Unit {
+  if title == "" || keys.is_empty() {
+    return
+  }
+  if keys.length() == 1 {
+    ref_title_known_put(keys[0], title)
+    return
+  }
+  let prevs : Array[String] = []
+  for k in keys {
+    match collections::ordered_map_get_mapkey(ref_titles_known, k) {
+      Some(was) if was != title && !prevs.contains(was) => prevs.push(was)
+      _ => ()
+    }
+    match collections::ordered_map_get_mapkey(ref_titles_former, k) {
+      Some(list) => {
+        for prev in list {
+          if !prevs.contains(prev) {
+            prevs.push(prev)
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  for k in keys {
+    for prev in prevs {
+      ref_title_former_add(k, prev)
+    }
+    ref_title_known_put(k, title)
+  }
+}
+
+///|
+/// Whether `cur_title` matches any former title recorded under `keys` (either raw or folded by `words::ref_title`).
+fn ref_title_is_former(keys : Array[String], cur_title : String, lang : String) -> Bool {
+  for k in keys {
+    match collections::ordered_map_get_mapkey(ref_titles_former, k) {
+      Some(list) => {
+        for prev in list {
+          if prev == cur_title || words::ref_title(lang, prev) == cur_title {
+            return true
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  false
+}
+
+///|
+/// Records a chat's observed title when picked from the `@` menu so a remote rename before its first `chatRow` read is
+/// still detected when returning to the draft.
+pub fn refs_note_chat_title(station : String, id : String, session : String, title : String) -> Unit {
+  if station == "" || title == "" {
+    return
+  }
+  let keys = ref_row_keys(station, id, station, id, session)
+  ref_row_adopt_title(keys, title)
+}
+
+///|
+/// Records a chat's previous title when the viewer renames it, so drafts opened after the rename sync their mentions
+/// even if the draft was not viewed before the rename.
+pub fn refs_note_chat_renamed(station : String, id : String, session : String, old_title : String, new_title : String) -> Unit {
+  if station == "" || old_title == "" {
+    return
+  }
+  if utf16::trim(new_title, chars=" \n\t") == old_title {
+    return
+  }
+  for k in ref_row_keys(station, id, station, id, session) {
+    ref_title_former_add(k, old_title)
+  }
+}
+
+///|
+/// What chat `(asked_station, asked_id)`'s row (`chatRow`'s value) says of its agents and title, taken as what is known
+/// of it here: its agents and title where it says them, kept; none where it says there is no such row (`null`: gone, or
+/// no longer the viewer's), what was known let go of; nothing (`None`) while it has said nothing yet, what is known
+/// kept as it is. What reads chat `k`'s agents is told only where it changed.
+fn ref_row_adopt(asked_station : String, asked_id : String, value : Option[codec::Json]) -> Option[(Array[(String, String)], String, Array[String])] {
+  let k = ref_agents_key(asked_station, asked_id)
   match value {
     Some(codec::Json::Object(m)) => {
-      let agents = ref_row_agents(codec::Json::Object(m))
+      let row = chat_item(codec::Json::Object(m))
+      let agents = collections::arr_map(row.agents, fn(a) { (a.maker, a.runtime) })
       if ref_agents_known_set(k, agents) {
         ref_agents_notify(k)
       }
-      Some(agents)
+      if ref_row_matches_target(asked_station, asked_id, row) {
+        let keys = ref_row_keys(asked_station, asked_id, row.station, row.id, row.session, row_client_key=row.client_key)
+        ref_row_adopt_title(keys, row.title)
+        Some((agents, row.title, keys))
+      } else {
+        Some((agents, "", []))
+      }
     }
     Some(codec::Json::Null) => {
       if collections::ordered_map_contains_mapkey(ref_agents_known, k) {
         ref_agents_known.remove(k)
         ref_agents_notify(k)
       }
-      Some([])
+      ref_titles_known.remove(k)
+      Some(([], "", []))
     }
     _ => Option::None
   }
+}
+
+///|
+/// Reads chat `(station, id)`'s `chatRow` through `src` once, updating cached agents and title history.
+fn ref_live_row_at(src : Source, station : String, id : String) -> Option[(Array[(String, String)], String, Array[String])] {
+  if station == "" || id == "" {
+    return Option::None
+  }
+  ref_row_adopt(station, id, src.topic("chatRow", whole_params(station, id)).get().value)
 }
 
 ///|
@@ -490,12 +704,6 @@ fn ref_agents_known_set(k : String, agents : Array[(String, String)]) -> Bool {
 }
 
 ///|
-/// A chat's row's agents (maker, runtime), as a chat list's row has them (`chatRow`'s, `chatSearch`'s items).
-fn ref_row_agents(v : codec::Json) -> Array[(String, String)] {
-  collections::arr_map(chat_item(v).agents, fn(a) { (a.maker, a.runtime) })
-}
-
-///|
 /// The agents (maker, runtime) of the chat `link` names as known here (picked from the `@` menu, a bare link's row
 /// looked up, a draft's references' rows followed: refs_follow); none where nothing is known of it, or it names no
 /// chat. Read as it is: what reads it is told again as they are told.
@@ -521,15 +729,332 @@ pub fn refs_known_agents_at(station : String, id : String) -> Array[(String, Str
 /// The agents (maker, runtime) of chat `id` of `station` as its row says them now (`chatRow`, read through `src`:
 /// followed while what reads it stands, let go of with it), kept as what is known of it here; none where the core says
 /// there is no such row (`null`: gone, or no longer the viewer's), what was known of it let go of; what is known of it
-/// here (refs_known_agents_at) while its row is not said yet (ref_agents_adopt: what reads what is known of it told).
+/// here (refs_known_agents_at) while its row is not said yet (ref_row_adopt: what reads what is known of it told).
 pub fn refs_live_agents_at(src : Source, station : String, id : String) -> Array[(String, String)] {
-  if station != "" && id != "" {
-    match ref_agents_adopt(ref_agents_key(station, id), src.topic("chatRow", whole_params(station, id)).get().value) {
-      Some(agents) => return agents
-      Option::None => ()
-    }
+  match ref_live_row_at(src, station, id) {
+    Some((agents, _, _)) => return agents
+    Option::None => ()
   }
   refs_known_agents_at(station, id)
+}
+
+///|
+fn refs_is_syncing(key : String) -> Bool {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) => f.syncing_title
+    Option::None => false
+  }
+}
+
+///|
+fn refs_chat_mention_state(f : RefField, s : String, sp : ui::AtomicSpan, link : String) -> (Array[(String, String)], Bool) {
+  match (f.src, words::chat_link_id(link, origin=cloud_origin())) {
+    (Some(src), Some(cid)) =>
+    match ref_live_row_at(src, cid.station, cid.id) {
+      Some((agents, title, keys)) => {
+        let sync = if title != "" && sp.end > sp.start + 1 {
+          let cur_title = utf16::exact_view(s, start=sp.start + 1, end=sp.end)
+          let lang = sf::language()
+          let shown_new = words::ref_title(lang, title)
+          cur_title != shown_new && ref_title_is_former(keys, cur_title, lang)
+        } else {
+          false
+        }
+        (agents, sync)
+      }
+      Option::None => (refs_known_agents_at(cid.station, cid.id), false)
+    }
+    (Option::None, _) => (refs_known_agents(link), false)
+    _ => ([], false)
+  }
+}
+
+///|
+fn refs_sync_titles_later(key : String) -> Unit {
+  guard collections::ordered_map_get_mapkey(ref_fields, key) is Some(f) else { return }
+  if f.sync_queued || f.syncing_title {
+    return
+  }
+  f.sync_queued = true
+  signals::after_computing(fn() {
+    signals::after_flush(fn() {
+      ui::after_frame(fn() {
+        refs_sync_titles_now(key)
+      })
+    })
+  })
+}
+
+///|
+fn refs_shift_offset(pos : Int, old_start : Int, old_end : Int, new_len : Int) -> Int {
+  if pos >= old_end {
+    new_len - (old_end - old_start)
+  } else if pos > old_start {
+    new_len - (pos - old_start)
+  } else {
+    0
+  }
+}
+
+///|
+fn refs_flush_deferred_sync(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) if f.sync_deferred => refs_sync_titles_later(key)
+    _ => ()
+  }
+}
+
+///|
+fn refs_sync_titles_now(key : String) -> Unit {
+  guard collections::ordered_map_get_mapkey(ref_fields, key) is Some(f) else { return }
+  f.sync_queued = false
+  if f.syncing_title {
+    return
+  }
+  guard f.input is Some(input) && f.src is Some(src) else { return }
+  if collections::ordered_set_contains_mapkey(writing_recalled, key) ||
+  signals::untracked(fn() { input.composing() }) {
+    f.sync_deferred = true
+    return
+  }
+  match outside_ask.untracked() {
+    Some(s) if s.key == key && (s.checking.untracked() || s.open.untracked() || s.busy.untracked()) => {
+      f.sync_deferred = true
+      return
+    }
+    _ => ()
+  }
+  match collections::ordered_map_get_mapkey(writings, key) {
+    Some(w) => {
+      if writing_waiting(src, w) || w.starting.untracked() || w.taken is Some(_) {
+        f.sync_deferred = true
+        return
+      }
+    }
+    Option::None => ()
+  }
+  f.sync_deferred = false
+  signals::untracked(fn() {
+    let text = input.text()
+    let spans = input.spans()
+    if spans.is_empty() {
+      return
+    }
+    let len = utf16::len(text)
+    let lang = sf::language()
+    let updates : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+    let mut first_idx = -1
+    let mut last_idx = -1
+    for i in 0..<spans.length() {
+      let sp = spans[i]
+      guard sp.start >= 0 && sp.end > sp.start + 1 && sp.end <= len else { continue }
+      guard utf16::code_unit_at(text, sp.start).to_int() == 64 else { continue }
+      guard collections::ordered_map_get_mapkey(f.span_links, sp.id) is Some(link) else { continue }
+      if words::is_member_link(link) {
+        continue
+      }
+      guard words::chat_link_id(link, origin=cloud_origin()) is Some(cid) else { continue }
+      let k = ref_agents_key(cid.station, cid.id)
+      guard collections::ordered_map_get_mapkey(ref_titles_known, k) is Some(live_title) && live_title != "" else { continue }
+      let shown_new = words::ref_title(lang, live_title)
+      let cur_title = utf16::exact_view(text, start=sp.start + 1, end=sp.end)
+      if cur_title != shown_new && ref_title_is_former([k], cur_title, lang) {
+        updates.set(i, "@" + shown_new)
+        if first_idx < 0 {
+          first_idx = i
+        }
+        last_idx = i
+      }
+    }
+    if first_idx < 0 {
+      return
+    }
+    let (anchor, caret) = input.selection()
+    let closed_was = f.closed.untracked()
+    let at_was = f.at.untracked()
+    let skill_f = collections::ordered_map_get_mapkey(skill_fields, key)
+    let skill_closed_was = match skill_f {
+      Some(sf_entry) => sf_entry.closed.untracked()
+      Option::None => -1
+    }
+    let skill_at_was = match skill_f {
+      Some(sf_entry) => sf_entry.at.untracked()
+      Option::None => Option::None
+    }
+    let from = spans[first_idx].start
+    let to = spans[last_idx].end
+    let sb = StringBuilder()
+    let rel_spans : Array[ui::AtomicSpan] = []
+    let mut cursor = from
+    let mut out_len = 0
+    let mut anchor_delta = 0
+    let mut caret_delta = 0
+    let mut closed_delta = 0
+    let mut at_delta = 0
+    let mut skill_closed_delta = 0
+    let mut skill_at_delta = 0
+    for i in first_idx..<(last_idx + 1) {
+      let sp = spans[i]
+      if sp.start < cursor || sp.end <= sp.start || sp.end > to {
+        continue
+      }
+      if sp.start > cursor {
+        sb.write_string(utf16::exact_view(text, start=cursor, end=sp.start))
+        out_len += sp.start - cursor
+      }
+      match collections::ordered_map_get_mapkey(updates, i) {
+        Some(display) => {
+          let new_len = utf16::len(display)
+          sb.write_string(display)
+          rel_spans.push(ui::AtomicSpan::new(out_len, out_len + new_len, sp.id))
+          out_len += new_len
+          anchor_delta += refs_shift_offset(anchor, sp.start, sp.end, new_len)
+          caret_delta += refs_shift_offset(caret, sp.start, sp.end, new_len)
+          if closed_was >= 0 {
+            closed_delta += refs_shift_offset(closed_was, sp.start, sp.end, new_len)
+          }
+          match at_was {
+            Some((at_start, _, _)) => at_delta += refs_shift_offset(at_start, sp.start, sp.end, new_len)
+            Option::None => ()
+          }
+          if skill_closed_was >= 0 {
+            skill_closed_delta += refs_shift_offset(skill_closed_was, sp.start, sp.end, new_len)
+          }
+          match skill_at_was {
+            Some((sk_start, _)) => skill_at_delta += refs_shift_offset(sk_start, sp.start, sp.end, new_len)
+            Option::None => ()
+          }
+        }
+        Option::None => {
+          let seg_len = sp.end - sp.start
+          sb.write_string(utf16::exact_view(text, start=sp.start, end=sp.end))
+          rel_spans.push(ui::AtomicSpan::new(out_len, out_len + seg_len, sp.id))
+          out_len += seg_len
+        }
+      }
+      cursor = sp.end
+    }
+    if cursor < to {
+      sb.write_string(utf16::exact_view(text, start=cursor, end=to))
+    }
+    let next_anchor = anchor + anchor_delta
+    let next_caret = caret + caret_delta
+    f.syncing_title = true
+    if closed_was >= 0 && closed_delta != 0 {
+      f.closed.set(closed_was + closed_delta)
+    }
+    match at_was {
+      Some((at_start, query, station)) if next_anchor == next_caret && at_delta != 0 =>
+      f.at.set(Some((at_start + at_delta, query, station)))
+      _ => ()
+    }
+    match skill_f {
+      Some(sf_entry) => {
+        if skill_closed_was >= 0 && skill_closed_delta != 0 {
+          sf_entry.closed.set(skill_closed_was + skill_closed_delta)
+        }
+        match skill_at_was {
+          Some((sk_start, query)) if next_anchor == next_caret && skill_at_delta != 0 =>
+          sf_entry.at.set(Some((sk_start + skill_at_delta, query)))
+          _ => ()
+        }
+      }
+      Option::None => ()
+    }
+    input.replace_with_spans(from, to, sb.to_string(), spans=rel_spans, caret=next_caret, record_undo=false, by=ui::FieldEditBy::Moved)
+    if next_anchor != next_caret {
+      input.pick(next_anchor, next_caret)
+      f.at.set(Option::None)
+    }
+    match skill_f {
+      Some(sf_entry) if next_anchor == next_caret && skill_at_was is Some(_) =>
+      sf_entry.at_of.set(ref_key(input.text(), next_caret))
+      _ => ()
+    }
+    f.syncing_title = false
+    match collections::ordered_map_get_mapkey(writings, key) {
+      Some(w) => {
+        let serialized = refs_serialized(key, input)
+        if serialized != w.text.untracked() && !writing_waiting(src, w) && !w.starting.untracked() && w.taken is Option::None {
+          writing_text(src, w, serialized)
+        }
+      }
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// Rewrites stale chat mention titles in serialized `[title](href)` text when their target chat's live `chatRow` title
+/// has changed from a previously observed title. Custom link labels that were never observed as a title of that chat
+/// stay untouched, and unchanged inputs return `serialized` directly.
+pub fn refs_sync_serialized(src : Source, serialized : String) -> String {
+  if serialized == "" || !serialized.contains("](") {
+    return serialized
+  }
+  let shown = words::parse_mentions(serialized, origin=cloud_origin())
+  if shown.mentions.is_empty() {
+    return serialized
+  }
+  let lang = sf::language()
+  let len = utf16::len(shown.text)
+  let replacements : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+  let mut changed = false
+  for i in 0..<shown.mentions.length() {
+    let sp = shown.mentions[i]
+    guard sp.start >= 0 && sp.end > sp.start + 1 && sp.end <= len else { continue }
+    guard utf16::code_unit_at(shown.text, sp.start).to_int() == 64 else { continue }
+    if words::is_member_link(sp.link) {
+      continue
+    }
+    guard words::chat_link_id(sp.link, origin=cloud_origin()) is Some(cid) else { continue }
+    let (live_title, keys) = match ref_live_row_at(src, cid.station, cid.id) {
+      Some((_, title, row_keys)) => (title, row_keys)
+      Option::None => {
+        let k = ref_agents_key(cid.station, cid.id)
+        (collections::ordered_map_get_mapkey(ref_titles_known, k).unwrap_or(""), [k])
+      }
+    }
+    if live_title == "" {
+      continue
+    }
+    let shown_new = words::ref_title(lang, live_title)
+    let cur_title = utf16::exact_view(shown.text, start=sp.start + 1, end=sp.end)
+    if cur_title != shown_new && ref_title_is_former(keys, cur_title, lang) {
+      replacements.set(i, "@" + shown_new)
+      changed = true
+    }
+  }
+  if !changed {
+    return serialized
+  }
+  let sb = StringBuilder()
+  let next_mentions : Array[words::MentionSpan] = []
+  let mut cursor = 0
+  let mut out_len = 0
+  for i in 0..<shown.mentions.length() {
+    let sp = shown.mentions[i]
+    if sp.start < cursor || sp.end <= sp.start || sp.end > len {
+      continue
+    }
+    if sp.start > cursor {
+      sb.write_string(utf16::exact_view(shown.text, start=cursor, end=sp.start))
+      out_len += sp.start - cursor
+    }
+    let piece = match collections::ordered_map_get_mapkey(replacements, i) {
+      Some(rep) => rep
+      Option::None => utf16::exact_view(shown.text, start=sp.start, end=sp.end)
+    }
+    let piece_len = utf16::len(piece)
+    sb.write_string(piece)
+    next_mentions.push(words::MentionSpan::{ start: out_len, end: out_len + piece_len, link: sp.link })
+    out_len += piece_len
+    cursor = sp.end
+  }
+  if cursor < len {
+    sb.write_string(utf16::exact_view(shown.text, start=cursor, end=len))
+  }
+  words::serialize_mentions(words::ShownDraft::{ text: sb.to_string(), mentions: next_mentions })
 }
 
 ///|
@@ -658,6 +1183,9 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   f.input = Some(input)
   let (was, now) = (e.was, e.now)
   let (anchor, caret) = e.selection
+  if f.syncing_title {
+    return
+  }
   if now == was {
     if anchor == caret {
       let reopen_at = edit_reopen_at(e)
@@ -790,12 +1318,12 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
         Option::None => ()
         Some(codec::Json::Null) => {
           // (no such chat for the viewer: what was known of it let go of, its link left as it was pasted)
-          ref_agents_adopt(ref_agents_key(cid.station, cid.id), read.value) |> ignore
+          ref_row_adopt(cid.station, cid.id, read.value) |> ignore
           stop()
         }
         v => {
           let title = settings::text(v, "title")
-          ref_agents_adopt(ref_agents_key(cid.station, cid.id), v) |> ignore
+          ref_row_adopt(cid.station, cid.id, v) |> ignore
           stop()
           if title == "" {
             return
@@ -1025,6 +1553,7 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
     }
     let acc = accent()
     let out : Array[ui::WordsInline] = []
+    let mut need_sync = false
     let len = utf16::len(s)
     for sp in spans {
       guard sp.start >= 0 && sp.end > sp.start && sp.end <= len else { continue }
@@ -1038,7 +1567,7 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
               Some(address) => {
                 let (emoji, icon, is_this) = match f.src {
                   Some(src) => station_mark_for(src, address)
-                  Option::None => ("", "", address != "" && address == this_machine())
+                  Option::None => ("", "", is_this_machine(address))
                 }
                 sf::station_lead_runs(runs, "", acc, emoji, icon, is_this)
               }
@@ -1047,7 +1576,11 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
           } else if words::is_member_link(link) {
             false
           } else {
-            sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link))
+            let (agents, sync) = refs_chat_mention_state(f, s, sp, link)
+            if sync {
+              need_sync = true
+            }
+            sf::mention_lead_runs(runs, "", acc, agents)
           }
           if ok {
             out.push(ui::WordsInline::{ from: sp.start, to: sp.start + 1, runs, hold_after: true })
@@ -1055,6 +1588,9 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
         }
         Option::None => ()
       }
+    }
+    if need_sync {
+      refs_sync_titles_later(key)
     }
     out
   }

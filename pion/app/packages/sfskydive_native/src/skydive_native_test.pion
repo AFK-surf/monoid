@@ -1050,3 +1050,159 @@ test "pending_login_is_active identifies signing_in and pending states only" {
     panic("terminal auth states must not be treated as pending login")
   }
 }
+
+test "voice start gating defers profile start until matching lease arrives and cancels on close or switch" {
+  // Closed capsule or unready account never starts voice.
+  if plan_voice_start(false, true, "standalone", false, false) != SkydiveVoiceStartPlan::Ignore {
+    panic("closed capsule must ignore voice start")
+  }
+  if plan_voice_start(true, false, "standalone", false, false) != SkydiveVoiceStartPlan::Ignore {
+    panic("missing ready account must ignore voice start")
+  }
+  // Failed standalone logout blocks voice start.
+  if plan_voice_start(true, true, "standalone", false, true) != SkydiveVoiceStartPlan::RefuseLogoutFailed {
+    panic("standalone logout failure must block voice start")
+  }
+  // Ready standalone account starts voice immediately.
+  if plan_voice_start(true, true, "standalone", false, false) != SkydiveVoiceStartPlan::StartNow {
+    panic("ready standalone account must start voice immediately")
+  }
+  // Ready profile with matching lease starts voice immediately.
+  if plan_voice_start(true, true, "profile", true, false) != SkydiveVoiceStartPlan::StartNow {
+    panic("profile with matching lease must start voice immediately")
+  }
+  // Profile without lease waits and triggers auto-start once matching lease arrives while capsule stays open.
+  let mut pending_voice_start = false
+  if plan_voice_start(true, true, "profile", false, false) == SkydiveVoiceStartPlan::WaitForLease {
+    pending_voice_start = true
+  } else {
+    panic("profile without lease must return WaitForLease")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "profile", false) {
+    panic("non-matching lease must not auto-start voice")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "standalone", true) {
+    panic("standalone mode must not auto-start voice from profile lease")
+  }
+  if should_auto_start_voice_on_lease(pending_voice_start, false, "profile", true) {
+    panic("closed capsule must not auto-start voice on late lease")
+  }
+  if !should_auto_start_voice_on_lease(pending_voice_start, true, "profile", true) {
+    panic("pending profile voice start must auto-start once matching lease arrives while capsule is open")
+  }
+  // Closing capsule or switching accounts clears pending_voice_start so a late lease never starts voice.
+  pending_voice_start = false
+  if should_auto_start_voice_on_lease(pending_voice_start, true, "profile", true) {
+    panic("cleared pending_voice_start must prevent late lease from starting voice")
+  }
+}
+
+test "snapshot fence stop_current blocks late speech and steps snapshots both before and after first frame" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Case 1: Stop before first snapshot arrives (last_gen == -1).
+  fence.begin_session()
+  fence.stop_current()
+  tr.reset(open=false, stop=true)
+  let late_first = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(1, 1, "listening", "Late step", true, ""),
+    agent_message: "Late subtitle before first frame",
+  }
+  let dec_first = evaluate_helper_snapshot(1, 1, "standalone", false, late_first, tr, fence)
+  if dec_first.accepted || dec_first.overlay is Some(_) || dec_first.refresh_lease {
+    panic("stop_current must reject late first snapshot with speech/steps before first frame")
+  }
+
+  // Case 2: Active session (gen=2, rev=1) stopped; late gen=2 rev=2 with speech/activity rejected.
+  fence.begin_session()
+  let active = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(2, 1, "working", "Active step", true, ""),
+    agent_message: "Active subtitle",
+  }
+  tr.reset(open=true)
+  let dec_active = evaluate_helper_snapshot(1, 1, "standalone", false, active, tr, fence)
+  if !dec_active.accepted || dec_active.overlay is None {
+    panic("active gen=2 snapshot must be accepted")
+  }
+  fence.stop_current()
+  tr.reset(open=false, stop=true)
+  let late_second = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(2, 2, "working", "Stale step after stop", true, ""),
+    agent_message: "Stale subtitle after stop",
+  }
+  let dec_late = evaluate_helper_snapshot(1, 1, "standalone", false, late_second, tr, fence)
+  if dec_late.accepted || dec_late.overlay is Some(_) || dec_late.refresh_lease {
+    panic("stop_current must reject late snapshot carrying speech/activity after stop")
+  }
+
+  // Case 3: Next session begins and gen=3 is accepted normally.
+  fence.begin_session()
+  tr.reset(open=true)
+  let next = skydive_client::SkydiveSnapshot::{
+    ..make_test_snapshot(3, 1, "listening", "New session", true, ""),
+    agent_message: "Fresh subtitle",
+  }
+  let dec_next = evaluate_helper_snapshot(1, 1, "standalone", false, next, tr, fence)
+  if !dec_next.accepted || dec_next.overlay is None {
+    panic("next session gen=3 snapshot must be accepted after begin_session")
+  }
+}
+
+test "pending toggle masks stale in-flight snapshots and clears on match, hard reset, TTL, and skip limit" {
+  let tg = SkydivePendingToggle::new()
+  // Unarmed passes reported value through unchanged.
+  if tg.reconcile(false, false, 1000L) || !tg.reconcile(true, false, 1000L) {
+    panic("unarmed pending toggle must pass reported values straight through")
+  }
+  // Armed wanted=true masks stale false snapshots until matching true arrives.
+  tg.arm(true, 1000L, 1000L, 3)
+  if !tg.reconcile(false, false, 1100L) || tg.skips_left != 2 || !tg.active {
+    panic("pending toggle must keep wanted=true while stale false arrives")
+  }
+  if !tg.reconcile(true, false, 1200L) || tg.active {
+    panic("matching reported value must clear pending toggle immediately")
+  }
+  if tg.reconcile(false, false, 1250L) {
+    panic("cleared pending toggle must let subsequent false pass through")
+  }
+  // hard_reset (Microphone unavailable / idle / error) clears immediately.
+  tg.arm(true, 2000L, 1000L, 10)
+  if tg.reconcile(false, true, 2100L) || tg.active {
+    panic("hard_reset must clear pending toggle and return reported value")
+  }
+  // TTL expiration clears automatically even if reported still disagrees.
+  tg.arm(false, 3000L, 500L, 10)
+  if tg.reconcile(true, false, 3499L) || !tg.active {
+    panic("pending toggle must stay active just before TTL expires")
+  }
+  if !tg.reconcile(true, false, 3500L) || tg.active {
+    panic("expired pending toggle must clear and return reported value")
+  }
+  // Skip cap prevents permanent divergence when clock is unavailable (now_ms == 0).
+  tg.arm(true, 0L, 1000L, 2)
+  if !tg.reconcile(false, false, 0L) || !tg.reconcile(false, false, 0L) {
+    panic("pending toggle must mask stale values up to max_skips")
+  }
+  if tg.reconcile(false, false, 0L) || tg.active {
+    panic("exhausted skip limit must clear pending toggle and return reported value")
+  }
+}
+
+test "a press of the microphone before the subscription's token is here waits for it, and only then" {
+  if !mic_press_waits_for_lease(true, "profile", true, false, false) {
+    panic("a press with no token yet must ask for it and start")
+  }
+  for c in [
+    (false, "profile", true, false, false),
+    (true, "standalone", true, false, false),
+    (true, "profile", false, false, false),
+    (true, "profile", true, true, false),
+    (true, "profile", true, false, true),
+  ] {
+    if mic_press_waits_for_lease(c.0, c.1, c.2, c.3, c.4) {
+      panic("waits where nothing is to be waited for: on " + c.0.to_string() + ", " + c.1 + ", open " + c.2.to_string() + ", running " + c.3.to_string() + ", token " + c.4.to_string())
+    }
+  }
+}

@@ -343,6 +343,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : B
     self.read_snap_ext_token = None
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
+    self.read_snap_identities_gen = None
     self.read_snap_thread_project_gen = None
     self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
@@ -395,6 +396,7 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
     self.read_snap_ext_token = None
     self.read_snap_opened_gen = None
     self.read_snap_answers_gen = None
+    self.read_snap_identities_gen = None
     self.read_snap_thread_project_gen = None
     self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
@@ -415,6 +417,9 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   }
   if self.pending_rig_adds_write && commits {
     self.begin_rig_adds_commit()
+  }
+  if self.pending_identities_write && commits {
+    self.begin_identities_commit()
   }
   if self.pending_session_paths_write && commits {
     self.begin_session_paths_commit()

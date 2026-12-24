@@ -643,8 +643,9 @@ fn zero_leak_cleanup_in_tx(
   sub : String,
   owner_email : String,
   win : station_cloud::VaultResetSummary,
-  now_s : Int64,
+  now_ms : Int64,
 ) -> Result[Array[String], String] {
+  let now_s = now_ms / 1000L
   let cancelled_ids : Array[String] = []
   let detail = base_codec::json_stringify(base_codec::json_obj([
     ("sub", text(sub)),
@@ -672,7 +673,7 @@ fn zero_leak_cleanup_in_tx(
     }
   }
 
-  let rrows = sql_db_str(tx.all("SELECT id, body FROM vault_requests WHERE ws=? AND status='pending'", [text(ws)]))?
+  let rrows = sql_db_str(tx.all("SELECT id, session, body FROM vault_requests WHERE ws=? AND status='pending'", [text(ws)]))?
   for rr in rrows {
     let rid = row_text(rr, "id")
     let raw_b = row_text(rr, "body")
@@ -692,12 +693,22 @@ fn zero_leak_cleanup_in_tx(
     base_codec::json_obj_set(next_fields, "status", text("withdrawn"))
     base_codec::json_obj_set(next_fields, "resetReason", text("vault_reset"))
     let next_raw = base_codec::json_stringify(base_codec::json_obj(next_fields))
-    let _ = sql_db_str(write_request(
+    let changed = sql_db_str(write_request(
       tx,
       "UPDATE vault_requests SET status='withdrawn', body=?1 WHERE ws=?2 AND id=?3 AND status='pending'",
       [text(next_raw), text(ws), text(rid)],
     ))?
-    cancelled_ids.push(rid)
+    if changed > 0 {
+      let req_session = {
+        let s = field(jb, "session")
+        if s != "" { s } else { row_text(rr, "session") }
+      }
+      match enqueue_vault_outcome_in_tx(tx, now_ms, ws, rid, req_session, base_codec::json_obj([("status", text("withdrawn"))])) {
+        Ok(_) => ()
+        Err(e) => return Err(grant_error(e))
+      }
+      cancelled_ids.push(rid)
+    }
   }
 
   let _ = sql_db_str(tx.run("DELETE FROM vault_joins WHERE ws=? AND sub=?", [text(ws), text(sub)]))?
@@ -743,6 +754,7 @@ fn VaultActor::post_commit_reset_cleanup(
   for rid in cancelled_ids {
     self.publish_vault_request_from_db(db, ws, rid)
   }
+  if cancelled_ids.length() > 0 { self.mark_card_outbox() }
   match grants_told { Some(f) => f(); None => () }
   match told {
     Some(f) => {
@@ -1229,7 +1241,7 @@ fn apply_reset_batch(
           // match `safe_root` so it takes effect, any pending requests left from safe mode are
           // cleaned up by the next reset.
           if !is_safe_mode {
-            let cids = zero_leak_cleanup_in_tx(tx_db, ws, sub, owner_email, aw, now_s)?
+            let cids = zero_leak_cleanup_in_tx(tx_db, ws, sub, owner_email, aw, now_ms)?
             for cid in cids { cancelled_ids.push(cid) }
           }
         }

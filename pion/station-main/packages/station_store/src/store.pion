@@ -1180,32 +1180,34 @@ pub fn insert_message_in_tx(
     }
     None => (None, None, None, None)
   }
-  match t.run_thread_entry(ENTRY_INSERT_SQL,
-    [
-      tid_j,
-      sql_db::int64_to_json(next_n),
-      base_codec::json_str(eff_ts),
-      base_codec::json_str(msg.author_kind),
-      base_codec::json_str(msg.author),
-      opt_str_to_json(msg.agent_identity),
-      opt_str_to_json(msg.text),
-      opt_str_to_json(msg.attachments),
-      opt_str_to_json(msg.quotes),
-      opt_str_to_json(msg.declared),
-      sql_db::int64_to_json(msg.at),
-      opt_str_to_json(msg.client),
-      opt_str_to_json(eff_options),
-      opt_str_to_json(eff_card),
-      opt_str_to_json(msg.proposal),
-      opt_str_to_json(n_profile),
-      opt_str_to_json(n_runtime),
-      opt_str_to_json(n_change),
-      opt_str_to_json(n_code),
-      if from_bot { base_codec::json_int(1) } else { base_codec::json_null() },
-    ],
-    msg.thread,
-  ) {
+  let entry_params = [
+    tid_j,
+    sql_db::int64_to_json(next_n),
+    base_codec::json_str(eff_ts),
+    base_codec::json_str(msg.author_kind),
+    base_codec::json_str(msg.author),
+    opt_str_to_json(msg.agent_identity),
+    opt_str_to_json(msg.text),
+    opt_str_to_json(msg.attachments),
+    opt_str_to_json(msg.quotes),
+    opt_str_to_json(msg.declared),
+    sql_db::int64_to_json(msg.at),
+    opt_str_to_json(msg.client),
+    opt_str_to_json(eff_options),
+    opt_str_to_json(eff_card),
+    opt_str_to_json(msg.proposal),
+    opt_str_to_json(n_profile),
+    opt_str_to_json(n_runtime),
+    opt_str_to_json(n_change),
+    opt_str_to_json(n_code),
+    if from_bot { base_codec::json_int(1) } else { base_codec::json_null() },
+  ]
+  match t.run_thread_entry(ENTRY_INSERT_SQL, entry_params, msg.thread) {
     Ok(_) => ()
+    Err(e) if e.message.contains("from_bot") => {
+      ensure_entries_from_bot_column(t)?
+      let _ = t.run_thread_entry(ENTRY_INSERT_SQL, entry_params, msg.thread)?
+    }
     Err(e) => return Err(e)
   }
   for i in 0..<deliver_to.length() {

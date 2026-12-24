@@ -308,8 +308,8 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
   if v.more {
     put(over, sfbase::Entry::Older(if v.older == "failed" { v.older_failed } else { "" }), over.keys.is_empty())
   }
-  // (nor where an agent works: its messages are on their way, sfbase's chat_entries)
-  if empty && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !collections::arr_iter(v.agents).any(sfbase::at_work) {
+  // (nor where an agent works, nor where an offline/updating/archived/moving state stands in its place: sfbase's chat_entries)
+  if empty && v.outbox.length() == 0 && v.elsewhere.length() == 0 && !v.more && !sfbase::chat_hides_empty(v) && !collections::arr_iter(v.agents).any(sfbase::at_work) {
     put(over, sfbase::Entry::Empty, over.keys.is_empty())
   }
   for e in v.elsewhere {

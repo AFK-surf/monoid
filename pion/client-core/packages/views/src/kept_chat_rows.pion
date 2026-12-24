@@ -34,20 +34,43 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
 }
 
 fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
-  let inputs : Array[(String, base_codec::Json)] = []
-  push_opt_int64(inputs,"pin",marks.pins.get(wr.station + ":" + wr.id))
-  match thread {
-    Some(th) => {
-      let tk = wr.station + ":" + th.to_string()
-      inputs.push(("thread",base_codec::json_int(th)))
-      if db_unread.is_none() { match marks.reads.get(tk) { Some(n) => inputs.push(("read",base_codec::json_int(n))); None => () } }
-      if marks.hidden.contains(tk) { inputs.push(("hidden",base_codec::json_bool(true))) }
+  let pin = if marks.pins.length() > 0 { marks.pins.get(wr.station + ":" + wr.id) } else { None }
+  if pin.is_none() && thread.is_none() { return prefix + "}" }
+  let sb = StringBuilder::new()
+  sb.write_string(prefix)
+  match pin {
+    Some(p) => {
+      sb.write_string(",\"pin\":")
+      sb.write_string(p.to_string())
     }
     None => ()
   }
-  if inputs.length() == 0 { return prefix + "}" }
-  let suffix = base_codec::json_stringify(base_codec::json_obj(inputs))
-  prefix + "," + suffix.slice(1, suffix.length())
+  match thread {
+    Some(th) => {
+      sb.write_string(",\"thread\":")
+      sb.write_string(th.to_string())
+      let check_read = db_unread.is_none() && marks.reads.length() > 0
+      let check_hidden = marks.hidden.length() > 0
+      if check_read || check_hidden {
+        let tk = wr.station + ":" + th.to_string()
+        if check_read {
+          match marks.reads.get(tk) {
+            Some(n) => {
+              sb.write_string(",\"read\":")
+              sb.write_string(n.to_string())
+            }
+            None => ()
+          }
+        }
+        if check_hidden && marks.hidden.contains(tk) {
+          sb.write_string(",\"hidden\":true")
+        }
+      }
+    }
+    None => ()
+  }
+  sb.write_char('}')
+  sb.to_string()
 }
 
 // Read kept rows beside their indexed owners. A miss carries its source record

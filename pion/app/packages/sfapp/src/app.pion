@@ -1108,7 +1108,13 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
               let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
               if !valid_bg_lease {
                 settings::skydive_update_state(fn(s) {
-                  settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Missing access token from station", last_error: "Missing access token from station" }
+                  settings::SkydiveUiState::{
+                    ..s,
+                    auth_status: "error",
+                    auth_error: "Missing access token from station",
+                    last_error: "Missing access token from station",
+                    phase: if s.phase == "connecting" { "error" } else { s.phase },
+                  }
                 })
               }
               return
@@ -1135,13 +1141,26 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
               }
             }
             settings::skydive_update_state(fn(s) {
-              settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: msg, last_error: msg }
+              settings::SkydiveUiState::{
+                ..s,
+                auth_status: "error",
+                auth_error: msg,
+                last_error: msg,
+                phase: if s.phase == "connecting" { "error" } else { s.phase },
+              }
             })
           }
         }
       })
     })
   }
+  // QCC's token asked again as its account's station comes up, whichever workspace is in view.
+  host_reacts(root, wid, fn() {
+    let s = settings::skydive_state()
+    if s.auth_source != "profile" || s.auth_status != "error" { return false }
+    let asked = collections::ordered_map_from_array([("scope", codec::Json::String(settings::workspace_of(s.auth_profile_station)))])
+    settings::skydive_lease_due(src.topic("stations", asked).get().value, s)
+  }, fn(due) { if due { settings::skydive_lease_again() } })
   host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
   host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
   host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
@@ -1237,6 +1256,18 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     sfbase::features_from_prefs(p)
   })
+  // (QCC's settings on this device: put back as the prefs come, kept in them as they change; a desktop's alone)
+  host_reacts(root, wid, fn() {
+    if !settings::skydive_desktop_here() {
+      return (false, Option::None, [])
+    }
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    (p.is_some(), settings::field(p, "qcc"), settings::skydive_kept_of(settings::skydive_state()))
+  }, fn(now) {
+    if now.0 {
+      settings::skydive_keep(now.1, src.call)
+    }
+  })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
@@ -1322,6 +1353,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
     let over = which % 2 == 1
     o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(o) }), loc="src/sfapp/app.pion@stillfail") |> ignore
+    sfnoel::recap_register_backdrop_node(o)
     if over {
       over_tree(o, src)
     } else {
@@ -1691,7 +1723,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
     if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
-    sfbase::app.nav.top() != .Home && pane_ready(src, sfbase::app.nav.top()) {
+    sfdesk::shown_in_page(sfbase::app.nav.top()) && pane_ready(src, sfbase::app.nav.top()) {
       sfdesk::wide.tape_at.set(.Page)
       sfdesk::wide.tape_ask.set(Option::None)
     }
@@ -1971,6 +2003,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       // kept on top) never moves the first's, nor is this one's left where the look moved it)
       ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
+      sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
     if sfbase::window_here_page(wid) is Some(.Chat(_)) {

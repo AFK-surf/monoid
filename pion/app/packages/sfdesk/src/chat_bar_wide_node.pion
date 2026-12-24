@@ -264,6 +264,12 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
             back_in.v = true
             // (what holds it giving way as it does: the old row's had none of its own)
             e.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+            // (the system's back closes the find, not the chat)
+            e.takes_back(fn() {
+              (sfpages::chat_find_list(r).forget)()
+              sfpages::find_close()
+            })
+            |> ignore
             sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), tips)
             |> ignore
           } else {
@@ -744,6 +750,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   t.fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   // (the segments by their places: the station 0, each agent 1..n; a hairline hides while an adjacent segment is lit)
   let segs = sf::Segments::new()
+  let click_model = fn() { sfbase::agent_click_model_feature.get() }
   t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
     p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     p.box(fn(sp) {
@@ -777,14 +784,13 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
     |> ignore
     sf::segment_rule_node(p, segs, fn() { (0, 1) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-  let click_model = fn() { sfbase::agent_click_model_feature.get() }
   // (an agent's stop segment, while it shows: its place among the segments past every agent's)
   let stop_at = fn(i : Int) { n + 1 + i }
   for i, a in group.agents {
     let stops = fn() { click_model() && sfpages::agent_stoppable(src, r, a.key) }
     if i > 0 {
       let before = group.agents[i - 1].key
-      sf::segment_rule_node(t, segs, fn() { if click_model() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      sf::segment_rule_node(t, segs, fn() { if click_model() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
     let said = fn() {
@@ -843,31 +849,28 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       }
       if n > 1 {
         let marked = marked_of(a.key)
-        g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g, extra=marked)
         hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
       } else {
-        // (its stop after it: it stands in from the capsule's end, round as a segment between two)
-        g.radius(.By(fn() { if stops() { 999.0 } else { 0.0 } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g)
         hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said)
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
-    t.show(at_once=true, stops, fn(x) { wide_agent_stop_segment(x, src, r, a.key, segs, i + 1, stop_at(i), n > 1, is_last, tips) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    t.show(at_once=true, stops, fn(x) { wide_agent_stop_segment(x, src, r, a.key, segs, i + 1, stop_at(i), is_last, tips) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   }
 }
 
 ///|
 /// The stop of agent `key`'s turn as a segment of its own in the capsule (`x`, shown while it works), after a hairline
 /// from the agent's segment (`agent_at`, its own place `at` among `segs`): the stop's red square (agent_card_stop's)
-/// on the hand's ground, a spinner in its place while asked, what it does in its tip; round as the agents' segments
-/// where there are several (`pills`); the capsule's end where it is the last (`last`).
-fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, segs : sf::Segments, agent_at : Int, at : Int, pills : Bool, last : Bool, tips : sf::TipLayer) -> Unit {
+/// on the hand's ground, a spinner in its place while asked, what it does in its tip; clipped by the capsule's end
+/// where it is the last (`last`).
+fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, segs : sf::Segments, agent_at : Int, at : Int, last : Bool, tips : sf::TipLayer) -> Unit {
   x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-  sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
   let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
   sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
@@ -880,9 +883,6 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
     .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .padding(.Is((8.0, 0.0, if last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
-    if pills {
-      b.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-    }
     segs.made(at, b)
     sf::hover_ground_node(b)
     sf::tip_node(tips, b, label, side=view::Side::Top) |> ignore
@@ -1148,7 +1148,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
             Some(v) if v.agents.length() > 0 => side_change(src, r, "open", Some(v.agents[0].key))
             _ => ()
           }
-        }, tips=tips, shortcut="chat.history", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        }, tips=tips, shortcut="chat.history", pane=.Far(fn() { side_come_page_key(src, p, sfpages::chat_key(r), side_drawn_open(src, r)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         me.v = Some(btn)
         btn.on_menu(fn(_) {
           match me.v {

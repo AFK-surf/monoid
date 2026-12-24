@@ -582,10 +582,9 @@ test "pair pendingApprovals: approved from what was kept while the new device st
   w.t_cloud.reply(200, base_codec::json_obj([]))
   pt_settle(w.rt)
   states.push(state())
-  while w.n_cloud.waiting() > 0 {
-    w.n_cloud.reply(503, base_codec::json_obj([]))
-    pt_settle(w.rt)
-  }
+  pt_commit(w)
+  pt_new_reads(w)
+  pt_must(pt_signed_in(w).is_some(), "the retained workspace was approved too")
   states.push(state())
   pt_must(pt_ok(pt_answer(w.trusted, 973)), "approvePending answered")
   let (_, t_end) = w.ends[0]
@@ -633,7 +632,8 @@ test "pair pendingApprovals: deny after cancellation removes the stored request 
       pt_must(w.t_cloud.waiting() == 1, "one approval after hide")
       w.t_cloud.reply(200, base_codec::json_obj([]))
       pt_settle(w.rt)
-      pt_must(pt_ok(pt_answer(w.trusted, 4)), "approved after hide")
+      pt_commit(w)
+      pt_must(pt_ok(pt_answer(w.trusted, 4)) && pt_signed_in(w).is_some(), "both approvals after hide")
     }
     pt_must(pt_pending_approvals(w.trusted).is_empty(), "no request after " + action)
     db.close()

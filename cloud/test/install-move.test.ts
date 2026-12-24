@@ -435,7 +435,7 @@ test("~/.stillfail updated from monoid's cloud keeps still.fail's service, monoi
     const svc = services(m, os);
     try {
       assert.equal(m.run(["tok"]).status, 0);
-      assert.equal(m.run(["tok"], {}, installScript("https://app.monoid.build")).status, 0);
+      assert.equal(m.run(["tok"], { STILLFAIL_DATA: join(m.home, ".monoid") }, installScript("https://app.monoid.build")).status, 0);
       const monoidService = readFileSync(svc.monoid, "utf8");
       mkdirSync(join(stillfail, "mesh"), { recursive: true });
       writeFileSync(join(stillfail, "mesh", "cloud.json"), '{"origin": "https://app.monoid.build"}');

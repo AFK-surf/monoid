@@ -1,0 +1,72 @@
+extern "C" fn rtt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
+extern "C" fn rtt_trim() -> Unit = "pion_rt_trim"
+extern "C" fn rtt_trim_thread() -> Unit = "pion_rt_trim_thread"
+
+// Slab objects the allocator holds live now (it counts them as it trims).
+fn rtt_live_objects() -> Int64 {
+  rtt_trim_thread()
+  rtt_trim()
+  let buf = ptr_alloc(104L)
+  rtt_allocator_stats(buf, 13)
+  let n = ptr_read_i64(buf, 72L)
+  ptr_free(buf)
+  n
+}
+
+// A `cloud.json` whose home workspace is `home`; `joined` is the text of the whole `joined` field, "" for none.
+fn rtt_cloud(joined : String) -> String {
+  "{\"station\":\"self\",\"workspace\":\"home\",\"rig\":{}," + joined +
+  "\"peers\":[{\"id\":\"self\"},{\"id\":\"p1\"},{\"id\":\"\"},{\"id\":\"p2\"}]}"
+}
+
+let RTT_JOINED : String = "\"joined\":[{\"workspace\":\"away\",\"rig\":{},\"peers\":[{\"id\":\"p3\"},{\"id\":\"self\"}]}],"
+
+fn rtt_read(got : Option[(String,Map[String,Array[String]])]) -> (String,Map[String,Array[String]]) {
+  match got { Some(pair) => pair; None => panic("no targets read") }
+}
+
+fn rtt_ids(targets : Map[String,Array[String]], ws : String) -> String {
+  match targets.get(ws) { Some(ids) => ids.join(","); None => "(none)" }
+}
+
+test "rig_peer_targets_in: reading the targets again and again keeps no object, whatever `joined` is" {
+  let grown : Array[String] = []
+  for shape in [("no joined", ""), ("joined []", "\"joined\":[],"), ("joined one", RTT_JOINED)] {
+    let raw = rtt_cloud(shape.1)
+    for _ in 0..<8 { let _ = rig_peer_targets_in(raw) }
+    let before = rtt_live_objects()
+    let rounds = 256
+    for _ in 0..<rounds { let _ = rig_peer_targets_in(raw) }
+    let grew = rtt_live_objects() - before
+    if grew >= rounds.to_int64() { grown.push(shape.0 + ": " + grew.to_string() + " live objects more after " + rounds.to_string() + " reads") }
+  }
+  debug_assert(grown.length() == 0, grown.join("; "))
+}
+
+test "rig_peer_targets_in: the joined and the home rig workspaces, each without this station itself" {
+  let (self_id, targets) = rtt_read(rig_peer_targets_in(rtt_cloud(RTT_JOINED)))
+  debug_assert(self_id == "self", "self is " + self_id)
+  debug_assert(targets.length() == 2, "workspaces are " + targets.keys().join(","))
+  debug_assert(rtt_ids(targets, "away") == "p3", "away has " + rtt_ids(targets, "away"))
+  debug_assert(rtt_ids(targets, "home") == "p1,p2", "home has " + rtt_ids(targets, "home"))
+
+  // (one it is no rig in is left out, and of two entries for one workspace the home one stands)
+  let same = "\"joined\":[{\"workspace\":\"full\",\"peers\":[{\"id\":\"p4\"}]},{\"workspace\":\"home\",\"rig\":{},\"peers\":[{\"id\":\"p5\"}]}],"
+  let (_, over) = rtt_read(rig_peer_targets_in(rtt_cloud(same)))
+  debug_assert(over.keys().join(",") == "home" && rtt_ids(over, "home") == "p1,p2", "home stands over joined, got " + rtt_ids(over, "home"))
+  debug_assert(rig_peer_targets_in("{").is_none() && rig_peer_targets_in("{}").is_none(), "no station said: no targets")
+}
+
+test "RigTargetsKept: the same text gives the targets read before, another text reads anew" {
+  let kept = RigTargetsKept::new()
+  let (_, first) = rtt_read(kept.of(rtt_cloud("")))
+  // (a mark on what was read tells it from a new read of the same text)
+  first.set("mark", [])
+  let (_, again) = rtt_read(kept.of(rtt_cloud("")))
+  debug_assert(again.contains("mark"), "the same text was read again")
+  let (_, changed) = rtt_read(kept.of(rtt_cloud(RTT_JOINED)))
+  debug_assert(!changed.contains("mark") && rtt_ids(changed, "away") == "p3", "a changed text was not read")
+  debug_assert(kept.of("{").is_none(), "a text that says none has none")
+  let (_, back) = rtt_read(kept.of(rtt_cloud("")))
+  debug_assert(!back.contains("mark") && rtt_ids(back, "home") == "p1,p2", "the text after a broken one was not read")
+}

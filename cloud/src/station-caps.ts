@@ -1,6 +1,7 @@
 export const CAP_ORG_ONEWAY = "org-oneway";
 export const CAP_ORG_RPC = "org-rpc";
-const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC]);
+export const CAP_ORG_ONEWAY_CTRL = "org-oneway-ctrl";
+const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_ONEWAY_CTRL]);
 
 /** Capabilities describe the current station binary. They never grant a workspace access. */
 export function stationCaps(input: unknown): string {
@@ -26,4 +27,12 @@ export function requiresOneway(frame: string): boolean {
   if (!frame.includes('"oneway"')) return false;
   const state: { access?: unknown; workspaces?: { access?: unknown }[] } = JSON.parse(frame);
   return state.access === "oneway" || !!state.workspaces?.some((w) => w.access === "oneway");
+}
+
+/** Only stations advertising `org-oneway-ctrl` may receive asymmetric one-way control rosters. */
+export function requiresOnewayCtrl(frame: string): boolean {
+  if (!frame.includes('"controlled_workspaces"') && !frame.includes('"inbound_controllers"')) return false;
+  const state: { controlled_workspaces?: unknown; inbound_controllers?: unknown } = JSON.parse(frame);
+  return (Array.isArray(state.controlled_workspaces) && state.controlled_workspaces.length > 0) ||
+    (Array.isArray(state.inbound_controllers) && state.inbound_controllers.length > 0);
 }

@@ -441,7 +441,7 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
   assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
   assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
-  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 26/, "guard fails closed if fewer than 26 tests run");
+  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 29/, "guard fails closed if fewer than 29 tests run");
   assert.match(run, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
 
   const macJob = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!;
@@ -476,12 +476,55 @@ test("pipeline: station-host-macos guards external fixtures and static source sc
   assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
-  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*\{"host_upkeep", "host_plugins"\}\.issubset\(names\)/, "skipped=0 bypass requires both host_upkeep and host_plugins");
-  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*each periodic step has one caller in the station, so none runs twice/);
-  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/);
+  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*required = \{"host_plugins"\}[\s\S]*required\.issubset\(names\)/, "skipped=0 bypass requires host_plugins");
+  assert.doesNotMatch(run, /each periodic step has one caller in the station, so none runs twice/, "host_upkeep patrol guard moved to host_static_guards");
+  assert.doesNotMatch(run, /parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/, "host_upkeep storage-manifest guard moved to host_static_guards");
+  assert.doesNotMatch(run, /station-host-macos-guards-upkeep\.out/, "macOS no longer runs separate host_upkeep guard pass");
   assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*connect \(1\): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module/);
-  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 2/, "host_upkeep guard fails closed if fewer than 2 tests run");
   assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 1/, "host_plugins guard fails closed if fewer than 1 test runs");
+  const pyMatch = run.match(/if python3 - "\$hm_out" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(pyMatch, "embedded host_plugins guard bypass python script");
+  const runGuardCheck = (summary: unknown) => {
+    const tmp = mkdtempSync(join(tmpdir(), "hm-guard-"));
+    try {
+      const file = join(tmp, "hm.out");
+      writeFileSync(file, `${JSON.stringify(summary)}\n`);
+      return spawnSync("python3", ["-c", pyMatch[1]!, file], { encoding: "utf8" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const basePkgs = [
+    { package: "host_native", candidates: 16, selected: 0, skipped: 16 },
+    { package: "host_runtime", candidates: 26, selected: 0, skipped: 26 },
+    { package: "host_http", candidates: 19, selected: 0, skipped: 19 },
+    { package: "host_upkeep", candidates: 1381, selected: 1381, skipped: 0 },
+    { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 },
+    { package: "host_static_guards", candidates: 29, selected: 0, skipped: 29 },
+  ];
+  assert.equal(runGuardCheck({ ok: true, total: 1538, selection: { mode: "affected", packages: basePkgs } }).status, 0, "untouched non-guard packages skipped => bypass guards");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_upkeep" ? { ...p, selected: 1224, skipped: 157 } : p)) } }).status, 0, "host_upkeep skipped > 0 => bypass guards (static guards live in host_static_guards)");
+  assert.equal(runGuardCheck({ ok: true, total: 1537, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, selected: 156, skipped: 1 } : p)) } }).status, 1, "host_plugins skipped > 0 => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.filter((p) => p.package !== "host_plugins") } }).status, 1, "missing host_plugins => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1539, selection: { mode: "affected", packages: basePkgs } }).status, 1, "total mismatch => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1538, selection: { mode: "all", packages: basePkgs } }).status, 1, "non-affected mode => fail closed");
+  assert.equal(runGuardCheck({ ok: false, total: 1538, selection: { mode: "affected", packages: basePkgs } }).status, 1, "ok=false => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, candidates: 0, selected: 0, skipped: 0 } : p)) } }).status, 1, "zero-candidate guard package => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1695, selection: { mode: "affected", packages: [...basePkgs, { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 }] } }).status, 1, "duplicate guard package => fail closed");
+  const macTestCmds = run.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macTestCmds.length, 2, "expected main and host_plugins guard pionc commands");
+  for (const line of macTestCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(run, /export PION_NO_PROVENANCE/);
+  const macSessionsStep = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
+  const macSessionsRun = String(macSessionsStep.run ?? "");
+  const macSessCmds = macSessionsRun.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macSessCmds.length, 2, "expected host_sessions and darwin guard pionc commands");
+  for (const line of macSessCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(macSessionsRun, /export PION_NO_PROVENANCE/);
 });
 
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
@@ -639,12 +682,12 @@ test("put-*: a `--failed` rerun after monoid-api failed finds every handover its
   attempt({}); // monoid-api rerun green; every put needs it, so each runs again with the builds' old keys
 });
 
-test("put-*: a feed never goes backward between rounds while no superseded main run is run again: every put-* is inside main's one serialized concurrency group", () => {
+test("put-*: a feed never goes backward between rounds: put through the look that refuses an older build, every put-* is inside main's one serialized concurrency group", () => {
   assert.match(pipeline, /^concurrency:\n  group: \$\{\{ github\.event_name == 'pull_request' && format\('pipeline-pr-\{0\}', github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'merge_group' && format\('pipeline-mq-\{0\}', github\.ref\) \|\| format\('pipeline-\{0\}', github\.ref\)\) \}\}\n  cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}\n/m,
     "main's runs wait for the one going on, never cancel it");
   for (const name of Object.keys(PUTS)) assert.doesNotMatch(jobBlock(pipeline, name), /^    concurrency:/m, `${name} takes no group of its own`);
   assert.doesNotMatch(after, /release-put\.sh|^  put/m, "no put after the run, outside its group");
-  assert.match(pipeline, /provided no superseded main run is ever run again/, "the precondition is said where the puts are");
+  assert.match(jobBlock(pipeline, "put-android"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "put-steps' feed through the put that refuses an older build");
 });
 
 test("done: deployed/beta moves only once every part the plan said to release is out", () => {
@@ -798,7 +841,7 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
   assert.match(betaStation, /^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m);
   assert.doesNotMatch(betaStation, /^  pull_request:|^  merge_group:/m);
   assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
-  assert.match(betaStation, /provided no superseded main run is ever run again/);
+  assert.match(jobBlock(betaStation, "put-station"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "its feed through the put that refuses an older build");
   assert.doesNotMatch(jobBlock(betaStation, "put-station"), /^    concurrency:/m);
   assert.ok(jobBlock(betaStation, "plan").includes(
     "get deployed/beta-station --fallback-tag deployed/beta-station --fallback-env deployed/beta --fallback-tag deployed/beta",
@@ -1766,7 +1809,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
-  const upkeepGuard = /pionc test --json --timings --package host_upkeep pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
+  const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
   assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
@@ -1907,6 +1950,77 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
     assert.match(steps[upload]!, /, overwrite: true[ ,}]/, "replace the release artifact on reruns");
     const monoid = steps.find((s) => s.includes("id: monoid-upload"));
     assert.match(monoid ?? "", /, overwrite: true[ ,}]/, "replace the optional Monoid artifact on reruns");
+  });
+
+  test(`${job}: overlaps mq-prebuilt, app-station, and native-keys fail-closed with helper cleanup`, () => {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![job]!.steps!;
+    const idx = (pred: (s: (typeof steps)[number]) => boolean) => steps.findIndex(pred);
+    const arch = job === "desktop-win" ? "x64" : "arm64";
+    const iMsvc = idx(s => s.uses === "./.github/actions/msvc");
+    const iUpdater = idx(s => s.uses?.startsWith("actions/download-artifact@") === true && s.with?.name === "desktop-updater-win-${{ github.sha }}");
+    const iMqStart = idx(s => s.id === "mq-prebuilt-start");
+    const iAppStart = idx(s => s.id === "app-station-start");
+    const iNkStart = idx(s => s.id === "native-keys-start");
+    const iNk = idx(s => s.id === "native-keys");
+    const iNatCache = idx(s => s.uses === "actions/cache@v6" && s.with?.path === "~/AppData/Local/stillfail-native");
+    const iMq = idx(s => s.id === "mq-prebuilt");
+    const iPionUi = idx(s => s.id === "pion-ui");
+    const iBuild = idx(s => s.id === "build");
+    const iStopHelpers = idx(s => s.name === "Unfinished background helpers, stopped");
+    const iStopBuild = idx(s => s.name === (job === "desktop-win" ? "What a cut build left running, stopped" : "A cut build, stopped"));
+
+    assert.ok(iMqStart >= 0 && iMqStart < iAppStart, `${job}: mq-prebuilt-start must precede app-station-start`);
+    assert.ok(iAppStart > 0 && iAppStart < iNkStart && iNkStart < iUpdater && iUpdater < iMsvc, `${job}: app-station, native-keys, and updater must run before msvc`);
+    assert.ok(iNk > iMsvc && iNk < iNatCache, `${job}: native-keys collect must sit between msvc and native cache`);
+    assert.ok(iMq > iNatCache && iMq < iPionUi, `${job}: mq-prebuilt collect must run before pion-ui`);
+    assert.ok(iStopHelpers > iBuild && iStopHelpers < iStopBuild, `${job}: helper cleanup must run before cut build stop`);
+
+    const mqStart = steps[iMqStart]!;
+    assert.equal(mqStart.env?.GITHUB_API_URL, "${{ github.api_url }}");
+    assert.match(mqStart.run ?? "", new RegExp(`M_OUT="\\$RUNNER_TEMP/mq-win-${arch}-job/out"`));
+    assert.match(mqStart.run ?? "", /git fetch -q --depth=16 --filter=blob:none --no-tags origin "\$head_sha"/);
+    assert.match(mqStart.run ?? "", new RegExp(`--kind win-${arch} --dest "\\$DEST" --max-depth 16 --timeout 30 --github-output "\\$M_OUT"`));
+    assert.match(mqStart.run ?? "", /\n  \(\n[\s\S]*\n  \) > "\$M\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(mqStart.run ?? "", /\/proc\/\$!\/winpid/);
+
+    const mqCollect = steps[iMq]!.run ?? "";
+    assert.match(mqCollect, /waitfor\.mjs --deadline 55/);
+    assert.match(mqCollect, /\[ "\$rc" = 0 \]/);
+    assert.match(mqCollect, /grep -q '\^hit=' "\$M\/out"/);
+
+    const nkStart = steps[iNkStart]!.run ?? "";
+    assert.match(nkStart, new RegExp(`scripts/native\\.ts key shell win32-${arch}`));
+    assert.match(nkStart, new RegExp(`scripts/native\\.ts key ghostty-vt win32-${arch}`));
+    assert.match(nkStart, /\n  \(\n[\s\S]*\n  \) > "\$K\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(nkStart, /\/proc\/\$!\/winpid/);
+    const nkCollect = steps[iNk]!.run ?? "";
+    assert.match(nkCollect, /waitfor\.mjs --deadline 30/);
+    assert.match(nkCollect, /\[ "\$rc" != 0 \] \|\| \[ ! -s "\$K\/key" \]/);
+    assert.doesNotMatch(nkCollect, /while \[ ! -f/);
+
+    const appStart = steps[iAppStart]!.run ?? "";
+    assert.match(appStart, new RegExp(`node scripts/app-station\\.ts "\\$dw" win32-${arch} beta`));
+    assert.match(appStart, /touch "\$d\/\.none"/);
+    assert.match(appStart, /\/proc\/\$!\/winpid/);
+
+    const buildRun = steps[iBuild]!.run ?? "";
+    const iAsWait = buildRun.indexOf('waitfor.mjs --deadline "$as_wait"');
+    const iExportDir = buildRun.indexOf('export STILLFAIL_STATION_DIR="$D"');
+    const iMonoid = buildRun.indexOf('if [ "$MONOID_CI" = on ]');
+    assert.ok(iAsWait >= 0 && iExportDir > iAsWait && iMonoid > iExportDir, `${job}: collect and export STILLFAIL_STATION_DIR before launching monoid`);
+    assert.match(buildRun, /\[ "\$as_rc" = 0 \]/);
+    assert.match(buildRun, /\[ -f "\$D\/station\.zip" \] && \[ -s "\$D\/station\.build" \].*\[ ! -f "\$D\/\.none" \]/);
+    assert.match(buildRun, /\[ "\$as_wait" -le 120 \]/);
+
+    const stopHelpers = steps[iStopHelpers]!;
+    assert.equal(stopHelpers.if, "always()");
+    assert.match(stopHelpers.run ?? "", new RegExp(`mq-win-${arch}-job`));
+    assert.match(stopHelpers.run ?? "", /native-keys.*app-station/);
+    assert.match(stopHelpers.run ?? "", /case "\$wp" in ''\|\*\[!0-9\]\*\|0\) ;; \*\) taskkill \/\/F \/\/T \/\/PID "\$wp"/);
+
+    const nodeStep = steps.find(s => s.uses === "./.github/actions/node");
+    assert.ok(nodeStep, `${job}: should use ./.github/actions/node`);
+    assert.equal(nodeStep.with?.["allow-preinstalled"], "true", `${job}: should reuse preinstalled Node 24.x`);
   });
 }
 
@@ -2293,7 +2407,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
   for (const name of ["launcher-windows", "bundle", "desktop-win", "desktop-win-arm64"]) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-    assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
+    assert.equal(saves.length, 1, name);
     count += saves.length;
     for (const save of saves) {
       if (name === "launcher-windows") {
@@ -2310,7 +2424,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
       assert.equal(restore?.if, save.if!.replace("github.event_name !=", "github.event_name =="), name);
     }
   }
-  assert.equal(count, 5);
+  assert.equal(count, 4);
 });
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
@@ -3372,7 +3486,7 @@ test("pion-ui: test_check_android_java whole-lane path gate fails closed and kee
   assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
   // Host build reuses plan.outputs.py_java fail-closed to skip Android Java cache restore and compile gate when inputs are unchanged.
   const hostBuild = jobBlock(pionUi, "pion-app-host-build");
-  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.py_java != 'false'/);
+  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| \(needs\.plan\.outputs\.host == 'true' && needs\.plan\.outputs\.py_java != 'false'\)/);
   assert.match(hostBuild, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
   assert.match(hostBuild, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
   assert.match(hostBuild, /Phase Android Java compile gate: skipped \(unchanged inputs\)/);
@@ -3671,6 +3785,83 @@ test("preview publishes each successful Windows build only on main pushes", () =
       }
     }
   }
+});
+
+test("preview Windows jobs use depth-1 non-cone sparse checkout, overlap pre-build lookups fail-closed, save caches on main only, and beta.sh reuses setup.raw concurrently", () => {
+  const preview = readFileSync(new URL("../.github/workflows/preview.yml", import.meta.url), "utf8");
+  const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
+  const requiredSparseLines = [
+    "/.node-version",
+    "/package.json",
+    "/pion/station/pion.toml",
+    "/pion/plugin_registry/pion.toml",
+    "/pion/plugin_sdk/pion.toml",
+    "!/pion/app/e2e/*",
+    "/pion/app/e2e/win/",
+    "!/pion/app/screens/",
+    "!/pion/app/android/",
+    "!/pion/app/ios/",
+    "!/pion/client-core/test/",
+    "!*_test.pion",
+    "/pion/app/packages/core/src/no_engine_native_test.pion",
+    "/pion/app/packages/core/src/pion_client_core_e2e_test.pion",
+    "/pion/app/packages/sf_smoke/src/core_bridge_test.pion",
+    "/pion/app/packages/sfreplay/src/platform_native_test.pion",
+    "/pion/app/packages/sfscreens/src/platform_native_test.pion",
+    "/pion/app/packages/stillfail/src/crash_pending_test.pion",
+  ];
+  assert.match(jobBlock(preview, "linux"), /sparse-checkout: &preview-app-paths/);
+  for (const jobName of ["windows", "windows-arm64"] as const) {
+    const steps = jobs[jobName]!.steps!;
+    const checkouts = steps.filter(s => s.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkouts.length, 2, `${jobName} should have primary + retry checkout`);
+    for (const co of checkouts) {
+      assert.equal(co.with?.["fetch-depth"], 1, `${jobName} checkout must use fetch-depth: 1`);
+      assert.equal(co.with?.["sparse-checkout-cone-mode"], false, `${jobName} checkout must disable cone mode`);
+      const lines = String(co.with?.["sparse-checkout"]).trim().split("\n").map(l => l.trim());
+      for (const req of requiredSparseLines) {
+        assert.ok(lines.includes(req), `${jobName} sparse-checkout missing ${req}`);
+      }
+    }
+    const idx = (pred: (s: Step) => boolean) => steps.findIndex(pred);
+    const iMqStart = idx(s => s.id === "mq-prebuilt-start");
+    const iNodeStart = idx(s => s.id === "native-keys-start");
+    const iMsvc = idx(s => s.uses === "./.github/actions/msvc");
+    const iNk = idx(s => s.id === "native-keys");
+    const iNatCache = idx(s => s.id === "win-natives-cache");
+    const iMqCollect = idx(s => s.id === "mq-prebuilt");
+    const iPionUi = idx(s => s.id === "pion-ui");
+    const iCleanup = idx(s => s.name === "Unfinished background helpers, stopped");
+    assert.ok(iMqStart >= 0 && iMqStart < iMsvc, `${jobName} mq-prebuilt-start must run before msvc`);
+    assert.ok(iNodeStart >= 0 && iNodeStart < iMsvc, `${jobName} native-keys-start must run before msvc`);
+    assert.ok(iNk > iMsvc && iNk < iNatCache, `${jobName} native-keys collect must sit between msvc and cache restore`);
+    assert.ok(iMqCollect > iMsvc && iMqCollect < iPionUi, `${jobName} mq-prebuilt collect must run before pion-ui`);
+    assert.ok(iCleanup > iMqCollect && String(steps[iCleanup]!.if).includes("always()"), `${jobName} must stop unfinished helpers on always()`);
+    assert.match(steps[iMqStart]!.run!, /--depth=16 --filter=blob:none --no-tags origin "\$head_sha"/);
+    assert.match(steps[iMqStart]!.run!, /M_OUT="\$RUNNER_TEMP\/mq-win-(?:x64|arm64)-job\/out"/);
+    assert.match(steps[iMqStart]!.run!, /--github-output "\$M_OUT"/);
+    assert.match(steps[iMqStart]!.run!, /\n  \(\n[\s\S]*\n  \) > "\$M\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(steps[iNodeStart]!.run!, /\n  \(\n[\s\S]*\n  \) > "\$K\/log" 2>&1 \|\| rc=\$\?/);
+    const nodeStep = steps.find(s => s.uses === "./.github/actions/node");
+    assert.ok(nodeStep, `${jobName} should use ./.github/actions/node`);
+    assert.equal(nodeStep.with?.["allow-preinstalled"], "true", `${jobName} should reuse preinstalled Node 24.x`);
+    assert.match(steps[iMqCollect]!.run!, /\[ "\$rc" = 0 \]/);
+    assert.match(steps[iMqCollect]!.run!, /grep -q '\^hit=' "\$M\/out"/);
+    assert.match(steps[iNk]!.run!, /\[ "\$rc" != 0 \] \|\| \[ ! -s "\$K\/key" \]/);
+    for (const s of steps) {
+      if (s.uses === "actions/cache@v6" || s.uses === "actions/cache/save@v6") {
+        assert.match(String(s.if), /github\.ref == 'refs\/heads\/main'/, `${jobName} cache save step must be main-only`);
+      }
+    }
+  }
+  const beta = readFileSync(new URL("../pion/app/scripts/beta.sh", import.meta.url), "utf8");
+  const winFn = beta.split("\nwin() {\n")[1]!.split("\n}\n")[0]!;
+  assert.match(winFn, /if \[ -s "\$setup\.raw" \]; then\n\s+cp "\$setup\.raw" "\$exe\.raw" && raw=\$exe\.raw\n\s+elif \[ "\$arch" = x64 \] && "\$exe" --raw "\$exe\.raw"/);
+  assert.match(winFn, /release-deltas\.ts" --zst "\$raw" "\$RELEASE_DIR\/\$part\/\$name\.raw\.zst" &/);
+  assert.match(winFn, /wait "\$zst_pid" \|\| zst_rc=\$\?/);
+  assert.match(winFn, /\[ "\$sign_rc" = 0 \] \|\| exit "\$sign_rc"/);
+  assert.match(winFn, /\[ "\$cp_rc" = 0 \] \|\| exit "\$cp_rc"/);
+  assert.match(winFn, /\[ "\$zst_rc" = 0 \] \|\| exit "\$zst_rc"/);
 });
 
 test("plan overlaps full-tree fetch and base guards with natives, preserves set -e, cleans up on early exit, and propagates each failure", () => {
@@ -4097,12 +4288,9 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     "pion-ui-cold-cas",
     "pion-app-sfpages",
     "pion-app-pages-test",
-    "pion-app-sfapp-smoke",
-    "pion-rules-sched",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
-    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-client-core-test",
@@ -4371,13 +4559,13 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-sfpages",
     "pion-app-web-build",
     "pion-app-pages-test",
-    "pion-app-sfapp-smoke",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
-    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
+    "pion-app-host-windows",
+    "pion-app-host-windows-arm64",
     "pion-client-core-test",
     "pion-client-core-contract",
   ];
@@ -4400,7 +4588,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     assert.equal(retry.uses, "actions/checkout@v7", name);
     assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
   }
-  for (const excluded of ["plan", "pion-rules-sched", "pion-app-host-windows", "pion-app-host-windows-arm64"]) {
+  for (const excluded of ["plan"]) {
     const steps = jobs[excluded]!.steps!;
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }

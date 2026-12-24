@@ -19,8 +19,8 @@
 # or sealed `sparse/<rev>` is present) is cached ONCE per lockfile scope across all slots instead of duplicated
 # inside every per-slot CAS archive:
 #   - `pion-station-git-v2-<lock-hash>` for station/station-main/station-test-harness slots
-#   - `pion-station-git-host-v2-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
-#     `pion-station-git-v2-` on a cold host cache)
+#   - `pion-station-git-host-v3-<lock-hash>` for pion/station-host and `station-pion` slots (not seeded from
+#     `pion-station-git-v2-`, so legacy full `checkouts/` trees do not migrate into v3)
 #   - `pion-updater-git-v1-<lock-hash>` for standalone `updater` slots (seeded from `pion-station-git-v2-`)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
@@ -150,9 +150,9 @@ runs:
               echo "PION_CAS_TOOLCHAIN_REV=$tc_rev" >> "$GITHUB_ENV"
             fi
           fi
-          echo "git_prefix=pion-station-git-host-v2-" >> "$GITHUB_OUTPUT"
-          echo "git_seed_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
-          echo "git_key=pion-station-git-host-v2-$locks" >> "$GITHUB_OUTPUT"
+          echo "git_prefix=pion-station-git-host-v3-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-host-v3-$locks" >> "$GITHUB_OUTPUT"
         else
           echo "git_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
           echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
@@ -288,13 +288,21 @@ runs:
         revs=$(printf '%s\n' "$pairs" | cut -f1 | sort -u)
         missing=0
         total=0
+        while IFS= read -r r; do
+          printf -v "pion_need_$r" 0
+          printf -v "pion_sp_ok_$r" 0
+        done <<< "$revs"
         while IFS=$'\t' read -r r sd; do
           [ -n "$r" ] || continue
           total=$((total + 1))
+          nv="pion_need_$r"
+          printf -v "$nv" '%d' "$(( ${!nv:-0} + 1 ))"
           manifest_full="$d/git/checkouts/$r/${sd:+$sd/}pion.toml"
           sparse_ok=0
           if [ -n "$sd" ] && [ -f "$d/git/sparse/$r/$sd/pion.toml" ] && [ -f "$d/git/sparse/$r.ro" ] && grep -qxF -- "sub:$sd" "$d/git/sparse/$r.ro"; then
             sparse_ok=1
+            sv="pion_sp_ok_$r"
+            printf -v "$sv" '%d' "$(( ${!sv:-0} + 1 ))"
           fi
           if [ ! -f "$manifest_full" ] && [ "$sparse_ok" -eq 0 ]; then
             missing=$((missing + 1))
@@ -314,9 +322,11 @@ runs:
           fi
         done
         # Drop checkouts (and stale .ro/.used markers, plus ephemeral .flock files) of revisions no pion.lock in this
-        # scope names any more, across both full checkouts/ and sparse/ layouts. Each named revision is a shell
-        # variable, looked up with no fork or pipe: `printf "$revs" | grep -q` under pipefail failed with SIGPIPE
-        # (141) whenever grep matched and exited before printf had written the whole list, and so deleted live entries.
+        # scope names any more, across both full checkouts/ and sparse/ layouts. Also drop redundant full checkouts/<rev>
+        # when sealed sparse/<rev> already covers every (rev, subdir) pair required for that rev in this scope.
+        # Each named revision is a shell variable, looked up with no fork or pipe: `printf "$revs" | grep -q` under
+        # pipefail failed with SIGPIPE (141) whenever grep matched and exited before printf had written the whole list,
+        # and so deleted live entries.
         while IFS= read -r r; do printf -v "pion_rev_$r" 1; done <<< "$revs"
         named() {
           case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
@@ -324,21 +334,31 @@ runs:
           local v="pion_rev_$1"
           [ -n "${!v:-}" ]
         }
+        sparse_covers_all() {
+          local nv="pion_need_$1" sv="pion_sp_ok_$1"
+          [ "${!nv:-0}" -gt 0 ] && [ "${!sv:-0}" -eq "${!nv:-0}" ]
+        }
         for sub in checkouts sparse; do
           if [ -d "$d/git/$sub" ]; then
             for c in "$d/git/$sub"/*; do
               [ -e "$c" ] || continue
               base="${c##*/}"
               if [ -d "$c" ] && named "$base"; then
-                continue
+                if [ "$sub" != checkouts ] || ! sparse_covers_all "$base"; then
+                  continue
+                fi
               fi
               rev="${base%.ro}"
               if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
-                continue
+                if [ "$sub" != checkouts ] || ! sparse_covers_all "$rev"; then
+                  continue
+                fi
               fi
               rev="${base%.used}"
               if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
-                continue
+                if [ "$sub" != checkouts ] || ! sparse_covers_all "$rev"; then
+                  continue
+                fi
               fi
               chmod -R u+w "$c" 2>/dev/null || true
               rm -rf "$c"

@@ -1101,24 +1101,8 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
       self.session_detail_read(st, key)
     }
   }
-  if topic.name == "chat" {
-    let sess = topic_text(topic, "session")
-    let eff_sess = if sess.length() > 0 { sess } else { key }
-    let has_thread = match topic.param("thread") {
-      Some(base_codec::Json::Num(_, _)) => true
-      _ => false
-    }
-    if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !has_thread {
-      if views::bound_thread_for_session(self.db, st, eff_sess).is_none() {
-        if !store::session_detail_exists(self.db, st, eff_sess) {
-          self.session_detail_read(st, eff_sess)
-        }
-        let anchor = views::conversation_of_session(self.db, st, eff_sess)
-        if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) {
-          self.session_detail_read(st, anchor)
-        }
-      }
-    }
+  if topic.name == "chat" && self.link_online(st) {
+    self.chat_topic_read_missing_detail(st, topic)
   }
   // (a connect's page and its choice of a session list the station's sessions: `views.ts` `#connectOf`)
   if topic.name == "sessions" || topic.name == "agentCard" || topic.name == "connect" || topic.name == "connectCandidates" {
@@ -1214,6 +1198,33 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
   }
   for key in self.chat_watch_open_keys(st) {
     if !seen.contains(key) { self.transcript_bring(st, key, false) }
+  }
+  // (an uncached/archived `chat` opened offline or during connect grace was skipped until stream open; re-read before `history_stream_opened`)
+  for t in self.all_active_topics() {
+    if t.name == "chat" && topic_text(t, "station") == st {
+      self.chat_topic_read_missing_detail(st, t)
+    }
+  }
+}
+
+fn ClientCore::chat_topic_read_missing_detail(self : ClientCore, st : String, topic : protocol::Topic) -> Unit {
+  let key = topic_text(topic, "key")
+  let sess = topic_text(topic, "session")
+  let eff_sess = if sess.length() > 0 { sess } else { key }
+  let has_thread = match topic.param("thread") {
+    Some(base_codec::Json::Num(_, _)) => true
+    _ => false
+  }
+  if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !has_thread {
+    if views::bound_thread_for_session(self.db, st, eff_sess).is_none() {
+      if !store::session_detail_exists(self.db, st, eff_sess) {
+        self.session_detail_read(st, eff_sess)
+      }
+      let anchor = views::conversation_of_session(self.db, st, eff_sess)
+      if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) {
+        self.session_detail_read(st, anchor)
+      }
+    }
   }
 }
 

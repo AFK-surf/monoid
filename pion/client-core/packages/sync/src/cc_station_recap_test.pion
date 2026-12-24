@@ -383,3 +383,94 @@ test "cc_station_recap: stale callback after rapid hide and reopen does not remo
   csr_must(core.recap_out.get(out_key).is_none(), "active callback must clear recap_out when done")
   csr_must(present::cj_string(csr_eval_recap(core, CH_WS), "costText") == Some("$77.00"), "fresh callback must populate costText")
 }
+
+test "cc_station_recap: revalidation keeps ready cached snapshot visible instead of flashing reading:true" {
+  let now = 1797940800000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "csr-swr")
+  let h = match store::open_account_db(sh.sh, "csr-swr") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let deferred : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      deferred.push(k)
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }
+  let st = CH_WS + "/st-a"
+  let core = ClientCore::new(CH_WS, st, rt, h.db, tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-lin")
+  core.live = true
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":[{\"id\":\"st-a\",\"name\":\"A\",\"online\":true}],\"members\":[]}")
+  let _ = store::upsert_station_doc(core.db, st, "overview", "{\"id\":\"st-a\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+
+  // Cold open with no cached doc -> reading:true until first response completes
+  let _ = core.handle_wire("{\"id\":40,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 1, "cold open must start initial request")
+  let v_cold = csr_eval_recap(core, CH_WS)
+  csr_must(present::cj_true(v_cold, "reading"), "cold open with no cached doc must report reading:true")
+
+  // First response returns reading:true (station initial scan) -> stays reading:true during follow-up refresh
+  let scanning_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("year", base_codec::json_int(2026)),
+      ("reading", base_codec::json_bool(true)),
+      ("total", base_codec::json_obj([
+        ("cost", base_codec::json_num(10.0)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(2.0)),
+        ("input", base_codec::json_num(1000.0)),
+        ("cacheRead", base_codec::json_num(0.0)),
+        ("cacheWrite", base_codec::json_num(0.0)),
+        ("output", base_codec::json_num(100.0)),
+      ])),
+      ("days", base_codec::json_arr([])),
+      ("models", base_codec::json_arr([])),
+      ("chats", base_codec::json_arr([])),
+    ]),
+  )
+  (deferred[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"scan-1\"")], body: scanning_body.to_bytes() }))
+  let _ = rt.run_ready()
+  core.refresh_station_recaps_shown(st)
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 2, "refresh after scanning response must start request")
+  csr_must(present::cj_true(csr_eval_recap(core, CH_WS), "reading"), "cached reading:true doc must keep reading:true while revalidating")
+
+  // Ready snapshot arrives ($42.00, reading:false)
+  (deferred[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"ready-1\"")], body: csr_recap_body(42.0, 10.0).to_bytes() }))
+  let _ = rt.run_ready()
+  let v_ready = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_ready, "reading"), "ready snapshot must clear reading")
+  csr_must(present::cj_string(v_ready, "costText") == Some("$42.00"), "ready snapshot must show $42.00")
+
+  // Background usage event starts conditional GET while open -> keeps $42.00 and reading:false while in flight
+  core.refresh_station_recaps_shown(st)
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 3, "background usage refresh must start request")
+  let v_inflight = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_inflight, "reading"), "background refresh with ready doc must not flash reading:true")
+  csr_must(present::cj_string(v_inflight, "costText") == Some("$42.00"), "background refresh must keep cached $42.00 while in flight")
+
+  // Reopen after hide while conditional GET is in flight -> still keeps $42.00 and reading:false until 200 updates it
+  let _ = core.handle_wire("{\"id\":40,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  let _ = core.handle_wire("{\"id\":41,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 4, "reopen must revalidate with conditional GET")
+  let v_reopen = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_reopen, "reading"), "reopen with ready cached doc must not flash reading:true")
+  csr_must(present::cj_string(v_reopen, "costText") == Some("$42.00"), "reopen must keep cached $42.00 until reply arrives")
+
+  // Fresh 200 arrives -> seamlessly updates to $99.00
+  (deferred[3])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"ready-2\"")], body: csr_recap_body(99.0, 20.0).to_bytes() }))
+  let _ = rt.run_ready()
+  let v_updated = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_updated, "reading"), "updated snapshot must stay reading:false")
+  csr_must(present::cj_string(v_updated, "costText") == Some("$99.00"), "updated snapshot must show $99.00")
+}

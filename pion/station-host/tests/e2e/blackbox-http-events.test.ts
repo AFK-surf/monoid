@@ -90,6 +90,16 @@ class SseStream {
     }
   }
 
+  // The frame of this id and event, as it comes: woken by the pump alone, the test's own deadline over it.
+  async frame(of: string): Promise<SseEvent> {
+    for (;;) {
+      const hit = this.events.find((e) => `${e.id} ${e.event}` === of);
+      if (hit) return hit;
+      if (this.closed) throw new Error("SSE stream closed before " + of);
+      await new Promise<void>(resolve => this.waiters.push(resolve));
+    }
+  }
+
   async waitFor(pred: (ev: SseEvent) => boolean, label: string, timeoutMs = 15000): Promise<SseEvent> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -546,6 +556,8 @@ test("blackbox HTTP: GET /events opening frames and follow headers, session/thre
     const after = (st: SseEvent[]) => st.filter((e) => e.id && e.event && e.event !== "overview" && e.event !== "overview-patch" && seqOf(e.id) > seqOf(heard) && seqOf(e.id) <= seqOf(takeover.headers["stillfail-head"]!)).map((e) => `${e.id} ${e.event}`);
     // (what says a thing whole, a session or a shared row, is kept as it was last told only: told again as the last of it)
     const whole = (x: string) => x.endsWith(" session") || x.endsWith(" chat-shared");
+    // Two streams, each delivered on its own: what the takeover was told may still be on its way to its predecessor.
+    for (const x of after(takeover.events)) await sLin.frame(x);
     assert.deepEqual(after(takeover.events).filter((x) => !whole(x)), after(sLin.events).filter((x) => !whole(x)), "told again as its predecessor was told");
     for (const x of after(takeover.events).filter(whole)) assert.ok(after(sLin.events).includes(x), `${x} as its predecessor was told it`);
     assert.ok(after(takeover.events).some((x) => x.endsWith(" pin")) && after(takeover.events).some((x) => x.endsWith(" dismiss")), JSON.stringify(after(takeover.events)));

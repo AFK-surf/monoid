@@ -809,6 +809,17 @@ fn ClientCore::pair_approve_all_k(
   k : (Array[String], Array[(String, protocol::CoreError)], Array[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)], pre_box : Option[Bytes]) -> Unit {
+    // An interrupted prompt authorizes no part of the request. Keep the code retryable.
+    if a.personal.is_some() && pair_prompt_interrupted(pdone.length(), pfailed) {
+      // Settlement keeps only failed scopes. None of the workspace approvals ran.
+      let err = pfailed[0].1
+      for p in a.places {
+        pfailed.push((p.ws, err))
+      }
+      vault_zero_opt(pre_box)
+      k(pdone, pfailed, [])
+      return
+    }
     let via = self.pair_via_log(a)
     self.pair_approve_moved_k(a, pdone, pfailed, via=via, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, via=via, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
       if !alive() {

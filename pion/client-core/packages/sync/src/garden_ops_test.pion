@@ -30,7 +30,7 @@ test "Garden HTTP 202 pending reply passes through as Ok JSON and Garden error c
     Ok(v) => if j_str(v, "status") != "pending" { panic("202 pending body lost") }
     Err(e) => panic("202 must be Ok, got: " + e.code)
   }
-  for code in ["garden_unavailable", "garden_expired", "garden_denied", "garden_not_started"] {
+  for code in ["garden_unavailable", "garden_expired", "garden_denied", "garden_not_started", "garden_upgrade_required", "garden_access_missing"] {
     let err = cloud_error("zh", "https://app.still.fail", code)
     if err.code != code || err.message == code || err.message.length() == 0 {
       panic("missing localized message for " + code)

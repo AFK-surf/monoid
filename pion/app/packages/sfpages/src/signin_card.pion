@@ -99,6 +99,17 @@ struct SignInRun {
 
 ///|
 fn signin_reset() -> Unit {
+  for r in signals::untracked(fn() { signin_runs.values().collect() }) {
+    match r.run.untracked() {
+      Some(run) => run.end()
+      None => ()
+    }
+    r.username = ""
+    r.password = ""
+  }
+  for f in collections::ordered_map_values_iter(signin_code).collect() {
+    f.set("")
+  }
   signin_runs.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_steps.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_notes.clear(loc="src/sfpages/signin_card.pion@stillfail")
@@ -110,6 +121,46 @@ fn signin_reset() -> Unit {
   signin_menu.v = ""
   signin_saving.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_code.clear()
+  hostapi::op_list_cache_reset()
+}
+
+///|
+fn signin_clear_for(ws : String, vault : String) -> Unit {
+  if ws == "" && vault == "" {
+    signin_reset()
+    return
+  }
+  let ids = signals::untracked(fn() { signin_runs.keys().collect() })
+  for id in ids {
+    match signals::untracked(fn() { signin_runs.get(id) }) {
+      Option::Some(r) => {
+        let matches = if r.confirmed_station == "" {
+          true
+        } else {
+          settings::workspace_of(r.confirmed_station) == ws && (vault == "" || r.vault == "" || r.vault == vault)
+        }
+        if matches {
+          r.username = ""
+          r.password = ""
+          signin_stop(id)
+          match collections::ordered_map_get_mapkey(signin_code, id) {
+            Some(f) => {
+              f.set("")
+              signin_code.remove(id)
+            }
+            Option::None => ()
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  if vault == "" {
+    for f in collections::ordered_map_values_iter(signin_code).collect() {
+      f.set("")
+    }
+    signin_code.clear()
+  }
   hostapi::op_list_cache_reset()
 }
 

@@ -57,12 +57,12 @@ fn begin_failover_result(
 }
 
 fn failover_needs_borrowed_handoff(
-  w_opt : Option[World], owner : TurnOwner, key : String, profile : String, rt : String, ws : String, force~ : Bool = false,
+  w_opt : Option[World], owner : TurnOwner, key : String, profile : String, rt : String, ws : String, force~ : Bool = false, model~ : String = "",
 ) -> Bool {
   match w_opt {
     Some(w) => {
       // Ask for both now. Each has its own wake, and the lend can be consumed by another session.
-      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws)
+      let slot = owner.borrow.waits_slot(w, owner, key, profile, force, ws=ws, model~)
       let login = owner.borrow.waits(w, owner, profile, rt, ws)
       slot || login
     }
@@ -84,7 +84,7 @@ fn resume_failover(
   let row = launch.row
   let profile = text_column(row, "profile")
   let force = row_flag(row, "profile_pinned").unwrap_or(true) || cap_admitted(db, key) == profile
-  if failover_needs_borrowed_handoff(w, owner, key, profile, text_column(row, "runtime"), text_column(row, "ws"), force~) {
+  if failover_needs_borrowed_handoff(w, owner, key, profile, text_column(row, "runtime"), text_column(row, "ws"), force~, model=text_column(row, "model")) {
     owner.failover.pending_borrowed_failover.set(key, launch)
     return Ok(())
   }
@@ -180,7 +180,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
   for p in launch.tried { tried.push(p) }
   if !tried.contains(profile) { tried.push(profile) }
   let rt = text_column(row, "runtime")
-  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed")) {
+  let next = match select_profile_at(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), parse_session_profiles(row), tried, false, now, moving=true, speed=text_column(row, "speed"), refused=refused_for(owner, key, now)) {
     Ok(p) => p
     Err(_) => return launch
   }

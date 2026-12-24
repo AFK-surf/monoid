@@ -741,7 +741,7 @@ pub fn screen_windows_said(xs : Array[base_codec::Json]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   let cut = fn(v : Option[base_codec::Json]) -> String {
     match v {
-      Some(base_codec::Json::Str(s)) => if s.length() > 200 { s.slice(0, 200) } else { s }
+      Some(base_codec::Json::Str(s)) => cap_utf8_bytes(s, 200)
       _ => ""
     }
   }

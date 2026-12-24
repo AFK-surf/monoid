@@ -70,6 +70,8 @@ pub fn cache_write_price(p : Price) -> Double {
 
 fn default_prices() -> Array[(String, Price)] {
   [
+    ("gpt-6.3-astra", Price::{ input: 8.0, output: 40.0, cache_read: 0.4, cache_write: None }),
+    ("gpt-6.2-astra", Price::{ input: 8.0, output: 40.0, cache_read: 0.4, cache_write: None }),
     ("gpt-6-astra", Price::{ input: 10.0, output: 50.0, cache_read: 1.0, cache_write: None }),
     ("gpt-6.1-sol", Price::{ input: 2.0, output: 10.0, cache_read: 0.1, cache_write: None }),
     ("gpt-6.1-terra", Price::{ input: 1.0, output: 5.0, cache_read: 0.05, cache_write: None }),
@@ -92,6 +94,14 @@ fn default_prices() -> Array[(String, Price)] {
     ("claude-sonnet-4-6", Price::{ input: 3.0, output: 15.0, cache_read: 0.3, cache_write: None }),
     ("claude-sonnet-4-5", Price::{ input: 3.0, output: 15.0, cache_read: 0.3, cache_write: None }),
     ("claude-haiku-4-5", Price::{ input: 1.0, output: 5.0, cache_read: 0.1, cache_write: None }),
+    ("gemini-3.1-pro-preview", Price::{ input: 2.0, output: 12.0, cache_read: 0.2, cache_write: None }),
+    ("gemini-4-hydrogen", Price::{ input: 1.5, output: 7.5, cache_read: 0.075, cache_write: None }),
+    ("gemini-2.5-flash", Price::{ input: 0.3, output: 2.5, cache_read: 0.03, cache_write: None }),
+    ("gemini-4-carbon", Price::{ input: 4.0, output: 20.0, cache_read: 0.2, cache_write: None }),
+    ("gemini-4-argon", Price::{ input: 4.0, output: 20.0, cache_read: 0.2, cache_write: None }),
+    ("gemini-2.5-pro", Price::{ input: 1.5, output: 7.5, cache_read: 0.15, cache_write: None }),
+    ("gemini-4-neon", Price::{ input: 3.0, output: 15.0, cache_read: 0.15, cache_write: None }),
+    ("gemini-helium", Price::{ input: 1.5, output: 7.5, cache_read: 0.075, cache_write: None }),
     ("kimi-for-coding-highspeed", Price::{ input: 1.9, output: 8.0, cache_read: 0.38, cache_write: None }),
     ("kimi-for-coding", Price::{ input: 1.0, output: 4.0, cache_read: 0.25, cache_write: None }),
     ("k3.1-pro-highspeed", Price::{ input: 4.0, output: 20.0, cache_read: 0.2, cache_write: Some(4.0) }),
@@ -111,6 +121,11 @@ fn listed_price(prices : Array[(String, Price)], candidate : String) -> Option[P
     }
   }
   None
+}
+
+/// A model key's built-in fallback price (exact key or bracketed context suffix), without consulting a catalog.
+pub fn default_price(model : String) -> Option[Price] {
+  listed_price(default_prices(), model)
 }
 
 /// usage.ts `price`: a model's prices, the catalog's, else the station's table's; none without a list price in either.

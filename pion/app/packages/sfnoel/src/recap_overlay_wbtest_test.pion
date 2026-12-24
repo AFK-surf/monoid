@@ -190,26 +190,21 @@ test "recap: re-opening while open remounts a new session, disposes old session,
   recap_reset()
 }
 
-test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
-  recap_reset()
-  sf::set_words(sfbase::fill)
-  let calls : Array[(String, codec::Json)] = []
-  let src = recap_test_source(calls)
-  let summary = recap_data_of(src)
+fn recap_assert_png_3x(summary : RecapSummary, name : String, line : Int) -> Unit {
   let got : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
-      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail") |> ignore
+      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail") |> ignore
     },
     w=1280.0,
     h=800.0,
     platform=0,
-    loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail",
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail",
   )
   t.draw()
   ui::take_picture(
-    "christmas-recap/poster-3x-test",
+    name,
     536.0,
     fn(paper) { recap_poster_canvas_node(paper, summary, true) },
     fn(png) { got.v = png },
@@ -218,20 +213,26 @@ test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
   t.run_for(ui::move_most_ms)
   let bytes = match got.v {
     Some(b) => b
-    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture")
+    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture (\{name})")
   }
   if bytes.length() < 24 {
     panic("3x poster PNG too small: \{bytes.length()}")
   }
-  // Verify PNG signature: 89 50 4E 47 0D 0A 1A 0A
   if bytes[0].to_int() != 0x89 || bytes[1].to_int() != 0x50 || bytes[2].to_int() != 0x4E || bytes[3].to_int() != 0x47 {
     panic("invalid PNG magic bytes")
   }
-  // Parse IHDR width (big-endian uint32 at bytes 16..19)
   let png_w = (bytes[16].to_int() << 24) | (bytes[17].to_int() << 16) | (bytes[18].to_int() << 8) | bytes[19].to_int()
   if png_w < 1400 {
     panic("expected 3x poster PNG width >= 1400px, got \{png_w}")
   }
+}
+
+test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  recap_assert_png_3x(recap_data_of(src), "christmas-recap/poster-3x-test", 180)
   recap_reset()
 }
 
@@ -518,6 +519,7 @@ test "recap: a film whose sound stops being counted plays on to its end on the c
     }
     None => panic("expected the recap open")
   }
+  nat.muted.set(false)
   nat.audio.tracks.set("film", ra_track_of(60.0))
   nat.play(0.0)
   t.frames(2)
@@ -565,6 +567,7 @@ test "recap: frames far apart then close keep the picture's time going forward a
     }
     None => panic("expected the recap open")
   }
+  nat.muted.set(false)
   nat.audio.tracks.set("film", ra_track_of(60.0))
   nat.play(0.0)
   t.set_stream_audio_clock(nat.audio.stream.id(), 0.0, 0.0)
@@ -1325,6 +1328,52 @@ fn recap_open_native_at(
   (t, nat, prev_host)
 }
 
+test "recap: sound starts off on each open and stays under the same button across views" {
+  let (t, nat, prev_host) = recap_open_native_at(320.0, 568.0, 2, 1.3, 1331)
+  t.set_stream_audio(true)
+  nat.audio.tracks.set("film", ra_track_of(3.0))
+  nat.audio.tracks.set("year", ra_track_of(3.0))
+  let button = fn(key : String) {
+    match recap_find_button(t, sf::t(key)) {
+      Some(r) => r
+      None => panic("missing recap button " + key)
+    }
+  }
+  let sound = button("web-pages.drive.player.unmute")
+  let skip = button("web-main.recap.skip")
+  ra_check(recap_rect_in_viewport(sound, 320.0, 568.0) && sound.0 + sound.2 < skip.0, "sound fits beside Skip")
+  let tap_sound = fn() {
+    t.tap(sound.0 + sound.2 / 2.0, sound.1 + sound.3 / 2.0)
+    t.frames(2)
+  }
+  nat.open_year()
+  t.frames(3)
+  ra_check(nat.muted.untracked() && nat.audio.track == "", "direct year entry is silent")
+  nat.close_year()
+  t.run_for(ui::move_most_ms)
+  nat.toggle()
+  t.frames(3)
+  ra_check(nat.mode.untracked() == "playing" && nat.audio.track == "", "Start does not enable audio")
+  tap_sound()
+  ra_check(nat.audio.track == "film" && nat.audio.base_at > 0.0, "unmute joins the film at its current time")
+  nat.play(nr_end)
+  t.frames(3)
+  nat.open_year()
+  t.frames(3)
+  ra_check(nat.audio.track == "year", "sound stays on for the year view")
+  tap_sound()
+  ra_check(nat.muted.untracked() && nat.audio.track == "", "mute stops the year track")
+  tap_sound()
+  recap_close(mark_seen=false)
+  t.frames(2)
+  recap_open_manual()
+  t.frames(3)
+  ra_check(nat.audio.closed && button("web-pages.drive.player.unmute") == sound, "reopen resets sound")
+  tap_sound()
+  ra_check(button("web-pages.drive.player.mute") == sound, "sound toggles on the cover")
+  recap_cleanup(prev_host)
+}
+
 test "recap: finished end screen stacks title above action pills with zero overlap across viewports and font scales" {
   let viewports : Array[(Double, Double, Int)] = [
     (1280.0, 800.0, 0),
@@ -1467,7 +1516,7 @@ test "recap: finished end screen stacks title above action pills with zero overl
   }
 }
 
-test "recap: paused at offer and end title stacks caption above Star above all 4 dark nav buttons" {
+test "recap: paused at offer and end title stacks caption above Star above the bottom playback buttons" {
   let cases : Array[(Double, Double, Int, Double, String)] = [
     (1280.0, 800.0, 0, 45.0, "web-main.recap.cap14"),
     (390.0, 844.0, 2, 45.0, "web-main.recap.cap14"),
@@ -1509,7 +1558,6 @@ test "recap: paused at offer and end title stacks caption above Star above all 4
       sf::t("web-main.recap.replayShort"),
       sf::t("web-main.recap.resume"),
       sf::t("web-main.recap.captions"),
-      sf::t("web-main.recap.sound"),
     ]
     let nav_rects : Array[(Double, Double, Double, Double)] = []
     for lbl in nav_labels {
@@ -1591,6 +1639,8 @@ fn recap_test_view_json(
   streak_days~ : Int = 2,
   busiest_label~ : String = "10/30",
   busiest_value~ : String = "$30",
+  earliest_prompt~ : String = "",
+  latest_prompt~ : String = "",
   daily_bars~ : Array[Double] = [0.4, 1.0],
   monthly_bars~ : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
   reading~ : Bool = false,
@@ -1605,7 +1655,7 @@ fn recap_test_view_json(
   for v in monthly_bars {
     mb_json.push(codec::Json::Number(v, Option::None))
   }
-  codec::Json::Object(collections::ordered_map_from_array([
+  let entries : Array[(String, codec::Json)] = [
     ("year", codec::Json::Number(2026.0, Option::None)),
     ("startDay", codec::Json::String("2026-01-01")),
     ("endDay", codec::Json::String("2026-12-22")),
@@ -1640,7 +1690,14 @@ fn recap_test_view_json(
     ("reading", if reading { codec::Json::True } else { codec::Json::False }),
     ("partial", if partial { codec::Json::True } else { codec::Json::False }),
     ("empty", if empty { codec::Json::True } else { codec::Json::False }),
-  ]))
+  ]
+  if earliest_prompt != "" {
+    entries.push(("earliestPrompt", codec::Json::String(earliest_prompt)))
+  }
+  if latest_prompt != "" {
+    entries.push(("latestPrompt", codec::Json::String(latest_prompt)))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(entries))
 }
 
 test "recap: personal isolation subscribes only to usageRecap, never usage/chats/workload/archive/stations, and hides emails" {
@@ -2832,6 +2889,8 @@ test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthl
     streak_days=42,
     busiest_label="11/24",
     busiest_value="$248",
+    earliest_prompt="06:05",
+    latest_prompt="03:12",
     daily_bars=[],
     monthly_bars=[],
   )
@@ -2873,11 +2932,1647 @@ test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthl
   }
   let summary = recap_data_of(src)
   sfbase::chats_typed_lookup.v = was
-  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 {
+  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 || summary.earliest_prompt != "06:05" || summary.latest_prompt != "03:12" {
     sf::set_language(Option::None)
     recap_reset()
-    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()}")
+    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()} times=\{summary.earliest_prompt}/\{summary.latest_prompt}")
   }
   sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: frozen blurred backdrop replaces live root blur under GPU host and cleans up GPU resources" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(false)
+  let prev_host = hostapi::host_ext()
+  let base_tgt = ui::shader_target_live_count()
+  let base_snap = ui::snapshot_live_count()
+  let base_sh = ui::shader_live_count()
+  let spy = WsGpuSpy::new()
+  let mode : Array[Int] = [0]
+  let async_player = Recap3dPlayer::{
+    create: fn(_) { 41 },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(_) { },
+    step: Some(fn(_, _, _, _, _, _) {
+      if mode[0] == 0 {
+        .Pending
+      } else {
+        .Ready(2, 2, Bytes::new(16))
+      }
+    }),
+  }
+  let max_blur = fn(t : ui::Tester) -> Double {
+    let mut most = 0.0
+    for d in t.drawn() {
+      if d.blur > most {
+        most = d.blur
+      }
+    }
+    most
+  }
+  let bg_tick = signals::signal(0)
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(bg) {
+        bg
+        .grow(.Is(1.0), loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail")
+        .ground(.By(fn() { if bg_tick.get() % 2 == 0 { 0xFFFFFFFFL } else { 0xF0F0F0FFL } }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail")
+        .blur(.By(fn() { recap_backdrop_blur(bg) }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail")
+        |> ignore
+        recap_register_backdrop_node(bg)
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail")
+      |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail",
+  )
+  let cleanup = fn() {
+    sf::set_dark(Option::None)
+    sf::set_comma_look(false)
+    ws_spy_cleanup()
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  spy.install()
+  t.set_layer_render_supported(Some(true))
+  t.draw()
+  t.reset_layer_render_calls()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  if max_blur(t) != 0.0 || t.layer_render_calls() != 0 || spy.runs != 0 {
+    cleanup()
+    panic("expected zero blur/capture/shader while Pending: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs}")
+  }
+  mode[0] = 1
+  t.frames(1)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    cleanup()
+    panic("expected live root blur 0.0 with frozen backdrop enabled, got \{max_blur(t)}")
+  }
+  if t.layer_render_calls() != 1 || spy.runs != 2 || spy.compiles != 1 {
+    cleanup()
+    panic("expected 1 capture, 1 portable compile, and 2 blur passes (H+V), got lr=\{t.layer_render_calls()} compiles=\{spy.compiles} runs=\{spy.runs}")
+  }
+  let tgt_after = ui::shader_target_live_count()
+  let snap_after = ui::snapshot_live_count()
+  let sh_after = ui::shader_live_count()
+  if tgt_after != base_tgt + 2 || snap_after != base_snap || sh_after != base_sh {
+    cleanup()
+    panic("unexpected live GPU counts after capture (expected nat.target + backdrop_tgt): tgt=\{tgt_after}/\{base_tgt + 2} snap=\{snap_after}/\{base_snap} sh=\{sh_after}/\{base_sh}")
+  }
+  // Mutating underlying app tree and playing 30 frames must cause zero extra capture or blur passes.
+  bg_tick.set(1)
+  t.frames(30)
+  if t.layer_render_calls() != 1 || spy.runs != 2 {
+    cleanup()
+    panic("frozen backdrop must not re-capture or re-blur on bg mutation / 30 playing frames: lr=\{t.layer_render_calls()} runs=\{spy.runs}")
+  }
+  // Window resize re-captures exactly once and swaps out the old target cleanly.
+  t.resize(1024.0, 768.0)
+  t.frames(2)
+  let tgt_resize = ui::shader_target_live_count()
+  let snap_resize = ui::snapshot_live_count()
+  let sh_resize = ui::shader_live_count()
+  if t.layer_render_calls() != 2 || spy.runs != 4 || tgt_resize != base_tgt + 2 || snap_resize != base_snap || sh_resize != base_sh {
+    cleanup()
+    panic("resize must re-capture once without leaking targets: lr=\{t.layer_render_calls()} runs=\{spy.runs} tgt=\{tgt_resize}/\{base_tgt + 2} snap=\{snap_resize}/\{base_snap} sh=\{sh_resize}/\{base_sh}")
+  }
+  // Theme dark switch re-captures exactly once.
+  sf::set_dark(Some(true))
+  t.frames(2)
+  let tgt_dark = ui::shader_target_live_count()
+  if t.layer_render_calls() != 3 || spy.runs != 6 || tgt_dark != base_tgt + 2 {
+    cleanup()
+    panic("theme dark switch must re-capture once: lr=\{t.layer_render_calls()} runs=\{spy.runs} tgt=\{tgt_dark}/\{base_tgt + 2}")
+  }
+  // Comma look switch re-captures exactly once.
+  sf::set_comma_look(true)
+  t.frames(2)
+  let tgt_comma = ui::shader_target_live_count()
+  if t.layer_render_calls() != 4 || spy.runs != 8 || tgt_comma != base_tgt + 2 {
+    cleanup()
+    panic("comma_look switch must re-capture once: lr=\{t.layer_render_calls()} runs=\{spy.runs} tgt=\{tgt_comma}/\{base_tgt + 2}")
+  }
+  // Close releases all GPU resources back to baseline.
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  let tgt_close = ui::shader_target_live_count()
+  let snap_close = ui::snapshot_live_count()
+  let sh_close = ui::shader_live_count()
+  if tgt_close != base_tgt || snap_close != base_snap || sh_close != base_sh {
+    cleanup()
+    panic("expected GPU resources back to baseline after close: tgt=\{tgt_close}/\{base_tgt} snap=\{snap_close}/\{base_snap} sh=\{sh_close}/\{base_sh}")
+  }
+  cleanup()
+}
+
+test "recap: frozen blurred backdrop falls back cleanly without layer_render and works when unregistered" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(false)
+  let prev_host = hostapi::host_ext()
+  let base_tgt = ui::shader_target_live_count()
+  let base_snap = ui::snapshot_live_count()
+  let base_sh = ui::shader_live_count()
+  let spy = WsGpuSpy::new()
+  let fake = Recap3dPlayer::{
+    create: fn(_) { 42 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { Some((2, 2, Bytes::new(16))) },
+    dispose: fn(_) { },
+    step: None,
+  }
+  let max_blur = fn(t : ui::Tester) -> Double {
+    let mut most = 0.0
+    for d in t.drawn() {
+      if d.blur > most {
+        most = d.blur
+      }
+    }
+    most
+  }
+  recap_register_3d_player(fake)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(bg) {
+        bg
+        .grow(.Is(1.0), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3000@stillfail")
+        .blur(.By(fn() { recap_backdrop_blur(bg) }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3000@stillfail")
+        |> ignore
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:3000@stillfail")
+      |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3000@stillfail",
+  )
+  let cleanup = fn() {
+    ws_spy_cleanup()
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  spy.install()
+  // Unsupported layer_render falls back to live 10pt blur with zero capture/shader runs.
+  t.set_layer_render_supported(Some(false))
+  t.draw()
+  t.reset_layer_render_calls()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if (max_blur(t) - recap_backdrop_blur_pt).abs() > 0.01 || t.layer_render_calls() != 0 || spy.runs != 0 {
+    cleanup()
+    panic("expected live ~10pt blur fallback when layer_render unsupported: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs}")
+  }
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  // Supported layer_render without a registered backdrop node stays on live 10pt blur (never calls capture_frame_snapshot).
+  t.set_layer_render_supported(Some(true))
+  t.reset_layer_render_calls()
+  spy.reset_counts()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if (max_blur(t) - recap_backdrop_blur_pt).abs() > 0.01 || t.layer_render_calls() != 0 || spy.runs != 0 {
+    cleanup()
+    panic("expected unregistered backdrop node to stay on live ~10pt blur with zero capture_frame_snapshot: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs}")
+  }
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  if ui::shader_target_live_count() != base_tgt || ui::snapshot_live_count() != base_snap || ui::shader_live_count() != base_sh {
+    cleanup()
+    panic("expected GPU resources back to baseline after fallback close: tgt=\{ui::shader_target_live_count()}/\{base_tgt} snap=\{ui::snapshot_live_count()}/\{base_snap} sh=\{ui::shader_live_count()}/\{base_sh}")
+  }
+  cleanup()
+}
+
+test "recap: paused state stops drawn_while at 0Hz, ignores UI redraw, wakes on seek/resize/reduced/toggle without dt jump" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let prev_host = hostapi::host_ext()
+  let renders = [0]
+  let uploads = [0]
+  let fake = Recap3dPlayer::{
+    create: fn(_) { 51 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) {
+      renders[0] = renders[0] + 1
+      Some((2, 2, Bytes::new(16)))
+    },
+    dispose: fn(_) { },
+    step: None,
+  }
+  recap_register_3d_player(fake)
+  let src = recap_test_source([])
+  let ui_tick = signals::signal(0)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(bg) {
+        bg.ground(.By(fn() { if ui_tick.get() % 2 == 0 { 0xFFFFFFFFL } else { 0xEEEEEEFFL } }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3005@stillfail") |> ignore
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:3005@stillfail")
+      |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3005@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    uploads[0] = uploads[0] + 1
+    px.length() == w * h * 4
+  })
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  let nat = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => n
+      None => panic("expected native playback")
+    }
+    None => panic("expected recap open")
+  }
+  // Start playing and advance a few frames, then pause.
+  t.key(ui::key_space)
+  t.frames(4)
+  let film_before_pause = nat.film
+  t.key(ui::key_space)
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if !t.at_rest() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected paused recap to stop drawn_while and reach at_rest() (0Hz)")
+  }
+  let r_settled = renders[0]
+  let u_settled = uploads[0]
+  // Advance time and trigger ordinary UI redraws: zero extra 3D renders or uploads.
+  ui_tick.set(1)
+  t.frames(10)
+  t.move_to(640.0, 400.0)
+  t.frames(5)
+  if renders[0] != r_settled || uploads[0] != u_settled {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("paused recap must not render or upload on UI redraws: renders=\{renders[0]}/\{r_settled} uploads=\{uploads[0]}/\{u_settled}")
+  }
+  // Seek while paused renders exactly 1 frame and returns to 0Hz.
+  t.key(ui::key_code_right)
+  t.frames(3)
+  if renders[0] != r_settled + 1 || uploads[0] != u_settled + 1 || !t.at_rest() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("seek while paused must render exactly 1 frame and settle at 0Hz: renders=\{renders[0]}/\{r_settled} uploads=\{uploads[0]}/\{u_settled} rest=\{t.at_rest()}")
+  }
+  let film_after_seek = nat.film
+  if film_after_seek <= film_before_pause {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("seek forward while paused must advance film time")
+  }
+  // Resize while paused renders exactly 1 frame and returns to 0Hz.
+  let r_before_resize = renders[0]
+  t.resize(1024.0, 768.0)
+  t.frames(3)
+  if renders[0] != r_before_resize + 1 || !t.at_rest() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("resize while paused must render 1 frame and settle at 0Hz: renders=\{renders[0]}/\{r_before_resize} rest=\{t.at_rest()}")
+  }
+  // Reduced motion change while paused renders 1 frame and returns to 0Hz.
+  let r_before_rm = renders[0]
+  t.set_reduce_motion(true)
+  t.frames(3)
+  t.set_reduce_motion(false)
+  t.frames(3)
+  if renders[0] < r_before_rm + 2 || !t.at_rest() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("reduced_motion change while paused must re-render and settle at 0Hz: renders=\{renders[0]}/\{r_before_rm} rest=\{t.at_rest()}")
+  }
+  // Resume playing after a long 2s idle pause: wakes immediately without dt jump.
+  t.run_for(2000.0)
+  let r_before_resume = renders[0]
+  t.key(ui::key_space)
+  t.frames(2)
+  if renders[0] <= r_before_resume || t.at_rest() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("resuming playback must wake 3D rendering immediately")
+  }
+  if nat.film - film_after_seek > 0.15 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("resuming after pause must not jump film clock: before=\{film_after_seek} after=\{nat.film}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async paused state polls completed frames without extra Render dispatch and settles at 0Hz" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let dispatches = [0]
+  let polls = [0]
+  let in_flight = [false]
+  let ready_frame = [false]
+  let first_delivered = [false]
+  let poll_fn = fn(h : Int) -> Recap3dStep {
+    if h != 61 {
+      return .Failed
+    }
+    polls[0] = polls[0] + 1
+    if ready_frame[0] {
+      ready_frame[0] = false
+      first_delivered[0] = true
+      .Ready(2, 2, Bytes::new(16))
+    } else {
+      .Pending
+    }
+  }
+  let async_player = Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(61, poll_fn, in_flight=fn(h) { h == 61 && in_flight[0] })
+      61
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { recap_unregister_3d_poll(h) },
+    step: Some(fn(h, _, _, _, _, _) {
+      if h != 61 {
+        return .Failed
+      }
+      if ready_frame[0] {
+        ready_frame[0] = false
+        if first_delivered[0] {
+          if !in_flight[0] {
+            dispatches[0] = dispatches[0] + 1
+            in_flight[0] = true
+          }
+        } else {
+          first_delivered[0] = true
+        }
+        return .Ready(2, 2, Bytes::new(16))
+      }
+      if !in_flight[0] {
+        dispatches[0] = dispatches[0] + 1
+        in_flight[0] = true
+      }
+      .Pending
+    }),
+  }
+  let finish_worker = fn() {
+    in_flight[0] = false
+    ready_frame[0] = true
+  }
+  let prev_host = hostapi::host_ext()
+  let cleanup = fn() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3180@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.draw()
+  recap_open_manual(src=Some(src))
+  // Cold start: dispatches frame 0 once, waits, completes without queueing frame 1.
+  t.frames(2)
+  if dispatches[0] != 1 {
+    cleanup()
+    panic("expected 1 initial dispatch, got \{dispatches[0]}")
+  }
+  finish_worker()
+  t.frames(1)
+  if dispatches[0] != 1 {
+    cleanup()
+    panic("cold frame 0 completion must not auto-dispatch frame 1: dispatches=\{dispatches[0]}")
+  }
+  // Start playing: dispatches frame 1 (playing frame).
+  t.key(ui::key_space)
+  t.frames(1)
+  let d_play = dispatches[0]
+  if d_play != 2 {
+    cleanup()
+    panic("playing frame should dispatch frame 1: dispatches=\{d_play}")
+  }
+  // Pause while playing frame 1 is still in-flight: poll waits without queueing extra Render.
+  t.key(ui::key_space)
+  let p_before = polls[0]
+  t.frames(3)
+  if dispatches[0] != d_play || polls[0] <= p_before {
+    cleanup()
+    panic("pausing while playing frame in-flight must poll without extra Render: d=\{dispatches[0]}/\{d_play} p=\{polls[0]}/\{p_before}")
+  }
+  // Playing frame finishes -> drained via poll, then exactly 1 paused target Render is dispatched.
+  finish_worker()
+  t.frames(1)
+  let d_paused = dispatches[0]
+  if d_paused != d_play + 1 {
+    cleanup()
+    panic("expected exactly 1 paused target dispatch after playing frame arrived: d=\{d_paused}/\{d_play + 1}")
+  }
+  // Paused target frame still pending -> zero extra dispatches.
+  t.frames(3)
+  if dispatches[0] != d_paused {
+    cleanup()
+    panic("pending paused frame must not dispatch extra Render: d=\{dispatches[0]}/\{d_paused}")
+  }
+  // Paused target frame completes -> drained via poll, zero extra Render, 0Hz at_rest().
+  finish_worker()
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if dispatches[0] != d_paused || !t.at_rest() {
+    cleanup()
+    panic("settled paused frame must not re-dispatch and must reach 0Hz: d=\{dispatches[0]}/\{d_paused} rest=\{t.at_rest()}")
+  }
+  // Two rapid seeks while paused: second seek waits for first in-flight paused frame, then dispatches once and settles.
+  t.key(ui::key_code_right)
+  t.frames(1)
+  if dispatches[0] != d_paused + 1 {
+    cleanup()
+    panic("first seek while paused must dispatch 1 frame: d=\{dispatches[0]}/\{d_paused + 1}")
+  }
+  t.key(ui::key_code_right)
+  t.frames(2)
+  if dispatches[0] != d_paused + 1 {
+    cleanup()
+    panic("second seek while paused frame in-flight must wait without extra Render: d=\{dispatches[0]}/\{d_paused + 1}")
+  }
+  finish_worker()
+  t.frames(1)
+  if dispatches[0] != d_paused + 2 {
+    cleanup()
+    panic("stale seek completion must dispatch exactly 1 frame for latest seek: d=\{dispatches[0]}/\{d_paused + 2}")
+  }
+  finish_worker()
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if dispatches[0] != d_paused + 2 || !t.at_rest() {
+    cleanup()
+    panic("latest seek completion must settle at 0Hz with zero extra Render: d=\{dispatches[0]}/\{d_paused + 2} rest=\{t.at_rest()}")
+  }
+  cleanup()
+}
+
+test "recap: seeking during leaving_year lands on sought paused frame and settles at 0Hz (sync and async)" {
+  for async_mode in [false, true] {
+    for reduced in [false, true] {
+      recap_reset()
+      sfbase::christmas_recap_feature.set(true)
+      sf::set_words(sfbase::fill)
+      let in_flight = [false]
+      let ready_frame = [false]
+      let first_delivered = [false]
+      let pending_t = [0.0]
+      let last_t = [-1.0]
+      let pending_year = [0.0]
+      let last_year = [-1.0]
+      let poll_fn = fn(h : Int) -> Recap3dStep {
+        if h != 71 {
+          return .Failed
+        }
+        if ready_frame[0] {
+          ready_frame[0] = false
+          first_delivered[0] = true
+          last_t[0] = pending_t[0]
+          last_year[0] = pending_year[0]
+          .Ready(2, 2, Bytes::new(16))
+        } else {
+          .Pending
+        }
+      }
+      let player = if async_mode {
+        Recap3dPlayer::{
+          create: fn(_) {
+            recap_register_3d_poll(71, poll_fn, in_flight=fn(h) { h == 71 && in_flight[0] })
+            71
+          },
+          resize: fn(_, _, _, _) { true },
+          render_to_rgba: fn(_, _, _) { None },
+          dispose: fn(h) { recap_unregister_3d_poll(h) },
+          step: Some(fn(h, _, _, _, tm, f) {
+            if h != 71 {
+              return .Failed
+            }
+            if ready_frame[0] {
+              ready_frame[0] = false
+              let delivered_t = if first_delivered[0] { pending_t[0] } else { tm }
+              let delivered_year = if first_delivered[0] { pending_year[0] } else { f.year_view }
+              if first_delivered[0] {
+                if !in_flight[0] {
+                  in_flight[0] = true
+                  pending_t[0] = tm
+                  pending_year[0] = f.year_view
+                }
+              } else {
+                first_delivered[0] = true
+              }
+              last_t[0] = delivered_t
+              last_year[0] = delivered_year
+              return .Ready(2, 2, Bytes::new(16))
+            }
+            if !in_flight[0] {
+              in_flight[0] = true
+              pending_t[0] = tm
+              pending_year[0] = f.year_view
+            }
+            .Pending
+          }),
+        }
+      } else {
+        Recap3dPlayer::{
+          create: fn(_) { 70 },
+          resize: fn(_, _, _, _) { true },
+          render_to_rgba: fn(_, tm, f) {
+            last_t[0] = tm
+            last_year[0] = f.year_view
+            Some((2, 2, Bytes::new(16)))
+          },
+          dispose: fn(_) { },
+          step: None,
+        }
+      }
+      let finish_worker = fn() {
+        in_flight[0] = false
+        ready_frame[0] = true
+      }
+      let prev_host = hostapi::host_ext()
+      let cleanup = fn() {
+        hostapi::set_host_ext(prev_host)
+        recap_unregister_3d_player()
+        recap_reset()
+      }
+      recap_register_3d_player(player)
+      let src = recap_test_source([])
+      let t = ui::Tester::new(
+        fn(_) { },
+        tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+        w=1280.0,
+        h=800.0,
+        platform=0,
+        loc="src/sfnoel/recap_overlay_wbtest_test.pion:3450@stillfail",
+      )
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+      t.set_reduce_motion(reduced)
+      t.draw()
+      recap_open_manual(src=Some(src))
+      t.frames(2)
+      if async_mode {
+        finish_worker()
+        t.frames(1)
+      }
+      t.run_for(ui::move_most_ms)
+      let nat = match recap_session.untracked() {
+        Some(s) =>
+        match s.native {
+          Some(n) => n
+          None => {
+            cleanup()
+            panic("expected native")
+          }
+        }
+        None => {
+          cleanup()
+          panic("expected session")
+        }
+      }
+      // Reach finished -> open_year -> close_year (leaving_year = true) -> immediate seek left.
+      nat.play(nr_end)
+      t.frames(1)
+      if async_mode {
+        finish_worker()
+        t.frames(1)
+      }
+      nat.open_year()
+      t.frames(2)
+      if async_mode {
+        finish_worker()
+        t.frames(1)
+      }
+      nat.close_year()
+      t.key(ui::key_code_left)
+      // Drain any in-flight frames plus settle frames.
+      for _i = 0; _i < 6; _i = _i + 1 {
+        if async_mode && in_flight[0] {
+          finish_worker()
+        }
+        t.frames(1)
+      }
+      t.run_for(ui::move_most_ms)
+      let ok = nat.mode.untracked() == "paused" &&
+      !nat.leaving_year &&
+      nat.oi == 0.0 &&
+      (nat.shown_t.untracked() - nat.film).abs() < 1.0e-6 &&
+      (last_t[0] - nat.film).abs() < 1.0e-6 &&
+      nat.year_shown.untracked() == 0.0 &&
+      last_year[0] == 0.0 &&
+      t.at_rest()
+      if !ok {
+        let mode_s = nat.mode.untracked()
+        let leaving = nat.leaving_year
+        let oi = nat.oi
+        let st = nat.shown_t.untracked()
+        let film = nat.film
+        let ys = nat.year_shown.untracked()
+        let rest = t.at_rest()
+        cleanup()
+        panic("leaving_year seek failed (async=\{async_mode} reduced=\{reduced}): mode=\{mode_s} leaving=\{leaving} oi=\{oi} shown_t=\{st} last_t=\{last_t[0]} film=\{film} year_shown=\{ys} last_year=\{last_year[0]} rest=\{rest}")
+      }
+      cleanup()
+    }
+  }
+}
+
+test "recap: async send failure on playing Ready does not hang paused poll" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let dispatches = [0]
+  let in_flight = [false]
+  let ready_frame = [false]
+  let first_delivered = [false]
+  let fail_next_send = [false]
+  let poll_fn = fn(h : Int) -> Recap3dStep {
+    if h != 81 {
+      return .Failed
+    }
+    if ready_frame[0] {
+      ready_frame[0] = false
+      first_delivered[0] = true
+      .Ready(2, 2, Bytes::new(16))
+    } else {
+      .Pending
+    }
+  }
+  let player = Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(81, poll_fn, in_flight=fn(h) { h == 81 && in_flight[0] })
+      81
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { recap_unregister_3d_poll(h) },
+    step: Some(fn(h, _, _, _, _, _) {
+      if h != 81 {
+        return .Failed
+      }
+      if ready_frame[0] {
+        ready_frame[0] = false
+        if first_delivered[0] {
+          if !in_flight[0] {
+            if fail_next_send[0] {
+              fail_next_send[0] = false
+            } else {
+              dispatches[0] = dispatches[0] + 1
+              in_flight[0] = true
+            }
+          }
+        } else {
+          first_delivered[0] = true
+        }
+        return .Ready(2, 2, Bytes::new(16))
+      }
+      if !in_flight[0] {
+        dispatches[0] = dispatches[0] + 1
+        in_flight[0] = true
+      }
+      .Pending
+    }),
+  }
+  let finish_worker = fn() {
+    in_flight[0] = false
+    ready_frame[0] = true
+  }
+  let prev_host = hostapi::host_ext()
+  let cleanup = fn() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  recap_register_3d_player(player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3580@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  finish_worker()
+  t.frames(1)
+  // Start playing and dispatch frame 1.
+  t.key(ui::key_space)
+  t.frames(1)
+  let d_play = dispatches[0]
+  // Complete frame 1 while simulating worker.send failure for the pipelined frame 2.
+  fail_next_send[0] = true
+  finish_worker()
+  t.frames(1)
+  // Immediately pause: nothing is in-flight, so paused target frame must dispatch right away instead of hanging.
+  t.key(ui::key_space)
+  t.frames(1)
+  if dispatches[0] != d_play + 1 {
+    cleanup()
+    panic("paused recap hung instead of dispatching after send failure: d=\{dispatches[0]}/\{d_play + 1}")
+  }
+  finish_worker()
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if dispatches[0] != d_play + 1 || !t.at_rest() {
+    cleanup()
+    panic("paused target after send failure must settle at 0Hz: d=\{dispatches[0]}/\{d_play + 1} rest=\{t.at_rest()}")
+  }
+  cleanup()
+}
+
+test "recap: single upload_rgba failure during playing Ready drains pipelined frame before settling paused" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let dispatches = [0]
+  let in_flight = [false]
+  let ready_frame = [false]
+  let first_delivered = [false]
+  let fail_next_upload = [false]
+  let pending_t = [0.0]
+  let last_uploaded_t = [-1.0]
+  let delivered_t = [0.0]
+  let poll_fn = fn(h : Int) -> Recap3dStep {
+    if h != 82 {
+      return .Failed
+    }
+    if ready_frame[0] {
+      ready_frame[0] = false
+      first_delivered[0] = true
+      delivered_t[0] = pending_t[0]
+      .Ready(2, 2, Bytes::new(16))
+    } else {
+      .Pending
+    }
+  }
+  let player = Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(82, poll_fn, in_flight=fn(h) { h == 82 && in_flight[0] })
+      82
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { recap_unregister_3d_poll(h) },
+    step: Some(fn(h, _, _, _, tm, _) {
+      if h != 82 {
+        return .Failed
+      }
+      if ready_frame[0] {
+        ready_frame[0] = false
+        delivered_t[0] = if first_delivered[0] { pending_t[0] } else { tm }
+        if first_delivered[0] {
+          if !in_flight[0] {
+            dispatches[0] = dispatches[0] + 1
+            in_flight[0] = true
+            pending_t[0] = tm
+          }
+        } else {
+          first_delivered[0] = true
+        }
+        return .Ready(2, 2, Bytes::new(16))
+      }
+      if !in_flight[0] {
+        dispatches[0] = dispatches[0] + 1
+        in_flight[0] = true
+        pending_t[0] = tm
+      }
+      .Pending
+    }),
+  }
+  let finish_worker = fn() {
+    in_flight[0] = false
+    ready_frame[0] = true
+  }
+  let prev_host = hostapi::host_ext()
+  let cleanup = fn() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  recap_register_3d_player(player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3680@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    if fail_next_upload[0] {
+      fail_next_upload[0] = false
+      return false
+    }
+    last_uploaded_t[0] = delivered_t[0]
+    px.length() == w * h * 4
+  })
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  finish_worker()
+  t.frames(1)
+  let nat = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => n
+      None => {
+        cleanup()
+        panic("expected native")
+      }
+    }
+    None => {
+      cleanup()
+      panic("expected session")
+    }
+  }
+  // Start playing and dispatch frame 1.
+  t.key(ui::key_space)
+  t.frames(1)
+  // Frame 1 completes and pipelines playing frame 2, while frame 1's upload_rgba fails once.
+  fail_next_upload[0] = true
+  finish_worker()
+  t.frames(1)
+  let d_pipelined = dispatches[0]
+  if !nat.async_in_flight || nat.dispatched_is_paused || nat.fails != 1 {
+    cleanup()
+    panic("single upload_rgba failure must keep pipelined playing frame tracked: in_flight=\{nat.async_in_flight} paused_disp=\{nat.dispatched_is_paused} fails=\{nat.fails}")
+  }
+  // Immediately pause: must drain pipelined playing frame 2 without queueing an extra Render yet.
+  t.key(ui::key_space)
+  t.frames(2)
+  if dispatches[0] != d_pipelined {
+    cleanup()
+    panic("pausing after failed upload must wait for pipelined playing frame: d=\{dispatches[0]}/\{d_pipelined}")
+  }
+  // Pipelined playing frame finishes -> must NOT stop at 0Hz, must dispatch exactly 1 paused target Render.
+  finish_worker()
+  t.frames(1)
+  if dispatches[0] != d_pipelined + 1 || t.at_rest() {
+    cleanup()
+    panic("pipelined playing frame must not settle paused recap; expected 1 paused dispatch: d=\{dispatches[0]}/\{d_pipelined + 1} rest=\{t.at_rest()}")
+  }
+  // Paused target frame finishes -> settles cleanly at 0Hz on nat.film.
+  finish_worker()
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if dispatches[0] != d_pipelined + 1 || !t.at_rest() || (last_uploaded_t[0] - nat.film).abs() > 1.0e-6 {
+    cleanup()
+    panic("paused target after draining pipelined frame must settle at 0Hz on film: d=\{dispatches[0]}/\{d_pipelined + 1} rest=\{t.at_rest()} uploaded=\{last_uploaded_t[0]} film=\{nat.film}")
+  }
+  cleanup()
+}
+
+test "recap: pausing while async playing frame is in-flight stops audio immediately without waiting for worker" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let in_flight = [false]
+  let ready_frame = [false]
+  let first_delivered = [false]
+  let poll_fn = fn(h : Int) -> Recap3dStep {
+    if h != 83 {
+      return .Failed
+    }
+    if ready_frame[0] {
+      ready_frame[0] = false
+      first_delivered[0] = true
+      .Ready(2, 2, Bytes::new(16))
+    } else {
+      .Pending
+    }
+  }
+  let player = Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(83, poll_fn, in_flight=fn(h) { h == 83 && in_flight[0] })
+      83
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { recap_unregister_3d_poll(h) },
+    step: Some(fn(h, _, _, _, _, _) {
+      if h != 83 {
+        return .Failed
+      }
+      if ready_frame[0] {
+        ready_frame[0] = false
+        if first_delivered[0] {
+          if !in_flight[0] {
+            in_flight[0] = true
+          }
+        } else {
+          first_delivered[0] = true
+        }
+        return .Ready(2, 2, Bytes::new(16))
+      }
+      if !in_flight[0] {
+        in_flight[0] = true
+      }
+      .Pending
+    }),
+  }
+  let prev_host = hostapi::host_ext()
+  let cleanup = fn() {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  recap_register_3d_player(player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3790@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.set_stream_audio(true)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  in_flight[0] = false
+  ready_frame[0] = true
+  t.frames(1)
+  let nat = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => n
+      None => {
+        cleanup()
+        panic("expected native")
+      }
+    }
+    None => {
+      cleanup()
+      panic("expected session")
+    }
+  }
+  // Explicitly unmute because #15510 starts each annual recap muted.
+  nat.muted.set(false)
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  t.key(ui::key_space)
+  t.frames(2)
+  if nat.audio.track != "film" || !nat.async_in_flight {
+    cleanup()
+    panic("expected film audio active with playing frame in-flight: track=\{nat.audio.track} in_flight=\{nat.async_in_flight}")
+  }
+  // Pause while worker remains Pending: audio must stop immediately without waiting for worker.
+  t.key(ui::key_space)
+  if nat.audio.track != "" {
+    cleanup()
+    panic("audio must stop immediately on pause action while worker is Pending: track=\{nat.audio.track}")
+  }
+  t.frames(3)
+  if nat.audio.track != "" {
+    cleanup()
+    panic("audio must stay stopped across pending paused ticks: track=\{nat.audio.track}")
+  }
+  cleanup()
+}
+
+test "recap: paused 0Hz backdrop upgrades on late register and re-captures once across root.pick comma_look and dark switches" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(false)
+  sf::set_dark(Option::None)
+  let prev_host = hostapi::host_ext()
+  let base_tgt = ui::shader_target_live_count()
+  let base_snap = ui::snapshot_live_count()
+  let base_sh = ui::shader_live_count()
+  let spy = WsGpuSpy::new()
+  let renders = [0]
+  let fake = Recap3dPlayer::{
+    create: fn(_) { 84 },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) {
+      renders[0] = renders[0] + 1
+      Some((2, 2, Bytes::new(16)))
+    },
+    dispose: fn(_) { },
+    step: None,
+  }
+  let max_blur = fn(t : ui::Tester) -> Double {
+    let mut most = 0.0
+    for d in t.drawn() {
+      if d.blur > most {
+        most = d.blur
+      }
+    }
+    most
+  }
+  let reg_on = signals::signal(false)
+  recap_register_3d_player(fake)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.pick(fn() { (if reg_on.get() { 2 } else { 0 }) + (if sf::comma_look() { 1 } else { 0 }) }, fn(o, which) {
+        o
+        .grow(.Is(1.0), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3870@stillfail")
+        .ground(.Is(0xFFFFFFFFL), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3870@stillfail")
+        .blur(.By(fn() { recap_backdrop_blur(o) }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:3870@stillfail")
+        |> ignore
+        if which >= 2 {
+          recap_register_backdrop_node(o)
+        }
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:3870@stillfail")
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3870@stillfail",
+  )
+  let cleanup = fn() {
+    sf::set_dark(Option::None)
+    sf::set_comma_look(false)
+    ws_spy_cleanup()
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+  spy.install()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.set_layer_render_supported(Some(true))
+  t.draw()
+  t.reset_layer_render_calls()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  // Unregistered node stays on live ~10pt blur with zero capture_frame_snapshot calls.
+  if (max_blur(t) - recap_backdrop_blur_pt).abs() > 0.01 || t.layer_render_calls() != 0 || spy.runs != 0 {
+    cleanup()
+    panic("unregistered node must keep live blur and zero captures: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs}")
+  }
+  // Play then pause to reach 0Hz at_rest().
+  t.key(ui::key_space)
+  t.frames(2)
+  t.key(ui::key_space)
+  t.frames(2)
+  t.run_for(ui::move_most_ms)
+  if !t.at_rest() {
+    cleanup()
+    panic("expected paused recap at_rest() before backdrop register")
+  }
+  // Late registration while paused 0Hz upgrades automatically to frozen backdrop and settles back to 0Hz.
+  let r0 = renders[0]
+  reg_on.set(true)
+  t.frames(4)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 || t.layer_render_calls() != 1 || spy.runs != 2 || !t.at_rest() {
+    cleanup()
+    panic("late register while paused must upgrade to frozen backdrop and settle at 0Hz: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs} rest=\{t.at_rest()}")
+  }
+  // Switch comma_look (root.pick remounts bg with 0x0 initial rect) while paused 0Hz.
+  sf::set_comma_look(true)
+  t.frames(4)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 || t.layer_render_calls() != 2 || spy.runs != 4 || renders[0] != r0 || !t.at_rest() {
+    cleanup()
+    panic("comma_look switch while paused 0Hz must re-capture once from remounted bg without 3D render and return to 0Hz: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs} renders=\{renders[0]}/\{r0} rest=\{t.at_rest()}")
+  }
+  // Switch dark theme while paused 0Hz.
+  sf::set_dark(Some(true))
+  t.frames(4)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 || t.layer_render_calls() != 3 || spy.runs != 6 || renders[0] != r0 || !t.at_rest() {
+    cleanup()
+    panic("dark switch while paused 0Hz must re-capture once without 3D render and return to 0Hz: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs} renders=\{renders[0]}/\{r0} rest=\{t.at_rest()}")
+  }
+  // Switch comma_look back to false while paused 0Hz.
+  sf::set_comma_look(false)
+  t.frames(4)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 || t.layer_render_calls() != 4 || spy.runs != 8 || renders[0] != r0 || !t.at_rest() {
+    cleanup()
+    panic("comma_look revert while paused 0Hz must re-capture once and return to 0Hz: blur=\{max_blur(t)} lr=\{t.layer_render_calls()} runs=\{spy.runs} renders=\{renders[0]}/\{r0} rest=\{t.at_rest()}")
+  }
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  if ui::shader_target_live_count() != base_tgt || ui::snapshot_live_count() != base_snap || ui::shader_live_count() != base_sh {
+    cleanup()
+    panic("expected GPU resources back to baseline after close: tgt=\{ui::shader_target_live_count()}/\{base_tgt} snap=\{ui::snapshot_live_count()}/\{base_snap} sh=\{ui::shader_live_count()}/\{base_sh}")
+  }
+  cleanup()
+}
+
+fn recap_tiny_share_near(got : Double, want : Double, eps : Double, msg : String) -> Unit {
+  let diff = got - want
+  let ad = if diff < 0.0 { -diff } else { diff }
+  if ad > eps {
+    panic(msg + ": got " + got.to_string() + ", want " + want.to_string())
+  }
+}
+
+fn recap_assert_tiny_share_summary_and_poster(summary : RecapSummary, label : String) -> Unit {
+  if summary.models.length() != 3 {
+    panic("\{label}: expected 3 retained models, got \{summary.models.length()}")
+  }
+  if summary.models[0].0 != "Big Model" || summary.models[1].0 != "Sub One Pct" || summary.models[2].0 != "Tiny Model" {
+    panic("\{label}: unexpected model order")
+  }
+  recap_tiny_share_near(summary.models[0].1, 99.56, 0.000001, "\{label}: models[0] pct")
+  recap_tiny_share_near(summary.models[1].1, 0.4, 0.000001, "\{label}: models[1] 0.4% pct")
+  recap_tiny_share_near(summary.models[2].1, 0.04, 0.000001, "\{label}: models[2] 0.04% pct")
+  if summary.models[2].2 != "" {
+    panic("\{label}: unpriced tiny model costText must stay empty")
+  }
+  if !summary.json.contains("0.04") || !summary.json.contains("0.4") {
+    panic("\{label}: summary json dropped sub-1% pct values: \{summary.json}")
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2960@stillfail",
+  )
+  t.draw()
+  let words = collections::arr_map(t.words(), fn(w) { w.0 })
+  let mut lt1_count = 0
+  for w in words {
+    if w == "0%" {
+      panic("\{label}: poster rendered 0% for positive tiny share: " + words.join("|"))
+    }
+    if w == "<1%" {
+      lt1_count += 1
+    }
+  }
+  if lt1_count < 2 {
+    panic("\{label}: expected at least 2 <1% labels (for 0.4% and 0.04%), got \{lt1_count}: " + words.join("|"))
+  }
+}
+
+test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead of 0% on both JSON and typed paths" {
+  // Pure formatter boundaries
+  if recap_format_pct(0.0) != "0%" || recap_format_pct(0.04) != "<1%" || recap_format_pct(0.4) != "<1%" || recap_format_pct(0.99) != "<1%" || recap_format_pct(1.0) != "1%" || recap_format_pct(99.96) != "100%" {
+    panic("recap_format_pct boundary mismatch")
+  }
+
+  let models_json = base_codec::json_arr([
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Big Model")),
+      ("share", base_codec::json_num(0.9956)),
+      ("costText", base_codec::json_str("$10")),
+      ("tokensText", base_codec::json_str("995.6K")),
+    ]),
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Sub One Pct")),
+      ("share", base_codec::json_num(0.004)),
+      ("costText", base_codec::json_str("$1")),
+      ("tokensText", base_codec::json_str("4K")),
+    ]),
+    base_codec::json_obj([
+      ("title", base_codec::json_str("Tiny Model")),
+      ("share", base_codec::json_num(0.0004)),
+      ("costText", base_codec::json_str("")),
+      ("tokensText", base_codec::json_str("400")),
+    ]),
+  ])
+  let me_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+  ]))
+  let ws_val = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", me_val),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+
+  // 1) JSON path (also verify 999,600 vs 400 = 0.04% when it is top_model_pct gold tile)
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  let base = recap_test_source([])
+  let json_recap = codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String("$11")),
+    ("callsText", codec::Json::String("10 calls")),
+    ("tokensText", codec::Json::String("1M")),
+    ("activeDays", codec::Json::Number(1.0, Option::None)),
+    ("streakDays", codec::Json::Number(1.0, Option::None)),
+    ("busiestLabel", codec::Json::String("1/1")),
+    ("busiestValue", codec::Json::String("$11")),
+    ("dailyBars", codec::Json::Array([])),
+    ("monthlyBars", codec::Json::Array([])),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Big Model")),
+        ("share", codec::Json::Number(0.9956, Option::None)),
+        ("costText", codec::Json::String("$10")),
+        ("tokensText", codec::Json::String("995.6K")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Sub One Pct")),
+        ("share", codec::Json::Number(0.004, Option::None)),
+        ("costText", codec::Json::String("$1")),
+        ("tokensText", codec::Json::String("4K")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Tiny Model")),
+        ("share", codec::Json::Number(0.0004, Option::None)),
+        ("costText", codec::Json::String("")),
+        ("tokensText", codec::Json::String("400")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ]))
+  let src_json = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" {
+        sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: 1 }
+      } else if name == "me" {
+        sfbase::Topic::{ value: Some(me_val), error: Option::None, version: 1 }
+      } else if name == "workspace" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme"))]))), error: Option::None, version: 1 }
+      } else if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(json_recap), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  recap_assert_tiny_share_summary_and_poster(recap_data_of(src_json), "json-path")
+
+  // 2) Typed-bus path (999,600 vs 400 = 0.04% plus 0.4% row)
+  let head = recap_test_view_json(
+    cost_text="$11",
+    calls_text="10 calls",
+    tokens_text="1M",
+    active_days=1,
+    streak_days=1,
+    busiest_label="1/1",
+    busiest_value="$11",
+    daily_bars=[],
+    monthly_bars=[],
+  )
+  let full_base = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("dailyBars", base_codec::json_arr([])),
+    ("monthlyBars", base_codec::json_arr([])),
+    ("models", models_json),
+    ("topChats", base_codec::json_arr([])),
+  ])
+  let snap = core_bus::typed_usage_recap_from_base(full_base)
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
+  }
+  let src_typed = sfbase::Source::{
+    ..src_json,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+      } else {
+        (src_json.topic_read)(name, params)
+      }
+    },
+  }
+  recap_assert_tiny_share_summary_and_poster(recap_data_of(src_typed), "typed-path")
+
+  // 3) Top-model gold tile renders <1% (not blank or 0%) when top_model_pct is 0.04% (e.g. 400 / 1,000,000)
+  let top_tiny_recap = codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String("$10")),
+    ("callsText", codec::Json::String("10 calls")),
+    ("tokensText", codec::Json::String("1M")),
+    ("activeDays", codec::Json::Number(1.0, Option::None)),
+    ("streakDays", codec::Json::Number(1.0, Option::None)),
+    ("busiestLabel", codec::Json::String("1/1")),
+    ("busiestValue", codec::Json::String("$10")),
+    ("dailyBars", codec::Json::Array([])),
+    ("monthlyBars", codec::Json::Array([])),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Tiny Top")),
+        ("share", codec::Json::Number(0.0004, Option::None)),
+        ("costText", codec::Json::String("")),
+        ("tokensText", codec::Json::String("400")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ]))
+  let src_top_tiny = sfbase::Source::{
+    ..src_json,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(top_tiny_recap), error: Option::None, version: 1 }
+      } else {
+        (src_json.topic_read)(name, params)
+      }
+    },
+  }
+  let top_summary = recap_data_of(src_top_tiny)
+  recap_tiny_share_near(top_summary.top_model_pct, 0.04, 0.000001, "top_tiny top_model_pct")
+  let t_top = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, top_summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:3090@stillfail",
+  )
+  t_top.draw()
+  let top_words = collections::arr_map(t_top.words(), fn(w) { w.0 })
+  let mut top_lt1 = 0
+  for w in top_words {
+    if w == "0%" {
+      panic("top_tiny poster rendered 0%: " + top_words.join("|"))
+    }
+    if w == "<1%" {
+      top_lt1 += 1
+    }
+  }
+  if top_lt1 < 2 {
+    panic("expected <1% on both gold tile and model row for top_model_pct=0.04%, got \{top_lt1}: " + top_words.join("|"))
+  }
+
+  sfbase::chats_typed_lookup.v = was
+  sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit wide/mobile/narrow zh+en, and export 3x PNG" {
+  let base = recap_test_source([])
+  let earliest_sig = signals::signal(" 06:18 ", same=fn(a, b) { a == b })
+  let latest_sig = signals::signal("02:45", same=fn(a, b) { a == b })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        let v = recap_test_view_json(
+          cost_text="$14,820",
+          calls_text="11.2 万 次",
+          tokens_text="168 亿",
+          active_days=268,
+          streak_days=42,
+          busiest_label="11/24",
+          busiest_value="$248",
+          earliest_prompt=earliest_sig.get(),
+          latest_prompt=latest_sig.get(),
+        )
+        sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+
+  // 1. Valid HH:MM parsing, json, time-only render_sig refresh on fallback and native year views
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let s1 = recap_data_of(src)
+  if s1.earliest_prompt != "06:18" || s1.latest_prompt != "02:45" || !s1.json.contains("\"earliestPrompt\":\"06:18\"") || !s1.json.contains("\"latestPrompt\":\"02:45\"") {
+    recap_reset()
+    panic("expected trimmed 06:18/02:45 in summary and json, got \{s1.earliest_prompt}/\{s1.latest_prompt} \{s1.json}")
+  }
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    earliest_sig.set("06:18")
+    latest_sig.set("02:45")
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player([]))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:2920@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    if is_native {
+      match recap_session.untracked() {
+        Some(sess) =>
+        match sess.native {
+          Some(nat) => {
+            nat.open_year()
+            t.run_for(ui::move_most_ms)
+          }
+          Option::None => {
+            recap_cleanup(prev_host)
+            panic("expected native playback")
+          }
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected recap open")
+        }
+      }
+    }
+    earliest_sig.set("05:40")
+    t.run_for(ui::move_most_ms)
+    let s2 = signals::untracked(fn() { recap_data_of(src) })
+    let txt2 = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if s2.render_sig == s1.render_sig || !txt2.contains("05:40") || txt2.contains("06:18") {
+      recap_cleanup(prev_host)
+      panic("time-only refresh failed (native=\{is_native}): \{txt2}")
+    }
+    recap_cleanup(prev_host)
+  }
+
+  // 2. Invalid HH:MM (including non-BMP) rejected & omitted; single-side renders only present side
+  for bad in [("6:15", "24:00"), ("12:60", "--:--"), ("2026-12-24", "06:15:00"), ("😀1:2", "09:5😀")] {
+    earliest_sig.set(bad.0)
+    latest_sig.set(bad.1)
+    let sb = signals::untracked(fn() { recap_data_of(src) })
+    if sb.earliest_prompt != "" || sb.latest_prompt != "" || sb.json.contains("\"earliestPrompt\"") || sb.json.contains("\"latestPrompt\"") {
+      recap_reset()
+      panic("invalid prompt times (\{bad.0}, \{bad.1}) must be ignored, got \{sb.earliest_prompt}/\{sb.latest_prompt}")
+    }
+  }
+  earliest_sig.set("07:05")
+  latest_sig.set("")
+  let s_one = signals::untracked(fn() { recap_data_of(src) })
+  let t_one = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, s_one, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2985@stillfail",
+  )
+  t_one.draw()
+  let txt_one = collections::arr_map(t_one.words(), fn(w) { w.0 }).join("|")
+  if !txt_one.contains("07:05") || !txt_one.contains(sf::t("web-main.recap.earliestPrompt")) || txt_one.contains(sf::t("web-main.recap.latestPrompt")) {
+    recap_reset()
+    panic("single-side prompt time failed: \{txt_one}")
+  }
+
+  // 3. Layout across wide/mobile/narrow 320x568@1.3x (zh & en) + ordering + 3x PNG export
+  earliest_sig.set("06:18")
+  latest_sig.set("02:45")
+  for lang in [Option::None, Some("en")] {
+    let lang_tag = match lang { Some(l) => l, Option::None => "zh" }
+    for vp in [(1280.0, 800.0, 0, 1.0), (390.0, 844.0, 2, 1.0), (320.0, 568.0, 2, 1.3)] {
+      let (w, h, platform, fs) = vp
+      let tag = "prompt-times-\{lang_tag}-\{w.to_int()}x\{h.to_int()}@\{fs}"
+      recap_reset()
+      sfbase::christmas_recap_feature.set(true)
+      sf::set_language(lang)
+      sf::set_words(sfbase::fill)
+      let t = ui::Tester::new(
+        fn(_) { },
+        tree=fn(root) {
+          sf::set_language(lang)
+          sf::set_words(sfbase::fill)
+          recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        },
+        w=w,
+        h=h,
+        platform=platform,
+        loc="src/sfnoel/recap_overlay_wbtest_test.pion:3015@stillfail",
+      )
+      t.set_font_scale(fs)
+      t.draw()
+      recap_open_manual(src=Some(src))
+      t.frames(2)
+      if !t.words_over_now().is_empty() || !t.corner_faults().is_empty() {
+        let msg = t.words_over_now().join("; ") + " | " + t.corner_faults().join("; ")
+        sf::set_language(Option::None)
+        recap_reset()
+        panic("\{tag}: faults: \{msg}")
+      }
+      let words = t.words()
+      let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+      for want in [sf::t("web-main.recap.earliestPrompt"), sf::t("web-main.recap.latestPrompt"), "06:18", "02:45"] {
+        if !txt.contains(want) {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: missing \"\{want}\", got: \{txt}")
+        }
+      }
+      for it in words {
+        let (lbl, rx, ry, rw, rh, alpha) = it
+        if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5 || ry < -0.5 || ry + rh > h + 0.5) {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: overflow on \{lbl}: (\{rx}, \{ry}, \{rw}, \{rh}) in \{w}x\{h}")
+        }
+      }
+      match recap_find_word(t, sf::t("web-main.recap.title")) {
+        Some(rt) if rt.1 >= 4.0 => ()
+        Some(rt) => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: title top edge clipped: y=\{rt.1}")
+        }
+        Option::None => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: missing title")
+        }
+      }
+      for btn_key in ["web-main.recap.savePoster3x", "web-main.recap.replayShort", "web-main.recap.close"] {
+        let blbl = sf::t(btn_key)
+        match recap_find_button(t, blbl) {
+          Some(rb) if rb.1 >= 0.0 && rb.1 + rb.3 <= h - 0.5 => ()
+          Some(rb) => {
+            sf::set_language(Option::None)
+            recap_reset()
+            panic("\{tag}: action button \{btn_key} clipped in \{w}x\{h}: y=\{rb.1} h=\{rb.3}")
+          }
+          Option::None => {
+            sf::set_language(Option::None)
+            recap_reset()
+            panic("\{tag}: missing action button \{btn_key}")
+          }
+        }
+      }
+      match (recap_find_word(t, sf::t("web-main.recap.bentoBusiest")), recap_find_word(t, sf::t("web-main.recap.earliestPrompt")), recap_find_word(t, sf::t("web-main.recap.bentoModelDist"))) {
+        (Some(r_b), Some(r_e), Some(r_m)) if r_e.1 > r_b.1 && r_e.1 < r_m.1 => ()
+        _ => {
+          sf::set_language(Option::None)
+          recap_reset()
+          panic("\{tag}: prompt times must sit between bentoBusiest and bentoModelDist")
+        }
+      }
+      sf::set_language(Option::None)
+      recap_reset()
+    }
+  }
+  sf::set_words(sfbase::fill)
+  recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
 }

@@ -6,6 +6,7 @@ pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer
 
 // Accounts whose allowance a turn ran into (host_sessions `failover_state.pion`, station `accounts.ts`), by account and
 // model group (`scope`, '' the whole account), kept across restarts and handovers; read by `until_at`.
+// `is_api`: 0 a subscription's limit, 1 an API key out of credits, 2 an administrator-managed plan's (`SPENT_KIND_ADMIN`).
 pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (account TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', spent_at INTEGER NOT NULL, until_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, is_api INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, scope)) WITHOUT ROWID;CREATE INDEX IF NOT EXISTS profile_spent_until ON profile_spent(until_at);"
 
 // Per-person inbox triage state (dismissed alerts/failures and snoozed items; host_sessions `inbox_state.pion`,

@@ -159,10 +159,11 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `usageRecap`, `usage`, `connects`, `connect`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
 /// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for remote or station folders: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" || topic.name == "usageRecap" ||
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" || topic.name == "usageRecap" || topic.name == "usage" ||
+  topic.name == "connects" || topic.name == "connect" ||
   topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
   topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
   (topic.name == "connectCandidates" && !(topic.param("station") is Some(base_codec::Json::Str("hub")))) ||
@@ -189,6 +190,9 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
     "vaultItems" => core_bus::TypedView::VaultItems(core_bus::typed_vault_items_from_base(v))
     "usageWorkload" => core_bus::TypedView::UsageWorkload(core_bus::typed_workload_from_base(v))
     "usageRecap" => core_bus::TypedView::UsageRecap(core_bus::typed_usage_recap_from_base(v))
+    "usage" => core_bus::TypedView::Usage(core_bus::typed_usage_from_base(v))
+    "connects" => core_bus::TypedView::Connects(core_bus::typed_connects_from_base(v))
+    "connect" => core_bus::TypedView::Connect(core_bus::typed_connect_from_base(v))
     "wsRecords" if topic.param("kinds") is Some(base_codec::Json::Str("station_folder,station_item")) => core_bus::TypedView::StationRecords(core_bus::typed_station_records_from_base(v))
     "wsRecords" => core_bus::TypedView::WsRecords(core_bus::typed_ws_records_from_base(v))
     "drive" => core_bus::TypedView::Drive(core_bus::typed_drive_from_base(v))

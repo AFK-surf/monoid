@@ -1,0 +1,31 @@
+import "sql_db"
+
+// How the Comma indexes' threads are told the station stops: the flag their loops look at, and one stop word
+// (`sql_db::Db::stop_on`) every connection of the builder's and the keeper's is stopped on. Once said, no statement
+// begins on any of them, the one running and any wait for a lock end at SQLite's next look, and a write under way is
+// rolled back whole: a build cut short so is no failed build, and what was read then is never answered or kept as read.
+struct IndexStop {
+  stopping : AtomicInt
+  // (`stop_word_addr`: a `Ptr` would keep this from other threads; never freed, so it outlives every connection on it)
+  word : Int64
+}
+
+fn IndexStop::new() -> IndexStop {
+  IndexStop::{ stopping: AtomicInt::new(0), word: stop_word_addr(sql_db::stop_word()) }
+}
+
+// Said by any thread, more than once too. The flag first: whoever finds a statement refused finds the flag set.
+fn IndexStop::say(self : IndexStop) -> Unit {
+  self.stopping.store(1)
+  sql_db::stop_word_say(stop_word_at(self.word))
+}
+
+fn IndexStop::said(self : IndexStop) -> Bool { self.stopping.load() != 0 }
+
+// `db`, just opened by the thread asking, stopped on `stop`'s word; closed where it cannot be, never left unstoppable.
+fn index_stop_on(stop : Option[IndexStop], db : sql_db::Db) -> Result[Unit, String] {
+  match stop {
+    Some(s) if !db.stop_on(stop_word_at(s.word)) => { db.close(); Err("the connection could not be given its stop word") }
+    _ => Ok(())
+  }
+}

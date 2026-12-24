@@ -65,7 +65,7 @@ fn nullable_text(text : String) -> base_codec::Json {
   if text == "" { base_codec::json_null() } else { base_codec::json_str(text) }
 }
 
-fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None, inbound_controller~ : Bool = false) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"session")
   if parent == "" { return Err(reject("session is required")) }
   let given = field(ask,"key").trim()
@@ -184,7 +184,11 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
-    let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
+    let led = if inbound_controller {
+      base_codec::json_int(0)
+    } else {
+      match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
+    }
     set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {

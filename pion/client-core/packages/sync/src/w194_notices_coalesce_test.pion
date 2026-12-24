@@ -576,12 +576,12 @@ test "w194 R16 cold restart rehydrates 50 UTF-8 notices with optional fields mis
   sh.dispose()
 }
 
-fn w194_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], String) {
+fn w194_open_wal(world : World, tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], String) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w194-" + tag + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w194", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w194", path, world=Some(world))
   let sql_n = [0L]
   let bound = [0L]
   let fail_insert = [false]
@@ -602,9 +602,9 @@ fn w194_cleanup(path : String) -> Unit {
   }
 }
 
-fn w194_bench_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn w194_bench_arm(world : World, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = (if new_arm { "b-" } else { "a-" }) + round.to_string()
-  let (rt, sh, c, sql_n, bound, path) = w194_open_wal(tag)
+  let (rt, sh, c, sql_n, bound, path) = w194_open_wal(world, tag)
   let db = c.db
 
   // Pre-fill 50 real-sized notices (~47 KB serialized JSON, ~12 overflow pages on 4 KiB SQLite).
@@ -646,7 +646,7 @@ fn w194_bench_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, I
   (tot_us, sql_n[0], bound[0], wal_b, frames, row_b, fnv)
 }
 
-test "w194 dual-arm 5-round AB/BA physical 4 KiB WAL benchmark" {
+test "w194 dual-arm 5-round AB/BA physical 4 KiB WAL benchmark" (world : World) {
   let enabled = cw_getenv(str_data_ptr("W194_BENCH\u{0}"))
   if ptr_is_null(enabled) || cstr_to_str(enabled) != "1" {
     return
@@ -656,7 +656,7 @@ test "w194 dual-arm 5-round AB/BA physical 4 KiB WAL benchmark" {
   for r in 0..<5 {
     let order = if r % 2 == 0 { [false, true] } else { [true, false] }
     for is_new in order {
-      let (tot, stmts, bbytes, wal_b, frames, rb, h) = w194_bench_arm(is_new, r)
+      let (tot, stmts, bbytes, wal_b, frames, rb, h) = w194_bench_arm(world, is_new, r)
       if ref_bytes < 0 {
         ref_bytes = rb
         ref_hash = h

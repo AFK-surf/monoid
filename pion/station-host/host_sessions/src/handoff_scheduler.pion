@@ -11,13 +11,19 @@ pub struct HandoffLocal {
   pub account : String
 }
 
-fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String, home : String, row : Map[String,base_codec::Json], now : Int64, policy : String) -> HandoffLocal {
+fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String, home : String, row : Map[String,base_codec::Json], now : Int64, policy : String, refused~ : Array[RefusedAccount] = [], model~ : String = "") -> HandoffLocal {
   if policy == "" { return HandoffLocal::{ input:"",account:"" } }
   let cfg = base_codec::json_obj(read_config_fields_local(owner.data))
   let (held,_,pending) = backlog_by_account(db,owner)
   let scheduling = with_key(host_upkeep::station_scheduling_of(cfg),"activeSessions",base_codec::json_int(owner.active.length() + pending))
   let station = with_key(sched_here_row(here,cfg),"scheduling",scheduling)
-  let usable = usable_accounts(db,owner,cfg,optional(home),ws,held,now)
+  let usable : Array[UsableAccount] = []
+  let snap = ProfileStatusSnapshot::load(db)
+  for a in usable_accounts(db,owner,cfg,optional(home),ws,held,now) {
+    // (one the chat was refused by is as one out of use: a rule spills over on it rather than keep the chat here)
+    let out = refused_here(refused,snap,ws,here,a.entry,a.prof,a.runtime,optional(model))
+    usable.push(if out { UsableAccount::{ ..a, circuit: AccountCircuit::{ word: "open", spent: true } } } else { a })
+  }
   let input = sched_world_input([station],cfg,here,ws,optional(home),usable=Some(usable))
   HandoffLocal::{ input:base_codec::json_stringify(input), account:text_column(row,"profile") }
 }

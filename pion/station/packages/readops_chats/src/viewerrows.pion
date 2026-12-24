@@ -548,13 +548,9 @@ fn viewer_chats(
       _ => { let _ = pin_folders.remove(anchor) }
     }
   }
-  let slack_rows = match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(email)]) {
+  let slack = match readops_core::viewer_slack_users(db, email) {
     Ok(v) => v
     Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let slack : Array[String] = []
-  for i in 0..<slack_rows.length() {
-    slack.push(readops_core::js_text(readops_core::field(slack_rows[i], "slack_user")))
   }
   let own = Own::{
     email: email,

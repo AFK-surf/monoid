@@ -187,6 +187,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("module", ParamKind::PStr, ParamHow::HDef),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("targetsOnly", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "stationWorkload" {
@@ -775,7 +776,7 @@ pub fn is_vault_topic(name : String) -> Bool {
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`
 /// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_aggregate_topic(name : String) -> Bool {
-  name == "workspaces" || name == "lockPrompts" || name == "downloads"
+  name == "workspaces" || name == "lockPrompts" || name == "downloads" || name == "usageRecap"
 }
 
 /// Extract the workspace id a topic belongs to, 1:1 with `core/client.mbt:81-102`

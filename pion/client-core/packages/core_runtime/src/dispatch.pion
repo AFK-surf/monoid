@@ -164,8 +164,8 @@ fn call_refresh_followers(tname : String) -> Array[String] {
   if tname == "chats" || tname == "chat" {
     ["workspaceMarks", "chatRow", "chatWatch"]
   } else if tname == "prefs" {
-    // (the language: an open chat's coded notices, a new chat's page, a model control and the forms said again in it)
-    let out = ["chats", "chat", "workspaceMarks", "longJobs", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]
+    // (the language: an open chat's coded notices, a new chat's page, a model control, the forms and sign-ins said again in it)
+    let out = ["chats", "chat", "workspaceMarks", "longJobs", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects", "loginSessions"]
     let forms = sync::form_topic_names()
     for i in 0..<forms.length() {
       out.push(forms[i])
@@ -240,7 +240,7 @@ fn prefs_follower_needed(
     "longJobs" => json_has_any_key(patch, ["jobsSeen", "badgeKinds", "badge"])
     "filesTabs" => json_has_any_key(patch, ["filesTabs"])
     "driveBrowse" => json_has_any_key(patch, ["driveViews"])
-    "newChat" | "pick" | "adbShare" | "adbCard" | "station" | "stationPart" | "connects" => false
+    "newChat" | "pick" | "adbShare" | "adbCard" | "station" | "stationPart" | "connects" | "loginSessions" => false
     other if sync::form_topic_names().contains(other) => false
     _ => true
   }
@@ -264,6 +264,13 @@ fn drain_wake_call(sess : RuntimeSession) -> Unit {
   steps.own_mark = sess.sh.rt.ready_mark()
   let _ = drain_and_emit(sess)
   steps.own_mark = own
+}
+
+fn initial_profiles_yield(web : Bool) -> () -> Bool {
+  if !web { return fn() { app_waits() } }
+  let from = pion_core_mono_us()
+  let mut first = true
+  fn() { if first { first = false; app_waits() } else { app_waits() || pion_core_mono_us() - from >= WAKE_SLICE_US } }
 }
 
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
@@ -360,7 +367,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     return
   }
   let yielding = !quiet && req is protocol::CoreRequest::Subscribe(_, t, _, _, _, _) && (t.name == "profilesOverview" || (t.name == "profiles" && t.param("rows").is_none()))
-  if yielding { sess.core.set_profiles_yield(Some(profiles_yield.unwrap_or(fn() { app_waits() }))) }
+  if yielding { sess.core.set_profiles_yield(Some(match profiles_yield { Some(f) => f; None => initial_profiles_yield(runtime_web()) })) }
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })

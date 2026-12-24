@@ -34,10 +34,74 @@ fn peer_stamp(ticket : Int64, pull : Bool = false) -> PeerStamp {
 pub struct PeerVersions {
   priv mut serial : Int64
   priv latest : Map[String, PeerStamp]
+  // `pk -> (due_ms, attempts)` for outbound `mcp.changed` retries after local `PEER_TRANSPORT_BUSY` (`due_ms == 0L`: in flight).
+  priv broadcast_retries : Map[String, (Int64, Int)]
 }
 
 fn peer_versions() -> Mutex[PeerVersions] {
-  Mutex::new(PeerVersions::{ serial: 0L, latest: Map::new() })
+  Mutex::new(PeerVersions::{ serial: 0L, latest: Map::new(), broadcast_retries: Map::new() })
+}
+
+fn note_broadcast_retry(versions : PeerVersions, pk : String, answered : Bool, busy : Bool, now : Int64) -> Bool {
+  if answered || !busy {
+    let _ = versions.broadcast_retries.remove(pk)
+    return false
+  }
+  let attempts = match versions.broadcast_retries.get(pk) { Some((_, n)) => n; None => 0 }
+  if attempts >= BROADCAST_RETRY_MS.length() {
+    let _ = versions.broadcast_retries.remove(pk)
+    return false
+  }
+  let delay = BROADCAST_RETRY_MS[attempts]
+  // timer: retry outbound mcp.changed after local PEER_TRANSPORT_BUSY, bounded exponential backoff
+  versions.broadcast_retries.set(pk, (now + delay, attempts + 1))
+  true
+}
+
+fn take_due_broadcast_retries(versions : PeerVersions, now : Int64) -> Map[String, Bool] {
+  let due : Map[String, Bool] = Map::new()
+  for pk in versions.broadcast_retries.keys() {
+    match versions.broadcast_retries.get(pk) {
+      Some((at, attempts)) if at > 0L && at <= now => {
+        versions.broadcast_retries.set(pk, (0L, attempts))
+        due.set(pk, true)
+      }
+      _ => ()
+    }
+  }
+  due
+}
+
+fn record_broadcast_submit(versions : PeerVersions, pk : String, sent : host_runtime::Submission, now : Int64) -> Bool {
+  match sent {
+    Accepted | Coalesced => {
+      match versions.broadcast_retries.get(pk) {
+        Some((_, n)) => versions.broadcast_retries.set(pk, (0L, n))
+        None => ()
+      }
+      false
+    }
+    Full => note_broadcast_retry(versions, pk, false, true, now)
+    Closed => note_broadcast_retry(versions, pk, false, false, now)
+  }
+}
+
+fn finish_unhandled_broadcast_retries(versions : PeerVersions, due : Map[String, Bool], handled : Map[String, Bool]) -> Unit {
+  for pk in due.keys() {
+    if handled.contains(pk) { continue }
+    match versions.broadcast_retries.get(pk) {
+      Some((at, _)) if at == 0L => { let _ = versions.broadcast_retries.remove(pk) }
+      _ => ()
+    }
+  }
+}
+
+fn ManagedMcp::retry_due_broadcasts(self : ManagedMcp, w : World, now : Int64) -> Unit {
+  let due = self.versions.with_lock(fn(versions) { take_due_broadcast_retries(versions, now) })
+  if due.length() == 0 { return }
+  let handled : Map[String, Bool] = Map::new()
+  self.broadcast_changed(w, only=Some(due), handled=Some(handled))
+  self.versions.with_lock(fn(versions) { finish_unhandled_broadcast_retries(versions, due, handled) })
 }
 
 fn ManagedMcp::submit_refresh(self : ManagedMcp, versions : PeerVersions, ws : String, peer : String, op : PeerOperation) -> host_runtime::Submission {
@@ -128,9 +192,23 @@ fn ManagedMcp::do_peer_work(self : ManagedMcp, w : World, job : PeerWork) -> Uni
       Tell(raw, hash) => match (self.plane, base_codec::json_parse(raw)) {
         (Some(plane), Ok(req)) => {
           let (res, unreached) = ask_peer_bounded(plane, self.stop, ws, peer, req)
-          let _ = self.current_refresh(job, fn() -> Unit {
-            self.changed_told(ws, peer, res is Ok(_), unreached, now, peer_sync_key(ws, peer), hash, edit=Some(edit))
+          let told_at = clock_now_ms(w)
+          let answered = res is Ok(_)
+          let busy = match res { Err(e) => e == host_mesh::PEER_TRANSPORT_BUSY; Ok(_) => false }
+          let pk = peer_sync_key(ws, peer)
+          let mut should_wake = false
+          let is_current = self.versions.with_lock(fn(versions) {
+            let current = self.running.load() != 0 && (match versions.latest.get(job.key) {
+              Some(stamp) => job.ticket >= stamp.generation && job.ticket <= stamp.last
+              None => false
+            })
+            if current {
+              self.changed_told(ws, peer, answered, unreached, told_at, pk, hash, edit=Some(edit))
+              should_wake = note_broadcast_retry(versions, pk, answered, busy, told_at)
+            }
+            current
           })
+          if is_current && should_wake { let _ = self.input.try_send(McpTold::Wake) }
         }
         _ => ()
       }
@@ -155,6 +233,9 @@ fn ManagedMcp::forget_refreshes(self : ManagedMcp, versions : PeerVersions, gone
   for k in versions.latest.keys() {
     let prefix = if k.starts_with("in:") { 3 } else { 4 }
     if remove(k.slice(prefix, k.length())) { let _ = versions.latest.remove(k) }
+  }
+  for k in versions.broadcast_retries.keys() {
+    if remove(k) { let _ = versions.broadcast_retries.remove(k) }
   }
   self.peer_synced.with_lock(fn(ps) {
     for k in ps.keys() { if remove(k) { let _ = ps.remove(k) } }

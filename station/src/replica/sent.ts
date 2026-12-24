@@ -1,7 +1,7 @@
 // What a station's backup sent to each keeper station and heard back, said once a minute per place
 // (`replica sent minute`), so the bytes copies cost over the mesh (a paid relay where no direct path opens) can be read
 // in the logs. Each request is counted by its RPC kind (`put:batch`, `put:file`, `put:head`, `put:head-patch`,
-// `put:head-on`, `held`, `list`, `drop`), its purpose (`sync`: a level, or a listing of the copies a station keeps;
+// `put:head-on`, `held`, `list`, `drop`, `get`), its purpose (`sync`: a level, or a listing of the copies a station keeps;
 // `handover`: copies handed to another keeper) and the path of the connection it went on (`direct`, `relay`,
 // `unknown`), with the bytes its stream took (its head and the bytes after it, compressed where they were; a failed
 // one's so far) and those that came back (its answer's head and bytes, one cut short's so far), as the transport
@@ -16,7 +16,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Bytes, METER, type Meter, bytesOf, withBytes } from "../mesh/bus.ts";
 
-export type SentKind = "put:batch" | "put:file" | "put:head" | "put:head-patch" | "put:head-on" | "held" | "list" | "drop";
+export type SentKind = "put:batch" | "put:file" | "put:head" | "put:head-patch" | "put:head-on" | "held" | "list" | "drop" | "get";
 export type SentPurpose = "sync" | "handover";
 
 /// How long a minute of a place's requests is.
@@ -115,7 +115,7 @@ export class SentMinutes {
   }
 }
 
-/// The RPC kind of a `replica.*` request; null for one not counted (`hello`, `get`, `chat`).
+/// The RPC kind of a `replica.*` request; null for one not counted (`hello`, `chat`).
 export function sentKind(request: { method?: unknown; kind?: unknown } | null | undefined): SentKind | null {
   switch (request?.method) {
     case "replica.put":
@@ -128,6 +128,8 @@ export function sentKind(request: { method?: unknown; kind?: unknown } | null | 
       return "held";
     case "replica.list":
       return "list";
+    case "replica.get":
+      return "get";
   }
   return null;
 }

@@ -705,6 +705,8 @@ CREATE TABLE IF NOT EXISTS cap_admitted (
 -- Accounts whose allowance a turn ran into (accounts.ts spent / scopeSpent / creditSpent; host_sessions
 -- failover_state.pion), kept across restarts and handovers so accounts without a quota API are not retried on every
 -- station update or short timer. Cleared on quota headroom, a succeeding turn after cooldown, manual reset, or sign-in.
+-- is_api: 0 a subscription's limit, 1 an API key out of credits, 2 an administrator-managed plan's (SPENT_KIND_ADMIN),
+-- which quota headroom does not clear; a station from before reads 2 as 0.
 CREATE TABLE IF NOT EXISTS profile_spent (
   account TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT '',

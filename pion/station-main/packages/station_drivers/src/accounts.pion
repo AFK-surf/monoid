@@ -806,6 +806,16 @@ pub fn is_monthly_limit_message(message : String) -> Bool {
   false
 }
 
+/// Whether a limit's words are an administrator-managed plan's (`accounts.ts` `isAdminLimitMessage` 1:1): Antigravity on
+/// a Gemini Team account ("Your usage limit has been reached. Contact your administrator to enable overages."). Google
+/// goes on refusing such an account while its quota API says there is room, so that reading is no word of it. The two
+/// whole notices alone: other words are another limit's.
+pub fn is_admin_limit_message(message : String) -> Bool {
+  let lower = station_common::ascii_lower(message)
+  lower.contains("your usage limit has been reached. contact your administrator to enable overages.") ||
+  lower.contains("quota pool exhausted. contact your administrator to enable overages.")
+}
+
 /// Cooldown duration after a subscription rate limit (`accounts.ts` `spentCooldownMs`): accounts with a working quota
 /// API keep `default_ms` (cleared early by quota polls); accounts without a quota API back off exponentially on
 /// repeated hits, starting higher for explicit monthly limits.
