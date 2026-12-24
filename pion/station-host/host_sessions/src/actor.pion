@@ -2066,6 +2066,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let stopping_since = clock_monotonic_us()
       // (the Comma indexes' build given up now, not once their asks close: it would have run on through the settling)
       comma_lazy_pools.say_stop()
+      // (nor waited on: the wait pool's reads of the store on connections of their own)
+      waits.say_stop()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
       hooks_pool.stop()
