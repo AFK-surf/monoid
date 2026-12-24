@@ -165,6 +165,8 @@ export type Urls = {
   agyQuotaProduction?: string;
   /// Command Code's API (its key tried at chat completions: checkApi); its real one when not given.
   commandCode?: string;
+  /// OpenRouter's API (its key and credits balance: quota.ts); `https://openrouter.ai/api/v1` when not given.
+  openrouter?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
   /// Mistral's API (a Mistral Vibe profile's budget: vibe-quota.ts); `https://api.mistral.ai` when not given.

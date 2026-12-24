@@ -433,6 +433,9 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "command-code") {
         return await commandCodeQuota(urls.commandCode, key, lang);
       }
+      if (provider === "openrouter") {
+        return await openrouterQuota(urls.openrouter, key, lang);
+      }
       if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
@@ -657,6 +660,72 @@ async function commandCodeQuota(override: string | undefined, key: string, lang:
     } catch {}
   }
   return commandCodeQuotaOf(creditsBody, subBody, lang);
+}
+
+export function openrouterApiBase(override: string | undefined): string {
+  return (override ?? "https://openrouter.ai/api/v1").trim().replace(/\/+$/, "");
+}
+
+/// Parses OpenRouter `/api/v1/key` (and optional `/api/v1/credits`) JSON into a ProfileQuota.
+export function openrouterQuotaOf(keyBody: Json, creditsBody: Json, lang: Lang = stationLang()): ProfileQuota {
+  const keyData = isObject(keyBody?.data) ? keyBody.data : null;
+  const limit = finiteNum(keyData?.limit);
+  const limitRemaining = finiteNum(keyData?.limit_remaining);
+  const limitReset = typeof keyData?.limit_reset === "string" ? keyData.limit_reset.trim().toLowerCase() : "";
+
+  if (limitRemaining !== null) {
+    const rem = Math.max(0, limitRemaining);
+    const windows: QuotaWindow[] = [];
+    if (limit !== null && limit > 0) {
+      const used = Math.max(0, limit - rem);
+      const [label, kind, minutes]: [string, QuotaWindowKind, number | null] =
+        limitReset === "daily" ? [windowLabel(DAY_MINUTES, "1d"), "rolling", DAY_MINUTES]
+        : limitReset === "weekly" ? [windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES]
+        : limitReset === "monthly" ? [windowLabel(30 * DAY_MINUTES, "monthly"), "monthly", 30 * DAY_MINUTES]
+        : ["limit", "limit", null];
+      windows.push({ label, kind, usedPercent: percent((used / limit) * 100), resetsAt: null, minutes });
+    }
+    const q = quota("ok", windows, null);
+    q.credits = { hasCredits: rem > 0, unlimited: false, balance: `$${rem.toFixed(2)}` };
+    return q;
+  }
+
+  const credData = isObject(creditsBody?.data) ? creditsBody.data : null;
+  const totalCredits = finiteNum(credData?.total_credits);
+  const totalUsage = finiteNum(credData?.total_usage);
+  if (totalCredits !== null && totalUsage !== null) {
+    const rem = Math.max(0, totalCredits - totalUsage);
+    const q = quota("ok", [], null);
+    q.credits = { hasCredits: rem > 0, unlimited: false, balance: `$${rem.toFixed(2)}` };
+    return q;
+  }
+
+  return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+}
+
+/// OpenRouter's allowance: `GET /key` for per-key limit/remaining, falling back to `GET /credits` for account balance.
+async function openrouterQuota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = openrouterApiBase(override);
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const keyRes = await get(`${base}/key`, headers);
+  if (!keyRes.ok) return refused("OpenRouter ", keyRes, lang);
+  let keyBody: Json;
+  try {
+    keyBody = await keyRes.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  const hasKeyRemaining = finiteNum(keyBody?.data?.limit_remaining) !== null;
+  let creditsBody: Json = null;
+  if (!hasKeyRemaining) {
+    const creditsRes = await get(`${base}/credits`, headers).catch(() => null);
+    if (creditsRes?.ok) {
+      try {
+        creditsBody = await creditsRes.json();
+      } catch {}
+    }
+  }
+  return openrouterQuotaOf(keyBody, creditsBody, lang);
 }
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a

@@ -189,3 +189,32 @@ test "workspace_profiles overview_only matches full workspace_profiles for profi
     panic("overview_only pools differ from full workspace_profiles")
   }
 }
+
+test "profiles overview includes quota-bearing api-key accounts (e.g. Command Code) and skips windowless keys" {
+  let now = 1800001200000L
+  let parts : Array[String] = [
+    "{\"id\":\"c1\",\"name\":\"c1\",\"email\":\"a@example.com\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"planText\":\"Pro\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":30,\"resetsAt\":1800200000000}]}}",
+    "{\"id\":\"cc1\",\"name\":\"Command Code\",\"providerName\":\"Command Code\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"command-code\"},\"planText\":\"Pro\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"minutes\":300,\"usedPercent\":55,\"resetsAt\":1800010000000},{\"label\":\"每周\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":42,\"resetsAt\":1800200000000},{\"label\":\"每月\",\"kind\":\"monthly\",\"minutes\":43200,\"usedPercent\":71,\"resetsAt\":1801000000000}]}}",
+    "{\"id\":\"mm1\",\"name\":\"MiniMax\",\"providerName\":\"MiniMax (China)\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"minimax-cn\"},\"planText\":\"\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"minutes\":300,\"usedPercent\":20,\"resetsAt\":1800010000000}]}}",
+    "{\"id\":\"or1\",\"name\":\"OpenRouter\",\"providerName\":\"OpenRouter\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\"},\"planText\":\"\",\"checkTone\":\"green\",\"checkText\":\"\",\"quota\":{\"state\":\"ok\",\"windows\":[],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$25.00\"}}}",
+  ]
+  let ov = ov_test_json("{\"sharing\":true,\"profiles\":[" + parts.join(",") + "]}")
+  let sts = [
+    ProfilesStation::{ station: "w/s1", id: "s1", name: "Alpha", online: true, joined: false, mode: "", unprotected: false, too_old: false, can_protect: false, overview: ov },
+  ]
+  let full_items = cj_arr(workspace_profiles(sts, "zh", ""), "items")
+  let light_items = cj_arr(workspace_profiles(sts, "zh", "", overview_only=true), "items")
+  let pace = fn(_st : String) -> base_codec::Json { base_codec::Json::Null }
+  let a = profiles_overview(full_items, pace, now, 480)
+  let b = profiles_overview(light_items, pace, now, 480)
+  if !base_codec::json_eq(a, b) {
+    panic("overview_only pools differ from full workspace_profiles for api-key quota accounts")
+  }
+  let pools = cj_arr(a, "pools")
+  if pools.length() != 3 {
+    panic("expected 3 pools (Claude, Command Code, MiniMax (China)), got " + pools.length().to_string())
+  }
+  if ov_str(pools[0], "title") != "Claude" || ov_str(pools[1], "title") != "Command Code" || ov_str(pools[2], "title") != "MiniMax (China)" {
+    panic("unexpected pool order: " + ov_str(pools[0], "title") + ", " + ov_str(pools[1], "title") + ", " + ov_str(pools[2], "title"))
+  }
+}

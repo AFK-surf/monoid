@@ -1,0 +1,92 @@
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+
+// OpenRouter usage probe and parser (`station/src/accounts/quota.ts` `openrouterQuota`, `openrouterQuotaOf`).
+
+pub fn openrouter_api_base(override : Option[String]) -> String {
+  let mut raw = override.unwrap_or("https://openrouter.ai/api/v1").trim()
+  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) } // cap: strips trailing slashes
+  raw
+}
+
+/// Parses OpenRouter `/api/v1/key` (and optional `/api/v1/credits`) JSON (`quota.ts` `openrouterQuotaOf`).
+pub fn openrouter_quota_of(key_body : base_codec::Json, credits_body : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let key_data = prop(key_body, "data")
+  match prop(key_data, "limit_remaining") {
+    Num(lr, _) => {
+      let rem = if lr > 0.0 { lr } else { 0.0 }
+      let windows : Array[base_codec::Json] = []
+      match prop(key_data, "limit") {
+        Num(lim, _) if lim > 0.0 => {
+          let used = if lim > rem { lim - rem } else { 0.0 }
+          let reset = station_common::ascii_lower(field(key_data, "limit_reset").trim())
+          let (label, kind, mins) : (String, String, Option[Int]) = if reset == "daily" {
+            (quota_window_label(Some(DAY_MINUTES), "1d"), "rolling", Some(DAY_MINUTES))
+          } else if reset == "weekly" {
+            (quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", Some(WEEK_MINUTES))
+          } else if reset == "monthly" {
+            (quota_window_label(Some(MONTH_MINUTES), "monthly"), "monthly", Some(MONTH_MINUTES))
+          } else {
+            ("limit", "limit", None)
+          }
+          windows.push(make_window(label, kind, "", quota_percent(base_codec::json_num(used / lim * 100.0)), None, mins, ""))
+        }
+        _ => ()
+      }
+      let fs = make_quota("ok", windows, None, now)
+      fs.push(("credits", base_codec::json_obj([
+        ("hasCredits", base_codec::json_bool(rem > 0.0)),
+        ("unlimited", base_codec::json_bool(false)),
+        ("balance", base_codec::json_str(format_usd(rem))),
+      ])))
+      return base_codec::json_obj(fs)
+    }
+    _ => ()
+  }
+
+  let cred_data = prop(credits_body, "data")
+  match (prop(cred_data, "total_credits"), prop(cred_data, "total_usage")) {
+    (Num(tc, _), Num(tu, _)) => {
+      let rem = if tc > tu { tc - tu } else { 0.0 }
+      let fs = make_quota("ok", [], None, now)
+      fs.push(("credits", base_codec::json_obj([
+        ("hasCredits", base_codec::json_bool(rem > 0.0)),
+        ("unlimited", base_codec::json_bool(false)),
+        ("balance", base_codec::json_str(format_usd(rem))),
+      ])))
+      return base_codec::json_obj(fs)
+    }
+    _ => ()
+  }
+
+  base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+}
+
+pub fn check_openrouter_quota_core(
+  now : Int64,
+  key : String,
+  base : String,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  let key_body = match http_fn("GET", base + "/key", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => j
+      Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+    }
+    Ok((st, text)) => return quota_refused_saying("OpenRouter ", st, text, words, now)
+    Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+  }
+  let has_key_rem = prop(prop(key_body, "data"), "limit_remaining") is Num(_, _)
+  let credits_body = if has_key_rem {
+    base_codec::json_null()
+  } else {
+    match http_fn("GET", base + "/credits", hdrs, "", 15000) {
+      Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      _ => base_codec::json_null()
+    }
+  }
+  openrouter_quota_of(key_body, credits_body, words, now)
+}

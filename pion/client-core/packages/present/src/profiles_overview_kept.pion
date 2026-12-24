@@ -1,4 +1,5 @@
 import "base_codec"
+import "protocol"
 import "views"
 
 /// Each kept slot uses only its own row and the hours at its member locations.
@@ -125,7 +126,15 @@ fn ov_title(i : base_codec::Json, group : String, ws : Array[OvWin]) -> String {
       ov_str(cj_at(profile, "quota"), "state") == "ok" && !ov_needs_fix(i) { return "" }
       "Gemini"
     }
-    _ => ""
+    _ => {
+      if ws.length() == 0 { return "" }
+      let profile = cj_at(i, "profile")
+      let pname = ov_str(profile, "providerName").trim()
+      if pname != "" { return pname }
+      let provider = ov_str(cj_at(profile, "access"), "provider").trim()
+      if provider != "" { return provider }
+      ov_str(i, "title").trim()
+    }
   }
 }
 
@@ -191,9 +200,27 @@ fn ov_pool_rows(items : Array[base_codec::Json], prev : Option[OvKeptScope], mem
     }
   }
   let order : Array[String] = []
+  let listed : Map[String, Bool] = Map::new()
   for title in ["Claude", "Fable", "Codex", "Gemini", "SuperGrok", "Kimi Code", "OpenCode Go", "Cursor", "Devin", "GitHub Copilot", "Kiro", "Mistral"] {
-    if groups.contains(title) { order.push(title) }
+    if groups.contains(title) {
+      order.push(title)
+      listed.set(title, true)
+    }
   }
+  let extra : Array[String] = []
+  for title in groups.keys() {
+    if !listed.contains(title) {
+      extra.push(title)
+      let mut at = extra.length() - 1
+      while at > 0 && protocol::compare_utf16(extra[at], extra[at - 1]) < 0 {
+        let tmp = extra[at - 1]
+        extra[at - 1] = extra[at]
+        extra[at] = tmp
+        at -= 1
+      }
+    }
+  }
+  for title in extra { order.push(title) }
   OvSelection::{ accounts, keyed, groups, order, stations }
 }
 

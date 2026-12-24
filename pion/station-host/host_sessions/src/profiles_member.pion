@@ -851,7 +851,7 @@ fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       }
       any = true
       let _ = self.submit_quota(id,p,None)
-    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code" || field(prop(p,"access"),"provider") == "mistral")) {
+    } else if kind == "opencode-go" || (kind == "api-provider" && (field(prop(p,"access"),"provider") == "kimi-code" || field(prop(p,"access"),"provider") == "kimi-code-global" || field(prop(p,"access"),"provider") == "minimax-cn" || field(prop(p,"access"),"provider") == "zai-coding-cn" || field(prop(p,"access"),"provider") == "command-code" || field(prop(p,"access"),"provider") == "openrouter" || field(prop(p,"access"),"provider") == "mistral")) {
       if !is_borrowed(p) && (self.quota_polling_paused(db,id) || self.tokens.quota_backed_off(id,now)) { continue }
       any = true
       let _ = self.submit_quota(id,p,None)
