@@ -691,7 +691,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   }
   let (_, lost1) = resolve_claude_resume_spec(w, spec_missing, home)
   debug_assert(lost1, "missing transcript reports resume_lost=true for process 1")
-  let agent1 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"warm\"}\n".to_bytes()], offsets1, writes1), None, true, "11111111-2222-4333-8444-555555555551", resume_lost=lost1)
+  let agent1 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"warm\"}\n".to_bytes()], offsets1, writes1), None, true, "11111111-2222-4333-8444-555555555551", profile_id="", resume_lost=lost1)
   debug_assert(!(agent1.leavable)(), "agent with pending resume_lost must not be leavable initially")
   debug_assert((agent1.turn)(WarmTurn::{ mar: None, input: input1, prompt: "", warm_only: true }, []).is_ok(), "warm_only empty turn")
   debug_assert(!(agent1.leavable)(), "agent with pending resume_lost remains non-leavable after warm_only")
@@ -748,7 +748,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let writes2 : Array[String] = []
   let base_in2 = warm_input("sess-missing")
   let input2 = RunnerInput::{ ..base_in2, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
-  let agent2 = claude_agent(w, frame_io(chunks2, offsets2, writes2), None, true, fresh_uuid, resume_lost=lost2)
+  let agent2 = claude_agent(w, frame_io(chunks2, offsets2, writes2), None, true, fresh_uuid, profile_id="", resume_lost=lost2)
   debug_assert(!(agent2.leavable)(), "rebuilt agent starts non-leavable while resume_lost is pending")
   let first_in = RunnerInput::{ ..input2, turn: "t-1" }
   // non-ui: test fixture user message
@@ -783,7 +783,7 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let offsets3 : Array[Int64] = []
   let base_in3 = warm_input("sess-moved")
   let input3 = RunnerInput::{ ..base_in3, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home }
-  let agent3 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"ok\"}\n".to_bytes()], offsets3, writes3), None, true, "sess-moved", resume_lost=false)
+  let agent3 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"ok\"}\n".to_bytes()], offsets3, writes3), None, true, "sess-moved", profile_id="", resume_lost=false)
   // non-ui: test fixture user message
   debug_assert((agent3.turn)(WarmTurn::{ mar: None, input: input3, prompt: user_line("继续"), warm_only: false }, []).is_ok(), "non-lost turn")
   debug_assert(writes3.length() == 1 && !writes3[0].contains("Your earlier conversation could not be restored"), "resume_lost=false omits note")
@@ -829,7 +829,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
   }
   let fail_base = warm_input("sess-missing")
   let fail_in = RunnerInput::{ ..fail_base, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
-  let fail_agent = claude_agent(w, fail_io, None, true, fresh_uuid, resume_lost=true)
+  let fail_agent = claude_agent(w, fail_io, None, true, fresh_uuid, profile_id="", resume_lost=true)
   let leave_calls = [0]
   let close_calls = [0]
   let fail_told : Channel[String] = Channel::new(1)
@@ -884,7 +884,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
   }
   let rf_base = warm_input("sess-missing")
   let rf_in = RunnerInput::{ ..rf_base, data: data, data_slot: data_slot_of(data), key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }
-  let rf_agent = claude_agent(w, rf_io, None, true, fresh_uuid, resume_lost=true)
+  let rf_agent = claude_agent(w, rf_io, None, true, fresh_uuid, profile_id="", resume_lost=true)
   // non-ui: test fixture user message
   debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in, prompt: user_line("继续"), warm_only: false }, []).is_err(), "read failure must return Err on turn 1")
   debug_assert((rf_agent.leavable)(), "agent must become leavable once first write succeeded")

@@ -143,7 +143,7 @@ fn watch_shutdown(started : () -> Bool, owners_done : Channel[Unit], tracker : h
 }
 
 // The watch's thread, beside the `owners` scope: the stop begun as `shutdown_started` is cancelled; overdue, the process
-// ends failed (`host_shim::exit_process(1)`).
+// ends failed (`host_shim::exit_process(1)`), the log it could not send kept for the next one.
 fn run_shutdown_watch(w : World, shutdown_started : host_runtime::CancelToken, owners_done : Channel[Unit], tracker : host_mesh::ShutdownTracker) -> Unit {
   watch_shutdown(
     fn() -> Bool { host_runtime::cancelled(shutdown_started) },
@@ -153,7 +153,7 @@ fn run_shutdown_watch(w : World, shutdown_started : host_runtime::CancelToken, o
     fn(fields : Array[(String, base_codec::Json)]) -> Unit {
       host_upkeep::station_log_error(w, "station", "parts not stopped in time; the process ends without them, the next station taking over", fields)
     },
-    fn() -> Unit { host_shim::exit_process(1) },
+    fn() -> Unit { host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) }) },
     OWNERS_STOP_MOST_MS,
     OWNERS_LOOK_MS,
   )

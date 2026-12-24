@@ -130,6 +130,7 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
   self.sync_relay_endpoint(0L)
   self.net.lan.sockets = []
   self.inbox.listening.store(0)
+  self.leaf_reset_endpoint()
   self.pool_detach_all()
   true
 }

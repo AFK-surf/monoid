@@ -76,6 +76,9 @@ fn Plane::dispatch_probe_ask_at(self : Plane, inbox : PlaneInbox, now : Int64, s
   }
 }
 
+/// What a caller is told whose wait on the plane a stop ended: what it asked goes on, and may have been done there.
+let ASK_STOPPED : String = "station stopping"
+
 // `ask_to`, waited for on the calling thread until an answer arrives, `stop` is cancelled, or 75 s elapses.
 pub fn PlaneInbox::ask_cancel_reply(
   self : PlaneInbox,
@@ -89,7 +92,7 @@ pub fn PlaneInbox::ask_cancel_reply(
   if host_runtime::cancelled(stop) {
     return PeerReply::{
       token: 0L,
-      result: Err("station stopping"),
+      result: Err(ASK_STOPPED),
       refused: false,
       unreached: true,
       stopped: false,
@@ -127,56 +130,15 @@ fn wait_peer_reply_full(
   queue : ReplyQueue,
   timeout_ms : Int64,
 ) -> PeerReply {
-  let deadline = clock_monotonic_us() + timeout_ms * 1000L
-  while true {
-    if host_runtime::cancelled(stop) {
-      return PeerReply::{
-        token: 0L,
-        result: Err("station stopping"),
-        refused: false,
-        unreached: true,
-        stopped: true,
-        stopping: false,
-        no_bytes: false,
-      }
-    }
-    let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-    if rem_ms <= 0L {
-      return PeerReply::{
-        token: 0L,
-        result: Err("peer request timed out"),
-        refused: false,
-        unreached: true,
-        stopped: true,
-        stopping: false,
-        no_bytes: false,
-      }
-    }
-    let step = if rem_ms > 50L { 50L } else { rem_ms }
-    match queue.recv_timeout(step) {
-      Ok(Some(r)) => return r
-      Ok(None) => {
-        return PeerReply::{
-          token: 0L,
-          result: Err("station mesh stopped"),
-          refused: false,
-          unreached: true,
-          stopped: true,
-          stopping: false,
-          no_bytes: false,
-        }
-      }
-      Err(_) => ()
-    }
+  // (a mesh stopped, a late answer and a stop alike: `unreached`, of a connection that may have been up)
+  let none = fn(why : String) -> PeerReply {
+    PeerReply::{ token: 0L, result: Err(why), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   }
-  PeerReply::{
-    token: 0L,
-    result: Err("peer request timed out"),
-    refused: false,
-    unreached: true,
-    stopped: true,
-    stopping: false,
-    no_bytes: false,
+  match queue.recv_until(stop, timeout_ms) {
+    Got(r) => r
+    Closed => none("station mesh stopped")
+    Late => none("peer request timed out")
+    Stopped => none(ASK_STOPPED)
   }
 }
 

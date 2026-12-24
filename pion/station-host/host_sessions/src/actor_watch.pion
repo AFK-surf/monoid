@@ -526,7 +526,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
           let msg = watch_failure_message(why, joining_label(step_label(step, req_kind, sub_step=sub_step), still), "the next station taking over", pressure_suffix)
           report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, shutdown_ms, pressure_suffix, sub_step=sub_step, still=still), still=still)
           end_sample(w, sampling)
-          host_shim::exit_process(1)
+          host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
         }
         None => ()
       }
@@ -563,7 +563,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step), "the launcher starting the next station", pressure_suffix)
       report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
       end_sample(w, sampling)
-      host_shim::exit_process(1)
+      host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(1) })
     }
     if said || !stalled(step, now - since) { continue }
     said = true

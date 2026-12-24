@@ -1,0 +1,142 @@
+// The station's log batches held to what the cloud takes in one request. It counts a body's bytes as they arrive (sent
+// here as plain JSON, never compressed) and answers a longer one 413, for good: the whole batch was lost. So a batch
+// that would be longer goes in several bodies, and a line longer than a body by itself is cut, marked `log.truncated`.
+import "base_codec"
+
+/// The longest body the cloud takes (cloud/src/tracing.ts `MAX_BYTES`).
+pub let LOG_MAX_BODY : Int = 524288
+// Held back in a body whose count of dropped lines is known only later: the record saying it is shorter.
+let LOG_DROPPED_ROOM : Int = 512
+let LOG_BODY_TAIL : String = "]}]}]}"
+
+// A request's body as its records are put in it.
+struct LogBody {
+  head : String
+  records : Array[String]
+  // What more its records may take, each with its comma.
+  mut left : Int
+}
+
+// An empty body of `resource` and scope `named`; `held` bytes are kept for `close`'s own record.
+fn log_body(resource : base_codec::Json, named : base_codec::Json, held : Int, most : Int) -> LogBody {
+  let whole = base_codec::json_stringify(base_codec::json_obj([
+    ("resourceLogs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("resource", resource),
+        ("scopeLogs", base_codec::json_arr([base_codec::json_obj([("scope", named), ("logRecords", base_codec::json_arr([]))])])),
+      ]),
+    ])),
+  ]))
+  LogBody::{ head: whole.slice(0, whole.length() - LOG_BODY_TAIL.length()), records: [], left: most - whole.length() - held }
+}
+
+// Puts a record in; false, and nothing changed, where the body is full. The first one always goes in, cut to fit.
+fn LogBody::add(self : LogBody, record : base_codec::Json) -> Bool {
+  if self.records.length() >= LOG_MAX_BATCH { return false }
+  let mut text = base_codec::json_stringify(record)
+  if text.length() + 1 > self.left {
+    if self.records.length() > 0 { return false }
+    text = cut_log_record(record, text.length(), self.left - 1)
+  }
+  self.records.push(text)
+  self.left = self.left - text.length() - 1
+  true
+}
+
+fn LogBody::text(self : LogBody, last : Option[String]) -> String {
+  let sb = StringBuilder()
+  sb.write_string(self.head)
+  for i in 0..<self.records.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(self.records[i])
+  }
+  match last {
+    Some(record) => {
+      if self.records.length() > 0 { sb.write_string(",") }
+      sb.write_string(record)
+    }
+    None => ()
+  }
+  sb.write_string(LOG_BODY_TAIL)
+  sb.to_string()
+}
+
+fn cut_string_value(value : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(value, "stringValue") {
+    Some(base_codec::Json::Str(s)) => base_codec::json_obj([("stringValue", base_codec::json_str(truncate_chars(s, LOG_MAX_VALUE)))])
+    _ => value
+  }
+}
+
+// A record of `was` bytes in `most`: its time, level and message whole, each field cut as a message is, the fields
+// that still do not fit left out, and `log.truncated` saying how long it was. It is scrubbed already, so a cut shows
+// nothing more.
+fn cut_log_record(record : base_codec::Json, was : Int, most : Int) -> String {
+  let kvs = match record { base_codec::Json::Obj(kvs) => kvs; _ => [] }
+  let mark = otlp_log_attribute("log.truncated", base_codec::json_int(was))
+  let with_fields = fn(fields : Array[base_codec::Json]) -> String {
+    let out : Array[(String, base_codec::Json)] = []
+    for kv in kvs {
+      if kv.0 == "attributes" { continue }
+      out.push((kv.0, if kv.0 == "body" { cut_string_value(kv.1) } else { kv.1 }))
+    }
+    out.push(("attributes", base_codec::json_arr(fields)))
+    base_codec::json_stringify(base_codec::json_obj(out))
+  }
+  let mut left = most - with_fields([mark]).length()
+  let kept : Array[base_codec::Json] = []
+  match base_codec::json_get(record, "attributes") {
+    Some(base_codec::Json::Arr(fields)) => {
+      for field in fields {
+        let key = base_codec::json_get(field, "key").unwrap_or(base_codec::json_str(""))
+        let value = cut_string_value(base_codec::json_get(field, "value").unwrap_or(base_codec::json_obj([])))
+        let cut = base_codec::json_obj([("key", key), ("value", value)])
+        let size = base_codec::json_stringify(cut).length() + 1
+        if size <= left {
+          kept.push(cut)
+          left = left - size
+        }
+      }
+    }
+    _ => ()
+  }
+  kept.push(mark)
+  with_fields(kept)
+}
+
+// A body kept on disk by a process from before the limit was known here, in bodies the cloud takes.
+fn split_logs_body(doc : base_codec::Json, most : Int) -> Array[LogBody] {
+  let resources = match base_codec::json_get(doc, "resourceLogs") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let out : Array[LogBody] = []
+  for r in resources {
+    let resource = base_codec::json_get(r, "resource").unwrap_or(base_codec::json_obj([]))
+    let scopes = match base_codec::json_get(r, "scopeLogs") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    for s in scopes {
+      let named = base_codec::json_get(s, "scope").unwrap_or(base_codec::json_obj([]))
+      let records = match base_codec::json_get(s, "logRecords") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      let mut body = log_body(resource, named, 0, most)
+      for record in records {
+        if !body.add(record) {
+          out.push(body)
+          body = log_body(resource, named, 0, most)
+          let _ = body.add(record)
+        }
+      }
+      if body.records.length() > 0 { out.push(body) }
+    }
+  }
+  out
+}
+
+// Bodies made here, from the `from`th on, as one: for a file, which `split_logs_body` takes apart again.
+fn join_logs_bodies(bodies : Array[String], from : Int) -> String {
+  let open = "{\"resourceLogs\":["
+  let sb = StringBuilder()
+  sb.write_string(open)
+  for i in from..<bodies.length() {
+    if i > from { sb.write_string(",") }
+    sb.write_string(bodies[i].slice(open.length(), bodies[i].length() - 2))
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}

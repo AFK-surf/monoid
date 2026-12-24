@@ -6,8 +6,8 @@ import "readops_core"
 import "readops_local"
 import "sql_db"
 
-fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args) }
+fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+  if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args,reads~) }
   if tool != "chat_read" { return Err(reject("cannot read with "+tool)) }
   read_thread_row(db,cloud,ws,peer_thread(db,cloud,ws,reference,include_handed=true)?,reference,args,include_handed=true)
 }
@@ -72,7 +72,7 @@ fn history_index(value : base_codec::Json) -> Int64 {
   if n != n || n <= 0.0 { 0L } else if n >= LAST_HISTORY_ENTRY.to_double() { LAST_HISTORY_ENTRY } else { n.to_int64() }
 }
 
-fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   let home = field(cloud,"workspace")
   let url = reference.split("?")
   let params = if url.length() > 1 { http::query_params(url[1].split("#")[0]) } else { Map::new() }
@@ -119,7 +119,7 @@ fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Js
   let query = base_codec::json_obj([("args",base_codec::json_obj([
     ("key",target),("before",base_codec::json_str(before.to_string())),("limit",base_codec::json_str(limit.to_string())),
   ]))])
-  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(),"/")
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { index_stop_said(reads) }),"/")
   let page = match readops_local::timeline(db,state,data,query) {
     Ok(p) => p
     Err(e) => return Err(reject(readops_core::read_error_message(e)))

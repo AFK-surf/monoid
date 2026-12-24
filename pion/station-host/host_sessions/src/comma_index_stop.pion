@@ -24,12 +24,16 @@ fn IndexStop::say(self : IndexStop) -> Unit {
 
 fn IndexStop::said(self : IndexStop) -> Bool { self.stopping.load() != 0 }
 
-// `db`, just opened by the thread asking, stopped on `stop`'s word; closed where it cannot be, never left unstoppable.
+// Whether `db`, just opened by the thread asking, is stopped on `stop`'s word (so too where there is none).
+fn index_stop_hold(stop : Option[IndexStop], db : sql_db::Db) -> Bool {
+  match stop { Some(s) => db.stop_on(stop_word_at(s.word)); None => true }
+}
+
+// The same, `db` closed where it cannot be: never left unstoppable.
 fn index_stop_on(stop : Option[IndexStop], db : sql_db::Db) -> Result[Unit, String] {
-  match stop {
-    Some(s) if !db.stop_on(stop_word_at(s.word)) => { db.close(); Err("the connection could not be given its stop word") }
-    _ => Ok(())
-  }
+  if index_stop_hold(stop, db) { return Ok(()) }
+  db.close()
+  Err("the connection could not be given its stop word")
 }
 
 /// What a caller is told whose read the stop cut short.
