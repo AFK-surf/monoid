@@ -5179,7 +5179,7 @@ test("stable-updater-cache.yml saves the Mac updater under the paths and key sta
   assert.equal(mac["runs-on"], "macos-26");
   assert.equal(mac.needs, undefined);
   // The checkout has every file the key is made of.
-  const dirs = String(mac.steps![0]!.with!["sparse-checkout"]).trim().split("\n");
+  const dirs = String(mac.steps!.find(s => s.uses?.startsWith("actions/checkout@"))!.with!["sparse-checkout"]).trim().split("\n");
   for (const [, file] of String(want.key).matchAll(/'([^']+)'/g)) {
     assert.ok(dirs.some(d => file === d || file!.startsWith(d + "/")), `${file} is checked out`);
   }
