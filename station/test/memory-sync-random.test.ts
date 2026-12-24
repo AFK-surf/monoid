@@ -7,8 +7,17 @@ import { runMemoryRandomSeed, totalSeeds } from "./_memory-sync-random-helpers.t
 const SEEDS = totalSeeds();
 const MID = Math.ceil(SEEDS / 2);
 
+const CONCURRENCY = Math.max(1, Number(process.env.MEMORY_RANDOM_CONCURRENCY || 2) || 2);
+
 test(`random worlds come to one memory, nothing lost, a skill made apart kept once under its station's name (seeds 1..${MID} of ${SEEDS})`, async () => {
   const only = process.env.MEMORY_RANDOM_ONLY;
-  if (only) await runMemoryRandomSeed(Number(only));
-  else for (let seed = 1; seed <= MID; seed++) await runMemoryRandomSeed(seed);
+  if (only) { await runMemoryRandomSeed(Number(only)); return; }
+  let next = 1;
+  const workers = Array.from({ length: Math.min(CONCURRENCY, MID) }, async () => {
+    while (next <= MID) {
+      const seed = next++;
+      await runMemoryRandomSeed(seed);
+    }
+  });
+  await Promise.all(workers);
 });

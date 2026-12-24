@@ -293,7 +293,7 @@ test("stillfail replace CLI: overlay, consecutive baseline preservation, handoff
     assert.ok(resolved && existsSync(resolved), "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     return resolved;
   })();
-  const mainEntry = join(root, "station", "src", "main.ts");
+  const replaceEntry = join(root, "station", "src", "updates", "replace.ts");
   try {
     mkdirSync(join(app, "bin"), { recursive: true });
     mkdirSync(join(app, "station"), { recursive: true });
@@ -308,9 +308,21 @@ test("stillfail replace CLI: overlay, consecutive baseline preservation, handoff
     writeFileSync(join(app, "station", "main.js"), "// original\n");
     writeFileSync(join(data, "config.json"), JSON.stringify({ autoUpdate: true, language: "en" }));
 
-    // Wrapper executable acting as STILLFAIL_STATION_BIN that delegates `update` to `node station/src/main.ts`.
+    // Wrapper executable acting as STILLFAIL_STATION_BIN that invokes the real `replaceSubcommand`
+    // without loading the full `station/src/main.ts` server graph on every CLI invocation.
+    const fakeEntry = join(dir, "fake-replace-cli.mjs");
+    writeFileSync(
+      fakeEntry,
+      `import { pathToFileURL } from "node:url";\n` +
+        `const { replaceSubcommand } = await import(pathToFileURL(${JSON.stringify(replaceEntry)}).href);\n` +
+        `const args = process.argv.slice(2);\n` +
+        `if (args[0] !== "update") { console.error("unexpected command: " + args.join(" ")); process.exit(2); }\n` +
+        `const di = args.indexOf("--data");\n` +
+        `const data = (di >= 0 && args[di + 1]) || process.env.STILLFAIL_DATA || "";\n` +
+        `process.exitCode = await replaceSubcommand(args.slice(1), data);\n`,
+    );
     const fakeBin = join(dir, "fake-station-bin");
-    writeFileSync(fakeBin, `#!/bin/sh\nexec "${process.execPath}" "${mainEntry}" "$@"\n`);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec "${process.execPath}" "${fakeEntry}" "$@"\n`);
     chmodSync(fakeBin, 0o755);
 
     const env = {
@@ -360,7 +372,16 @@ test("stillfail replace CLI: overlay, consecutive baseline preservation, handoff
     assert.equal(readFileSync(join(data, "app.before-replace", "station", "main.js"), "utf8"), "// original\n", "backup untouched");
 
     // 3. Handoff failure automatically rolls back!
-    const sleeper = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); setInterval(() => {}, 1000);", join(data, "run", "handoff-failed")], { stdio: "ignore" });
+    const spawnSleeper = async () => {
+      const child = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); console.log('ready'); setInterval(() => {}, 1000);", join(data, "run", "handoff-failed")], { stdio: ["ignore", "pipe", "ignore"] });
+      await new Promise<void>((resolve, reject) => {
+        child.stdout!.once("data", () => resolve());
+        child.once("error", reject);
+        child.once("exit", (code) => reject(new Error(`sleeper exited early (${code})`)));
+      });
+      return child;
+    };
+    const sleeper = await spawnSleeper();
     try {
       writeFileSync(join(data, "run", "station.json"), JSON.stringify({ pid: sleeper.pid, startedAt: 1000, handoff: 1 }));
       const patch3 = join(dir, "patch3.js");
@@ -409,11 +430,7 @@ test("stillfail replace CLI: overlay, consecutive baseline preservation, handoff
     assert.equal(cfgReverted.autoUpdate, true);
 
     // 6. First-replace handoff failure cleans up newly created app.before-replace and restores config.json.
-    const sleeperFirst = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); setInterval(() => {}, 1000);", join(data, "run", "handoff-failed")],
-      { stdio: "ignore" },
-    );
+    const sleeperFirst = await spawnSleeper();
     try {
       writeFileSync(join(data, "run", "station.json"), JSON.stringify({ pid: sleeperFirst.pid, startedAt: 2000, handoff: 1 }));
       const patchBad = join(dir, "patch-first-bad.js");
