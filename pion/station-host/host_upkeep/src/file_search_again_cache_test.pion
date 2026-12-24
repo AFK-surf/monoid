@@ -1,0 +1,467 @@
+// Tests for caching empty/incomplete file search results for `again=true` only,
+// preserving `incomplete` across reuse, keeping `again=false` real-search and typist semantics,
+// preventing incomplete results from overwriting valid complete entries, excluding non-searches,
+// and emitting zero-PII `fileStats` in `search summary`.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_common"
+import "station_sys"
+
+test "file search cache: empty and incomplete results cached for again=true only on file_search_query and preflight" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+
+  // 1) file_search_query: complete 0-hit result is cached for 60s for again=true,
+  //    but again=false within 5s must still run a real search.
+  let home1 = fs_tmp("fsac-empty")
+  let _ = fs_mkfile(home1 + "/docs/other.txt", "unrelated content")
+  let state1 = FileSearchState::new()
+  let mut t1 = 1000L
+  let asker_new = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: false }
+  let asker_again = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: true }
+
+  let r1 = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_new, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(5000L))
+  debug_assert(r1.is_none(), "initial empty search returns None")
+
+  // Add a matching file. again=true within 60s must reuse the cached 0-hit result without re-walking.
+  let added1 = fs_mkfile(home1 + "/docs/nonexistentword.txt", "now present")
+  t1 = 1000L + FILE_SEARCH_KEPT_MS + 500L
+  let clock_calls = [0]
+  let r1_again = file_search_query(
+    state1, home1, [], [], false, ["nonexistentword"], asker_again, 10, stop,
+    fn() -> Int64 { clock_calls[0] = clock_calls[0] + 1; t1 },
+    until_ms=Some(t1 + 5000L),
+  )
+  debug_assert(r1_again.is_none(), "again=true within 60s reuses cached 0-hit result")
+  debug_assert(clock_calls[0] == 1, "again=true cache hit skips walk_files (reads clock once)")
+
+  // Reuse must NOT refresh `at`: advance to 1000L + 60000L + 1L (past original at, within 60s of t1).
+  t1 = 1000L + FILE_SEARCH_ASKED_AGAIN_MS + 1L
+  let r1_expired = file_search_query(state1, home1, [], [], false, ["nonexistentword"], asker_again, 10, stop, fn() -> Int64 { t1 }, until_ms=Some(t1 + 5000L))
+  debug_assert(fs_hit_paths(r1_expired).contains(added1), "again=true past original 60s TTL re-walks and finds new file")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home1)
+
+  // 2) file_search_query: again=false treats empty/incomplete cache entry as absent
+  //    (neither 5s/20s guessed cache hit nor clearing effective_typist).
+  let home2 = fs_tmp("fsac-human")
+  let _ = fs_mkfile(home2 + "/docs/other.txt", "nothing here")
+  let state2 = FileSearchState::new()
+  let _ = file_search_query(state2, home2, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
+  let added2 = fs_mkfile(home2 + "/docs/plan.txt", "hello")
+  // Start an in-flight prefix search "pla" for the same typist "dev1".
+  // If empty cached entry mistakenly sets `guessed=true`, effective_typist becomes None and "pla" would NOT be cancelled.
+  let (pla_id, pla_tok) = state2.begin_typing(Some("dev1"), "pla")
+  let r2_human = file_search_query(state2, home2, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 2000L }, until_ms=Some(7000L))
+  state2.end_typing(pla_id)
+  debug_assert(host_runtime::cancelled(pla_tok), "again=false with empty cached entry must keep effective_typist and cancel prefix search")
+  debug_assert(fs_hit_paths(r2_human).contains(added2), "again=false within 5s must bypass empty cached entry and find new file")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home2)
+
+  // 3) Incomplete result MUST NOT overwrite a still-valid (within 60s) complete result.
+  let home3 = fs_tmp("fsac-no-overwrite")
+  let good3 = fs_mkfile(home3 + "/a/plan-good.txt", "ok")
+  for d in 0..<3 {
+    for i in 0..<4 {
+      let _ = fs_mkfile(home3 + "/d" + d.to_string() + "/f" + i.to_string() + ".txt", "x")
+    }
+  }
+  let state3 = FileSearchState::new()
+  let r3_full = file_search_query(state3, home3, [], [], false, ["plan"], asker_new, 10, stop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
+  debug_assert(fs_hit_paths(r3_full).contains(good3), "initial complete search finds good3")
+  // At t=25000L (within 60s, past 20s guess window), again=false runs and times out before finding anything.
+  let cut_ticks = [0]
+  let _ = file_search_query(
+    state3, home3, [], [], false, ["plan"], asker_new, 10, stop,
+    fn() -> Int64 { cut_ticks[0] = cut_ticks[0] + 1; if cut_ticks[0] <= 2 { 25000L } else { 30001L } },
+    until_ms=Some(30000L),
+  )
+  // At t=26000L, again=true must still receive the complete result good3 (not overwritten by incomplete).
+  let r3_again = file_search_query(state3, home3, [], [], false, ["plan"], asker_again, 10, stop, fn() -> Int64 { 26000L }, until_ms=Some(31000L))
+  debug_assert(fs_hit_paths(r3_again).contains(good3), "incomplete search must not overwrite valid 60s complete result")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home3)
+
+  // 4) Non-searches (no slot, cancelled, no searchable dirs) MUST NOT populate cache.
+  let home4 = fs_tmp("fsac-nonsearch")
+  let _ = fs_mkfile(home4 + "/plan.txt", "x")
+  let state4 = FileSearchState::new()
+  // 4a. No searchable dirs (read-only viewer with empty pinned).
+  let ro_empty = FileSearchAsker::{ workspace: "W", home: true, scopes: [], typist: Some("dev1"), again: false }
+  let _ = file_search_query(state4, home4, [], [], false, ["plan"], ro_empty, 10, stop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
+  debug_assert(state4.found.with_lock(fn(m) { m.length() }) == 0, "no searchable dirs must not cache")
+  // 4b. Cancelled before search.
+  let cstop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cstop)
+  let _ = file_search_query(state4, home4, [], [], false, ["plan"], asker_new, 10, cstop, fn() -> Int64 { 1000L }, until_ms=Some(5000L))
+  debug_assert(state4.found.with_lock(fn(m) { m.length() }) == 0, "cancelled search must not cache")
+  // 4c. Failed to acquire concurrency slot.
+  let (s1, t_s1) = state4.begin_typing(None, "hold1")
+  let (s2, t_s2) = state4.begin_typing(None, "hold2")
+  debug_assert(state4.try_acquire_or_enqueue(s1, stop, t_s1).is_none(), "hold slot 1")
+  debug_assert(state4.try_acquire_or_enqueue(s2, stop, t_s2).is_none(), "hold slot 2")
+  let slot_ticks = [0]
+  let _ = file_search_query(
+    state4, home4, [], [], false, ["plan"], asker_new, 10, stop,
+    fn() -> Int64 { slot_ticks[0] = slot_ticks[0] + 1; if slot_ticks[0] == 1 { 1000L } else { 6000L } },
+    until_ms=Some(5000L),
+  )
+  state4.release_slot()
+  state4.release_slot()
+  state4.end_typing(s1)
+  state4.end_typing(s2)
+  debug_assert(state4.found.with_lock(fn(m) { m.length() }) == 0, "slot acquisition failure must not cache")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home4)
+
+  // 5) Preflight + search_query_with_meta: incomplete 0-hit result preserves deadline_truncated=true on again=true reuse.
+  let home5 = fs_tmp("fsac-pre-inc")
+  let dir5 = w48_tmp("fsac-pre-inc-data")
+  for d in 0..<3 {
+    for i in 0..<4 {
+      let _ = fs_mkfile(home5 + "/d" + d.to_string() + "/other-" + i.to_string() + ".txt", "nope")
+    }
+  }
+  let state5 = FileSearchState::new()
+  let viewer5 = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let gate5 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre5_inc = file_search_preflight_with(
+    w, dir5, viewer5, ImmArray::from_array(["nevermatch"]), 10, stop, 1000L, Some("dev1"), false, gate5,
+    state=state5, clock=Some(FileSearchClock::new(1000L)), home_override=Some(home5), use_spot_override=Some(false),
+  )
+  let _ = gate5.recv()
+  // Note: deadline=1000L with clock=1000L exits before walking (not searched -> not cached).
+  let _ = file_search_finish_preflight(pre5_inc, [], false, stop, 1000L, fn() -> Int64 { 1000L }, state=state5)
+  debug_assert(state5.found.with_lock(fn(m) { m.length() }) == 0, "preflight with zero budget before walk must not cache")
+
+  // Now simulate a preflight that actually ran and was cut by deadline with 0 hits.
+  let norm_p5 = file_search_normalize_protect(protected_search_dirs_from(dir5, None))
+  let asker5_again = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: true }
+  let key5 = file_search_cache_key(["nevermatch"], asker5_again, true, 10, false, [], norm_p5)
+  let (tid5, ttok5) = state5.begin_typing(Some("dev1"), "nevermatch")
+  let pre5_cut = FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid5, turn_tok: ttok5, key: key5, t_now: 1000L,
+    home: home5, writer: true, pinned: ImmArray::from_array([]),
+    protect: ImmArray::from_array(protected_search_dirs_from(dir5, None)),
+    norm_protect: ImmArray::from_array(norm_p5), personal_on: false,
+    words: ImmArray::from_array(["nevermatch"]), limit: 10,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true,
+    visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false,
+    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+  }
+  let (g5_cut, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
+  debug_assert(g5_cut.is_none(), "0-hit cut preflight returns None")
+
+  // Now run search_query_with_meta with again=true within 60s and plenty of deadline remaining:
+  // it MUST reuse the cached 0-hit incomplete entry AND report deadline_truncated=true!
+  let db5 = spd_open_mem()
+  let empty_src = SearchCatalog::{
+    index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
+    files: None,
+    chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
+  }
+  let noop_helper = FileSearchHelper::{
+    granted: fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
+  }
+  let ask5 = upkeep_routes_wire::SearchQuery::{ query: "nevermatch", kinds: Some(["chat", "file"]), limit: Some(10) }
+  let (_, obs5) = match search_query_with_meta(
+    db5, dir5, stop, viewer5, ask5, empty_src,
+    until_ms=Some(50000L), now_ms=fn() -> Int64 { 5000L },
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, dir5, viewer5, Some("dev1"), true)),
+    helper_after_db=Some(noop_helper),
+    preflight_clock=Some(FileSearchClock::new(5000L)),
+    preflight_home=Some(home5),
+    preflight_state=Some(state5),
+  ) {
+    Ok((res, _, _, _, obs)) => (res, obs)
+    Err(e) => panic("search_query_with_meta: " + e)
+  }
+  db5.close()
+  debug_assert(obs5.deadline_truncated, "reusing cached incomplete 0-hit entry must preserve deadline_truncated=true")
+  match obs5.file_stats {
+    Some(fs) => {
+      debug_assert(fs.from_cache && fs.cached_incomplete && !fs.complete && fs.visited == 0 && fs.max_depth == 0 && fs.read_bytes == 0L, "preflight cached incomplete stats")
+    }
+    None => panic("missing file_stats on preflight cache hit")
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir5)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home5)
+}
+
+test "file search cache: preflight human bypass, no-overwrite, non-search, protected dir, and Linux parallel path" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+
+  // 1) Preflight: again=false treats incomplete entry as absent (misses cache AND keeps effective_typist).
+  let home1 = fs_tmp("fsac-pre-human")
+  let dir1 = w48_tmp("fsac-pre-human-data")
+  let _ = fs_mkfile(home1 + "/docs/other.txt", "nothing")
+  let state1 = FileSearchState::new()
+  let norm_p1 = file_search_normalize_protect(protected_search_dirs_from(dir1, None))
+  let asker1 = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: false }
+  let key1 = file_search_cache_key(["plan"], asker1, true, 10, false, [], norm_p1)
+  // Seed an incomplete 0-hit entry at t=1000L and record dev1 in `asked` (so guessed would fire if visible).
+  file_search_store_cache(state1, key1, 1000L, None, true)
+  let _ = file_search_lookup_cache(state1, key1, 1000L, asker1, [], norm_p1)
+  let added1 = fs_mkfile(home1 + "/docs/plan.txt", "found now")
+  let (pla_id, pla_tok) = state1.begin_typing(Some("dev1"), "pla")
+  let gate1 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre1 = file_search_preflight_with(
+    w, dir1, viewer, ImmArray::from_array(["plan"]), 10, stop, 10000L, Some("dev1"), false, gate1,
+    state=state1, clock=Some(FileSearchClock::new(2000L)), home_override=Some(home1), use_spot_override=Some(false),
+  )
+  let _ = gate1.recv()
+  let (g1, _, stats1) = file_search_finish_preflight_with_stats(pre1, [], false, stop, 10000L, fn() -> Int64 { 2000L }, state=state1)
+  state1.end_typing(pla_id)
+  debug_assert(host_runtime::cancelled(pla_tok), "preflight again=false with incomplete cached entry must cancel same-typist prefix search")
+  debug_assert(!stats1.from_cache && stats1.complete && fs_hit_paths(g1).contains(added1), "preflight again=false bypasses incomplete cache and finds file")
+
+  // 2) Preflight: incomplete finish must NOT overwrite still-valid 60s complete entry,
+  //    but MAY overwrite once the complete entry is older than 60s.
+  let (tid_inc1, ttok_inc1) = state1.begin_typing(None, "plan")
+  let pre_inc1 = FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid_inc1, turn_tok: ttok_inc1, key: key1, t_now: 25000L,
+    home: home1, writer: true, pinned: ImmArray::from_array([]),
+    protect: ImmArray::from_array(protected_search_dirs_from(dir1, None)),
+    norm_protect: ImmArray::from_array(norm_p1), personal_on: false,
+    words: ImmArray::from_array(["plan"]), limit: 10,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true,
+    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
+    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+  }
+  let _ = file_search_finish_preflight_with_stats(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
+  // Check cache still holds complete entry from t=2000L.
+  let gate_chk : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_chk = file_search_preflight_with(
+    w, dir1, viewer, ImmArray::from_array(["plan"]), 10, stop, 35000L, Some("dev1"), true, gate_chk,
+    state=state1, clock=Some(FileSearchClock::new(27000L)), home_override=Some(home1), use_spot_override=Some(false),
+  )
+  let _ = gate_chk.recv()
+  let (g_chk, _, stats_chk) = file_search_finish_preflight_with_stats(pre_chk, [], false, stop, 35000L, fn() -> Int64 { 27000L }, state=state1)
+  debug_assert(stats_chk.from_cache && !stats_chk.cached_incomplete && stats_chk.complete && fs_hit_paths(g_chk).contains(added1), "preflight incomplete must not overwrite valid 60s complete entry")
+
+  // Past 60s from t=2000L (t=70000L): incomplete finish CAN replace expired complete entry.
+  let (tid_inc2, ttok_inc2) = state1.begin_typing(None, "plan")
+  let pre_inc2 = FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid_inc2, turn_tok: ttok_inc2, key: key1, t_now: 70000L,
+    home: home1, writer: true, pinned: ImmArray::from_array([]),
+    protect: ImmArray::from_array(protected_search_dirs_from(dir1, None)),
+    norm_protect: ImmArray::from_array(norm_p1), personal_on: false,
+    words: ImmArray::from_array(["plan"]), limit: 10,
+    raw_paths: ImmArray::from_array([]), left: true, cut: true,
+    visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false,
+    spot_ms: 1200L, spot_end_us: 0L, spot_deadline_hit: true,
+  }
+  let _ = file_search_finish_preflight_with_stats(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
+  let gate_chk2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_chk2 = file_search_preflight_with(
+    w, dir1, viewer, ImmArray::from_array(["plan"]), 10, stop, 80000L, Some("dev1"), true, gate_chk2,
+    state=state1, clock=Some(FileSearchClock::new(72000L)), home_override=Some(home1), use_spot_override=Some(false),
+  )
+  let _ = gate_chk2.recv()
+  let (g_chk2, _, stats_chk2) = file_search_finish_preflight_with_stats(pre_chk2, [], false, stop, 80000L, fn() -> Int64 { 72000L }, state=state1)
+  debug_assert(g_chk2.is_none() && stats_chk2.from_cache && stats_chk2.cached_incomplete && !stats_chk2.complete, "expired complete entry can be replaced by incomplete entry")
+
+  // 3) Protected directory check still blocks cached incomplete partial-hit entry on again=true.
+  let secret_file = fs_mkfile(home1 + "/vault/plan-secret.txt", "secret")
+  let state_p = FileSearchState::new()
+  let asker_a = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("dev1"), again: true }
+  let partial_group = base_codec::json_obj([
+    ("kind", base_codec::json_str("file")),
+    ("hits", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(secret_file))])])),
+    ("more", base_codec::json_bool(true)),
+  ])
+  let prot_dirs = [home1 + "/vault"]
+  let norm_prot = file_search_normalize_protect(prot_dirs)
+  let pk = file_search_cache_key(["plan"], asker_a, true, 10, false, [], norm_prot)
+  file_search_store_cache(state_p, pk, 1000L, Some(base_codec::json_stringify(partial_group)), true)
+  let (_, _, hit_prot) = file_search_lookup_cache(state_p, pk, 2000L, asker_a, prot_dirs, norm_prot)
+  debug_assert(!hit_prot, "cached incomplete entry containing protected path must not be reused")
+
+  // 4) Linux parallel path (helper_after_db=None, SearchFilesTask::Native):
+  //    reusing cached incomplete 0-hit entry preserves obs.deadline_truncated=true and file_stats.
+  let state_lin = FileSearchState::new()
+  let lin_key = file_search_cache_key(["nevermatch"], asker_a, true, 10, false, [], norm_p1)
+  file_search_store_cache(state_lin, lin_key, 1000L, None, true)
+  let db_lin = spd_open_mem()
+  let empty_src = SearchCatalog::{
+    index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
+    files: None,
+    chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
+  }
+  let ask_lin = upkeep_routes_wire::SearchQuery::{ query: "nevermatch", kinds: Some(["chat", "file"]), limit: Some(10) }
+  let (_, obs_lin) = match search_query_with_meta(
+    db_lin, dir1, stop, viewer, ask_lin, empty_src,
+    until_ms=Some(50000L), now_ms=fn() -> Int64 { 5000L },
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, dir1, viewer, Some("dev1"), true)),
+    helper_after_db=None,
+    preflight_clock=Some(FileSearchClock::new(5000L)),
+    preflight_home=Some(home1),
+    preflight_state=Some(state_lin),
+  ) {
+    Ok((res, _, _, _, obs)) => (res, obs)
+    Err(e) => panic("linux parallel search: " + e)
+  }
+  db_lin.close()
+  debug_assert(obs_lin.deadline_truncated, "Linux parallel path must preserve deadline_truncated=true on cached incomplete 0-hit")
+  match obs_lin.file_stats {
+    Some(fs) => {
+      debug_assert(fs.from_cache && fs.cached_incomplete && !fs.complete && fs.visited == 0, "Linux parallel path file_stats")
+    }
+    None => panic("missing file_stats on Linux parallel path")
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir1)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home1)
+}
+
+test "file search cache: search summary emits zero-PII fileStats for file searches and omits for non-file" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let dir = shs_tmp("fsac-log")
+  let home = fs_tmp("fsac-log-home")
+  let _ = fs_mkfile(home + "/sub/nested/note.txt", "body text with supersecretneedle inside")
+  let _ = fs_mkfile(home + "/sub/other.md", "plain text without hit")
+  let db = spd_open_mem()
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let state = FileSearchState::new()
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let clk = FileSearchClock::new(1000L)
+
+  // 1) Cold file search: emits fileStats with visited>0, maxDepth>=3, readBytes>0, complete=true, fromCache=false, cachedIncomplete=false, zero PII.
+  let raw_cold = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":false}"
+  let _ = match run_local_search_with(
+    db, dir, stop, viewer, raw_cold, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
+    clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), false)),
+    preflight_clock=Some(clk),
+    preflight_home=Some(home),
+    preflight_state=Some(state),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("cold file search: " + e)
+  }
+  let mut cold_fs_opt : Option[base_codec::Json] = None
+  for entry in logs {
+    if entry.0 == "search summary" {
+      cold_fs_opt = shs_field(entry.1, "fileStats")
+    }
+  }
+  let cold_fs = match cold_fs_opt { Some(v) => v; None => panic("missing fileStats in cold search summary") }
+  let cold_str = base_codec::json_stringify(cold_fs)
+  debug_assert(
+    !cold_str.contains("supersecretneedle") && !cold_str.contains(home) && !cold_str.contains("note.txt"),
+    "fileStats must contain zero PII: " + cold_str,
+  )
+  match cold_fs {
+    Obj(kvs) => debug_assert(kvs.length() == 6, "fileStats must have exactly 6 keys: " + cold_str)
+    _ => panic("fileStats must be JSON object")
+  }
+  let num_of = fn(j : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(j, k) {
+      Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+      _ => -1L
+    }
+  }
+  debug_assert(num_of(cold_fs, "visited") >= 4L, "visited >= 4: " + cold_str)
+  debug_assert(num_of(cold_fs, "maxDepth") >= 3L, "maxDepth >= 3: " + cold_str)
+  debug_assert(num_of(cold_fs, "readBytes") > 0L, "readBytes > 0: " + cold_str)
+  debug_assert(base_codec::json_get(cold_fs, "complete") is Some(Bool(true)), "complete=true: " + cold_str)
+  debug_assert(base_codec::json_get(cold_fs, "fromCache") is Some(Bool(false)), "fromCache=false: " + cold_str)
+  debug_assert(base_codec::json_get(cold_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + cold_str)
+
+  // 2) again=true re-query within 60s: emits fileStats with visited=0, maxDepth=0, readBytes=0, fromCache=true.
+  logs.clear()
+  clk.set(10000L)
+  let raw_again = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":true}"
+  let _ = match run_local_search_with(
+    db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
+    clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), true)),
+    preflight_clock=Some(clk),
+    preflight_home=Some(home),
+    preflight_state=Some(state),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("again file search: " + e)
+  }
+  let mut again_fs_opt : Option[base_codec::Json] = None
+  for entry in logs {
+    if entry.0 == "search summary" {
+      again_fs_opt = shs_field(entry.1, "fileStats")
+    }
+  }
+  let again_fs = match again_fs_opt { Some(v) => v; None => panic("missing fileStats in again search summary") }
+  let again_str = base_codec::json_stringify(again_fs)
+  debug_assert(num_of(again_fs, "visited") == 0L && num_of(again_fs, "maxDepth") == 0L && num_of(again_fs, "readBytes") == 0L, "cached hit stats zeroed: " + again_str)
+  debug_assert(base_codec::json_get(again_fs, "fromCache") is Some(Bool(true)), "fromCache=true: " + again_str)
+  debug_assert(base_codec::json_get(again_fs, "complete") is Some(Bool(true)), "complete=true: " + again_str)
+  debug_assert(base_codec::json_get(again_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + again_str)
+
+  // 3) Non-file search omits fileStats.
+  logs.clear()
+  let raw_chat = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\"],\"limit\":5}"
+  let _ = match run_local_search_with(
+    db, dir, stop, viewer, raw_chat, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
+    clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
+  ) {
+    Ok(s) => s
+    Err(e) => panic("chat-only search: " + e)
+  }
+  for entry in logs {
+    if entry.0 == "search summary" {
+      debug_assert(shs_field(entry.1, "fileStats").is_none(), "non-file search must omit fileStats")
+    }
+  }
+
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}

@@ -692,10 +692,12 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
 
   let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, "plan")
   let pre_hit = FileSearchPreflight::{
-    cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key: "p2b-p1b-key", t_now: 1000L,
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid, turn_tok: ttok, key: "p2b-p1b-key", t_now: 1000L,
     home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
     raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false,
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
   }
   let (fin_g, fin_hit) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
@@ -985,40 +987,55 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
   let make_pre = fn(key : String, left : Bool, cut : Bool, spot_deadline_hit : Bool) -> FileSearchPreflight {
     let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, key)
     FileSearchPreflight::{
-      cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key, t_now: 1000L,
+      cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+      typing_held: true, turn_id: tid, turn_tok: ttok, key, t_now: 1000L,
       home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
       norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
       raw_paths: ImmArray::from_array([r1, r2]), left, cut,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
       spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit,
     }
   }
-  let has_key = fn(key : String) -> Bool {
-    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.contains(key) })
+  let has_complete_key = fn(key : String) -> Bool {
+    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {
+      match m.get(key) {
+        Some(e) => e.is_full_hit()
+        None => false
+      }
+    })
   }
-  // 1) rank_deadline_hit mid-loop with non-empty group must NOT cache.
+  let has_incomplete_key = fn(key : String) -> Bool {
+    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {
+      match m.get(key) {
+        Some(e) => e.incomplete
+        None => false
+      }
+    })
+  }
+  // 1) rank_deadline_hit mid-loop with non-empty group caches only as incomplete (hidden from again=false).
   let k_rank = "p2b-r3-rank-hit"
   let wl_tick = [0]
   let (g_rank, hit_rank) = file_search_finish_preflight(
     make_pre(k_rank, false, false, false), [], false, stop, 1000L,
     fn() -> Int64 { wl_tick[0] = wl_tick[0] + 1; if wl_tick[0] == 1 { 999L } else { 1000L } },
   )
-  debug_assert(g_rank.is_some() && hit_rank && !has_key(k_rank), "rank_deadline_hit must not cache partial group")
+  debug_assert(g_rank.is_some() && hit_rank && !has_complete_key(k_rank) && has_incomplete_key(k_rank), "rank_deadline_hit must cache only as incomplete")
 
-  // 2) helper_left with non-empty group must NOT cache.
+  // 2) helper_left with non-empty group caches only as incomplete.
   let k_helper = "p2b-r3-helper-left"
   let (g_helper, hit_helper) = file_search_finish_preflight(
     make_pre(k_helper, false, false, false), [], true, stop, 5000L, fn() -> Int64 { 1000L },
   )
-  debug_assert(g_helper.is_some() && !hit_helper && !has_key(k_helper), "helper_left must not cache partial group")
+  debug_assert(g_helper.is_some() && !hit_helper && !has_complete_key(k_helper) && has_incomplete_key(k_helper), "helper_left must cache only as incomplete")
 
-  // 3) spot_deadline_hit with non-empty group must NOT cache.
+  // 3) spot_deadline_hit with non-empty group caches only as incomplete.
   let k_spot = "p2b-r3-spot-hit"
   let (g_spot, hit_spot) = file_search_finish_preflight(
     make_pre(k_spot, false, false, true), [], false, stop, 5000L, fn() -> Int64 { 1000L },
   )
-  debug_assert(g_spot.is_some() && !hit_spot && !has_key(k_spot), "spot_deadline_hit must not cache partial group")
+  debug_assert(g_spot.is_some() && !hit_spot && !has_complete_key(k_spot) && has_incomplete_key(k_spot), "spot_deadline_hit must cache only as incomplete")
 
-  // 4) mdfind timeout flag via SpotRunner::Mock propagates into pre.left and prevents caching on preflight path.
+  // 4) mdfind timeout flag via SpotRunner::Mock propagates into pre.left and caches only as incomplete.
   let ask_ch : Channel[SpotAsk] = Channel::new(8)
   let gate_ch : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
   let mut pre_to_opt : Option[FileSearchPreflight] = None
@@ -1043,9 +1060,9 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
   debug_assert(pre_to.left && pre_to.cut, "mdfind timeout must set pre.left=true and pre.cut=true")
   let to_key = pre_to.key
   let (g_md, _) = file_search_finish_preflight(pre_to, [], false, stop, 5000L, fn() -> Int64 { 1000L })
-  debug_assert(g_md.is_some() && !has_key(to_key), "mdfind timeout must not cache partial group on preflight path")
+  debug_assert(g_md.is_some() && !has_complete_key(to_key) && has_incomplete_key(to_key), "mdfind timeout must cache only as incomplete on preflight path")
 
-  // 5) Serial file_search_query with SpotRunner::Mock timeout must NOT cache, while clean result DOES cache.
+  // 5) Serial file_search_query with SpotRunner::Mock timeout caches only as incomplete (again=false still re-searches), while clean result caches as complete.
   let ser_state = FileSearchState::new()
   let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
   let ser_ch : Channel[SpotAsk] = Channel::new(8)
@@ -1064,7 +1081,12 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_ch)),
     )
   })
-  debug_assert(ser_res.is_some() && ser_state.found.with_lock(fn(m) { m.length() }) == 0, "serial timeout must not populate found cache")
+  let ser_only_inc = ser_state.found.with_lock(fn(m) {
+    let mut ok = m.length() == 1
+    for k in m.keys() { if !m[k].incomplete { ok = false } }
+    ok
+  })
+  debug_assert(ser_res.is_some() && ser_only_inc, "serial timeout must cache only as incomplete")
   let ok_ch : Channel[SpotAsk] = Channel::new(8)
   let mut ok_res : Option[base_codec::Json] = None
   scope(w, fn(s : Scope) -> Unit {
@@ -1081,7 +1103,12 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ok_ch)),
     )
   })
-  debug_assert(ok_res.is_some() && ser_state.found.with_lock(fn(m) { m.length() }) == 1, "clean serial result populates found cache")
+  let ser_full = ser_state.found.with_lock(fn(m) {
+    let mut ok = m.length() == 1
+    for k in m.keys() { if !m[k].is_full_hit() { ok = false } }
+    ok
+  })
+  debug_assert(ok_res.is_some() && ser_full, "clean serial result replaces incomplete entry with complete cache entry")
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }
@@ -1330,22 +1357,38 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     fn() -> Int64 { q_tick[0] = q_tick[0] + 1L; if q_tick[0] <= 12L { 1000L } else { 6000L } },
     until_ms=Some(5000L),
   )
-  debug_assert(!has_key(cut_key), "deadline-cut walk_files must never populate GLOBAL_FILE_SEARCH.found")
+  let cut_is_incomplete = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {
+    match m.get(cut_key) {
+      Some(e) => e.incomplete
+      None => false
+    }
+  })
+  debug_assert(cut_is_incomplete, "deadline-cut walk_files stores incomplete entry for again=true only")
+  drop_key(cut_key)
 
-  // Also prove pre.cut alone blocks caching in file_search_finish_preflight even when res.is_some().
+  // Also prove pre.cut alone marks the cached entry incomplete in file_search_finish_preflight even when res.is_some().
   let k_pre_cut = "p2b-r4-pre-cut"
   drop_key(k_pre_cut)
   let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, k_pre_cut)
   let f_cut = home_cut + "/d0/" + cut_word + "-0.txt"
   let pre_cut = FileSearchPreflight::{
-    cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key: k_pre_cut, t_now: 1000L,
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid, turn_tok: ttok, key: k_pre_cut, t_now: 1000L,
     home: home_cut, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array([cut_word]), limit: 10,
     raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true,
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
     spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
   }
   let (cg, chit) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
-  debug_assert(cg.is_some() && !chit && !has_key(k_pre_cut), "pre.cut=true must block caching even when group is non-empty")
+  let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {
+    match m.get(k_pre_cut) {
+      Some(e) => e.incomplete
+      None => false
+    }
+  })
+  debug_assert(cg.is_some() && !chit && pre_cut_inc, "pre.cut=true must mark cached entry incomplete even when group is non-empty")
+  drop_key(k_pre_cut)
 
   let _ = remove_tree_under_root(station_sys::tmpdir(), home_cut)
 }
