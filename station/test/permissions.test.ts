@@ -119,7 +119,7 @@ function station(options: { folders?: boolean } = {}) {
   const opened: string[] = [];
   // Whether nobody is signed in to the Mac's desktop.
   const seat = { empty: false };
-  const grants = new HelperGrants({ helper, folders: options.folders, now: () => clock.now, volumes, mounts: () => [], reach: async () => lan.now, open: (url) => void opened.push(url), signedOut: async () => seat.empty });
+  const grants = new HelperGrants({ helper, folders: options.folders, now: () => clock.now, volumes, mounts: () => [], reach: async () => lan.now, open: async (url) => !seat.empty && opened.push(url) > 0, signedOut: async () => seat.empty });
   let changes = 0;
   grants.onChange(() => changes++);
   // Ends with its test: nothing left to keep the process.
@@ -220,10 +220,10 @@ test("a helper that cannot start: tried again once SHOWN_MS went by as pages rea
   // Who asked is told what to do: nobody at that desktop, or a helper that does not answer.
   s.seat.empty = true;
   const out = await ask(s.grants, "capture");
-  assert.deepEqual([out.status, out.body.error], [503, "那台 Mac 没有登录到桌面，授权窗口弹不出来。请在那台 Mac 上登录运行 station 的用户，再重新申请"]);
+  assert.deepEqual([out.status, out.body.error], [503, "请先用运行 station 的账号登录这台 Mac，再试一次"]);
   s.seat.empty = false;
   const silent = await ask(s.grants, "capture");
-  assert.deepEqual([silent.status, silent.body.error], [503, "授权窗口没有弹出：那台 Mac 上的 still.fail Helper 没有响应。请重启这个 station，再重新申请"]);
+  assert.deepEqual([silent.status, silent.body.error], [503, "still.fail Helper 没有响应，请重启 station 再试"]);
   assert.equal(s.fake.launches, 6);
   assert.equal(readFileSync(join(s.base, "helper", HELPER_APP, "Contents/MacOS/stillfail-helper"), "utf8"), "code");
   // It can start now: looked at, and the copy it runs is the one installed.
@@ -527,9 +527,10 @@ test("permissions tool links the calling session's workspace desktop screen", as
 
 test("a window that could not be shown: where to allow it by hand on that Mac, by the name listed there", () => {
   const said = (grant: GrantId, lang: "zh" | "en" = "zh") => grantRefusedWords(lang, "station.permissions.none", grant);
-  assert.equal(said("capture"), "那台 Mac 没能弹出授权窗口。请在那台 Mac 上打开「系统设置 › 隐私与安全性 › 屏幕录制」，允许 still.fail Helper");
-  assert.match(said("control"), /隐私与安全性 › 辅助功能」，允许 still\.fail Helper/);
-  assert.match(said("documents"), /隐私与安全性 › 完全磁盘访问权限」，允许 still\.fail Helper/);
-  assert.match(said("localNetwork"), /隐私与安全性 › 本地网络」，允许 /);
-  assert.match(said("capture", "en"), /open System Settings › Privacy & Security › .+ and allow still\.fail Helper/);
+  assert.equal(said("capture"), "授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › 屏幕录制」里允许 still.fail Helper");
+  assert.match(said("control"), /隐私与安全性 › 辅助功能」里允许 still\.fail Helper/);
+  // A folder never asks for the whole disk.
+  assert.equal(said("documents"), "still.fail Helper 没有响应，请重启 station 再试");
+  assert.match(said("localNetwork"), /隐私与安全性 › 本地网络」里允许 /);
+  assert.match(said("capture", "en"), /allow still\.fail Helper in System Settings › Privacy & Security › ./);
 });

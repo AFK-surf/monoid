@@ -92,6 +92,8 @@ export class Desktop implements ScreenSource {
   readonly #views = new Set<HelperView>();
   /// Its window was put up for grants not all taken yet: up again when the helper comes back still lacking one.
   #wanted = false;
+  /// Why that window, asked for, did not come up (null: it did, or was not asked for).
+  #unshown: "signedOut" | "byHand" | null = null;
   /// The display's mode before a view first changed it (its size, and its id where the helper said it), put back once
   /// the last view ends; null while unchanged.
   #originalMode: { width: number; height: number; modeID?: number } | null = null;
@@ -141,7 +143,7 @@ export class Desktop implements ScreenSource {
     // Not looked at yet: nothing said.
     if (s === null) return { capture: true, control: true };
     const who = s.responsible?.path ? { app: s.responsible.name, path: s.responsible.path } : {};
-    return { capture: s.capture, control: s.control, ...who, ...(s.asking ? { asking: true } : {}) };
+    return { capture: s.capture, control: s.control, ...who, ...(s.asking ? { asking: true } : this.#unshown !== null && !(s.capture && s.control) ? { unshown: this.#unshown } : {}) };
   }
 
   /// The grants and the display as macOS has them now (at most a moment old, unless `force`); the helper started for it.
@@ -164,7 +166,7 @@ export class Desktop implements ScreenSource {
     const optimistic = fresh && (synthetic || (cached !== null && cached.capture && cached.control));
     if (!optimistic) {
       await this.refresh(true);
-      if (!synthetic && this.#status === null) throw new ScreenRefused(503, "station.screen.failed", { said: "still.fail Helper did not answer" });
+      if (!synthetic && this.#status === null) throw (await this.#grants?.signedOut()) ? new ScreenRefused(503, "station.permissions.signedOut") : new ScreenRefused(503, "station.permissions.silent", { app: "still.fail Helper" });
       if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
       if (!synthetic && this.#status?.capture !== true) throw this.#refused();
     }
@@ -250,6 +252,9 @@ export class Desktop implements ScreenSource {
     } catch (error) {
       log.warn("screens", "still.fail Helper's window did not show", { error: (error as Error).message });
     }
+    const s = this.#status;
+    const up = s !== null && (s.asking === true || (s.capture && s.control));
+    this.#unshown = up ? null : (await this.#grants?.signedOut()) ? "signedOut" : "byHand";
   }
 
   /// Its apps' accessibility trees: agent-desktop in still.fail Helper, with the helper's Accessibility (screens/ui.ts).

@@ -1,6 +1,7 @@
 // The station's screens: the registry its parts add their sources to (source.ts
 // `makeScreens`), and who is on each now. What members are told of them (GET /admin/api/screens, `screens` on the
 // event stream, the agents' `screen` tool) is said here; the views themselves go over the member link (mesh/screens.ts).
+import { byHand } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, productName, tr } from "../ops/i18n.ts";
 import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
@@ -64,8 +65,11 @@ export function accessShown(access: ScreenAccess | undefined, lang: Lang): Acces
         !access.capture && !access.control ? tr(lang, "station.screen.bothOff", who)
         : !access.capture ? tr(lang, "station.screen.captureOff", who)
         : tr(lang, "station.screen.controlOff", who),
-        // Where it is granted: the window on the machine, up now or once the screen is opened.
-        tr(lang, access.asking ? "station.screen.asking" : "station.screen.toAsk", named),
+        // Where it is granted: the window on the machine, up now or once the screen is opened; by hand where it did not come up.
+        access.asking ? tr(lang, "station.screen.asking", named)
+        : access.unshown === "signedOut" ? tr(lang, "station.permissions.signedOut")
+        : access.unshown === "byHand" ? byHand(lang, [...(access.capture ? [] : ["capture" as const]), ...(access.control ? [] : ["control" as const])], named.app)
+        : tr(lang, "station.screen.toAsk", named),
       // non-ui: a sentence end matched; a full-width stop needs no space after it
       ].reduce((said, next) => said + (said.endsWith("。") ? "" : " ") + next);
   const help = access.reason && ["linuxNoDisplay", "linuxTools", "linuxToolsFailed", "linuxUnavailable", "linuxPortalUnavailable", "linuxX11FallbackUnavailable"].includes(access.reason);

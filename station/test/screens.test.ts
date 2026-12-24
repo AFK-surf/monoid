@@ -27,7 +27,7 @@ import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/a
 import { HelperGrants } from "../src/helper/grants.ts";
 import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage } from "../src/screens/desktop.ts";
 import { dropFolder } from "../src/drive/drive.ts";
-import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
+import { accessShown, ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
@@ -2498,7 +2498,7 @@ test("what a view cannot be: answered with a status and why, in the asker's lang
   const said = await body(refused);
   assert.equal(
     said.error,
-    "This Mac hasn't let still.fail record its screen or control it yet. A permission window is open on that Mac: click Allow there, follow it to add still.fail Helper to the list in System Settings, then open the screen again.",
+    "This Mac hasn't let still.fail record or control its screen yet. Allow still.fail Helper in the window that opened there, then open the screen again.",
   );
   assert.deepEqual(said.access, { capture: false, control: false, message: said.error, app: "still.fail Helper", path: "/x/still.fail Helper.app", asking: true });
   source.refuse = new Error("tab crashed");
@@ -2870,6 +2870,8 @@ class FakeHelperApp {
   watches: number[] = [];
   reveals: string[] = [];
   copy: ((payload: Buffer) => void) | null = null;
+  /// Takes the ask for its window and shows none.
+  stuck = false;
   asking = false;
   restartOnce = false;
   failing = false;
@@ -2988,7 +2990,7 @@ class FakeHelperApp {
           return line({ ...this.status, asking: this.asking });
         case "permissions.show":
           this.shown.push(ask.words);
-          this.asking = true;
+          this.asking = !this.stuck;
           return line({ ok: true });
         case "watch":
           this.watching++;
@@ -3115,6 +3117,14 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }));
   assert.equal(fake.shown.length, 2);
   assert.equal(fake.launches, 1);
+  // Asked for and not come up: never said to be coming, but why.
+  fake.asking = false;
+  fake.stuck = true;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === undefined && e.access?.unshown !== undefined);
+  assert.match(accessShown({ capture: false, control: true, unshown: "byHand" }, "en")!.message, /allow still\.fail Helper in System Settings › Privacy & Security › Screen Recording$/);
+  assert.match(accessShown({ capture: false, control: true, unshown: "signedOut" }, "en")!.message, /Sign in to this Mac with the account that runs the station/);
+  fake.stuck = false;
+  await assert.rejects(desktop.open({ maxWidth: 1920, maxHeight: 1080, codecs: ["h264"] }), (e: ScreenRefused) => e.access?.asking === true && e.access.unshown === undefined);
   // Granted: seen at the next look.
   fake.status = { ...fake.status, capture: true, control: true };
   fake.asking = false;

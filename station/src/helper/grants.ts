@@ -90,12 +90,15 @@ export function grantRefusedWords(lang: Lang, key: string, grant: GrantId | null
   const app = "still.fail Helper";
   if (key === "station.permissions.noHelper") return tr(lang, "station.permissions.silent", { app });
   if (key !== "station.permissions.none") return tr(lang, key);
-  const byHand = (list: string, named = app) => tr(lang, "station.permissions.byHand", { list: tr(lang, list), app: named });
-  if (grant === "capture") return byHand("station.helper.window.capture");
-  if (grant === "control") return byHand("station.helper.window.control");
-  if (grant === "localNetwork") return byHand("station.helper.window.localNetwork", localNetworkName());
-  // (its folder lists take no app by hand; this one covers them)
-  return byHand("station.permissions.fullDisk");
+  if (grant === "capture" || grant === "control") return byHand(lang, [grant], app);
+  if (grant === "localNetwork") return byHand(lang, [grant], localNetworkName());
+  // (System Settings' folder lists take no app by hand, and Full Disk Access would give far more than was asked)
+  return tr(lang, "station.permissions.silent", { app });
+}
+
+/// Where `grants` are allowed by hand on that Mac, for `app`.
+export function byHand(lang: Lang, grants: ("capture" | "control" | "localNetwork")[], app: string): string {
+  return tr(lang, "station.permissions.byHand", { list: grants.map((g) => tr(lang, `station.helper.window.${g}`)).join(" / "), app });
 }
 
 /// Whether nobody this station runs as is signed in to this Mac's desktop (macOS gives /dev/console to who is, to root
@@ -134,7 +137,7 @@ export class HelperGrants {
   /// Whether the station may reach its LAN, as last looked at (null: no LAN, or not known).
   #lan: GrantState | null = null;
   readonly #reach: () => Promise<"granted" | "denied" | null>;
-  readonly #open: (url: string) => void;
+  readonly #open: (url: string) => Promise<boolean>;
   readonly #signedOut: () => Promise<boolean>;
 
   constructor(options: {
@@ -145,7 +148,8 @@ export class HelperGrants {
     /// The disks mounted elsewhere than `volumes` (platform `mounts`): OrbStack's NFS in the home.
     mounts?: () => string[] | Promise<string[]>;
     reach?: () => Promise<"granted" | "denied" | null>;
-    open?: (url: string) => void;
+    /// Whether it opened.
+    open?: (url: string) => Promise<boolean>;
     signedOut?: () => Promise<boolean>;
   }) {
     this.helper = options.helper;
@@ -156,7 +160,7 @@ export class HelperGrants {
     // Read now, off the thread, for what asks the platform's as last read (drive/fs.ts `protectedPlace`).
     if (options.mounts === undefined) void platform.mountsSoon();
     this.#reach = options.reach ?? (() => lanReach());
-    this.#open = options.open ?? ((url) => void execFile("open", [url], () => undefined));
+    this.#open = options.open ?? ((url) => new Promise((done) => void execFile("open", [url], { timeout: 3000 }, (error) => done(error === null))));
     this.#signedOut = options.signedOut ?? desktopSignedOut;
     // A grant changed (its window saw it), or the helper came back: looked at again.
     options.helper.listen((event) => {
@@ -276,22 +280,25 @@ export class HelperGrants {
     try {
       await this.helper.request({ op: "permissions.show", words, grants: [grant], ...(paths ? { paths } : {}) });
       // The helper puts it up on its main thread after it answers: what it asks for is known (and told) once it says so.
-      await this.#upFor(grant);
-      return "up";
+      if (await this.#upFor(grant)) return "up";
+      log.warn("helper", "still.fail Helper's window did not come up", { grant });
+      return "none";
     } catch (error) {
       log.warn("helper", "still.fail Helper's window did not show", { error: (error as Error).message });
       return "none";
     }
   }
 
-  /// Until the helper says its window asks for `grant` (at most a moment: UP_TRIES looks), learnt either way.
-  async #upFor(grant: GrantId) {
+  /// Until the helper says its window asks for `grant`, or it is granted (at most a moment: UP_TRIES looks), learnt
+  /// either way; whether it did.
+  async #upFor(grant: GrantId): Promise<boolean> {
     for (let i = 0; i < UP_TRIES; i++) {
       const status: HelperStatus | null = await this.helper.request({ op: "status" }).catch(() => null);
       if (status !== null) this.#learn(status);
-      if (status === null || (status.asking === true && status.asked?.includes(grant))) return;
+      if (status !== null && ((status.asking === true && status.asked?.includes(grant)) || grantState(status, grant) === "granted")) return true;
       await wall.sleep(UP_MS);
     }
+    return false;
   }
 
   /// A person (or an agent) asks for `grant`: the window up for it, unless it is granted already (`granted`); whether
@@ -301,7 +308,11 @@ export class HelperGrants {
   async request(grant: GrantId, words: Record<string, unknown>, again = false): Promise<{ window: WindowState | "granted"; screen: boolean }> {
     if (!this.#folders && !SCREEN.includes(grant) && grant !== "localNetwork") throw new GrantRefused("station.permissions.unknown");
     await this.refresh(true);
-    if (grant === "localNetwork") return { window: this.#settings(again), screen: this.#status?.capture === true && this.#status.control === true };
+    if (grant === "localNetwork") {
+      const window = await this.#settings(again);
+      if (window === "none" && (await this.#signedOut())) throw new GrantRefused("station.permissions.signedOut");
+      return { window, screen: this.#status?.capture === true && this.#status.control === true };
+    }
     const s = this.#status;
     if (s === null) throw new GrantRefused((await this.#signedOut()) ? "station.permissions.signedOut" : "station.permissions.noHelper");
     const screen = () => this.#status?.capture === true && this.#status.control === true;
@@ -314,18 +325,24 @@ export class HelperGrants {
     }
     const window = await this.show(grant, words, paths, again);
     if (window === "none" && (await this.#signedOut())) throw new GrantRefused("station.permissions.signedOut");
-    return { window, screen: screen() };
+    const now = this.#status;
+    const granted = window === "up" && now !== null && !(now.asking === true && now.asked?.includes(grant)) && grantState(now, grant) === "granted";
+    return { window: granted ? "granted" : window, screen: screen() };
+  }
+
+  /// Whether nobody this station runs as has this Mac's desktop.
+  signedOut(): Promise<boolean> {
+    return this.#signedOut();
   }
 
   /// The LAN not reached: System Settings' Local Network list up on the Mac for it, once in a while as the helper's
   /// window is (`granted` when it is reached, `closed` within AGAIN_MS of the last time unless a person asks `again`).
-  #settings(again: boolean): WindowState | "granted" {
+  async #settings(again: boolean): Promise<WindowState | "granted"> {
     if (this.#lan === "granted") return "granted";
     const last = this.#asked.get("localNetwork");
     if (!again && last !== undefined && this.#now() - last < AGAIN_MS) return "closed";
     this.#asked.set("localNetwork", this.#now());
-    this.#open(LOCAL_NETWORK_SETTINGS);
-    return "up";
+    return (await this.#open(LOCAL_NETWORK_SETTINGS)) ? "up" : "none";
   }
 
   /// A disk mounted here whose grant is `grant` (the helper tells removable from network), null when there is none.

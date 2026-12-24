@@ -723,7 +723,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let timing = ViewTiming::new()
   let words = host_upkeep::config_lang(w,data).in_lang(lang)
   let run_view = fn(desktop : DesktopFrames) -> Result[Unit,String] {
-    let access = match helper { Some(h) if simulator == "" => match h.cached_status() { Some(at) => mac_access(at,words); None => None }; _ => None }
+    let access = match helper { Some(h) if simulator == "" => match h.cached_status() { Some(at) => mac_access(at,words,h.screen_unshown.load() == 1); None => None }; _ => None }
     let desktop_pipe = ScreenCapture::{..desktop_screen_capture(desktop,title),access}
     let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator,gone:match entry { Some(sim) => Some(sim.stop); None => None }} }
     let first = pipe.first_picture()?

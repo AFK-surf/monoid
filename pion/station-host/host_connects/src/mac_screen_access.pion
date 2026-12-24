@@ -24,8 +24,8 @@ fn mac_status_flag(status : base_codec::Json, grant : String) -> Bool {
 }
 
 /// What is missing of the Mac's screen for a person, None when nothing is: who may not is said by the product's name,
-/// what to look for in System Settings by the name it lists.
-fn mac_access(status : base_codec::Json, words : host_upkeep::Words) -> Option[base_codec::Json] {
+/// what to look for in System Settings by the name it lists. `unshown`: the window was asked for and did not come up.
+fn mac_access(status : base_codec::Json, words : host_upkeep::Words, unshown : Bool) -> Option[base_codec::Json] {
   let capture = mac_status_flag(status, "capture")
   let control = mac_status_flag(status, "control")
   if capture && control { return None }
@@ -36,7 +36,14 @@ fn mac_access(status : base_codec::Json, words : host_upkeep::Words) -> Option[b
   let missing = if !capture && !control { words.tr("station.screen.bothOff", who) }
   else if !capture { words.tr("station.screen.captureOff", who) }
   else { words.tr("station.screen.controlOff", who) }
-  let next = words.tr(if asking { "station.screen.asking" } else { "station.screen.toAsk" }, [("app", app)])
+  let next = if asking { words.tr("station.screen.asking", [("app", app)]) }
+  else if unshown && !desktop_signed_in() { words.tr("station.permissions.signedOut", []) }
+  else if unshown {
+    let lacked : Array[String] = []
+    if !capture { lacked.push("capture") }
+    if !control { lacked.push("control") }
+    by_hand(words, lacked, app)
+  } else { words.tr("station.screen.toAsk", []) }
   let fields = [
     ("capture", base_codec::json_bool(capture)),
     ("control", base_codec::json_bool(control)),
@@ -61,8 +68,8 @@ fn mac_refused_body(said : String) -> Option[String] {
 }
 
 /// The refusal of a Mac whose Helper lacks Screen Recording.
-fn mac_capture_refusal(status : base_codec::Json, words : host_upkeep::Words) -> String {
-  let access = mac_access(status, words)
+fn mac_capture_refusal(status : base_codec::Json, words : host_upkeep::Words, unshown : Bool) -> String {
+  let access = mac_access(status, words, unshown)
   let message = match access {
     Some(a) => station_common::json_str_field(a, "message").unwrap_or("")
     None => words.tr("station.screen.failed", [("said", HELPER_RESTARTING)])
@@ -92,8 +99,14 @@ fn DesktopHelper::ask_screen(self : DesktopHelper, w : World, stop : host_runtim
     ("grants", base_codec::json_arr([base_codec::json_str("capture"), base_codec::json_str("control")])),
   ]
   self.screen_wanted.store(1)
-  if self.request(w, stop, fields).is_err() { return status }
-  self.until_asking(w, stop, status, fn(doc : base_codec::Json) -> Bool { base_codec::json_get(doc, "asking") is Some(Bool(true)) })
+  let asked = self.request(w, stop, fields)
+  if let Err(e) = asked {
+    host_upkeep::station_log_warn(w, "helper", "the still.fail Helper's window did not show", [("error", base_codec::json_str(e))])
+  }
+  let up = fn(doc : base_codec::Json) -> Bool { base_codec::json_get(doc, "asking") is Some(Bool(true)) || desktop_screen_granted(doc) }
+  let seen = if asked.is_err() { status } else { self.until_asking(w, stop, status, up) }
+  self.screen_unshown.store(if up(seen) { 0 } else { 1 })
+  seen
 }
 
 /// The Helper came back (macOS's Quit & Reopen after a grant, a crash) while its window asked to show and drive this Mac:
@@ -121,7 +134,7 @@ fn[T] DesktopHelper::view_granted(
   let ask = words.is_some() && !peek
   if ask && !desktop_screen_granted(status) { status = self.ask_screen(w, stop, status) }
   let refused = fn(at : base_codec::Json) -> Result[T, String] {
-    Err(match words { Some(said) => mac_capture_refusal(at, said); None => HELPER_NO_CAPTURE })
+    Err(match words { Some(said) => mac_capture_refusal(at, said, self.screen_unshown.load() == 1); None => HELPER_NO_CAPTURE })
   }
   let _ = self.record_grants_ok(status)
   if !mac_status_flag(status, "capture") { return refused(status) }
@@ -162,19 +175,22 @@ pub fn local_network_app(w : World) -> String {
   if app < 0 { "stillfail-station" } else { nodepath::basename("/", exe.slice(0, app)) }
 }
 
+/// Where `grants` are allowed by hand on that Mac, for `app`.
+fn by_hand(words : host_upkeep::Words, grants : Array[String], app : String) -> String {
+  let lists : Array[String] = []
+  for grant in grants { lists.push(words.tr("station.helper.window." + grant, [])) }
+  words.tr("station.permissions.byHand", [("list", lists.join(" / ")), ("app", app)])
+}
+
 /// Why `grant` could not be asked for (`request_grant`'s key), as who asked reads it: with what to do on that Mac.
 pub fn permission_refused(words : host_upkeep::Words, key : String, grant : String, station : String = "stillfail-station") -> String {
   match key {
     "station.permissions.noHelper" => words.tr("station.permissions.silent", [("app", HELPER_NAME)])
-    "station.permissions.none" => {
-      let (list, app) = match grant {
-        "capture" => ("station.helper.window.capture", HELPER_NAME)
-        "control" => ("station.helper.window.control", HELPER_NAME)
-        "localNetwork" => ("station.helper.window.localNetwork", station)
-        // (its folder lists take no app by hand; this one covers them)
-        _ => ("station.permissions.fullDisk", HELPER_NAME)
-      }
-      words.tr("station.permissions.byHand", [("list", words.tr(list, [])), ("app", app)])
+    "station.permissions.none" => match grant {
+      "capture" | "control" => by_hand(words, [grant], HELPER_NAME)
+      "localNetwork" => by_hand(words, [grant], station)
+      // (System Settings' folder lists take no app by hand, and Full Disk Access would give far more than was asked)
+      _ => words.tr("station.permissions.silent", [("app", HELPER_NAME)])
     }
     _ => words.tr(key, [])
   }
