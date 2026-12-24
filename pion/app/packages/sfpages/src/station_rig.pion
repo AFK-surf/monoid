@@ -33,12 +33,20 @@ fn rigs_reset() -> Unit {
 ///|
 /// The page of the station at `address` that only runs tasks (`rig`: as the core says it now), made once in node `v`
 /// as wide as `width` gives it, in the frame it is given.
-fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, rig : () -> Option[codec::Json], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer) -> Unit {
+fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, rig : () -> Option[codec::Json], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let id = match utf16::find(address, "/") {
     Some(i) => utf16::exact_view(address, start=i + 1)
     None => address
   }
-  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions=fn(a) { rig_rename_node(a, core, here, rig, id, tips) }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
+  let make_actions = fn(a : view::View) { rig_rename_node(a, core, here, rig, id, tips) }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::icon_action_side() })
+    Option::None => ()
+  }
+  sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
+  }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
     // (who may use it only once it has a row: its person's own waiting for its code has none yet)
     fn() {
       if settings::text(rig(), "managed") == "org" { return ["org"] }

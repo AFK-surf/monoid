@@ -253,7 +253,7 @@ enum StationsShown {
 /// The stations' place in node `v` (pane_made's, tape_made's): the station picked in its list made once as its page is
 /// (sfpages' station_node, every frame's: another station, another page), or the stations overview page, at the stack's
 /// root; while the list is read a station's page in its bones; none in the workspace, the first to add (stations_first_node).
-fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer) -> Unit {
+fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
   let shown = fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) =>
@@ -267,6 +267,49 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       Option::None => Reading
     }
   }
+  let action_key = fn(at : StationsShown) -> String {
+    match at {
+      StationsShown::Overview => "overview"
+      StationsShown::Picked(a) => "station/" + a
+      _ => ""
+    }
+  }
+  let kept_actions : collections::OrderedMap[String, ((view::View) -> Unit, (sf::Look) -> Double)] = collections::ordered_map_new()
+  let sync_actions = fn(at : StationsShown) {
+    let k = action_key(at)
+    match (bar_actions, if k == "" { Option::None } else { collections::ordered_map_get_mapkey(kept_actions, k) }) {
+      (Some(f), Some((make, side))) => f(make, side)
+      _ =>
+      match clear_bar_actions {
+        Some(c) => c()
+        Option::None => ()
+      }
+    }
+  }
+  let branch_actions = fn(branch_key : String) -> Option[((view::View) -> Unit, (sf::Look) -> Double) -> Unit] {
+    match bar_actions {
+      Some(f) =>
+      Some(fn(make, side) {
+        kept_actions.set(branch_key, (make, side))
+        if action_key(signals::untracked(shown)) == branch_key {
+          f(make, side)
+        }
+      })
+      Option::None => Option::None
+    }
+  }
+  let branch_clear = fn(branch_key : String) -> Option[() -> Unit] {
+    match clear_bar_actions {
+      Some(c) =>
+      Some(fn() {
+        kept_actions.remove(branch_key)
+        if action_key(signals::untracked(shown)) == branch_key {
+          c()
+        }
+      })
+      Option::None => Option::None
+    }
+  }
   v.pick_kept(shown, fn(p, at) {
     p.grow(.Is(1.0), loc="src/sfdesk/places.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places.pion@stillfail") |> ignore
     match at {
@@ -278,7 +321,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       }, open_scheduling=fn() {
         sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Scheduling)
         sfbase::show_chosen()
-      }, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+      }, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, bar_actions?=branch_actions("overview"))
       StationsShown::Hub => sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width, open_station=fn(address) {
         sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()
@@ -288,7 +331,8 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         // Release any ahead-read handed over by show_answered after the frame draws
         // (idempotent with station_part_read's own shown_read).
         ui::after_drawn_frame(fn() { sfbase::shown_read(sfpages::station_shown_at(a)) })
-        sfpages::station_node(p, core, src, here, a, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, stint=stint)
+        let bk = "station/" + a
+        sfpages::station_node(p, core, src, here, a, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, stint=stint, bar_actions?=branch_actions(bk), clear_bar_actions?=branch_clear(bk))
       }
       .Reading => sfpages::stations_reading_node(p, core, src, here, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::First => stations_first_node(p, core, here, frame, width, said?=said, tips?=tips)
@@ -301,6 +345,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       _ => ()
     } }
   }, loc="src/sfdesk/places.pion@stillfail")
+  v.reacts(shown, at_start=false, sync_actions)
 }
 
 ///|
@@ -318,7 +363,7 @@ enum ProfilesShown {
 ///|
 /// The profiles' place in node `v` (pane_made's, tape_made's): the page picked in its sidebar (place_route's), made
 /// once as its page is, at the stack's root; none to pick yet, the first to add.
-fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer) -> Unit {
+fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, stint : () -> Int, frame : () -> sf::PageFrame, width : () -> Double, said? : (sf::PageSaid) -> Unit, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
   // Epoch bumped on role demotion so re-granting admin never wakes a pre-demotion parked Manage pane.
   let manage_gen : signals::Signal[Int] = signals::signal(0)
   // Role demotion in wide mode: only confirmed live `manages: false` (!ts.kept()) counts as demotion;
@@ -410,6 +455,21 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       Option::None => ProfilesShown::First
     }
   }
+  let overview_actions : signals::Ref[Option[((view::View) -> Unit, (sf::Look) -> Double)]] = signals::ref_new(Option::None)
+  let sync_overview_actions = fn(at : ProfilesShown) {
+    match at {
+      ProfilesShown::Overview =>
+      match (bar_actions, overview_actions.v) {
+        (Some(f), Some((make, side))) => f(make, side)
+        _ => ()
+      }
+      _ =>
+      match clear_bar_actions {
+        Some(c) => c()
+        Option::None => ()
+      }
+    }
+  }
   v.pick_kept(picked, fn(p, at) {
     p.grow(.Is(1.0), loc="src/sfdesk/places.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places.pion@stillfail") |> ignore
     match at {
@@ -423,7 +483,16 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
             sfbase::place_pick.put(sfbase::place_key(ws, "profiles"), route)
             sfbase::show_chosen()
           })
-        }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+        }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, bar_actions?=match bar_actions {
+          Some(f) =>
+          Some(fn(make, side) {
+            overview_actions.v = Some((make, side))
+            if signals::untracked(picked) == ProfilesShown::Overview {
+              f(make, side)
+            }
+          })
+          Option::None => Option::None
+        })
       }
       .Manage(_) =>
       sfpages::profiles_manage_node(p, src, core, here, "", on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, in_place=true, active=fn() { picked() is .Manage(_) })
@@ -450,6 +519,7 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       .Manage(_) | ProfilesShown::First => ()
     }
   }, loc="src/sfdesk/places.pion@stillfail")
+  v.reacts(picked, at_start=false, sync_overview_actions)
 }
 
 ///|

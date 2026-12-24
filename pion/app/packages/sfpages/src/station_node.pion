@@ -28,7 +28,7 @@ import "view"
 /// the frame that is answered, in the press's where it is already (sfbase's switch_answered): never a part's rows come one
 /// by one as the core answers them. What it reads by (@settings.station_parts: the part shown) changes only then; another
 /// part pressed, or the page left, gives the wait up, the choice back on what is shown.
-pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int) -> Unit {
+pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
   let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   // (that station alone, whole: none while the stations are not known, null where the workspace has no such station)
@@ -63,12 +63,16 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
   }, fn(p, k) {
     p.grow(.Is(1.0), loc="src/sfpages/station_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
     if k.2 {
-      rig_station_node(p, core, here, address, rig, on_back, frame, said, width, tips)
+      rig_station_node(p, core, here, address, rig, on_back, frame, said, width, tips, bar_actions?=bar_actions)
       return
     }
     if k.3 {
-      station_unprotected_node(p, core, here, fn() { settings::station_of(core, here(), address) }, k.1, on_back, frame, said, width, tips)
+      station_unprotected_node(p, core, here, fn() { settings::station_of(core, here(), address) }, k.1, on_back, frame, said, width, tips, bar_actions?=bar_actions)
       return
+    }
+    match clear_bar_actions {
+      Some(c) => c()
+      Option::None => ()
     }
     match k.0 {
       Some(true) =>
@@ -94,7 +98,7 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
 /// Full-page security-mode guidance for an offline/blocked station not yet protected in a safe-mode workspace:
 /// replaces the generic offline head, tabs, and connection diagnostics with clear next steps (protect directly for a
 /// signing owner, or open Settings › Security), while keeping back navigation and the manager ⋯ menu.
-fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json], manager : Bool, on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer) -> Unit {
+fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json], manager : Bool, on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
   let id = fn() { settings::text(s(), "id") }
   let title = fn() {
@@ -121,6 +125,37 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
         names => sf::t("web-pages.stations.unprotected.leadMemberNamed", args=[("name", name), ("names", names)])
       }
     }
+  }
+  let make_actions = fn(a : view::View) {
+    if manager {
+      let on = fn() { [("station", id())] }
+      // (a restart asked of the station itself, by its address)
+      let at = fn() { [("station", settings::text(s(), "station"))] }
+      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+        match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+          Some(why) => Some(why)
+          Option::None =>
+          match settings::failed_of(core, ["station.restart"], at()) {
+            Some(why) => Some(why)
+            Option::None => station_serverless_failed(core, here(), id())
+          }
+        }
+      }, tips=tips)
+    }
+    // (none where it holds nothing: non-managers see batch switch/unlock when online & non-tasks)
+    a.show(fn() { station_menu_offers(core, here(), s(), manager=manager) }, fn(x) {
+      sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
+        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager), from=.Node(m), along=.End)
+      }, loc="src/sfpages/station_node.pion@stillfail")
+      |> sf::menu_drag_button(count=fn() {
+        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager)).filter(fn(x) { x is Some(_) }).count()
+      })
+      |> ignore
+    }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
+  }
+  match bar_actions {
+    Some(f) => f(make_actions, fn(_) { sf::icon_action_side() })
+    Option::None => ()
   }
   sf::page_node(p, title, fn() {
     if manager && (core.workspaces_on)() {
@@ -163,32 +198,9 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
-  }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) {
-    if manager {
-      let on = fn() { [("station", id())] }
-      // (a restart asked of the station itself, by its address)
-      let at = fn() { [("station", settings::text(s(), "station"))] }
-      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
-        match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
-          Some(why) => Some(why)
-          Option::None =>
-          match settings::failed_of(core, ["station.restart"], at()) {
-            Some(why) => Some(why)
-            Option::None => station_serverless_failed(core, here(), id())
-          }
-        }
-      }, tips=tips)
-    }
-    // (none where it holds nothing: non-managers see batch switch/unlock when online & non-tasks)
-    a.show(fn() { station_menu_offers(core, here(), s(), manager=manager) }, fn(x) {
-      sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
-        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager), from=.Node(m), along=.End)
-      }, loc="src/sfpages/station_node.pion@stillfail")
-      |> sf::menu_drag_button(count=fn() {
-        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager)).filter(fn(x) { x is Some(_) }).count()
-      })
-      |> ignore
-    }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
+  }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions?=match bar_actions {
+    Some(_) => Option::None
+    Option::None => Some(make_actions)
   })
 }
 
